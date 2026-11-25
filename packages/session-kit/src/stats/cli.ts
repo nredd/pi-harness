@@ -4,21 +4,30 @@ import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../agent-dir.ts";
 import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
-import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats } from "./snapshot.ts";
+import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
 
 const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
 	"[--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] [--replace-harnesses] | import --agent-dir DIR --input REPO | " +
+	"restore --agent-dir DIR --input SRC --output OUT | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR]\n" +
+	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
 	"unreadable-history, missing-manifest and later-month safeguards and unfreezing recovery files; drops " +
 	"published history absent from the scan (sealed months included). Viewers holding a snapshot newer than " +
 	"the replacement keep it until this machine exports a later one\n" +
-	"  A clock behind the last published export in its month still publishes, just after it, with a warning; " +
-	"a corrupt manifest publishes by the wall clock with a warning, as does a denied or missing one under " +
-	"--replace-harnesses (ordinary exports refuse those: history-unreadable, manifest-missing)";
+	"  exportedAt is bounded by the later of the readable manifest and the outbox's recorded watermark " +
+	"(which can hold an unpublished instant from a failed export). When an export passes the clock and " +
+	"harness-set safeguards (ordinary exports refuse denied or missing manifests as history-unreadable/" +
+	"manifest-missing, and corrupt ones with no recorded harness set as harness-set-unknown; >366d-ahead " +
+	"bounds refuse watermark-ahead, and cross-month rollbacks refuse without --replace-harnesses), a same-month " +
+	"clock behind that bound publishes just after it with a warning; older kits do not update the watermark, " +
+	"so if one exported later and the manifest is then lost or restored, an export can omit the unbounded " +
+	"warning while viewers holding that later snapshot reject it as older; when an earlier export's manifest is " +
+	"corrupt, denied or missing and no recorded watermark survives either, it publishes by the wall clock with a " +
+	"warning (a first export does not warn)";
 const FLAGS = [
 	"--agent-dir",
 	"--output",
@@ -86,6 +95,17 @@ export async function main(): Promise<void> {
 					`${name}: scan incomplete (${status.consecutiveFailures} in a row), ${status.failed === "kept" ? "kept what was last published" : "last published contents unreadable, dropped"}`,
 				);
 		}
+	} else if (
+		command === "restore" &&
+		// Mutating an outbox never falls back to the default installation: name it.
+		options.has("--agent-dir") &&
+		input !== undefined &&
+		output !== undefined &&
+		!EXPORT_ONLY.some((f) => options.has(f))
+	) {
+		const result = await restoreSnapshot(dir, resolve(input), resolve(output));
+		console.log(JSON.stringify(result));
+		for (const warning of result.warnings ?? []) console.error(oneLine(warning));
 	} else if (
 		command === "clean-recovery" &&
 		// Deleting files never falls back to the default installation: name it.
