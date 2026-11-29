@@ -186,6 +186,37 @@ impl Journal {
         format!("Refusing physical input: the release of {names} is unconfirmed. {cause} Stop all helpers using this journal, release the inputs by hand on the original desktop and verify they stay up, then remove only '{}'. Do not remove the lock file.", self.path.display())
     }
 
+    /// Verify the locked directory can durably stage a record without changing the journal.
+    pub(super) fn probe_writable(&self) -> Result<(), String> {
+        let stage = format!(".probe-{}-{}", std::process::id(), random_hex_128());
+        let renamed = format!("{stage}-renamed");
+        let result = (|| -> io::Result<()> {
+            let fd = openat(
+                &self.dir,
+                &stage,
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::RUSR | Mode::WUSR,
+            )?;
+            let mut file = File::from(fd);
+            file.write_all(b"probe")?;
+            file.sync_all()?;
+            renameat(&self.dir, &stage, &self.dir, &renamed)?;
+            sync_dir(&self.dir)?;
+            unlinkat(&self.dir, &renamed, AtFlags::empty())?;
+            sync_dir(&self.dir)
+        })();
+        if result.is_err() {
+            let _ = unlinkat(&self.dir, &stage, AtFlags::empty());
+            let _ = unlinkat(&self.dir, &renamed, AtFlags::empty());
+        }
+        result.map_err(|cause| {
+            format!(
+                "cannot write release-debt journal '{}': {cause}",
+                self.path.display()
+            )
+        })
+    }
+
     /// Atomically replace the debt, or clear it once all releases are confirmed.
     pub(super) fn sync(&mut self, server: &Binding, releases: Vec<Owed>) -> Result<(), String> {
         self.bind(server)?;

@@ -370,11 +370,7 @@ pub fn focus_window(
     let state = InputState::shared();
     focus_with_journal(
         &state,
-        || {
-            let input = Input::open_journaled(window, Arc::clone(&state), false)?;
-            input.settle()?;
-            Ok(input)
-        },
+        || Input::open_journaled(window, Arc::clone(&state), false),
         Some(deadline),
         || {
             let (conn, screen) = connect()?;
@@ -388,14 +384,16 @@ pub fn focus_window(
 }
 
 /// Hold the input journal guard through activation, refusing before preparation if it cannot be opened.
-fn focus_with_journal<G, P>(
+fn focus_with_journal<S: InputSink, P>(
     state: &InputState,
-    open: impl FnOnce() -> Result<G, ProtocolError>,
+    open: impl FnOnce() -> Result<Input<S>, ProtocolError>,
     deadline: Option<Instant>,
     prepare: impl FnOnce() -> Result<P, ProtocolError>,
     send: impl FnOnce(P) -> Result<(), ProtocolError>,
 ) -> Result<(), ProtocolError> {
-    let _guard = open()?;
+    let input = open()?;
+    input.settle()?;
+    input.check_journal_for_effect()?;
     activate_unless_cancelled(state, deadline, prepare, send)
 }
 
@@ -1064,7 +1062,9 @@ impl InputState {
             self.set_journal_problem(Some(cause.clone()));
             journal_error(cause)
         })?;
-        self.set_journal_problem(None);
+        if !self.journal_failed.load(Ordering::SeqCst) {
+            self.set_journal_problem(None);
+        }
         Ok(journal)
     }
 
@@ -1207,6 +1207,7 @@ impl Input<XtestSink> {
         let input = Self::open_journaled(target, state, false)?.with_deadline(deadline);
         let root = input.sink.root;
         input.settle()?;
+        input.check_journal_for_effect()?;
         validate_target(&input.sink.conn, root, target)?;
         prepare_focus(
             &input.sink.conn,
@@ -1455,11 +1456,24 @@ impl<S: InputSink> Input<S> {
         {
             self.sync_journal(None)?;
         }
+        let mut failure = None;
         for owed in pending.into_iter().rev() {
-            let left = catch_unwind(AssertUnwindSafe(|| self.settle_one(owed)))
+            let left = match catch_unwind(AssertUnwindSafe(|| self.settle_one(owed)))
                 // A panic mid-post leaves its delivery unknown.
-                .unwrap_or(Ok(Some(owed.unknown())))?;
-            self.update_owing(|state| state.resolve(owed, left))?;
+                .unwrap_or(Ok(Some(owed.unknown())))
+            {
+                Ok(left) => left,
+                Err(error) => {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            };
+            if let Err(error) = self.update_owing(|state| state.resolve(owed, left)) {
+                failure.get_or_insert(error);
+            }
+        }
+        if let Some(error) = failure {
+            return Err(error);
         }
         let names = self.state.unconfirmed_releases();
         if names.is_empty() {
@@ -1597,9 +1611,8 @@ impl<S: InputSink> Input<S> {
         }
         Ok(())
     }
-    /// Refuse once shutdown began, or while an earlier release is unconfirmed, then
-    /// recheck the live target. Runs before every unit.
-    fn admit(&self) -> Result<(), ProtocolError> {
+    /// Refuse new effects after a journal failure or if the locked slot cannot stage a record.
+    fn check_journal_for_effect(&self) -> Result<(), ProtocolError> {
         if self.state.journal_failed.load(Ordering::SeqCst) {
             return Err(journal_error(
                 self.state
@@ -1607,6 +1620,24 @@ impl<S: InputSink> Input<S> {
                     .unwrap_or_else(|| "Journal update failed".into()),
             ));
         }
+        if let Some((journal, _)) = self.journal.borrow().as_ref() {
+            if let Err(cause) = journal.probe_writable() {
+                let message = if journal.releases().is_empty() {
+                    cause
+                } else {
+                    journal.recovery(&cause)
+                };
+                self.state.journal_failed.store(true, Ordering::SeqCst);
+                self.state.set_journal_problem(Some(message.clone()));
+                return Err(journal_error(message));
+            }
+        }
+        Ok(())
+    }
+    /// Refuse once shutdown began, or while an earlier release is unconfirmed, then
+    /// recheck the live target. Runs before every unit.
+    fn admit(&self) -> Result<(), ProtocolError> {
+        self.check_journal_for_effect()?;
         if self.state.is_cancelled() {
             return Err(err(
                 "Helper is shutting down; physical input stopped",
@@ -2943,6 +2974,104 @@ mod tests {
     }
 
     #[test]
+    fn journal_failure_remains_sticky_after_reopen() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, journal) = journal_fixture();
+        let state = Arc::new(InputState::default());
+        let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let dir = home.path().join(".pi-computer-use-input");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        state.hold(Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: false,
+        });
+        assert!(input.sync_journal(None).is_err());
+        state.unhold(Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: false,
+        });
+        drop(input);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let journal = state.open_fresh_journal(home.path()).unwrap();
+        let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+        *input.journal.borrow_mut() = Some((
+            journal,
+            Binding {
+                server_id: "test-server".into(),
+                session_id: Some("test-session".into()),
+                boot_id: "test-boot".into(),
+            },
+        ));
+        let sent = Cell::new(false);
+        let result = focus_with_journal(
+            &state,
+            || Ok(input),
+            None,
+            || Ok(()),
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
+        assert!(!sent.get());
+        assert_eq!(state.report_exit(vec![], |_| {}), 3);
+    }
+
+    #[test]
+    fn unwritable_journal_refuses_pointer_and_focus() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let dir = home.path().join(".pi-computer-use-input");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert_eq!(
+            input.move_pointer(5, 6).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert!(trace(&input).is_empty());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (focus_home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let dir = focus_home.path().join(".pi-computer-use-input");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let sent = Cell::new(false);
+        let state = Arc::clone(&input.state);
+        let result = focus_with_journal(
+            &state,
+            || Ok(input),
+            None,
+            || Ok(()),
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
+        assert!(!sent.get());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn focus_window_uses_journal_guard() {
+        let source = include_str!("x11.rs");
+        let implementation = source
+            .split("pub fn focus_window(")
+            .nth(1)
+            .unwrap()
+            .split("fn focus_with_journal")
+            .next()
+            .unwrap();
+        assert!(implementation.contains("focus_with_journal("));
+        assert!(implementation.contains("Input::open_journaled("));
+    }
+
+    #[test]
     fn focus_refuses_persisted_debt_without_activation() {
         let (home, binding, mut journal) = journal_fixture();
         journal
@@ -2956,11 +3085,17 @@ mod tests {
             )
             .unwrap();
         drop(journal);
-        let state = InputState::default();
+        let state = Arc::new(InputState::default());
         let sent = Cell::new(false);
         let error = focus_with_journal(
             &state,
-            || state.open_fresh_journal(home.path()),
+            || {
+                state.open_fresh_journal(home.path()).map(|journal| {
+                    let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+                    *input.journal.borrow_mut() = Some((journal, binding));
+                    input
+                })
+            },
             None,
             || Ok(()),
             |()| {
@@ -3170,6 +3305,42 @@ mod tests {
         );
         resume.send(()).unwrap();
         finished.recv_timeout(Duration::from_secs(10)).unwrap();
+    }
+
+    #[test]
+    fn exit_settlement_continues_after_journal_failure() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, mut journal) = journal_fixture();
+        let state = owing(8);
+        let other = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: 9,
+            ambiguous: false,
+        };
+        state.owing().debt.push(other);
+        journal
+            .sync(
+                &binding,
+                state
+                    .owing()
+                    .debt
+                    .iter()
+                    .copied()
+                    .map(Owed::unknown)
+                    .collect(),
+            )
+            .unwrap();
+        let input = Input::with_state(
+            RecordingSink::default().held(false, 8).held(false, 9),
+            Arc::clone(&state),
+        );
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let dir = home.path().join(".pi-computer-use-input");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(input.settle().is_err());
+        assert_eq!(trace(&input), [("key-", 9, false), ("key-", 8, false)]);
+        assert_eq!(state.report_exit(vec![], |_| {}), 3);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 
     #[test]
