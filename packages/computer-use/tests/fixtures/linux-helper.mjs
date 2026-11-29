@@ -8,10 +8,21 @@ import { createFakeChild, createFakeSpawn, createHelperEngine } from "../../test
 export function mockInstalled(client) {
 	let starting;
 	vi.spyOn(client, "ensureInstalled").mockImplementation(async () => {
-		if (client.child && client.child.exitCode === null && !client.child.killed) return;
-		starting ??= client.startProcess().finally(() => {
-			starting = undefined;
-		});
+		if (
+			client.child &&
+			client.child === client.validatedChild &&
+			client.child.exitCode === null &&
+			!client.child.killed
+		)
+			return;
+		starting ??= client
+			.startProcess()
+			.then((child) => {
+				client.validatedChild = child;
+			})
+			.finally(() => {
+				starting = undefined;
+			});
 		await starting;
 	});
 }

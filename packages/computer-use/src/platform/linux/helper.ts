@@ -34,14 +34,18 @@ export const HELPER_STDERR_LIMIT_BYTES = 8_192;
  * backstop, so only a helper that cannot be reaped runs it out.
  */
 export const DISCARDED_EXIT_WAIT_MS = HELPER_TERMINATE_GRACE_MS + 1_000;
-const QUOTED_SETUP_HELPER_SCRIPT = `'${SETUP_HELPER_SCRIPT.replace(/'/g, `'\\''`)}'`;
+/** Quote one argument for a POSIX shell, including embedded apostrophes. */
+export function quoteShellArgument(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+const QUOTED_SETUP_HELPER_SCRIPT = quoteShellArgument(SETUP_HELPER_SCRIPT);
 const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SETUP_HELPER_SCRIPT} --platform linux\` once outside Pi (a cold cargo build can exceed the ${HELPER_SETUP_TIMEOUT_MS / 1000}s in-session setup limit), then restart Pi.`;
 
 export const LINUX_HELPER_PROTOCOL_VERSION = 11;
 /**
  * Helper features the client requires beyond the protocol version, from `diagnostics.features`. Reject and
  * replace even a protocol-11 helper if it lacks `snapshot-deadline`. This marker ships with protocol 11,
- * the AT-SPI snapshot deadline (#1349, #1352) and the interpreter `blockAliases` (#1333).
+ * the AT-SPI snapshot deadline (#1349, #1352); merged-main builds also include interpreter `blockAliases` (#1333).
  */
 export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline"] as const;
 /**
@@ -235,6 +239,8 @@ export class LinuxHelperClient {
 	private installChecked = false;
 	private installPromise?: Promise<void>;
 	private child?: ChildProcessWithoutNullStreams;
+	/** Only the child that completed diagnostics may receive normal commands. */
+	private validatedChild?: ChildProcessWithoutNullStreams;
 	/** Set by `dispose()`, which is terminal: nothing may probe, set up, spawn or assign `child` afterwards. */
 	private disposed = false;
 	private setupAbort?: AbortController;
@@ -271,6 +277,7 @@ export class LinuxHelperClient {
 		this.disposed = true;
 		this.installPromise = undefined;
 		this.setupAbort?.abort();
+		this.rejectPending(new Error(SESSION_CLOSED_MESSAGE));
 		this.discardChild(new Error(SESSION_CLOSED_MESSAGE));
 		// This client's bounded exit wait starts now, not once the predecessor settles, so concurrent resets overlap
 		// their deadlines instead of stacking them. The deadline bounds only this wait: disposal resolves once both it
@@ -316,10 +323,11 @@ export class LinuxHelperClient {
 
 	/** Reject in-flight commands and kill the current child, if any, so a replaced helper cannot leak. */
 	private discardChild(error: Error): void {
-		this.rejectPending(error);
 		const child = this.child;
 		this.child = undefined;
+		this.validatedChild = undefined;
 		if (!child) return;
+		this.rejectPending(error, child);
 		child.stdin.destroy();
 		child.stdout.destroy();
 		// Keep reading stderr for the exit report, without holding the event loop open for it.
@@ -361,7 +369,8 @@ export class LinuxHelperClient {
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (this.installChecked && (await isExecutable(this.helperPath))) {
 			if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
-			if (this.child && this.child.exitCode === null && !this.child.killed) return;
+			if (this.child && this.child === this.validatedChild && this.child.exitCode === null && !this.child.killed)
+				return;
 		}
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (!this.installPromise) {
@@ -455,11 +464,15 @@ export class LinuxHelperClient {
 		}
 		assertPlatformArchitecture("Linux", diagnostics);
 		assertLinuxHelperFeatures(diagnostics);
+		if (this.child !== child || child.exitCode !== null || child.killed)
+			throw new Error("Linux helper exited during validation.");
+		this.validatedChild = child;
 	}
 
 	private async process(signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {
 		await this.ensureInstalled(signal);
-		if (this.child && this.child.exitCode === null && !this.child.killed) return this.child;
+		if (this.child && this.child === this.validatedChild && this.child.exitCode === null && !this.child.killed)
+			return this.child;
 		throw new Error("Linux helper exited during validation.");
 	}
 
@@ -492,7 +505,10 @@ export class LinuxHelperClient {
 			// Killed by a signal, e.g. the SIGKILL backstop of a stalled helper: it skipped its cleanup and exit
 			// report, so after physical input to this helper nothing says what it left held.
 			else if (signalName && this.physicalChildren.has(child)) this.refusePhysicalInput(KILLED_AFTER_INPUT_MESSAGE);
-			if (this.child === child) this.child = undefined;
+			if (this.child === child) {
+				this.child = undefined;
+				this.validatedChild = undefined;
+			}
 		});
 		child.on("close", (code, signalName) => {
 			// Stderr is complete now: name the owed inputs if the report arrived after `exit`.
@@ -505,7 +521,8 @@ export class LinuxHelperClient {
 		child.on("error", (error) => {
 			if (this.child !== child) return;
 			this.child = undefined;
-			this.rejectPending(error);
+			this.validatedChild = undefined;
+			this.rejectPending(error, child);
 		});
 		this.child = child;
 		return await new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {

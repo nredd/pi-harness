@@ -691,7 +691,7 @@ describe("Linux backend", () => {
 			backend.ensureReady({}, { lastPermissionCheckAt: 0 }),
 			new RegExp(
 				`Linux helper lacks required features: ${LINUX_REQUIRED_HELPER_FEATURES.join(", ")}\\. ` +
-					"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node '[^']*setup-helper\\.mjs' --platform linux`\\. " +
+					"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node '.*setup-helper\\.mjs' --platform linux`\\. " +
 					`Setup installs a prebuilt before building from source: if \`.*prebuilt[\\\\/]linux[\\\\/]${process.arch}[\\\\/]linux-bridge\` exists, remove it or rebuild it with \`npm run build:linux\``,
 			),
 		);

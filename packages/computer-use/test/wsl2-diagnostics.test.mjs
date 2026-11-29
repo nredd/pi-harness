@@ -27,6 +27,8 @@ test("WSL detection reads the environment and kernel string", async () => {
 test("Linux backend and find_roots explain empty windows under WSL2", async () => {
 	const tempDir = makeTestTempDir("pi-computer-use-wsl2-", onTestFinished);
 	const fakeHelper = path.join(tempDir, "linux-bridge");
+	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
+	const { LINUX_REQUIRED_HELPER_FEATURES } = await import("../src/platform/linux/helper.ts");
 	await fs.writeFile(
 		fakeHelper,
 		`#!/usr/bin/env node
@@ -35,13 +37,12 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   const rootsFile = process.env.PI_TEST_WSL_ROOTS_FILE;
   const roots = rootsFile && require("node:fs").existsSync(rootsFile) ? JSON.parse(require("node:fs").readFileSync(rootsFile, "utf8")) : [];
-  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"], features: ["snapshot-deadline"] } : {};
+  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"], features: ${JSON.stringify(LINUX_REQUIRED_HELPER_FEATURES)} } : {};
   process.stdout.write(JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result }) + "\\n");
 });
 `,
 	);
 	await fs.chmod(fakeHelper, 0o755);
-	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
 	const rootsFile = path.join(tempDir, "roots.json");
 	process.env.PI_TEST_WSL_ROOTS_FILE = rootsFile;
 	const { platformBackendForRuntime, currentPlatformBackend } = await import("../src/platform/index.ts");
