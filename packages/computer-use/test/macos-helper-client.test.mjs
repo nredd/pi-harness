@@ -1,7 +1,8 @@
 // Drives `MacosHelperClient` and the activity-glow connection against `support/fake-helper.mjs`: real
 // unix socket and NDJSON framing, faked `spawn` (ps, open, setup script). No Swift helper runs.
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { getEventListeners } from "node:events";
+import { chmodSync, mkdirSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -388,6 +389,7 @@ describe("diagnostics", () => {
 				parentBundleId: "com.mitchellh.ghostty",
 				parentPath: "/Applications/Ghostty.app",
 				executablePath: "/x/bridge",
+				executableId: "18446744071562067969:1152921500312611962",
 				macOS: "15.1",
 				arch: "arm64",
 				accessibility: true,
@@ -408,6 +410,7 @@ describe("diagnostics", () => {
 			parentBundleId: "com.mitchellh.ghostty",
 			parentPath: "/Applications/Ghostty.app",
 			executablePath: "/x/bridge",
+			executableId: "18446744071562067969:1152921500312611962",
 			os: "15.1",
 			arch: "arm64",
 			accessibility: true,
@@ -428,7 +431,18 @@ describe("diagnostics", () => {
 		assert.deepEqual(diagnostics.invariants, []);
 		assert.equal(diagnostics.parentPid, undefined);
 		assert.equal(diagnostics.accessibility, false);
+		assert.equal("executableId" in diagnostics, false);
 	});
+
+	test.each(["", "01:2", "1:0", "-1:2", "1:2\ninjected", "18446744073709551616:1", "1:18446744073709551616", 42, null])(
+		"drops malformed executableId %j from diagnostics",
+		async (executableId) => {
+			const fake = await fakeOn({ diagnostics: { executableId } });
+			const { MacosHelperClient } = await load({ external: true, fake });
+			const diagnostics = await new MacosHelperClient().diagnosticsCommand();
+			assert.equal(diagnostics.executableId, undefined);
+		},
+	);
 });
 
 test.each([8, 6])("external daemon from another executable with protocol %s is never restarted", async (protocol) => {
@@ -447,9 +461,15 @@ test.each([8, 6])("external daemon from another executable with protocol %s is n
 });
 
 describe("ensureProtocol", () => {
+	function statExecutableId(filePath = executable) {
+		const stats = statSync(filePath, { bigint: true });
+		return `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
+	}
+
 	async function protocolRig({ diagnostics = {}, install = true } = {}) {
 		if (install) installExecutable();
-		const fake = await fakeOn({ diagnostics: { executablePath: executable, ...diagnostics } });
+		const defaultId = install ? { executableId: statExecutableId() } : {};
+		const fake = await fakeOn({ diagnostics: { executablePath: executable, ...defaultId, ...diagnostics } });
 		const spawn = createFakeSpawn({});
 		const mod = await load({ external: false, fake, spawn });
 		return { fake, spawn, ...mod, client: new mod.MacosHelperClient() };
@@ -518,6 +538,72 @@ describe("ensureProtocol", () => {
 		const elsewhere = path.join(tmp, "elsewhere", "bridge");
 		const rig = await protocolRig({ install: false, diagnostics: { executablePath: elsewhere } });
 		await assertRefused(rig, `runs ${elsewhere} (expected ${rig.HELPER_APP_EXECUTABLE_PATH})`);
+	});
+
+	test("refuses a matching-build daemon whose mapped executable predates a replaced binary, then accepts the new binary regardless of timestamps", async () => {
+		const rig = await protocolRig();
+		const oldId = statExecutableId();
+		// Keep the old inode allocated (as a running process mapping it does) while installing the replacement.
+		renameSync(executable, `${executable}.running`);
+		installExecutable();
+		const newId = statExecutableId();
+		assert.notEqual(oldId, newId);
+		await assertRefused(rig, `runs executable ${oldId} (expected ${newId} at ${rig.HELPER_APP_EXECUTABLE_PATH})`);
+		assert.equal(
+			rig.formatExecutableId(-2147483647n, 1152921500312611962n),
+			"18446744071562067969:1152921500312611962",
+		);
+
+		// Even if the binary carries a future timestamp (clock rollback or restored archive), matching dev:ino passes.
+		const future = new Date(Date.now() + 86_400_000);
+		utimesSync(executable, future, future);
+		rig.fake.diagnostics.executableId = newId;
+		assert.equal((await rig.client.ensureProtocol()).executableId, newId);
+	});
+
+	test("refuses a daemon whose executableId differs only in device", async () => {
+		const rig = await protocolRig();
+		const stats = statSync(executable, { bigint: true });
+		const expectedId = statExecutableId();
+		const wrongDevId = `${BigInt.asUintN(64, stats.dev) + 1n}:${BigInt.asUintN(64, stats.ino)}`;
+		rig.fake.diagnostics.executableId = wrongDevId;
+		await assertRefused(
+			rig,
+			`runs executable ${wrongDevId} (expected ${expectedId} at ${rig.HELPER_APP_EXECUTABLE_PATH})`,
+		);
+	});
+
+	test.each([undefined, "", "01:2", "1:0", "bad\ninjected", "18446744073709551616:1"])(
+		"refuses a daemon with missing or invalid executableId %j without echoing untrusted text",
+		async (executableId) => {
+			const rig = await protocolRig({ diagnostics: { executableId } });
+			const expectedId = statExecutableId();
+			await assertRefused(
+				rig,
+				`reports no executable identity (expected ${expectedId} at ${rig.HELPER_APP_EXECUTABLE_PATH})`,
+			);
+			await assert.rejects(rig.client.ensureProtocol(), (error) => {
+				assert.equal(error.message.includes("bad"), false);
+				assert.equal(error.message.includes("injected"), false);
+				return true;
+			});
+		},
+	);
+
+	test.each([
+		["removed", () => rmSync(executable), (exe) => `cannot inspect installed executable ${exe} (ENOENT)`],
+		[
+			"a directory",
+			() => {
+				rmSync(executable);
+				mkdirSync(executable);
+			},
+			(exe) => `installed executable ${exe} is not a regular file`,
+		],
+	])("refuses a resident when the installed executable is %s", async (_label, mutate, expected) => {
+		const rig = await protocolRig();
+		mutate();
+		await assertRefused(rig, expected(rig.HELPER_APP_EXECUTABLE_PATH));
 	});
 });
 
@@ -596,6 +682,122 @@ describe("install, launch and runProcess", () => {
 		},
 		SLOW_MS,
 	);
+
+	// #1235: `open -n` starts a new instance on every call, so concurrent callers must share one launch.
+	describe("concurrent ensureDaemon callers", () => {
+		/**
+		 * A stopped fake; `open` runs each route in turn. Past the routes, the first `open` brings the fake up after
+		 * `delayMs` and later ones are only counted: one startup per rig, settled before the fake stops.
+		 */
+		async function launchRig(routes = [], delayMs = 150) {
+			const fake = await fakeOn();
+			await fake.stop();
+			let timer;
+			let startup;
+			const spawn = createFakeSpawn({
+				open: () => {
+					const route = routes.shift();
+					if (route) return route;
+					timer ??= setTimeout(() => {
+						startup = fake.start();
+						// Surfaced by the cleanup's await; handled here so a failure is not unhandled meanwhile.
+						startup.catch(() => undefined);
+					}, delayMs);
+					return { exitCode: 0 };
+				},
+			});
+			cleanups.push(async () => {
+				clearTimeout(timer);
+				await startup;
+			});
+			const { MacosHelperClient } = await load({ external: false, fake, spawn });
+			const opens = () => spawn.calls.filter(({ command }) => command === "open").length;
+			return { client: new MacosHelperClient(), opens, spawn };
+		}
+
+		test("share one launch while the helper cold-starts", async () => {
+			const { client, opens } = await launchRig();
+			assert.deepEqual(await Promise.all([client.ensureDaemon(), client.ensureDaemon(), client.ensureDaemon()]), [
+				true,
+				true,
+				true,
+			]);
+			assert.equal(opens(), 1);
+		});
+
+		test(
+			"a later caller after a failed start launches afresh",
+			async () => {
+				// The first `open` exits without bringing the helper up, so the probe loop gives up.
+				const { client, opens } = await launchRig([{ exitCode: 0 }]);
+				assert.equal(await client.ensureDaemon(), false);
+				assert.equal(opens(), 1);
+				assert.equal(await client.ensureDaemon(), true, "the failed start is not joined");
+				assert.equal(opens(), 2);
+			},
+			SLOW_MS,
+		);
+
+		test("poll sleeps remove abort listeners", async () => {
+			const { client, opens } = await launchRig([{ exitCode: 0 }]);
+			const controller = new AbortController();
+			const pending = client.ensureDaemon(controller.signal);
+			await vi.waitFor(() => assert.equal(opens(), 1));
+			const shared = client.pendingStart.controller.signal;
+			let most = 0;
+			for (let sample = 0; sample < 15; sample += 1) {
+				most = Math.max(most, getEventListeners(shared, "abort").length);
+				await new Promise((resolve) => setTimeout(resolve, 50));
+			}
+			assert.ok(most <= 1, `at most one listener per probe or sleep, saw ${most}`);
+			controller.abort();
+			await assert.rejects(pending, /Operation aborted\./);
+		});
+
+		test("one caller's abort ends only its own wait", async () => {
+			const { client, opens } = await launchRig([], 300);
+			const controller = new AbortController();
+			const aborted = client.ensureDaemon(controller.signal);
+			const other = client.ensureDaemon();
+			await vi.waitFor(() => assert.equal(opens(), 1));
+			controller.abort();
+			await assert.rejects(aborted, /Operation aborted\./);
+			assert.equal(await other, true);
+			assert.equal(opens(), 1);
+		});
+
+		test("a start every caller abandoned is aborted, and later callers share a fresh one", async () => {
+			const hung = createFakeChild({ hang: true });
+			const { client, opens } = await launchRig([hung], 300);
+			const controller = new AbortController();
+			const abandoned = client.ensureDaemon(controller.signal);
+			await vi.waitFor(() => assert.equal(opens(), 1));
+			controller.abort();
+			await assert.rejects(abandoned, /Operation aborted\./);
+			assert.deepEqual(hung.signals, ["SIGTERM"], "the abandoned launch is killed");
+			// Created while the abandoned start is still settling: it must neither join nor be cleared by that start.
+			const later = client.ensureDaemon();
+			await vi.waitFor(() => assert.equal(opens(), 2));
+			const joined = client.ensureDaemon();
+			assert.deepEqual(await Promise.all([later, joined]), [true, true], "neither inherits the abort");
+			assert.equal(opens(), 2);
+		});
+
+		test("a caller arriving in the same turn as the last abort starts afresh", async () => {
+			const hung = createFakeChild({ hang: true });
+			const { client, opens } = await launchRig([hung]);
+			const controllers = [new AbortController(), new AbortController()];
+			const waits = controllers.map((controller) => client.ensureDaemon(controller.signal));
+			await vi.waitFor(() => assert.equal(opens(), 1));
+			// No await between the aborts and the newcomer: the start must already count as abandoned.
+			for (const controller of controllers) controller.abort();
+			const fresh = client.ensureDaemon();
+			assert.deepEqual(hung.signals, ["SIGTERM"], "the abandoned launch is killed");
+			for (const wait of waits) await assert.rejects(wait, /Operation aborted\./);
+			assert.equal(await fresh, true);
+			assert.equal(opens(), 2);
+		});
+	});
 
 	describe("runProcess", () => {
 		async function runner(routes) {

@@ -109,6 +109,7 @@ import { toFiniteNumber, toOptionalBoolean } from "./platform/coerce.ts";
 import { currentPlatformBackend } from "./platform/index.ts";
 import { LINUX_X11_CHECKED } from "./platform/linux/backend.ts";
 import type {
+	BrowserAppIdentity,
 	FramePoints,
 	PlatformFrontmostResult as FrontmostResult,
 	HelperActPerformed,
@@ -437,6 +438,13 @@ const CURRENT_TARGET_GONE_ERROR =
 
 const COMMAND_TIMEOUT_MS = 15_000;
 const LOOK_TIMEOUT_MS = 33_000;
+/**
+ * Per-character transport budget for `act_ui` text, shared by the serial and batch paths: 25 ms for the
+ * helper's 8 ms key pacing and posting, plus 30 ms for the macOS AX key-focus probe a key-down may run.
+ * Measured (#1375): a 100 ms-bounded AX round trip to TextEdit while it typed into a 630K-character
+ * document at that pacing averaged 15-22 ms per key over three 2000-key runs (p90 23-58 ms).
+ */
+const TEXT_MS_PER_CHARACTER = 55;
 
 const ACTION_SETTLE_MS = 280;
 
@@ -470,6 +478,7 @@ const savedStates = new SavedStates();
 /** Test seam: lets scripts run bridge internals inside an operation state. */
 export const testing = {
 	assertBrowserTransactionAction,
+	TEXT_MS_PER_CHARACTER,
 	savedState: (stateId: string) => savedStates.get(stateId),
 	storedRootRef: (ref: string) => runtimeState.windowRefs.get(ref),
 	runInOperation: <T>(fn: () => T, state: OperationState = {}): T => savedStates.operations.run(state, fn),
@@ -700,7 +709,7 @@ function imageFallbackReason(
 			message: "Most outline nodes are unlabeled, so the look image is attached for context.",
 		};
 	}
-	if (tool === "wait" && currentPlatformBackend.isBrowserApp(result.target.appName, result.target.bundleId)) {
+	if (tool === "wait" && currentPlatformBackend.isBrowserApp(result.target)) {
 		return {
 			reason: "browser_wait_verification",
 			message: "Browser content may have changed visually during wait, so an image is attached for fallback.",
@@ -805,8 +814,8 @@ async function getFrontmost(signal?: AbortSignal): Promise<FrontmostResult> {
 	return await currentPlatformBackend.getFrontmost(signal);
 }
 
-function assertBrowserUseAllowed(target: { appName: string; bundleId?: string }): void {
-	if (!isBrowserUseEnabled() && currentPlatformBackend.isBrowserApp(target.appName, target.bundleId)) {
+function assertBrowserUseAllowed(target: BrowserAppIdentity): void {
+	if (!isBrowserUseEnabled() && currentPlatformBackend.isBrowserApp(target)) {
 		throw new Error(
 			`Browser use is disabled by pi-computer-use config, so '${target.appName}' cannot be controlled. Enable browser_use in ~/.pi/agent/extensions/pi-computer-use.json or .pi/computer-use.json to allow browser windows.`,
 		);
@@ -1233,7 +1242,7 @@ async function resolveFrontmostTarget(signal?: AbortSignal): Promise<ResolvedTar
 		throw new Error("No frontmost controllable root was found. Open an app window and call observe_ui again.");
 	}
 
-	if (currentPlatformBackend.isBrowserApp(app.appName, app.bundleId)) {
+	if (currentPlatformBackend.isBrowserApp(app)) {
 		assertBrowserUseAllowed(app);
 	}
 
@@ -1458,7 +1467,7 @@ async function buildToolResult(
 	// Console piggyback: when a CDP connection is active for this browser
 	// window, surface console output collected since the last tool result.
 	let consoleText = "";
-	if (currentPlatformBackend.isChromeFamilyApp(result.target.appName, result.target.bundleId)) {
+	if (currentPlatformBackend.isChromeFamilyApp(result.target)) {
 		const tab = await cdpTabForWindow(result.target.windowTitle, result.target.framePoints);
 		const entries = tab?.drainConsole() ?? [];
 		if (entries.length > 0) {
@@ -1548,7 +1557,7 @@ async function helperAct(
 		if (failure?.code !== "timeout") throw error;
 		return { outcome: "unknown", error: { code: "timeout", message: failure.message } };
 	};
-	const textTimeout = "text" in action.params ? action.params.text.length * 25 + 4_000 : COMMAND_TIMEOUT_MS;
+	const textTimeout = "text" in action.params ? action.params.text.length * TEXT_MS_PER_CHARACTER + 4_000 : COMMAND_TIMEOUT_MS;
 	const timeoutMs = Math.max(COMMAND_TIMEOUT_MS, textTimeout);
 	// Only foreground delivery posts real cursor/keyboard events; it alone takes the desktop lock shared with
 	// desktop_input / desktop_screenshot, held to the end of the act_ui transaction once taken.
@@ -1688,7 +1697,7 @@ function windowDetails(
 		subrole: window.subrole,
 		pairing: platformRootPairing(window),
 		zOrder: window.zOrder,
-		browserUseAllowed: config.browser_use || !currentPlatformBackend.isBrowserApp(app.appName, app.bundleId),
+		browserUseAllowed: config.browser_use || !currentPlatformBackend.isBrowserApp(storedRef),
 		blocked: blockReason !== undefined,
 		...(typeof blockReason === "object" ? blockReason : {}),
 		...(window.instanceUnavailable ? { instanceUnavailable: true as const } : {}),
@@ -2738,7 +2747,7 @@ async function dispatchUiTransaction(
 		try {
 			result = await currentPlatformBackend.actBatch(requests, {
 				signal,
-				timeoutMs: Math.max(COMMAND_TIMEOUT_MS, textLength * 25 + 6_000),
+				timeoutMs: Math.max(COMMAND_TIMEOUT_MS, textLength * TEXT_MS_PER_CHARACTER + 6_000),
 			});
 		} catch (error) {
 			// Any step may have run, so no step index is known: the whole batch is unknown.

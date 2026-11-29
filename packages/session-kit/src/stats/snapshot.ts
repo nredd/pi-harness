@@ -357,6 +357,25 @@ async function privateOutboxes(dir: string): Promise<void> {
 		);
 	if ((info.mode & 0o777) !== 0o700) await chmod(dir, 0o700);
 }
+/**
+ * The last publication instant this outbox key recorded, beside its bookkeeping and never synced, so a
+ * corrupt, denied or missing `manifest.json` still has the recorded watermark to follow. A separate file,
+ * because older kits refuse any extra bookkeeping field.
+ */
+const watermarkFile = (statePath: string): string => statePath.replace(/\.json$/, ".published.json");
+/**
+ * The recorded watermark, `0` when there is none. A read or validation failure supplies no bound (the
+ * manifest alone bounds `exportedAt`), though publishing still requires replacing this file atomically.
+ */
+async function recordedWatermark(path: string): Promise<number> {
+	try {
+		const value = await jsonFile(path);
+		exact(value, ["version", "exportedAt"]);
+		return value.version === 1 && count(value.exportedAt) && value.exportedAt <= LAST_ISO_MS ? value.exportedAt : 0;
+	} catch {
+		return 0;
+	}
+}
 /** Written 0600 through an atomic rename into the directory `privateOutboxes` checked. */
 async function recordOutbox(path: string, state: OutboxState): Promise<void> {
 	await atomicJson(path, { version: 1, ...state });
@@ -1627,7 +1646,7 @@ async function withExportLock<T extends { warnings?: string[] }>(
 			if (cause.code === "ENOENT") return undefined;
 			throw Object.assign(
 				new Error(
-					`Export lock exists at ${JSON.stringify(lock)} but could not be inspected (${cause.code}); verify no export is running before removing the lock directory`,
+					`Export lock exists at ${JSON.stringify(lock)} but could not be inspected (${cause.code}); verify no export, restore or cleanup is running before removing the lock directory`,
 					{ cause },
 				),
 				{ code: cause.code, path: lock },
@@ -1637,8 +1656,8 @@ async function withExportLock<T extends { warnings?: string[] }>(
 		const details = `${JSON.stringify(lock)} (age ${age === undefined ? "unknown" : `${age}s`})`;
 		const message =
 			age !== undefined && age >= 3600
-				? `Suspected stale export lock ${details}; verify no export is running before removing the lock directory, then retry`
-				: `Export lock is held at ${details}; retry after the other export finishes. If this persists, verify no export is running before removing the lock directory`;
+				? `Suspected stale export lock ${details}; verify no export, restore or cleanup is running before removing the lock directory, then retry`
+				: `Export lock is held at ${details}; retry after the other operation finishes. If this persists, verify no export, restore or cleanup is running before removing the lock directory`;
 		throw Object.assign(new Error(message, { cause: error }), { code: error.code, path: lock });
 	});
 	let outcome: { ok: true; result: T } | { ok: false; error: unknown };
@@ -1650,7 +1669,7 @@ async function withExportLock<T extends { warnings?: string[] }>(
 	try {
 		await rmdir(lock);
 	} catch (unlockError) {
-		const warning = `could not release export lock ${JSON.stringify(lock)}; check permissions and remove it only after verifying no export is running`;
+		const warning = `could not release export lock ${JSON.stringify(lock)}; check permissions and remove it only after verifying no export, restore or cleanup is running`;
 		// Never turn an already-visible publish into a failure, nor hide the primary publication error.
 		// A refusal keeps its code: the unlock failure is a secondary diagnostic, never a retryable cause.
 		if (!outcome.ok && outcome.error instanceof ExportRefusal)
@@ -1678,30 +1697,42 @@ async function publishStats(
 	// The wall clock is read once, first, so the manifest read cannot move it.
 	const now = Date.now();
 	const loadedPrevious = await loadPrevious(snapshotDir);
-	// The publication instant is monotonic over the readable manifest: strictly after the last published
-	// export, even when this clock is behind it, so viewers holding the published snapshot accept this one
-	// as newer. Without a readable manifest there is nothing to follow.
-	const publishedAt =
+	// Bookkeeping is per outbox and written only under its lock: another outbox's export cannot record
+	// stale recovery state over this one's. Its directory is checked before the watermark beside it is read.
+	const statePath = await outboxStateFile(dir, snapshotDir);
+	await privateOutboxes(dirname(statePath));
+	const watermarkPath = watermarkFile(statePath);
+	// The publication instant is monotonic over the readable manifest and what this outbox's watermark
+	// actually recorded: strictly after the later of the two, even when this clock is behind it. Older kits
+	// neither read nor advance the watermark, so a later export by one is reflected only in `manifest.json`.
+	const manifestAt =
 		loadedPrevious === null || loadedPrevious === "unreadable"
 			? 0
 			: "damaged" in loadedPrevious
 				? (loadedPrevious.exportedAt ?? 0)
 				: loadedPrevious.manifest.exportedAt;
-	const exportedAt = Math.max(now, publishedAt + 1);
+	const recordedAt = await recordedWatermark(watermarkPath);
+	const publicationBoundAt = Math.max(manifestAt, recordedAt);
+	const exportedAt = Math.max(now, publicationBoundAt + 1);
 	// A watermark that is implausibly far ahead would misdate everything sealed after it, and one past year
 	// 9999 has no `YYYY-MM` month that sorts after the sealed ones: refuse, replacement included, with no
 	// cache or publication writes. This runs under the outbox lock `exportStats` holds; its release after
 	// the refusal is best effort and can fail. Within
 	// years 0000-9999 a later instant never seals an earlier month.
-	if (publishedAt - now > MAX_CLOCK_LEAD_MS || exportedAt > LAST_ISO_MS)
+	if (publicationBoundAt - now > MAX_CLOCK_LEAD_MS || exportedAt > LAST_ISO_MS) {
+		const [boundLabel, boundPath] =
+			recordedAt > manifestAt
+				? ["Recorded usage publication watermark", watermarkPath]
+				: ["Published usage manifest", join(snapshotDir, "manifest.json")];
 		throw new ExportRefusal(
 			"watermark-ahead",
-			`Published usage manifest exportedAt (${new Date(publishedAt).toISOString()}) is more than 366 days ahead ` +
+			`${boundLabel} exportedAt (${new Date(publicationBoundAt).toISOString()}) is more than 366 days ahead ` +
 				`of this clock (${new Date(now).toISOString()}) or leaves no instant before year 10000 to publish after ` +
-				`it (${JSON.stringify(join(snapshotDir, "manifest.json"))}); there is no supported in-place repair ` +
+				`it (${JSON.stringify(boundPath)}); there is no supported in-place repair ` +
 				"(https://github.com/nredd/pi-harness/issues/1327): back up this outbox and publish into a fresh one. " +
 				"--replace-harnesses does not bypass this",
 		);
+	}
 	// Every manifest seals exactly the months before its `exportedAt` month: that is the only record of what
 	// was sealed. Publishing in a later month than this clock's would seal months it has not left, and a
 	// later export could not tell them from months a clock-ahead export sealed: refuse (no cache or
@@ -1711,24 +1742,21 @@ async function publishStats(
 	if (!options.replaceHarnesses && monthOf(exportedAt) > monthOf(now))
 		throw new Error(
 			`Clock (${new Date(now).toISOString()}) is in an earlier month than the next export after the last ` +
-				`published one (${new Date(publishedAt).toISOString()}); publishing would seal months this clock has ` +
+				`published one (${new Date(publicationBoundAt).toISOString()}); publishing would seal months this clock has ` +
 				`not left. Fix the clock or wait until ${monthOf(exportedAt)}, or pass --replace-harnesses to publish ` +
 				"without published history absent from this scan",
 		);
 	// Checked after the watermark, so damage never hides a refusal --replace-harnesses cannot bypass.
 	const previous = intactPrevious(loadedPrevious, options.replaceHarnesses === true);
 	// Exporting twice within one millisecond is not a clock problem; only a clock behind it is reported.
+	// The established diagnostic wording stays stable when `publicationBoundAt` comes from `.published.json`.
 	const clockWarning =
-		now < publishedAt
+		now < publicationBoundAt
 			? [
 					`clock is behind the last published export (${new Date(now).toISOString()} < ` +
-						`${new Date(publishedAt).toISOString()}); published at ${new Date(exportedAt).toISOString()} instead`,
+						`${new Date(publicationBoundAt).toISOString()}); published at ${new Date(exportedAt).toISOString()} instead`,
 				]
 			: [];
-	// Bookkeeping is per outbox and written only under its lock: another outbox's export cannot record
-	// stale recovery state over this one's.
-	const statePath = await outboxStateFile(dir, snapshotDir);
-	await privateOutboxes(dirname(statePath));
 	const own = await ownOutbox(statePath);
 	// A missing manifest is a first export only if nothing says this outbox published before. Otherwise
 	// publishing the scan would replace its sealed history and prune the shards that hold it.
@@ -1745,9 +1773,11 @@ async function publishStats(
 				"before (its bookkeeping or shard files remain); restore manifest.json from the sync checkout, " +
 				"or pass --replace-harnesses to publish without that history",
 		);
-	// Nothing records the last published instant but the manifest, so without it there is no watermark to
-	// follow: publish by the wall clock rather than guess one, and say so.
-	const unbounded = unboundedBy(loadedPrevious, publishedBefore);
+	// Without the manifest and any recorded watermark (deleted, or the checkout moved and so rekeyed) there
+	// is no watermark to follow: publish by the wall clock rather than guess one, and say so. An older kit
+	// that published after a recorded watermark leaves that earlier watermark valid, so this warning does
+	// not fire even when `manifest.json` is lost or restored to the earlier export.
+	const unbounded = recordedAt > 0 ? undefined : unboundedBy(loadedPrevious, publishedBefore);
 	const unboundedWarning =
 		unbounded === undefined
 			? []
@@ -2007,6 +2037,12 @@ async function publishStats(
 	}
 	validateSnapshot({ manifest: snapshot.manifest, shards: publishedShards });
 	validateManifest(snapshot.manifest);
+	// Written before any shard or manifest write so this publication cannot complete without recording its own
+	// `exportedAt` first; failing to write it fails the export with nothing published. Tradeoff: a later failed
+	// shard write or manifest rename leaves this unpublished `exportedAt` recorded, bounding later exports (and
+	// refusing with the later-month check or `watermark-ahead` if this run's clock had jumped forward and was
+	// then corrected).
+	await atomicJson(watermarkPath, { version: 1, exportedAt });
 	for (const { file, bytes } of writes) {
 		// Valid content-addressed bytes are immutable; repair an existing corrupt file atomically.
 		try {
@@ -2153,6 +2189,14 @@ async function keptReason(
 	return covered(shard as CompactShard) ? undefined : "not covered";
 }
 
+/** `lstat(path)`, or `undefined` when `path` is absent (`ENOENT`); other errors pass through. */
+async function statIfPresent(path: string) {
+	return lstat(path).catch((error: NodeJS.ErrnoException) => {
+		if (error.code === "ENOENT") return undefined;
+		throw error;
+	});
+}
+
 /**
  * Explicit, recovery-only cleanup of frozen shard files; no export ever runs it. Under the outbox's export lock,
  * and only when its active v3 manifest and every shard it references authenticate and its own bookkeeping records
@@ -2160,9 +2204,10 @@ async function keptReason(
  * authenticates as this machine's v3 shard and the active snapshot holds every row of it. Everything else stays
  * frozen, with a reason. Every candidate stays in the recovery set until its unlink succeeds; the set shrinks
  * once, after the unlinks, so a crash or failed bookkeeping write leaves only stale names of absent files, which
- * are harmless, never an unprotected frozen file. Right before each unlink the manifest is authenticated and
- * reread and the file authenticated again; on any change cleanup stops. That recheck only narrows the window for
- * writers that skip the export lock (a manual restore into the outbox): they must be quiescent while cleanup runs.
+ * are harmless, never an unprotected frozen file. Stage checkouts or backups outside the outbox and restore them
+ * through `restoreSnapshot`, which holds the same export lock and gives cleanup real exclusion without outbox
+ * quiescence; right before each unlink the manifest is also authenticated and reread and the file authenticated
+ * again, narrowing the window against any external writer that modifies the outbox outside the lock.
  */
 export async function cleanRecovery(dir: string, output: string): Promise<CleanupResult> {
 	const identity = await machineIdentity(dir);
@@ -2171,10 +2216,7 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 	const refused = (code: RefusalCode, why: string): ExportRefusal =>
 		new ExportRefusal(code, `Recovery cleanup refused: ${why}; nothing was removed`);
 	// Only absence is "no outbox"; any other error (EACCES, EIO) is the operator's to fix, so it surfaces as is.
-	const outbox = await lstat(snapshotDir).catch((error: NodeJS.ErrnoException) => {
-		if (error.code === "ENOENT") return undefined;
-		throw error;
-	});
+	const outbox = await statIfPresent(snapshotDir);
 	if (!outbox?.isDirectory())
 		throw refused("recovery-outbox-missing", `no outbox for this machine at ${JSON.stringify(snapshotDir)}`);
 	/** `loaded` when it authenticates as this machine's v3 snapshot. */
@@ -2282,6 +2324,115 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 			kept,
 			...(warnings.length ? { warnings } : {}),
 		};
+	});
+}
+
+/** What an explicit locked outbox restore wrote or repaired. */
+export interface RestoreResult {
+	machineId: string;
+	snapshotDir: string;
+	exportedAt: number;
+	/** Shard files and `manifest.json` written or repaired in `snapshotDir`, shards first and `manifest.json` last. */
+	restored: string[];
+	warnings?: string[];
+}
+
+/**
+ * Whether `path` is already a readable regular file (never a symlink) of `expected.length` bytes holding `expected`.
+ * Size is checked before reading so an oversized damaged destination is replaced without loading it into memory;
+ * only absence (`ENOENT`) or permission denial (`EACCES`/`EPERM`) triggers replacement, while unexpected I/O throws.
+ */
+async function sameRegularFile(path: string, expected: Buffer): Promise<boolean> {
+	try {
+		const info = await lstat(path);
+		return info.isFile() && info.size === expected.length && (await readFile(path)).equals(expected);
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		if (code === "ENOENT" || code === "EACCES" || code === "EPERM") return false;
+		throw error;
+	}
+}
+
+/**
+ * Restore this machine's manifest and/or referenced shards from `input` into `<output>/machines/<machineId>` under
+ * the outbox's `.export.lock`, giving `exportStats` and `cleanRecovery` real mutual exclusion against restores.
+ * `input` may be a sync root (`<input>/machines/<machineId>`) or a direct machine snapshot directory (`<input>`).
+ * Refuses to replace a readable newer manifest for this machine, even when its shards are damaged.
+ * Authenticates all referenced shards within a 128 MiB cumulative expansion budget and separately bounds
+ * retained source wire bytes to 128 MiB (`wireBudget` can lower that limit). Validates the whole snapshot
+ * before publishing missing, damaged, denied or symlinked shards atomically, then `manifest.json` last,
+ * without pruning or changing outbox bookkeeping. Locking may create an empty target directory on failure.
+ */
+export async function restoreSnapshot(
+	dir: string,
+	input: string,
+	output: string,
+	wireBudget = MAX_BYTES,
+): Promise<RestoreResult> {
+	const identity = await machineIdentity(dir);
+	const snapshotDir = join(output, "machines", identity.machineId);
+	return withExportLock<RestoreResult>(snapshotDir, async () => {
+		if (!(await lstat(input)).isDirectory())
+			throw new Error(`Restore source ${JSON.stringify(input)} is not a directory`);
+		const nested = join(input, "machines", identity.machineId);
+		const nestedStat = await statIfPresent(nested);
+		if (nestedStat && !nestedStat.isDirectory())
+			throw new Error(`Restore source ${JSON.stringify(nested)} is not a directory`);
+		const sourceDir = nestedStat ? nested : input;
+		if ((await realpath(sourceDir)) === (await realpath(snapshotDir)))
+			throw new Error(`Restore source ${JSON.stringify(sourceDir)} is the target outbox`);
+		const sourceManifest = await statIfPresent(join(sourceDir, "manifest.json"));
+		const manifestBase = sourceManifest ? sourceDir : snapshotDir;
+		const manifest = validateManifest(await jsonFile(join(manifestBase, "manifest.json")));
+		if (manifest.machineId !== identity.machineId)
+			throw new Error(
+				`Restore manifest machineId (${manifest.machineId}) does not match this installation (${identity.machineId})`,
+			);
+		if (sourceManifest) {
+			const current = await jsonFile(join(snapshotDir, "manifest.json"))
+				.then(validateManifest)
+				.catch((error: unknown) => {
+					const code = (error as NodeJS.ErrnoException).code;
+					// Missing, damaged or permission-denied manifests are repairable; ambiguous I/O is not.
+					if (readFailure(error) && code !== "EACCES" && code !== "EPERM") throw error;
+					return undefined;
+				});
+			if (current?.machineId === identity.machineId && current.exportedAt > manifest.exportedAt)
+				throw new Error("Restore refused: the outbox has a newer manifest for this machine; use a current backup");
+		}
+		const shards: Shard[] = [];
+		const fromSource: { file: string; bytes: Buffer }[] = [];
+		let remaining = MAX_BYTES;
+		let remainingWire = Math.min(wireBudget, MAX_BYTES);
+		for (const ref of manifest.shards) {
+			const inSource = await statIfPresent(join(sourceDir, ref.file));
+			if (inSource) {
+				if (!(ref.bytes <= remainingWire))
+					throw new Error(`Restore exceeds retained wire byte budget (from ${ref.file})`);
+				remainingWire -= ref.bytes;
+			}
+			const read = await readShard(inSource ? sourceDir : snapshotDir, manifest, ref, remaining);
+			remaining -= read.expandedBytes;
+			shards.push(read.shard);
+			if (inSource) fromSource.push({ file: ref.file, bytes: read.bytes });
+		}
+		if (!sourceManifest && fromSource.length === 0)
+			throw new Error(
+				`Restore source ${JSON.stringify(sourceDir)} contains neither manifest.json nor any referenced shard`,
+			);
+		validateSnapshot({ manifest, shards });
+		const restored: string[] = [];
+		for (const { file, bytes } of [
+			...fromSource,
+			{ file: "manifest.json", bytes: Buffer.from(JSON.stringify(manifest)) },
+		]) {
+			const target = join(snapshotDir, file);
+			if (!(await sameRegularFile(target, bytes))) {
+				await atomicContents(target, bytes);
+				restored.push(file);
+			}
+		}
+		return { machineId: identity.machineId, snapshotDir, exportedAt: manifest.exportedAt, restored };
 	});
 }
 
