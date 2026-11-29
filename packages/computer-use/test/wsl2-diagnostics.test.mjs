@@ -35,7 +35,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   const rootsFile = process.env.PI_TEST_WSL_ROOTS_FILE;
   const roots = rootsFile && require("node:fs").existsSync(rootsFile) ? JSON.parse(require("node:fs").readFileSync(rootsFile, "utf8")) : [];
-  const result = request.cmd === "listRoots" ? { roots } : {};
+  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"], features: ["snapshot-deadline"] } : {};
   process.stdout.write(JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result }) + "\\n");
 });
 `,
@@ -45,12 +45,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 	const rootsFile = path.join(tempDir, "roots.json");
 	process.env.PI_TEST_WSL_ROOTS_FILE = rootsFile;
 	const { platformBackendForRuntime, currentPlatformBackend } = await import("../src/platform/index.ts");
-	const { linuxHelper } = await import("../src/platform/linux/helper.ts");
 	const { wslProbe } = await import("../src/platform/linux/wsl.ts");
 	const { executeFind } = await import("../src/bridge.ts");
 	const realProbe = { ...wslProbe };
 	try {
-		linuxHelper.installChecked = true;
 		const linux = platformBackendForRuntime("linux");
 
 		Object.assign(wslProbe, {

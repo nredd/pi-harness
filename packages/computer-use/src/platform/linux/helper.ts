@@ -34,7 +34,8 @@ export const HELPER_STDERR_LIMIT_BYTES = 8_192;
  * backstop, so only a helper that cannot be reaped runs it out.
  */
 export const DISCARDED_EXIT_WAIT_MS = HELPER_TERMINATE_GRACE_MS + 1_000;
-const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${SETUP_HELPER_SCRIPT} --platform linux\` once outside Pi (a cold cargo build can exceed the ${HELPER_SETUP_TIMEOUT_MS / 1000}s in-session setup limit), then restart Pi.`;
+const QUOTED_SETUP_HELPER_SCRIPT = `'${SETUP_HELPER_SCRIPT.replace(/'/g, `'\\''`)}'`;
+const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SETUP_HELPER_SCRIPT} --platform linux\` once outside Pi (a cold cargo build can exceed the ${HELPER_SETUP_TIMEOUT_MS / 1000}s in-session setup limit), then restart Pi.`;
 
 export const LINUX_HELPER_PROTOCOL_VERSION = 11;
 /**
@@ -195,7 +196,7 @@ export function assertLinuxHelperFeatures(diagnostics: PlatformDiagnostics): voi
 	const missing = LINUX_REQUIRED_HELPER_FEATURES.filter((feature) => !reported.has(feature));
 	if (missing.length > 0) {
 		throw new Error(
-			`Linux helper lacks required features: ${missing.join(", ")}. Rebuild it with \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${SETUP_HELPER_SCRIPT} --platform linux\`. Setup installs a prebuilt before building from source: if \`${LINUX_PREBUILT_PATH}\` exists, remove it or rebuild it with \`npm run build:linux\`, or setup reinstalls the same stale helper.`,
+			`Linux helper lacks required features: ${missing.join(", ")}. Rebuild it with \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SETUP_HELPER_SCRIPT} --platform linux\`. Setup installs a prebuilt before building from source: if \`${LINUX_PREBUILT_PATH}\` exists, remove it or rebuild it with \`npm run build:linux\`, or setup reinstalls the same stale helper.`,
 		);
 	}
 }
@@ -234,7 +235,6 @@ export class LinuxHelperClient {
 	private installChecked = false;
 	private installPromise?: Promise<void>;
 	private child?: ChildProcessWithoutNullStreams;
-	private processPromise?: Promise<ChildProcessWithoutNullStreams>;
 	/** Set by `dispose()`, which is terminal: nothing may probe, set up, spawn or assign `child` afterwards. */
 	private disposed = false;
 	private setupAbort?: AbortController;
@@ -361,7 +361,7 @@ export class LinuxHelperClient {
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (this.installChecked && (await isExecutable(this.helperPath))) {
 			if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
-			return;
+			if (this.child && this.child.exitCode === null && !this.child.killed) return;
 		}
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (!this.installPromise) {
@@ -459,16 +459,8 @@ export class LinuxHelperClient {
 
 	private async process(signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {
 		await this.ensureInstalled(signal);
-		if (this.processPromise) return await waitForShared(this.processPromise, signal);
 		if (this.child && this.child.exitCode === null && !this.child.killed) return this.child;
-		const processPromise = this.startProcess();
-		this.processPromise = processPromise;
-		// Single-flight: the guard above means no other start can replace `processPromise` before this one settles.
-		const clear = () => {
-			this.processPromise = undefined;
-		};
-		processPromise.then(clear, clear);
-		return await waitForShared(processPromise, signal);
+		throw new Error("Linux helper exited during validation.");
 	}
 
 	private async startProcess(): Promise<ChildProcessWithoutNullStreams> {
@@ -571,7 +563,10 @@ export class LinuxHelperClient {
 		if (physical && this.predecessor) await waitForShared(this.predecessor, signal);
 		for (;;) {
 			this.refuseUnsafe(physical);
-			const child = await this.process(signal);
+			const child = await this.process(signal).catch((error: unknown) => {
+				this.refuseUnsafe(physical);
+				throw error;
+			});
 			// ...and so does one aborted while the install check or helper start was in flight.
 			throwIfAborted(signal);
 			// A discarded helper may still exit owing releases: learn its status before sending physical input.

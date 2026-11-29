@@ -687,6 +687,26 @@ describe("Linux helper client", () => {
 		assert.equal(engine.requests.filter((request) => request.cmd === "diagnostics").length, 1);
 	});
 
+	test("revalidates a respawned Linux helper", async () => {
+		install();
+		const fresh = linuxEngine({ look: ok("fresh") });
+		const stale = linuxEngine({
+			diagnostics: ok({ protocolVersion: 11, architectureVersion: 1, invariants: REQUIRED_INVARIANTS }),
+		});
+		const { client, children, setups } = await linux({
+			setup: { exitCode: 1 },
+			helper: (list) => realisticChild(list, { engine: list.length === 0 ? fresh : stale }),
+		});
+		assert.equal(await client.command("look"), "fresh");
+		children[0].exit(0);
+		await assert.rejects(client.command("look"), /lacks required features/);
+		assert.deepEqual(
+			stale.requests.map(({ cmd }) => cmd),
+			["diagnostics"],
+		);
+		assert.equal(setups.length, 1);
+	});
+
 	test("a checked helper that vanishes is reinstalled; concurrent installs share the setup", async () => {
 		const engine = linuxEngine({ look: ok(1) });
 		const { client, spawn } = await linux({ setup: installing, helper: (list) => realisticChild(list, { engine }) });
@@ -755,8 +775,8 @@ describe("Linux helper client", () => {
 				error.message,
 				new RegExp(
 					`failed validation: Linux helper lacks required features: ${LINUX_REQUIRED_HELPER_FEATURES.join(", ")}\\. ` +
-						"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node \\S*setup-helper\\.mjs --platform linux`\\. " +
-						`Setup installs a prebuilt before building from source: if \`\\S*prebuilt[\\\\/]linux[\\\\/]${process.arch}[\\\\/]linux-bridge\` exists, ` +
+						"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node '[^']*setup-helper\\.mjs' --platform linux`\\. " +
+						`Setup installs a prebuilt before building from source: if \`[^\`]*prebuilt[\\\\/]linux[\\\\/]${process.arch}[\\\\/]linux-bridge\` exists, ` +
 						"remove it or rebuild it with `npm run build:linux`, or setup reinstalls the same stale helper\\. " +
 						"Re-run setup or delete it\\.$",
 				),
@@ -826,7 +846,7 @@ describe("Linux helper client", () => {
 		const { client, setups } = await linux({ setup: { hang: true }, helper: {} });
 		const outcome = assert.rejects(
 			client.ensureInstalled(),
-			/Command timed out after 60000ms: .*\nRun `PI_COMPUTER_USE_ALLOW_BUILD=1 node .*setup-helper\.mjs --platform linux` once outside Pi/s,
+			/Command timed out after 60000ms: .*\nRun `PI_COMPUTER_USE_ALLOW_BUILD=1 node '[^']*setup-helper\.mjs' --platform linux` once outside Pi/s,
 		);
 		await vi.waitFor(() => assert.equal(setups.length, 1), { interval: 1 });
 		await vi.advanceTimersByTimeAsync(60_000);
