@@ -3670,7 +3670,7 @@ mod tests {
                             role: "label",
                             children: &[],
                             has_text: true,
-                            parent: None,
+                            parent: Some((":1.42", "/window")),
                         },
                     )?
                     .serve_at("/foreign", foreign_text.clone())
