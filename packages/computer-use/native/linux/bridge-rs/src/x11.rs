@@ -394,19 +394,37 @@ fn focus_with_journal<S: InputSink, P>(
     let input = open()?;
     input.settle()?;
     input.check_journal_for_effect()?;
-    activate_unless_cancelled(state, deadline, prepare, send)
+    activate_checked(
+        state,
+        deadline,
+        prepare,
+        || input.check_journal_for_effect(),
+        send,
+    )
 }
 
 /// Run the blocking preparation for an EWMH activation request, e.g. X11 connection
 /// setup and the atom lookup, then send it with `send` unless shutdown began or `deadline`
 /// passed in the meantime: admission before `prepare` does not cover a request sent after it.
+#[cfg(test)]
 fn activate_unless_cancelled<P>(
     state: &InputState,
     deadline: Option<Instant>,
     prepare: impl FnOnce() -> Result<P, ProtocolError>,
     send: impl FnOnce(P) -> Result<(), ProtocolError>,
 ) -> Result<(), ProtocolError> {
+    activate_checked(state, deadline, prepare, || Ok(()), send)
+}
+
+fn activate_checked<P>(
+    state: &InputState,
+    deadline: Option<Instant>,
+    prepare: impl FnOnce() -> Result<P, ProtocolError>,
+    check: impl FnOnce() -> Result<(), ProtocolError>,
+    send: impl FnOnce(P) -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
     let prepared = prepare()?;
+    check()?;
     if state.is_cancelled() {
         return Err(err(
             "Helper is shutting down; the focus request was not sent",
@@ -1216,6 +1234,7 @@ impl Input<XtestSink> {
             policy,
             &input.state,
             input.deadline,
+            || input.check_journal_for_effect(),
         )?;
         Ok(input)
     }
@@ -1309,7 +1328,7 @@ impl<S: InputSink> Input<S> {
         }
     }
     /// Store the full snapshot outside the state mutex so shutdown can still report
-    /// held inputs if the filesystem stalls. Override one entry before a release.
+    /// held inputs if the filesystem stalls.
     fn journal_update_pending(&self) {
         if self.state.journal_failed.load(Ordering::SeqCst) {
             return;
@@ -1326,9 +1345,9 @@ impl<S: InputSink> Input<S> {
     fn update_owing(&self, update: impl FnOnce(&InputState)) -> Result<(), ProtocolError> {
         self.journal_update_pending();
         update(&self.state);
-        self.sync_journal(None)
+        self.sync_journal()
     }
-    fn sync_journal(&self, unknown: Option<Owed>) -> Result<(), ProtocolError> {
+    fn sync_journal(&self) -> Result<(), ProtocolError> {
         if self.state.journal_failed.load(Ordering::SeqCst) {
             return Err(journal_error(
                 self.state
@@ -1340,7 +1359,7 @@ impl<S: InputSink> Input<S> {
         let Some((journal, binding)) = active.as_mut() else {
             return Ok(());
         };
-        let mut releases = {
+        let releases = {
             let owing = self.state.owing();
             owing
                 .debt
@@ -1350,13 +1369,6 @@ impl<S: InputSink> Input<S> {
                 .map(Owed::unknown)
                 .collect::<Vec<_>>()
         };
-        if let Some(unknown) = unknown {
-            for entry in &mut releases {
-                if entry.same_input(unknown) {
-                    *entry = unknown.unknown();
-                }
-            }
-        }
         let result = journal.sync(binding, releases).map_err(|cause| {
             if journal.releases().is_empty() {
                 journal_error(cause)
@@ -1383,7 +1395,7 @@ impl<S: InputSink> Input<S> {
         if already_unknown {
             Ok(())
         } else {
-            self.sync_journal(Some(owed))
+            self.sync_journal()
         }
     }
     fn mark_held_unknown(&self, owed: Owed) {
@@ -1454,7 +1466,7 @@ impl<S: InputSink> Input<S> {
                 .as_ref()
                 .is_some_and(|(journal, _)| !journal.releases().is_empty())
         {
-            self.sync_journal(None)?;
+            self.sync_journal()?;
         }
         let mut failure = None;
         for owed in pending.into_iter().rev() {
@@ -1638,6 +1650,10 @@ impl<S: InputSink> Input<S> {
     /// recheck the live target. Runs before every unit.
     fn admit(&self) -> Result<(), ProtocolError> {
         self.check_journal_for_effect()?;
+        self.admit_without_journal()
+    }
+    /// Check target and shutdown without probing the filesystem for an owed release.
+    fn admit_without_journal(&self) -> Result<(), ProtocolError> {
         if self.state.is_cancelled() {
             return Err(err(
                 "Helper is shutting down; physical input stopped",
@@ -1666,6 +1682,13 @@ impl<S: InputSink> Input<S> {
     /// during those blocking reads.
     fn fake_at(&self, event: u8, detail: u8, x: i32, y: i32) -> Result<(), ProtocolError> {
         self.preflight_point(x, y)?;
+        self.check_journal_for_effect()?;
+        if self.state.is_cancelled() {
+            return Err(err(
+                "Helper is shutting down; physical input stopped",
+                ErrorCode::Cancelled,
+            ));
+        }
         self.admit_deadline()?;
         self.post(event, detail, x, y)
     }
@@ -1762,11 +1785,18 @@ impl<'a, S: InputSink> Held<'a, S> {
                 )));
             }
             admit()?;
+            self.input.check_journal_for_effect()?;
+            if self.input.state.is_cancelled() {
+                return Err(err(
+                    "Helper is shutting down; physical input stopped",
+                    ErrorCode::Cancelled,
+                ));
+            }
             self.input.admit_deadline()
         };
         admit_press()?;
         self.input.state.hold(owed);
-        if let Err(error) = self.input.sync_journal(None) {
+        if let Err(error) = self.input.sync_journal() {
             self.input.state.unhold(owed);
             return Err(error);
         }
@@ -1812,10 +1842,11 @@ impl<'a, S: InputSink> Held<'a, S> {
         let Some(&owed) = self.owed.last() else {
             return Ok(());
         };
-        self.input.admit()?;
+        // An owed release is cleanup, not a new effect: never run a blocking write probe here.
+        self.input.admit_without_journal()?;
         self.input.ensure_release_record(owed)?;
         if self.input.journal.borrow().is_some() {
-            self.input.admit()?;
+            self.input.admit_without_journal()?;
         }
         // Ambiguous from submission on: a panic inside the sink must not leave it
         // looking unsent, or cleanup would release it a second time.
@@ -1902,10 +1933,11 @@ fn prepare_focus(
     policy: PhysicalPolicy,
     state: &InputState,
     deadline: Option<Instant>,
+    check: impl FnOnce() -> Result<(), ProtocolError>,
 ) -> Result<(), ProtocolError> {
     let plan = focus_plan(policy, active_window(c, root)? == Some(target))?;
     if plan == FocusPlan::ActivateAndConfirm {
-        request_active_window(c, root, target, state, deadline)?;
+        request_active_window(c, root, target, state, deadline, check)?;
     }
     for _ in 0..20 {
         if active_window(c, root)? == Some(target) {
@@ -1969,11 +2001,13 @@ fn request_active_window(
     target: Window,
     state: &InputState,
     deadline: Option<Instant>,
+    check: impl FnOnce() -> Result<(), ProtocolError>,
 ) -> Result<(), ProtocolError> {
-    activate_unless_cancelled(
+    activate_checked(
         state,
         deadline,
         || intern(c, "_NET_ACTIVE_WINDOW"),
+        check,
         |atom| send_active_window(c, root, target, atom),
     )
 }
@@ -2475,6 +2509,27 @@ mod tests {
     }
 
     #[test]
+    fn focus_rechecks_shutdown_after_blocking_journal_probe() {
+        let state = InputState::default();
+        let sent = Cell::new(false);
+        let result = activate_checked(
+            &state,
+            None,
+            || Ok(()),
+            || {
+                state.cancel();
+                Ok(())
+            },
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        );
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(!sent.get());
+    }
+
+    #[test]
     fn focus_does_not_send_once_the_preparation_outlasts_the_deadline() {
         // The atom lookup blocks past the deadline: the request is never sent (#1341).
         let state = InputState::default();
@@ -2971,6 +3026,7 @@ mod tests {
             3
         );
         assert!(lines[0].contains(&refusal.message));
+        assert_eq!(lines[0].matches("Refusing physical input:").count(), 1);
     }
 
     #[test]
@@ -2987,7 +3043,7 @@ mod tests {
             detail: 37,
             ambiguous: false,
         });
-        assert!(input.sync_journal(None).is_err());
+        assert!(input.sync_journal().is_err());
         state.unhold(Owed {
             event: KEY_RELEASE_EVENT,
             detail: 37,
@@ -3019,6 +3075,36 @@ mod tests {
         assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
         assert!(!sent.get());
         assert_eq!(state.report_exit(vec![], |_| {}), 3);
+    }
+
+    #[test]
+    fn record_size_limit_refuses_pointer_and_focus() {
+        release_journal::PROBE_WRITE_LIMIT.with(|limit| limit.set(Some(5)));
+        let (_home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let motion = input.move_pointer(5, 6);
+        let events = trace(&input);
+        let (_other_home, binding, journal) = journal_fixture();
+        let focus = Input::with_sink(RecordingSink::default());
+        *focus.journal.borrow_mut() = Some((journal, binding));
+        let state = Arc::clone(&focus.state);
+        let sent = Cell::new(false);
+        let activation = focus_with_journal(
+            &state,
+            || Ok(focus),
+            None,
+            || Ok(()),
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        );
+        release_journal::PROBE_WRITE_LIMIT.with(|limit| limit.set(None));
+        assert_eq!(motion.unwrap_err().code, ErrorCode::InputUnsafe);
+        assert!(events.is_empty());
+        assert_eq!(activation.unwrap_err().code, ErrorCode::InputUnsafe);
+        assert!(!sent.get());
     }
 
     #[test]
@@ -3055,6 +3141,33 @@ mod tests {
         assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
         assert!(!sent.get());
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+
+    #[test]
+    fn focus_rechecks_writability_after_preparation() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let state = Arc::clone(&input.state);
+        let dir = home.path().join(".pi-computer-use-input");
+        let sent = Cell::new(false);
+        let result = focus_with_journal(
+            &state,
+            || Ok(input),
+            None,
+            || {
+                std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+                Ok(())
+            },
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        );
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
+        assert!(!sent.get());
     }
 
     #[test]
@@ -3134,6 +3247,39 @@ mod tests {
         let state = InputState::default();
         assert!(state.open_fresh_journal(home.path()).is_err());
         assert_eq!(state.report_exit(state.possibly_held(), |_| {}), 3);
+    }
+
+    #[test]
+    fn durably_recorded_release_does_not_wait_for_write_probe() {
+        let (done, finished) = std::sync::mpsc::channel();
+        let (unblock, blocked) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (_home, binding, journal) = journal_fixture();
+            let input = Input::with_sink(RecordingSink::default());
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let mut held = Held::new(&input);
+            held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
+            release_journal::PROBE_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    let _ = blocked.recv();
+                }));
+            });
+            let result = held.release();
+            done.send((result.is_ok(), trace(&input))).unwrap();
+            release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
+        });
+        let result = finished.recv_timeout(Duration::from_secs(2));
+        let _ = unblock.send(());
+        worker.join().unwrap();
+        let (ok, events) = result.expect("owed release waited for journal probe");
+        assert!(ok);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(kind, detail, _)| *kind == "key-" && *detail == 37)
+                .count(),
+            1
+        );
     }
 
     #[test]

@@ -24,6 +24,12 @@ const LOCK: &str = "lock";
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_BOOT_ID_BYTES: usize = 128;
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static PROBE_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
+    pub(super) static PROBE_WRITE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
 /// Live X server instance, login session (if exported), and local boot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -103,16 +109,14 @@ impl Journal {
         record_error: impl FnOnce(&str),
     ) -> Result<Self, String> {
         let mut contended = false;
-        let result = Self::open_inner(home, &mut contended);
-        if let Err(error) = &result {
-            if !contended {
-                record_error(&unreadable_record_message(
-                    &home.join(DIR).join(RECORD),
-                    error,
-                ));
+        Self::open_inner(home, &mut contended).map_err(|error| {
+            if contended {
+                return error;
             }
-        }
-        result
+            let message = unreadable_record_message(&home.join(DIR).join(RECORD), &error);
+            record_error(&message);
+            message
+        })
     }
 
     fn open_inner(home: &Path, contended: &mut bool) -> Result<Self, String> {
@@ -127,7 +131,7 @@ impl Journal {
         let lock_path = dir_path.join(LOCK);
         let lock = acquire_lock(&dir, &lock_path, contended)?;
         let path = dir_path.join(RECORD);
-        let record = read_existing_record(&dir, RECORD, &path)?;
+        let record = read_existing_record(&dir, RECORD)?;
         Ok(Self {
             dir,
             _lock: lock,
@@ -188,6 +192,12 @@ impl Journal {
 
     /// Verify the locked directory can durably stage a record without changing the journal.
     pub(super) fn probe_writable(&self) -> Result<(), String> {
+        #[cfg(test)]
+        PROBE_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
         let stage = format!(".probe-{}-{}", std::process::id(), random_hex_128());
         let renamed = format!("{stage}-renamed");
         let result = (|| -> io::Result<()> {
@@ -197,8 +207,16 @@ impl Journal {
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 Mode::RUSR | Mode::WUSR,
             )?;
+            fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
             let mut file = File::from(fd);
-            file.write_all(b"probe")?;
+            // Cover every allowed serialized journal size, not a tiny marker that can fit when a record cannot.
+            let bytes = vec![0_u8; MAX_RECORD_BYTES];
+            #[cfg(test)]
+            if PROBE_WRITE_LIMIT.with(|limit| limit.get().is_some_and(|limit| bytes.len() > limit))
+            {
+                return Err(io::Error::other("injected file-size limit"));
+            }
+            file.write_all(&bytes)?;
             file.sync_all()?;
             renameat(&self.dir, &stage, &self.dir, &renamed)?;
             sync_dir(&self.dir)?;
@@ -454,11 +472,7 @@ fn acquire_lock(
     Ok(fd)
 }
 
-fn read_existing_record(
-    dir_fd: &OwnedFd,
-    record_name: &str,
-    record_path: &Path,
-) -> Result<Option<Record>, String> {
+fn read_existing_record(dir_fd: &OwnedFd, record_name: &str) -> Result<Option<Record>, String> {
     let fd = match openat(
         dir_fd,
         record_name,
@@ -467,47 +481,33 @@ fn read_existing_record(
     ) {
         Ok(fd) => fd,
         Err(err) if err == Errno::NOENT => return Ok(None),
-        Err(err) => return Err(unreadable_record_message(record_path, &err.to_string())),
+        Err(err) => return Err(err.to_string()),
     };
-    let stat =
-        fstat(&fd).map_err(|err| unreadable_record_message(record_path, &err.to_string()))?;
+    let stat = fstat(&fd).map_err(|err| err.to_string())?;
     if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
-        return Err(unreadable_record_message(record_path, "not a regular file"));
+        return Err("not a regular file".into());
     }
     let uid = geteuid().as_raw();
     if stat.st_uid != uid {
-        return Err(unreadable_record_message(
-            record_path,
-            &format!("owned by uid {}, expected {uid}", stat.st_uid),
-        ));
+        return Err(format!("owned by uid {}, expected {uid}", stat.st_uid));
     }
     let mode = Mode::from_raw_mode(stat.st_mode);
     if mode != (Mode::RUSR | Mode::WUSR) {
-        return Err(unreadable_record_message(
-            record_path,
-            &format!("mode {:04o}, expected 0600", mode.bits()),
-        ));
+        return Err(format!("mode {:04o}, expected 0600", mode.bits()));
     }
     if u64::try_from(stat.st_size).map_or(true, |size| size > MAX_RECORD_BYTES as u64) {
-        return Err(unreadable_record_message(
-            record_path,
-            &format!("exceeds {MAX_RECORD_BYTES} bytes"),
-        ));
+        return Err(format!("exceeds {MAX_RECORD_BYTES} bytes"));
     }
     let mut bytes = Vec::new();
     File::from(fd)
         .take(MAX_RECORD_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
-        .map_err(|err| unreadable_record_message(record_path, &err.to_string()))?;
+        .map_err(|err| err.to_string())?;
     if bytes.len() > MAX_RECORD_BYTES {
-        return Err(unreadable_record_message(
-            record_path,
-            &format!("exceeds {MAX_RECORD_BYTES} bytes"),
-        ));
+        return Err(format!("exceeds {MAX_RECORD_BYTES} bytes"));
     }
 
-    let record: Record = serde_json::from_slice(&bytes)
-        .map_err(|err| unreadable_record_message(record_path, &err.to_string()))?;
+    let record: Record = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
     if record.version != 1
         || record.releases.is_empty()
         || record.releases.iter().enumerate().any(|(i, entry)| {
@@ -517,10 +517,7 @@ fn read_existing_record(
                     .any(|prev| prev.same_input(*entry))
         })
     {
-        return Err(unreadable_record_message(
-            record_path,
-            "invalid release-debt record",
-        ));
+        return Err("invalid release-debt record".into());
     }
     Ok(Some(record))
 }
