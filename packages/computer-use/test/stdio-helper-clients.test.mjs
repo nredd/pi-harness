@@ -700,11 +700,49 @@ describe("Linux helper client", () => {
 				ok(defaultDiagnostics(11, { invariants: REQUIRED_INVARIANTS, features: [...LINUX_REQUIRED_HELPER_FEATURES] })),
 			),
 		});
-		const { client } = await linux({
+		const { client, setups } = await linux({
 			setup: { exitCode: 1 },
 			helper: (list) => (child = realisticChild(list, { engine })),
 		});
-		await assert.rejects(client.command("look"), /exited during validation/);
+		await assert.rejects(client.ensureInstalled(), /exited during validation/);
+		assert.equal(setups.length, 1);
+	});
+
+	test("refuses a child that exits before its spawn event", async () => {
+		install();
+		const hold = {};
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children, setups } = await linux({
+			setup: { exitCode: 1 },
+			helper: (list) => realisticChild(list, { engine }, hold),
+		});
+		const pending = client.ensureInstalled();
+		await vi.waitFor(() => assert.ok(hold.release));
+		children[0].emit("exit", 0, null);
+		hold.release();
+		await assert.rejects(pending, /exited during validation/);
+		assert.equal(setups.length, 1);
+		assert.deepEqual(engine.requests, []);
+	});
+
+	test("dispose before respawn event sends no diagnostics", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const hold = {};
+		const { client, children } = await linux({
+			helper: (list) => realisticChild(list, { engine }, list.length ? hold : undefined),
+		});
+		assert.equal(await client.command("look"), 1);
+		children[0].exit(0);
+		const pending = client.command("look");
+		await vi.waitFor(() => assert.ok(hold.release));
+		const writes = vi.spyOn(children[1].stdin, "write");
+		const disposal = client.dispose();
+		hold.release();
+		await assert.rejects(pending, /session ended/);
+		assert.equal(writes.mock.calls.length, 0);
+		children[1].emit("exit", 0, null);
+		await disposal;
 	});
 
 	test("concurrent respawn waits for validation", async () => {
@@ -770,6 +808,8 @@ describe("Linux helper client", () => {
 	test("shell quoting preserves spaces and apostrophes in the setup path", async () => {
 		const { quoteShellArgument } = await import("../src/platform/linux/helper.ts");
 		const script = "/tmp/a path's directory/setup-helper.mjs";
+		assert.equal(quoteShellArgument(script), "'/tmp/a path'\\''s directory/setup-helper.mjs'");
+		if (process.platform === "win32") return;
 		const result = execFileSync("/bin/sh", ["-c", `set -- ${quoteShellArgument(script)}; printf '%s\\n%s' "$#" "$1"`], {
 			encoding: "utf8",
 		});

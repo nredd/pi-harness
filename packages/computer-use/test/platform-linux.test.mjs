@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
+import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
 
 test("Linux backend lifecycle and platform contract", async () => {
 	const HELPER_SETTLE_TIMEOUT_MS = 2000;
@@ -16,15 +17,7 @@ test("Linux backend lifecycle and platform contract", async () => {
 	const SEMANTIC_WAIT_TIMEOUT_MS = 100;
 	const NO_DIAGNOSTICS_DELAY_MS = 0;
 
-	const INVARIANTS = [
-		"state-scoped-observations",
-		"bounded-observation-history",
-		"multi-root-forest",
-		"progressive-disclosure",
-		"atomic-physical-input",
-		"concurrent-requests",
-		"transactional-batching",
-	];
+	const INVARIANTS = [...REQUIRED_PLATFORM_INVARIANTS];
 	const tempDir = makeTestTempDir("pi-computer-use-linux-platform-", onTestFinished);
 	const fakeHelper = path.join(tempDir, "linux-bridge");
 	// The default client reads the helper path at import, so the env var is set before the import.
@@ -36,7 +29,7 @@ test("Linux backend lifecycle and platform contract", async () => {
 		fakeHelper,
 		`#!/usr/bin/env node
 const readline = require("node:readline");
-const invariants = ["state-scoped-observations","bounded-observation-history","multi-root-forest","progressive-disclosure","atomic-physical-input","concurrent-requests","transactional-batching"];
+const invariants = ${JSON.stringify(REQUIRED_PLATFORM_INVARIANTS)};
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line); let result;
   if (request.cmd === "diagnostics") result = { protocolVersion: 11, architectureVersion: 1, invariants, features: ${FEATURES}, pid: process.pid, accessibility: true };

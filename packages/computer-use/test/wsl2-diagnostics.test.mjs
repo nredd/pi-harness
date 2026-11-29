@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
+import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
 
 const WSL_TEXT = /Windows host windows are not reachable from the WSL2 guest.*nredd\/pi-harness#668/;
 
@@ -37,7 +38,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   const rootsFile = process.env.PI_TEST_WSL_ROOTS_FILE;
   const roots = rootsFile && require("node:fs").existsSync(rootsFile) ? JSON.parse(require("node:fs").readFileSync(rootsFile, "utf8")) : [];
-  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ["state-scoped-observations", "bounded-observation-history", "multi-root-forest", "progressive-disclosure", "atomic-physical-input", "concurrent-requests", "transactional-batching"], features: ${JSON.stringify(LINUX_REQUIRED_HELPER_FEATURES)} } : {};
+  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ${JSON.stringify(REQUIRED_PLATFORM_INVARIANTS)}, features: ${JSON.stringify(LINUX_REQUIRED_HELPER_FEATURES)} } : {};
   process.stdout.write(JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result }) + "\\n");
 });
 `,

@@ -456,6 +456,9 @@ export class LinuxHelperClient {
 	 */
 	private async probe(): Promise<void> {
 		const child = await this.startProcess();
+		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
+		if (this.child !== child || child.exitCode !== null || child.killed)
+			throw new Error("Linux helper exited during validation.");
 		const diagnostics = await this.send<PlatformDiagnostics>(child, "diagnostics", {}, HELPER_PROBE_TIMEOUT_MS);
 		if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 			throw new Error(
