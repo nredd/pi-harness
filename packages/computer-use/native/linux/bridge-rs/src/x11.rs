@@ -367,8 +367,14 @@ pub fn focus_window(
     deadline: Instant,
 ) -> Result<Value, ProtocolError> {
     policy.require_physical(SessionKind::detect())?;
-    activate_unless_cancelled(
-        &InputState::shared(),
+    let state = InputState::shared();
+    focus_with_journal(
+        &state,
+        || {
+            let input = Input::open_journaled(window, Arc::clone(&state), false)?;
+            input.settle()?;
+            Ok(input)
+        },
         Some(deadline),
         || {
             let (conn, screen) = connect()?;
@@ -379,6 +385,18 @@ pub fn focus_window(
         |(conn, root, atom)| send_active_window(&conn, root, window, atom),
     )?;
     Ok(json!({"focused":true,"delivery":"ewmh","windowId":window}))
+}
+
+/// Hold the input journal guard through activation, refusing before preparation if it cannot be opened.
+fn focus_with_journal<G, P>(
+    state: &InputState,
+    open: impl FnOnce() -> Result<G, ProtocolError>,
+    deadline: Option<Instant>,
+    prepare: impl FnOnce() -> Result<P, ProtocolError>,
+    send: impl FnOnce(P) -> Result<(), ProtocolError>,
+) -> Result<(), ProtocolError> {
+    let _guard = open()?;
+    activate_unless_cancelled(state, deadline, prepare, send)
 }
 
 /// Run the blocking preparation for an EWMH activation request, e.g. X11 connection
@@ -900,6 +918,7 @@ pub struct InputState {
     owing: Mutex<Owing>,
     cancelled: AtomicBool,
     press_unconfirmed: AtomicBool,
+    journal_failed: AtomicBool,
     journal_problem: Mutex<Option<String>>,
     // Kept across requests only while this helper still has debt or a failed write.
     journal: Mutex<Option<Journal>>,
@@ -1291,6 +1310,9 @@ impl<S: InputSink> Input<S> {
     /// Store the full snapshot outside the state mutex so shutdown can still report
     /// held inputs if the filesystem stalls. Override one entry before a release.
     fn journal_update_pending(&self) {
+        if self.state.journal_failed.load(Ordering::SeqCst) {
+            return;
+        }
         if let Some((journal, _)) = self.journal.borrow().as_ref() {
             if !journal.releases().is_empty() {
                 self.state.set_journal_problem(Some(
@@ -1306,6 +1328,13 @@ impl<S: InputSink> Input<S> {
         self.sync_journal(None)
     }
     fn sync_journal(&self, unknown: Option<Owed>) -> Result<(), ProtocolError> {
+        if self.state.journal_failed.load(Ordering::SeqCst) {
+            return Err(journal_error(
+                self.state
+                    .exit_journal_problem()
+                    .unwrap_or_else(|| "Journal update failed".into()),
+            ));
+        }
         let mut active = self.journal.borrow_mut();
         let Some((journal, binding)) = active.as_mut() else {
             return Ok(());
@@ -1317,6 +1346,7 @@ impl<S: InputSink> Input<S> {
                 .iter()
                 .chain(&owing.held)
                 .copied()
+                .map(Owed::unknown)
                 .collect::<Vec<_>>()
         };
         if let Some(unknown) = unknown {
@@ -1333,9 +1363,27 @@ impl<S: InputSink> Input<S> {
                 journal_error(journal.recovery(&cause))
             }
         });
-        self.state
-            .set_journal_problem(result.as_ref().err().map(|error| error.message.clone()));
+        if let Err(error) = &result {
+            self.state.journal_failed.store(true, Ordering::SeqCst);
+            self.state.set_journal_problem(Some(error.message.clone()));
+        } else if !self.state.journal_failed.load(Ordering::SeqCst) {
+            self.state.set_journal_problem(None);
+        }
         result
+    }
+    /// Ensure a durable non-replayable entry exists before submitting a release.
+    fn ensure_release_record(&self, owed: Owed) -> Result<(), ProtocolError> {
+        let already_unknown = self.journal.borrow().as_ref().is_none_or(|(journal, _)| {
+            journal
+                .releases()
+                .iter()
+                .any(|entry| entry.same_input(owed) && entry.ambiguous)
+        });
+        if already_unknown {
+            Ok(())
+        } else {
+            self.sync_journal(Some(owed))
+        }
     }
     fn mark_held_unknown(&self, owed: Owed) {
         if let Some(entry) = self
@@ -1438,7 +1486,7 @@ impl<S: InputSink> Input<S> {
             Ok(Some(true) | None) if !owed.ambiguous => {
                 // Delivery-unknown in the shared debt from submission on: a caller that
                 // stops waiting now, e.g. an exit, must never see it as resendable.
-                self.sync_journal(Some(owed))?;
+                self.ensure_release_record(owed)?;
                 self.state.resolve(owed, Some(owed.unknown()));
                 if self
                     .exit_limit
@@ -1552,6 +1600,13 @@ impl<S: InputSink> Input<S> {
     /// Refuse once shutdown began, or while an earlier release is unconfirmed, then
     /// recheck the live target. Runs before every unit.
     fn admit(&self) -> Result<(), ProtocolError> {
+        if self.state.journal_failed.load(Ordering::SeqCst) {
+            return Err(journal_error(
+                self.state
+                    .exit_journal_problem()
+                    .unwrap_or_else(|| "Journal update failed".into()),
+            ));
+        }
         if self.state.is_cancelled() {
             return Err(err(
                 "Helper is shutting down; physical input stopped",
@@ -1608,7 +1663,7 @@ impl<S: InputSink> Input<S> {
                 Ok(Some(true) | None) | Err(_) => Some(owed),
             };
         }
-        if let Err(error) = self.sync_journal(Some(owed)) {
+        if let Err(error) = self.ensure_release_record(owed) {
             *self.cleanup_error.borrow_mut() = Some(error);
             return Some(owed);
         }
@@ -1727,7 +1782,7 @@ impl<'a, S: InputSink> Held<'a, S> {
             return Ok(());
         };
         self.input.admit()?;
-        self.input.sync_journal(Some(owed))?;
+        self.input.ensure_release_record(owed)?;
         if self.input.journal.borrow().is_some() {
             self.input.admit()?;
         }
@@ -2885,6 +2940,102 @@ mod tests {
             3
         );
         assert!(lines[0].contains(&refusal.message));
+    }
+
+    #[test]
+    fn focus_refuses_persisted_debt_without_activation() {
+        let (home, binding, mut journal) = journal_fixture();
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        drop(journal);
+        let state = InputState::default();
+        let sent = Cell::new(false);
+        let error = focus_with_journal(
+            &state,
+            || state.open_fresh_journal(home.path()),
+            None,
+            || Ok(()),
+            |()| {
+                sent.set(true);
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(!sent.get());
+    }
+
+    #[test]
+    fn inaccessible_journal_exits_unsafe() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, mut journal) = journal_fixture();
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        drop(journal);
+        let path = home.path().join(".pi-computer-use-input");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let state = InputState::default();
+        assert!(state.open_fresh_journal(home.path()).is_err());
+        assert_eq!(state.report_exit(state.possibly_held(), |_| {}), 3);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::set_permissions(path.join("lock"), std::fs::Permissions::from_mode(0o644))
+            .unwrap();
+        let state = InputState::default();
+        assert!(state.open_fresh_journal(home.path()).is_err());
+        assert_eq!(state.report_exit(state.possibly_held(), |_| {}), 3);
+    }
+
+    #[test]
+    fn journal_failure_after_press_still_releases() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let mut held = Held::new(&input);
+        held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
+        let dir = home.path().join(".pi-computer-use-input");
+        let record = dir.join("release-debt.json");
+        let before: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
+        assert_eq!(before["releases"][0]["ambiguous"], true);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(held.release().is_err());
+        drop(held);
+        let events = trace(&input);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|(kind, detail, _)| *kind == "key-" && *detail == 37)
+                .count(),
+            1
+        );
+        assert!(input.state.exit_journal_problem().is_some());
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(record.exists());
+        let mut next = Held::new(&input);
+        assert!(next.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 38).is_err());
+        assert_eq!(
+            trace(&input)
+                .iter()
+                .filter(|(kind, detail, _)| *kind == "key+" && *detail == 38)
+                .count(),
+            0
+        );
     }
 
     #[test]

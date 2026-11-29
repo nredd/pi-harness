@@ -102,6 +102,20 @@ impl Journal {
         home: &Path,
         record_error: impl FnOnce(&str),
     ) -> Result<Self, String> {
+        let mut contended = false;
+        let result = Self::open_inner(home, &mut contended);
+        if let Err(error) = &result {
+            if !contended {
+                record_error(&unreadable_record_message(
+                    &home.join(DIR).join(RECORD),
+                    error,
+                ));
+            }
+        }
+        result
+    }
+
+    fn open_inner(home: &Path, contended: &mut bool) -> Result<Self, String> {
         let uid = geteuid().as_raw();
         let anchor = open_anchor_dir(home, uid, false)?;
         let dir_path = home.join(DIR);
@@ -111,10 +125,9 @@ impl Journal {
         sync_dir(&anchor)
             .map_err(|err| format!("cannot sync journal parent '{}': {err}", home.display()))?;
         let lock_path = dir_path.join(LOCK);
-        let lock = acquire_lock(&dir, &lock_path)?;
+        let lock = acquire_lock(&dir, &lock_path, contended)?;
         let path = dir_path.join(RECORD);
-        let record =
-            read_existing_record(&dir, RECORD, &path).inspect_err(|error| record_error(error))?;
+        let record = read_existing_record(&dir, RECORD, &path)?;
         Ok(Self {
             dir,
             _lock: lock,
@@ -340,7 +353,11 @@ fn validate_dir_fd(
     Ok(())
 }
 
-fn acquire_lock(dir_fd: &OwnedFd, lock_path: &Path) -> Result<OwnedFd, String> {
+fn acquire_lock(
+    dir_fd: &OwnedFd,
+    lock_path: &Path,
+    contended: &mut bool,
+) -> Result<OwnedFd, String> {
     let uid = geteuid().as_raw();
     let (fd, created) = match openat(
         dir_fd,
@@ -397,6 +414,7 @@ fn acquire_lock(dir_fd: &OwnedFd, lock_path: &Path) -> Result<OwnedFd, String> {
     }
 
     flock(&fd, FlockOperation::NonBlockingLockExclusive).map_err(|err| {
+        *contended = err == Errno::AGAIN;
         format!(
             "cannot acquire release-debt lock '{}': {err}",
             lock_path.display()
