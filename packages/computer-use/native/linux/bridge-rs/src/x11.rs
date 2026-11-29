@@ -1012,6 +1012,43 @@ impl InputState {
         }
     }
 
+    /// Report unresolved releases and journal problems to the client on shutdown.
+    pub fn report_exit(&self, held: Vec<String>, mut report: impl FnMut(String)) -> i32 {
+        const EXIT_RELEASE_DEBT: i32 = 3;
+        let journal_problem = self.exit_journal_problem();
+        if let Some(problem) = &journal_problem {
+            report(format!(
+                "linux-bridge: unresolved release journal: {problem}"
+            ));
+        }
+        if held.is_empty() {
+            return if journal_problem.is_some() {
+                EXIT_RELEASE_DEBT
+            } else {
+                0
+            };
+        }
+        report(format!(
+        "linux-bridge: exiting with the release of {} unconfirmed; it may still be held. Release it by hand, then restart Pi.",
+        held.join(", ")
+    ));
+        report("linux-bridge: if a fresh helper still refuses, check its journal recovery instructions before removing any record.".into());
+        EXIT_RELEASE_DEBT
+    }
+
+    fn open_fresh_journal(&self, home: &std::path::Path) -> Result<Journal, ProtocolError> {
+        let journal = Journal::open_reporting(home, |cause| {
+            self.set_journal_problem(Some(cause.to_owned()));
+        })
+        .map_err(journal_error)?;
+        journal.require_fresh().map_err(|cause| {
+            self.set_journal_problem(Some(cause.clone()));
+            journal_error(cause)
+        })?;
+        self.set_journal_problem(None);
+        Ok(journal)
+    }
+
     /// An unresolved journal refusal or write failure, independent of held inputs.
     pub fn exit_journal_problem(&self) -> Option<String> {
         self.journal_problem
@@ -1181,16 +1218,7 @@ impl Input<XtestSink> {
                 let home = std::env::var_os("HOME").ok_or_else(|| {
                     journal_error("No HOME for the X11 release-debt journal".to_owned())
                 })?;
-                let journal = Journal::open_reporting(std::path::Path::new(&home), |cause| {
-                    state.set_journal_problem(Some(cause.to_owned()));
-                })
-                .map_err(journal_error)?;
-                journal.require_fresh().map_err(|cause| {
-                    state.set_journal_problem(Some(cause.clone()));
-                    journal_error(cause)
-                })?;
-                state.set_journal_problem(None);
-                journal
+                state.open_fresh_journal(std::path::Path::new(&home))?
             }
         };
         let opened = (|| {
@@ -1270,6 +1298,12 @@ impl<S: InputSink> Input<S> {
                 ));
             }
         }
+    }
+    /// Make removal visible to shutdown only after its durable record is marked pending.
+    fn update_owing(&self, update: impl FnOnce(&InputState)) -> Result<(), ProtocolError> {
+        self.journal_update_pending();
+        update(&self.state);
+        self.sync_journal(None)
     }
     fn sync_journal(&self, unknown: Option<Owed>) -> Result<(), ProtocolError> {
         let mut active = self.journal.borrow_mut();
@@ -1377,9 +1411,7 @@ impl<S: InputSink> Input<S> {
             let left = catch_unwind(AssertUnwindSafe(|| self.settle_one(owed)))
                 // A panic mid-post leaves its delivery unknown.
                 .unwrap_or(Ok(Some(owed.unknown())))?;
-            self.journal_update_pending();
-            self.state.resolve(owed, left);
-            self.sync_journal(None)?;
+            self.update_owing(|state| state.resolve(owed, left))?;
         }
         let names = self.state.unconfirmed_releases();
         if names.is_empty() {
@@ -1626,28 +1658,27 @@ impl<'a, S: InputSink> Held<'a, S> {
         detail: u8,
         admit: impl Fn() -> Result<(), ProtocolError>,
     ) -> Result<(), ProtocolError> {
-        let button = release == BUTTON_RELEASE_EVENT;
-        if self.input.sink.is_down(button, detail)? == Some(true) {
-            let name = Owed {
-                event: release,
-                detail,
-                ambiguous: false,
-            }
-            .describe();
-            return Err(err(
-                format!("Refusing to press {name}: it is already held"),
-                ErrorCode::InputUnsafe,
-            ));
-        }
-        admit()?;
-        // Last, after the blocking state and target reads: a press is never submitted
-        // past the deadline.
-        self.input.admit_deadline()?;
         let owed = Owed {
             event: release,
             detail,
             ambiguous: false,
         };
+        let admit_press = || {
+            if self
+                .input
+                .sink
+                .is_down(release == BUTTON_RELEASE_EVENT, detail)?
+                == Some(true)
+            {
+                return Err(journal_error(format!(
+                    "Refusing to press {}: it is already held",
+                    owed.describe()
+                )));
+            }
+            admit()?;
+            self.input.admit_deadline()
+        };
+        admit_press()?;
         self.input.state.hold(owed);
         if let Err(error) = self.input.sync_journal(None) {
             self.input.state.unhold(owed);
@@ -1656,19 +1687,8 @@ impl<'a, S: InputSink> Held<'a, S> {
         // Re-admit after the disk write, which may have blocked across shutdown or
         // a focus or occlusion change. No press has run if this check fails.
         if self.input.journal.borrow().is_some() {
-            let readmit = || {
-                if self.input.sink.is_down(button, detail)? == Some(true) {
-                    return Err(journal_error(format!(
-                        "Refusing to press {}: it is already held",
-                        owed.describe()
-                    )));
-                }
-                admit()
-            };
-            if let Err(error) = readmit() {
-                self.input.journal_update_pending();
-                self.input.state.unhold(owed);
-                self.input.sync_journal(None)?;
+            if let Err(error) = admit_press() {
+                self.input.update_owing(|state| state.unhold(owed))?;
                 return Err(error);
             }
         }
@@ -1692,9 +1712,7 @@ impl<'a, S: InputSink> Held<'a, S> {
         match result {
             Err(PostFailure::Rejected(error)) => {
                 self.owed.pop();
-                self.input.journal_update_pending();
-                self.input.state.unhold(owed);
-                self.input.sync_journal(None)?;
+                self.input.update_owing(|state| state.unhold(owed))?;
                 Err(error)
             }
             result => result.map_err(PostFailure::into_error),
@@ -1722,9 +1740,7 @@ impl<'a, S: InputSink> Held<'a, S> {
         match self.input.post_checked(owed.event, owed.detail, 0, 0) {
             Ok(()) => {
                 self.owed.pop();
-                self.input.journal_update_pending();
-                self.input.state.unhold(owed);
-                self.input.sync_journal(None)
+                self.input.update_owing(|state| state.unhold(owed))
             }
             Err(PostFailure::Rejected(error)) => {
                 // A definite rejection had no effect: the release may be sent again.
@@ -1764,9 +1780,10 @@ impl<S: InputSink> Drop for Held<'_, S> {
             released.push(owed);
         }
         unconfirmed.reverse();
-        self.input.journal_update_pending();
-        self.input.state.hand_over(unconfirmed, released);
-        if let Err(error) = self.input.sync_journal(None) {
+        if let Err(error) = self
+            .input
+            .update_owing(|state| state.hand_over(unconfirmed, released))
+        {
             self.input.cleanup_error.borrow_mut().get_or_insert(error);
         }
     }
@@ -2844,6 +2861,56 @@ mod tests {
         };
         let journal = Journal::open(home.path()).unwrap();
         (home, binding, journal)
+    }
+
+    #[test]
+    fn contended_slot_exits_cleanly_but_malformed_record_exits_unsafe() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, _, journal) = journal_fixture();
+        let state = InputState::default();
+        assert!(state.open_fresh_journal(home.path()).is_err());
+        assert_eq!(
+            state.report_exit(state.possibly_held(), |_| panic!("unexpected exit report")),
+            0
+        );
+        drop(journal);
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        std::fs::write(&path, b"{").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let refusal = state.open_fresh_journal(home.path()).unwrap_err();
+        assert!(refusal.message.contains("verify they stay up"));
+        let mut lines = Vec::new();
+        assert_eq!(
+            state.report_exit(state.possibly_held(), |line| lines.push(line)),
+            3
+        );
+        assert!(lines[0].contains(&refusal.message));
+    }
+
+    #[test]
+    fn last_release_stays_reportable_until_clear_completes() {
+        let (_home, binding, mut journal) = journal_fixture();
+        let state = owing(37);
+        let owed = state.owing().debt[0];
+        journal.sync(&binding, vec![owed]).unwrap();
+        let input = Input::with_state(RecordingSink::default(), state.clone());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        input
+            .update_owing(|state| {
+                state.resolve(owed, None);
+                assert!(state.possibly_held().is_empty());
+                let mut lines = Vec::new();
+                assert_eq!(
+                    state.report_exit(state.possibly_held(), |line| lines.push(line)),
+                    3
+                );
+                assert!(lines[0].contains("keycode 37"));
+            })
+            .unwrap();
+        assert_eq!(
+            state.report_exit(state.possibly_held(), |_| panic!("unexpected exit report")),
+            0
+        );
     }
 
     #[test]

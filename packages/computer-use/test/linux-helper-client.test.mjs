@@ -115,6 +115,14 @@ describe("Linux helper exit owing releases (#1183)", () => {
 		await assert.rejects(client.command("act", {}), /Refusing physical input/);
 	});
 
+	test("a prior journal survives status 3 in the physical-input latch", async () => {
+		const { client, children } = await clientFor(() => ({ listRoots: ok([]) }));
+		const recovery = "Refusing physical input: keycode 37. Stop all helpers, release it, verify it stays up, then remove only '/fixture/.pi-computer-use-input/release-debt.json'.";
+		await client.command("listRoots");
+		await exitWith(children, 3, `linux-bridge: unresolved release journal: ${recovery}\n`);
+		await assert.rejects(client.command("act", {}), { code: "input_unsafe", message: recovery });
+	});
+
 	test("a helper discarded with SIGTERM still reports owed releases on its way out", async () => {
 		const { client, children } = await clientFor(() => ({ listRoots: ok([]) }));
 		await client.command("listRoots");

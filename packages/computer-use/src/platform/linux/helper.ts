@@ -267,6 +267,11 @@ export class LinuxHelperClient {
 
 	/** Latch the refusal for a helper that exited owing releases, keeping a named report over an unnamed one. */
 	private latchOwedInput(stderr: string): void {
+		const journal = /^linux-bridge: unresolved release journal: (.+)$/m.exec(stderr)?.[1];
+		if (journal !== undefined) {
+			this.inputUnsafe = journal;
+			return;
+		}
 		const owed = owedInputs(stderr);
 		if (owed !== undefined || this.inputUnsafe === undefined) this.inputUnsafe = owedInputMessage(owed);
 	}

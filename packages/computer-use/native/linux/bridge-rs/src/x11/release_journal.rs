@@ -170,7 +170,7 @@ impl Journal {
             .map(|entry| entry.describe())
             .collect::<Vec<_>>()
             .join(", ");
-        format!("Refusing physical input: the release of {names} is unconfirmed. {cause} Release the inputs by hand on the original desktop. If physical input remains refused, stop all helpers using this journal, verify that no input remains held, and remove only '{}'. Do not remove the lock file.", self.path.display())
+        format!("Refusing physical input: the release of {names} is unconfirmed. {cause} Stop all helpers using this journal, release the inputs by hand on the original desktop and verify they stay up, then remove only '{}'. Do not remove the lock file.", self.path.display())
     }
 
     /// Atomically replace the debt, or clear it once all releases are confirmed.
@@ -235,7 +235,7 @@ impl Journal {
 
 fn unreadable_record_message(path: &Path, cause: &str) -> String {
     format!(
-        "Refusing physical input: the release-debt record '{}' cannot be read safely ({cause}), so held inputs are unknown. Check that no key or button is stuck. Stop all helpers using this journal, then remove '{}' to clear the record. Do not remove the lock file.",
+        "Refusing physical input: the release-debt record '{}' cannot be read safely ({cause}), so held inputs are unknown. Stop all helpers using this journal, release any held inputs on the original desktop and verify they stay up, then remove only '{}' to clear the record. Do not remove the lock file.",
         path.display(),
         path.display()
     )
