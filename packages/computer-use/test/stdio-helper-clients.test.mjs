@@ -852,6 +852,28 @@ describe("Linux helper client", () => {
 		assert.equal(result, `1\n${script}`);
 	});
 
+	test("respawn does not reinstall on a stalled desktop diagnostic", async () => {
+		install();
+		const first = linuxEngine({ look: ok("first") });
+		const stalled = linuxEngine({ diagnostics: silent(), look: ok("second") });
+		const { client, children, setups } = await linux({
+			helper: (list) => realisticChild(list, { engine: list.length ? stalled : first }),
+		});
+		assert.equal(await client.command("look"), "first");
+		children[0].exit(0);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const result = assert.rejects(client.command("look"), /validation timed out/);
+		await vi.waitFor(() => assert.equal(stalled.requests.length, 1), { interval: 1 });
+		await vi.advanceTimersByTimeAsync(5_000);
+		assert.equal(setups.length, 0);
+		await result;
+		assert.deepEqual(
+			stalled.requests.map(({ cmd }) => cmd),
+			["diagnostics"],
+		);
+		assert.deepEqual(children[1].signals, ["SIGTERM"]);
+	});
+
 	test("revalidates a respawned Linux helper", async () => {
 		install();
 		const fresh = linuxEngine({ look: ok("fresh") });

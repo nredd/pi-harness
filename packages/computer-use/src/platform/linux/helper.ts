@@ -237,6 +237,8 @@ export interface LinuxHelperClientOptions {
 
 export class LinuxHelperClient {
 	private installChecked = false;
+	/** A later probe timeout is not evidence that an already usable installation needs replacing. */
+	private hasValidatedHelper = false;
 	private installPromise?: Promise<void>;
 	private child?: ChildProcessWithoutNullStreams;
 	/** Only the child that completed diagnostics may receive normal commands. */
@@ -400,9 +402,17 @@ export class LinuxHelperClient {
 				await this.probe();
 				abortIfDisposed();
 				this.installChecked = true;
+				this.hasValidatedHelper = true;
 				return;
 			} catch (error) {
 				abortIfDisposed();
+				if (this.hasValidatedHelper && isHelperDeadline(error)) {
+					this.discardChild(new Error("Linux helper validation timed out."));
+					throw new Error(
+						"Linux helper validation timed out; the desktop diagnostic did not respond. Retry or restart Pi.",
+						{ cause: error },
+					);
+				}
 				rejected = `Installed Linux helper ${this.helperPath} was rejected: ${probeReason(error)}.`;
 				this.discardChild(new Error("Linux helper rejected."));
 			}
@@ -447,6 +457,7 @@ export class LinuxHelperClient {
 		}
 		abortIfDisposed();
 		this.installChecked = true;
+		this.hasValidatedHelper = true;
 	}
 
 	/**
