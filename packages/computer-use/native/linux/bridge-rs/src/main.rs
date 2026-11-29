@@ -4512,6 +4512,7 @@ mod tests {
             .await;
             let field = &look["outline"]["children"][0]["children"][0];
             assert_eq!(field["title"], CONTAINED_SECRET, "{case}");
+            let permitted_reads = reads.load(Ordering::SeqCst);
             with_peer(
                 |peer| {
                     serve_contained_field(
@@ -4547,7 +4548,6 @@ mod tests {
                             assert!(!scoped.contains(CONTAINED_SECRET), "{case}");
                         }
                     }
-                    let permitted_reads = reads.load(Ordering::SeqCst);
                     for (cmd, args) in field_requests {
                         let reply = peer_request(&state, &connection, cmd, args).await;
                         assert!(!reply.ok, "{case}: {reply:?}");
