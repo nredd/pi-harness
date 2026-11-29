@@ -2,12 +2,31 @@
 // never on `exit` alone, and frame each child's output separately.
 import assert from "node:assert/strict";
 import { afterEach, describe, test, vi } from "vitest";
-import { linuxHelperClient as clientFor } from "../tests/fixtures/linux-helper.mjs";
+import { linuxHelperClient as clientFor, mockInstalled } from "../tests/fixtures/linux-helper.mjs";
 import { effect, ok, silent } from "./support/fake-helper.mjs";
 
 afterEach(() => {
 	vi.doUnmock("node:child_process");
 	vi.resetModules();
+});
+
+describe("Linux helper fixture (#1352)", () => {
+	test("the shared fixture's `diagnostics` reports every required feature", async () => {
+		const { client, helper } = await clientFor(() => ({}));
+		const diagnostics = await client.command("diagnostics");
+		assert.deepEqual(diagnostics.features, [...helper.LINUX_REQUIRED_HELPER_FEATURES]);
+		assert.doesNotThrow(() => helper.assertLinuxHelperFeatures(diagnostics));
+	});
+
+	test("a features list with any non-string entry counts as lacking every feature", async () => {
+		const { helper } = await clientFor(() => ({}));
+		for (const features of [[...helper.LINUX_REQUIRED_HELPER_FEATURES, 42], [null], "snapshot-deadline", {}]) {
+			assert.throws(
+				() => helper.assertLinuxHelperFeatures({ features }),
+				new RegExp(`lacks required features: ${helper.LINUX_REQUIRED_HELPER_FEATURES.join(", ")}\\.`),
+			);
+		}
+	});
 });
 
 describe("Linux helper client disconnects (#725)", () => {
@@ -275,7 +294,7 @@ describe("Linux helper exit owing releases (#1183)", () => {
 	test("session reset surfaces a status 3 that arrives after disposal, and the fresh client keeps refusing", async () => {
 		const { children, helper } = await clientFor(() => ({ listRoots: ok([]) }));
 		const old = helper.linuxHelper;
-		vi.spyOn(old, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(old);
 		await old.command("listRoots");
 		const reset = helper.resetLinuxHelper();
 		const fresh = helper.linuxHelper;
@@ -286,12 +305,12 @@ describe("Linux helper exit owing releases (#1183)", () => {
 		await new Promise((resolve) => setImmediate(resolve));
 		exitOnly(child, 3);
 		assert.match(await reset, /keycode 50, button 1 .* Release it by hand, then restart Pi\./);
-		vi.spyOn(fresh, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(fresh);
 		await assert.rejects(fresh.command("act", {}), /keycode 50/);
 
 		// A clean exit has nothing to surface.
 		const quiet = await clientFor(() => ({ listRoots: ok([]) }));
-		vi.spyOn(quiet.helper.linuxHelper, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(quiet.helper.linuxHelper);
 		await quiet.helper.linuxHelper.command("listRoots");
 		const cleanReset = quiet.helper.resetLinuxHelper();
 		exitOnly(quiet.children.at(-1), 0);
@@ -338,18 +357,18 @@ describe("Linux helper exit owing releases (#1183)", () => {
 				ok({ outcome: "worked" }),
 			),
 		}));
-		vi.spyOn(helper.linuxHelper, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(helper.linuxHelper);
 		await helper.linuxHelper.command("listRoots");
 		const old = children.at(-1);
 		const first = helper.resetLinuxHelper();
 		const fresh = helper.linuxHelper;
-		vi.spyOn(fresh, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(fresh);
 		const pending = fresh.command("act", {});
 		// Non-physical commands go on; a second reset meanwhile chains onto the first.
 		assert.deepEqual(await fresh.command("listRoots"), []);
 		const second = helper.resetLinuxHelper();
 		const newest = helper.linuxHelper;
-		vi.spyOn(newest, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(newest);
 		const later = newest.command("focusWindow", {});
 		await new Promise((resolve) => setTimeout(resolve, 20));
 		assert.equal(acted, 0, "no physical write before the predecessor's status is known");
@@ -370,10 +389,10 @@ describe("Linux helper exit owing releases (#1183)", () => {
 
 		// A clean predecessor lets physical input through once its exit is known.
 		const clean = await clientFor(() => ({ listRoots: ok([]), act: ok({ outcome: "worked" }) }));
-		vi.spyOn(clean.helper.linuxHelper, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(clean.helper.linuxHelper);
 		await clean.helper.linuxHelper.command("listRoots");
 		const reset = clean.helper.resetLinuxHelper();
-		vi.spyOn(clean.helper.linuxHelper, "ensureInstalled").mockResolvedValue(undefined);
+		mockInstalled(clean.helper.linuxHelper);
 		const through = clean.helper.linuxHelper.command("act", {});
 		exitOnly(clean.children.at(-1), 0);
 		assert.equal(await reset, undefined);

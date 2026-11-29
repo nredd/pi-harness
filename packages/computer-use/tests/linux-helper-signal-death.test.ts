@@ -3,7 +3,7 @@
 // exit waits instead of stacking them. Fake children only; no helper binary or X server runs.
 import { afterEach, expect, test, vi } from "vitest";
 import { effect, ok, silent } from "../test/support/fake-helper.mjs";
-import { linuxHelperClient } from "./fixtures/linux-helper.mjs";
+import { linuxHelperClient, mockInstalled } from "./fixtures/linux-helper.mjs";
 
 type Fixture = Awaited<ReturnType<typeof linuxHelperClient>>;
 type FakeChild = Fixture["children"][number];
@@ -86,12 +86,12 @@ test("a discarded helper that took physical input refuses when it dies by a sign
 
 test("concurrent resets overlap their bounded exit waits instead of stacking them", async () => {
 	const { helper, children } = await fixture();
-	vi.spyOn(helper.linuxHelper, "ensureInstalled").mockResolvedValue(undefined);
+	mockInstalled(helper.linuxHelper);
 	await helper.linuxHelper.command("listRoots");
 	vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 	const first = helper.resetLinuxHelper();
 	const fresh = helper.linuxHelper;
-	vi.spyOn(fresh, "ensureInstalled").mockResolvedValue(undefined);
+	mockInstalled(fresh);
 	await fresh.command("listRoots");
 	const second = helper.resetLinuxHelper();
 	expect(children).toHaveLength(2);

@@ -4,6 +4,29 @@
 import { vi } from "vitest";
 import { createFakeChild, createFakeSpawn, createHelperEngine } from "../../test/support/fake-helper.mjs";
 
+/** Start fake children without installation for tests of disconnect handling. */
+export function mockInstalled(client) {
+	let starting;
+	vi.spyOn(client, "ensureInstalled").mockImplementation(async () => {
+		if (
+			client.child &&
+			client.child === client.validatedChild &&
+			client.child.exitCode === null &&
+			!client.child.killed
+		)
+			return;
+		starting ??= client
+			.startProcess()
+			.then((child) => {
+				client.validatedChild = child;
+			})
+			.finally(() => {
+				starting = undefined;
+			});
+		await starting;
+	});
+}
+
 /**
  * Import the Linux helper module against a fake `spawn` and build a client whose install check always passes.
  * `script(children)` returns the engine handlers; every spawn yields a fresh fake child, collected in `children`.
@@ -22,7 +45,9 @@ export async function linuxHelperClient(script) {
 	vi.resetModules();
 	vi.doMock("node:child_process", async (original) => ({ ...(await original()), spawn }));
 	const helper = await import("../../src/platform/linux/helper.ts");
+	// Report every feature the client requires, so `diagnostics` passes `assertLinuxHelperFeatures`.
+	engine.diagnostics.features = [...helper.LINUX_REQUIRED_HELPER_FEATURES];
 	const client = new helper.LinuxHelperClient({ helperPath: "/nonexistent/linux-bridge" });
-	vi.spyOn(client, "ensureInstalled").mockResolvedValue(undefined);
+	mockInstalled(client);
 	return { client, children, spawn, helper };
 }

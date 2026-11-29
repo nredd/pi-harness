@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
+import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
 
 const WSL_TEXT = /Windows host windows are not reachable from the WSL2 guest.*nredd\/pi-harness#668/;
 
@@ -27,6 +28,8 @@ test("WSL detection reads the environment and kernel string", async () => {
 test("Linux backend and find_roots explain empty windows under WSL2", async () => {
 	const tempDir = makeTestTempDir("pi-computer-use-wsl2-", onTestFinished);
 	const fakeHelper = path.join(tempDir, "linux-bridge");
+	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
+	const { LINUX_REQUIRED_HELPER_FEATURES } = await import("../src/platform/linux/helper.ts");
 	await fs.writeFile(
 		fakeHelper,
 		`#!/usr/bin/env node
@@ -35,22 +38,19 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   const rootsFile = process.env.PI_TEST_WSL_ROOTS_FILE;
   const roots = rootsFile && require("node:fs").existsSync(rootsFile) ? JSON.parse(require("node:fs").readFileSync(rootsFile, "utf8")) : [];
-  const result = request.cmd === "listRoots" ? { roots } : {};
+  const result = request.cmd === "listRoots" ? { roots } : request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ${JSON.stringify(REQUIRED_PLATFORM_INVARIANTS)}, features: ${JSON.stringify(LINUX_REQUIRED_HELPER_FEATURES)} } : {};
   process.stdout.write(JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result }) + "\\n");
 });
 `,
 	);
 	await fs.chmod(fakeHelper, 0o755);
-	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
 	const rootsFile = path.join(tempDir, "roots.json");
 	process.env.PI_TEST_WSL_ROOTS_FILE = rootsFile;
 	const { platformBackendForRuntime, currentPlatformBackend } = await import("../src/platform/index.ts");
-	const { linuxHelper } = await import("../src/platform/linux/helper.ts");
 	const { wslProbe } = await import("../src/platform/linux/wsl.ts");
 	const { executeFind } = await import("../src/bridge.ts");
 	const realProbe = { ...wslProbe };
 	try {
-		linuxHelper.installChecked = true;
 		const linux = platformBackendForRuntime("linux");
 
 		Object.assign(wslProbe, {

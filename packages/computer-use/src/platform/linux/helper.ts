@@ -10,6 +10,8 @@ import type { PlatformDiagnostics } from "../types.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
+/** The package prebuilt that setup installs ahead of any source build, so a stale one is reinstalled. */
+const LINUX_PREBUILT_PATH = path.join(PACKAGE_ROOT, "prebuilt", "linux", process.arch, "linux-bridge");
 const HELPER_SETUP_TIMEOUT_MS = 60_000;
 const COMMAND_TIMEOUT_MS = 15_000;
 const HELPER_PROBE_TIMEOUT_MS = 5_000;
@@ -32,9 +34,20 @@ export const HELPER_STDERR_LIMIT_BYTES = 8_192;
  * backstop, so only a helper that cannot be reaped runs it out.
  */
 export const DISCARDED_EXIT_WAIT_MS = HELPER_TERMINATE_GRACE_MS + 1_000;
-const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${SETUP_HELPER_SCRIPT} --platform linux\` once outside Pi (a cold cargo build can exceed the ${HELPER_SETUP_TIMEOUT_MS / 1000}s in-session setup limit), then restart Pi.`;
+/** Quote one argument for a POSIX shell, including embedded apostrophes. */
+export function quoteShellArgument(value: string): string {
+	return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+const QUOTED_SETUP_HELPER_SCRIPT = quoteShellArgument(SETUP_HELPER_SCRIPT);
+const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SETUP_HELPER_SCRIPT} --platform linux\` once outside Pi (a cold cargo build can exceed the ${HELPER_SETUP_TIMEOUT_MS / 1000}s in-session setup limit), then restart Pi.`;
 
 export const LINUX_HELPER_PROTOCOL_VERSION = 11;
+/**
+ * Helper features the client requires beyond the protocol version, from `diagnostics.features`. Reject and
+ * replace even a protocol-11 helper if it lacks `snapshot-deadline`. This marker ships with protocol 11,
+ * the AT-SPI snapshot deadline (#1349, #1352); merged-main builds also include interpreter `blockAliases` (#1333).
+ */
+export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline"] as const;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits: past it the helper starts no press,
  * motion, activation or semantic mutation for the request (one already in flight completes). It also covers the time
@@ -173,6 +186,25 @@ function probeReason(error: unknown): string {
 	return reason(error).replace(new RegExp(`\\.? ${RESTART_HINT.replace(/\.$/, "")}$`), "");
 }
 
+/**
+ * Require every `LINUX_REQUIRED_HELPER_FEATURES` entry in `diagnostics.features`. A missing or malformed list
+ * lacks them all: a helper that does not report a feature is treated as not having it. Setup copies a package
+ * prebuilt before it would build from source, so the message also names the prebuilt that a rebuild would
+ * otherwise reinstall.
+ */
+export function assertLinuxHelperFeatures(diagnostics: PlatformDiagnostics): void {
+	const list = diagnostics.features as unknown;
+	const reported = new Set<string>(
+		Array.isArray(list) && list.every((feature) => typeof feature === "string") ? (list as string[]) : [],
+	);
+	const missing = LINUX_REQUIRED_HELPER_FEATURES.filter((feature) => !reported.has(feature));
+	if (missing.length > 0) {
+		throw new Error(
+			`Linux helper lacks required features: ${missing.join(", ")}. Rebuild it with \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SETUP_HELPER_SCRIPT} --platform linux\`. Setup installs a prebuilt before building from source: if \`${LINUX_PREBUILT_PATH}\` exists, remove it or rebuild it with \`npm run build:linux\`, or setup reinstalls the same stale helper.`,
+		);
+	}
+}
+
 async function waitForShared<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
 	if (!signal) return await promise;
 	if (signal.aborted) throw new Error("Operation aborted.");
@@ -205,9 +237,12 @@ export interface LinuxHelperClientOptions {
 
 export class LinuxHelperClient {
 	private installChecked = false;
+	/** A later probe timeout is not evidence that an already usable installation needs replacing. */
+	private hasValidatedHelper = false;
 	private installPromise?: Promise<void>;
 	private child?: ChildProcessWithoutNullStreams;
-	private processPromise?: Promise<ChildProcessWithoutNullStreams>;
+	/** Only the child that completed diagnostics may receive normal commands. */
+	private validatedChild?: ChildProcessWithoutNullStreams;
 	/** Set by `dispose()`, which is terminal: nothing may probe, set up, spawn or assign `child` afterwards. */
 	private disposed = false;
 	private setupAbort?: AbortController;
@@ -244,6 +279,7 @@ export class LinuxHelperClient {
 		this.disposed = true;
 		this.installPromise = undefined;
 		this.setupAbort?.abort();
+		this.rejectPending(new Error(SESSION_CLOSED_MESSAGE));
 		this.discardChild(new Error(SESSION_CLOSED_MESSAGE));
 		// This client's bounded exit wait starts now, not once the predecessor settles, so concurrent resets overlap
 		// their deadlines instead of stacking them. The deadline bounds only this wait: disposal resolves once both it
@@ -289,10 +325,11 @@ export class LinuxHelperClient {
 
 	/** Reject in-flight commands and kill the current child, if any, so a replaced helper cannot leak. */
 	private discardChild(error: Error): void {
-		this.rejectPending(error);
 		const child = this.child;
 		this.child = undefined;
+		this.validatedChild = undefined;
 		if (!child) return;
+		this.rejectPending(error, child);
 		child.stdin.destroy();
 		child.stdout.destroy();
 		// Keep reading stderr for the exit report, without holding the event loop open for it.
@@ -334,7 +371,8 @@ export class LinuxHelperClient {
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (this.installChecked && (await isExecutable(this.helperPath))) {
 			if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
-			return;
+			if (this.child && this.child === this.validatedChild && this.child.exitCode === null && !this.child.killed)
+				return;
 		}
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (!this.installPromise) {
@@ -364,9 +402,17 @@ export class LinuxHelperClient {
 				await this.probe();
 				abortIfDisposed();
 				this.installChecked = true;
+				this.hasValidatedHelper = true;
 				return;
 			} catch (error) {
 				abortIfDisposed();
+				if (this.hasValidatedHelper && isHelperDeadline(error)) {
+					this.discardChild(new Error("Linux helper validation timed out."));
+					throw new Error(
+						"Linux helper validation timed out; the desktop diagnostic did not respond. Retry or restart Pi.",
+						{ cause: error },
+					);
+				}
 				rejected = `Installed Linux helper ${this.helperPath} was rejected: ${probeReason(error)}.`;
 				this.discardChild(new Error("Linux helper rejected."));
 			}
@@ -411,6 +457,7 @@ export class LinuxHelperClient {
 		}
 		abortIfDisposed();
 		this.installChecked = true;
+		this.hasValidatedHelper = true;
 	}
 
 	/**
@@ -420,6 +467,9 @@ export class LinuxHelperClient {
 	 */
 	private async probe(): Promise<void> {
 		const child = await this.startProcess();
+		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
+		if (this.child !== child || child.exitCode !== null || child.killed)
+			throw new Error("Linux helper exited during validation.");
 		const diagnostics = await this.send<PlatformDiagnostics>(child, "diagnostics", {}, HELPER_PROBE_TIMEOUT_MS);
 		if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 			throw new Error(
@@ -427,20 +477,17 @@ export class LinuxHelperClient {
 			);
 		}
 		assertPlatformArchitecture("Linux", diagnostics);
+		assertLinuxHelperFeatures(diagnostics);
+		if (this.child !== child || child.exitCode !== null || child.killed)
+			throw new Error("Linux helper exited during validation.");
+		this.validatedChild = child;
 	}
 
 	private async process(signal?: AbortSignal): Promise<ChildProcessWithoutNullStreams> {
 		await this.ensureInstalled(signal);
-		if (this.processPromise) return await waitForShared(this.processPromise, signal);
-		if (this.child && this.child.exitCode === null && !this.child.killed) return this.child;
-		const processPromise = this.startProcess();
-		this.processPromise = processPromise;
-		// Single-flight: the guard above means no other start can replace `processPromise` before this one settles.
-		const clear = () => {
-			this.processPromise = undefined;
-		};
-		processPromise.then(clear, clear);
-		return await waitForShared(processPromise, signal);
+		if (this.child && this.child === this.validatedChild && this.child.exitCode === null && !this.child.killed)
+			return this.child;
+		throw new Error("Linux helper exited during validation.");
 	}
 
 	private async startProcess(): Promise<ChildProcessWithoutNullStreams> {
@@ -472,7 +519,10 @@ export class LinuxHelperClient {
 			// Killed by a signal, e.g. the SIGKILL backstop of a stalled helper: it skipped its cleanup and exit
 			// report, so after physical input to this helper nothing says what it left held.
 			else if (signalName && this.physicalChildren.has(child)) this.refusePhysicalInput(KILLED_AFTER_INPUT_MESSAGE);
-			if (this.child === child) this.child = undefined;
+			if (this.child === child) {
+				this.child = undefined;
+				this.validatedChild = undefined;
+			}
 		});
 		child.on("close", (code, signalName) => {
 			// Stderr is complete now: name the owed inputs if the report arrived after `exit`.
@@ -485,7 +535,8 @@ export class LinuxHelperClient {
 		child.on("error", (error) => {
 			if (this.child !== child) return;
 			this.child = undefined;
-			this.rejectPending(error);
+			this.validatedChild = undefined;
+			this.rejectPending(error, child);
 		});
 		this.child = child;
 		return await new Promise<ChildProcessWithoutNullStreams>((resolve, reject) => {
@@ -543,7 +594,10 @@ export class LinuxHelperClient {
 		if (physical && this.predecessor) await waitForShared(this.predecessor, signal);
 		for (;;) {
 			this.refuseUnsafe(physical);
-			const child = await this.process(signal);
+			const child = await this.process(signal).catch((error: unknown) => {
+				this.refuseUnsafe(physical);
+				throw error;
+			});
 			// ...and so does one aborted while the install check or helper start was in flight.
 			throwIfAborted(signal);
 			// A discarded helper may still exit owing releases: learn its status before sending physical input.
@@ -551,7 +605,10 @@ export class LinuxHelperClient {
 				await this.awaitDiscardedExits(signal);
 				continue;
 			}
-			// Rechecked right before writing: a helper may have exited owing releases during the awaits above.
+			// Rechecked right before writing: disposal or exit may have happened while selecting the child.
+			if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
+			if (this.child !== child || this.validatedChild !== child || child.exitCode !== null || child.killed)
+				throw new Error("Linux helper exited before dispatch.");
 			this.refuseUnsafe(physical);
 			return await this.send<T>(child, cmd, args, options?.timeoutMs, signal, physical);
 		}
