@@ -709,7 +709,9 @@ COMPUTER_USE_CONTRACT = PackageContract(
         re.compile(
             r"^native/macos/(?:bridge|activity_glow|agent_cursor|agent_cursor_motion|helper_entry)\.swift$"
         ),
-        re.compile(r"^native/linux/bridge-rs/(?:Cargo\.(?:toml|lock)|src/(?:[a-z0-9_]+|x11/release_journal)\.rs)$"),
+        re.compile(
+            r"^native/linux/bridge-rs/(?:Cargo\.(?:toml|lock)|src/(?:[a-z0-9_]+|x11/release_journal)\.rs)$"
+        ),
         re.compile(r"^prebuilt/macos/(?:arm64|x64)/bridge$"),
     ),
     exposes_tools=frozenset(
