@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished, test } from "vitest";
+import { REQUIRED_PLATFORM_INVARIANTS } from "../src/platform/architecture.ts";
 
 test("Linux backend lifecycle and platform contract", async () => {
 	const HELPER_SETTLE_TIMEOUT_MS = 2000;
@@ -16,25 +17,22 @@ test("Linux backend lifecycle and platform contract", async () => {
 	const SEMANTIC_WAIT_TIMEOUT_MS = 100;
 	const NO_DIAGNOSTICS_DELAY_MS = 0;
 
-	const INVARIANTS = [
-		"state-scoped-observations",
-		"bounded-observation-history",
-		"multi-root-forest",
-		"progressive-disclosure",
-		"atomic-physical-input",
-		"concurrent-requests",
-		"transactional-batching",
-	];
+	const INVARIANTS = [...REQUIRED_PLATFORM_INVARIANTS];
 	const tempDir = makeTestTempDir("pi-computer-use-linux-platform-", onTestFinished);
 	const fakeHelper = path.join(tempDir, "linux-bridge");
+	// The default client reads the helper path at import, so the env var is set before the import.
+	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
+	const [{ platformBackendForRuntime }, { LINUX_REQUIRED_HELPER_FEATURES, LinuxHelperClient, linuxHelper }] =
+		await Promise.all([import("../src/platform/index.ts"), import("../src/platform/linux/helper.ts")]);
+	const FEATURES = JSON.stringify(LINUX_REQUIRED_HELPER_FEATURES);
 	await fs.writeFile(
 		fakeHelper,
 		`#!/usr/bin/env node
 const readline = require("node:readline");
-const invariants = ["state-scoped-observations","bounded-observation-history","multi-root-forest","progressive-disclosure","atomic-physical-input","concurrent-requests","transactional-batching"];
+const invariants = ${JSON.stringify(REQUIRED_PLATFORM_INVARIANTS)};
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line); let result;
-  if (request.cmd === "diagnostics") result = { protocolVersion: 11, architectureVersion: 1, invariants, pid: process.pid, accessibility: true };
+  if (request.cmd === "diagnostics") result = { protocolVersion: 11, architectureVersion: 1, invariants, features: ${FEATURES}, pid: process.pid, accessibility: true };
   else if (request.cmd === "listRoots") result = { roots: [{ kind: "window", rootRef: "root:1", pid: 42, appName: "google-chrome-stable", title: "Linux fixture", framePoints: { x: 10, y: 20, w: 800, h: 600 }, isFocused: true }] };
   else if (request.cmd === "atspiReadText") result = { text: "fixture", offset: 0, limit: 7, totalChars: 7, hasMore: false };
   else if (request.cmd === "atspiWaitFor") result = { found: true };
@@ -47,12 +45,6 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
 `,
 	);
 	await fs.chmod(fakeHelper, 0o755);
-	process.env.PI_COMPUTER_USE_LINUX_HELPER_PATH = fakeHelper;
-
-	const [{ platformBackendForRuntime }, { LinuxHelperClient, linuxHelper }] = await Promise.all([
-		import("../src/platform/index.ts"),
-		import("../src/platform/linux/helper.ts"),
-	]);
 	linuxHelper.installChecked = true;
 	const linux = platformBackendForRuntime("linux");
 	assert.equal(linux.name, "linux");
@@ -128,7 +120,7 @@ const readline = require("node:readline");
 fs.appendFileSync(process.env.PI_TEST_LINUX_START_COUNT, "start\\n");
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
-  const result = request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ${JSON.stringify(INVARIANTS)} } : request.args;
+  const result = request.cmd === "diagnostics" ? { protocolVersion: 11, architectureVersion: 1, invariants: ${JSON.stringify(INVARIANTS)}, features: ${FEATURES} } : request.args;
   process.stdout.write(JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result }) + "\\n");
 });
 `,
@@ -194,7 +186,7 @@ fs.appendFileSync(${JSON.stringify(startFile)}, process.pid + "\\n");
 readline.createInterface({ input: process.stdin }).on("line", (line) => {
   const request = JSON.parse(line);
   if (request.cmd === "diagnostics") fs.appendFileSync(${JSON.stringify(`${startFile}.diagnostics`)}, process.pid + "\\n");
-  const result = request.cmd === "diagnostics" ? { protocolVersion: ${protocol}, architectureVersion: ${architecture}, invariants: ${JSON.stringify(INVARIANTS)} } : request.args;
+  const result = request.cmd === "diagnostics" ? { protocolVersion: ${protocol}, architectureVersion: ${architecture}, invariants: ${JSON.stringify(INVARIANTS)}, features: ${FEATURES} } : request.args;
   /**
    * Write this fixture request's protocol response.
    * @returns {boolean} Stream backpressure result.

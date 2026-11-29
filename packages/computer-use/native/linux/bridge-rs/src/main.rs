@@ -499,6 +499,8 @@ async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> 
             "concurrent-requests",
             "transactional-batching"
         ],
+        // Protocol 11 clients also require this Linux-only marker for the AT-SPI snapshot deadline (#1349).
+        "features": ["snapshot-deadline"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -2106,6 +2108,7 @@ mod tests {
         })
         .await;
         assert_eq!(report["x11"], true);
+        assert_eq!(report["features"], json!(["snapshot-deadline"]));
     }
 
     fn panicking_work() -> Result<(), ProtocolError> {
@@ -4432,61 +4435,49 @@ mod tests {
     #[tokio::test]
     async fn unconfirmed_ancestry_refuses_contained_reads() {
         const PANEL: Option<(&str, &str)> = Some((":1.1", "/window/panel"));
-        // (field `Parent`, panel role name, field reads' code, panel scopes' code, full look
-        // discloses the field)
-        for (field_parent, panel_role_name, code, panel_code, discloses) in [
+        // (field `Parent`, panel role name, field reads' code, panel scopes' code); no full look
+        // discloses the field.
+        for (field_parent, panel_role_name, code, panel_code) in [
             (
                 PANEL,
                 FAILING_ROLE_NAME,
                 ErrorCode::InternalError,
                 Some(ErrorCode::InternalError),
-                false,
             ),
             (
                 PANEL,
                 "  ",
                 ErrorCode::SecureTextUnreadable,
                 Some(ErrorCode::SecureTextUnreadable),
-                false,
             ),
-            // Only a provider that does not implement `Parent` keeps its `GetChildren` edges;
-            // an explicit read still needs the live ancestry.
-            (None, "panel", ErrorCode::InternalError, None, true),
+            // A provider that does not implement `Parent` cannot confirm its `GetChildren`
+            // edges (#1377), and an explicit read still needs the live ancestry.
+            (None, "panel", ErrorCode::InternalError, None),
             // A `Parent` that fails, fast or by timing out, does not confirm the edge.
             (
                 Some(FAILING_PARENT),
                 "panel",
                 ErrorCode::InternalError,
                 None,
-                false,
             ),
-            (
-                Some(STALLED_PARENT),
-                "panel",
-                ErrorCode::Timeout,
-                None,
-                false,
-            ),
+            (Some(STALLED_PARENT), "panel", ErrorCode::Timeout, None),
             (
                 Some((":1.2", "/window/panel")),
                 "panel",
                 ErrorCode::SecureTextUnreadable,
                 None,
-                false,
             ),
             (
                 Some(("", "/org/a11y/atspi/null")),
                 "panel",
                 ErrorCode::SecureTextUnreadable,
                 None,
-                false,
             ),
             (
                 Some((":1.1", "/window/panel/field")),
                 "panel",
                 ErrorCode::SecureTextUnreadable,
                 None,
-                false,
             ),
         ] {
             let case = format!("{field_parent:?} {panel_role_name:?}");
@@ -4515,6 +4506,7 @@ mod tests {
             .await;
             let field = &look["outline"]["children"][0]["children"][0];
             assert_eq!(field["title"], CONTAINED_SECRET, "{case}");
+            let permitted_reads = reads.load(Ordering::SeqCst);
             with_peer(
                 |peer| {
                     serve_contained_field(
@@ -4533,11 +4525,7 @@ mod tests {
                         .result
                         .unwrap()
                         .to_string();
-                    assert_eq!(
-                        fresh.contains(CONTAINED_SECRET),
-                        discloses,
-                        "{case}: {fresh}"
-                    );
+                    assert!(!fresh.contains(CONTAINED_SECRET), "{case}: {fresh}");
                     let mut requests = contained_requests(&root_ref, &look);
                     let field_requests = requests.split_off(2);
                     for (cmd, args) in requests {
@@ -4551,10 +4539,9 @@ mod tests {
                         } else if cmd == "look" {
                             // The panel scope is readable; the field below it is not reached.
                             let scoped = reply.result.unwrap().to_string();
-                            assert_eq!(scoped.contains(CONTAINED_SECRET), discloses, "{case}");
+                            assert!(!scoped.contains(CONTAINED_SECRET), "{case}");
                         }
                     }
-                    let permitted_reads = reads.load(Ordering::SeqCst);
                     for (cmd, args) in field_requests {
                         let reply = peer_request(&state, &connection, cmd, args).await;
                         assert!(!reply.ok, "{case}: {reply:?}");
@@ -4652,7 +4639,7 @@ mod tests {
                             stalled_role: None,
                             stalled_children: stalled,
                             child: Some("/window/parent/match"),
-                            parent: None,
+                            parent: Some((":1.1", "/window")),
                             text: false,
                         },
                     )?
@@ -4665,7 +4652,7 @@ mod tests {
                             stalled_role: None,
                             stalled_children: None,
                             child: None,
-                            parent: None,
+                            parent: Some((":1.1", "/window/parent")),
                             text: false,
                         },
                     )
@@ -4763,7 +4750,7 @@ mod tests {
                             stalled_role: None,
                             stalled_children: None,
                             child: None,
-                            parent: None,
+                            parent: Some((":1.1", "/window")),
                             text: false,
                         },
                     )

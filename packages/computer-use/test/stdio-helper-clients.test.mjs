@@ -2,17 +2,22 @@
 // helper (`support/fake-helper.mjs`): framing, protocol mismatch, spawn failure, exit mid-command, timeouts, error codes.
 // No real helper, Windows or Linux host: `node:child_process.spawn` is replaced and the executable check uses a temp file.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { getEventListeners } from "node:events";
 import { chmodSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, test, vi } from "vitest";
+import { assertPlatformArchitecture } from "../src/platform/architecture.ts";
+import { LINUX_HELPER_PROTOCOL_VERSION, LINUX_REQUIRED_HELPER_FEATURES } from "../src/platform/linux/helper.ts";
 import {
 	body,
 	createFakeChild,
 	createFakeSpawn,
 	createHelperEngine,
+	defaultDiagnostics,
+	effect,
 	fail,
 	ok,
 	raw,
@@ -46,6 +51,7 @@ afterEach(() => {
 	for (const client of clients) client.dispose();
 	vi.useRealTimers();
 	vi.doUnmock("node:child_process");
+	vi.doUnmock("node:fs/promises");
 	vi.unstubAllEnvs();
 	vi.resetModules();
 });
@@ -96,7 +102,10 @@ function envelope(platform, handlers = {}, extra = {}) {
 		protocolVersion: platform === "Linux" ? 11 : 6,
 		platform,
 		handlers,
-		diagnostics: { invariants: REQUIRED_INVARIANTS },
+		diagnostics: {
+			invariants: REQUIRED_INVARIANTS,
+			...(platform === "Linux" ? { features: [...LINUX_REQUIRED_HELPER_FEATURES] } : {}),
+		},
 		...extra,
 	});
 }
@@ -105,7 +114,7 @@ function envelope(platform, handlers = {}, extra = {}) {
  * Import a fresh `helper.ts` with `spawn` replaced. `setup` is the fake child options (or a function that may install the
  * helper) for the `setup-helper.mjs` run; `helper` is the child for the helper binary itself.
  */
-async function load(platform, { setup = { exitCode: 0 }, helper }) {
+async function load(platform, { setup = { exitCode: 0 }, helper, access }) {
 	vi.resetModules();
 	const children = [];
 	const setups = [];
@@ -118,6 +127,7 @@ async function load(platform, { setup = { exitCode: 0 }, helper }) {
 		"*": () => (typeof helper === "function" ? helper(children) : realisticChild(children, helper)),
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original()), spawn }));
+	if (access) vi.doMock("node:fs/promises", async (original) => ({ ...(await original()), access }));
 	const module = await import(`../src/platform/${platform}/helper.ts`);
 	return { module, spawn, children, setups };
 }
@@ -681,6 +691,209 @@ describe("Linux helper client", () => {
 		assert.equal(engine.requests.filter((request) => request.cmd === "diagnostics").length, 1);
 	});
 
+	test("rejects a helper that exits before its diagnostics are validated", async () => {
+		install();
+		let child;
+		const engine = linuxEngine({
+			diagnostics: effect(
+				() => child.emit("exit", 0, null),
+				ok(defaultDiagnostics(11, { invariants: REQUIRED_INVARIANTS, features: [...LINUX_REQUIRED_HELPER_FEATURES] })),
+			),
+		});
+		const { client, setups } = await linux({
+			setup: { exitCode: 1 },
+			helper: (list) => (child = realisticChild(list, { engine })),
+		});
+		await assert.rejects(client.ensureInstalled(), /exited during validation/);
+		assert.equal(setups.length, 1);
+	});
+
+	test("refuses a child that exits before its spawn event", async () => {
+		install();
+		const hold = {};
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children, setups } = await linux({
+			setup: { exitCode: 1 },
+			helper: (list) => realisticChild(list, { engine }, hold),
+		});
+		const pending = client.ensureInstalled();
+		await vi.waitFor(() => assert.ok(hold.release));
+		children[0].emit("exit", 0, null);
+		hold.release();
+		await assert.rejects(pending, /exited during validation/);
+		assert.equal(setups.length, 1);
+		assert.deepEqual(engine.requests, []);
+	});
+
+	test("dispose between selection and dispatch", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children } = await linux({ helper: { engine } });
+		await client.ensureInstalled();
+		const writes = vi.spyOn(children[0].stdin, "write");
+		const select = client.process.bind(client);
+		let disposal;
+		vi.spyOn(client, "process").mockImplementation(async (...args) => {
+			const child = await select(...args);
+			disposal = client.dispose();
+			return child;
+		});
+		await assert.rejects(client.command("look"), /session ended/);
+		assert.equal(writes.mock.calls.length, 0);
+		children[0].emit("exit", 0, null);
+		await disposal;
+	});
+
+	test("exit between selection and dispatch sends nothing", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children } = await linux({ helper: { engine } });
+		await client.ensureInstalled();
+		const writes = vi.spyOn(children[0].stdin, "write");
+		const select = client.process.bind(client);
+		vi.spyOn(client, "process").mockImplementation(async (...args) => {
+			const child = await select(...args);
+			child.emit("exit", 0, null);
+			return child;
+		});
+		await assert.rejects(client.command("look"), /exited before dispatch/);
+		assert.equal(writes.mock.calls.length, 0);
+	});
+
+	test("dispose before respawn event sends no diagnostics", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const hold = {};
+		const { client, children } = await linux({
+			helper: (list) => realisticChild(list, { engine }, list.length ? hold : undefined),
+		});
+		assert.equal(await client.command("look"), 1);
+		children[0].exit(0);
+		const pending = client.command("look");
+		await vi.waitFor(() => assert.ok(hold.release));
+		const writes = vi.spyOn(children[1].stdin, "write");
+		const disposal = client.dispose();
+		hold.release();
+		await assert.rejects(pending, /session ended/);
+		assert.equal(writes.mock.calls.length, 0);
+		children[1].emit("exit", 0, null);
+		await disposal;
+	});
+
+	test("concurrent respawn waits for validation", async () => {
+		install();
+		const first = linuxEngine({ look: ok("first") });
+		const second = linuxEngine({ diagnostics: silent(), look: ok("second") });
+		let respawning = false;
+		let checks = 0;
+		let releaseCheck;
+		const { client, children } = await linux({
+			access: async () => {
+				if (respawning && ++checks === 2)
+					await new Promise((resolve) => {
+						releaseCheck = resolve;
+					});
+			},
+			helper: (list) => realisticChild(list, { engine: list.length ? second : first }),
+		});
+		assert.equal(await client.command("look"), "first");
+		children[0].exit(0);
+		respawning = true;
+		const a = client.command("look");
+		const b = client.command("look");
+		const bResult = b.then(
+			(value) => ({ value }),
+			(error) => ({ error }),
+		);
+		await vi.waitFor(() => {
+			assert.equal(second.requests.length, 1);
+			assert.ok(releaseCheck);
+		});
+		releaseCheck();
+		// Drain the released access continuation and its microtasks before checking the probe barrier.
+		await new Promise((resolve) => setImmediate(resolve));
+		assert.deepEqual(
+			second.requests.map(({ cmd }) => cmd),
+			["diagnostics"],
+		);
+		const request = second.requests[0];
+		children[1].stdout.write(
+			`${JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result: defaultDiagnostics(11, { invariants: REQUIRED_INVARIANTS, features: [...LINUX_REQUIRED_HELPER_FEATURES] }) })}\n`,
+		);
+		assert.equal(await a, "second");
+		assert.deepEqual(await bResult, { value: "second" });
+	});
+
+	test("respawn preserves a draining reply", async () => {
+		install();
+		const first = linuxEngine({ look: silent() });
+		const second = linuxEngine({ look: ok("new") });
+		const { client, children } = await linux({
+			helper: (list) => realisticChild(list, { engine: list.length ? second : first }),
+		});
+		const old = client.command("look");
+		await vi.waitFor(() => assert.equal(first.requests.length, 2));
+		children[0].emit("exit", 0, null);
+		assert.equal(await client.command("look"), "new");
+		const request = first.requests[1];
+		children[0].stdout.write(`${JSON.stringify({ protocolVersion: 11, id: request.id, ok: true, result: "old" })}\n`);
+		assert.equal(await old, "old");
+		children[0].emit("close", 0, null);
+	});
+
+	test("shell quoting preserves spaces and apostrophes in the setup path", async () => {
+		const { quoteShellArgument } = await import("../src/platform/linux/helper.ts");
+		const script = "/tmp/a path's directory/setup-helper.mjs";
+		assert.equal(quoteShellArgument(script), "'/tmp/a path'\\''s directory/setup-helper.mjs'");
+		if (process.platform === "win32") return;
+		const result = execFileSync("/bin/sh", ["-c", `set -- ${quoteShellArgument(script)}; printf '%s\\n%s' "$#" "$1"`], {
+			encoding: "utf8",
+		});
+		assert.equal(result, `1\n${script}`);
+	});
+
+	test("respawn does not reinstall on a stalled desktop diagnostic", async () => {
+		install();
+		const first = linuxEngine({ look: ok("first") });
+		const stalled = linuxEngine({ diagnostics: silent(), look: ok("second") });
+		const { client, children, setups } = await linux({
+			helper: (list) => realisticChild(list, { engine: list.length ? stalled : first }),
+		});
+		assert.equal(await client.command("look"), "first");
+		children[0].exit(0);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const result = assert.rejects(client.command("look"), /validation timed out/);
+		await vi.waitFor(() => assert.equal(stalled.requests.length, 1), { interval: 1 });
+		await vi.advanceTimersByTimeAsync(5_000);
+		assert.equal(setups.length, 0);
+		await result;
+		assert.deepEqual(
+			stalled.requests.map(({ cmd }) => cmd),
+			["diagnostics"],
+		);
+		assert.deepEqual(children[1].signals, ["SIGTERM"]);
+	});
+
+	test("revalidates a respawned Linux helper", async () => {
+		install();
+		const fresh = linuxEngine({ look: ok("fresh") });
+		const stale = linuxEngine({
+			diagnostics: ok({ protocolVersion: 11, architectureVersion: 1, invariants: REQUIRED_INVARIANTS }),
+		});
+		const { client, children, setups } = await linux({
+			setup: { exitCode: 1 },
+			helper: (list) => realisticChild(list, { engine: list.length === 0 ? fresh : stale }),
+		});
+		assert.equal(await client.command("look"), "fresh");
+		children[0].exit(0);
+		await assert.rejects(client.command("look"), /lacks required features/);
+		assert.deepEqual(
+			stale.requests.map(({ cmd }) => cmd),
+			["diagnostics"],
+		);
+		assert.equal(setups.length, 1);
+	});
+
 	test("a checked helper that vanishes is reinstalled; concurrent installs share the setup", async () => {
 		const engine = linuxEngine({ look: ok(1) });
 		const { client, spawn } = await linux({ setup: installing, helper: (list) => realisticChild(list, { engine }) });
@@ -705,6 +918,68 @@ describe("Linux helper client", () => {
 			return true;
 		});
 		assert.equal(setupSpawns(spawn).length, 1);
+	});
+
+	test("a protocol 11 helper without the snapshot-deadline marker is rejected and setup replaces it (#1352)", async () => {
+		install();
+		// Match the current protocol and architecture to exercise only the feature check.
+		const stale = linuxEngine({
+			diagnostics: ok({
+				protocolVersion: 11,
+				architectureVersion: 1,
+				invariants: REQUIRED_INVARIANTS,
+				features: undefined,
+			}),
+		});
+		const fresh = linuxEngine({ look: ok("fresh") });
+		let generation = 0;
+		const { client, spawn, children } = await linux({
+			setup: () => {
+				generation = 1;
+				return { exitCode: 0 };
+			},
+			helper: (list) => realisticChild(list, { engine: generation ? fresh : stale }),
+		});
+		assert.equal(await client.command("look"), "fresh");
+		assert.equal(setupSpawns(spawn).length, 1);
+		assert.deepEqual(children[0].signals, ["SIGTERM"], "the helper without the marker is killed, never reused");
+	});
+
+	test("a helper still lacking a required feature after setup fails validation with the rebuild command", async () => {
+		// A malformed `features` value counts as reporting none.
+		const engine = linuxEngine({
+			diagnostics: ok({
+				protocolVersion: 11,
+				architectureVersion: 1,
+				invariants: REQUIRED_INVARIANTS,
+				features: LINUX_REQUIRED_HELPER_FEATURES.join(","),
+			}),
+		});
+		const { client } = await linux({ setup: installing, helper: { engine } });
+		await assert.rejects(client.ensureInstalled(), (error) => {
+			assert.ok(error.message.startsWith(`Linux helper installed at ${helperPath} failed validation: `));
+			assert.match(
+				error.message,
+				new RegExp(
+					`failed validation: Linux helper lacks required features: ${LINUX_REQUIRED_HELPER_FEATURES.join(", ")}\\. ` +
+						"Rebuild it with `PI_COMPUTER_USE_ALLOW_BUILD=1 node '.*setup-helper\\.mjs' --platform linux`\\. " +
+						`Setup installs a prebuilt before building from source: if \`[^\`]*prebuilt[\\\\/]linux[\\\\/]${process.arch}[\\\\/]linux-bridge\` exists, ` +
+						"remove it or rebuild it with `npm run build:linux`, or setup reinstalls the same stale helper\\. " +
+						"Re-run setup or delete it\\.$",
+				),
+			);
+			return true;
+		});
+	});
+
+	test("protocol-11 checks without feature validation accept a helper that reports `features`", () => {
+		// A protocol-11 client that only checks protocol and architecture ignores the new field.
+		const diagnostics = defaultDiagnostics(11, {
+			invariants: REQUIRED_INVARIANTS,
+			features: [...LINUX_REQUIRED_HELPER_FEATURES],
+		});
+		assert.equal(diagnostics.protocolVersion, LINUX_HELPER_PROTOCOL_VERSION, "`features` needs no protocol bump");
+		assert.doesNotThrow(() => assertPlatformArchitecture("Linux", diagnostics));
 	});
 
 	test("a rejected helper that setup replaces is re-probed and then used", async () => {
@@ -758,7 +1033,7 @@ describe("Linux helper client", () => {
 		const { client, setups } = await linux({ setup: { hang: true }, helper: {} });
 		const outcome = assert.rejects(
 			client.ensureInstalled(),
-			/Command timed out after 60000ms: .*\nRun `PI_COMPUTER_USE_ALLOW_BUILD=1 node .*setup-helper\.mjs --platform linux` once outside Pi/s,
+			/Command timed out after 60000ms: .*\nRun `PI_COMPUTER_USE_ALLOW_BUILD=1 node '.*setup-helper\.mjs' --platform linux` once outside Pi/s,
 		);
 		await vi.waitFor(() => assert.equal(setups.length, 1), { interval: 1 });
 		await vi.advanceTimersByTimeAsync(60_000);
