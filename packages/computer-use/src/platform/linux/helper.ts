@@ -320,9 +320,13 @@ export class LinuxHelperClient {
 			timer = setTimeout(() => resolve(true), DISCARDED_EXIT_WAIT_MS);
 		});
 		try {
-			const settled = Promise.all(this.unsettledExits).then(() => false);
-			if (await waitForShared(Promise.race([settled, timedOut]), signal))
-				this.refusePhysicalInput(UNSETTLED_EXIT_MESSAGE);
+			while (this.unsettledExits.size > 0) {
+				const settled = Promise.all(this.unsettledExits).then(() => false);
+				if (await waitForShared(Promise.race([settled, timedOut]), signal)) {
+					this.refusePhysicalInput(UNSETTLED_EXIT_MESSAGE);
+					break;
+				}
+			}
 		} finally {
 			clearTimeout(timer);
 		}
@@ -520,7 +524,17 @@ export class LinuxHelperClient {
 		// command respawns, and fail what is still pending once `close` says stdout is drained. Owed releases
 		// are latched on `exit` already, so no physical command can reach a respawned helper in between.
 		child.on("exit", (code, signalName) => {
-			if (code === HELPER_EXIT_RELEASE_DEBT) this.latchOwedInput(stderr.toString("utf8"));
+			if (code === HELPER_EXIT_RELEASE_DEBT) {
+				this.latchOwedInput(stderr.toString("utf8"));
+				// Exit can precede the stderr recovery report; disposal must await close, bounded by the same deadline.
+				const drained = new Promise<void>((resolve) =>
+					child.once("close", () => {
+						this.unsettledExits.delete(drained);
+						resolve();
+					}),
+				);
+				this.unsettledExits.add(drained);
+			}
 			// Killed by a signal, e.g. the SIGKILL backstop of a stalled helper: it skipped its cleanup and exit
 			// report, so after physical input to this helper nothing says what it left held.
 			else if (signalName && this.physicalChildren.has(child)) this.refusePhysicalInput(KILLED_AFTER_INPUT_MESSAGE);
