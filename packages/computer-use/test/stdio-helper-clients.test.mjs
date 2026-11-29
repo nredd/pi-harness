@@ -725,6 +725,41 @@ describe("Linux helper client", () => {
 		assert.deepEqual(engine.requests, []);
 	});
 
+	test("dispose between selection and dispatch", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children } = await linux({ helper: { engine } });
+		await client.ensureInstalled();
+		const writes = vi.spyOn(children[0].stdin, "write");
+		const select = client.process.bind(client);
+		let disposal;
+		vi.spyOn(client, "process").mockImplementation(async (...args) => {
+			const child = await select(...args);
+			disposal = client.dispose();
+			return child;
+		});
+		await assert.rejects(client.command("look"), /session ended/);
+		assert.equal(writes.mock.calls.length, 0);
+		children[0].emit("exit", 0, null);
+		await disposal;
+	});
+
+	test("exit between selection and dispatch sends nothing", async () => {
+		install();
+		const engine = linuxEngine({ look: ok(1) });
+		const { client, children } = await linux({ helper: { engine } });
+		await client.ensureInstalled();
+		const writes = vi.spyOn(children[0].stdin, "write");
+		const select = client.process.bind(client);
+		vi.spyOn(client, "process").mockImplementation(async (...args) => {
+			const child = await select(...args);
+			child.emit("exit", 0, null);
+			return child;
+		});
+		await assert.rejects(client.command("look"), /exited before dispatch/);
+		assert.equal(writes.mock.calls.length, 0);
+	});
+
 	test("dispose before respawn event sends no diagnostics", async () => {
 		install();
 		const engine = linuxEngine({ look: ok(1) });
@@ -775,7 +810,8 @@ describe("Linux helper client", () => {
 			assert.ok(releaseCheck);
 		});
 		releaseCheck();
-		await new Promise((resolve) => setTimeout(resolve, 30));
+		// Drain the released access continuation and its microtasks before checking the probe barrier.
+		await new Promise((resolve) => setImmediate(resolve));
 		assert.deepEqual(
 			second.requests.map(({ cmd }) => cmd),
 			["diagnostics"],

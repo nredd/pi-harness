@@ -594,7 +594,10 @@ export class LinuxHelperClient {
 				await this.awaitDiscardedExits(signal);
 				continue;
 			}
-			// Rechecked right before writing: a helper may have exited owing releases during the awaits above.
+			// Rechecked right before writing: disposal or exit may have happened while selecting the child.
+			if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
+			if (this.child !== child || this.validatedChild !== child || child.exitCode !== null || child.killed)
+				throw new Error("Linux helper exited before dispatch.");
 			this.refuseUnsafe(physical);
 			return await this.send<T>(child, cmd, args, options?.timeoutMs, signal, physical);
 		}
