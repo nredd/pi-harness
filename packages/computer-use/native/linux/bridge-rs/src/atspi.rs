@@ -347,28 +347,18 @@ impl AtspiClient {
     /// The live `Parent` link, as the provider reports it now; an unimplemented `Parent` is an
     /// error here.
     async fn parent(&self, accessible: &AccessibleRef) -> Result<AccessibleRef, ProtocolError> {
-        self.parent_link(accessible)
-            .await?
-            .ok_or_else(|| atspi_error("the provider does not implement `Parent`"))
-    }
-
-    /// The live `Parent` link, or `None` only when the provider replies that it does not
-    /// implement the property (`UnknownProperty`). Any other failure, including a timeout, is
-    /// an error: it does not show the provider lacks the link.
-    async fn parent_link(
-        &self,
-        accessible: &AccessibleRef,
-    ) -> Result<Option<AccessibleRef>, ProtocolError> {
         let proxy = self.proxy(accessible, ACCESSIBLE).await?;
         let property = "Parent";
         let reply: zbus::Result<(String, OwnedObjectPath)> =
             wait_for_reply(self.request_timeout, property, proxy.get_property(property)).await?;
         match reply {
-            Ok((destination, path)) => Ok(Some(AccessibleRef {
+            Ok((destination, path)) => Ok(AccessibleRef {
                 destination,
                 path: path.to_string(),
-            })),
-            Err(error) if unknown_property(&error) => Ok(None),
+            }),
+            Err(error) if unknown_property(&error) => {
+                Err(atspi_error("the provider does not implement `Parent`"))
+            }
             Err(error) => Err(atspi_error(error)),
         }
     }
