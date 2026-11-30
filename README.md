@@ -107,7 +107,8 @@ make help                    # every target
   A name or shorthand property in the expected value is followed into its initializer when its nearest
   binding in scope is a plain `const` directly in the file, a block, a `switch` case block or an
   unexported, non-ambient namespace block (#1302, #1315, #1334), or is an unambiguous exported `const` in a
-  top-level namespace (including its merged blocks, conservatively skipped when qualified accesses exist), e.g.
+  top-level or exported nested namespace (including merged blocks, conservatively skipped when qualified accesses
+  exist), e.g.
   `const re = /x/; expect(a).toMatchObject({ message: re })`, and a name reused per test
   (`const expected = ...` in each) resolves per scope. A `let`/`const`/`using` statement and the names
   it destructures bind exactly their scope, a `catch` binding its clause, and a `let`/`const`/`using`
@@ -115,7 +116,7 @@ make help                    # every target
   enum member or namespace declaration its statement's scope (as `tsc` scopes them, unexported and
   non-ambient inside a namespace). A function declaration gets its statement's scope only in an ES
   module (strict; not `.cjs`/`.cts`), since a sloppy block function is also hoisted to its function.
-  Exported variable members of a top-level namespace are visible in its merged blocks, not outside them.
+  Exported variable members of those namespaces are visible in their merged blocks, not outside them.
   Every other binding (`var`, parameters, imports, other exported namespace members, sloppy-mode function
   declarations) counts as visible throughout its enclosing function or the file, a superset of its
   real scope (exported namespace members are #1356), and any such

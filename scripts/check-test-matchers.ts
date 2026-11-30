@@ -16,7 +16,7 @@
  * A name (or shorthand property) is followed into its initializer only under ONE conservative rule (#1302,
  * #1315, #1334): the nearest binding in scope is a plain `const name = ...` statement directly in the file, a
  * block, a `switch` case block or a namespace block (unexported and not ambient), or an unambiguous exported
- * const in a top-level namespace and its merged blocks, and no other binding of the name inside that scope could be
+ * const in a top-level or exported nested namespace and its merged blocks, and no other binding of the name inside that scope could be
  * visible at the use. A `let`, `const` or `using` statement there binds exactly that scope, and so does a name
  * it destructures. A `catch` binding counts as visible in its clause and a `let`/`const`/`using` `for` header
  * (destructured or not) in its statement, a function or class expression name in the expression, and a class,
@@ -294,6 +294,7 @@ interface FileNames {
 	resolvedWrites: Map<Node, Node>;
 	namespaceMembers: Map<Node, Map<string, Lexical[]>>;
 	namespaceAccesses: Map<string, Set<string>>;
+	propertyAccesses: Set<string>;
 }
 
 /** Append `value` to the list under `key` in `map`. */
@@ -311,6 +312,8 @@ function namesOf(file: SourceFile): FileNames {
 	const namespaceMembers = new Map<Node, Map<string, Lexical[]>>();
 	const namespaceAccesses = new Map<string, Set<string>>();
 	const namespaceGroups = new Map<string, { blocks: Node[]; members: Map<string, Lexical[]> }>();
+	const blockGroups = new Map<Node, string>();
+	const propertyAccesses = new Set<string>();
 	// ES module code is strict. A `.cjs`/`.cts` file counts as a module to `tsgo` but runs as sloppy CommonJS.
 	const strict = file.externalModuleIndicator !== undefined && !/\.c[jt]s$/.test(file.fileName);
 
@@ -333,17 +336,26 @@ function namesOf(file: SourceFile): FileNames {
 
 	/** Record `node`'s binding and writes, then recurse; named apart from the matcher walk's `visit` for LCOV. */
 	function scan(node: Node): void {
-		if (
-			isModuleBlock(node) &&
-			isModuleDeclaration(node.parent) &&
-			isSourceFile(node.parent.parent) &&
-			isIdentifier(node.parent.name)
-		) {
-			const name = node.parent.name.text;
-			const group = namespaceGroups.get(name) ?? { blocks: [], members: new Map<string, Lexical[]>() };
-			namespaceGroups.set(name, group);
-			group.blocks.push(node);
+		if (isModuleBlock(node) && isModuleDeclaration(node.parent) && isIdentifier(node.parent.name)) {
+			const declaration = node.parent;
+			const parent = declaration.parent;
+			const prefix = isSourceFile(parent)
+				? ""
+				: isModuleBlock(parent) &&
+						((declaration.modifierFlags & ModifierFlags.Export) !== 0 || (declaration.flags & NodeFlags.Ambient) !== 0)
+					? blockGroups.get(parent)
+					: undefined;
+			if (prefix !== undefined) {
+				const key = `${prefix}/${declaration.name.text}`;
+				const group = namespaceGroups.get(key) ?? { blocks: [], members: new Map<string, Lexical[]>() };
+				namespaceGroups.set(key, group);
+				blockGroups.set(node, key);
+				group.blocks.push(node);
+			}
 		}
+		if (isPropertyAccessExpression(node)) propertyAccesses.add(node.name.text);
+		else if (isElementAccessExpression(node))
+			propertyAccesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
 		if ((isPropertyAccessExpression(node) || isElementAccessExpression(node)) && isIdentifier(node.expression)) {
 			const accesses = namespaceAccesses.get(node.expression.text) ?? new Set<string>();
 			namespaceAccesses.set(node.expression.text, accesses);
@@ -363,11 +375,11 @@ function namesOf(file: SourceFile): FileNames {
 				if (
 					isModuleBlock(block) &&
 					isModuleDeclaration(block.parent) &&
-					isSourceFile(block.parent.parent) &&
+					blockGroups.has(block) &&
 					isIdentifier(block.parent.name) &&
 					((statement.modifierFlags & ModifierFlags.Export) !== 0 || (statement.flags & NodeFlags.Ambient) !== 0)
 				) {
-					const group = namespaceGroups.get(block.parent.name.text) as { members: Map<string, Lexical[]> };
+					const group = namespaceGroups.get(blockGroups.get(block) as string) as { members: Map<string, Lexical[]> };
 					append(group.members, bound.text, {
 						declaration: node,
 						scope: block,
@@ -442,7 +454,7 @@ function namesOf(file: SourceFile): FileNames {
 			}
 		}
 	}
-	return { scoped, loose, written, resolvedWrites, namespaceMembers, namespaceAccesses };
+	return { scoped, loose, written, resolvedWrites, namespaceMembers, namespaceAccesses, propertyAccesses };
 }
 
 /** Report every bare regex literal reachable through literals in the arguments of a `toMatchObject` call. */
@@ -502,7 +514,9 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 					others.some(({ binding }) => binding !== member.declaration) ||
 					writes.length > 0 ||
 					accesses?.has(use.text) ||
-					accesses?.has("*")
+					accesses?.has("*") ||
+					(isModuleBlock(declaration.parent) &&
+						(names.propertyAccesses.has(use.text) || names.propertyAccesses.has("*")))
 				)
 					return undefined;
 				return { declaration: member.declaration, initializer: member.declaration.initializer };
