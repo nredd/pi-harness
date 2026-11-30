@@ -278,9 +278,6 @@ Limits:
 - `subagents` persists quota parks as wall-clock timestamps. A rollback before re-arm adds wait;
   firing before quota warm-up on restart can fail open
   ([#1446](https://github.com/nredd/pi-harness/issues/1446)).
-- Without `resetAt`, rollback across the five-minute freshness boundary can revive an exhausted
-  reading, and confirmed backoff is still wall-only
-  ([#1445](https://github.com/nredd/pi-harness/issues/1445)).
 
 Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
 leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as
@@ -291,7 +288,9 @@ leaves Opus eligible. Anthropic reports some model caps only in its `limits` lis
 exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. An id- or
 surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
-confirmed block backs off 5 minutes, doubling up to 60.
+confirmed block backs off 5 minutes, doubling up to 60. Both no-reset cached admission's
+five-minute freshness and confirmed backoff use elapsed time; observed expiry cannot be revived
+by a wall-clock rollback.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or

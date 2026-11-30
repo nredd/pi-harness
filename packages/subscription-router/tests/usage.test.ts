@@ -14,7 +14,7 @@ const SONNET = { provider: "anthropic", id: "claude-sonnet-5" };
 type Reply = { body: unknown; status?: number; headers?: Record<string, string> };
 
 /** Scripted transport: replies in order (last one repeats), controllable clock, recorded requests. */
-function harness(replies: Reply[], token = "token") {
+function harness(replies: Reply[], token = "token", monotonicNow?: () => number) {
 	const clock = { now: T0 };
 	const requests: Array<{ url: string; headers: Record<string, string> }> = [];
 	const tokens: string[] = [];
@@ -25,7 +25,7 @@ function harness(replies: Reply[], token = "token") {
 			return new Response(JSON.stringify(reply.body), { status: reply.status ?? 200, headers: reply.headers });
 		},
 		now: () => clock.now,
-		monotonicNow: () => clock.now - T0,
+		monotonicNow: () => monotonicNow?.() ?? clock.now - T0,
 		getAccessToken: async (_ctx, provider) => {
 			tokens.push(provider);
 			return token;
@@ -46,6 +46,31 @@ function jwt(payload: unknown): string {
 }
 
 describe("UsageService", () => {
+	it("expires cached no-reset admission by elapsed time despite wall rollback", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
+		const snapshot = await service.get(ctx, "anthropic");
+		expect(service.decisionFor(SONNET).block).toBe(true);
+		expect(
+			service.decisionFor(SONNET, { ...snapshot, windows: snapshot.windows.map((window) => ({ ...window })) }).block,
+		).toBe(true);
+		elapsed = 5 * MINUTE;
+		clock.now = T0 - MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(false);
+		clock.now = T0 - 2 * MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(false);
+	});
+	it("does not revive a no-reset cached block after observed wall expiry", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
+		await service.get(ctx, "anthropic");
+		clock.now = T0 + 5 * MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(false);
+		clock.now = T0;
+		elapsed = MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(false);
+	});
+
 	it("parses Anthropic's RFC 3339 resets_at and blocks exhausted included quota", async () => {
 		const { service } = harness([
 			{

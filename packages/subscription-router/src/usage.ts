@@ -252,6 +252,7 @@ export class UsageService {
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
 	// Stale snapshots retain the same normalized window objects and their original reset budgets.
 	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
+	private readonly freshness = new WeakMap<UsageWindow, ResetDeadline>();
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
@@ -404,7 +405,10 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return;
 		const now = this.transport.now();
-		for (const window of cached.windows) this.resets.get(window)?.(now);
+		for (const window of cached.windows) {
+			this.resets.get(window)?.(now);
+			this.freshness.get(window)?.(now);
+		}
 	}
 
 	/**
@@ -422,15 +426,17 @@ export class UsageService {
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
-			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt };
+			const freshUntil = this.freshness.get(window)?.(now);
+			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt, freshUntil };
 		});
-		for (const { window, deadline, resetAt } of projected) {
+		for (const { window, deadline, resetAt, freshUntil } of projected) {
 			if (
 				!(window.usedPercent >= 100) ||
 				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
 			)
 				continue;
-			if (resetAt === undefined ? snapshot.status !== "available" : resetAt <= now) continue;
+			if (resetAt === undefined ? snapshot.status !== "available" || (freshUntil ?? Infinity) <= now : resetAt <= now)
+				continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
 				block: true,
@@ -685,6 +691,7 @@ export class UsageService {
 			const reading = normalizeReading(parsed, latestReset);
 			if (!reading) return failure("Usage response had an unsupported shape.");
 			for (const window of reading.windows) {
+				this.freshness.set(window, anchorReset(now + CACHE_TTL_MS, now, monotonicAtRead, this.monotonicNow));
 				if (window.resetAt !== undefined) {
 					this.resets.set(window, anchorReset(window.resetAt, now, monotonicAtRead, this.monotonicNow));
 				}

@@ -12,7 +12,7 @@
 
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
-import type { ResetDeadline } from "./reset-deadline.ts";
+import { anchorReset, type ResetDeadline } from "./reset-deadline.ts";
 import { COLLECTOR_EVIDENCE, COLLECTOR_RESET, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 const BACKOFF_BASE_MS = 5 * 60_000;
@@ -54,7 +54,10 @@ export class ExhaustionTracker {
 	private readonly counted = new Map<string, ReadonlySet<string>>();
 	private readonly listeners = new Set<() => void>();
 
-	constructor(private readonly now: () => number = Date.now) {}
+	constructor(
+		private readonly now: () => number = Date.now,
+		private readonly monotonicNow: () => number = () => performance.now(),
+	) {}
 
 	/**
 	 * Record confirmed evidence, unless its collector reset or inferred deadline already passed.
@@ -120,7 +123,12 @@ export class ExhaustionTracker {
 			mark.markedAt = now;
 		}
 		this.detach(key);
-		this.marks.set(key, { mark, deadline: resetKnown ? decision[COLLECTOR_RESET] : undefined });
+		this.marks.set(key, {
+			mark,
+			deadline: resetKnown
+				? decision[COLLECTOR_RESET]
+				: anchorReset(mark.until, now, this.monotonicNow(), this.monotonicNow),
+		});
 		if (failure === undefined) this.counted.delete(key);
 		else this.counted.set(key, new Set(counted).add(failure));
 		const signal = decision[COLLECTOR_EVIDENCE];
