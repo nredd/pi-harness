@@ -1247,15 +1247,19 @@ function detectRevisions(previous: MachineSnapshot, next: MachineSnapshot): Revi
 /**
  * Sealed legacy pi rows a clean scan revises, each mapped to the event id that replaces it. Lineage is the
  * persisted transcript origin (`SnapshotEvent.origin`): a sealed row with one is revised only when all hold:
- * the scan no longer holds it; the scan still holds another sealed row of its session, under that session and at
- * that row's published origin (the transcript is still there, not replaced by another file with the same session
- * id; a correction touching every sealed row of a session has no anchor and appends, as before); the scan holds
+ * the scan no longer holds it; the scan still holds another previously published row of its session, under that
+ * session and at its published origin (the transcript is still there, not replaced by another file with the same
+ * session id; a correction touching every published row has no anchor and appends, as before); the scan holds
  * exactly one legacy row at the lost row's origin of its session (`makeSnapshot` publishes `null` for a shared
  * one), in its month, under its provider and model, that is not published at all (counted or retired); and no
  * other lost row names that same successor (one-to-one: a contested successor retires nobody). Anything less
  * establishes no lineage and the row stays counted: never a guess from counts.
  */
-function lineageRetirements(sealed: readonly CompactShard[], next: MachineSnapshot): Map<string, string> {
+function lineageRetirements(
+	sealed: readonly CompactShard[],
+	previous: readonly CompactShard[],
+	next: MachineSnapshot,
+): Map<string, string> {
 	const scanned = new Map<string, SnapshotEvent>();
 	const at = new Map<string, SnapshotEvent>();
 	for (const shard of next.shards)
@@ -1265,7 +1269,7 @@ function lineageRetirements(sealed: readonly CompactShard[], next: MachineSnapsh
 		}
 	const published = new Set<string>();
 	const anchored = new Set<string>();
-	for (const shard of sealed) {
+	for (const shard of previous) {
 		for (const e of shard.events) {
 			published.add(e.id);
 			// Same row, same session, same origin: a fork copy elsewhere (same id, other session) anchors nothing.
@@ -1940,6 +1944,7 @@ async function publishStats(
 	const sealedShards = (sealed?.shards ?? []) as CompactShard[];
 	const successors = lineageRetirements(
 		sealedShards.filter((shard) => shard.month < current),
+		sealedShards,
 		snapshot,
 	);
 	const lineaged = sealedShards.map((shard) => retireRows(shard, successors));

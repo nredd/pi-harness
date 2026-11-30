@@ -288,6 +288,32 @@ describe("row lineage", () => {
 		expect(await viewed()).toHaveLength(10);
 	});
 
+	it("anchors a sealed correction on a previously published active-month row", async () => {
+		const rows = [{ ms: utc("2026-10-05") }, { ms: utc("2026-11-02"), input: 200 }];
+		transcript("a.jsonl", "a", rows);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...rows[0], output: 11 } as Row, rows[1] as Row]);
+		await exportStats(agent, out);
+		expect(retired().map((row) => row.output)).toEqual([10]);
+		expect((await viewed()).map((row) => row.output)).toEqual([11, 10]);
+	});
+
+	it("does not anchor on a changed active-month row", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, active]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [
+			{ ...sealed, output: 11 },
+			{ ...active, output: 11 },
+		]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect((await viewed()).map((row) => row.output)).toEqual([10, 11, 11]);
+	});
+
 	it("keeps a single-call session's sealed row counted beside its correction (no anchor)", async () => {
 		await seal([{ ms: utc("2026-10-05") }]);
 		transcript("a.jsonl", "a", [{ ms: utc("2026-10-05"), output: 11 }]);

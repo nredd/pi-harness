@@ -941,14 +941,11 @@ transcripts of one session share is published as `null`, never guessed. On expor
 an origin is retired only when all of these hold, else it stays counted:
 
 - the scan no longer holds the row's fingerprint
-- the scan still holds another sealed row of that session, under that session (a fork copy of the
-  row in another session does not count) and at its published origin, so the transcript is still
-  there (not replaced by another file with the same session id after the usage cache was rebuilt).
-  LIMIT: a correction that touches every sealed row of a session (a single-call session, one counter
-  re-read for all rows, or its other calls all in the active month) has no anchor, so nothing
-  retires and both copies stay counted: an over-count as before lineage, never a deletion. Follow-up
-  [#1376](https://github.com/nredd/pi-harness/issues/1376): anchor on the previous snapshot's
-  active-month rows
+- the scan still holds another previously published row of that session, including a row in the active
+  month, under that session (a fork copy in another session does not count) and at its published origin,
+  so the transcript is still there (not replaced by another file with the same session id after the usage
+  cache was rebuilt). A correction touching every published row has no anchor, so nothing retires and
+  both copies stay counted: an over-count as before lineage, never a deletion
 - the scan holds a legacy row at that origin of that session, in the same UTC month, under the same
   provider and model
 - that successor is not published at all yet (counted or retired)
