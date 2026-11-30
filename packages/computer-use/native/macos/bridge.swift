@@ -74,6 +74,11 @@ enum AXStringRead: Equatable {
 	case failed
 }
 
+/// Decode a successful AX string reply.
+func decodeAXString(_ value: CFTypeRef?) -> AXStringRead {
+	(value as? String).map(AXStringRead.value) ?? .failed
+}
+
 /// Matchable fields read once for a look node. Failed classification suppresses all text reads.
 struct LookOwnFields {
 	let role: String
@@ -97,7 +102,7 @@ struct LookOwnFields {
 		}
 		let role = field(kAXRoleAttribute)
 		let subrole = field(kAXSubroleAttribute)
-		guard complete else {
+		guard complete, !role.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
 			self.role = ""
 			self.subrole = ""
 			identifier = ""
@@ -115,6 +120,22 @@ struct LookOwnFields {
 		value = secure(role, subrole) ? "" : field(kAXValueAttribute)
 		self.complete = complete
 	}
+}
+
+/// Read a text value with classification evidence supplied by the caller.
+func readClassifiedText(read: (CFString) -> AXStringRead) throws -> String {
+	let role = read(kAXRoleAttribute as CFString)
+	let subrole = read(kAXSubroleAttribute as CFString)
+	if role == .value("AXSecureTextField") || subrole == .value("AXSecureTextField") {
+		throw BridgeFailure(message: "Refers to a secure text field; refusing to read its value", code: "secure_text_unreadable")
+	}
+	guard case .value(let roleName) = role, !roleName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, subrole != .failed else {
+		throw BridgeFailure(message: "Element classification is unreadable; refusing to read its value", code: "secure_text_unreadable")
+	}
+	guard case .value(let value) = read(kAXValueAttribute as CFString) else {
+		throw BridgeFailure(message: "Element has no readable AXValue. Call snapshot/screenshot and choose a text-bearing ref.", code: "text_unavailable")
+	}
+	return value
 }
 
 /// The element fields a `waitFor` condition reads.
@@ -883,6 +904,16 @@ final class AXRefStore {
 			}
 		}
 		return ref
+	}
+
+	func storeElement(_ element: AXUIElement, fields: LookOwnFields, label: String, rect: CGRect, owner: String?) -> String {
+		let snapshot = fields.complete ? Snapshot(role: fields.role, identifier: fields.identifier, label: label, rect: rect) : nil
+		return storeElement(element, snapshot: snapshot, owner: owner)
+	}
+
+	func withSnapshot<T>(for ref: String, find: (Snapshot) -> T?) -> T? {
+		guard let snapshot = snapshot(for: ref) else { return nil }
+		return find(snapshot)
 	}
 
 	/// Hand `from`'s element refs to `to`. An incremental look (`expand_ui` graft on a base look) keeps
@@ -1764,6 +1795,10 @@ final class LookNode {
 		self.truncated = !ownFieldsRead
 		self.text = []
 		self.children = []
+	}
+
+	convenience init(element: AXUIElement?, ref: String, fields: LookOwnFields, actions: [String], canPress: Bool, canFocus: Bool, canSetValue: Bool, canScroll: Bool, canIncrement: Bool, canDecrement: Bool, isTextInput: Bool, rect: CGRect, focused: Bool = false, offscreen: Bool = false) {
+		self.init(element: element, ref: ref, role: fields.role, subrole: fields.subrole, identifier: fields.identifier, title: fields.title, description: fields.description, value: fields.value, actions: actions, canPress: canPress, canFocus: canFocus, canSetValue: canSetValue, canScroll: canScroll, canIncrement: canIncrement, canDecrement: canDecrement, isTextInput: isTextInput, rect: rect, focused: focused, offscreen: offscreen, ownFieldsRead: fields.complete)
 	}
 
 	func payload() -> [String: Any] {
@@ -3195,7 +3230,6 @@ final class Bridge {
 	private func lookNode(element: AXUIElement, transform: (CGRect) -> CGRect, offscreen: Bool, owner: String? = nil) -> LookNode {
 		let fields = LookOwnFields(read: { self.stringRead(element, attribute: $0) }, secure: { self.isSecureTextElement(role: $0, subrole: $1) })
 		let role = fields.role
-		let subrole = fields.subrole
 		let actions = actionNames(element)
 		var valueSettable = DarwinBoolean(false)
 		let valueStatus = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &valueSettable)
@@ -3208,18 +3242,8 @@ final class Bridge {
 		let screenRect = frameForElement(element) ?? .zero
 		let node = LookNode(
 			element: element,
-			ref: refStore.storeElement(element, snapshot: AXRefStore.Snapshot(
-				role: role,
-				identifier: fields.identifier,
-				label: normalizedLabel([title, description, value].joined(separator: " ")),
-				rect: screenRect
-			), owner: owner),
-			role: role,
-			subrole: subrole,
-			identifier: fields.identifier,
-			title: title,
-			description: description,
-			value: value,
+			ref: refStore.storeElement(element, fields: fields, label: normalizedLabel([title, description, value].joined(separator: " ")), rect: screenRect, owner: owner),
+			fields: fields,
 			actions: actions,
 			canPress: actions.contains(kAXPressAction as String),
 			canFocus: focusedStatus == .success && focusedSettable.boolValue,
@@ -3230,8 +3254,7 @@ final class Bridge {
 			isTextInput: textRoles.contains(role),
 			rect: transform(screenRect),
 			focused: boolAttribute(element, attribute: kAXFocusedAttribute as CFString) == true,
-			offscreen: offscreen,
-			ownFieldsRead: fields.complete
+			offscreen: offscreen
 		)
 		if node.canScroll {
 			let rows = axElementArray(element, attribute: kAXRowsAttribute as CFString)
@@ -3510,27 +3533,27 @@ final class Bridge {
 	}
 
 	private func refindElement(ref: String, pid: Int32, windowId: UInt32?, windowRef: String? = nil) -> AXUIElement? {
-		guard let snapshot = refStore.snapshot(for: ref),
-			let window = windowElement(pid: pid, windowId: windowId, windowRef: windowRef)
-		else { return nil }
-		let targetCenter = CGPoint(x: snapshot.rect.midX, y: snapshot.rect.midY)
-		let candidates = collectDescendants(startingAt: window, maxDepth: 8).filter { candidate in
-			let role = stringAttribute(candidate, attribute: kAXRoleAttribute as CFString) ?? ""
-			guard role == snapshot.role else { return false }
-			let identifier = stringAttribute(candidate, attribute: "AXIdentifier" as CFString) ?? ""
-			if !snapshot.identifier.isEmpty { return identifier == snapshot.identifier }
-			let subrole = stringAttribute(candidate, attribute: kAXSubroleAttribute as CFString) ?? ""
-			let title = stringAttribute(candidate, attribute: kAXTitleAttribute as CFString) ?? ""
-			let description = stringAttribute(candidate, attribute: kAXDescriptionAttribute as CFString) ?? ""
-			let value = displayValue(candidate, role: role, subrole: subrole)
-			return normalizedLabel([title, description, value].joined(separator: " ")) == snapshot.label
-		}
-		return candidates.min { left, right in
-			let leftFrame = frameForElement(left) ?? .zero
-			let rightFrame = frameForElement(right) ?? .zero
-			let leftDistance = hypot(leftFrame.midX - targetCenter.x, leftFrame.midY - targetCenter.y)
-			let rightDistance = hypot(rightFrame.midX - targetCenter.x, rightFrame.midY - targetCenter.y)
-			return leftDistance < rightDistance
+		refStore.withSnapshot(for: ref) { snapshot in
+			guard let window = windowElement(pid: pid, windowId: windowId, windowRef: windowRef) else { return nil }
+			let targetCenter = CGPoint(x: snapshot.rect.midX, y: snapshot.rect.midY)
+			let candidates = collectDescendants(startingAt: window, maxDepth: 8).filter { candidate in
+				let role = stringAttribute(candidate, attribute: kAXRoleAttribute as CFString) ?? ""
+				guard role == snapshot.role else { return false }
+				let identifier = stringAttribute(candidate, attribute: "AXIdentifier" as CFString) ?? ""
+				if !snapshot.identifier.isEmpty { return identifier == snapshot.identifier }
+				let subrole = stringAttribute(candidate, attribute: kAXSubroleAttribute as CFString) ?? ""
+				let title = stringAttribute(candidate, attribute: kAXTitleAttribute as CFString) ?? ""
+				let description = stringAttribute(candidate, attribute: kAXDescriptionAttribute as CFString) ?? ""
+				let value = displayValue(candidate, role: role, subrole: subrole)
+				return normalizedLabel([title, description, value].joined(separator: " ")) == snapshot.label
+			}
+			return candidates.min { left, right in
+				let leftFrame = frameForElement(left) ?? .zero
+				let rightFrame = frameForElement(right) ?? .zero
+				let leftDistance = hypot(leftFrame.midX - targetCenter.x, leftFrame.midY - targetCenter.y)
+				let rightDistance = hypot(rightFrame.midX - targetCenter.x, rightFrame.midY - targetCenter.y)
+				return leftDistance < rightDistance
+			}
 		}
 	}
 
@@ -4777,14 +4800,7 @@ final class Bridge {
 		guard let element = refStore.element(for: elementRef) else {
 			throw BridgeFailure(message: "Element reference is no longer valid", code: "element_ref_invalid")
 		}
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-		guard !isSecureTextElement(role: role, subrole: subrole) else {
-			throw BridgeFailure(message: "Refers to a secure text field; refusing to read its value", code: "secure_text_unreadable")
-		}
-		guard let value = stringAttribute(element, attribute: kAXValueAttribute as CFString) else {
-			throw BridgeFailure(message: "Element has no readable AXValue. Call snapshot/screenshot and choose a text-bearing ref.", code: "text_unavailable")
-		}
+		let value = try readClassifiedText(read: { self.stringRead(element, attribute: $0) })
 		let characters = Array(value)
 		if offset >= characters.count {
 			return ["text": "", "offset": offset, "limit": limit, "totalChars": characters.count, "hasMore": false]
@@ -5165,7 +5181,7 @@ final class Bridge {
 		switch axReadEvidence(AXUIElementCopyAttributeValue(element, attribute, &value)) {
 		case .failed: return .failed
 		case .absent: return .absent
-		case .present: return (value as? String).map(AXStringRead.value) ?? .absent
+		case .present: return decodeAXString(value)
 		}
 	}
 

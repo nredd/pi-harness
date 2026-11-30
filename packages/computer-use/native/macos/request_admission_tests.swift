@@ -90,7 +90,7 @@ func runRequestAdmissionAssertions() throws {
     refused("invalid_args", "Missing string argument 'elementRef'", ["cmd": "axReadText"])
     refused("element_ref_invalid", "Element reference is no longer valid", ["cmd": "axReadText", "elementRef": "ax:missing"])
     let absentRef = refStore.storeElement(AXUIElementCreateApplication(absentPid))
-    refused("text_unavailable", "Element has no readable AXValue. Call snapshot/screenshot and choose a text-bearing ref.", ["cmd": "axReadText", "elementRef": absentRef, "offset": -3, "limit": 0])
+    refused("secure_text_unreadable", "Element classification is unreadable; refusing to read its value", ["cmd": "axReadText", "elementRef": absentRef, "offset": -3, "limit": 0])
 
     // Look admission: argument checks and capturability come before ownership.
     refused("invalid_args", "readText must be auto, always, or never", ["cmd": "look", "windowId": 42, "readText": "sometimes"])

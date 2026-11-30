@@ -374,7 +374,9 @@ sequences. It does not install a live input-suppression tap or exercise real app
 `native/macos/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
 `LookNode.payload()` keys, flags, rectangles and recursive child order. A failed macOS look node
 role or subrole read suppresses the node's text reads and emits empty classification; a failed
-own-field read marks the node `truncated` even when its children read succeeds. These checks use
+own-field read marks the node `truncated` even when its children read succeeds and prevents a
+fallback refind snapshot. Malformed classification replies and blank roles are unread. `axReadText`
+refuses unreadable or secure live classifications before reading the value. These checks use
 synthetic reads and do not cover other macOS value-reading paths. It only constructs
 self-process/managed-child AX handles and synthetic nodes, never queries AX attributes.
 The child is reaped before assertions; a source-level guard forbids AX queries/actions.
