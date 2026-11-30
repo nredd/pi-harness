@@ -407,6 +407,17 @@ function namesOf(file: SourceFile): FileNames {
 	scan(file);
 	for (const group of namespaceGroups.values()) {
 		for (const block of group.blocks) namespaceMembers.set(block, group.members);
+		for (const [name, members] of group.members) {
+			const entries = loose.get(name) as Loose[];
+			const declarations = new Set(members.map(({ declaration }) => declaration));
+			loose.set(
+				name,
+				entries.filter(({ binding }) => !declarations.has(binding as VariableDeclaration)),
+			);
+			for (const member of members) {
+				for (const block of group.blocks) append(loose, name, { binding: member.declaration, region: block });
+			}
+		}
 	}
 	const resolvedWrites = new Map<Node, Node>();
 	// Resolve only writes whose nearest lexical binding is unambiguous. Unknown shadowing and `with` stay
