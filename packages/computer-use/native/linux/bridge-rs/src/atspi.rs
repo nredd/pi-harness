@@ -1423,7 +1423,8 @@ fn contradicts_readable_role(role_name: &str) -> bool {
 /// an unreadable or non-UTF-8 `exe` link, a relative target, or a shared bus proxy.
 /// A ` (deleted)` link suffix is ambiguous (a replaced binary, or a file literally named so),
 /// so the identity drops it and the literal basename stays a block-only alias.
-/// An interpreter also reports the script aliases of its `cmdline` ([`hosted_aliases`]).
+/// An unambiguously named interpreter also reports script aliases from its `cmdline`
+/// ([`hosted_aliases`]); an ambiguous deleted suffix prevents scanning arguments.
 pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if pid == 0 {
         return None;
@@ -1435,7 +1436,7 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if name.is_empty() || BUS_PROXY_EXECUTABLES.contains(&name) {
         return None;
     }
-    let aliases = Interpreter::of(name)
+    let aliases = Interpreter::of(link_name)
         .and_then(|interpreter| {
             let cmdline = read_cmdline(&process.join("cmdline"))?;
             Some(hosted_aliases(interpreter, &cmdline))
@@ -4186,9 +4187,23 @@ mod tests {
         assert_eq!(aliases(26), Some(vec!["tool.py".into(), "tool".into()]));
         let node = process_executable(proc, 27).unwrap();
         assert_eq!(node.name, "node");
-        assert_eq!(
-            node.block_aliases(),
-            vec!["node (deleted)", "main.js", "main"]
-        );
+        assert_eq!(node.block_aliases(), vec!["node (deleted)"]);
+    }
+
+    #[test]
+    fn ambiguous_deleted_suffix_never_scans_interpreter_arguments() {
+        let fixture = ProcFixture::new(&[
+            (31, "/opt/ruby3.1 (deleted)"),
+            (32, "/usr/bin/python3 (deleted)"),
+        ]);
+        for (pid, argv) in [(31, "ruby3.1\0tool.rb\0"), (32, "python3\0tool.py\0")] {
+            std::fs::write(fixture.0.join(pid.to_string()).join("cmdline"), argv).unwrap();
+            let executable = process_executable(&fixture.0, pid).unwrap();
+            assert!(executable.script_aliases.is_empty(), "pid {pid}");
+            assert_eq!(
+                executable.block_aliases(),
+                vec![executable.link_name.as_str()]
+            );
+        }
     }
 }
