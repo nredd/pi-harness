@@ -28,6 +28,7 @@ const MAX_BOOT_ID_BYTES: usize = 128;
 thread_local! {
     pub(super) static PROBE_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
     pub(super) static PROBE_WRITE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    pub(super) static SYNC_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
 }
 
 /// Live X server instance, login session (if exported), and local boot.
@@ -237,6 +238,12 @@ impl Journal {
 
     /// Atomically replace the debt, or clear it once all releases are confirmed.
     pub(super) fn sync(&mut self, server: &Binding, releases: Vec<Owed>) -> Result<(), String> {
+        #[cfg(test)]
+        SYNC_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow().as_ref() {
+                hook();
+            }
+        });
         self.bind(server)?;
         let next = (!releases.is_empty()).then(|| Record {
             version: 1,

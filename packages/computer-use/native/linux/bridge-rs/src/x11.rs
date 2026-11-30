@@ -1469,7 +1469,17 @@ impl<S: InputSink> Input<S> {
             self.sync_journal()?;
         }
         let mut failure = None;
+        let mut ready = Vec::new();
         for owed in pending.into_iter().rev() {
+            match self.ensure_release_record(owed) {
+                Ok(()) => ready.push(owed),
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        self.journal_update_pending();
+        for owed in ready {
             let left = match catch_unwind(AssertUnwindSafe(|| self.settle_one(owed)))
                 // A panic mid-post leaves its delivery unknown.
                 .unwrap_or(Ok(Some(owed.unknown())))
@@ -1480,9 +1490,10 @@ impl<S: InputSink> Input<S> {
                     continue;
                 }
             };
-            if let Err(error) = self.update_owing(|state| state.resolve(owed, left)) {
-                failure.get_or_insert(error);
-            }
+            self.state.resolve(owed, left);
+        }
+        if let Err(error) = self.sync_journal() {
+            failure.get_or_insert(error);
         }
         if let Some(error) = failure {
             return Err(error);
@@ -1512,7 +1523,6 @@ impl<S: InputSink> Input<S> {
             Ok(Some(true) | None) if !owed.ambiguous => {
                 // Delivery-unknown in the shared debt from submission on: a caller that
                 // stops waiting now, e.g. an exit, must never see it as resendable.
-                self.ensure_release_record(owed)?;
                 self.state.resolve(owed, Some(owed.unknown()));
                 if self
                     .exit_limit
@@ -1618,10 +1628,7 @@ impl<S: InputSink> Input<S> {
         for &s in &syms {
             held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, self.key_code(s)?)?;
         }
-        for _ in &syms {
-            held.release()?;
-        }
-        Ok(())
+        held.release_all()
     }
     /// Refuse new effects after a journal failure or if the locked slot cannot stage a record.
     fn check_journal_for_effect(&self) -> Result<(), ProtocolError> {
@@ -1839,6 +1846,20 @@ impl<'a, S: InputSink> Held<'a, S> {
     /// stays owed until the post confirms, and is ambiguous from submission until the
     /// sink definitely rejects it.
     fn release(&mut self) -> Result<(), ProtocolError> {
+        self.input.journal_update_pending();
+        self.release_one()?;
+        self.input.sync_journal()
+    }
+    /// Submit all owed releases before persisting the resulting snapshot.
+    fn release_all(&mut self) -> Result<(), ProtocolError> {
+        self.input.journal_update_pending();
+        while !self.owed.is_empty() {
+            self.release_one()?;
+        }
+        self.input.sync_journal()
+    }
+    /// Submit one release and update in-memory state; callers persist after the batch.
+    fn release_one(&mut self) -> Result<(), ProtocolError> {
         let Some(&owed) = self.owed.last() else {
             return Ok(());
         };
@@ -1857,7 +1878,8 @@ impl<'a, S: InputSink> Held<'a, S> {
         match self.input.post_checked(owed.event, owed.detail, 0, 0) {
             Ok(()) => {
                 self.owed.pop();
-                self.input.update_owing(|state| state.unhold(owed))
+                self.input.state.unhold(owed);
+                Ok(())
             }
             Err(PostFailure::Rejected(error)) => {
                 // A definite rejection had no effect: the release may be sent again.
@@ -3247,6 +3269,43 @@ mod tests {
         let state = InputState::default();
         assert!(state.open_fresh_journal(home.path()).is_err());
         assert_eq!(state.report_exit(state.possibly_held(), |_| {}), 3);
+    }
+
+    #[test]
+    fn owed_release_batch_does_not_wait_for_journal_update() {
+        let (posts, observed) = std::sync::mpsc::channel();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (_home, binding, journal) = journal_fixture();
+            let input = Input::with_sink(RecordingSink::default().announce_posts(posts));
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let mut held = Held::new(&input);
+            held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
+            held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 38).unwrap();
+            let first = Cell::new(true);
+            release_journal::SYNC_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    if first.replace(false) {
+                        let _ = entered.send(());
+                        let _ = blocked.recv();
+                    }
+                }))
+            });
+            let result = held.release_all();
+            release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+            result.unwrap();
+            trace(&input)
+        });
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        let first = observed.recv_timeout(Duration::from_secs(2));
+        let second = observed.recv_timeout(Duration::from_secs(2));
+        let _ = waiting.recv_timeout(Duration::from_secs(2));
+        let _ = resume.send(());
+        let events = worker.join().unwrap();
+        assert_eq!((first.unwrap(), second.unwrap()), (2, 3));
+        assert_eq!(&events[2..], [("key-", 38, true), ("key-", 37, true)]);
     }
 
     #[test]
