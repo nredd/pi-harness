@@ -183,6 +183,12 @@ describe("/computer-use", () => {
 		assert.match(await run(), /^browser_use: disabled$/m);
 	});
 
+	test("Linux status warns about preserved blocklist padding", async () => {
+		setPlatform("linux");
+		writeUserConfig({ blocked_apps: ["keepassxc "] });
+		assert.match(await run(), /^blocked_apps warning: .*preserves whitespace.*remove unintended padding$/m);
+	});
+
 	test("rejected blocked_apps and an unreadable project file are reported", async () => {
 		writeUserConfig({ blocked_apps: "com.example.vault" });
 		writeProjectConfig("{ not json");

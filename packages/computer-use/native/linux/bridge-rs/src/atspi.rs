@@ -1423,8 +1423,8 @@ fn contradicts_readable_role(role_name: &str) -> bool {
 /// an unreadable or non-UTF-8 `exe` link, a relative target, or a shared bus proxy.
 /// A ` (deleted)` link suffix is ambiguous (a replaced binary, or a file literally named so),
 /// so the identity drops it and the literal basename stays a block-only alias.
-/// An unambiguously named interpreter also reports script aliases from its `cmdline`
-/// ([`hosted_aliases`]); an ambiguous deleted suffix prevents scanning arguments.
+/// An interpreter reports script aliases from its `cmdline` ([`hosted_aliases`]) unless the
+/// apparent deleted suffix is positively identified as part of the executable filename.
 pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if pid == 0 {
         return None;
@@ -1436,7 +1436,10 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if name.is_empty() || BUS_PROXY_EXECUTABLES.contains(&name) {
         return None;
     }
-    let aliases = Interpreter::of(link_name)
+    // Only a regular literal target with the running executable's inode proves the suffix is
+    // part of its name. An inaccessible, replaced or deleted target must retain existing blocks.
+    let literal_suffix = name != link_name && same_executable_file(&target, &process.join("exe"));
+    let aliases = Interpreter::of(if literal_suffix { link_name } else { name })
         .and_then(|interpreter| {
             let cmdline = read_cmdline(&process.join("cmdline"))?;
             Some(hosted_aliases(interpreter, &cmdline))
@@ -1447,6 +1450,19 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
         link_name: link_name.to_owned(),
         script_aliases: aliases,
     })
+}
+
+/// Check the literal path without following its final symlink; errors retain script aliases.
+fn same_executable_file(target: &Path, exe: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    let Ok(literal) = std::fs::symlink_metadata(target) else {
+        return false;
+    };
+    let Ok(running) = std::fs::metadata(exe) else {
+        return false;
+    };
+    literal.is_file() && literal.dev() == running.dev() && literal.ino() == running.ino()
 }
 
 /// An interpreter whose executable is the host, not the app: its hosted script or module
@@ -4156,7 +4172,6 @@ mod tests {
             (24, "/usr/bin/python3"),
             (25, "/usr/bin/python3"),
             (26, "/usr/bin/python3"),
-            (27, "/usr/bin/node (deleted)"),
         ]);
         let proc = fixture.0.as_path();
         let cmdline = |pid: u64| proc.join(pid.to_string()).join("cmdline");
@@ -4174,7 +4189,6 @@ mod tests {
         let mut long = b"python3\0tool.py\0".to_vec();
         long.resize(MAX_CMDLINE_BYTES * 2, b'x');
         std::fs::write(cmdline(26), &long).unwrap();
-        std::fs::write(cmdline(27), b"node\0main.js\0").unwrap();
 
         let aliases =
             |pid| process_executable(proc, pid).map(|executable| executable.script_aliases);
@@ -4185,25 +4199,69 @@ mod tests {
             assert_eq!(aliases(pid), Some(Vec::new()), "pid {pid}");
         }
         assert_eq!(aliases(26), Some(vec!["tool.py".into(), "tool".into()]));
-        let node = process_executable(proc, 27).unwrap();
-        assert_eq!(node.name, "node");
-        assert_eq!(node.block_aliases(), vec!["node (deleted)"]);
     }
 
     #[test]
-    fn ambiguous_deleted_suffix_never_scans_interpreter_arguments() {
-        let fixture = ProcFixture::new(&[
-            (31, "/opt/ruby3.1 (deleted)"),
-            (32, "/usr/bin/python3 (deleted)"),
-        ]);
-        for (pid, argv) in [(31, "ruby3.1\0tool.rb\0"), (32, "python3\0tool.py\0")] {
-            std::fs::write(fixture.0.join(pid.to_string()).join("cmdline"), argv).unwrap();
-            let executable = process_executable(&fixture.0, pid).unwrap();
-            assert!(executable.script_aliases.is_empty(), "pid {pid}");
-            assert_eq!(
-                executable.block_aliases(),
-                vec![executable.link_name.as_str()]
-            );
+    fn unverifiable_deleted_suffix_keeps_interpreter_arguments() {
+        let fixture = ProcFixture::new(&[(31, "/nonexistent/python3 (deleted)")]);
+        std::fs::write(fixture.0.join("31/cmdline"), b"python3\0tool.py\0").unwrap();
+        let executable = process_executable(&fixture.0, 31).unwrap();
+        assert_eq!(executable.name, "python3");
+        assert_eq!(
+            executable.block_aliases(),
+            ["python3 (deleted)", "tool.py", "tool"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct RunningProcess(std::process::Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for RunningProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_copied_sleep(path: &Path) -> RunningProcess {
+        std::fs::copy("/bin/sleep", path).unwrap();
+        RunningProcess(std::process::Command::new(path).arg("60").spawn().unwrap())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_literal_deleted_filename_suppresses_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let child = spawn_copied_sleep(&fixture.0.join("python3 (deleted)"));
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.name, "python3");
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_unlinked_interpreter_keeps_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let path = fixture.0.join("python3");
+        let child = spawn_copied_sleep(&path);
+        std::fs::remove_file(path).unwrap();
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.name, "python3");
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
+    }
+
+    #[test]
+    fn literal_deleted_suffix_does_not_scan_interpreter_arguments() {
+        let fixture = ProcFixture::new(&[]);
+        let target = fixture.0.join("ruby3.1 (deleted)");
+        std::fs::write(&target, b"executable").unwrap();
+        std::fs::create_dir(fixture.0.join("32")).unwrap();
+        std::os::unix::fs::symlink(&target, fixture.0.join("32/exe")).unwrap();
+        std::fs::write(fixture.0.join("32/cmdline"), b"ruby3.1\0tool.rb\0").unwrap();
+        let executable = process_executable(&fixture.0, 32).unwrap();
+        assert_eq!(executable.name, "ruby3.1");
+        assert_eq!(executable.block_aliases(), ["ruby3.1 (deleted)"]);
     }
 }

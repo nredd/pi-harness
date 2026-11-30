@@ -18,6 +18,14 @@ describe("Linux helper fixture (#1352)", () => {
 		assert.doesNotThrow(() => helper.assertLinuxHelperFeatures(diagnostics));
 	});
 
+	test("a protocol 11 helper without literal deleted-name handling is rejected", async () => {
+		const { helper } = await clientFor(() => ({}));
+		assert.throws(
+			() => helper.assertLinuxHelperFeatures({ features: ["snapshot-deadline"] }),
+			/literal-deleted-block-aliases/,
+		);
+	});
+
 	test("a features list with any non-string entry counts as lacking every feature", async () => {
 		const { helper } = await clientFor(() => ({}));
 		for (const features of [[...helper.LINUX_REQUIRED_HELPER_FEATURES, 42], [null], "snapshot-deadline", {}]) {

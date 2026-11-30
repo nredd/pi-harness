@@ -295,6 +295,7 @@ function formatConfigStatus(): string {
 			: []),
 		...blocklistStatus,
 		...loaded.blockedAppsErrors.map((error) => `blocked_apps error: ${error}`),
+		...loaded.blockedAppsWarnings.map((warning) => `blocked_apps warning: ${warning}`),
 		"",
 		"Sources:",
 		...loaded.sources.map(

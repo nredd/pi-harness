@@ -109,6 +109,16 @@ describe("defaults", () => {
 	});
 });
 
+test("Linux warns on padded JSON block entries without changing them", () => {
+	writeJson(userFile(), { blocked_apps: ["keepassxc ", "tool.rb "] });
+	writeJson(projectFile(), { blocked_apps: [" padded"] });
+	const loaded = loadComputerUseConfig(cwd(), "linux");
+	assert.deepEqual(loaded.config.blocked_apps, ["keepassxc ", "tool.rb ", " padded"]);
+	assert.equal(loaded.blockedAppsWarnings.length, 2);
+	assert.ok(loaded.blockedAppsWarnings.every((warning) => warning.includes("whitespace")));
+	assert.equal(loadComputerUseConfig(cwd(), "windows").blockedAppsWarnings.length, 0);
+});
+
 describe("boolean spellings", () => {
 	const TRUE = [true, 1, "1", "true", "TRUE", " yes ", "on", "Enabled"];
 	const FALSE = [false, 0, "0", "false", "No", "off", " OFF", "disabled"];
