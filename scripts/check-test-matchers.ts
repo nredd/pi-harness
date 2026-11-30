@@ -15,8 +15,8 @@
  *
  * A name (or shorthand property) is followed into its initializer only under ONE conservative rule (#1302,
  * #1315, #1334): the nearest binding in scope is a plain `const name = ...` statement directly in the file, a
- * block, a `switch` case block or a namespace block (unexported and not ambient: an exported member is visible
- * in every merged block, so it is not followed), and no other binding of the name inside that scope could be
+ * block, a `switch` case block or a namespace block (unexported and not ambient), or an unambiguous exported
+ * const in a top-level namespace and its merged blocks, and no other binding of the name inside that scope could be
  * visible at the use. A `let`, `const` or `using` statement there binds exactly that scope, and so does a name
  * it destructures. A `catch` binding counts as visible in its clause and a `let`/`const`/`using` `for` header
  * (destructured or not) in its statement, a function or class expression name in the expression, and a class,
@@ -32,7 +32,8 @@
  * not followed when its scope holds a write target naming it under any binding (assignment, `++`/`--`,
  * `delete`, a `for...in`/`for...of` target, the first argument of `Object.assign`, `defineProperty`,
  * `defineProperties` or `fromEntries`); a write outside that scope cannot reach it. Writes are not resolved to
- * a binding, so a write to a nearer shadowing binding inside the scope still vetoes (#1356). Nor is a use
+ * a binding in general, so most writes to nearer shadowing bindings still veto (#1356); writes resolved to a
+ * shadowing parameter do not. Nor is a use
  * anywhere inside a `with` statement nested in the chosen scope: in its body the object may shadow the name,
  * and its object expression is skipped too although it is evaluated before that (conservative, only a miss).
  * Syntactic, so the temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
@@ -41,7 +42,7 @@
  * helper call, `new RegExp(...)` or another module is not seen. Each initializer is walked at most once per
  * matcher call and stored mode, so shared initializers (`const a2 = [a1, a1]`) cost linear work and a revisit
  * adds no finding. Writes are sorted per name and binary searched per use, so many tests each writing their
- * own `expected` cost O(n log n), not quadratic.
+ * own `expected` cost O(n log n), not quadratic, except when scanning multiple resolved shadowed writes.
  *
  * CLI: `node scripts/check-test-matchers.ts` checks every owned JS/TS test source and exits 1 on findings.
  */
@@ -76,6 +77,7 @@ import {
 	isCatchClause,
 	isClassDeclaration,
 	isClassExpression,
+	isClassStaticBlockDeclaration,
 	isConditionalExpression,
 	isConstructorDeclaration,
 	isDefaultClause,
@@ -236,7 +238,9 @@ function visibleRegion(binding: Node, strict: boolean): Node {
 		}
 	}
 	let node = binding.parent;
-	while (!isSourceFile(node) && !FUNCTIONS.some((bounds) => bounds(node))) node = node.parent;
+	while (!isSourceFile(node) && !isClassStaticBlockDeclaration(node) && !FUNCTIONS.some((bounds) => bounds(node))) {
+		node = node.parent;
+	}
 	return node;
 }
 
@@ -250,7 +254,7 @@ function spans(outer: Node, inner: Node): boolean {
  * or after `scope`, which lies inside it if any does, since identifiers never overlap. Linear scans per use would
  * make many tests each writing their own `expected` quadratic.
  */
-function writtenInside(writes: readonly Node[], scope: Node): boolean {
+function writtenInside(writes: readonly Node[], scope: Node, resolvedWrites: ReadonlySet<Node>): boolean {
 	let low = 0;
 	let high = writes.length;
 	while (low < high) {
@@ -258,8 +262,12 @@ function writtenInside(writes: readonly Node[], scope: Node): boolean {
 		if ((writes[middle] as Node).pos < scope.pos) low = middle + 1;
 		else high = middle;
 	}
-	const first = writes[low];
-	return first !== undefined && spans(scope, first);
+	for (let index = low; index < writes.length; index++) {
+		const write = writes[index] as Node;
+		if (!spans(scope, write)) break;
+		if (!resolvedWrites.has(write)) return true;
+	}
+	return false;
 }
 
 /**
@@ -282,6 +290,9 @@ interface FileNames {
 	scoped: Map<Node, Map<string, Lexical[]>>;
 	loose: Map<string, Loose[]>;
 	written: Map<string, Node[]>;
+	resolvedWrites: Set<Node>;
+	namespaceMembers: Map<Node, Map<string, Lexical[]>>;
+	namespaceAccesses: Map<string, Set<string>>;
 }
 
 /** Append `value` to the list under `key` in `map`. */
@@ -296,6 +307,9 @@ function namesOf(file: SourceFile): FileNames {
 	const scoped = new Map<Node, Map<string, Lexical[]>>();
 	const loose = new Map<string, Loose[]>();
 	const written = new Map<string, Node[]>();
+	const namespaceMembers = new Map<Node, Map<string, Lexical[]>>();
+	const namespaceAccesses = new Map<string, Set<string>>();
+	const namespaceGroups = new Map<string, { blocks: Node[]; members: Map<string, Lexical[]> }>();
 	// ES module code is strict. A `.cjs`/`.cts` file counts as a module to `tsgo` but runs as sloppy CommonJS.
 	const strict = file.externalModuleIndicator !== undefined && !/\.c[jt]s$/.test(file.fileName);
 
@@ -318,9 +332,48 @@ function namesOf(file: SourceFile): FileNames {
 
 	/** Record `node`'s binding and writes, then recurse; named apart from the matcher walk's `visit` for LCOV. */
 	function scan(node: Node): void {
+		if (
+			isModuleBlock(node) &&
+			isModuleDeclaration(node.parent) &&
+			isSourceFile(node.parent.parent) &&
+			isIdentifier(node.parent.name)
+		) {
+			const name = node.parent.name.text;
+			const group = namespaceGroups.get(name) ?? { blocks: [], members: new Map<string, Lexical[]>() };
+			namespaceGroups.set(name, group);
+			group.blocks.push(node);
+		}
+		if ((isPropertyAccessExpression(node) || isElementAccessExpression(node)) && isIdentifier(node.expression)) {
+			const accesses = namespaceAccesses.get(node.expression.text) ?? new Set<string>();
+			namespaceAccesses.set(node.expression.text, accesses);
+			if (isPropertyAccessExpression(node)) accesses.add(node.name.text);
+			else accesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
+		}
 		const bound = BINDS.some((binds) => binds(node)) ? (node as Node & { name?: Node }).name : undefined;
 		if (bound !== undefined && isIdentifier(bound)) {
 			const exact = lexical(node);
+			if (
+				isVariableDeclaration(node) &&
+				isVariableDeclarationList(node.parent) &&
+				isVariableStatement(node.parent.parent)
+			) {
+				const statement = node.parent.parent;
+				const block = statement.parent;
+				if (
+					isModuleBlock(block) &&
+					isModuleDeclaration(block.parent) &&
+					isSourceFile(block.parent.parent) &&
+					isIdentifier(block.parent.name) &&
+					((statement.modifierFlags & ModifierFlags.Export) !== 0 || (statement.flags & NodeFlags.Ambient) !== 0)
+				) {
+					const group = namespaceGroups.get(block.parent.name.text) as { members: Map<string, Lexical[]> };
+					append(group.members, bound.text, {
+						declaration: node,
+						scope: block,
+						constant: (node.parent.flags & NodeFlags.BlockScoped) === NodeFlags.Const,
+					});
+				}
+			}
 			if (exact === undefined) append(loose, bound.text, { binding: node, region: visibleRegion(node, strict) });
 			else {
 				const byName = scoped.get(exact.scope) ?? new Map<string, Lexical[]>();
@@ -351,9 +404,30 @@ function namesOf(file: SourceFile): FileNames {
 		node.forEachChild(scan);
 	}
 	scan(file);
-	// A destructuring write is recorded by its pattern and again by a nested assignment, out of source order.
-	for (const writes of written.values()) writes.sort((left, right) => left.pos - right.pos);
-	return { scoped, loose, written };
+	for (const group of namespaceGroups.values()) {
+		for (const block of group.blocks) namespaceMembers.set(block, group.members);
+	}
+	const resolvedWrites = new Set<Node>();
+	// Resolve only writes whose nearest lexical binding is unambiguous. Unknown shadowing and `with` stay
+	// conservative: their writes remain in the positional index and veto every enclosing candidate.
+	for (const [name, writes] of written) {
+		writes.sort((left, right) => left.pos - right.pos);
+		for (const write of writes) {
+			let dynamic = false;
+			for (let node: Node = write; !isSourceFile(node); node = node.parent) {
+				if (isWithStatement(node)) dynamic = true;
+				const parameters = (loose.get(name) ?? []).filter(
+					({ binding, region }) => region === node && isParameterDeclaration(binding),
+				);
+				if (!dynamic && parameters.length > 0) {
+					resolvedWrites.add(write);
+					break;
+				}
+				if (scoped.get(node)?.has(name)) break;
+			}
+		}
+	}
+	return { scoped, loose, written, resolvedWrites, namespaceMembers, namespaceAccesses };
 }
 
 /** Report every bare regex literal reachable through literals in the arguments of a `toMatchObject` call. */
@@ -395,9 +469,28 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 			if (here !== undefined) {
 				const { declaration, constant } = here[0] as Lexical;
 				const shadowed = here.length > 1 || loose.some(({ binding }) => spans(node, binding));
-				const mutated = writtenInside(writes, node);
+				const mutated = writtenInside(writes, node, names.resolvedWrites);
 				if (!constant || declaration.initializer === undefined || shadowed || mutated) return undefined;
 				return { declaration, initializer: declaration.initializer };
+			}
+			const members = names.namespaceMembers.get(node)?.get(use.text);
+			if (members !== undefined) {
+				const member = members[0] as Lexical;
+				const others = names.loose.get(use.text) as Loose[];
+				const declaration = node.parent as ModuleDeclaration;
+				const namespace = (declaration.name as Identifier).text;
+				const accesses = names.namespaceAccesses.get(namespace);
+				if (
+					members.length !== 1 ||
+					!member.constant ||
+					member.declaration.initializer === undefined ||
+					others.some(({ binding }) => binding !== member.declaration) ||
+					writes.length > 0 ||
+					accesses?.has(use.text) ||
+					accesses?.has("*")
+				)
+					return undefined;
+				return { declaration: member.declaration, initializer: member.declaration.initializer };
 			}
 			if (isSourceFile(node)) return undefined;
 		}

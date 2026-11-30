@@ -106,7 +106,8 @@ make help                    # every target
   `RegExp` by equality and fail on a matching string (never vacuous), the last two match the regex.
   A name or shorthand property in the expected value is followed into its initializer when its nearest
   binding in scope is a plain `const` directly in the file, a block, a `switch` case block or an
-  unexported, non-ambient namespace block (#1302, #1315, #1334), e.g.
+  unexported, non-ambient namespace block (#1302, #1315, #1334), or is an unambiguous exported `const` in a
+  top-level namespace (including its merged blocks, conservatively skipped when qualified accesses exist), e.g.
   `const re = /x/; expect(a).toMatchObject({ message: re })`, and a name reused per test
   (`const expected = ...` in each) resolves per scope. A `let`/`const`/`using` statement and the names
   it destructures bind exactly their scope, a `catch` binding its clause, and a `let`/`const`/`using`
@@ -118,8 +119,8 @@ make help                    # every target
   declarations) counts as visible throughout its enclosing function or the file, a superset of its
   real scope (exported namespace members are #1356), and any such
   binding inside the chosen `const`'s scope that may be visible at the use blocks following, so
-  shadowing can only cause a miss. `let`/`var`/`using`, destructured names, exported namespace members
-  (visible in every merged block), helper calls, `new RegExp(...)`, imports and `arguments` (implicitly
+  shadowing can only cause a miss. `let`/`var`/`using`, destructured names, other exported namespace members,
+  helper calls, `new RegExp(...)`, imports and `arguments` (implicitly
   bound by every ordinary function) are not followed. Bindings are classified once per file and indexed
   by scope and name, and writes are sorted per name and binary searched, so many tests reusing one name
   stay O(n log n). A `const` fixes the binding, not its contents, so it is not followed when its scope

@@ -177,7 +177,7 @@ test("leaves a name alone unless one const binding in scope holds it (#1302)", a
 		"expect(x).toMatchObject({ loop, ping, ...spread });",
 		'import { imported } from "./other";',
 	].join("\n");
-	expect(await scan(source)).toEqual([]);
+	expect(await scan(source)).toEqual(["a.test.ts:12:34: bare /i/ in toMatchObject via `own` at 12:68"]);
 });
 
 test("resolves a name reused across scopes to its nearest const (#1315)", async () => {
@@ -240,7 +240,10 @@ test("does not follow a const past a nearer binding of the name it does not mode
 	const control = "{ { const expected = 'ok'; } expect(x).toMatchObject({ m: expected }); }";
 	const found = [];
 	for (const body of [control, ...cases]) found.push(...(await scan(`const expected = /a/;\n${body}`)));
-	expect(found).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 2:59"]);
+	expect(found).toEqual([
+		"a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 2:59",
+		"a.test.ts:2:45: bare /x/ in toMatchObject via `expected` at 2:89",
+	]);
 });
 
 test("follows a local namespace-block const and scopes catch, for header and destructured bindings exactly (#1334)", async () => {
@@ -293,6 +296,43 @@ test("scopes class, enum, namespace, expression and module function names to the
 	]);
 });
 
+test("follows exported constants across merged namespace blocks (#1356)", async () => {
+	const source =
+		"namespace N { export const expected = /a/; } namespace N { expect(x).toMatchObject({ m: expected }); }";
+	expect(await scan(source)).toEqual(["a.test.ts:1:39: bare /a/ in toMatchObject via `expected` at 1:89"]);
+});
+
+test("does not follow namespace members accessed through their namespace (#1356)", async () => {
+	const source =
+		"namespace N { export const expected = /a/; } N.expected = 'ok'; namespace N { expect(x).toMatchObject({ m: expected }); }";
+	expect(await scan(source)).toEqual([]);
+	expect(
+		await scan("namespace N { export const expected = /a/; expect(x).toMatchObject({ m: expected }); } N[key] = 1;"),
+	).toEqual([]);
+	expect(
+		await scan(
+			"namespace N { export const expected = /a/; expect(x).toMatchObject({ m: expected }); } N['expected'] = 1;",
+		),
+	).toEqual([]);
+});
+
+test("a var in a class static block does not shadow outside it (#1356)", async () => {
+	const source =
+		"const expected = /a/; class C { static { var expected = 'ok'; } } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:96"]);
+});
+
+test("writes to a shadowing parameter do not veto the outer binding (#1356)", async () => {
+	const source = "const outer = { m: /o/ }; function f(outer) { outer.m = 'ok'; } expect(x).toMatchObject(outer);";
+	expect(await scan(source)).toEqual(["a.test.ts:1:20: bare /o/ in toMatchObject via `outer` at 1:89"]);
+});
+
+test("keeps writes inside with conservative when a parameter shadows the const (#1356)", async () => {
+	const source =
+		"const outer = { m: /o/ }; function f(outer) { with (obj) { outer.m = 'ok'; } } expect(x).toMatchObject(outer);";
+	expect(await scan(source, "a.test.cjs")).toEqual([]);
+});
+
 test("vetoes a const only for writes inside its scope (#1334)", async () => {
 	const source = [
 		'test("a", () => { const expected = { m: /x/ }; expect(a).toMatchObject(expected); });',
@@ -305,9 +345,10 @@ test("vetoes a const only for writes inside its scope (#1334)", async () => {
 		// The pattern records the later `expected.z` before the walk reaches the earlier write inside the arrow.
 		"[x[(() => { const expected = { m: /w/ }; expected.m = 'ok'; expect(a).toMatchObject(expected); })()], expected.z] = [];",
 	].join("\n");
-	// `outer` stays vetoed: the write inside its scope hits a parameter, but resolving writes would add machinery.
+	// The write to the shadowing parameter cannot mutate the outer binding directly.
 	expect(await scan(source)).toEqual([
 		"a.test.ts:1:41: bare /x/ in toMatchObject via `expected` at 1:72",
+		"a.test.ts:3:20: bare /o/ in toMatchObject via `outer` at 7:27",
 		"a.test.ts:6:19: bare /e/ in toMatchObject via `each` at 7:42",
 	]);
 	// A write at position 0 starts exactly where the file scope does.
