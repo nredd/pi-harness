@@ -97,6 +97,7 @@ pub(super) struct Journal {
     _lock: OwnedFd,
     path: PathBuf,
     record: Option<Record>,
+    bytes: Option<Vec<u8>>,
     identity: Option<String>,
 }
 
@@ -133,13 +134,17 @@ impl Journal {
         let lock_path = dir_path.join(LOCK);
         let lock = acquire_lock(&dir, &lock_path, contended)?;
         let path = dir_path.join(RECORD);
-        let record = read_existing_record(&dir, RECORD)?;
+        let (record, bytes) = match read_existing_record(&dir, RECORD)? {
+            Some((record, bytes)) => (Some(record), Some(bytes)),
+            None => (None, None),
+        };
         let identity = destination_identity(&dir)?;
         Ok(Self {
             dir,
             _lock: lock,
             path,
             record,
+            bytes,
             identity,
         })
     }
@@ -200,7 +205,10 @@ impl Journal {
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
         let current = read_existing_record(&self.dir, RECORD)
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
-        if identity != self.identity || current != self.record {
+        if identity != self.identity
+            || current.as_ref().map(|(record, _)| record) != self.record.as_ref()
+            || current.as_ref().map(|(_, bytes)| bytes) != self.bytes.as_ref()
+        {
             return Err(unreadable_record_message(
                 &self.path,
                 "record changed since it was loaded",
@@ -293,6 +301,7 @@ impl Journal {
             }
             sync(&self.dir)?;
             self.record = None;
+            self.bytes = None;
             self.identity = None;
             return Ok(());
         };
@@ -324,6 +333,7 @@ impl Journal {
         // Rename already published the record. Keep it for recovery even if
         // the directory sync fails; callers must still refuse the press.
         self.record = next;
+        self.bytes = Some(bytes);
         self.identity = destination_identity(&self.dir).map_err(io::Error::other)?;
         sync(&self.dir)
     }
@@ -518,7 +528,10 @@ fn acquire_lock(
     Ok(fd)
 }
 
-fn read_existing_record(dir_fd: &OwnedFd, record_name: &str) -> Result<Option<Record>, String> {
+fn read_existing_record(
+    dir_fd: &OwnedFd,
+    record_name: &str,
+) -> Result<Option<(Record, Vec<u8>)>, String> {
     let fd = match openat(
         dir_fd,
         record_name,
@@ -565,7 +578,7 @@ fn read_existing_record(dir_fd: &OwnedFd, record_name: &str) -> Result<Option<Re
     {
         return Err("invalid release-debt record".into());
     }
-    Ok(Some(record))
+    Ok(Some((record, bytes)))
 }
 
 fn sync_dir(dir: &OwnedFd) -> io::Result<()> {
@@ -607,6 +620,36 @@ mod tests {
         fs::rename(other, &path).unwrap();
         assert!(journal.sync(&binding, vec![]).is_err());
         assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn same_inode_semantically_equal_byte_change_is_refused() {
+        use std::io::Write;
+        let home = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        let binding = Binding {
+            server_id: "server".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: super::super::KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let path = home.path().join(DIR).join(RECORD);
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .write_all(b" ")
+            .unwrap();
+        assert!(journal.probe_writable().is_err());
     }
 
     #[test]
