@@ -846,7 +846,7 @@ function validateQuota(q: unknown, month: string): void {
 		throw new Error("Invalid snapshot quota");
 }
 /** A legacy pi row: the only kind a transcript origin or a retirement can name. */
-const legacyPi = (e: Record<string, unknown>): boolean => e.entryId === null && e.harness === "pi";
+const legacyPi = (e: { entryId?: unknown; harness?: unknown }): boolean => e.entryId === null && e.harness === "pi";
 export function validateShard(value: unknown, manifest: Manifest, month: string): Shard {
 	const v2 = manifest.version >= 2;
 	// Lineage shards are compact wire version 4 inside a v3 manifest; nothing else may carry lineage.
@@ -1244,12 +1244,45 @@ function detectRevisions(previous: MachineSnapshot, next: MachineSnapshot): Revi
 	return { months: revised, supersededEventIds, supersededSessions };
 }
 
+/** Classify anchors and active-month occupancy using only the previous publication's month. */
+function lineageAnchors(
+	previous: readonly CompactShard[],
+	previousActiveMonth: string | undefined,
+	scanned: ReadonlyMap<string, SnapshotEvent>,
+): {
+	anchored: Set<string>;
+	activePositions: Map<string, Set<string>>;
+	unknownActive: Set<string>;
+} {
+	const anchored = new Set<string>();
+	const activePositions = new Map<string, Set<string>>();
+	const unknownActive = new Set<string>();
+	for (const shard of previous) {
+		if (previousActiveMonth === undefined || shard.month > previousActiveMonth) continue;
+		for (const e of shard.events) {
+			if (shard.month === previousActiveMonth && legacyPi(e)) {
+				if (typeof e.origin !== "number") unknownActive.add(e.sessionId);
+				else {
+					const key = positionKey(e.sessionId, e.origin);
+					const ids = activePositions.get(key) ?? new Set<string>();
+					ids.add(e.id);
+					activePositions.set(key, ids);
+				}
+			}
+			const kept = scanned.get(e.id);
+			if (typeof e.origin === "number" && kept?.sessionId === e.sessionId && kept.origin === e.origin)
+				anchored.add(e.sessionId);
+		}
+	}
+	return { anchored, activePositions, unknownActive };
+}
+
 /**
  * Sealed legacy pi rows a clean scan revises, each mapped to the event id that replaces it. Lineage is the
  * persisted transcript origin (`SnapshotEvent.origin`): a sealed row with one is revised only when all hold:
- * the scan no longer holds it; the scan still holds another sealed row or a row from the previous active month
- * of its session, under that session and at its published origin. An active-only anchor cannot establish lineage
- * when a different previous active row occupied the lost row's origin. The scan holds
+ * the scan no longer holds it; the scan still holds a previously sealed or active-month row of its session,
+ * under that session and at its published origin. A conflicting or unknown prior active origin prevents
+ * retirement, regardless of anchor class. The scan holds
  * exactly one legacy row at the lost row's origin of its session (`makeSnapshot` publishes `null` for a shared
  * one), in its month, under its provider and model, that is not published at all (counted or retired); and no
  * other lost row names that same successor (one-to-one: a contested successor retires nobody). Anything less
@@ -1268,40 +1301,15 @@ function lineageRetirements(
 			scanned.set(e.id, e);
 			if (typeof e.origin === "number") at.set(positionKey(e.sessionId, e.origin), e);
 		}
-	const published = new Set<string>();
-	const sealedAnchored = new Set<string>();
-	const activeAnchored = new Set<string>();
-	const activePositions = new Map<string, Set<string>>();
-	const eligibleSealed = new Set(retirementCandidates);
-	for (const shard of previous) {
-		for (const e of shard.events) {
-			published.add(e.id);
-			// Same row, same session, same origin: a fork copy elsewhere (same id, other session) anchors nothing.
-			const kept = scanned.get(e.id);
-			if (typeof e.origin === "number") {
-				if (shard.month === previousActiveMonth) {
-					const key = positionKey(e.sessionId, e.origin);
-					const ids = activePositions.get(key) ?? new Set<string>();
-					ids.add(e.id);
-					activePositions.set(key, ids);
-				}
-				if (kept?.sessionId === e.sessionId && kept.origin === e.origin) {
-					if (eligibleSealed.has(shard)) sealedAnchored.add(e.sessionId);
-					else if (shard.month === previousActiveMonth) activeAnchored.add(e.sessionId);
-				}
-			}
-		}
-		for (const e of shard.retired ?? []) published.add(e.id);
-	}
+	const published = new Set(previous.flatMap((shard) => [...shard.events, ...(shard.retired ?? [])].map((e) => e.id)));
+	const { anchored, activePositions, unknownActive } = lineageAnchors(previous, previousActiveMonth, scanned);
 	const candidates = new Map<string, string[]>();
 	for (const shard of retirementCandidates)
 		for (const e of shard.events) {
 			if (typeof e.origin !== "number" || scanned.has(e.id)) continue;
-			if (!sealedAnchored.has(e.sessionId)) {
-				if (!activeAnchored.has(e.sessionId)) continue;
-				const occupants = activePositions.get(positionKey(e.sessionId, e.origin));
-				if (occupants && [...occupants].some((id) => id !== e.id)) continue;
-			}
+			if (!anchored.has(e.sessionId) || unknownActive.has(e.sessionId)) continue;
+			const occupants = activePositions.get(positionKey(e.sessionId, e.origin));
+			if (occupants && [...occupants].some((id) => id !== e.id)) continue;
 			const successor = at.get(positionKey(e.sessionId, e.origin));
 			if (
 				successor === undefined ||

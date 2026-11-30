@@ -941,11 +941,13 @@ transcripts of one session share is published as `null`, never guessed. On expor
 an origin is retired only when all of these hold, else it stays counted:
 
 - the scan no longer holds the row's fingerprint
-- the scan still holds another sealed row or a row published in the previous snapshot's active month,
-  under that session (a fork copy in another session does not count) and at its published origin. If only
-  an active-month row anchors the session, a different previously published active-month row at the lost
-  row's origin makes the correction ambiguous, so nothing retires. Without an anchor both copies stay
-  counted: an over-count as before lineage, never a deletion
+- the scan still holds another row from a month sealed by the previous manifest or from its active UTC
+  month, under that session (a fork copy in another session does not count) and at its published origin.
+  Rows in future months of that manifest cannot anchor, even after a rollover. A different active-month
+  row at the lost origin, or any active-month legacy row of that session with an unknown origin, makes
+  occupancy ambiguous and prevents retirement regardless of the anchor. Without proof both copies stay
+  counted: an over-count as before lineage, never a deletion. Append-only transcript positions remain an
+  assumption, not proof against every possible replacement transcript
 - the scan holds a legacy row at that origin of that session, in the same UTC month, under the same
   provider and model
 - that successor is not published at all yet (counted or retired)
