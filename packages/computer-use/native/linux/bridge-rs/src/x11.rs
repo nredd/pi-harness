@@ -1,4 +1,9 @@
 //! X11/EWMH enrichment, capture, focus, and guarded XTEST physical input.
+//!
+//! Invariants: release held or durably owed inputs before journal I/O; validate the
+//! locked destination before every publish or clear. Adversarial cases include refused
+//! and rejected chord presses, stalled drag probes, stuck shutdown and reconnect, plus
+//! valid or corrupt destination replacement before reservation, settlement or clear.
 mod release_journal;
 
 use self::release_journal::{random_hex_128, Binding, Journal};
@@ -1503,14 +1508,16 @@ impl<S: InputSink> Input<S> {
             return Err(journal_error("An X11 press remains unconfirmed".into()));
         }
         let pending = self.state.owing().debt.clone();
-        if pending.is_empty()
-            && self
+        if pending.is_empty() {
+            if self
                 .journal
                 .borrow()
                 .as_ref()
                 .is_some_and(|(journal, _)| !journal.releases().is_empty())
-        {
-            self.sync_journal()?;
+            {
+                self.sync_journal()?;
+            }
+            return Ok(());
         }
         // Legacy records may not yet be non-replayable. Only update them before the
         // loop when no already-safe release could be stranded by that write.
@@ -3116,6 +3123,97 @@ mod tests {
         );
         assert!(lines[0].contains(&refusal.message));
         assert_eq!(lines[0].matches("Refusing physical input:").count(), 1);
+    }
+
+    #[test]
+    fn journal_preserves_record_replaced_before_settle() {
+        use std::os::unix::fs::PermissionsExt;
+        let (home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        input.check_journal_for_effect().unwrap();
+        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let (other_home, other_binding, mut other) = journal_fixture();
+        other
+            .sync(
+                &other_binding,
+                vec![Owed {
+                    event: KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let bytes = std::fs::read(
+            other_home
+                .path()
+                .join(".pi-computer-use-input/release-debt.json"),
+        )
+        .unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        input.settle().unwrap();
+        assert_eq!(
+            input.move_pointer(5, 6).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert!(trace(&input).is_empty());
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn reservation_preserves_replacement_at_sync_hook() {
+        use std::os::unix::fs::PermissionsExt;
+        let (other_home, other_binding, mut other) = journal_fixture();
+        other
+            .sync(
+                &other_binding,
+                vec![Owed {
+                    event: KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let valid = std::fs::read(
+            other_home
+                .path()
+                .join(".pi-computer-use-input/release-debt.json"),
+        )
+        .unwrap();
+        for bytes in [valid, b"{broken".to_vec()] {
+            let (home, binding, journal) = journal_fixture();
+            let path = home.path().join(".pi-computer-use-input/release-debt.json");
+            let input = Input::with_sink(RecordingSink::default());
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let dest = path.clone();
+            let replacement = bytes.clone();
+            release_journal::SYNC_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    std::fs::write(&dest, &replacement).unwrap();
+                    std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o600))
+                        .unwrap();
+                }))
+            });
+            let result = Held::new(&input).press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 38);
+            release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+            assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
+            assert!(trace(&input).is_empty());
+            assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        }
+    }
+
+    #[test]
+    fn empty_settlement_does_not_sync_or_clear() {
+        let (_home, binding, journal) = journal_fixture();
+        let input = Input::with_sink(RecordingSink::default());
+        *input.journal.borrow_mut() = Some((journal, binding));
+        release_journal::SYNC_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|| panic!("empty settlement wrote the journal")))
+        });
+        let result = std::panic::catch_unwind(AssertUnwindSafe(|| input.settle()));
+        release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+        result.unwrap().unwrap();
     }
 
     #[test]

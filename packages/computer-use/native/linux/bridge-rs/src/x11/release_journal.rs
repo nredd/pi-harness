@@ -283,6 +283,10 @@ impl Journal {
         sync: impl FnOnce(&OwnedFd) -> io::Result<()>,
     ) -> io::Result<()> {
         let Some(record) = next.as_ref() else {
+            self.validate_destination().map_err(io::Error::other)?;
+            if self.record.is_none() {
+                return Ok(());
+            }
             match unlinkat(&self.dir, RECORD, AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(err) => return Err(err.into()),
@@ -310,6 +314,7 @@ impl Journal {
             let mut file = File::from(fd);
             file.write_all(&bytes)?;
             file.sync_all()?;
+            self.validate_destination().map_err(io::Error::other)?;
             renameat(&self.dir, &stage, &self.dir, RECORD).map_err(io::Error::from)
         })();
         if let Err(err) = result {
@@ -572,6 +577,37 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn publish_preserves_unexpected_destination_before_reservation_and_clear() {
+        let home = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        let binding = Binding {
+            server_id: "server".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        let owed = Owed {
+            event: super::super::KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: true,
+        };
+        let path = home.path().join(DIR).join(RECORD);
+        let replacement = b"{\"unexpected\":true}";
+        fs::write(&path, replacement).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal.sync(&binding, vec![owed]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), replacement);
+        fs::remove_file(&path).unwrap();
+        journal.sync(&binding, vec![owed]).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        let other = home.path().join(DIR).join("other");
+        fs::write(&other, &bytes).unwrap();
+        fs::set_permissions(&other, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(other, &path).unwrap();
+        assert!(journal.sync(&binding, vec![]).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
 
     #[test]
     fn identical_replacement_of_loaded_record_is_refused() {
