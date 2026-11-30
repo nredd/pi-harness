@@ -150,6 +150,7 @@ describe("router usage RPC", () => {
 		await h.usage.get({} as never, "anthropic");
 		h.setWall(T0 + 5 * MINUTE);
 		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("available");
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
 		h.setElapsed(5 * MINUTE);
 		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("stale");
 		h.setWall(T0 - MINUTE);

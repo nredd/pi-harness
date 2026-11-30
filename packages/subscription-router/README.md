@@ -272,9 +272,10 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- If the elapsed clock pauses during sleep after a rollback, a known reset can stay blocked past
-  real expiry. `performance.now()` and `process.hrtime()` are not verified suspend-inclusive on
-  macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
+- Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
+  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
+  also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
+  are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 - `subagents` persists quota parks as wall-clock timestamps. A rollback before re-arm adds wait;
   firing before quota warm-up on restart can fail open
   ([#1446](https://github.com/nredd/pi-harness/issues/1446)).
@@ -289,7 +290,7 @@ exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. 
 surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
 confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
-and confirmed no-reset backoff use elapsed time, not wall-clock jumps. Once observed expired,
+and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
 they cannot be revived by a clock rollback. Failed refreshes still make cached usage stale.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the

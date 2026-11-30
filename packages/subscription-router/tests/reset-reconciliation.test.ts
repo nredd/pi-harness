@@ -36,6 +36,25 @@ it("reconciles only fresh exactly matching provider/window/family evidence, neve
 	expect(tracker.active()).toHaveLength(0);
 });
 
+it("reconciles a fresh service reading despite a wall-only forward jump", async () => {
+	let wall = NOW;
+	const usage = new UsageService({
+		now: () => wall,
+		monotonicNow: () => 0,
+		getAccessToken: async () => "synthetic",
+		fetch: async () => Response.json({ five_hour: { utilization: 10 } }),
+	});
+	const tracker = new ExhaustionTracker(
+		() => wall,
+		() => 0,
+	);
+	tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true, window: "five_hour" });
+	const snapshot = await usage.get({} as RegistryContext, "anthropic");
+	wall += 6 * 60_000;
+	tracker.reconcile(snapshot);
+	expect(tracker.active()).toHaveLength(0);
+});
+
 it("invalidates pre-reset in-flight evidence without fabricating capacity or overriding caller cancellation", async () => {
 	for (const result of ["absent", "current", "current-no-boundary", "too-old", "stale", "cancelled"]) {
 		let finish: (response: Response) => void = () => {};

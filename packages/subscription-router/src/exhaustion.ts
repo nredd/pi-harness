@@ -13,7 +13,13 @@
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
 import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
-import { COLLECTOR_EVIDENCE, COLLECTOR_RESET, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import {
+	COLLECTOR_EVIDENCE,
+	COLLECTOR_RESET,
+	isFreshReading,
+	modelMatchesFamily,
+	type UsageSnapshot,
+} from "./usage.ts";
 
 const BACKOFF_BASE_MS = 5 * 60_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
@@ -170,7 +176,7 @@ export class ExhaustionTracker {
 	 * evidence. A usage read never clears an inferred mark: it did not confirm that block.
 	 */
 	reconcile(snapshot: UsageSnapshot): void {
-		if (snapshot.status !== "available" || snapshot.expiresAt <= this.now()) return;
+		if (!isFreshReading(snapshot, this.now())) return;
 		for (const [key, { mark }] of this.marks) {
 			if (mark.provider !== snapshot.provider || mark.evidence) continue;
 			if (

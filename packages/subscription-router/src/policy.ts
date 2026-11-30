@@ -2,7 +2,7 @@
 import type { Profile, Strategy } from "./config.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
 import { type QuotaScore, STALE_GRACE_MS, scoreQuota, selectCandidate } from "./selection.ts";
-import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { isFreshReading, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 export type WindowSelector = "binding" | { name: string };
 export type OrderKey =
@@ -177,7 +177,7 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 	if (!snapshot) return { kind: "unknown", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale")
 		return { kind: "unknown", reason: `usage ${snapshot.status}` };
-	const expired = snapshot.status === "stale" || snapshot.expiresAt <= now;
+	const expired = !isFreshReading(snapshot, now);
 	if (expired && Math.max(0, now - snapshot.retrievedAt) > STALE_GRACE_MS)
 		return { kind: "unknown", reason: "usage stale" };
 	if (!expired && snapshot.credits?.unlimited) return { kind: "unlimited" };

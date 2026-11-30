@@ -1,7 +1,7 @@
 /** Pure reset-aware ranking. Eligibility and quota confirmation remain the router's job. */
 import type { Strategy } from "./config.ts";
 import type { ModelRef } from "./model-ref.ts";
-import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { isFreshReading, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 /** A score is diagnostic only: it never blocks quota or refreshes usage. */
 export type QuotaScore =
@@ -29,7 +29,7 @@ export function scoreQuota(model: ModelRef, snapshot: UsageSnapshot | undefined,
 		return { kind: "fallback", reason: `usage ${snapshot.status}` };
 	}
 	const age = Math.max(0, now - snapshot.retrievedAt);
-	const expired = snapshot.status === "stale" || snapshot.expiresAt <= now;
+	const expired = !isFreshReading(snapshot, now);
 	if (expired && age > STALE_GRACE_MS) return { kind: "fallback", reason: "usage stale" };
 	if (!expired && snapshot.credits?.unlimited) return { kind: "unlimited" };
 	let limiting: MeasuredScore | undefined;

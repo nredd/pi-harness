@@ -140,6 +140,13 @@ export interface UsageTransport {
 /** Lifetime of the collector registration that produced a decision. */
 export const COLLECTOR_EVIDENCE = Symbol.for("pi-subscription-router.collector-evidence");
 
+const freshness = new WeakMap<UsageSnapshot, ResetDeadline>();
+
+/** Service readings use their elapsed budget; standalone snapshots use their wall timestamp. */
+export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
+	return snapshot.status === "available" && (freshness.get(snapshot)?.(now) ?? snapshot.expiresAt) > now;
+}
+
 /** Projects a known collector reset into the current wall clock for confirmed blocks. */
 export const COLLECTOR_RESET = Symbol.for("pi-subscription-router.collector-reset");
 
@@ -252,7 +259,8 @@ export class UsageService {
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
 	// Stale snapshots retain the same normalized window objects and their original reset budgets.
 	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
-	private readonly freshness = new WeakMap<UsageSnapshot, ResetDeadline>();
+	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
+	private nextReadOrder = 0;
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
@@ -304,7 +312,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
 		if (!force && cached?.status === "available") {
-			const remaining = (this.freshness.get(cached) as ResetDeadline)(now) - now;
+			const remaining = (freshness.get(cached) as ResetDeadline)(now) - now;
 			if (!options.fresh && remaining > 0) return cached;
 			const reusable = options.notBefore === undefined || cached.retrievedAt >= options.notBefore;
 			if (options.fresh && reusable && remaining > CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS) return cached;
@@ -328,9 +336,10 @@ export class UsageService {
 			let fallback: UsageSnapshot | undefined;
 			const consider = (candidate: UsageSnapshot | undefined) => {
 				if (
-					candidate?.status === "available" &&
+					candidate &&
+					isFreshReading(candidate, this.transport.now()) &&
 					candidate.retrievedAt >= Math.max(refresh.startedAt, options.notBefore ?? refresh.startedAt) &&
-					(!fallback || candidate.retrievedAt >= fallback.retrievedAt)
+					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
 				)
 					fallback = candidate;
 			};
@@ -398,7 +407,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		const now = this.transport.now();
-		return (this.freshness.get(cached) as ResetDeadline)(now) > now
+		return (freshness.get(cached) as ResetDeadline)(now) > now
 			? cached
 			: this.withStale(cached, provider, now, "Cached usage data is stale.");
 	}
@@ -408,7 +417,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return;
 		const now = this.transport.now();
-		this.freshness.get(cached)?.(now);
+		freshness.get(cached)?.(now);
 		for (const window of cached.windows) this.resets.get(window)?.(now);
 	}
 
@@ -424,7 +433,7 @@ export class UsageService {
 		const registration = this.evidence.get(snapshot);
 		if (registration?.signal.aborted || snapshot.credits?.unlimited === true) return { block: false };
 		const now = this.transport.now();
-		const freshUntil = this.freshness.get(snapshot)?.(now) ?? Infinity;
+		const freshUntil = freshness.get(snapshot)?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
@@ -500,7 +509,7 @@ export class UsageService {
 	private stale(cached: UsageSnapshot, now: number, message: string | undefined): UsageSnapshot {
 		const stale = staleSnapshot(cached, now, message);
 		this.evidence.set(stale, this.evidence.get(cached));
-		this.freshness.set(stale, this.freshness.get(cached) as ResetDeadline);
+		freshness.set(stale, freshness.get(cached) as ResetDeadline);
 		return stale;
 	}
 
@@ -548,10 +557,12 @@ export class UsageService {
 		const existing = this.inFlight.get(provider);
 		if (existing && (notBefore === undefined || existing.startedAt >= notBefore)) return existing;
 		const retired = () => errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
+		const order = ++this.nextReadOrder;
 		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
 			.then(async (outcome) => {
 				if (registration.signal.aborted) return retired();
 				this.evidence.set(outcome.snapshot, registration);
+				this.readOrder.set(outcome.snapshot, order);
 				entry.snapshot = outcome.snapshot;
 				// A post-failure read may supersede a slow warm-up. Only the newest
 				// initiated read owns cache/backoff writes, regardless of completion order.
@@ -561,7 +572,9 @@ export class UsageService {
 					const newer = this.inFlight.get(provider);
 					const latest = newer ? await newer.read : this.cache.get(provider);
 					const freshEnough = (snapshot: UsageSnapshot | undefined): snapshot is UsageSnapshot =>
-						snapshot?.status === "available" && snapshot.retrievedAt >= Math.max(now, notBefore ?? now);
+						snapshot !== undefined &&
+						isFreshReading(snapshot, this.transport.now()) &&
+						snapshot.retrievedAt >= Math.max(now, notBefore ?? now);
 					if (freshEnough(latest)) return latest;
 					// This caller can use its exact live result, but must not overwrite
 					// the newer owner's cache or clear the newer failure's backoff.
@@ -703,7 +716,7 @@ export class UsageService {
 				expiresAt: now + CACHE_TTL_MS,
 				...reading,
 			};
-			this.freshness.set(snapshot, anchorElapsed(CACHE_TTL_MS, monotonicAtRead, this.monotonicNow));
+			freshness.set(snapshot, anchorElapsed(CACHE_TTL_MS, monotonicAtRead, this.monotonicNow));
 			return { snapshot, failed: false };
 		} catch (error) {
 			if (isAbortError(error)) return failure(timedOut ? "Usage request timed out." : "Usage request was cancelled.");
