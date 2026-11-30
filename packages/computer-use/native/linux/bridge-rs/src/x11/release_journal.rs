@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
-    fchmod, flock, fstat, fsync, mkdirat, openat, renameat, unlinkat, AtFlags, FileType,
+    fchmod, flock, fstat, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, FileType,
     FlockOperation, Mode, OFlags, CWD,
 };
 use rustix::io::Errno;
@@ -40,7 +40,7 @@ pub(super) struct Binding {
     pub(super) boot_id: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u32,
@@ -97,6 +97,7 @@ pub(super) struct Journal {
     _lock: OwnedFd,
     path: PathBuf,
     record: Option<Record>,
+    identity: Option<String>,
 }
 
 impl Journal {
@@ -133,11 +134,13 @@ impl Journal {
         let lock = acquire_lock(&dir, &lock_path, contended)?;
         let path = dir_path.join(RECORD);
         let record = read_existing_record(&dir, RECORD)?;
+        let identity = destination_identity(&dir)?;
         Ok(Self {
             dir,
             _lock: lock,
             path,
             record,
+            identity,
         })
     }
 
@@ -191,8 +194,24 @@ impl Journal {
         format!("Refusing physical input: the release of {names} is unconfirmed. {cause} Stop all helpers using this journal, release the inputs by hand on the original desktop and verify they stay up, then remove only '{}'. Do not remove the lock file.", self.path.display())
     }
 
+    /// Verify the destination still has the identity and content loaded under the lock.
+    fn validate_destination(&self) -> Result<(), String> {
+        let identity = destination_identity(&self.dir)
+            .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
+        let current = read_existing_record(&self.dir, RECORD)
+            .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
+        if identity != self.identity || current != self.record {
+            return Err(unreadable_record_message(
+                &self.path,
+                "record changed since it was loaded",
+            ));
+        }
+        Ok(())
+    }
+
     /// Verify the locked directory can durably stage a record without changing the journal.
     pub(super) fn probe_writable(&self) -> Result<(), String> {
+        self.validate_destination()?;
         #[cfg(test)]
         PROBE_HOOK.with(|hook| {
             if let Some(hook) = hook.borrow().as_ref() {
@@ -233,7 +252,8 @@ impl Journal {
                 "cannot write release-debt journal '{}': {cause}",
                 self.path.display()
             )
-        })
+        })?;
+        self.validate_destination()
     }
 
     /// Atomically replace the debt, or clear it once all releases are confirmed.
@@ -269,6 +289,7 @@ impl Journal {
             }
             sync(&self.dir)?;
             self.record = None;
+            self.identity = None;
             return Ok(());
         };
         let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
@@ -298,7 +319,20 @@ impl Journal {
         // Rename already published the record. Keep it for recovery even if
         // the directory sync fails; callers must still refuse the press.
         self.record = next;
+        self.identity = destination_identity(&self.dir).map_err(io::Error::other)?;
         sync(&self.dir)
+    }
+}
+
+/// Inspect the real destination without following a symlink.
+fn destination_identity(dir: &OwnedFd) -> Result<Option<String>, String> {
+    match statat(dir, RECORD, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
+            Ok(Some(format!("{}:{}", stat.st_dev, stat.st_ino)))
+        }
+        Ok(_) => Err("not a regular file".into()),
+        Err(Errno::NOENT) => Ok(None),
+        Err(error) => Err(error.to_string()),
     }
 }
 
@@ -538,6 +572,36 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn identical_replacement_of_loaded_record_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        let binding = Binding {
+            server_id: "server".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: super::super::KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let dir = home.path().join(DIR);
+        let replacement = dir.join("replacement");
+        fs::write(&replacement, fs::read(dir.join(RECORD)).unwrap()).unwrap();
+        fs::set_permissions(&replacement, fs::Permissions::from_mode(0o600)).unwrap();
+        fs::rename(replacement, dir.join(RECORD)).unwrap();
+        assert!(journal
+            .probe_writable()
+            .unwrap_err()
+            .contains("record changed"));
+    }
 
     #[test]
     fn foreign_binding_never_overwrites_or_clears_record() {
