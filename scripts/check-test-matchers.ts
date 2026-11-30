@@ -311,7 +311,10 @@ function namesOf(file: SourceFile): FileNames {
 	const written = new Map<string, Node[]>();
 	const namespaceMembers = new Map<Node, Map<string, Lexical[]>>();
 	const namespaceAccesses = new Map<string, Set<string>>();
-	const namespaceGroups = new Map<string, { blocks: Node[]; members: Map<string, Lexical[]> }>();
+	const namespaceGroups = new Map<
+		string,
+		{ blocks: Node[]; members: Map<string, Lexical[]>; bindings: Map<string, Node[]> }
+	>();
 	const blockGroups = new Map<Node, string>();
 	const declarationGroups = new Map<Node, string>();
 	const propertyAccesses = new Set<string>();
@@ -350,7 +353,12 @@ function namesOf(file: SourceFile): FileNames {
 			if (prefix !== undefined) {
 				const key = `${prefix}/${node.name.text}`;
 				declarationGroups.set(node, key);
-				if (!namespaceGroups.has(key)) namespaceGroups.set(key, { blocks: [], members: new Map<string, Lexical[]>() });
+				if (!namespaceGroups.has(key))
+					namespaceGroups.set(key, {
+						blocks: [],
+						members: new Map<string, Lexical[]>(),
+						bindings: new Map<string, Node[]>(),
+					});
 			}
 		}
 		if (isModuleBlock(node)) {
@@ -371,6 +379,25 @@ function namesOf(file: SourceFile): FileNames {
 		}
 		const bound = BINDS.some((binds) => binds(node)) ? (node as Node & { name?: Node }).name : undefined;
 		if (bound !== undefined && isIdentifier(bound)) {
+			let statement: Node = node;
+			while (isBindingElement(statement) || isObjectBindingPattern(statement) || isArrayBindingPattern(statement)) {
+				statement = statement.parent;
+			}
+			if (isVariableDeclaration(statement) && isVariableDeclarationList(statement.parent))
+				statement = statement.parent.parent;
+			if (
+				(isVariableStatement(statement) ||
+					isFunctionDeclaration(statement) ||
+					isClassDeclaration(statement) ||
+					isEnumDeclaration(statement) ||
+					isModuleDeclaration(statement)) &&
+				isModuleBlock(statement.parent) &&
+				((statement.modifierFlags & ModifierFlags.Export) !== 0 || (statement.flags & NodeFlags.Ambient) !== 0)
+			) {
+				const key = blockGroups.get(statement.parent);
+				const group = key === undefined ? undefined : namespaceGroups.get(key);
+				if (group) append(group.bindings, bound.text, node);
+			}
 			const exact = lexical(node);
 			if (
 				isVariableDeclaration(node) &&
@@ -426,15 +453,15 @@ function namesOf(file: SourceFile): FileNames {
 	scan(file);
 	for (const group of namespaceGroups.values()) {
 		for (const block of group.blocks) namespaceMembers.set(block, group.members);
-		for (const [name, members] of group.members) {
+		for (const [name, bindings] of group.bindings) {
 			const entries = loose.get(name) as Loose[];
-			const declarations = new Set(members.map(({ declaration }) => declaration));
+			const declarations = new Set(bindings);
 			loose.set(
 				name,
-				entries.filter(({ binding }) => !declarations.has(binding as VariableDeclaration)),
+				entries.filter(({ binding }) => !declarations.has(binding)),
 			);
-			for (const member of members) {
-				for (const block of group.blocks) append(loose, name, { binding: member.declaration, region: block });
+			for (const binding of bindings) {
+				for (const block of group.blocks) append(loose, name, { binding, region: block });
 			}
 		}
 	}

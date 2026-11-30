@@ -320,6 +320,17 @@ test("exported namespace members do not shadow names outside their namespace (#1
 	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:98"]);
 });
 
+test("exported namespace classes do not shadow outside their namespace (#1356)", async () => {
+	const source =
+		"const expected = /a/; namespace N { export class expected {} } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:93"]);
+	expect(
+		await scan(
+			"const expected = /a/; namespace N { namespace M { export class expected {} } } expect(x).toMatchObject({ m: expected });",
+		),
+	).toEqual([]);
+});
+
 test("does not follow namespace members accessed through their namespace (#1356)", async () => {
 	const source =
 		"namespace N { export const expected = /a/; } N.expected = 'ok'; namespace N { expect(x).toMatchObject({ m: expected }); }";

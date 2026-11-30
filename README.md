@@ -116,8 +116,8 @@ make help                    # every target
   enum member or namespace declaration its statement's scope (as `tsc` scopes them, unexported and
   non-ambient inside a namespace). A function declaration gets its statement's scope only in an ES
   module (strict; not `.cjs`/`.cts`), since a sloppy block function is also hoisted to its function.
-  Exported variable members of those namespaces are visible in their merged blocks, not outside them.
-  Every other binding (`var`, parameters, imports, other exported namespace members, sloppy-mode function
+  Exported members of those namespaces are visible in their merged blocks, not outside them.
+  Every other binding (`var`, parameters, imports, members of other namespaces, sloppy-mode function
   declarations) counts as visible throughout its enclosing function or the file, a superset of its
   real scope (exported namespace members are #1356), and any such
   binding inside the chosen `const`'s scope that may be visible at the use blocks following, so
