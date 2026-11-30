@@ -354,6 +354,25 @@ private func runLookOutlineAssertions() {
     tree.ref == name ? tree : tree.children.lazy.compactMap { find(name, in: $0) }.first
   }
   let root = Node("root")
+  var requested: [String] = []
+  let fields = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    requested.append(name)
+    if name == kAXRoleAttribute { return .value("AXTextField") }
+    if name == kAXSubroleAttribute { return .failed }
+    return .value("secret")
+  }, secure: { $0 == "AXSecureTextField" || $1 == "AXSecureTextField" })
+  check(!fields.complete && fields.role.isEmpty && fields.subrole.isEmpty && fields.value.isEmpty
+    && requested == [kAXRoleAttribute, kAXSubroleAttribute], "failed classification must not read text")
+  let failedNode = LookNode(
+    element: nil, ref: "failed", role: fields.role, subrole: fields.subrole, identifier: fields.identifier,
+    title: fields.title, description: fields.description, value: fields.value, actions: [], canPress: false,
+    canFocus: false, canSetValue: false, canScroll: false, canIncrement: false, canDecrement: false,
+    isTextInput: false, rect: .zero, ownFieldsRead: fields.complete)
+  let failedOutline = LookOutlineWorld<Node>(
+    children: { _ in [] }, rootNode: { _ in failedNode }, childNodes: { _ in { node($0.name) } }, now: { 0 }
+  ).build(root: root, nodeLimit: 10, timeLimit: 20, requestDeadline: .infinity)
+  check(failedOutline.payload()["truncated"] as? Bool == true, "failed own fields truncate even with no children")
   let unread = Node("unread")
   let leaf = Node("leaf")
   let parent = Node("parent")

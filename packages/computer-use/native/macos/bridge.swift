@@ -74,6 +74,49 @@ enum AXStringRead: Equatable {
 	case failed
 }
 
+/// Matchable fields read once for a look node. Failed classification suppresses all text reads.
+struct LookOwnFields {
+	let role: String
+	let subrole: String
+	let identifier: String
+	let title: String
+	let description: String
+	let value: String
+	let complete: Bool
+
+	init(read: (CFString) -> AXStringRead, secure: (String, String) -> Bool) {
+		var complete = true
+		func field(_ attribute: String) -> String {
+			switch read(attribute as CFString) {
+			case .value(let text): return text
+			case .absent: return ""
+			case .failed:
+				complete = false
+				return ""
+			}
+		}
+		let role = field(kAXRoleAttribute)
+		let subrole = field(kAXSubroleAttribute)
+		guard complete else {
+			self.role = ""
+			self.subrole = ""
+			identifier = ""
+			title = ""
+			description = ""
+			value = ""
+			self.complete = false
+			return
+		}
+		self.role = role
+		self.subrole = subrole
+		identifier = field("AXIdentifier")
+		title = field(kAXTitleAttribute)
+		description = field(kAXDescriptionAttribute)
+		value = secure(role, subrole) ? "" : field(kAXValueAttribute)
+		self.complete = complete
+	}
+}
+
 /// The element fields a `waitFor` condition reads.
 enum AXWaitField {
 	case role
@@ -1697,7 +1740,7 @@ final class LookNode {
 	var text: [[String: Any]]
 	var children: [LookNode]
 
-	init(element: AXUIElement?, ref: String, role: String, subrole: String, identifier: String, title: String, description: String, value: String, actions: [String], canPress: Bool, canFocus: Bool, canSetValue: Bool, canScroll: Bool, canIncrement: Bool, canDecrement: Bool, isTextInput: Bool, rect: CGRect, focused: Bool = false, offscreen: Bool = false, pictureOnly: Bool = false) {
+	init(element: AXUIElement?, ref: String, role: String, subrole: String, identifier: String, title: String, description: String, value: String, actions: [String], canPress: Bool, canFocus: Bool, canSetValue: Bool, canScroll: Bool, canIncrement: Bool, canDecrement: Bool, isTextInput: Bool, rect: CGRect, focused: Bool = false, offscreen: Bool = false, pictureOnly: Bool = false, ownFieldsRead: Bool = true) {
 		self.element = element
 		self.ref = ref
 		self.role = role
@@ -1718,7 +1761,7 @@ final class LookNode {
 		self.focused = focused
 		self.offscreen = offscreen
 		self.pictureOnly = pictureOnly
-		self.truncated = false
+		self.truncated = !ownFieldsRead
 		self.text = []
 		self.children = []
 	}
@@ -3150,29 +3193,30 @@ final class Bridge {
 
 	/// `owner` is the look whose lifetime bounds the element ref; nil for one-off element queries.
 	private func lookNode(element: AXUIElement, transform: (CGRect) -> CGRect, offscreen: Bool, owner: String? = nil) -> LookNode {
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
+		let fields = LookOwnFields(read: { self.stringRead(element, attribute: $0) }, secure: { self.isSecureTextElement(role: $0, subrole: $1) })
+		let role = fields.role
+		let subrole = fields.subrole
 		let actions = actionNames(element)
 		var valueSettable = DarwinBoolean(false)
 		let valueStatus = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &valueSettable)
 		var focusedSettable = DarwinBoolean(false)
 		let focusedStatus = AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &focusedSettable)
 		let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXTextView", "AXSearchField", "AXComboBox", "AXEditableText", "AXSecureTextField"]
-		let title = stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? ""
-		let description = stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? ""
-		let value = displayValue(element, role: role, subrole: subrole)
+		let title = fields.title
+		let description = fields.description
+		let value = fields.value
 		let screenRect = frameForElement(element) ?? .zero
 		let node = LookNode(
 			element: element,
 			ref: refStore.storeElement(element, snapshot: AXRefStore.Snapshot(
 				role: role,
-				identifier: stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? "",
+				identifier: fields.identifier,
 				label: normalizedLabel([title, description, value].joined(separator: " ")),
 				rect: screenRect
 			), owner: owner),
 			role: role,
 			subrole: subrole,
-			identifier: stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? "",
+			identifier: fields.identifier,
 			title: title,
 			description: description,
 			value: value,
@@ -3186,7 +3230,8 @@ final class Bridge {
 			isTextInput: textRoles.contains(role),
 			rect: transform(screenRect),
 			focused: boolAttribute(element, attribute: kAXFocusedAttribute as CFString) == true,
-			offscreen: offscreen
+			offscreen: offscreen,
+			ownFieldsRead: fields.complete
 		)
 		if node.canScroll {
 			let rows = axElementArray(element, attribute: kAXRowsAttribute as CFString)

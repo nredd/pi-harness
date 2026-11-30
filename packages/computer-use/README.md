@@ -372,7 +372,10 @@ sequences. It does not install a live input-suppression tap or exercise real app
 
 `npm run coverage:swift` links all shipped Swift sources with the headless assertions.
 `native/macos/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
-`LookNode.payload()` keys, flags, rectangles and recursive child order. It only constructs
+`LookNode.payload()` keys, flags, rectangles and recursive child order. A failed macOS look node
+role or subrole read suppresses the node's text reads and emits empty classification; a failed
+own-field read marks the node `truncated` even when its children read succeeds. These checks use
+synthetic reads and do not cover other macOS value-reading paths. It only constructs
 self-process/managed-child AX handles and synthetic nodes, never queries AX attributes.
 The child is reaped before assertions; a source-level guard forbids AX queries/actions.
 Ordinary regression suites cover window equality, destination ownership, optional flags and child order.
