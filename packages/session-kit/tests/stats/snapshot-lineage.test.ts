@@ -299,6 +299,36 @@ describe("row lineage", () => {
 		expect((await viewed()).map((row) => row.output)).toEqual([11, 10]);
 	});
 
+	it("does not anchor on a previously published future-month row", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const future = { ms: utc("2026-12-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, future]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...sealed, output: 11 }, future]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.output)).toEqual([10, 11]);
+		expect((await viewed()).filter((row) => row.ms === sealed.ms).map((row) => row.output)).toEqual([10, 11]);
+	});
+
+	it("does not use an active anchor when a different active row occupied the sealed origin", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [sealed]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [active, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+		expect((await viewed()).filter((row) => row.ms < utc("2026-11-01")).map((row) => row.output)).toEqual([10, 10]);
+	});
+
 	it("does not anchor on a changed active-month row", async () => {
 		const sealed = { ms: utc("2026-10-05") };
 		const active = { ms: utc("2026-11-02"), input: 200 };
