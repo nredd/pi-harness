@@ -32,8 +32,8 @@
  * not followed when its scope holds a write target naming it under any binding (assignment, `++`/`--`,
  * `delete`, a `for...in`/`for...of` target, the first argument of `Object.assign`, `defineProperty`,
  * `defineProperties` or `fromEntries`); a write outside that scope cannot reach it. Writes are not resolved to
- * a binding in general, so most writes to nearer shadowing bindings still veto (#1356); writes resolved to a
- * shadowing parameter do not. Nor is a use
+ * a binding in general, so writes to other nearer shadowing bindings may still veto (#1356); writes resolved to a
+ * shadowing parameter or lexical statement do not. Nor is a use
  * anywhere inside a `with` statement nested in the chosen scope: in its body the object may shadow the name,
  * and its object expression is skipped too although it is evaluated before that (conservative, only a miss).
  * Syntactic, so the temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
@@ -254,7 +254,7 @@ function spans(outer: Node, inner: Node): boolean {
  * or after `scope`, which lies inside it if any does, since identifiers never overlap. Linear scans per use would
  * make many tests each writing their own `expected` quadratic.
  */
-function writtenInside(writes: readonly Node[], scope: Node, resolvedWrites: ReadonlySet<Node>): boolean {
+function writtenInside(writes: readonly Node[], scope: Node, resolvedWrites: ReadonlyMap<Node, Node>): boolean {
 	let low = 0;
 	let high = writes.length;
 	while (low < high) {
@@ -265,7 +265,8 @@ function writtenInside(writes: readonly Node[], scope: Node, resolvedWrites: Rea
 	for (let index = low; index < writes.length; index++) {
 		const write = writes[index] as Node;
 		if (!spans(scope, write)) break;
-		if (!resolvedWrites.has(write)) return true;
+		const resolved = resolvedWrites.get(write);
+		if (resolved === undefined || resolved === scope || !spans(scope, resolved)) return true;
 	}
 	return false;
 }
@@ -290,7 +291,7 @@ interface FileNames {
 	scoped: Map<Node, Map<string, Lexical[]>>;
 	loose: Map<string, Loose[]>;
 	written: Map<string, Node[]>;
-	resolvedWrites: Set<Node>;
+	resolvedWrites: Map<Node, Node>;
 	namespaceMembers: Map<Node, Map<string, Lexical[]>>;
 	namespaceAccesses: Map<string, Set<string>>;
 }
@@ -407,7 +408,7 @@ function namesOf(file: SourceFile): FileNames {
 	for (const group of namespaceGroups.values()) {
 		for (const block of group.blocks) namespaceMembers.set(block, group.members);
 	}
-	const resolvedWrites = new Set<Node>();
+	const resolvedWrites = new Map<Node, Node>();
 	// Resolve only writes whose nearest lexical binding is unambiguous. Unknown shadowing and `with` stay
 	// conservative: their writes remain in the positional index and veto every enclosing candidate.
 	for (const [name, writes] of written) {
@@ -420,10 +421,13 @@ function namesOf(file: SourceFile): FileNames {
 					({ binding, region }) => region === node && isParameterDeclaration(binding),
 				);
 				if (!dynamic && parameters.length > 0) {
-					resolvedWrites.add(write);
+					resolvedWrites.set(write, node);
 					break;
 				}
-				if (scoped.get(node)?.has(name)) break;
+				if (scoped.get(node)?.has(name)) {
+					if (!dynamic) resolvedWrites.set(write, node);
+					break;
+				}
 			}
 		}
 	}

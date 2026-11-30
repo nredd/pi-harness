@@ -327,10 +327,21 @@ test("writes to a shadowing parameter do not veto the outer binding (#1356)", as
 	expect(await scan(source)).toEqual(["a.test.ts:1:20: bare /o/ in toMatchObject via `outer` at 1:89"]);
 });
 
+test("writes resolve to a nearer lexical binding rather than an outer const (#1356)", async () => {
+	const source = "const outer = { m: /o/ }; { let outer = {}; outer.m = 'ok'; } expect(x).toMatchObject(outer);";
+	expect(await scan(source)).toEqual(["a.test.ts:1:20: bare /o/ in toMatchObject via `outer` at 1:87"]);
+});
+
 test("keeps writes inside with conservative when a parameter shadows the const (#1356)", async () => {
 	const source =
 		"const outer = { m: /o/ }; function f(outer) { with (obj) { outer.m = 'ok'; } } expect(x).toMatchObject(outer);";
 	expect(await scan(source, "a.test.cjs")).toEqual([]);
+	expect(
+		await scan(
+			"{ const outer = { m: /o/ }; with (obj) { outer.m = 'ok'; } expect(x).toMatchObject(outer); }",
+			"a.test.cjs",
+		),
+	).toEqual([]);
 });
 
 test("vetoes a const only for writes inside its scope (#1334)", async () => {
