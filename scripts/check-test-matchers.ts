@@ -313,6 +313,7 @@ function namesOf(file: SourceFile): FileNames {
 	const namespaceAccesses = new Map<string, Set<string>>();
 	const namespaceGroups = new Map<string, { blocks: Node[]; members: Map<string, Lexical[]> }>();
 	const blockGroups = new Map<Node, string>();
+	const declarationGroups = new Map<Node, string>();
 	const propertyAccesses = new Set<string>();
 	// ES module code is strict. A `.cjs`/`.cts` file counts as a module to `tsgo` but runs as sloppy CommonJS.
 	const strict = file.externalModuleIndicator !== undefined && !/\.c[jt]s$/.test(file.fileName);
@@ -336,21 +337,27 @@ function namesOf(file: SourceFile): FileNames {
 
 	/** Record `node`'s binding and writes, then recurse; named apart from the matcher walk's `visit` for LCOV. */
 	function scan(node: Node): void {
-		if (isModuleBlock(node) && isModuleDeclaration(node.parent) && isIdentifier(node.parent.name)) {
-			const declaration = node.parent;
-			const parent = declaration.parent;
+		if (isModuleDeclaration(node) && isIdentifier(node.name)) {
+			const parent = node.parent;
 			const prefix = isSourceFile(parent)
 				? ""
-				: isModuleBlock(parent) &&
-						((declaration.modifierFlags & ModifierFlags.Export) !== 0 || (declaration.flags & NodeFlags.Ambient) !== 0)
-					? blockGroups.get(parent)
-					: undefined;
+				: isModuleDeclaration(parent)
+					? declarationGroups.get(parent)
+					: isModuleBlock(parent) &&
+							((node.modifierFlags & ModifierFlags.Export) !== 0 || (node.flags & NodeFlags.Ambient) !== 0)
+						? blockGroups.get(parent)
+						: undefined;
 			if (prefix !== undefined) {
-				const key = `${prefix}/${declaration.name.text}`;
-				const group = namespaceGroups.get(key) ?? { blocks: [], members: new Map<string, Lexical[]>() };
-				namespaceGroups.set(key, group);
+				const key = `${prefix}/${node.name.text}`;
+				declarationGroups.set(node, key);
+				if (!namespaceGroups.has(key)) namespaceGroups.set(key, { blocks: [], members: new Map<string, Lexical[]>() });
+			}
+		}
+		if (isModuleBlock(node)) {
+			const key = declarationGroups.get(node.parent);
+			if (key !== undefined) {
 				blockGroups.set(node, key);
-				group.blocks.push(node);
+				(namespaceGroups.get(key) as { blocks: Node[] }).blocks.push(node);
 			}
 		}
 		if (isPropertyAccessExpression(node)) propertyAccesses.add(node.name.text);
@@ -515,7 +522,7 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 					writes.length > 0 ||
 					accesses?.has(use.text) ||
 					accesses?.has("*") ||
-					(isModuleBlock(declaration.parent) &&
+					(!isSourceFile(declaration.parent) &&
 						(names.propertyAccesses.has(use.text) || names.propertyAccesses.has("*")))
 				)
 					return undefined;

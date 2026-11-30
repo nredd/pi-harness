@@ -308,6 +308,12 @@ test("follows exports across nested merged namespaces (#1356)", async () => {
 	expect(await scan(source)).toEqual(["a.test.ts:1:60: bare /a/ in toMatchObject via `expected` at 1:133"]);
 });
 
+test("merges dotted namespace declarations with nested declarations (#1356)", async () => {
+	const source =
+		"namespace N.M { export const expected = /a/; } namespace N { export namespace M { expect(x).toMatchObject({ m: expected }); } }";
+	expect(await scan(source)).toEqual(["a.test.ts:1:41: bare /a/ in toMatchObject via `expected` at 1:112"]);
+});
+
 test("exported namespace members do not shadow names outside their namespace (#1356)", async () => {
 	const source =
 		"const expected = /a/; namespace N { export const expected = 'ok'; } expect(x).toMatchObject({ m: expected });";

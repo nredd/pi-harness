@@ -107,8 +107,8 @@ make help                    # every target
   A name or shorthand property in the expected value is followed into its initializer when its nearest
   binding in scope is a plain `const` directly in the file, a block, a `switch` case block or an
   unexported, non-ambient namespace block (#1302, #1315, #1334), or is an unambiguous exported `const` in a
-  top-level or exported nested namespace (including merged blocks, conservatively skipped when qualified accesses
-  exist), e.g.
+  top-level or exported nested namespace (including dotted declarations and merged blocks, conservatively skipped
+  when qualified accesses exist), e.g.
   `const re = /x/; expect(a).toMatchObject({ message: re })`, and a name reused per test
   (`const expected = ...` in each) resolves per scope. A `let`/`const`/`using` statement and the names
   it destructures bind exactly their scope, a `catch` binding its clause, and a `let`/`const`/`using`
