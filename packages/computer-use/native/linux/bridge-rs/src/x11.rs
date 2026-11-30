@@ -1,7 +1,8 @@
 //! X11/EWMH enrichment, capture, focus, and guarded XTEST physical input.
 //!
-//! Invariants: release held or durably owed inputs before journal I/O; validate the
-//! locked destination before every publish or clear. Adversarial cases include refused
+//! Invariants: release confirmed held or durably owed inputs before journal I/O;
+//! validate the locked destination before every publish or clear. Delivery-unknown
+//! presses remain journaled for manual recovery. Adversarial cases include refused
 //! and rejected chord presses, stalled drag probes, stuck shutdown and reconnect, plus
 //! valid or corrupt destination replacement before reservation, settlement or clear.
 mod release_journal;
@@ -1871,7 +1872,7 @@ impl<'a, S: InputSink> Held<'a, S> {
         // a focus or occlusion change. No press has run if this check fails.
         if self.input.journal.borrow().is_some() {
             if let Err(error) = admit_press() {
-                self.input.update_owing(|state| state.unhold(owed))?;
+                self.input.state.unhold(owed);
                 return Err(error);
             }
         }
@@ -1895,7 +1896,7 @@ impl<'a, S: InputSink> Held<'a, S> {
         match result {
             Err(PostFailure::Rejected(error)) => {
                 self.owed.pop();
-                self.input.update_owing(|state| state.unhold(owed))?;
+                self.input.state.unhold(owed);
                 Err(error)
             }
             result => result.map_err(PostFailure::into_error),
@@ -3577,6 +3578,180 @@ mod tests {
         let state = InputState::default();
         assert!(state.open_fresh_journal(home.path()).is_err());
         assert_eq!(state.report_exit(state.possibly_held(), |_| {}), 3);
+    }
+
+    #[test]
+    fn journal_stall_after_ack_releases_drag_before_probe_unblocks() {
+        struct AckSink {
+            inner: RecordingSink,
+            pressed: std::rc::Rc<Cell<bool>>,
+        }
+        impl InputSink for AckSink {
+            fn admit(&self) -> Result<(), ProtocolError> {
+                self.inner.admit()
+            }
+            fn admit_point(&self, x: i32, y: i32) -> Result<(), ProtocolError> {
+                self.inner.admit_point(x, y)
+            }
+            fn keycode(&self, sym: u32) -> Result<Option<Keycode>, ProtocolError> {
+                self.inner.keycode(sym)
+            }
+            fn is_down(&self, button: bool, detail: u8) -> Result<Option<bool>, ProtocolError> {
+                self.inner.is_down(button, detail)
+            }
+            fn post(&self, event: u8, detail: u8, x: i32, y: i32) -> Result<(), PostFailure> {
+                let result = self.inner.post(event, detail, x, y);
+                if event == BUTTON_PRESS_EVENT && result.is_ok() {
+                    self.pressed.set(true);
+                }
+                result
+            }
+        }
+        let (posts, observed) = std::sync::mpsc::channel();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (_home, binding, journal) = journal_fixture();
+            let pressed = std::rc::Rc::new(Cell::new(false));
+            let input = Input::with_sink(AckSink {
+                inner: RecordingSink::default().announce_posts(posts),
+                pressed: pressed.clone(),
+            });
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let once = Cell::new(true);
+            release_journal::PROBE_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    if pressed.get() && once.replace(false) {
+                        entered.send(()).unwrap();
+                        blocked.recv().unwrap();
+                    }
+                }))
+            });
+            let result = input.drag(&[(1, 1), (2, 2)], "left");
+            release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
+            (result, input.sink.inner.events())
+        });
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        let reached = waiting.recv_timeout(Duration::from_secs(5));
+        let release = observed.recv_timeout(Duration::from_secs(2));
+        let _ = resume.send(());
+        let (_, events) = worker.join().unwrap();
+        reached.expect("post-ack probe stall was not reached");
+        assert_eq!(release.expect("release was blocked by journal probe"), 2);
+        assert_eq!(events[2].event, BUTTON_RELEASE_EVENT);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.event == BUTTON_RELEASE_EVENT)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejected_chord_releases_before_rollback_sync() {
+        let (posts, observed) = std::sync::mpsc::channel();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (_home, binding, journal) = journal_fixture();
+            let input =
+                Input::with_sink(RecordingSink::default().announce_posts(posts).fail_post(1));
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let mut held = Held::new(&input);
+            held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
+            let syncs = Cell::new(0);
+            release_journal::SYNC_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    syncs.set(syncs.get() + 1);
+                    if syncs.get() == 2 {
+                        entered.send(()).unwrap();
+                        blocked.recv().unwrap();
+                    }
+                }))
+            });
+            let result = held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 38);
+            drop(held);
+            release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+            (result, input.sink.events())
+        });
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 1);
+        let reached = waiting.recv_timeout(Duration::from_secs(5));
+        let release = observed.recv_timeout(Duration::from_secs(2));
+        let _ = resume.send(());
+        let (result, events) = worker.join().unwrap();
+        reached.expect("rollback sync hook not reached");
+        assert_eq!(release.expect("release blocked by rollback sync"), 2);
+        assert!(result.is_err());
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.event == KEY_RELEASE_EVENT && event.detail == 37)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn refused_chord_releases_before_rollback_sync() {
+        let (posts, observed) = std::sync::mpsc::channel();
+        let (entered, waiting) = std::sync::mpsc::channel();
+        let (resume, blocked) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let (home, binding, journal) = journal_fixture();
+            let stale = std::rc::Rc::new(Cell::new(false));
+            let sink = ChangingTarget {
+                inner: RecordingSink::default().announce_posts(posts),
+                path: home.path().join("unused"),
+                stale: stale.clone(),
+                replace: false,
+            };
+            let input = Input::with_sink(sink);
+            *input.journal.borrow_mut() = Some((journal, binding));
+            let mut held = Held::new(&input);
+            held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
+            let probes = Cell::new(0);
+            release_journal::PROBE_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    probes.set(probes.get() + 1);
+                    if probes.get() == 2 {
+                        stale.set(true);
+                    }
+                }))
+            });
+            let syncs = Cell::new(0);
+            release_journal::SYNC_HOOK.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move || {
+                    syncs.set(syncs.get() + 1);
+                    if syncs.get() == 2 {
+                        entered.send(()).unwrap();
+                        blocked.recv().unwrap();
+                    }
+                }))
+            });
+            let result = held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 38);
+            drop(held);
+            release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+            release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
+            (result, input.sink.inner.events())
+        });
+        assert_eq!(observed.recv_timeout(Duration::from_secs(5)).unwrap(), 0);
+        let reached = waiting.recv_timeout(Duration::from_secs(5));
+        let release = observed.recv_timeout(Duration::from_secs(2));
+        let _ = resume.send(());
+        let (result, events) = worker.join().unwrap();
+        reached.expect("rollback sync hook not reached");
+        assert_eq!(release.expect("release blocked by rollback sync"), 1);
+        assert_eq!(result.unwrap_err().code, ErrorCode::TargetNotFound);
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.event == KEY_RELEASE_EVENT && event.detail == 37)
+                .count(),
+            1
+        );
     }
 
     #[test]
