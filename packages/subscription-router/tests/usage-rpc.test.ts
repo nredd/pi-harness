@@ -131,13 +131,28 @@ describe("router usage RPC", () => {
 		h.setElapsed(5 * MINUTE);
 		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
 	});
-	it("does not revive a confirmed no-reset block after observed wall expiry", async () => {
+	it("keeps confirmed no-reset backoff across wall jumps until elapsed expiry", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(true, [profile]);
 		h.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true });
 		h.setWall(T0 + 5 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		h.setElapsed(5 * MINUTE);
 		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
-		h.setWall(T0);
+		h.setWall(T0 - MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+	});
+
+	it("reports elapsed-expired usage stale and does not revive admission after rollback", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(true, [profile]);
+		h.fetch.mockResolvedValue(new Response(JSON.stringify({ five_hour: { utilization: 100 } })));
+		await h.usage.get({} as never, "anthropic");
+		h.setWall(T0 + 5 * MINUTE);
+		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("available");
+		h.setElapsed(5 * MINUTE);
+		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("stale");
+		h.setWall(T0 - MINUTE);
 		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
 	});
 

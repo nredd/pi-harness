@@ -546,6 +546,7 @@ describe("antigravity balanced routing", () => {
 		const usage = new UsageService({
 			fetch: async () => (fail ? new Response("unavailable", { status: 503 }) : Response.json(body)),
 			now: () => clock.now,
+			monotonicNow: () => clock.now - T0,
 			getAccessToken: async () => CREDENTIAL,
 		});
 		const bounded = await usage.get(ctx, "antigravity");

@@ -50,7 +50,12 @@ it("invalidates pre-reset in-flight evidence without fabricating capacity or ove
 			});
 		});
 		let now = NOW;
-		const usage = new UsageService({ now: () => now, getAccessToken: async () => "synthetic", fetch });
+		const usage = new UsageService({
+			now: () => now,
+			monotonicNow: () => now - NOW,
+			getAccessToken: async () => "synthetic",
+			fetch,
+		});
 		const ctx = {} as RegistryContext;
 		const controller = new AbortController();
 		const prior = usage.get(ctx, "anthropic", {

@@ -184,6 +184,7 @@ describe("usage read ownership", () => {
 		const pending: ((response: Response) => void)[] = [];
 		const service = new UsageService({
 			now: () => now,
+			monotonicNow: () => now - T0,
 			getAccessToken: async () => "synthetic",
 			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
 		});

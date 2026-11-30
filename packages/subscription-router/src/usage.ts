@@ -29,7 +29,7 @@ import type { ProviderConfig } from "./config.ts";
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { anchorReset, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
 
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
@@ -252,7 +252,7 @@ export class UsageService {
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
 	// Stale snapshots retain the same normalized window objects and their original reset budgets.
 	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
-	private readonly freshness = new WeakMap<UsageWindow, ResetDeadline>();
+	private readonly freshness = new WeakMap<UsageSnapshot, ResetDeadline>();
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
@@ -304,9 +304,10 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
 		if (!force && cached?.status === "available") {
-			if (!options.fresh && cached.expiresAt > now) return cached;
+			const remaining = (this.freshness.get(cached) as ResetDeadline)(now) - now;
+			if (!options.fresh && remaining > 0) return cached;
 			const reusable = options.notBefore === undefined || cached.retrievedAt >= options.notBefore;
-			if (options.fresh && reusable && now - cached.retrievedAt < FRESH_REUSE_WINDOW_MS) return cached;
+			if (options.fresh && reusable && remaining > CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS) return cached;
 		}
 		const backoff = this.backoff.get(provider);
 		if (backoff && backoff.until > now) {
@@ -397,7 +398,9 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		const now = this.transport.now();
-		return cached.expiresAt > now ? cached : this.withStale(cached, provider, now, "Cached usage data is stale.");
+		return (this.freshness.get(cached) as ResetDeadline)(now) > now
+			? cached
+			: this.withStale(cached, provider, now, "Cached usage data is stale.");
 	}
 
 	/** Observe cached reset budgets even when a confirmed mark takes precedence. */
@@ -405,10 +408,8 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return;
 		const now = this.transport.now();
-		for (const window of cached.windows) {
-			this.resets.get(window)?.(now);
-			this.freshness.get(window)?.(now);
-		}
+		this.freshness.get(cached)?.(now);
+		for (const window of cached.windows) this.resets.get(window)?.(now);
 	}
 
 	/**
@@ -423,20 +424,19 @@ export class UsageService {
 		const registration = this.evidence.get(snapshot);
 		if (registration?.signal.aborted || snapshot.credits?.unlimited === true) return { block: false };
 		const now = this.transport.now();
+		const freshUntil = this.freshness.get(snapshot)?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
-			const freshUntil = this.freshness.get(window)?.(now);
-			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt, freshUntil };
+			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt };
 		});
-		for (const { window, deadline, resetAt, freshUntil } of projected) {
+		for (const { window, deadline, resetAt } of projected) {
 			if (
 				!(window.usedPercent >= 100) ||
 				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
 			)
 				continue;
-			if (resetAt === undefined ? snapshot.status !== "available" || (freshUntil ?? Infinity) <= now : resetAt <= now)
-				continue;
+			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
 				block: true,
@@ -500,6 +500,7 @@ export class UsageService {
 	private stale(cached: UsageSnapshot, now: number, message: string | undefined): UsageSnapshot {
 		const stale = staleSnapshot(cached, now, message);
 		this.evidence.set(stale, this.evidence.get(cached));
+		this.freshness.set(stale, this.freshness.get(cached) as ResetDeadline);
 		return stale;
 	}
 
@@ -691,15 +692,19 @@ export class UsageService {
 			const reading = normalizeReading(parsed, latestReset);
 			if (!reading) return failure("Usage response had an unsupported shape.");
 			for (const window of reading.windows) {
-				this.freshness.set(window, anchorReset(now + CACHE_TTL_MS, now, monotonicAtRead, this.monotonicNow));
 				if (window.resetAt !== undefined) {
 					this.resets.set(window, anchorReset(window.resetAt, now, monotonicAtRead, this.monotonicNow));
 				}
 			}
-			return {
-				snapshot: { provider, status: "available", retrievedAt: now, expiresAt: now + CACHE_TTL_MS, ...reading },
-				failed: false,
+			const snapshot: UsageSnapshot = {
+				provider,
+				status: "available",
+				retrievedAt: now,
+				expiresAt: now + CACHE_TTL_MS,
+				...reading,
 			};
+			this.freshness.set(snapshot, anchorElapsed(CACHE_TTL_MS, monotonicAtRead, this.monotonicNow));
+			return { snapshot, failed: false };
 		} catch (error) {
 			if (isAbortError(error)) return failure(timedOut ? "Usage request timed out." : "Usage request was cancelled.");
 			return failure("Usage request failed.");

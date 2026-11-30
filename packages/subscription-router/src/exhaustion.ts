@@ -12,7 +12,7 @@
 
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
-import { anchorReset, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
 import { COLLECTOR_EVIDENCE, COLLECTOR_RESET, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 const BACKOFF_BASE_MS = 5 * 60_000;
@@ -125,9 +125,7 @@ export class ExhaustionTracker {
 		this.detach(key);
 		this.marks.set(key, {
 			mark,
-			deadline: resetKnown
-				? decision[COLLECTOR_RESET]
-				: anchorReset(mark.until, now, this.monotonicNow(), this.monotonicNow),
+			deadline: resetKnown ? decision[COLLECTOR_RESET] : anchorElapsed(backoff, this.monotonicNow(), this.monotonicNow),
 		});
 		if (failure === undefined) this.counted.delete(key);
 		else this.counted.set(key, new Set(counted).add(failure));

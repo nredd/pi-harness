@@ -288,9 +288,9 @@ leaves Opus eligible. Anthropic reports some model caps only in its `limits` lis
 exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. An id- or
 surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
-confirmed block backs off 5 minutes, doubling up to 60. Both no-reset cached admission's
-five-minute freshness and confirmed backoff use elapsed time; observed expiry cannot be revived
-by a wall-clock rollback.
+confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
+and confirmed no-reset backoff use elapsed time, not wall-clock jumps. Once observed expired,
+they cannot be revived by a clock rollback. Failed refreshes still make cached usage stale.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or

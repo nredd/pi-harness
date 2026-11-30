@@ -547,7 +547,13 @@ describe("evidenceChain", () => {
 describe("inferred marks", () => {
 	function tracked() {
 		const clock = { now: T0 };
-		return { clock, tracker: new ExhaustionTracker(() => clock.now) };
+		return {
+			clock,
+			tracker: new ExhaustionTracker(
+				() => clock.now,
+				() => clock.now - T0,
+			),
+		};
 	}
 
 	it("labels failure marks inferred and read marks read, keeping read marks at six fields", async () => {

@@ -273,7 +273,12 @@ it("omits unused Codex balance text and stale diagnostic messages", async ({ onT
 			credits: { has_credits: true, unlimited: false, balance: "omit-codex-balance" },
 		}),
 	);
-	const usage = new UsageService({ fetch: source, now: () => now, getAccessToken: async () => "token" });
+	const usage = new UsageService({
+		fetch: source,
+		now: () => now,
+		monotonicNow: () => now - NOW,
+		getAccessToken: async () => "token",
+	});
 	const store = bindViewStore(root, usage, new ExhaustionTracker());
 	expect((await usage.get(ctx, "openai-codex")).credits?.balance).toBe("omit-codex-balance");
 	await store.flush();

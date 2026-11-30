@@ -60,15 +60,32 @@ describe("UsageService", () => {
 		clock.now = T0 - 2 * MINUTE;
 		expect(service.decisionFor(SONNET).block).toBe(false);
 	});
-	it("does not revive a no-reset cached block after observed wall expiry", async () => {
+	it("keeps a no-reset cached block until elapsed freshness expires despite wall jumps", async () => {
 		let elapsed = 0;
 		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
 		await service.get(ctx, "anthropic");
 		clock.now = T0 + 5 * MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(true);
+		elapsed = 5 * MINUTE;
 		expect(service.decisionFor(SONNET).block).toBe(false);
 		clock.now = T0;
-		elapsed = MINUTE;
 		expect(service.decisionFor(SONNET).block).toBe(false);
+	});
+
+	it("refreshes an elapsed-expired reading after a rolled-back failure", async () => {
+		let elapsed = 0;
+		const { service, clock, requests } = harness(
+			[{ body: { five_hour: { utilization: 100 } } }],
+			"token",
+			() => elapsed,
+		);
+		await service.get(ctx, "anthropic");
+		elapsed = 5 * MINUTE;
+		clock.now = T0 - MINUTE;
+		expect(service.decisionFor(SONNET).block).toBe(false);
+		const snapshot = await service.get(ctx, "anthropic", { fresh: true, notBefore: clock.now });
+		expect(requests).toHaveLength(2);
+		expect(service.decisionFor(SONNET, snapshot).block).toBe(true);
 	});
 
 	it("parses Anthropic's RFC 3339 resets_at and blocks exhausted included quota", async () => {
