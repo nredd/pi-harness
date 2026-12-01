@@ -25,7 +25,7 @@ import {
 	type SafetyFilter,
 } from "./policy.ts";
 import { formatScore, type QuotaScore } from "./selection.ts";
-import { COLLECTOR_EVIDENCE, type UsageDecision, type UsageSnapshot } from "./usage.ts";
+import { COLLECTOR_EVIDENCE, isFreshReading, type UsageDecision, type UsageSnapshot } from "./usage.ts";
 
 /**
  * Failure text worth confirming: rate limits and 429s (which upstream retries)
@@ -311,6 +311,9 @@ export class Router {
 				});
 			}
 		}
+		for (const member of members) {
+			if (member.snapshot) member.fresh = isFreshReading(member.snapshot, now);
+		}
 		const evaluation = evaluatePolicy(compilePolicy(profile), members, now, {
 			...context,
 			previous: incumbent ? refKey(incumbent) : context.previous,
@@ -332,12 +335,16 @@ export class Router {
 		const picked = this.pick(profile, env, undefined, { reason: "direct" });
 		if (profile.policy) return { ...picked.evaluation, forecast: true };
 		// Blocked members did not need a peek on the compatibility-sensitive selection path.
-		const members = picked.evaluation.members.map((row) => ({
-			ref: profile.chain[row.index] as ChainEntry,
-			index: row.index,
-			filters: row.filters,
-			snapshot: this.usage.peek?.((profile.chain[row.index] as ChainEntry).provider),
-		}));
+		const members = picked.evaluation.members.map((row) => {
+			const snapshot = this.usage.peek?.((profile.chain[row.index] as ChainEntry).provider);
+			return {
+				ref: profile.chain[row.index] as ChainEntry,
+				index: row.index,
+				filters: row.filters,
+				snapshot,
+				fresh: snapshot ? isFreshReading(snapshot, picked.evaluation.at) : false,
+			};
+		});
 		return {
 			...evaluatePolicy(compilePolicy(profile), members, picked.evaluation.at, { reason: "direct" }),
 			forecast: true,

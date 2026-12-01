@@ -272,6 +272,8 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
+- Wall-clock rollback during overlapping reads can make their timestamps disagree with initiation order,
+  limiting causal freshness checks ([#1462](https://github.com/nredd/pi-harness/issues/1462)).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`

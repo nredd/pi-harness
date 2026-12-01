@@ -2,7 +2,7 @@
 import type { Profile, Strategy } from "./config.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
 import { type QuotaScore, STALE_GRACE_MS, scoreQuota, selectCandidate } from "./selection.ts";
-import { isFreshReading, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 export type WindowSelector = "binding" | { name: string };
 export type OrderKey =
@@ -27,6 +27,7 @@ export interface PolicyMember {
 	index: number;
 	filters: SafetyFilter[];
 	snapshot?: UsageSnapshot;
+	fresh?: boolean;
 }
 export interface PolicyContext {
 	reason: "user" | "direct" | "continuation" | "retry";
@@ -177,7 +178,7 @@ export function remainingMetric(member: PolicyMember, selector: WindowSelector, 
 	if (!snapshot) return { kind: "unknown", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale")
 		return { kind: "unknown", reason: `usage ${snapshot.status}` };
-	const expired = !isFreshReading(snapshot, now);
+	const expired = !(member.fresh ?? (snapshot.status === "available" && snapshot.expiresAt > now));
 	if (expired && Math.max(0, now - snapshot.retrievedAt) > STALE_GRACE_MS)
 		return { kind: "unknown", reason: "usage stale" };
 	if (!expired && snapshot.credits?.unlimited) return { kind: "unlimited" };
@@ -218,7 +219,8 @@ export function evaluatePolicy(
 ) {
 	const rows = members.map((member) => {
 		const snapshot = member.snapshot;
-		const legacyScore = scoreQuota(member.ref, snapshot, now);
+		const fresh = member.fresh ?? (snapshot?.status === "available" && snapshot.expiresAt > now);
+		const legacyScore = scoreQuota(member.ref, snapshot, now, fresh);
 		const metric = policy.by[0]?.metric === "remaining" ? remainingMetric(member, policy.by[0].window, now) : undefined;
 		return {
 			model: refKey(member.ref),

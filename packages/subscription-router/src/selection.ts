@@ -23,13 +23,18 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
 export const STALE_GRACE_MS = 15 * 60_000;
 
 /** Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`. */
-export function scoreQuota(model: ModelRef, snapshot: UsageSnapshot | undefined, now: number): QuotaScore {
+export function scoreQuota(
+	model: ModelRef,
+	snapshot: UsageSnapshot | undefined,
+	now: number,
+	fresh = snapshot ? isFreshReading(snapshot, now) : false,
+): QuotaScore {
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale") {
 		return { kind: "fallback", reason: `usage ${snapshot.status}` };
 	}
 	const age = Math.max(0, now - snapshot.retrievedAt);
-	const expired = !isFreshReading(snapshot, now);
+	const expired = !fresh;
 	if (expired && age > STALE_GRACE_MS) return { kind: "fallback", reason: "usage stale" };
 	if (!expired && snapshot.credits?.unlimited) return { kind: "unlimited" };
 	let limiting: MeasuredScore | undefined;
