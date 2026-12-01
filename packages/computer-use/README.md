@@ -182,6 +182,11 @@ All platforms retain `find_roots`, `observe_ui`, `search_ui`, `expand_ui`, `insp
 `read_text`, `wait_for`, `launch_browser`, `navigate_browser`, and `evaluate_browser`.
 macOS additionally registers `desktop_screenshot` and `desktop_input` (including app activation and
 plain-text clipboard access). Desktop tools require `desktop_control: true` and `headless: false`.
+Read-only observation tools (`find_roots`, `observe_ui`, `search_ui`, `expand_ui`, `inspect_ui`,
+`read_text`, `wait_for`) declare `annotations.readOnlyHint: true` so [Plan mode](../plan-mode/README.md)
+admits them by default; mutating, browser-control, and whole-display capture tools (`act_ui`,
+`desktop_input`, `desktop_screenshot`, `launch_browser`, `navigate_browser`, `evaluate_browser`)
+declare `readOnlyHint: false` so Plan mode keeps them opt-in.
 Common terminals, password managers and system authentication agents are blocked by default (`app_blocked`, config `blocked_apps`): by bundle id on macOS and by executable basename on Windows and Linux (including WSLg). A Windows or Linux root whose executable cannot be determined is refused. The macOS helper refuses UI commands while the session is locked (`screen_locked`); see the [configuration reference](#preserved-configuration).
 They share a scoped physical-input lock with `act_ui`; background semantic work stays independent.
 
