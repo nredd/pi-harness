@@ -208,8 +208,9 @@ function lexical(binding: Node): Lexical | undefined {
  * name (the expression), and a class, enum, enum member or namespace declaration (the scope of its statement, as
  * `tsc` block-scopes enums and namespaces; merged enum and namespace blocks share that scope). A function
  * declaration gets its statement's scope only in `strict` code: a sloppy block function is also hoisted to its
- * function (Annex B). Anything else gets its nearest enclosing function (starting above the binding, so a
- * function's own name counts outside it) or the file.
+ * function (Annex B). Namespace `var` is limited to its namespace block, and `var` in a static block to that
+ * block. Anything else gets its nearest enclosing function (starting above the binding, so a function's own
+ * name counts outside it) or the file.
  */
 function visibleRegion(binding: Node, strict: boolean): Node {
 	if (isFunctionExpression(binding) || isClassExpression(binding)) return binding;
@@ -239,6 +240,13 @@ function visibleRegion(binding: Node, strict: boolean): Node {
 	}
 	let node = binding.parent;
 	while (!isSourceFile(node) && !isClassStaticBlockDeclaration(node) && !FUNCTIONS.some((bounds) => bounds(node))) {
+		if (
+			isVariableDeclaration(declaration) &&
+			isModuleBlock(node) &&
+			isModuleDeclaration(node.parent) &&
+			isIdentifier(node.parent.name)
+		)
+			break;
 		node = node.parent;
 	}
 	return node;
