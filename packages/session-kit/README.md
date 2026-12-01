@@ -943,8 +943,8 @@ an origin is retired only when all of these hold, else it stays counted:
 - the scan no longer holds the row's fingerprint
 - the scan still holds another row from a month sealed by the previous manifest or from its active UTC
   month, under that session (a fork copy in another session does not count) and at its published origin.
-  Rows in future months of that manifest cannot anchor, even after a rollover. A different active-month
-  row at the lost origin, or any active-month legacy row of that session with an unknown origin, makes
+  Rows in future months of that manifest cannot anchor, even after a rollover. A different published
+  row at the lost origin, or any published legacy row of that session with an unknown origin, makes
   occupancy ambiguous and prevents retirement regardless of the anchor. Without proof both copies stay
   counted: an over-count as before lineage, never a deletion. Append-only transcript positions remain an
   assumption, not proof against every possible replacement transcript

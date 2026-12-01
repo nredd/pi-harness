@@ -1244,44 +1244,49 @@ function detectRevisions(previous: MachineSnapshot, next: MachineSnapshot): Revi
 	return { months: revised, supersededEventIds, supersededSessions };
 }
 
-/** Classify anchors and active-month occupancy using only the previous publication's month. */
+/** Classify previous-publication anchors and occupancy independently of the occupant's month. */
 function lineageAnchors(
 	previous: readonly CompactShard[],
 	previousActiveMonth: string | undefined,
 	scanned: ReadonlyMap<string, SnapshotEvent>,
 ): {
 	anchored: Set<string>;
-	activePositions: Map<string, Set<string>>;
-	unknownActive: Set<string>;
+	positions: Map<string, Set<string>>;
+	unknownOrigin: Set<string>;
 } {
 	const anchored = new Set<string>();
-	const activePositions = new Map<string, Set<string>>();
-	const unknownActive = new Set<string>();
+	const positions = new Map<string, Set<string>>();
+	const unknownOrigin = new Set<string>();
 	for (const shard of previous) {
-		if (previousActiveMonth === undefined || shard.month > previousActiveMonth) continue;
 		for (const e of shard.events) {
-			if (shard.month === previousActiveMonth && legacyPi(e)) {
-				if (typeof e.origin !== "number") unknownActive.add(e.sessionId);
+			if (legacyPi(e)) {
+				if (typeof e.origin !== "number") unknownOrigin.add(e.sessionId);
 				else {
 					const key = positionKey(e.sessionId, e.origin);
-					const ids = activePositions.get(key) ?? new Set<string>();
+					const ids = positions.get(key) ?? new Set<string>();
 					ids.add(e.id);
-					activePositions.set(key, ids);
+					positions.set(key, ids);
 				}
 			}
 			const kept = scanned.get(e.id);
-			if (typeof e.origin === "number" && kept?.sessionId === e.sessionId && kept.origin === e.origin)
+			if (
+				previousActiveMonth !== undefined &&
+				shard.month <= previousActiveMonth &&
+				typeof e.origin === "number" &&
+				kept?.sessionId === e.sessionId &&
+				kept.origin === e.origin
+			)
 				anchored.add(e.sessionId);
 		}
 	}
-	return { anchored, activePositions, unknownActive };
+	return { anchored, positions, unknownOrigin };
 }
 
 /**
  * Sealed legacy pi rows a clean scan revises, each mapped to the event id that replaces it. Lineage is the
  * persisted transcript origin (`SnapshotEvent.origin`): a sealed row with one is revised only when all hold:
  * the scan no longer holds it; the scan still holds a previously sealed or active-month row of its session,
- * under that session and at its published origin. A conflicting or unknown prior active origin prevents
+ * under that session and at its published origin. A conflicting or unknown prior origin prevents
  * retirement, regardless of anchor class. The scan holds
  * exactly one legacy row at the lost row's origin of its session (`makeSnapshot` publishes `null` for a shared
  * one), in its month, under its provider and model, that is not published at all (counted or retired); and no
@@ -1302,13 +1307,13 @@ function lineageRetirements(
 			if (typeof e.origin === "number") at.set(positionKey(e.sessionId, e.origin), e);
 		}
 	const published = new Set(previous.flatMap((shard) => [...shard.events, ...(shard.retired ?? [])].map((e) => e.id)));
-	const { anchored, activePositions, unknownActive } = lineageAnchors(previous, previousActiveMonth, scanned);
-	const candidates = new Map<string, string[]>();
+	const { anchored, positions, unknownOrigin } = lineageAnchors(previous, previousActiveMonth, scanned);
+	const successors = new Map<string, string>();
 	for (const shard of retirementCandidates)
 		for (const e of shard.events) {
 			if (typeof e.origin !== "number" || scanned.has(e.id)) continue;
-			if (!anchored.has(e.sessionId) || unknownActive.has(e.sessionId)) continue;
-			const occupants = activePositions.get(positionKey(e.sessionId, e.origin));
+			if (!anchored.has(e.sessionId) || unknownOrigin.has(e.sessionId)) continue;
+			const occupants = positions.get(positionKey(e.sessionId, e.origin));
 			if (occupants && [...occupants].some((id) => id !== e.id)) continue;
 			const successor = at.get(positionKey(e.sessionId, e.origin));
 			if (
@@ -1319,10 +1324,10 @@ function lineageRetirements(
 				published.has(successor.id)
 			)
 				continue;
-			candidates.set(successor.id, [...(candidates.get(successor.id) ?? []), e.id]);
+			// A different published occupant at this position already vetoed the candidate, so the
+			// successor cannot be claimed by another lost row.
+			successors.set(e.id, successor.id);
 		}
-	const successors = new Map<string, string>();
-	for (const [successor, ids] of candidates) if (ids.length === 1) successors.set(nth(ids, 0), successor);
 	return successors;
 }
 
@@ -1958,21 +1963,21 @@ async function publishStats(
 			historyHarnesses: state.historyHarnesses,
 		});
 	// Uncorrected past months stay sealed. An explicit replacement drops their old generations.
-	const sealed =
+	const previousGeneration =
 		previous !== null && previous !== "unreadable" && previous.manifest.version === 3 && !options.replaceHarnesses
 			? previous
 			: null;
 	// Ordinary exports publish only in this clock's month (above), so this is the wall clock's month.
 	const current = monthOf(exportedAt);
-	const revisions: Revisions = sealed
-		? detectRevisions(sealed, snapshot)
+	const revisions: Revisions = previousGeneration
+		? detectRevisions(previousGeneration, snapshot)
 		: { months: new Set(), supersededEventIds: new Set(), supersededSessions: new Map() };
 	// Legacy rows a correction revised are retired in place first: every sealed row stays in its shard.
-	const previousShards = (sealed?.shards ?? []) as CompactShard[];
+	const previousShards = (previousGeneration?.shards ?? []) as CompactShard[];
 	const successors = lineageRetirements(
 		previousShards.filter((shard) => shard.month < current),
 		previousShards,
-		sealed ? monthOf(sealed.manifest.exportedAt) : undefined,
+		previousGeneration ? monthOf(previousGeneration.manifest.exportedAt) : undefined,
 		snapshot,
 	);
 	const lineaged = previousShards.map((shard) => retireRows(shard, successors));
@@ -1984,7 +1989,7 @@ async function publishStats(
 		| { ref?: undefined; shard: CompactShard };
 	const prior = new Map<string, Kept[]>();
 	const regenerated = new Map<string, CompactShard[]>();
-	if (sealed)
+	if (previousGeneration)
 		for (const [i, original] of previousShards.entries()) {
 			if (original.month >= current) continue;
 			const rewritten = lineaged[i];
@@ -1998,7 +2003,11 @@ async function publishStats(
 			refs.push(
 				rewritten
 					? { shard }
-					: { ref: nth(sealed.manifest.shards, i), shard, expandedBytes: nth(sealed.expandedSizes, i) },
+					: {
+							ref: nth(previousGeneration.manifest.shards, i),
+							shard,
+							expandedBytes: nth(previousGeneration.expandedSizes, i),
+						},
 			);
 			prior.set(shard.month, refs);
 		}

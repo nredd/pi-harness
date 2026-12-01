@@ -242,9 +242,9 @@ describe("row lineage", () => {
 			october(1).map((r, i) => (i === 0 ? { ...r, output: 99 } : r)),
 		);
 		await exportStats(agent, out);
-		// Origin 0 is ambiguous, so the first call appends; the third has a unique origin and retires.
-		expect(retired().map((e) => e.output)).toEqual([10]);
-		expect(await viewed()).toHaveLength(7);
+		// Unknown prior origins could occupy either position, so both corrections append.
+		expect(retired()).toEqual([]);
+		expect(await viewed()).toHaveLength(8);
 	});
 
 	it("retires nothing when another transcript with the same session id replaces a sealed one", async () => {
@@ -344,6 +344,40 @@ describe("row lineage", () => {
 		await exportStats(agent, out);
 		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
 		clock(final);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("refuses a future-dated conflicting occupant", async () => {
+		const original = { ms: utc("2026-10-05") };
+		const future = { ms: utc("2026-12-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [original]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [future, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...future, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("refuses origin reuse after the conflicting occupant is sealed", async () => {
+		const original = { ms: utc("2026-10-05") };
+		const occupant = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [original]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [occupant, anchor]);
+		await exportStats(agent, out);
+		clock("2026-12-02");
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...occupant, ms: utc("2026-10-06") }, anchor]);
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
 		expect(counted().map((row) => row.input)).toEqual([100, 200]);
