@@ -111,6 +111,8 @@ async function memoryExtras(
 		if (snapshot.platform === "linux") {
 			extras.availableBytes = parseLinuxAvailable(await options.readFile("/proc/meminfo"));
 		} else if (snapshot.platform === "darwin") {
+			const usage = snapshot.memory.usage;
+			if (usage?.state === "available") extras.availableBytes = usage.value.availableBytes;
 			const result = await options.run({
 				cmd: "memory_pressure",
 				args: ["-Q"],
@@ -267,7 +269,11 @@ function formatSnapshot(snapshot: Snapshot): string {
 		? `load ${snapshot.cpu.loadAverage.map((value) => value.toFixed(2)).join("/")}`
 		: "load unavailable";
 	const cpu = `${snapshot.cpu.logicalCpus} logical CPUs, ${load}, interval utilization ${formatMetric(snapshot.cpu.utilization)} over ${Math.round(snapshot.interval.measuredMs)}ms`;
-	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB free of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB`;
+	const available =
+		snapshot.memory.availableBytes === null
+			? ""
+			: `, ${(snapshot.memory.availableBytes / 2 ** 30).toFixed(1)} GiB available${snapshot.platform === "darwin" ? " (app+wired+compressed estimate)" : ""}`;
+	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB free pages of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB${available}`;
 	const pressure = snapshot.memory.pressure
 		? `, ${snapshot.memory.pressure.source} ${snapshot.memory.pressure.value}${snapshot.memory.pressure.source === "memory_pressure" ? "% free" : "% some avg10"}`
 		: "";

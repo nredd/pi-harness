@@ -848,6 +848,37 @@ describe("resource_snapshot mapping", () => {
 		expect(snapshot.processes).toMatchObject({ truncated: true, coverage });
 	});
 
+	it("uses the Darwin sampler's reclaimable-memory estimate, not free pages or the pressure percentage", async () => {
+		const totalBytes = 16 * 1024 ** 3;
+		// The sampler's captured vm_stat fixture pins this App + Wired + Compressed estimate.
+		const usedBytes = (241117 - 2046 + 180763 + 393195) * 16384;
+		const { resolved } = options(
+			fixture("darwin", [], {
+				memory: {
+					totalBytes,
+					freeBytes: 100 * 1024 ** 2,
+					usage: {
+						state: "available",
+						value: {
+							usedBytes,
+							availableBytes: totalBytes - usedBytes,
+							basis: "app+wired+compressed",
+						},
+					},
+				},
+			}),
+		);
+		const snapshot = await resourceSnapshot(1, resolved, undefined, INTERVAL_MS);
+		expect(snapshot.memory.availableBytes).toBe(totalBytes - usedBytes);
+		const mock = createToolHost();
+		registerResourceTools(mock.pi, resolved);
+		const text = mock.text(
+			await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp"),
+		);
+		expect(text).toContain("available (app+wired+compressed estimate)");
+		expect(text).toContain("memory_pressure 37% free");
+	});
+
 	it("ranks Darwin by RSS and labels unavailable interval CPU without any average", async () => {
 		const { calls, resolved } = options(
 			fixture("darwin", [proc(5, 50, darwinCpu, "Activity Monitor"), proc(6, 500, darwinCpu)]),
@@ -908,7 +939,7 @@ describe("resource_snapshot mapping", () => {
 		registerResourceTools(mock.pi, resolved);
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
 		expect(mock.text(result)).toMatch(
-			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB free of 0\.0 GiB; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
+			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB free pages of 0\.0 GiB; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
 		);
 	});
 
@@ -921,7 +952,7 @@ describe("resource_snapshot mapping", () => {
 		);
 		expect(text).toContain("load 1.25/2.50/3.75");
 		expect(text).toContain(
-			"of 0.0 GiB, linux-psi 0.42% some avg10; processes unavailable (process metadata unavailable (empty)). Executables",
+			"of 0.0 GiB, 0.0 GiB available, linux-psi 0.42% some avg10; processes unavailable (process metadata unavailable (empty)). Executables",
 		);
 	});
 
