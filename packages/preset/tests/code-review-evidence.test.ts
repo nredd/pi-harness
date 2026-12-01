@@ -1874,11 +1874,17 @@ describe("reconcile", () => {
 		reject(saveTranscript("report-with-call.jsonl", reportWithCall), /missing final Standards report/);
 		reject(saveTranscript("replayed-result.jsonl", [...records, records[1]]), /missing final Standards report/);
 
-		// Call ID reuse and missing IDs
+		// Call ID reuse and missing / non-string / empty IDs
 		const missingIds = structuredClone(records);
 		delete firstPart(missingIds[0]).id;
 		delete mustRec(missingIds[1]).message.toolCallId;
 		reject(saveTranscript("missing-call-ids.jsonl", missingIds), /missing required Standards reads/);
+		for (const badId of ["", 123]) {
+			const badIdRecs = structuredClone(records);
+			firstPart(badIdRecs[0]).id = badId;
+			(mustRec(badIdRecs[1]).message as Record<string, unknown>).toolCallId = badId;
+			reject(saveTranscript(`bad-call-id-${String(badId)}.jsonl`, badIdRecs), /missing required Standards reads/);
+		}
 		const pendingReuse = structuredClone(records);
 		const secondPending = structuredClone(mustRec(pendingReuse[0]));
 		firstArgs(secondPending).path = join(root, "not-required");
@@ -2128,7 +2134,21 @@ describe("reconcile", () => {
 				fullReads("critic"),
 				`No findings.\nMode: ${receipt.mode}; Original base: ${receipt.base}; Review base: ${receipt.reviewBase}; HEAD: ${receipt.head}`,
 			),
-			/must precede findings or No findings/,
+			/must be the first non-empty line/,
+			"critic",
+		);
+		reject(
+			writeTranscript("critic-leading-prose.jsonl", fullReads("critic"), `Preface\n${criticReport()}`),
+			/must be the first non-empty line/,
+			"critic",
+		);
+		reject(
+			writeTranscript(
+				"critic-trailing-after-none.jsonl",
+				fullReads("critic"),
+				`${criticReport()}\nExtra trailing note`,
+			),
+			/trailing content after No findings/,
 			"critic",
 		);
 		reject(

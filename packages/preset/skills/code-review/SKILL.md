@@ -8,7 +8,7 @@ Two-axis review of the diff between `HEAD` and a fixed point the user supplies:
 - **Standards**: does the code conform to this repo's documented coding standards?
 - **Spec**: does the code faithfully implement the originating issue / spec?
 
-Both axes run as **parallel `code-reviewer` sub-agents** (read-only, fixed output template; defined by the `code-reviewer` agent) so they don't pollute each other's context, then this skill aggregates their findings.
+Both axes run as **parallel `code-reviewer` sub-agents** (read-only, isolated `tools: read` with `extensions: false` and a fixed 3-SHA output template; defined by the `code-reviewer` agent) so they don't pollute each other's context, then this skill aggregates their findings.
 
 Model ownership stays in the deployment's `subagents.json`: `agentModels["code-reviewer"]`
 selects the binding and `modelTiers` resolves a tier to a chain or router profile. That profile
@@ -22,9 +22,9 @@ The issue tracker should have been provided to you. If `docs/agents/issue-tracke
 
 Whatever the user said is the fixed point (a commit SHA, branch name, tag, `main`, `HEAD~5`, etc.). If they didn't specify one, ask for it.
 
-Resolve the fixed point and capture the final full reviewed HEAD SHA before dispatch: `git rev-parse <fixed-point>` and `git rev-parse HEAD`. For a non-PR review, use the resolved fixed point as `<reviewed-base>`. For a PR, run `git merge-base <pr-base> HEAD` once, record its full SHA as `<reviewed-base>`, and preserve it across every later HEAD change. Bind the diff command to those immutable values: `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the original merge-base). Also note the matching commits via `git log <reviewed-base>..<reviewed-head> --oneline`.
+Disable replacement objects (`export GIT_NO_REPLACE_OBJECTS=1`) for caller-side Git commands from base selection through final verification. Resolve the fixed point and capture the final full reviewed HEAD SHA before dispatch: `git rev-parse <fixed-point>` and `git rev-parse HEAD`. For a non-PR review, use the resolved fixed point as `<reviewed-base>`. For a PR, run `git merge-base <pr-base> HEAD` once, record its full SHA as `<reviewed-base>`, and preserve it across every later HEAD change. Bind the diff command to those immutable values: `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the original merge-base). Also note the matching commits via `git log <reviewed-base>..<reviewed-head> --oneline`.
 
-Before going further, confirm the fixed point resolves and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again; if it differs from `<reviewed-head>`, discard both reports and restart from this step with the preserved `<reviewed-base>`. A corrective-delta review is supplemental only and never replaces either required whole-PR axis.
+Before going further, confirm the fixed point resolves, all changes are committed, and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again; if it differs from `<reviewed-head>`, discard both reports and restart from this step with the preserved `<reviewed-base>`. A corrective-delta review is supplemental only and never replaces either required whole-PR axis.
 
 ### 2. Identify the spec source
 
@@ -59,25 +59,33 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 - **Middle Man**: a class or function that mostly just delegates onward. → cut it, call the real target direct.
 - **Refused Bequest**: a subclass or implementer that ignores or overrides most of what it inherits. → drop the inheritance, use composition.
 
-### 4. Spawn both sub-agents in parallel
+### 4. Prepare and reconcile portable evidence (`evidence.mjs`)
 
-A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session omits `run_in_background`, uses the supported blocking calls, and consumes both inline results before returning. The configured `agentModels` route selects the reviewer model. The agent is read-only and already carries the output template, the hard/judgement rule and the word cap: do NOT restate them. Each prompt names its axis and supplies only the axis material. If the review route is quota-parked, wait; do not silently substitute a model.
+Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and an actual root-session Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`; nested callers receive the anchor and `PI_REVIEW_ROOT_SESSION_ID` from the parent):
+
+- **Prepare:** `node <skill-dir>/evidence.mjs prepare [--pr | --corrective <prior-head>] <repo> <base> <anchor> [[AXIS[,AXIS]:|optional:]LABEL=/abs/path ...]`. Pass `--pr` for whole-PR reviews (required to enforce ancestry) and `--corrective <prior-head>` for corrective reviews; omit `--pr` only for non-PR three-dot reviews. Bundle the relevant standards, spec, and any surrounding source needed to interpret the diff. Retain the printed `directory`, `manifest`, `sha256`, `cleanupReceipt`, `mode`, `base`, `reviewBase`, and `head`, and verify they match step 1 before dispatch.
+- **Verify & reconcile:** Run `node <skill-dir>/evidence.mjs verify <dir> <sha256>` before dispatch, and `node <skill-dir>/evidence.mjs reconcile <dir> <sha256> <axis> <transcript.jsonl>` after every axis (and shipping `critic`) returns. `reconcile` re-verifies the bundle and `HEAD`, proves one complete native `read` per required page, and validates the 3-SHA round-binding headers and strict report skeleton. If `verify` or `reconcile` fails or `HEAD` moved, discard the round, rebuild the bundle, and rerun.
+- **Cleanup:** Once consumers finish (for shipping critics, retain the bundle until critic reconciliation passes or round invalidation), run `node <skill-dir>/evidence.mjs cleanup <anchor> <dir> <cleanup-receipt>` on success, failure, or invalidation; never remove the transcript anchor.
+
+### 5. Spawn both sub-agents in parallel
+
+A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session omits `run_in_background`, uses the supported blocking calls, and consumes both inline results before returning. The configured `agentModels` route selects the reviewer model. The agent is read-only and already carries the 3-SHA output template, the hard/judgement rule and the word cap: do NOT restate them. Each prompt names its axis and supplies only the axis material. If the review route is quota-parked, wait; do not silently substitute a model.
 
 **Standards prompt** (`Axis: Standards`) includes:
 
-- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both.
-- The list of standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both, plus the selected mode (`whole` or `corrective`), review-base SHA, and the verified `manifest.json` path, SHA-256 digest, and required Standards page list.
+- The bundled standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
 
 **Spec prompt** (`Axis: Spec`) includes:
 
-- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both.
-- The path or fetched contents of the spec, with line numbers so findings can quote them.
+- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both, plus the selected mode (`whole` or `corrective`), review-base SHA, and the verified `manifest.json` path, SHA-256 digest, and required Spec page list.
+- The bundled spec with line numbers so findings can quote them.
 
-Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full reviewed HEAD so it returns the authentic SHA-bound no-spec skeleton. An unlocated spec without confirmation is not verified absence; ask before dispatch. A delegated worker asks its parent for that confirmation rather than claiming absence.
+Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full reviewed HEAD (with mode and both bases) so it returns the authentic SHA-bound no-spec skeleton. An unlocated spec without confirmation is not verified absence; ask before dispatch. A delegated worker asks its parent for that confirmation rather than claiming absence.
 
-If a sub-agent returns something that does not match the template (including a bare verdict with no `Checked:` list), report it verbatim under its axis, say so, and re-run that axis; do not reformat or re-derive findings.
+If a sub-agent returns something that does not match the template or fails `evidence.mjs reconcile` (including a bare verdict with no `Checked:` list), report it verbatim under its axis, say so, and re-run that axis; do not reformat or re-derive findings.
 
-### 5. Aggregate
+### 6. Aggregate
 
 Present the two reports under `## Standards` and `## Spec` headings, verbatim or lightly cleaned. Do **not** merge or rerank findings, because the two axes are deliberately separate (see _Why two axes_).
 

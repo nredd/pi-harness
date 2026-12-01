@@ -181,9 +181,15 @@ describe("transcripts", () => {
 		`${report("Spec")}\nReviewed HEAD: ${sha}`,
 		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked: no\nFindings:\nNone.`,
 		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings: None.`,
+		`Axis: Spec\nMode: corrective\nOriginal base: ${"b".repeat(40)}\nReview base: ${"c".repeat(40)}\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings:\nNone.`,
 	])("refuses final report %j", (final) => {
 		transcript("Spec", [], final);
 		expect(() => receipt(root, "spec", "Spec", sha)).toThrow("final report");
+	});
+	it("accepts a whole-mode 3-SHA bundle report", () => {
+		const wholeReport = `Axis: Spec\nMode: whole\nOriginal base: ${"b".repeat(40)}\nReview base: ${"b".repeat(40)}\nReviewed HEAD: ${sha}\nChecked:\n- diff -- code:1 -- ok\nFindings:\nNone.`;
+		transcript("Spec", [tool({ path: "/bundle/page-000000-000000.json" })], wholeReport);
+		expect(receipt(root, "spec", "Spec", sha)).toContain("1 items checked; None.");
 	});
 	it("requires actual tool reads", () => {
 		transcript("Spec", [], report("Spec"));

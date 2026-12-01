@@ -92,7 +92,7 @@ export function receipt(root: string, task: string, axis: string, sha: string): 
 		final = text || final;
 	}
 	const header =
-		/^Axis: (Standards|Spec)\n(?:Mode: (?:whole|corrective)\nOriginal base: [0-9a-f]{40}(?:[0-9a-f]{24})?\nReview base: [0-9a-f]{40}(?:[0-9a-f]{24})?\n)?Reviewed HEAD: ([0-9a-f]{40})\n/.exec(
+		/^Axis: (Standards|Spec)\n(?:Mode: whole\nOriginal base: [0-9a-f]{40}(?:[0-9a-f]{24})?\nReview base: [0-9a-f]{40}(?:[0-9a-f]{24})?\n)?Reviewed HEAD: ([0-9a-f]{40})\n/.exec(
 			final,
 		);
 	if (

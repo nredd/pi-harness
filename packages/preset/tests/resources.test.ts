@@ -62,7 +62,7 @@ function must<T>(value: T | undefined): T {
 }
 const external = () => manifest().piPreset.externalResources;
 
-test("exactly the eight agents ship, each a well-formed definition", () => {
+test("exactly the nine agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
 		walk("agents").map((p) => p.replace(/^agents\/|\.md$/g, "")),
 		AGENTS,
@@ -466,12 +466,22 @@ test("critic ships the portable-evidence 3-SHA round binding", () => {
 	assert.ok(critic.includes("portable-evidence read ledger"));
 });
 
-test("orchestrator is an isolated read-only coordinator with a matching prompt", () => {
+test("orchestrator is an isolated read-only coordinator with a matching prompt and no dotfiles-local paths", () => {
 	const { frontmatter } = frontmatterOf("agents/orchestrator.md");
 	assert.deepEqual(list(frontmatter.tools), ["read", "grep", "find", "ls"]);
 	assert.equal(frontmatter.isolated, true);
 	assert.equal(frontmatter.prompt_mode, "replace");
-	assert.ok(readText("prompts/orchestrator.md").includes("orchestrator.md"));
+	const prompt = readText("prompts/orchestrator.md");
+	assert.ok(prompt.includes("orchestrator"));
+	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md", "skills/code-review/SKILL.md"]) {
+		const text = readText(rel);
+		assert.ok(!text.includes("~/.pi/agent/"), `${rel}: hardcoded ~/.pi/agent/ path`);
+		assert.ok(!text.includes("~/.agents/"), `${rel}: hardcoded ~/.agents/ path`);
+	}
+	const reviewSkill = readText("skills/code-review/SKILL.md");
+	for (const cmd of ["evidence.mjs prepare", "evidence.mjs verify", "evidence.mjs reconcile", "evidence.mjs cleanup"]) {
+		assert.ok(reviewSkill.includes(cmd), `code-review skill missing ${cmd}`);
+	}
 });
 
 test("get-it-merged gates admission on the parent critic; negative controls", () => {

@@ -535,6 +535,8 @@ function validateReport(axis, manifest, report, templateMode = "bundle-v3") {
 			fail("critic report missing or mismatched round binding");
 		}
 		const bindingIdx = bindingLines[0][1];
+		const firstNonEmptyIdx = lines.findIndex((line) => Boolean(line.trim()));
+		if (bindingIdx !== firstNonEmptyIdx) fail("critic round binding must be the first non-empty line");
 		const noFindingsIdx = lines.findIndex((line) => line.trim() === "No findings.");
 		const firstFindingIdx = lines.findIndex((line) => CRITIC_FINDING_PATTERN.test(line.trim()));
 		if (noFindingsIdx !== -1 && firstFindingIdx !== -1) {
@@ -543,8 +545,10 @@ function validateReport(axis, manifest, report, templateMode = "bundle-v3") {
 		if (noFindingsIdx === -1 && firstFindingIdx === -1) {
 			fail("critic report missing findings or No findings.");
 		}
+		if (noFindingsIdx !== -1 && lines.slice(noFindingsIdx + 1).some((line) => Boolean(line.trim()))) {
+			fail("critic report has trailing content after No findings.");
+		}
 		const bodyIdx = noFindingsIdx !== -1 ? noFindingsIdx : firstFindingIdx;
-		if (bindingIdx > bodyIdx) fail("critic round binding must precede findings or No findings.");
 		const ledgerLines = lines
 			.slice(bindingIdx + 1, bodyIdx)
 			.map((line) => line.trim())
@@ -640,11 +644,13 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 				for (const part of message.content) {
 					if (part?.type === "toolCall") {
 						hasToolCall = true;
-						if (!seenCalls.has(part.id)) {
-							seenCalls.add(part.id);
-							if (part.name === "read") calls.set(part.id, part.arguments ?? {});
-						} else {
-							calls.delete(part.id);
+						if (typeof part.id === "string" && part.id) {
+							if (!seenCalls.has(part.id)) {
+								seenCalls.add(part.id);
+								if (part.name === "read") calls.set(part.id, part.arguments ?? {});
+							} else {
+								calls.delete(part.id);
+							}
 						}
 					}
 				}
@@ -653,10 +659,13 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 			finalReport = !hasToolCall && normalStop ? extractText(message.content) : "";
 		} else if (message.role === "toolResult") {
 			finalReport = "";
-			const args = calls.get(message.toolCallId);
-			calls.delete(message.toolCallId);
-			if (typeof message.toolCallId === "string" && message.toolCallId) seenCalls.add(message.toolCallId);
-			if (message.toolName === "read" && !message.isError && message.toolCallId) {
+			const toolCallId = typeof message.toolCallId === "string" && message.toolCallId ? message.toolCallId : null;
+			const args = toolCallId ? calls.get(toolCallId) : undefined;
+			if (toolCallId) {
+				calls.delete(toolCallId);
+				seenCalls.add(toolCallId);
+			}
+			if (message.toolName === "read" && !message.isError && toolCallId) {
 				if (!args || typeof args.path !== "string") continue;
 				let resolvedPath;
 				try {
