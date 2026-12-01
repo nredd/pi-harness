@@ -936,4 +936,16 @@ describe("router usage RPC", () => {
 			"info",
 		);
 	});
+
+	it("registers subscription_usage with readOnlyHint annotations", async () => {
+		const h = await harness(false, []);
+		const tools = vi.mocked(h.pi.registerTool).mock.calls.map(([tool]) => tool);
+		expect(tools.map((tool) => tool.name)).toEqual(["subscription_usage"]);
+		expect(tools[0]?.annotations).toEqual({
+			readOnlyHint: true,
+			destructiveHint: false,
+			idempotentHint: true,
+			openWorldHint: true,
+		});
+	});
 });

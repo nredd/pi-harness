@@ -143,6 +143,9 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			description:
 				"Check status and retrieve a background agent's full result: use it while the agent runs, or when its completion notification says the result was truncated. Use the agent ID returned by Agent.",
 			promptSnippet: "Check status and retrieve results from a background agent",
+			// Plan mode admits a trusted tool only on `readOnlyHint`. Reading a child's
+			// status or result edits nothing and starts no child, so it stays callable in Plan.
+			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
