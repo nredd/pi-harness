@@ -61,11 +61,18 @@ function snapshotFields(snapshot: UsageSnapshot) {
 function displayName(usage: UsageService, snapshot: UsageSnapshot): string {
 	try {
 		const full = usage.displayForSnapshot(snapshot)?.full;
-		if (typeof full === "string" && full.trim()) return full.slice(0, 256);
+		const trimmed = typeof full === "string" ? full.trim() : "";
+		if (trimmed) return trimmed.slice(0, 256);
 	} catch {
 		// A broken display accessor should not suppress quota data.
 	}
 	return snapshot.provider;
+}
+
+function fitsBudget(row: string, bytes: number, hasRows: boolean): number | undefined {
+	const size = Buffer.byteLength(row);
+	const cost = size + Number(hasRows);
+	return size <= MAX_PROVIDER_BYTES && bytes + cost <= MAX_VIEW_BYTES ? cost : undefined;
 }
 
 /** Give each provider a separate budget; overflow in readings must not suppress current marks. */
@@ -84,13 +91,13 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: Exha
 				.map(({ window, families, until, evidence }) => ({ window, families, until, evidence })),
 		};
 		let row = JSON.stringify(reading ? { ...base, ...snapshotFields(reading) } : base);
-		if (Buffer.byteLength(row) > MAX_PROVIDER_BYTES) {
-			if (base.marks.length === 0) continue;
+		let cost = fitsBudget(row, bytes, rows.length > 0);
+		if (cost === undefined) {
+			if (!reading || base.marks.length === 0) continue;
 			row = JSON.stringify(base);
+			cost = fitsBudget(row, bytes, rows.length > 0);
+			if (cost === undefined) continue;
 		}
-		const size = Buffer.byteLength(row);
-		const cost = size + Number(rows.length > 0);
-		if (size > MAX_PROVIDER_BYTES || bytes + cost > MAX_VIEW_BYTES) continue;
 		rows.push(row);
 		bytes += cost;
 	}
