@@ -223,9 +223,13 @@ issue is named:
   clear)
 - The router atomically writes cached quota readings and active blocks to
   `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
-  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. An oversized
-  provider reading is dropped without dropping its active blocks that fit. Both provider rows
-  and the complete file have byte limits. Gemini appears when an `antigravity` collector supplies
+  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
+  capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
+  reading exceeds either budget, its active blocks are still kept if they fit, later rows that fit
+  are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
+  its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
+  preserves the prior file). Broken or blank collector display metadata falls back to the provider
+  ID without skipping unrelated providers. Gemini appears when an `antigravity` collector supplies
   usage.
 
   Limits:
