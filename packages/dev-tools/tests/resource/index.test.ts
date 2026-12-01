@@ -864,7 +864,7 @@ describe("resource_snapshot mapping", () => {
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
 		expect(result.structuredContent).toMatchObject({ memory: { freeBytes: 1073741824, availableBytes: 4558077952 } });
 		expect(mock.text(result)).toContain(
-			"1.0 GiB free pages of 16.0 GiB, 4.2 GiB available (free+inactive+speculative+purgeable pages), memory_pressure 47% free",
+			"1.0 GiB free pages of 16.0 GiB, 4.2 GiB available (vm_stat estimate), memory_pressure 47% free",
 		);
 	});
 
@@ -873,6 +873,8 @@ describe("resource_snapshot mapping", () => {
 		for (const broken of [
 			"",
 			vm.replace("16384", "0"),
+			`Mach Virtual Memory Statistics: (page size of 4096 bytes)\n${vm}`,
+			`${vm}Mach Virtual Memory Statistics: (page size of 16384 bytes)\n`,
 			vm.replace("66377", "-1"),
 			vm.replace("Pages inactive:", "Missing:"),
 			`${vm}Pages free: 1.\n`,
