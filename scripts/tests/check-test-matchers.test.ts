@@ -314,6 +314,12 @@ test("merges dotted namespace declarations with nested declarations (#1356)", as
 	expect(await scan(source)).toEqual(["a.test.ts:1:41: bare /a/ in toMatchObject via `expected` at 1:112"]);
 });
 
+test("follows exports in block-scoped namespaces (#1356)", async () => {
+	const source =
+		"{ namespace N { export const expected = /a/; } namespace N { expect(x).toMatchObject({ m: expected }); } }";
+	expect(await scan(source)).toEqual(["a.test.ts:1:41: bare /a/ in toMatchObject via `expected` at 1:91"]);
+});
+
 test("exported namespace members do not shadow names outside their namespace (#1356)", async () => {
 	const source =
 		"const expected = /a/; namespace N { export const expected = 'ok'; } expect(x).toMatchObject({ m: expected });";
@@ -328,7 +334,13 @@ test("exported namespace classes do not shadow outside their namespace (#1356)",
 		await scan(
 			"const expected = /a/; namespace N { namespace M { export class expected {} } } expect(x).toMatchObject({ m: expected });",
 		),
-	).toEqual([]);
+	).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:109"]);
+});
+
+test("keeps external module declarations conservative (#1356)", async () => {
+	const source =
+		"const expected = /a/; declare module 'x' { export class expected {} export namespace N { export const value = 1; } } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual([]);
 });
 
 test("does not follow namespace members accessed through their namespace (#1356)", async () => {

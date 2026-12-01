@@ -16,7 +16,7 @@
  * A name (or shorthand property) is followed into its initializer only under ONE conservative rule (#1302,
  * #1315, #1334): the nearest binding in scope is a plain `const name = ...` statement directly in the file, a
  * block, a `switch` case block or a namespace block (unexported and not ambient), or an unambiguous exported
- * const in a top-level or exported nested namespace and its merged blocks, and no other binding of the name inside that scope could be
+ * const in a namespace and its merged blocks, and no other binding of the name inside that scope could be
  * visible at the use. A `let`, `const` or `using` statement there binds exactly that scope, and so does a name
  * it destructures. A `catch` binding counts as visible in its clause and a `let`/`const`/`using` `for` header
  * (destructured or not) in its statement, a function or class expression name in the expression, and a class,
@@ -317,6 +317,7 @@ function namesOf(file: SourceFile): FileNames {
 	>();
 	const blockGroups = new Map<Node, string>();
 	const declarationGroups = new Map<Node, string>();
+	const namespaceScopes = new Map<Node, string>();
 	const propertyAccesses = new Set<string>();
 	// ES module code is strict. A `.cjs`/`.cts` file counts as a module to `tsgo` but runs as sloppy CommonJS.
 	const strict = file.externalModuleIndicator !== undefined && !/\.c[jt]s$/.test(file.fileName);
@@ -342,14 +343,13 @@ function namesOf(file: SourceFile): FileNames {
 	function scan(node: Node): void {
 		if (isModuleDeclaration(node) && isIdentifier(node.name)) {
 			const parent = node.parent;
-			const prefix = isSourceFile(parent)
-				? ""
-				: isModuleDeclaration(parent)
-					? declarationGroups.get(parent)
-					: isModuleBlock(parent) &&
-							((node.modifierFlags & ModifierFlags.Export) !== 0 || (node.flags & NodeFlags.Ambient) !== 0)
-						? blockGroups.get(parent)
-						: undefined;
+			const scope = statementScope(node);
+			if (scope !== undefined && !namespaceScopes.has(scope)) namespaceScopes.set(scope, `@${namespaceScopes.size}`);
+			const prefix = isModuleDeclaration(parent)
+				? declarationGroups.get(parent)
+				: scope !== undefined
+					? namespaceScopes.get(scope)
+					: blockGroups.get(parent);
 			if (prefix !== undefined) {
 				const key = `${prefix}/${node.name.text}`;
 				declarationGroups.set(node, key);
