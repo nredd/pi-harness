@@ -4211,7 +4211,28 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn spawn_copied_sleep(path: &Path) -> RunningProcess {
         std::fs::copy("/bin/sleep", path).unwrap();
-        RunningProcess(std::process::Command::new(path).arg("60").spawn().unwrap())
+        let mut child = RunningProcess(std::process::Command::new(path).arg("60").spawn().unwrap());
+        // On Linux, posix_spawn/vfork wakes the parent during begin_new_exec() once /proc/<pid>/exe
+        // is set, before create_elf_tables() populates /proc/<pid>/cmdline. Wait until cmdline is
+        // non-empty so procfs tests observe the post-execve process rather than that window.
+        let cmdline_path = Path::new("/proc")
+            .join(child.0.id().to_string())
+            .join("cmdline");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&cmdline_path).unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {} to populate",
+                cmdline_path.display()
+            );
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "copied sleep exited before {} populated",
+                cmdline_path.display()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        child
     }
 
     #[cfg(target_os = "linux")]
