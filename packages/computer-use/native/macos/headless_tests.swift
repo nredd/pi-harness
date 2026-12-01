@@ -193,7 +193,7 @@ func runPureAssertions() {
     check(store.elementCount == 2 && store.element(for: a[0]) == nil && store.element(for: b[1]) != nil, "dropping a look frees only its refs")
     store.dropElements(owner: "look_1")
     check(store.elementCount == 2, "dropping twice is a no-op")
-    let u = (0..<5).map { _ in store.storeElement(el, snapshot: AXRefStore.Snapshot(role: "r", identifier: "", label: "", rect: .zero)) }
+    let u = (0..<5).map { _ in store.storeElement(el, snapshot: AXRefStore.Snapshot(role: "r", identifier: "", label: "", rect: .zero, secure: false)) }
     check(store.elementCount == 5, "unowned refs capped at 3")
     check(store.element(for: u[0]) == nil && store.snapshot(for: u[1]) == nil && store.element(for: u[4]) != nil, "unowned FIFO evicts the oldest with its snapshot")
     let g = AXRefStore()
