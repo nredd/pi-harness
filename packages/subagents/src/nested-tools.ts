@@ -33,7 +33,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
-import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix } from "./status-note.ts";
+import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, ThinkingLevel } from "./types.ts";
 import { addUsage } from "./usage.ts";
 import { isWorktreeIsolationEnabled } from "./worktree.ts";
@@ -177,7 +177,10 @@ function formatRecord(record: AgentRecord, position: ResultPosition, definitionM
 
 function formatOutcome(record: AgentRecord, position: ResultPosition): string {
 	if (record.status === "error") {
-		return `Agent failed: ${record.error ?? "unknown error"}${partialOutputSuffix(record)}`;
+		return withChildDeferredNote(
+			`Agent failed: ${record.error ?? "unknown error"}${partialOutputSuffix(record)}`,
+			record.deferredTodos,
+		);
 	}
 	if (record.status === "queued" || record.status === "running") {
 		return `Agent ${record.id} is ${record.status}.`;
@@ -190,7 +193,7 @@ function formatOutcome(record: AgentRecord, position: ResultPosition): string {
 		position === "inline"
 			? getForegroundOutcomeNote(record.status, record.stoppedBy)
 			: getStatusNote(record.status, record.stoppedBy);
-	return note ? `Nested agent${note}.\n\n${text}` : text;
+	return withChildDeferredNote(note ? `Nested agent${note}.\n\n${text}` : text, record.deferredTodos);
 }
 
 type NestedRegistryScope = Pick<NestedToolContext, "homeDir" | "configCwd" | "projectTrusted">;

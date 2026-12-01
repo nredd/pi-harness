@@ -91,9 +91,49 @@ function parseLinuxAvailable(text: string): number | null {
 	return match?.[1] === undefined ? null : Number(match[1]) * 1024;
 }
 
+function parseMacAvailable(text: string, total: number): number | null {
+	const header = /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/m.exec(text);
+	const pageSize = Number(header?.[1]);
+	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
+	let pages = 0;
+	for (const name of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
+		const rows = text.split("\n").filter((line) => line.startsWith(`${name}:`));
+		const match = rows.length === 1 ? /^.*:\s+(\d+)\.\s*$/.exec(rows.join("")) : null;
+		const value = Number(match?.[1]);
+		if (!Number.isSafeInteger(value) || value < 0) return null;
+		pages += value;
+	}
+	const bytes = pages * pageSize;
+	return Number.isSafeInteger(bytes) && bytes <= total ? bytes : null;
+}
+
 function parseMacFreePercent(text: string): number | null {
 	const match = /^System-wide memory free percentage:\s+(\d+)%$/m.exec(text);
 	return match?.[1] === undefined ? null : Number(match[1]);
+}
+
+/** Read a bounded Darwin probe, preserving absence on failures and truncated output. */
+async function darwinProbe(
+	options: Required<ResourceSnapshotOptions>,
+	cmd: string,
+	args: string[],
+	signal?: AbortSignal,
+): Promise<string | null> {
+	try {
+		const result = await options.run({
+			cmd,
+			args,
+			signal,
+			env: { LC_ALL: "C" },
+			timeoutMs: COMMAND_TIMEOUT_MS,
+			maxBytes: COMMAND_MAX_BYTES,
+		});
+		return result.exitCode === 0 && !result.timedOut && !result.aborted && !result.spawnError && !result.stdoutDropped
+			? result.stdout
+			: null;
+	} catch {
+		return null;
+	}
 }
 
 /** Optional figures the sampler does not provide. Failures leave them absent, never zero. */
@@ -107,22 +147,16 @@ async function memoryExtras(
 		availableBytes: null,
 		pressure: psi?.state === "available" ? { source: "linux-psi", value: psi.value.some.avg10 } : null,
 	};
+	if (snapshot.platform === "darwin") {
+		const vm = await darwinProbe(options, "/usr/bin/vm_stat", [], signal);
+		if (vm !== null) extras.availableBytes = parseMacAvailable(vm, snapshot.memory.totalBytes);
+	}
 	try {
 		if (snapshot.platform === "linux") {
 			extras.availableBytes = parseLinuxAvailable(await options.readFile("/proc/meminfo"));
 		} else if (snapshot.platform === "darwin") {
-			const result = await options.run({
-				cmd: "memory_pressure",
-				args: ["-Q"],
-				signal,
-				env: { LC_ALL: "C" },
-				timeoutMs: COMMAND_TIMEOUT_MS,
-				maxBytes: COMMAND_MAX_BYTES,
-			});
-			const pressure =
-				result.exitCode === 0 && !result.timedOut && !result.aborted && !result.spawnError && !result.stdoutDropped
-					? parseMacFreePercent(result.stdout)
-					: null;
+			const result = await darwinProbe(options, "memory_pressure", ["-Q"], signal);
+			const pressure = result === null ? null : parseMacFreePercent(result);
 			if (pressure !== null) extras.pressure = { source: "memory_pressure", value: pressure };
 		}
 	} catch {
@@ -267,7 +301,12 @@ function formatSnapshot(snapshot: Snapshot): string {
 		? `load ${snapshot.cpu.loadAverage.map((value) => value.toFixed(2)).join("/")}`
 		: "load unavailable";
 	const cpu = `${snapshot.cpu.logicalCpus} logical CPUs, ${load}, interval utilization ${formatMetric(snapshot.cpu.utilization)} over ${Math.round(snapshot.interval.measuredMs)}ms`;
-	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB free of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB`;
+	const available =
+		snapshot.platform !== "darwin" || snapshot.memory.availableBytes === null
+			? ""
+			: `, ${(snapshot.memory.availableBytes / 2 ** 30).toFixed(1)} GiB available (free+inactive+speculative+purgeable pages)`;
+	const freeLabel = snapshot.platform === "darwin" ? "free pages" : "free";
+	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB ${freeLabel} of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB${available}`;
 	const pressure = snapshot.memory.pressure
 		? `, ${snapshot.memory.pressure.source} ${snapshot.memory.pressure.value}${snapshot.memory.pressure.source === "memory_pressure" ? "% free" : "% some avg10"}`
 		: "";
