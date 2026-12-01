@@ -740,18 +740,58 @@ describe("install, launch and runProcess", () => {
 
 		test("poll sleeps remove abort listeners", async () => {
 			const { client, opens } = await launchRig([{ exitCode: 0 }]);
+			const probe = vi.spyOn(client, "probeResident");
 			const controller = new AbortController();
 			const pending = client.ensureDaemon(controller.signal);
 			await vi.waitFor(() => assert.equal(opens(), 1));
-			const shared = client.pendingStart.controller.signal;
+			const sharedStart = client.pendingStart;
+			const shared = sharedStart.controller.signal;
 			let most = 0;
 			for (let sample = 0; sample < 15; sample += 1) {
 				most = Math.max(most, getEventListeners(shared, "abort").length);
 				await new Promise((resolve) => setTimeout(resolve, 50));
 			}
+			assert.ok(probe.mock.calls.length >= 4, "several probes ran after launch");
 			assert.ok(most <= 1, `at most one listener per probe or sleep, saw ${most}`);
 			controller.abort();
 			await assert.rejects(pending, /Operation aborted\./);
+			await sharedStart.promise.catch(() => undefined);
+			assert.equal(getEventListeners(shared, "abort").length, 0);
+		});
+
+		test("a handoff can bind after the last waiter aborts and another launch starts", async () => {
+			const fake = await fakeOn();
+			await fake.stop();
+			const hung = createFakeChild({ hang: true });
+			let launches = 0;
+			const spawn = createFakeSpawn({ open: () => (++launches === 1 ? hung : { exitCode: 0 }) });
+			const { MacosHelperClient } = await load({ external: false, fake, spawn });
+			const client = new MacosHelperClient();
+			const controller = new AbortController();
+			const abandoned = client.ensureDaemon(controller.signal);
+			await vi.waitFor(() => assert.equal(spawn.calls.length, 1));
+			controller.abort();
+			await assert.rejects(abandoned, /Operation aborted\./);
+			const fresh = client.ensureDaemon();
+			await vi.waitFor(() => assert.equal(spawn.calls.length, 2));
+			await fake.start();
+			assert.deepEqual(hung.signals, ["SIGTERM"]);
+			assert.equal(await fresh, true);
+		});
+
+		test("a propagation-stopping listener cannot keep an abandoned start alive", async () => {
+			const hung = createFakeChild({ hang: true });
+			const { client, opens } = await launchRig([hung]);
+			const controller = new AbortController();
+			controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
+			const abandoned = client.ensureDaemon(controller.signal);
+			await vi.waitFor(() => assert.equal(opens(), 1));
+			controller.abort();
+			const fresh = client.ensureDaemon();
+			assert.deepEqual(hung.signals, ["SIGTERM"]);
+			await assert.rejects(abandoned, /Operation aborted\./);
+			assert.equal(await fresh, true);
+			assert.equal(opens(), 2);
 		});
 
 		test("one caller's abort ends only its own wait", async () => {

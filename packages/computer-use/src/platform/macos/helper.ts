@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { addAbortListener } from "node:events";
 import { type BigIntStats, constants as fsConstants, realpathSync, statSync } from "node:fs";
 import { access, lstat, mkdir, realpath, stat } from "node:fs/promises";
 import net from "node:net";
@@ -365,8 +366,8 @@ async function awaitSharedStart(start: PendingStart, signal?: AbortSignal): Prom
 			if (start.waiters === 0) start.controller.abort();
 			reject(new Error("Operation aborted."));
 		};
-		signal?.addEventListener("abort", onAbort, { once: true });
-		void start.promise.then(resolve, reject).finally(() => signal?.removeEventListener("abort", onAbort));
+		const listener = signal ? addAbortListener(signal, onAbort) : undefined;
+		void start.promise.then(resolve, reject).finally(() => listener?.[Symbol.dispose]());
 	});
 }
 
