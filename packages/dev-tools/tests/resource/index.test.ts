@@ -978,7 +978,7 @@ describe("resource_snapshot mapping", () => {
 		registerResourceTools(mock.pi, resolved);
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
 		expect(mock.text(result)).toMatch(
-			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB free pages of 0\.0 GiB; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
+			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB free of 0\.0 GiB; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
 		);
 	});
 
@@ -1087,16 +1087,23 @@ describe("resource_snapshot mapping", () => {
 		expect(fake.state.disposed).toBe(1);
 	});
 
-	it("rejects a Darwin cancellation that lands during the pressure probe after the second sample", async () => {
+	it.each(["/usr/bin/vm_stat", "memory_pressure"])("rejects cancellation during %s after sampling", async (target) => {
 		const controller = new AbortController();
 		const reason = new Error("cancelled after sampling");
+		const calls: string[] = [];
 		const { fake, resolved } = options(fixture("darwin", [proc(5, 50, darwinCpu)]), {
-			run: async () => {
-				controller.abort(reason);
-				return { ...completed(""), aborted: true, exitCode: null, termSignal: "SIGTERM" };
+			run: async ({ cmd, signal }) => {
+				calls.push(cmd);
+				if (cmd === target) {
+					expect(signal?.aborted).toBe(false);
+					controller.abort(reason);
+					return { ...completed(""), aborted: true, exitCode: null, termSignal: "SIGTERM" };
+				}
+				return completed("");
 			},
 		});
 		await expect(resourceSnapshot(1, resolved, controller.signal, INTERVAL_MS)).rejects.toBe(reason);
+		expect(calls).toContain(target);
 		expect(fake.state.samples).toBe(2);
 		expect(fake.state.disposed).toBe(1);
 	});
