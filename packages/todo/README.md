@@ -104,7 +104,7 @@ Outside Plan mode, each settle reports remaining `in_progress` work without chan
 | Agent running without a completion notice | Foreground, silent RPC or unknown eligibility cannot promise a wake. The parent must arrange continuation. |
 | Blocked | A live dependency is `in_progress` with no failed/stopped owner, or `pending` with a running/queued owner and verified completion notice. |
 | Agent running | The matching owner is running or queued with a verified notice. Wait for its completion rather than polling. |
-| Held by the parent | No owner, free-text owner, finished owner, or only dead blockers (deferred, unowned pending, abandoned). The parent still owns the next action. |
+| Held by the parent | No owner, free-text owner, finished owner, or only dead blockers (deferred, unowned pending, abandoned). The parent still owns the next action; delegated child activations use `rpiv-todo-child-reminder` instead of the parent held-work reminder. |
 
 Reports show owners and blocker details even without known agent state. They list all failed/stopped
 and lost owners, otherwise up to three per group and a remaining count. Abandoned, lost and silent
@@ -120,10 +120,18 @@ Other held todos still warn. `clear`, including in a batch, drops cleared links;
 that changes todos drops all links because ids can be reused. Background agents arm session-wide;
 monitors may run for seven days and therefore must be linked to the work they continue.
 
-Held/lost work with no wake adds one hidden `rpiv-todo-held-reminder` and requests another turn,
-once per human prompt, independently of the plan reminder. The context hook substitutes the live
-list only on that request, and only if the work remains held and unarmed. A wake is not proof of
-completion; only the parent changes todo status with evidence.
+In a parent activation, held/lost work with no wake adds one hidden `rpiv-todo-held-reminder` and
+requests another turn, once per human prompt, independently of the plan reminder. The context hook
+substitutes the live list only on that request, and only if the work remains held and unarmed. A
+wake is not proof of completion; only the parent changes todo status with evidence.
+
+In a delegated child activation (`pi-subagents:child-session-context`), held/lost `in_progress` work
+never emits `rpiv-todo-held-reminder` or mentions wakes, arming, or continuations. Instead, the
+settle hook adds one hidden `rpiv-todo-child-reminder` per prompt, independently of the plan
+reminder, telling the child that its delegated task is not finished, to continue it now, and to
+hand back only with a completed result or a named blocker (missing permission, a failing gate it
+cannot fix, or a decision only the parent can make). The context hook substitutes the live list
+only on that request, and only while held `in_progress` work remains.
 
 In parent TUI sessions only, an unchanged list with `pending` or `in_progress` todos adds a hidden
 `rpiv-todo-stale-reminder` after `staleAfterSettles` completed settles (default 10, set in

@@ -7,6 +7,8 @@ import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { type AgentRunState, applyAgentEvent } from "../../src/agents.ts";
 import {
+	CHILD_REMINDER_MARKER,
+	formatChildReminder,
 	formatCompactionList,
 	formatHeldReminder,
 	formatInProgressNotice,
@@ -22,6 +24,7 @@ import { replayFromBranch } from "../../src/state/replay.ts";
 import { getState } from "../../src/state/store.ts";
 import { __resetState } from "../../src/todo.ts";
 import {
+	CHILD_REMINDER_MESSAGE_TYPE,
 	COMPACTION_LIST_MESSAGE_TYPE,
 	HELD_REMINDER_MESSAGE_TYPE,
 	MONITOR_STARTED_EVENT,
@@ -642,6 +645,112 @@ describe("settling with nothing armed to wake the parent", () => {
 		applyAgentEvent("s1", SUBAGENT_STARTED_EVENT, { id: "a1", handle: "other-worker", wakesParent: true });
 		expect(await settle(settleEvent([user, assistant]), ctx)).toBeUndefined();
 		expect(await handler("context")({ messages: [user, marker] }, ctx)).toBeUndefined();
+	});
+
+	it("sends a distinct child reminder once per prompt in a child activation, never the held-work reminder", async () => {
+		const childContext = new AsyncLocalStorage<boolean>();
+		vi.stubGlobal(Symbol.for("pi-subagents:child-session-context"), childContext);
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
+		const { handler, ctx, call } = await start(tasks({ id: 1 }, { id: 2, owner: "worker" }), { childContext });
+		const settle = handler("agent_before_settle");
+		const childMarker = {
+			role: "custom",
+			customType: CHILD_REMINDER_MESSAGE_TYPE,
+			content: CHILD_REMINDER_MARKER,
+		};
+
+		const result = (await settle(settleEvent([user, assistant]), ctx)) as {
+			entries: Record<string, unknown>[];
+			continue: boolean;
+		};
+		expect(result.continue).toBe(true);
+		expect(CHILD_REMINDER_MESSAGE_TYPE).not.toBe(HELD_REMINDER_MESSAGE_TYPE);
+		expect(CHILD_REMINDER_MARKER).not.toBe(HELD_REMINDER_MARKER);
+		expect(CHILD_REMINDER_MARKER).not.toMatch(/arm|wake|continuation/i);
+		expect(result.entries[0]).toEqual({
+			type: "custom_message",
+			customType: CHILD_REMINDER_MESSAGE_TYPE,
+			content: CHILD_REMINDER_MARKER,
+			display: false,
+			details: { inProgress: [1, 2] },
+		});
+		// Fires at most once per prompt; a new user prompt re-arms it; aborted stays quiet.
+		expect(await settle(settleEvent([user, assistant, childMarker, assistant]), ctx)).toBeUndefined();
+		expect(await settle(settleEvent([user, assistant, childMarker, assistant, user, assistant]), ctx)).toMatchObject({
+			continue: true,
+			entries: [{ customType: CHILD_REMINDER_MESSAGE_TYPE, content: CHILD_REMINDER_MARKER }],
+		});
+		expect(await settle(settleEvent([user, assistant], "aborted"), ctx)).toBeUndefined();
+
+		const expanded = (await handler("context")({ messages: [user, assistant, childMarker] }, ctx)) as {
+			messages: Array<{ content: string }>;
+		};
+		const reminder = expanded.messages[2].content;
+		expect(reminder).toContain("delegated task is not finished");
+		expect(reminder).toContain("- #1 t1\n");
+		expect(reminder).toContain("- #2 t2 (@worker)");
+		expect(reminder).toContain("Continue it now");
+		expect(reminder).toContain("completed result or a named blocker");
+		expect(reminder).toContain("missing permission");
+		expect(reminder).toContain("failing gate");
+		expect(reminder).toContain("decision only the parent can make");
+		expect(reminder).not.toMatch(/arm|wake|continuation/i);
+		// Expands only on the immediate request following the marker.
+		expect(await handler("context")({ messages: [user, childMarker, assistant] }, ctx)).toBeUndefined();
+
+		// Once all in_progress todos close, settle and stale trailing markers both stay silent.
+		await call(ctx, { action: "update", id: 1, status: "completed", evidence: "ok" });
+		await call(ctx, { action: "update", id: 2, status: "deferred", reason: "missing permission" });
+		expect(await settle(settleEvent([user, assistant]), ctx)).toBeUndefined();
+		expect(await handler("context")({ messages: [user, assistant, childMarker] }, ctx)).toBeUndefined();
+	});
+
+	it("stays silent in a child activation with no in_progress todos or in Plan mode", async () => {
+		const childContext = new AsyncLocalStorage<boolean>();
+		vi.stubGlobal(Symbol.for("pi-subagents:child-session-context"), childContext);
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
+		const pending = await start(
+			{
+				...tasks({ id: 1 }),
+				tasks: [{ id: 1, subject: "t1", status: "pending" }],
+			},
+			{ childContext },
+		);
+		expect(await pending.handler("agent_before_settle")(settleEvent([user, assistant]), pending.ctx)).toBeUndefined();
+
+		const planning = await start(tasks({ id: 1 }), { childContext });
+		const planningMessage = {
+			role: "custom",
+			customType: "plan-mode-transition",
+			details: { version: 1, mode: "plan" },
+		};
+		expect(
+			await planning.handler("agent_before_settle")(settleEvent([planningMessage, user, assistant]), planning.ctx),
+		).toBeUndefined();
+	});
+
+	it("keeps parent held-work behavior unchanged when the child-context global exists outside a child run", async () => {
+		const childContext = new AsyncLocalStorage<boolean>();
+		vi.stubGlobal(Symbol.for("pi-subagents:child-session-context"), childContext);
+		onTestFinished(() => {
+			vi.unstubAllGlobals();
+		});
+		const { handler, ctx } = await start(tasks({ id: 1 }));
+		const result = (await handler("agent_before_settle")(settleEvent([user, assistant]), ctx)) as {
+			entries: Record<string, unknown>[];
+			continue: boolean;
+		};
+		expect(result.continue).toBe(true);
+		expect(result.entries[0]).toMatchObject({
+			type: "custom_message",
+			customType: HELD_REMINDER_MESSAGE_TYPE,
+			content: HELD_REMINDER_MARKER,
+			details: { held: [1] },
+		});
 	});
 
 	describe("open list after a compaction", () => {
@@ -1509,6 +1618,17 @@ describe("settling with nothing armed to wake the parent", () => {
 		expect(out).toContain("- #1 a");
 		expect(out).not.toContain("\u001b");
 		expect(out).toContain("- #2 c (@bob)");
+	});
+
+	it("formats the child reminder with sanitized subjects, optional owners, and no wake/arm/continuation wording", () => {
+		const out = formatChildReminder([
+			{ id: 1, subject: "a\u001b[31mb", status: "in_progress" },
+			{ id: 2, subject: "c", status: "in_progress", owner: "bob" },
+		] as never);
+		expect(out).toContain("- #1 a");
+		expect(out).not.toContain("\u001b");
+		expect(out).toContain("- #2 c (@bob)");
+		expect(out).not.toMatch(/arm|wake|continuation/i);
 	});
 });
 
