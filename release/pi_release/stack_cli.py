@@ -1,0 +1,504 @@
+"""CLI for syncing, verifying, caching and inspecting promoted Pi stack snapshots.
+
+Reuses `pi_release.promotion` and `pi_release.release` so downstream consumers (such as
+dotfiles) keep only thin configuration glue rather than duplicating snapshot verification,
+attestation checking and retired-source repinning.
+
+References:
+- https://github.com/nredd/pi-harness/issues/1505
+- https://cli.github.com/manual/gh_attestation_verify
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from pi_release.promotion import (
+    GIT_SHA_LENGTH,
+    SHA256_HEX_LENGTH,
+    SHA_PATTERN,
+    SNAPSHOT_ASSET,
+    SNAPSHOT_REPO,
+    SNAPSHOT_SIGNER_WORKFLOW,
+    SNAPSHOT_SOURCE_REF,
+    load_promoted_snapshot,
+    snapshot_url,
+)
+from pi_release.release import FetchError, fetch_bytes, verify_public_attestation
+from pi_release.stack import source_string
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Mapping, Sequence
+
+CACHE_MISS_EXIT_CODE = 3
+RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
+    "git:github.com/nredd/pi-subagents": "npm:@nredd/pi-subagents",
+    "git:github.com/nredd/pi-plan-mode": "npm:@nredd/pi-plan-mode",
+    "git:github.com/nredd/rpiv-todo": "npm:@nredd/pi-todo",
+    "git:github.com/nredd/pi-computer-use": "npm:@nredd/pi-computer-use",
+}
+
+
+class StackCliError(Exception):
+    """A fail-closed stack pin, snapshot or attestation error."""
+
+
+class CacheMissError(StackCliError):
+    """The pinned snapshot is absent or its cached copy was rejected; `sync` can repair it."""
+
+
+class StackPin(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    schema_version: Literal[1] = Field(description="Version of the consumer stack pin file schema")
+    source_sha: str = Field(
+        pattern=rf"^[0-9a-f]{{{GIT_SHA_LENGTH}}}$",
+        description="Exact promoted `main` commit SHA",
+    )
+    snapshot_sha256: str = Field(
+        pattern=rf"^[0-9a-f]{{{SHA256_HEX_LENGTH}}}$",
+        description="Exact SHA-256 digest of `stack-snapshot.json`",
+    )
+
+
+def cache_dir(env: Mapping[str, str] | None = None) -> Path:
+    """Return the digest-keyed snapshot cache directory.
+
+    Parameters:
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        Path: resolved cache directory path.
+    """
+    values = os.environ if env is None else env
+    explicit = values.get("PI_STACK_CACHE")
+    if explicit:
+        return Path(explicit).resolve()
+    xdg = values.get("XDG_CACHE_HOME")
+    base = Path(xdg) if xdg else Path(values.get("HOME") or str(Path.home())) / ".cache"
+    return (base / "pi-stack").resolve()
+
+
+def read_pin(pin_path: Path) -> StackPin:
+    """Read and strictly validate a consumer stack pin file.
+
+    Parameters:
+        pin_path (Path): path to the pin JSON document.
+
+    Returns:
+        StackPin: validated pin record.
+
+    Raises:
+        StackCliError: the pin cannot be read or fails schema validation.
+    """
+    try:
+        raw = pin_path.read_bytes()
+    except OSError as exc:
+        raise StackCliError(f"Cannot read pin '{pin_path}': {exc}") from exc
+    try:
+        return StackPin.model_validate_json(raw)
+    except ValidationError as exc:
+        raise StackCliError(f"Invalid pin '{pin_path}': {exc}") from exc
+
+
+def source_identity(source: str) -> str:
+    """Return a package source identity without its pinned version suffix.
+
+    Parameters:
+        source (str): npm or git package source string.
+
+    Returns:
+        str: identity without `@version`, preserving scoped npm `@` prefixes.
+    """
+    colon = source.find(":") + 1
+    at = source.rfind("@")
+    return source[:at] if at > colon else source
+
+
+def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
+    """Validate snapshot bytes against `pin` and return the consumer summary.
+
+    Parameters:
+        contents (bytes): raw `stack-snapshot.json` bytes.
+        pin (StackPin): expected commit and digest pin.
+
+    Returns:
+        dict[str, Any]: consumer-ready stack summary including `pins` and `owned_packages`.
+
+    Raises:
+        StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
+    """
+    if hashlib.sha256(contents).hexdigest() != pin.snapshot_sha256:
+        raise StackCliError("Snapshot digest differs from the pinned digest")
+    try:
+        snapshot = load_promoted_snapshot(contents, pin.source_sha)
+    except (ValidationError, ValueError) as exc:
+        raise StackCliError(f"Invalid promoted snapshot: {exc}") from exc
+
+    owned_sources = [
+        source.removeprefix("npm:")
+        for entry in snapshot.stack.sources
+        if (source := source_string(entry)).startswith("npm:@nredd/")
+    ]
+    owned_evidence = {item.package for item in snapshot.gates.owned_packages}
+    if len(owned_sources) != len(owned_evidence) or set(owned_sources) != owned_evidence:
+        raise StackCliError("Owned package gate evidence does not cover exactly the stack owned packages")
+
+    pins = {source_identity(source_string(entry)): source_string(entry) for entry in snapshot.stack.sources}
+    return {
+        "source_sha": snapshot.source_sha,
+        "snapshot_sha256": pin.snapshot_sha256,
+        "core": {
+            "tag": snapshot.stack.core.tag,
+            "integrity": dict(snapshot.stack.core.integrity),
+        },
+        "sources": [
+            entry if isinstance(entry, str) else entry.model_dump(mode="json")
+            for entry in snapshot.stack.sources
+        ],
+        "pins": pins,
+        "owned_packages": [item.model_dump(mode="json") for item in snapshot.gates.owned_packages],
+    }
+
+
+def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
+    """Read and re-verify the cached snapshot for `pin_path` without touching the network.
+
+    Parameters:
+        pin_path (Path): path to the pin JSON document.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        dict[str, Any]: validated consumer stack summary.
+
+    Raises:
+        StackCliError: the pin is invalid or the cache file cannot be read.
+        CacheMissError: the cached snapshot is missing or rejected.
+    """
+    pin = read_pin(pin_path)
+    cached = cache_dir(env) / f"{pin.snapshot_sha256}.json"
+    if not cached.is_file():
+        raise CacheMissError("Pinned stack is not cached; run `pi-stack sync`")
+    try:
+        contents = cached.read_bytes()
+    except OSError as exc:
+        raise StackCliError(f"Cannot read cached snapshot '{cached}': {exc}") from exc
+    try:
+        return parse_cached_snapshot(contents, pin)
+    except StackCliError as exc:
+        raise CacheMissError(f"Cached stack rejected: {exc}") from exc
+
+
+def _download_and_verify(
+    source_sha: str,
+    expected_digest: str | None,
+    *,
+    fetch: Callable[[str], bytes],
+    verify: Callable[[Path, str, str, str], None],
+) -> tuple[bytes, StackPin]:
+    """Download, validate and verify public attestation for one promoted snapshot.
+
+    Parameters:
+        source_sha (str): promoted `main` commit SHA.
+        expected_digest (str | None): pinned SHA-256 digest, or `None` when recording a new pin.
+        fetch (Callable[[str], bytes]): URL byte fetcher.
+        verify (Callable[[Path, str, str, str], None]): public attestation verifier.
+
+    Returns:
+        tuple[bytes, StackPin]: verified snapshot bytes and matching `StackPin`.
+
+    Raises:
+        StackCliError: download, digest, schema or attestation verification fails.
+    """
+    try:
+        contents = fetch(snapshot_url(source_sha))
+    except (FetchError, OSError) as exc:
+        raise StackCliError(f"Cannot download snapshot for '{source_sha}': {exc}") from exc
+
+    digest = hashlib.sha256(contents).hexdigest()
+    pin = StackPin(schema_version=1, source_sha=source_sha, snapshot_sha256=expected_digest or digest)
+    parse_cached_snapshot(contents, pin)
+
+    with tempfile.TemporaryDirectory(prefix="pi-stack-") as temp_dir:
+        verified_file = Path(temp_dir) / f"verified-{SNAPSHOT_ASSET}"
+        fd = os.open(verified_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(contents)
+        try:
+            verify(verified_file, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF)
+        except (FileNotFoundError, RuntimeError, OSError) as exc:
+            raise StackCliError(f"Snapshot attestation verification failed: {exc}") from exc
+
+    return contents, pin
+
+
+def _store_cached(contents: bytes, pin: StackPin, env: Mapping[str, str] | None) -> Path:
+    """Atomically store verified snapshot bytes in the digest-keyed cache.
+
+    Parameters:
+        contents (bytes): verified snapshot bytes.
+        pin (StackPin): matching pin record.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        Path: stored cache file path.
+
+    Raises:
+        StackCliError: the cache directory or file cannot be written.
+    """
+    directory = cache_dir(env)
+    target = directory / f"{pin.snapshot_sha256}.json"
+    temp = directory / f"{pin.snapshot_sha256}.json.{os.getpid()}.tmp"
+    try:
+        directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(contents)
+        temp.replace(target)
+    except OSError as exc:
+        raise StackCliError(f"Cannot store cached snapshot '{target}': {exc}") from exc
+    return target
+
+
+def sync_stack(
+    pin_path: Path,
+    env: Mapping[str, str] | None = None,
+    *,
+    fetch: Callable[[str], bytes] | None = None,
+    verify: Callable[[Path, str, str, str], None] | None = None,
+) -> Literal["cached", "fetched"]:
+    """Verify and cache the snapshot referenced by `pin_path`.
+
+    Parameters:
+        pin_path (Path): path to the pin JSON document.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        fetch (Callable[[str], bytes] | None): URL byte fetcher, default `fetch_bytes`.
+        verify (Callable[[Path, str, str, str], None] | None): public attestation verifier.
+
+    Returns:
+        Literal["cached", "fetched"]: whether a valid cache entry was reused or fetched anew.
+    """
+    pin = read_pin(pin_path)
+    try:
+        load_cached_stack(pin_path, env)
+    except CacheMissError:
+        pass
+    else:
+        return "cached"
+
+    contents, verified_pin = _download_and_verify(
+        pin.source_sha,
+        pin.snapshot_sha256,
+        fetch=fetch_bytes if fetch is None else fetch,
+        verify=verify_public_attestation if verify is None else verify,
+    )
+    _store_cached(contents, verified_pin, env)
+    return "fetched"
+
+
+def record_pin(
+    pin_path: Path,
+    source_sha: str,
+    env: Mapping[str, str] | None = None,
+    *,
+    fetch: Callable[[str], bytes] | None = None,
+    verify: Callable[[Path, str, str, str], None] | None = None,
+) -> StackPin:
+    """Download, attest, cache and record a new promoted stack pin.
+
+    Parameters:
+        pin_path (Path): destination path for the pin JSON file.
+        source_sha (str): exact 40-character lowercase hex commit SHA.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        fetch (Callable[[str], bytes] | None): URL byte fetcher, default `fetch_bytes`.
+        verify (Callable[[Path, str, str, str], None] | None): public attestation verifier.
+
+    Returns:
+        StackPin: recorded pin.
+
+    Raises:
+        StackCliError: `source_sha` is malformed, verification fails, or `pin_path` cannot be written.
+    """
+    if SHA_PATTERN.fullmatch(source_sha) is None:
+        raise StackCliError("Pin needs an exact 40-character lowercase source SHA")
+
+    contents, pin = _download_and_verify(
+        source_sha,
+        None,
+        fetch=fetch_bytes if fetch is None else fetch,
+        verify=verify_public_attestation if verify is None else verify,
+    )
+    _store_cached(contents, pin, env)
+    try:
+        pin_path.parent.mkdir(parents=True, exist_ok=True)
+        pin_path.write_text(json.dumps(pin.model_dump(mode="json"), indent=2) + "\n", encoding="utf-8")
+    except OSError as exc:
+        raise StackCliError(f"Cannot write pin '{pin_path}': {exc}") from exc
+    return pin
+
+
+def _resource_filter(pkg: object) -> str | None:
+    """Return canonical JSON for a package object's resource filter fields, if any.
+
+    Parameters:
+        pkg (object): raw package entry from settings.
+
+    Returns:
+        str | None: canonical filter string, or `None` when unfiltered.
+    """
+    if not isinstance(pkg, dict):
+        return None
+    filters = {key: value for key, value in pkg.items() if key != "source"}
+    return json.dumps(filters, sort_keys=True, separators=(",", ":")) if filters else None
+
+
+def _collapsed_entry(entries: list[dict[str, Any]], identity: str) -> dict[str, Any]:
+    """Select the single surviving entry when collapsing a retired package with its replacement.
+
+    Parameters:
+        entries (list[dict[str, Any]]): repinned entries sharing `identity`.
+        identity (str): managed package identity.
+
+    Returns:
+        dict[str, Any]: winning entry.
+
+    Raises:
+        StackCliError: conflicting resource filters exist across entries for `identity`.
+    """
+    filtered = [entry for entry in entries if _resource_filter(entry["pkg"]) is not None]
+    if not filtered:
+        return next((entry for entry in entries if isinstance(entry["pkg"], dict)), entries[0])
+    distinct = {_resource_filter(entry["pkg"]) for entry in filtered}
+    if len(distinct) > 1:
+        raise StackCliError(
+            f"Conflicting resource filters for retired package '{identity}'; "
+            "remove one filter or make the package objects equivalent"
+        )
+    return filtered[0]
+
+
+def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
+    """Force every managed npm/git package in `packages` onto its stack-pinned version.
+
+    Maps retired git fork identities to their managed npm replacements and collapses retired
+    duplicates while preserving identical resource filters and failing closed on conflicts.
+
+    Parameters:
+        packages (object): raw `packages` value from a settings document.
+        pins (Mapping[str, str]): `source_identity -> exact_source` map from a verified stack.
+
+    Returns:
+        object: repinned package list, or `packages` unchanged when not a list.
+
+    Raises:
+        StackCliError: a retired package has no replacement in `pins`, or duplicate retired
+            entries carry conflicting resource filters.
+    """
+    if not isinstance(packages, list):
+        return packages
+
+    repinned: list[dict[str, Any]] = []
+    for pkg in packages:
+        source = (
+            pkg
+            if isinstance(pkg, str)
+            else pkg.get("source")
+            if isinstance(pkg, dict) and isinstance(pkg.get("source"), str)
+            else None
+        )
+        identity = None if source is None else source_identity(source)
+        replacement = None if identity is None else RETIRED_SOURCE_IDENTITIES.get(identity)
+        pinned = None if identity is None else pins.get(replacement or identity)
+        if replacement is not None and pinned is None:
+            raise StackCliError(
+                f"Retired package '{identity}' has no managed stack replacement '{replacement}'"
+            )
+        next_source = pinned or source
+        next_pkg: Any
+        if pinned is None:
+            next_pkg = pkg
+        elif isinstance(pkg, str):
+            next_pkg = pinned
+        else:
+            next_pkg = {**pkg, "source": pinned}
+        repinned.append(
+            {
+                "pkg": next_pkg,
+                "identity": None if next_source is None else source_identity(next_source),
+                "replacement": replacement,
+            }
+        )
+
+    retired_targets = {entry["replacement"] for entry in repinned if entry["replacement"] is not None}
+    result: list[Any] = []
+    for entry in repinned:
+        identity = entry["identity"]
+        if identity is None or (entry["replacement"] is None and identity not in retired_targets):
+            result.append(entry["pkg"])
+            continue
+        same = [other for other in repinned if other["identity"] == identity]
+        if entry is _collapsed_entry(same, identity):
+            result.append(entry["pkg"])
+    return result
+
+
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Run the `pi-stack` CLI.
+
+    Parameters:
+        argv (Sequence[str] | None): CLI arguments, or `None` for `sys.argv[1:]`.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
+    """
+    parser = argparse.ArgumentParser(
+        prog="pi-stack",
+        description="Sync, verify, cache and inspect promoted Pi stack snapshots.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+    for name, help_text in (
+        ("show", "Print the verified cached stack snapshot as JSON"),
+        ("sync", "Download, attest and cache the pinned stack snapshot"),
+        ("repin", "Read a JSON packages array from stdin and repin it to the cached stack"),
+    ):
+        cmd_parser = sub.add_parser(name, help=help_text)
+        cmd_parser.add_argument("--pin", type=Path, required=True, help="Path to stack pin JSON file")
+
+    pin_parser = sub.add_parser("pin", help="Download, attest, cache and write a new stack pin")
+    pin_parser.add_argument("--pin", type=Path, required=True, help="Path to stack pin JSON file")
+    pin_parser.add_argument("source_sha", help="Exact 40-character lowercase promoted commit SHA")
+
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "show":
+            sys.stdout.write(json.dumps(load_cached_stack(args.pin, env)) + "\n")
+        elif args.command == "sync":
+            status = sync_stack(args.pin, env)
+            pin = read_pin(args.pin)
+            sys.stdout.write(f"pi stack {status}: {pin.source_sha}\n")
+        elif args.command == "repin":
+            try:
+                packages = json.loads(sys.stdin.read())
+            except json.JSONDecodeError as exc:
+                raise StackCliError(f"Invalid JSON on stdin: {exc}") from exc
+            stack = load_cached_stack(args.pin, env)
+            sys.stdout.write(json.dumps(repin_packages(packages, stack["pins"])) + "\n")
+        else:
+            pin = record_pin(args.pin, args.source_sha, env)
+            sys.stdout.write(f"pinned stack/{pin.source_sha}\n")
+    except CacheMissError as exc:
+        sys.stderr.write(f"pi-stack: {exc}\n")
+        return CACHE_MISS_EXIT_CODE
+    except StackCliError as exc:
+        sys.stderr.write(f"pi-stack: {exc}\n")
+        return 1
+    return 0

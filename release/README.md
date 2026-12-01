@@ -58,3 +58,17 @@ succeeds; failures discard staging output. Its version-1 contract is:
 Consumers own checkout/ref acquisition, installing selected tarballs and atomic activation or
 rollback. Resolve paths relative to the manifest, not package source layout. Activation integration
 is a separate consumer follow-up; this command does not read or write settings or active state.
+
+## Stack cache, doctor and shell completions
+
+Additional product CLIs absorb harness logic previously duplicated in downstream dotfiles:
+
+- `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
+  `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
+  snapshots using `pi_release.promotion` and `pi_release.release`
+- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json]`:
+  read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
+  cached promoted snapshot, `@nredd/pi-subscription-router` startup ordering and profile config,
+  and `@nredd/pi-subagents` model-tier bindings
+- `pi-completions zsh`: print the bundled `_pi` zsh completion script pinned to `forks/pi` CLI
+  options and subcommands (`release/pi_release/completions/_pi`)

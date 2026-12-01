@@ -11,6 +11,9 @@ dependencies = [
 [project.scripts]
 pi-stack-install = "pi_release.install:main"
 pi-dev-bundle = "pi_release.dev_bundle:main"
+pi-stack = "pi_release.stack_cli:main"
+pi-doctor = "pi_release.doctor:main"
+pi-completions = "pi_release.completions:main"
 
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
