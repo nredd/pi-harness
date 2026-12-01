@@ -18,11 +18,11 @@ describe("Linux helper fixture (#1352)", () => {
 		assert.doesNotThrow(() => helper.assertLinuxHelperFeatures(diagnostics));
 	});
 
-	test("a protocol 11 helper without literal deleted-name handling is rejected", async () => {
+	test("a protocol 11 helper without deleted script-alias preservation is rejected", async () => {
 		const { helper } = await clientFor(() => ({}));
 		assert.throws(
 			() => helper.assertLinuxHelperFeatures({ features: ["snapshot-deadline"] }),
-			/literal-deleted-block-aliases/,
+			/preserve-deleted-script-aliases/,
 		);
 	});
 

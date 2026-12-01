@@ -256,6 +256,9 @@ describe("unreadable and oddly shaped files", () => {
 
 describe("blocked_apps", () => {
 	test("the user file replaces the defaults, trimming and de-duplicating", () => {
+		const original = Object.getOwnPropertyDescriptor(process, "platform");
+		Object.defineProperty(process, "platform", { ...original, value: "darwin" });
+		onTestFinished(() => Object.defineProperty(process, "platform", original));
 		writeJson(userFile(), { blocked_apps: [" com.example.a ", "com.example.a", "com.example.b"] });
 		const loaded = loadComputerUseConfig(cwd());
 		assert.deepEqual(loaded.config.blocked_apps, ["com.example.a", "com.example.b"]);

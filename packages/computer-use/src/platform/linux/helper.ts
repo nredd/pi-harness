@@ -47,7 +47,7 @@ export const LINUX_HELPER_PROTOCOL_VERSION = 11;
  * replace even a protocol-11 helper if it lacks a required marker. `snapshot-deadline` ships with protocol 11,
  * the AT-SPI snapshot deadline (#1349, #1352); merged-main builds also include interpreter `blockAliases` (#1333).
  */
-export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "literal-deleted-block-aliases"] as const;
+export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "preserve-deleted-script-aliases"] as const;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits: past it the helper starts no press,
  * motion, activation or semantic mutation for the request (one already in flight completes). It also covers the time

@@ -1423,8 +1423,8 @@ fn contradicts_readable_role(role_name: &str) -> bool {
 /// an unreadable or non-UTF-8 `exe` link, a relative target, or a shared bus proxy.
 /// A ` (deleted)` link suffix is ambiguous (a replaced binary, or a file literally named so),
 /// so the identity drops it and the literal basename stays a block-only alias.
-/// An interpreter reports script aliases from its `cmdline` ([`hosted_aliases`]) unless the
-/// apparent deleted suffix is positively identified as part of the executable filename.
+/// An interpreter reports script aliases from its `cmdline` ([`hosted_aliases`]), even
+/// when the suffix could be part of a literal filename.
 pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if pid == 0 {
         return None;
@@ -1436,10 +1436,7 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if name.is_empty() || BUS_PROXY_EXECUTABLES.contains(&name) {
         return None;
     }
-    // Only a regular literal target with the running executable's inode proves the suffix is
-    // part of its name. An inaccessible, replaced or deleted target must retain existing blocks.
-    let literal_suffix = name != link_name && same_executable_file(&target, &process.join("exe"));
-    let aliases = Interpreter::of(if literal_suffix { link_name } else { name })
+    let aliases = Interpreter::of(name)
         .and_then(|interpreter| {
             let cmdline = read_cmdline(&process.join("cmdline"))?;
             Some(hosted_aliases(interpreter, &cmdline))
@@ -1450,19 +1447,6 @@ pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
         link_name: link_name.to_owned(),
         script_aliases: aliases,
     })
-}
-
-/// Check the literal path without following its final symlink; errors retain script aliases.
-fn same_executable_file(target: &Path, exe: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
-
-    let Ok(literal) = std::fs::symlink_metadata(target) else {
-        return false;
-    };
-    let Ok(running) = std::fs::metadata(exe) else {
-        return false;
-    };
-    literal.is_file() && literal.dev() == running.dev() && literal.ino() == running.ino()
 }
 
 /// An interpreter whose executable is the host, not the app: its hosted script or module
@@ -4232,12 +4216,24 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn procfs_literal_deleted_filename_suppresses_script_aliases() {
+    fn procfs_literal_deleted_filename_keeps_script_aliases() {
         let fixture = ProcFixture::new(&[]);
         let child = spawn_copied_sleep(&fixture.0.join("python3 (deleted)"));
         let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
         assert_eq!(executable.name, "python3");
-        assert_eq!(executable.block_aliases(), ["python3 (deleted)"]);
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_unlinked_hard_linked_interpreter_keeps_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let path = fixture.0.join("python3");
+        let child = spawn_copied_sleep(&path);
+        std::fs::hard_link(&path, fixture.0.join("python3 (deleted)")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
     }
 
     #[cfg(target_os = "linux")]
@@ -4253,7 +4249,7 @@ mod tests {
     }
 
     #[test]
-    fn literal_deleted_suffix_does_not_scan_interpreter_arguments() {
+    fn literal_deleted_suffix_keeps_interpreter_arguments() {
         let fixture = ProcFixture::new(&[]);
         let target = fixture.0.join("ruby3.1 (deleted)");
         std::fs::write(&target, b"executable").unwrap();
@@ -4262,6 +4258,9 @@ mod tests {
         std::fs::write(fixture.0.join("32/cmdline"), b"ruby3.1\0tool.rb\0").unwrap();
         let executable = process_executable(&fixture.0, 32).unwrap();
         assert_eq!(executable.name, "ruby3.1");
-        assert_eq!(executable.block_aliases(), ["ruby3.1 (deleted)"]);
+        assert_eq!(
+            executable.block_aliases(),
+            ["ruby3.1 (deleted)", "tool.rb", "tool"]
+        );
     }
 }

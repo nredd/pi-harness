@@ -104,7 +104,7 @@ test("Linux build/setup scripts and process lifetime", async () => {
 	const tsFeatures = [
 		...(helperSource.match(/LINUX_REQUIRED_HELPER_FEATURES = \[([^\]]*)\]/)?.[1] ?? "").matchAll(/"([a-z-]+)"/g),
 	].map((match) => match[1]);
-	assert.deepEqual(tsFeatures, ["snapshot-deadline", "literal-deleted-block-aliases"]);
+	assert.deepEqual(tsFeatures, ["snapshot-deadline", "preserve-deleted-script-aliases"]);
 	assert.deepEqual(
 		rustFeatures,
 		tsFeatures,
