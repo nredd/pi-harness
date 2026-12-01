@@ -738,26 +738,56 @@ describe("install, launch and runProcess", () => {
 			SLOW_MS,
 		);
 
-		test("poll sleeps remove abort listeners", async () => {
-			const { client, opens } = await launchRig([{ exitCode: 0 }]);
-			const probe = vi.spyOn(client, "probeResident");
-			const controller = new AbortController();
-			const pending = client.ensureDaemon(controller.signal);
-			await vi.waitFor(() => assert.equal(opens(), 1));
-			const sharedStart = client.pendingStart;
-			const shared = sharedStart.controller.signal;
-			let most = 0;
-			for (let sample = 0; sample < 15; sample += 1) {
-				most = Math.max(most, getEventListeners(shared, "abort").length);
-				await new Promise((resolve) => setTimeout(resolve, 50));
-			}
-			assert.ok(probe.mock.calls.length >= 4, "several probes ran after launch");
-			assert.ok(most <= 1, `at most one listener per probe or sleep, saw ${most}`);
-			controller.abort();
-			await assert.rejects(pending, /Operation aborted\./);
-			await sharedStart.promise.catch(() => undefined);
-			assert.equal(getEventListeners(shared, "abort").length, 0);
-		});
+		test(
+			"poll sleeps remove abort listeners",
+			async () => {
+				const child = createFakeChild({ hang: true });
+				const { client, opens } = await launchRig([child]);
+				const originalProbe = client.probeResident.bind(client);
+				const counts = [];
+				const timers = new Set();
+				let exited = false;
+				vi.spyOn(client, "probeResident").mockImplementation(async (signal) => {
+					if (exited) counts.push(["probe", getEventListeners(signal, "abort").length]);
+					const result = await originalProbe(signal);
+					if (exited && !result) {
+						const timer = setTimeout(() => {
+							timers.delete(timer);
+							counts.push(["sleep", getEventListeners(signal, "abort").length]);
+						}, 0);
+						timers.add(timer);
+					}
+					return result;
+				});
+				const controller = new AbortController();
+				const pending = client.ensureDaemon(controller.signal);
+				const rejected = assert.rejects(pending, /Operation aborted\./);
+				let sharedStart;
+				try {
+					await vi.waitFor(() => assert.equal(opens(), 1), { timeout: 15_000 });
+					sharedStart = client.pendingStart;
+					exited = true;
+					child.exit(0);
+					await vi.waitFor(() => assert.ok(counts.filter(([phase]) => phase === "sleep").length >= 3), {
+						timeout: 15_000,
+					});
+					assert.ok(counts.filter(([phase]) => phase === "probe").length >= 3);
+					assert.ok(
+						counts.every(([phase, count]) => count === (phase === "sleep" ? 1 : 0)),
+						JSON.stringify(counts),
+					);
+				} finally {
+					for (const timer of timers) clearTimeout(timer);
+					controller.abort();
+					await rejected;
+					if (sharedStart) {
+						await sharedStart.promise.catch(() => undefined);
+						assert.equal(getEventListeners(sharedStart.controller.signal, "abort").length, 0);
+					}
+				}
+			},
+			SLOW_MS,
+		);
 
 		test("a handoff can bind after the last waiter aborts and another launch starts", async () => {
 			const fake = await fakeOn();
@@ -792,6 +822,29 @@ describe("install, launch and runProcess", () => {
 			await assert.rejects(abandoned, /Operation aborted\./);
 			assert.equal(await fresh, true);
 			assert.equal(opens(), 2);
+		});
+
+		test("a reentrant abort listener cannot join an abandoned start", async () => {
+			const { client } = await launchRig();
+			let probes = 0;
+			vi.spyOn(client, "probeResident").mockImplementation((signal) => {
+				probes += 1;
+				if (probes > 1) return Promise.resolve(true);
+				return new Promise((_resolve, reject) => {
+					signal.addEventListener("abort", () => reject(new Error("Operation aborted.")), { once: true });
+				});
+			});
+			const controller = new AbortController();
+			let fresh;
+			controller.signal.addEventListener("abort", (event) => {
+				event.stopImmediatePropagation();
+				fresh = client.ensureDaemon();
+			});
+			const abandoned = client.ensureDaemon(controller.signal);
+			controller.abort();
+			await assert.rejects(abandoned, /Operation aborted\./);
+			assert.equal(await fresh, true);
+			assert.equal(probes, 2);
 		});
 
 		test("one caller's abort ends only its own wait", async () => {

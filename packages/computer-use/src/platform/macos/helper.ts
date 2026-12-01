@@ -351,7 +351,7 @@ interface PendingStart {
 	promise: Promise<boolean>;
 	/** Aborts the start once every waiter has abandoned it. */
 	controller: AbortController;
-	waiters: number;
+	waiters: Set<{ signal?: AbortSignal }>;
 }
 
 /**
@@ -359,15 +359,18 @@ interface PendingStart {
  * last one to leave aborts the start in the same turn, so a caller arriving right after never joins it.
  */
 async function awaitSharedStart(start: PendingStart, signal?: AbortSignal): Promise<boolean> {
-	start.waiters += 1;
+	const waiter = { signal };
+	start.waiters.add(waiter);
 	return await new Promise<boolean>((resolve, reject) => {
 		const onAbort = () => {
-			start.waiters -= 1;
-			if (start.waiters === 0) start.controller.abort();
+			if (start.waiters.delete(waiter) && start.waiters.size === 0) start.controller.abort();
 			reject(new Error("Operation aborted."));
 		};
 		const listener = signal ? addAbortListener(signal, onAbort) : undefined;
-		void start.promise.then(resolve, reject).finally(() => listener?.[Symbol.dispose]());
+		void start.promise.then(resolve, reject).finally(() => {
+			start.waiters.delete(waiter);
+			listener?.[Symbol.dispose]();
+		});
 	});
 }
 
@@ -640,11 +643,15 @@ export class MacosHelperClient {
 	 */
 	private joinStart(): PendingStart {
 		const current = this.pendingStart;
-		if (current && !current.controller.signal.aborted) return current;
+		if (current && !current.controller.signal.aborted) {
+			// An earlier caller listener can re-enter before our abort callback runs.
+			if ([...current.waiters].some((waiter) => !waiter.signal?.aborted)) return current;
+			current.controller.abort();
+		}
 		const controller = new AbortController();
 		const start: PendingStart = {
 			controller,
-			waiters: 0,
+			waiters: new Set(),
 			promise: this.startDaemon(controller.signal).finally(() => {
 				// An abandoned start settles after its replacement was created; it must not clear that one.
 				if (this.pendingStart === start) this.pendingStart = undefined;
