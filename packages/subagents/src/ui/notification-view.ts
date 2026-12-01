@@ -13,6 +13,7 @@
 
 import { pathToFileURL } from "node:url";
 import { type Component, hyperlink, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import { CHILD_DEFERRED_FLAG, formatDeferredTodoLine } from "../status-note.ts";
 import type { NotificationDetails } from "../types.ts";
 import { formatCost, formatMs, formatTokens, formatTurns, type Theme } from "./agent-widget.ts";
 import { fallbackFlag, fallbackFlagText, hasFallback } from "./fallback-flag.ts";
@@ -45,7 +46,8 @@ export function noticeSummary(d: NotificationDetails, theme: Theme, showCost: bo
 	// Leading, before the unbounded description: the collapsed line is truncated
 	// from the right, and a substituted model must not be what gets cut.
 	const flag = fallbackFlag(theme, d) ? `${fallbackFlag(theme, d)} ` : "";
-	const head = `${icon(d, theme)} ${flag}${theme.bold(d.description)}`;
+	const deferred = d.deferredTodos?.length ? `${theme.fg("warning", `[${CHILD_DEFERRED_FLAG}]`)} ` : "";
+	const head = `${icon(d, theme)} ${flag}${deferred}${theme.bold(d.description)}`;
 	// Ahead of the stats for the same reason: truncation must not cut it.
 	const resume = d.resumeHint ? [theme.fg("warning", `resume ${d.id} to continue`)] : [];
 	const stats = statParts(d, showCost).map((p) => theme.fg("dim", p));
@@ -66,7 +68,11 @@ export function groupSummary(all: NotificationDetails[], theme: Theme): string {
 	}
 	const flags = [...groups.values()].map(({ carrier, count }) => fallbackFlag(theme, carrier, count)).join(" ");
 	const flag = flags ? ` ${flags}` : "";
-	return `${theme.bold(`${all.length} agents finished`)}${flag} ${theme.fg("dim", "·")} ${names}`;
+	const deferredCount = all.filter((d) => d.deferredTodos?.length).length;
+	const deferredFlag = deferredCount
+		? ` ${theme.fg("warning", `[${CHILD_DEFERRED_FLAG}${deferredCount > 1 ? ` x${deferredCount}` : ""}]`)}`
+		: "";
+	return `${theme.bold(`${all.length} agents finished`)}${flag}${deferredFlag} ${theme.fg("dim", "·")} ${names}`;
 }
 
 /** The transcript as an OSC 8 hyperlink, so a click opens it. */
@@ -87,6 +93,12 @@ function detailLines(d: NotificationDetails, theme: Theme, showCost: boolean, in
 	if (d.error) lines.push(indent + theme.fg("error", d.error));
 	if (d.resumeHint) lines.push(indent + theme.fg("warning", d.resumeHint));
 	if (d.modelNote) lines.push(indent + theme.fg("warning", d.modelNote));
+	if (d.deferredTodos?.length) {
+		lines.push(indent + theme.fg("warning", CHILD_DEFERRED_FLAG));
+		for (const todo of d.deferredTodos) {
+			lines.push(indent + theme.fg("warning", `  ${formatDeferredTodoLine(todo)}`));
+		}
+	}
 	for (const line of d.resultPreview.split("\n").slice(0, EXPANDED_PREVIEW_LINES)) {
 		lines.push(indent + theme.fg("dim", line));
 	}

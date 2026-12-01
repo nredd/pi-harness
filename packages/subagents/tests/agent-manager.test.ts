@@ -3293,3 +3293,47 @@ describe("AgentManager.ownedPending", () => {
 		expect(manager.ownedPending()).toEqual({ notifying: 0, silent: 0 });
 	});
 });
+
+describe("AgentManager — child deferredTodos lifecycle", () => {
+	let manager: AgentManager;
+	afterEach(() => manager?.dispose());
+
+	it("clears prior deferredTodos on resume and refreshes them from settled foreground resumes", async () => {
+		vi.mocked(runAgent).mockResolvedValue({
+			responseText: "first",
+			aborted: false,
+			steered: false,
+			session: {
+				dispose: vi.fn(),
+				sessionManager: {
+					getBranch: () => [
+						{
+							type: "custom",
+							customType: "rpiv-todo-state",
+							data: { tasks: [{ id: 1, subject: "Do it", status: "deferred", reason: "later" }] },
+						},
+					],
+				},
+			} as any,
+		});
+		manager = new AgentManager();
+		const { id, record } = await manager.spawnAndWait(mockPi, mockCtx, "general-purpose", "go", { description: "go" });
+		expect(record.deferredTodos).toEqual([{ id: 1, subject: "Do it", reason: "later" }]);
+
+		let resumedTasks: Record<string, unknown>[] = [{ id: 1, subject: "Do it", status: "completed", evidence: "ok" }];
+		(record.session as any).sessionManager = {
+			getBranch: () => [{ type: "custom", customType: "rpiv-todo-state", data: { tasks: resumedTasks } }],
+		};
+		vi.mocked(resumeAgent).mockResolvedValue({
+			text: "second",
+			aborted: false,
+			steered: false,
+		});
+		const after = await manager.resume(id, "finish");
+		expect(after?.deferredTodos).toBeUndefined();
+
+		resumedTasks = [{ id: 2, subject: "Another", status: "deferred", reason: "blocked" }];
+		const deferredAgain = await manager.resume(id, "again");
+		expect(deferredAgain?.deferredTodos).toEqual([{ id: 2, subject: "Another", reason: "blocked" }]);
+	});
+});

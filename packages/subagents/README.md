@@ -394,7 +394,7 @@ By default, foreground and background agents each stream their full conversation
 3 agents finished · ✓ a, ✓ b, ✗ c                                   collapsed, grouped
 ```
 
-Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual.
+Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual. When a child settles with non-plan task todos left `deferred` on its session branch (`rpiv-todo-state`), the completion notification flags `<summary>` with `[deferred-by-child]` and includes a `<deferred-by-child>` block (outside `<result>` so result truncation never clips it) listing each deferred todo and reason, and the visual notice renders `[deferred-by-child]` and those items when expanded. Settled inline/polled reads (`Agent`, `get_subagent_result`) carry the same `[deferred-by-child]` block. Plan items (`source: "plan"`) and todos resolved before the child settles are not flagged.
 
 A failed agent whose session survived is resumable: a provider or credential error (e.g. a transient `!command` API key failure) ends its turn but keeps the whole transcript. Its collapsed notice reads `✗ desc · resume <id> to continue · ...`, and both the expanded notice and the `<task-notification>` `<summary>` say `transcript intact; resume agent <id> to continue`. A run that failed before it had a session carries no such hint.
 
@@ -1500,7 +1500,7 @@ src/
   clock.ts            # Shared scheduler/outbox/admission/retention/UI clock and native timers
   detached-results.ts # Session-scoped spool and registry for background agents surviving reload/switch
   group-join.ts       # `group` join mode: one notification per turn's batch, with timeout
-  status-note.ts      # Honest status note + salvaged partial output for non-normal outcomes
+  status-note.ts      # Honest status note, salvaged partial output, and child-deferred todo inspection
   error-message.ts    # The text a caught value reports: an Error's message, else String(value)
   usage.ts            # Token usage shapes, accumulators, session-stats readers
 
