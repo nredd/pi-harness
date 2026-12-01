@@ -91,7 +91,10 @@ export function receipt(root: string, task: string, axis: string, sha: string): 
 			.trim();
 		final = text || final;
 	}
-	const header = /^Axis: (Standards|Spec)\nReviewed HEAD: ([0-9a-f]{40})\n/.exec(final);
+	const header =
+		/^Axis: (Standards|Spec)\n(?:Mode: (?:whole|corrective)\nOriginal base: [0-9a-f]{40}(?:[0-9a-f]{24})?\nReview base: [0-9a-f]{40}(?:[0-9a-f]{24})?\n)?Reviewed HEAD: ([0-9a-f]{40})\n/.exec(
+			final,
+		);
 	if (
 		!header ||
 		header[1] !== axis ||

@@ -214,9 +214,10 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
 ## Contents
 
 - `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
-  `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
+  `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
-- `skills/`: `code-review`, `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
+- `prompts/`: `orchestrator`. Declared in `pi.prompts`
+- `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python/Rust conventions of the
   author) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -249,7 +250,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
 
 - Skills `codebase-design` (agent `architect`) and `diagnosing-bugs` (agent `debugger`), from
   `mattpocock/skills` (MIT) at the pinned revision. The package never ships them
-- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `code-reviewer`, `critic`,
+- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
   `principal-investigator`, `verifier`; and `pi-web-access`, used by `architect`,
   `principal-investigator` and `researcher`
 - `code-review` mentions `/setup-matt-pocock-skills` and `docs/agents/issue-tracker.md`, both

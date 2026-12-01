@@ -608,7 +608,12 @@ def reviewer_template_report(axis: str, sha: str, *, inline_none: bool, no_spec:
     assert match, "code-reviewer.md lost its report skeleton"
     lines = match.group(1).splitlines()
     report = "\n".join(lines[: lines.index("Findings:") + 1])
-    report = report.replace("<Standards|Spec>", axis).replace("<full-40-character-sha>", sha)
+    report = (
+        report.replace("<Standards|Spec>", axis)
+        .replace("<mode>", "whole")
+        .replace("<full-git-object-id>", sha)
+        .replace("<full-40-character-sha>", sha)
+    )
     checked = "- Exact diff -- git_diff -- ok"
     if no_spec and axis == "Spec":
         assert "`Checked:` / `- No spec available.`" in agent.read_text()

@@ -16,16 +16,19 @@ const AGENTS = [
 	"critic",
 	"debugger",
 	"general-purpose",
+	"orchestrator",
 	"principal-investigator",
 	"researcher",
 	"verifier",
 ];
+const PROMPTS = ["orchestrator"];
 const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue"];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 const AGENT_KEYS = new Set([
 	"name",
 	"description",
 	"tools",
+	"isolated",
 	"extensions",
 	"exclude_extensions",
 	"disallowed_tools",
@@ -278,10 +281,17 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the four owned skills ship with valid SKILL.md files and the sweep guard", () => {
+test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
-		[...SKILLS.map((s) => `${s}/SKILL.md`), "ship-issue/sweep_guard.py"],
+		[
+			"code-review/SKILL.md",
+			"code-review/evidence.mjs",
+			"coding-like-redd/SKILL.md",
+			"get-it-merged/SKILL.md",
+			"ship-issue/SKILL.md",
+			"ship-issue/sweep_guard.py",
+		],
 	);
 	for (const skill of SKILLS) {
 		const { frontmatter, body } = frontmatterOf(`skills/${skill}/SKILL.md`);
@@ -291,6 +301,23 @@ test("the four owned skills ship with valid SKILL.md files and the sweep guard",
 		const description = String(frontmatter.description ?? "");
 		assert.ok(description.length > 0 && description.length <= 1024, `${skill}: description length`);
 		assert.ok(body.trim().length > 0);
+	}
+});
+
+test("shipped prompts are well-formed and carry no model or role references", () => {
+	assert.deepEqual(
+		walk("prompts").map((p) => p.replace(/^prompts\/|\.md$/g, "")),
+		PROMPTS,
+	);
+	for (const prompt of PROMPTS) {
+		const rel = `prompts/${prompt}.md`;
+		const { frontmatter, body } = frontmatterOf(rel);
+		assert.ok(String(frontmatter.description ?? "").length > 0, `${prompt}: description`);
+		assert.ok(body.trim().length > 0, `${prompt}: body`);
+		const text = readText(rel);
+		assert.ok(!/^model\s*:/m.test(text), `${rel}: model: key`);
+		assert.ok(!/\brole\s*:/i.test(text), `${rel}: role: reference`);
+		assert.deepEqual(modelLeaks(text), [], rel);
 	}
 });
 
@@ -417,12 +444,34 @@ test("shipping skills pin every merge to the head, never bypass protection, and 
 	assertNoForcedModel('model: "@frontier"');
 });
 
-test("code-reviewer ships the receipt skeleton the parser accepts, including the no-spec branch", () => {
+test("code-reviewer ships the portable-evidence 3-SHA receipt skeleton, including the no-spec branch", () => {
 	const reviewer = readText("agents/code-reviewer.md");
-	assert.match(reviewer, /^Axis: <Standards\|Spec>\nReviewed HEAD: <full-40-character-sha>\nChecked:\n- /m);
+	assert.match(
+		reviewer,
+		/^Axis: <Standards\|Spec>\nMode: <mode>\nOriginal base: <full-git-object-id>\nReview base: <full-git-object-id>\nReviewed HEAD: <full-git-object-id>\nChecked:\n- /m,
+	);
 	assert.match(reviewer, /\nFindings:\n\[hard\|judgement\]/);
 	assert.doesNotMatch(reviewer, /^Findings: \S/m);
 	assert.match(reviewer, /`Checked:` \/ `- No spec available\.`/);
+	const { frontmatter } = frontmatterOf("agents/code-reviewer.md");
+	assert.deepEqual(list(frontmatter.tools), ["read"]);
+	assert.equal(frontmatter.isolated, true);
+	assert.equal(frontmatter.extensions, false);
+	assert.equal(frontmatter.skills, false);
+});
+
+test("critic ships the portable-evidence 3-SHA round binding", () => {
+	const critic = readText("agents/critic.md");
+	assert.ok(critic.includes("Mode: <mode>; Original base: <full SHA>; Review base: <full SHA>; HEAD: <full SHA>"));
+	assert.ok(critic.includes("portable-evidence read ledger"));
+});
+
+test("orchestrator is an isolated read-only coordinator with a matching prompt", () => {
+	const { frontmatter } = frontmatterOf("agents/orchestrator.md");
+	assert.deepEqual(list(frontmatter.tools), ["read", "grep", "find", "ls"]);
+	assert.equal(frontmatter.isolated, true);
+	assert.equal(frontmatter.prompt_mode, "replace");
+	assert.ok(readText("prompts/orchestrator.md").includes("orchestrator.md"));
 });
 
 test("get-it-merged gates admission on the parent critic; negative controls", () => {
