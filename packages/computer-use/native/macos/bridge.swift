@@ -57,11 +57,11 @@ enum AXReadEvidence: Equatable {
 	case failed
 }
 
-/// Classify an AX read status. A dead element or failed request proves nothing about its attributes.
+/// Classify an AX read status using the shared non-look absence contract.
 func axReadEvidence(_ status: AXError) -> AXReadEvidence {
 	switch status {
 	case .success: return .present
-	case .noValue, .attributeUnsupported: return .absent
+	case .noValue, .attributeUnsupported, .invalidUIElement: return .absent
 	default: return .failed
 	}
 }
@@ -81,7 +81,7 @@ func decodeAXString(_ value: CFTypeRef?, numericValueIsAbsent: Bool = false) -> 
 
 /// An unavailable classification is not evidence that an optional subrole is absent.
 func axStringReadEvidence(_ status: AXError, classification: Bool) -> AXReadEvidence {
-	if classification && status == .noValue { return .failed }
+	if status == .invalidUIElement || (classification && status == .noValue) { return .failed }
 	return axReadEvidence(status)
 }
 
@@ -104,6 +104,14 @@ func classifyAXText(read: (CFString) -> AXStringRead) -> AXTextClassification? {
 		value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "axsecuretextfield"
 	}
 	return AXTextClassification(role: roleName, subrole: subroleName, secure: isSecure(roleName) || isSecure(subroleName))
+}
+
+/// AX samples are not atomic; changed or unreadable post-read classification discards the value.
+func classifiedDisplayValue(classification: AXTextClassification?, read: (CFString) -> AXStringRead) -> String {
+	guard let classification, !classification.secure else { return "" }
+	guard case .value(let value) = read(kAXValueAttribute as CFString),
+		classifyAXText(read: read) == classification else { return "" }
+	return value
 }
 
 /// Matchable fields read once for a look node. Failed classification suppresses all text reads.
@@ -145,7 +153,17 @@ struct LookOwnFields {
 		identifier = field("AXIdentifier")
 		title = field(kAXTitleAttribute)
 		description = field(kAXDescriptionAttribute)
-		value = classification.secure ? "" : field(kAXValueAttribute)
+		if classification.secure {
+			value = ""
+		} else {
+			let sampled = field(kAXValueAttribute)
+			if classifyAXText(read: read) == classification {
+				value = sampled
+			} else {
+				value = ""
+				complete = false
+			}
+		}
 		self.complete = complete
 	}
 }
@@ -164,12 +182,34 @@ func readClassifiedText(read: (CFString) -> AXStringRead) throws -> String {
 	return value
 }
 
+/// Reject unrelated candidates before reading their geometry or identity fields.
+func refindCandidate(snapshot: AXRefStore.Snapshot, read: (CFString) -> AXStringRead, frame: () -> CGRect?, normalize: (String) -> String, expired: () -> Bool) -> CGRect? {
+	func boundedRead(_ attribute: CFString) -> AXStringRead {
+		guard !expired() else { return .failed }
+		return read(attribute)
+	}
+	guard !expired(), let classification = classifyAXText(read: boundedRead), classification.role == snapshot.role,
+		classification.secure == snapshot.secure, !expired(), let rect = frame(), !expired(),
+		refindMatches(snapshot: snapshot, frame: rect, read: boundedRead, normalize: normalize), !expired() else { return nil }
+	return rect
+}
+
 /// Revalidate each live candidate before using any part of a stored identity.
 func refindMatches(snapshot: AXRefStore.Snapshot, frame: CGRect?, read: (CFString) -> AXStringRead, normalize: (String) -> String) -> Bool {
-	let fields = LookOwnFields(read: read)
-	guard fields.complete, frame != nil, fields.role == snapshot.role, fields.secure == snapshot.secure else { return false }
-	if !snapshot.identifier.isEmpty { return fields.identifier == snapshot.identifier }
-	return normalize([fields.title, fields.description, fields.value].joined(separator: " ")) == snapshot.label
+	guard let classification = classifyAXText(read: read), classification.role == snapshot.role,
+		classification.secure == snapshot.secure, frame != nil else { return false }
+	func field(_ name: String) -> String? {
+		switch read(name as CFString) {
+		case .value(let value): return value
+		case .absent: return ""
+		case .failed: return nil
+		}
+	}
+	if !snapshot.identifier.isEmpty { return field("AXIdentifier") == snapshot.identifier }
+	guard let title = field(kAXTitleAttribute), let description = field(kAXDescriptionAttribute) else { return false }
+	let value = classification.secure ? "" : field(kAXValueAttribute)
+	guard let value else { return false }
+	return normalize([title, description, value].joined(separator: " ")) == snapshot.label
 }
 
 /// The element fields a `waitFor` condition reads.
@@ -240,7 +280,7 @@ struct AXTraversalWorld<Element: AnyObject> {
 	}
 
 	/// `checkFrontier` reads the children of nodes at `maxDepth`, so a cut below them marks the walk incomplete.
-	func walk(startingAt root: Element, maxDepth: Int, maxNodes: Int, checkFrontier: Bool) -> AXTraversal<Element> {
+	func walk(startingAt root: Element, maxDepth: Int, maxNodes: Int, checkFrontier: Bool, shouldStop: () -> Bool = { false }) -> AXTraversal<Element> {
 		let nodeLimit = max(1, maxNodes)
 		var queue: [(Element, Int, Bool, Bool)] = [(root, 0, false, true)]
 		// Visited elements bucketed by `hash`, so `sameElement` (CFEqual) only runs within a bucket.
@@ -251,6 +291,7 @@ struct AXTraversalWorld<Element: AnyObject> {
 		var complete = true
 		// The queue never outgrows `nodeLimit`, so the budget shows up as children left unqueued.
 		while index < queue.count && output.count < nodeLimit {
+			if shouldStop() { complete = false; break }
 			let (element, depth, parentInsideWebArea, inheritedVisible) = queue[index]
 			index += 1
 			// AX can return a fresh handle for an element already visited, so dedupe by equivalence.
@@ -259,6 +300,7 @@ struct AXTraversalWorld<Element: AnyObject> {
 			if seen[bucket, default: []].contains(where: { sameElement($0, element) }) { continue }
 			seen[bucket, default: []].append(element)
 			let elementRole = role(element)
+			if shouldStop() { complete = false; break }
 			let insideWebArea = parentInsideWebArea || elementRole == "AXWebArea"
 			output.append(AXDescendant(element: element, depth: depth, insideWebArea: insideWebArea, axVisible: inheritedVisible))
 			if depth >= maxDepth {
@@ -1625,7 +1667,7 @@ struct ActWorld {
 	typealias ScrollBarWrite = (value: Double?, remainingX: Int, remainingY: Int, confirmed: Bool)
 	let lookRecord: (String) -> LookRecord?
 	let cachedElement: (String) -> AXUIElement?
-	let refindElement: (String, Int32, UInt32?, String?) -> AXUIElement?
+	let refindElement: (String, Int32, UInt32?, String?, TimeInterval) -> AXUIElement?
 	let copyAttribute: (AXUIElement, CFString) -> CFTypeRef?
 	let stringAttribute: (AXUIElement, CFString) -> String?
 	let frame: (AXUIElement) -> CGRect?
@@ -2741,14 +2783,15 @@ final class Bridge {
 			]
 		}
 		if let element = focusedElement {
-			let focusedRole = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-			let focusedSubrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
+			let classification = classifyAXText(read: { self.lookStringRead(element, attribute: $0) })
+			let focusedRole = classification?.role ?? ""
+			let focusedSubrole = classification?.subrole ?? ""
 			result["focusedElement"] = [
 				"role": focusedRole,
 				"subrole": focusedSubrole,
 				"title": stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? "",
 				"description": stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? "",
-				"value": displayValue(element, role: focusedRole, subrole: focusedSubrole),
+				"value": classifiedDisplayValue(classification: classification, read: { self.lookStringRead(element, attribute: $0) }),
 			]
 		}
 		return result
@@ -3268,7 +3311,7 @@ final class Bridge {
 
 	/// `owner` is the look whose lifetime bounds the element ref; nil for one-off element queries.
 	private func lookNode(element: AXUIElement, transform: (CGRect) -> CGRect, offscreen: Bool, owner: String? = nil) -> LookNode {
-		let fields = LookOwnFields(read: { self.stringRead(element, attribute: $0) })
+		let fields = LookOwnFields(read: { self.lookStringRead(element, attribute: $0) })
 		let role = fields.role
 		let actions = actionNames(element)
 		var valueSettable = DarwinBoolean(false)
@@ -3573,15 +3616,19 @@ final class Bridge {
 		return ids
 	}
 
-	private func refindElement(ref: String, pid: Int32, windowId: UInt32?, windowRef: String? = nil) -> AXUIElement? {
+	private func refindElement(ref: String, pid: Int32, windowId: UInt32?, windowRef: String?, deadline: TimeInterval) -> AXUIElement? {
 		refStore.withSnapshot(for: ref) { snapshot in
-			guard let window = windowElement(pid: pid, windowId: windowId, windowRef: windowRef) else { return nil }
+			let expired = { ProcessInfo.processInfo.systemUptime >= deadline }
+			guard !expired(), let window = windowElement(pid: pid, windowId: windowId, windowRef: windowRef), !expired() else { return nil }
 			let targetCenter = CGPoint(x: snapshot.rect.midX, y: snapshot.rect.midY)
-			let candidates = collectDescendants(startingAt: window, maxDepth: 8).compactMap { candidate -> (AXUIElement, CGRect)? in
-				guard let frame = frameForElement(candidate),
-					refindMatches(snapshot: snapshot, frame: frame, read: { self.stringRead(candidate, attribute: $0) }, normalize: normalizedLabel) else { return nil }
+			let traversal = descendantWorld().walk(startingAt: window, maxDepth: 8, maxNodes: 5000, checkFrontier: false, shouldStop: expired)
+			guard !expired() else { return nil }
+			let candidates = traversal.nodes.compactMap { entry -> (AXUIElement, CGRect)? in
+				let candidate = entry.element
+				guard let frame = refindCandidate(snapshot: snapshot, read: { self.lookStringRead(candidate, attribute: $0) }, frame: { self.frameForElement(candidate) }, normalize: normalizedLabel, expired: expired) else { return nil }
 				return (candidate, frame)
 			}
+			guard !expired() else { return nil }
 			return candidates.min { left, right in
 				let leftDistance = hypot(left.1.midX - targetCenter.x, left.1.midY - targetCenter.y)
 				let rightDistance = hypot(right.1.midX - targetCenter.x, right.1.midY - targetCenter.y)
@@ -3605,7 +3652,7 @@ final class Bridge {
 	func actionWorld() -> ActWorld {
 		let scroll = scrollWorld()
 		return ActWorld(
-			lookRecord: lookRecord(for:), cachedElement: refStore.element(for:), refindElement: refindElement(ref:pid:windowId:windowRef:),
+			lookRecord: lookRecord(for:), cachedElement: refStore.element(for:), refindElement: refindElement(ref:pid:windowId:windowRef:deadline:),
 			copyAttribute: copyAttribute(_:attribute:), stringAttribute: stringAttribute(_:attribute:), frame: frameForElement,
 			hasAncestorRole: hasAncestorRole(_:role:), supportsAction: supportsAction(_:action:),
 			performAction: AXUIElementPerformAction, setAttribute: AXUIElementSetAttributeValue,
@@ -3708,7 +3755,10 @@ final class Bridge {
 				resolved = cached
 			} else {
 				refound = true
-				resolved = world.refindElement(ref, pid, record.windowId > 0 ? record.windowId : nil, record.windowRef)
+				resolved = world.refindElement(ref, pid, record.windowId > 0 ? record.windowId : nil, record.windowRef, deadline)
+			}
+			if refound && ProcessInfo.processInfo.systemUptime >= deadline {
+				throw BridgeFailure(message: "Recovery deadline expired", code: "input_deadline_expired")
 			}
 			guard let stored = resolved else {
 				throw BridgeFailure(message: "Element reference is stale", code: "stale_ref")
@@ -3832,7 +3882,8 @@ final class Bridge {
 
 		func refreshElement() -> AXUIElement? {
 			guard let ref = target["ref"] as? String,
-				let refreshed = world.refindElement(ref, pid, record.windowId > 0 ? record.windowId : nil, record.windowRef)
+				let refreshed = world.refindElement(ref, pid, record.windowId > 0 ? record.windowId : nil, record.windowRef, deadline),
+				ProcessInfo.processInfo.systemUptime < deadline
 			else { return nil }
 			element = refreshed
 			performed["refound"] = true
@@ -4384,7 +4435,7 @@ final class Bridge {
 			case .description: return self.stringRead(element, attribute: kAXDescriptionAttribute as CFString)
 			case .value:
 				// A secure field never exposes its value; an unreadable role or subrole cannot rule one out.
-				guard let classification = classifyAXText(read: { self.stringRead(element, attribute: $0) }) else { return .failed }
+				guard let classification = classifyAXText(read: { self.lookStringRead(element, attribute: $0) }) else { return .failed }
 				if classification.secure { return .value("") }
 				return self.stringRead(element, attribute: kAXValueAttribute as CFString)
 			}
@@ -4664,12 +4715,13 @@ final class Bridge {
 	}
 
 	func elementPayload(element: AXUIElement, key: String, score: Double? = nil, source: String? = nil, axVisible: Bool = true) -> [String: Any] {
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
+		let classification = classifyAXText(read: { self.lookStringRead(element, attribute: $0) })
+		let role = classification?.role ?? ""
+		let subrole = classification?.subrole ?? ""
 		let title = stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? ""
 		let description = stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? ""
 		let identifier = stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? ""
-		let value = displayValue(element, role: role, subrole: subrole)
+		let value = classifiedDisplayValue(classification: classification, read: { self.lookStringRead(element, attribute: $0) })
 		let frame = frameForElement(element)
 		let parentFrame = copyAttribute(element, attribute: kAXParentAttribute as CFString).flatMap(asAXElement).flatMap(frameForElement)
 		let centerX = frame.map { $0.midX } ?? 0
@@ -4792,9 +4844,10 @@ final class Bridge {
 			}
 		}
 
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
-		let secure = classifyAXText(read: { self.stringRead(element, attribute: $0) })?.secure ?? true
+		let classification = classifyAXText(read: { self.lookStringRead(element, attribute: $0) })
+		let role = classification?.role ?? ""
+		let subrole = classification?.subrole ?? ""
+		let secure = classification?.secure ?? true
 
 		var settable = DarwinBoolean(false)
 		let settableStatus = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &settable)
@@ -4831,7 +4884,7 @@ final class Bridge {
 		guard let element = refStore.element(for: elementRef) else {
 			throw BridgeFailure(message: "Element reference is no longer valid", code: "element_ref_invalid")
 		}
-		let value = try readClassifiedText(read: { self.stringRead(element, attribute: $0) })
+		let value = try readClassifiedText(read: { self.lookStringRead(element, attribute: $0) })
 		let characters = Array(value)
 		if offset >= characters.count {
 			return ["text": "", "offset": offset, "limit": limit, "totalChars": characters.count, "hasMore": false]
@@ -5168,11 +5221,6 @@ final class Bridge {
 		})?.secure ?? false
 	}
 
-	func displayValue(_ element: AXUIElement, role: String, subrole: String) -> String {
-		guard let classification = classifyAXText(read: { self.stringRead(element, attribute: $0) }), !classification.secure else { return "" }
-		return stringAttribute(element, attribute: kAXValueAttribute as CFString) ?? ""
-	}
-
 	// kAXSheetsAttribute is unsupported (-25205) on recent macOS; sheets are
 	// exposed only as AXSheet-role children. Merge both sources so sheet
 	// discovery works across versions.
@@ -5210,6 +5258,15 @@ final class Bridge {
 	}
 
 	func stringRead(_ element: AXUIElement, attribute: CFString) -> AXStringRead {
+		var value: CFTypeRef?
+		switch axReadEvidence(AXUIElementCopyAttributeValue(element, attribute, &value)) {
+		case .failed: return .failed
+		case .absent: return .absent
+		case .present: return (value as? String).map(AXStringRead.value) ?? .absent
+		}
+	}
+
+	func lookStringRead(_ element: AXUIElement, attribute: CFString) -> AXStringRead {
 		var value: CFTypeRef?
 		let status = AXUIElementCopyAttributeValue(element, attribute, &value)
 		let name = attribute as String
@@ -6033,7 +6090,7 @@ An advertised AX action is a delivery capability, not proof of an application-le
 ## Common interpretation rules
 
 - An empty outline usually indicates missing Accessibility trust, an inaccessible target, or an app that exposes no useful AX hierarchy.
-- `truncated` means the bounded walk did not retrieve the complete descendant tree.
+- `truncated` means the bounded walk did not retrieve the complete descendant tree or the node's own fields could not all be read, even if its children were successfully read as empty.
 - `pictureOnly` means the element came from visual evidence and cannot be targeted by AX ref.
 - A supported action describes what the element reports, not whether the app will honor it.
 - AX frames and Core Graphics windows are paired heuristically; low-confidence pairing must not be treated as exact identity.

@@ -69,7 +69,7 @@ private final class ActFixture {
                 return LookRecord(lookId: id, windowId: 8, windowFrame: self.windowFrame, imageWidth: 300, imageHeight: 200, hasImage: self.hasImage)
             },
             cachedElement: { $0 == "ref" && self.cachedAvailable ? self.element : nil },
-            refindElement: { ref, pid, window, _ in
+            refindElement: { ref, pid, window, _, _ in
                 self.trace.append("refind:\(ref):\(pid):\(window ?? 0)")
                 return self.refind && ref == "ref" ? self.other : nil
             },
