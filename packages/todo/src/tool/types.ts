@@ -103,6 +103,13 @@ export const PLAN_REMINDER_MESSAGE_TYPE = "rpiv-todo-plan-reminder";
  */
 export const HELD_REMINDER_MESSAGE_TYPE = "rpiv-todo-held-reminder";
 
+/**
+ * Same shape for a delegated child session trying to finish with `in_progress` todos: persisted
+ * marker only, expanded by the `context` hook into child-specific instructions for the one
+ * request that follows it.
+ */
+export const CHILD_REMINDER_MESSAGE_TYPE = "rpiv-todo-child-reminder";
+
 /** Hidden settle marker for an open list left unchanged for `staleAfterSettles` settles. */
 export const STALE_REMINDER_MESSAGE_TYPE = "rpiv-todo-stale-reminder";
 
