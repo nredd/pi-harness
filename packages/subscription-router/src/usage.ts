@@ -111,7 +111,10 @@ export interface CreditPool {
 }
 
 /** Normalized quota state for one provider at one point in time. */
+export const READING_FRESHNESS = Symbol.for("pi-subscription-router.reading-freshness");
+
 export interface UsageSnapshot<SpanSource extends UsageSpanSource = CollectedSpanSource> {
+	[READING_FRESHNESS]?: ResetDeadline;
 	provider: string;
 	status: UsageStatus;
 	windows: UsageWindow<SpanSource>[];
@@ -140,20 +143,21 @@ export interface UsageTransport {
 /** Lifetime of the collector registration that produced a decision. */
 export const COLLECTOR_EVIDENCE = Symbol.for("pi-subscription-router.collector-evidence");
 
-const freshness = new WeakMap<UsageSnapshot, ResetDeadline>();
-
 /** Service readings use their elapsed budget; standalone snapshots use their wall timestamp. */
 export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
-	return snapshot.status === "available" && (freshness.get(snapshot)?.(now) ?? snapshot.expiresAt) > now;
+	return snapshot.status === "available" && (snapshot[READING_FRESHNESS]?.(now) ?? snapshot.expiresAt) > now;
 }
 
 /** Projects a known collector reset into the current wall clock for confirmed blocks. */
 export const COLLECTOR_RESET = Symbol.for("pi-subscription-router.collector-reset");
+/** Freshness deadline of no-reset evidence, independent of the resulting backoff. */
+export const COLLECTOR_FRESHNESS = Symbol.for("pi-subscription-router.collector-freshness");
 
 /** Whether a model must not be dispatched on included quota right now, and why. */
 export interface UsageDecision {
 	[COLLECTOR_EVIDENCE]?: AbortSignal;
 	[COLLECTOR_RESET]?: ResetDeadline;
+	[COLLECTOR_FRESHNESS]?: ResetDeadline;
 	block: boolean;
 	message?: string;
 	window?: string;
@@ -231,6 +235,7 @@ export interface UsageGetOptions {
 
 /** Initiation-ordered reads retain local evidence without publishing superseded results. */
 interface UsageRead {
+	order: number;
 	startedAt: number;
 	read: Promise<UsageSnapshot>;
 	snapshot?: UsageSnapshot;
@@ -312,7 +317,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
 		if (!force && cached?.status === "available") {
-			const remaining = (freshness.get(cached) as ResetDeadline)(now) - now;
+			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
 			if (!options.fresh && remaining > 0) return cached;
 			const reusable = options.notBefore === undefined || cached.retrievedAt >= options.notBefore;
 			if (options.fresh && reusable && remaining > CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS) return cached;
@@ -339,6 +344,7 @@ export class UsageService {
 					candidate &&
 					isFreshReading(candidate, this.transport.now()) &&
 					candidate.retrievedAt >= Math.max(refresh.startedAt, options.notBefore ?? refresh.startedAt) &&
+					(this.readOrder.get(candidate) ?? -1) >= refresh.order &&
 					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
 				)
 					fallback = candidate;
@@ -407,7 +413,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		const now = this.transport.now();
-		return (freshness.get(cached) as ResetDeadline)(now) > now
+		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
 			? cached
 			: this.withStale(cached, provider, now, "Cached usage data is stale.");
 	}
@@ -417,7 +423,7 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return;
 		const now = this.transport.now();
-		freshness.get(cached)?.(now);
+		cached[READING_FRESHNESS]?.(now);
 		for (const window of cached.windows) this.resets.get(window)?.(now);
 	}
 
@@ -433,7 +439,7 @@ export class UsageService {
 		const registration = this.evidence.get(snapshot);
 		if (registration?.signal.aborted || snapshot.credits?.unlimited === true) return { block: false };
 		const now = this.transport.now();
-		const freshUntil = freshness.get(snapshot)?.(now) ?? Infinity;
+		const freshUntil = snapshot[READING_FRESHNESS]?.(now) ?? Infinity;
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
@@ -457,6 +463,8 @@ export class UsageService {
 			};
 			if (registration) Object.defineProperty(decision, COLLECTOR_EVIDENCE, { value: registration.signal });
 			if (deadline) Object.defineProperty(decision, COLLECTOR_RESET, { value: deadline });
+			if (resetAt === undefined && snapshot[READING_FRESHNESS])
+				Object.defineProperty(decision, COLLECTOR_FRESHNESS, { value: snapshot[READING_FRESHNESS] });
 			return decision;
 		}
 		return { block: false };
@@ -509,7 +517,7 @@ export class UsageService {
 	private stale(cached: UsageSnapshot, now: number, message: string | undefined): UsageSnapshot {
 		const stale = staleSnapshot(cached, now, message);
 		this.evidence.set(stale, this.evidence.get(cached));
-		freshness.set(stale, freshness.get(cached) as ResetDeadline);
+		Object.defineProperty(stale, READING_FRESHNESS, { value: cached[READING_FRESHNESS] });
 		return stale;
 	}
 
@@ -606,7 +614,7 @@ export class UsageService {
 			.finally(() => {
 				if (this.inFlight.get(provider)?.read === refresh) this.inFlight.delete(provider);
 			});
-		const entry: UsageRead = { startedAt: now, read: refresh };
+		const entry: UsageRead = { order, startedAt: now, read: refresh };
 		if (existing) existing.newer = entry;
 		this.inFlight.set(provider, entry);
 		return entry;
@@ -716,7 +724,9 @@ export class UsageService {
 				expiresAt: now + CACHE_TTL_MS,
 				...reading,
 			};
-			freshness.set(snapshot, anchorElapsed(CACHE_TTL_MS, monotonicAtRead, this.monotonicNow));
+			Object.defineProperty(snapshot, READING_FRESHNESS, {
+				value: anchorElapsed(CACHE_TTL_MS, monotonicAtRead, this.monotonicNow),
+			});
 			return { snapshot, failed: false };
 		} catch (error) {
 			if (isAbortError(error)) return failure(timedOut ? "Usage request timed out." : "Usage request was cancelled.");

@@ -293,7 +293,8 @@ surface-scoped cap is not enforced (fail-open): a 429 against it still falls thr
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
 confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
 and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
-they cannot be revived by a clock rollback. Failed refreshes still make cached usage stale.
+they cannot be revived by a clock rollback. No-reset evidence must still be fresh when its block is recorded;
+its freshness deadline is separate from the new block's backoff. Failed refreshes still make cached usage stale.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or

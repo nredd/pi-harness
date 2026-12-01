@@ -15,6 +15,7 @@ import type { EvidenceDecision } from "./evidence.ts";
 import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
 import {
 	COLLECTOR_EVIDENCE,
+	COLLECTOR_FRESHNESS,
 	COLLECTOR_RESET,
 	isFreshReading,
 	modelMatchesFamily,
@@ -73,6 +74,8 @@ export class ExhaustionTracker {
 		// One clock sample for the check and the write: crossing the deadline between two samples
 		// would otherwise turn a valid deadline into a fresh backoff.
 		const now = this.now();
+		const freshness = decision[COLLECTOR_FRESHNESS];
+		if (freshness && freshness(now) <= now) return undefined;
 		const anchor = decision[COLLECTOR_RESET];
 		const resetAt = anchor?.(now) ?? decision.resetAt;
 		if ((anchor || decision.expiry === "hinted" || decision.expiry === "window-reset") && (resetAt ?? -Infinity) <= now)

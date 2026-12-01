@@ -46,6 +46,36 @@ function jwt(payload: unknown): string {
 }
 
 describe("UsageService", () => {
+	it("shares elapsed freshness with another module instance", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 10 } } }], "token", () => elapsed);
+		const snapshot = await service.get(ctx, "anthropic");
+		vi.resetModules();
+		const other = await import("../src/usage.ts");
+		clock.now += 10 * MINUTE;
+		expect(other.isFreshReading(snapshot, clock.now)).toBe(true);
+		snapshot.credits = { available: true, unlimited: true };
+		expect(scoreQuota(SONNET, snapshot, clock.now, other.isFreshReading(snapshot, clock.now))).toEqual({
+			kind: "unlimited",
+		});
+		expect(scoreQuota(SONNET, snapshot, clock.now).kind).not.toBe("unlimited");
+		elapsed = 5 * MINUTE;
+		expect(other.isFreshReading(snapshot, clock.now)).toBe(false);
+	});
+
+	it("no-reset evidence expires before commit", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
+		const snapshot = await service.get(ctx, "anthropic");
+		const decision = service.decisionFor(SONNET, snapshot);
+		const tracker = new ExhaustionTracker(
+			() => clock.now,
+			() => elapsed,
+		);
+		elapsed = 5 * MINUTE;
+		expect(tracker.record(SONNET, decision)).toBeUndefined();
+		expect(tracker.active()).toEqual([]);
+	});
 	it("expires cached no-reset admission by elapsed time despite wall rollback", async () => {
 		let elapsed = 0;
 		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);

@@ -1,7 +1,7 @@
 /** Pure reset-aware ranking. Eligibility and quota confirmation remain the router's job. */
 import type { Strategy } from "./config.ts";
 import type { ModelRef } from "./model-ref.ts";
-import { isFreshReading, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
 
 /** A score is diagnostic only: it never blocks quota or refreshes usage. */
 export type QuotaScore =
@@ -27,7 +27,7 @@ export function scoreQuota(
 	model: ModelRef,
 	snapshot: UsageSnapshot | undefined,
 	now: number,
-	fresh = snapshot ? isFreshReading(snapshot, now) : false,
+	fresh = snapshot?.status === "available" && snapshot.expiresAt > now,
 ): QuotaScore {
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale") {

@@ -7,6 +7,28 @@ const ctx = {} as never;
 const body = (used: number) => new Response(JSON.stringify({ five_hour: { utilization: used } }));
 
 describe("usage read ownership", () => {
+	it("pre-failure cache is not timeout evidence", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		let calls = 0;
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => (++calls === 1 ? Promise.resolve(body(100)) : new Promise(() => {})),
+			});
+			await service.get(ctx, "anthropic");
+			elapsed = 60_000;
+			wall = T0 - 60_000;
+			const result = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect((await result).status).not.toBe("available");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it.each(["deadline", "timely", "abort", "stopped-abort", "too-old"] as const)(
 		"handles overlapping lookup/fetch at the outer deadline: %s",
 		async (ending) => {
