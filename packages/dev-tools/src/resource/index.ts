@@ -95,7 +95,7 @@ function parseMacAvailable(text: string, total: number): number | null {
 	const headers = text.split("\n").filter((line) => line.startsWith("Mach Virtual Memory Statistics:"));
 	const match =
 		headers.length === 1
-			? /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/.exec(headers[0] ?? "")
+			? /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/.exec(headers.join(""))
 			: null;
 	const pageSize = Number(match?.[1]);
 	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
