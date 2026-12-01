@@ -302,6 +302,32 @@ test("follows exported constants across merged namespace blocks (#1356)", async 
 	expect(await scan(source)).toEqual(["a.test.ts:1:39: bare /a/ in toMatchObject via `expected` at 1:89"]);
 });
 
+test("separates same-named members of unrelated namespaces (#1356)", async () => {
+	const source =
+		"namespace A { export const expected = /x/; } namespace B { export const expected = 'ok'; } namespace A { expect(x).toMatchObject({ expected }); }";
+	expect(await scan(source)).toHaveLength(1);
+});
+
+test("exported import aliases stay in their namespace (#1356)", async () => {
+	const source =
+		"const expected = /x/; namespace N { export import expected = A.value; } expect(x).toMatchObject({ expected });";
+	expect(await scan(source)).toHaveLength(1);
+});
+
+test("destructured parameter writes resolve to their parameter (#1356)", async () => {
+	for (const parameter of ["{ outer }", "[outer]", "{ nested: { outer } }", "[...outer]"]) {
+		const source = `const outer = { m: /x/ }; function f(${parameter}) { outer.m = 'ok'; } expect(x).toMatchObject(outer);`;
+		expect(await scan(source), parameter).toHaveLength(1);
+	}
+});
+
+test("wrapped namespace receivers veto member following (#1356)", async () => {
+	for (const receiver of ["(N)", "N!", "(N as typeof N)", "(N satisfies typeof N)"]) {
+		const source = `namespace N { export const expected = /x/; } ${receiver}.expected.m = 'ok'; namespace N { expect(x).toMatchObject({ expected }); }`;
+		expect(await scan(source), receiver).toEqual([]);
+	}
+});
+
 test("follows exports across nested merged namespaces (#1356)", async () => {
 	const source =
 		"namespace N { export namespace M { export const expected = /a/; } } namespace N { export namespace M { expect(x).toMatchObject({ m: expected }); } }";

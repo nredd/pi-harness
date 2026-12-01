@@ -125,13 +125,15 @@ make help                    # every target
   shadowing can only cause a miss. `let`/`var`/`using`, destructured names, other exported namespace members,
   helper calls, `new RegExp(...)`, imports and `arguments` (implicitly
   bound by every ordinary function) are not followed. Bindings are classified once per file and indexed
-  by scope and name, and writes are sorted per name and binary searched, so many tests reusing one name
-  stay O(n log n). A `const` fixes the binding, not its contents, so it is not followed when its scope
-  holds a write target naming it under ANY binding (`expected.m = ...`, `expected[0] += ...`,
+  by scope and name, and writes are sorted per name and binary searched. Write resolution scans same-name
+  loose bindings per ancestor, and resolved shadowed writes may be rescanned, so the O(n log n) case does
+  not bound every input. A `const` fixes the binding, not its contents, so it is not followed when its scope
+  holds a write target naming it (`expected.m = ...`, `expected[0] += ...`,
   `++`/`--`, `delete`, a `for...in`/`for...of` target, the first argument of
   `Object.assign`/`defineProperty`/`defineProperties`/`fromEntries`); a write outside that scope cannot
-  reach it, so one test writing its own `expected` no longer hides another's. Writes are not resolved
-  to a binding, so a write to a nearer shadowing binding inside the scope still blocks (#1356). Nor is a
+  reach it, so one test writing its own `expected` no longer hides another's. Writes resolved to a nearer
+  lexical binding or parameter, including destructured parameters, do not veto the outer `const`; other
+  unresolved writes remain conservative. Nor is a
   use anywhere inside a `with` statement nested in the chosen `const`'s scope: the object may shadow the
   name in the body, and the object expression itself is skipped too although it is evaluated first
   (conservative, only a miss). Syntactic, so the temporal dead zone is not modeled: a `const` used in a

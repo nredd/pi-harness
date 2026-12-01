@@ -379,11 +379,21 @@ function namesOf(file: SourceFile): FileNames {
 		if (isPropertyAccessExpression(node)) propertyAccesses.add(node.name.text);
 		else if (isElementAccessExpression(node))
 			propertyAccesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
-		if ((isPropertyAccessExpression(node) || isElementAccessExpression(node)) && isIdentifier(node.expression)) {
-			const accesses = namespaceAccesses.get(node.expression.text) ?? new Set<string>();
-			namespaceAccesses.set(node.expression.text, accesses);
-			if (isPropertyAccessExpression(node)) accesses.add(node.name.text);
-			else accesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
+		if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+			let receiver = node.expression;
+			while (
+				isParenthesizedExpression(receiver) ||
+				isAsExpression(receiver) ||
+				isSatisfiesExpression(receiver) ||
+				isNonNullExpression(receiver)
+			)
+				receiver = receiver.expression;
+			if (isIdentifier(receiver)) {
+				const accesses = namespaceAccesses.get(receiver.text) ?? new Set<string>();
+				namespaceAccesses.set(receiver.text, accesses);
+				if (isPropertyAccessExpression(node)) accesses.add(node.name.text);
+				else accesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
+			}
 		}
 		const bound = BINDS.some((binds) => binds(node)) ? (node as Node & { name?: Node }).name : undefined;
 		if (bound !== undefined && isIdentifier(bound)) {
@@ -393,35 +403,30 @@ function namesOf(file: SourceFile): FileNames {
 			}
 			if (isVariableDeclaration(statement) && isVariableDeclarationList(statement.parent))
 				statement = statement.parent.parent;
+			const key = isModuleBlock(statement.parent) ? blockGroups.get(statement.parent) : undefined;
+			const group = key === undefined ? undefined : namespaceGroups.get(key);
+			const exported =
+				((statement as Node & { modifierFlags: number }).modifierFlags & ModifierFlags.Export) !== 0 ||
+				(statement.flags & NodeFlags.Ambient) !== 0;
 			if (
 				(isVariableStatement(statement) ||
 					isFunctionDeclaration(statement) ||
 					isClassDeclaration(statement) ||
 					isEnumDeclaration(statement) ||
-					isModuleDeclaration(statement)) &&
-				isModuleBlock(statement.parent) &&
-				((statement.modifierFlags & ModifierFlags.Export) !== 0 || (statement.flags & NodeFlags.Ambient) !== 0)
-			) {
-				const key = blockGroups.get(statement.parent);
-				const group = key === undefined ? undefined : namespaceGroups.get(key);
-				if (group) append(group.bindings, bound.text, node);
-			}
+					isModuleDeclaration(statement) ||
+					isImportEqualsDeclaration(statement)) &&
+				group &&
+				exported
+			)
+				append(group.bindings, bound.text, node);
 			const exact = lexical(node);
 			if (
 				isVariableDeclaration(node) &&
 				isVariableDeclarationList(node.parent) &&
 				isVariableStatement(node.parent.parent)
 			) {
-				const statement = node.parent.parent;
 				const block = statement.parent;
-				if (
-					isModuleBlock(block) &&
-					isModuleDeclaration(block.parent) &&
-					blockGroups.has(block) &&
-					isIdentifier(block.parent.name) &&
-					((statement.modifierFlags & ModifierFlags.Export) !== 0 || (statement.flags & NodeFlags.Ambient) !== 0)
-				) {
-					const group = namespaceGroups.get(blockGroups.get(block) as string) as { members: Map<string, Lexical[]> };
+				if (group && exported) {
 					append(group.members, bound.text, {
 						declaration: node,
 						scope: block,
@@ -482,9 +487,16 @@ function namesOf(file: SourceFile): FileNames {
 			let dynamic = false;
 			for (let node: Node = write; !isSourceFile(node); node = node.parent) {
 				if (isWithStatement(node)) dynamic = true;
-				const parameters = (loose.get(name) ?? []).filter(
-					({ binding, region }) => region === node && isParameterDeclaration(binding),
-				);
+				const parameters = (loose.get(name) ?? []).filter(({ binding, region }) => {
+					let declaration = binding;
+					while (
+						isBindingElement(declaration) ||
+						isObjectBindingPattern(declaration) ||
+						isArrayBindingPattern(declaration)
+					)
+						declaration = declaration.parent;
+					return region === node && isParameterDeclaration(declaration);
+				});
 				if (!dynamic && parameters.length > 0) {
 					resolvedWrites.set(write, node);
 					break;
@@ -553,7 +565,7 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 					members.length !== 1 ||
 					!member.constant ||
 					member.declaration.initializer === undefined ||
-					others.some(({ binding }) => binding !== member.declaration) ||
+					others.some(({ binding, region }) => binding !== member.declaration && spans(region, use)) ||
 					writes.length > 0 ||
 					accesses?.has(use.text) ||
 					accesses?.has("*") ||
