@@ -312,29 +312,44 @@ describe("row lineage", () => {
 		expect((await viewed()).filter((row) => row.ms === sealed.ms).map((row) => row.output)).toEqual([10, 11]);
 	});
 
-	it("does not use an active anchor when a different active row occupied the sealed origin", async () => {
-		const sealed = { ms: utc("2026-10-05") };
-		const active = { ms: utc("2026-11-02"), input: 200 };
-		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
-		transcript("a.jsonl", "a", [sealed]);
-		clock("2026-11-02");
-		await exportStats(agent, out);
+	it("refuses a conflicting active anchor", async () => {
+		const original = [
+			{ ms: utc("2026-10-05"), input: 100 },
+			{ ms: utc("2026-10-05", 1), input: 101 },
+		];
+		await seal(original);
 		forget("a.jsonl");
-		transcript("b.jsonl", "a", [active, anchor]);
+		const anchor = { ms: utc("2026-11-02"), input: 200 };
+		transcript("b.jsonl", "a", [anchor]);
 		await exportStats(agent, out);
-		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
+		transcript("b.jsonl", "a", [anchor, { ms: utc("2026-10-05", 2), input: 201 }]);
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
-		expect(counted().map((row) => row.input)).toEqual([100, 200]);
-		expect((await viewed()).filter((row) => row.ms < utc("2026-11-01")).map((row) => row.output)).toEqual([10, 10]);
+	});
+
+	it("refuses an active anchor conflicting with a sealed row after fingerprint deduplication", async () => {
+		const original = { ms: utc("2026-10-05"), input: 100 };
+		const conflicting = { ms: utc("2026-10-05", 1), input: 101 };
+		const duplicate = { ms: utc("2026-10-05", 2), input: 300 };
+		transcript("c.jsonl", "c", [duplicate]);
+		await seal([original, conflicting]);
+		forget("a.jsonl");
+		const anchor = { ms: utc("2026-11-02"), input: 200 };
+		transcript("b.jsonl", "a", [duplicate, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...duplicate, input: 301 }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
 	});
 
 	it.each([
-		["2026-11-02", "2026-12-02"],
-		["2026-12-02", "2027-01-02"],
-	])("refuses active origin reuse across rollover from %s to %s", async (published, final) => {
+		{ name: "same month", published: "2026-11-02", occupant: "2026-11-02", final: "2026-11-02" },
+		{ name: "rollover", published: "2026-11-02", occupant: "2026-11-02", final: "2026-12-02" },
+		{ name: "late rollover", published: "2026-12-02", occupant: "2026-12-02", final: "2027-01-02" },
+		{ name: "future occupant", published: "2026-11-02", occupant: "2026-12-02", final: "2026-11-02" },
+	])("refuses origin reuse: $name", async ({ published, occupant, final }) => {
 		const sealed = { ms: utc("2026-10-05") };
-		const active = { ms: utc(published), input: 200 };
+		const active = { ms: utc(occupant), input: 200 };
 		const anchor = { ms: utc(published, 1), input: 300 };
 		transcript("a.jsonl", "a", [sealed]);
 		clock(published);
@@ -344,22 +359,6 @@ describe("row lineage", () => {
 		await exportStats(agent, out);
 		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
 		clock(final);
-		await exportStats(agent, out);
-		expect(retired()).toEqual([]);
-		expect(counted().map((row) => row.input)).toEqual([100, 200]);
-	});
-
-	it("refuses a future-dated conflicting occupant", async () => {
-		const original = { ms: utc("2026-10-05") };
-		const future = { ms: utc("2026-12-02"), input: 200 };
-		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
-		transcript("a.jsonl", "a", [original]);
-		clock("2026-11-02");
-		await exportStats(agent, out);
-		forget("a.jsonl");
-		transcript("b.jsonl", "a", [future, anchor]);
-		await exportStats(agent, out);
-		transcript("b.jsonl", "a", [{ ...future, ms: utc("2026-10-06") }, anchor]);
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
 		expect(counted().map((row) => row.input)).toEqual([100, 200]);

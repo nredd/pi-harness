@@ -1268,11 +1268,17 @@ function lineageAnchors(
 					positions.set(key, ids);
 				}
 			}
+		}
+	}
+	for (const shard of previous) {
+		for (const e of shard.events) {
 			const kept = scanned.get(e.id);
 			if (
 				previousActiveMonth !== undefined &&
 				shard.month <= previousActiveMonth &&
 				typeof e.origin === "number" &&
+				positions.get(positionKey(e.sessionId, e.origin))?.size === 1 &&
+				positions.get(positionKey(e.sessionId, e.origin))?.has(e.id) &&
 				kept?.sessionId === e.sessionId &&
 				kept.origin === e.origin
 			)
