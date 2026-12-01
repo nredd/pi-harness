@@ -4,12 +4,15 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
-import type { KitConfig } from "../config.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import {
 	acknowledge,
 	decide,
+	eventId,
+	humanInput,
 	materialEvent,
+	RECONCILIATIONS,
+	type Reconciliation,
 	reconcile,
 	recordDecision,
 	startAssignment,
@@ -21,16 +24,22 @@ import {
 const TOOL = "orchestrator_checkpoint";
 const WAKE_MS = 4_000;
 
-export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = realClock): void {
+export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
 	let state: WatchdogState | undefined;
 	let timer: TimerHandle | undefined;
 	let context: ExtensionContext | undefined;
 	let detach: (() => void)[] = [];
 	let pendingInvocation: string | undefined;
+	let inputSeq = 0;
 	const clear = (): void => {
 		timer?.cancel();
 		timer = undefined;
+	};
+	/** Cancel wakes and hold the assignment until the owner explicitly resumes. */
+	const suspendWakes = (): void => {
+		clear();
+		if (state) state = suspend(state);
 	};
 	const disarm = (): void => {
 		clear();
@@ -65,7 +74,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 			);
 		}, WAKE_MS);
 	};
-	const event = (id: string): void => {
+	const noteMaterialEvent = (id: string): void => {
 		if (!state) return;
 		const next = materialEvent(state, id);
 		if (next !== state) {
@@ -79,15 +88,17 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				pi.events.on(kind, (raw) => {
 					const data = raw as { id?: unknown; settleSeq?: unknown; wakesParent?: unknown } | null;
 					if (typeof data?.id !== "string" || data.wakesParent !== true || typeof data.settleSeq !== "number") return;
-					event(`agent:${data.id}:${data.settleSeq}`);
+					noteMaterialEvent(eventId.agent(data.id, data.settleSeq));
 				}),
 			);
 		}
+		// A parked quota only defers wakes (see `eligible`); re-arm once the park may have cleared.
+		detach.push(pi.events.on("subagents:scheduled", () => wake()));
 		detach.push(
 			pi.events.on("session-kit:monitor:stopped", (raw) => {
 				const data = raw as { id?: unknown; sessionId?: unknown } | null;
 				if (typeof data?.id !== "string" || data.sessionId !== context?.sessionManager.getSessionId()) return;
-				event(`monitor:stop:${data.id}`);
+				noteMaterialEvent(eventId.monitorStop(data.id));
 			}),
 		);
 	};
@@ -109,7 +120,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		if (isChildSession(pi) || input.source === "extension") return;
 		context = ctx;
 		clear();
-		if (state) state = suspend(state);
+		if (state) state = humanInput(state, eventId.input(++inputSeq));
 		pendingInvocation =
 			(ctx.mode === "tui" || ctx.mode === "rpc") &&
 			/^\/orchestrator(?:\s|$)/.test(input.text) &&
@@ -171,18 +182,14 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 		};
 		if (msg.customType === "session-kit:monitor" && msg.details && typeof msg.details.id === "string") {
 			if (msg.details.status === "running")
-				event(`monitor:match:${msg.details.id}:${msg.details.firstLine}:${msg.details.lastLine}`);
-			else event(`monitor:stop:${msg.details.id}`);
+				noteMaterialEvent(eventId.monitorMatch(msg.details.id, msg.details.firstLine, msg.details.lastLine));
+			else noteMaterialEvent(eventId.monitorStop(msg.details.id));
 		}
 	});
-	watchQuota(pi, () => {
-		clear();
-		if (state) state = suspend(state);
-	});
-	watchStops(pi, () => {
-		clear();
-		if (state) state = suspend(state);
-	});
+	// Quota parking only cancels the pending wake: `eligible` blocks nudges while parked and the
+	// assignment stays active, so it recovers without an explicit resume.
+	watchQuota(pi, clear);
+	watchStops(pi, suspendWakes);
 	registerParentTool(pi, {
 		name: TOOL,
 		label: "Orchestrator Checkpoint",
@@ -194,12 +201,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 				action: Type.Literal("reconcile"),
 				assignment: Type.String(),
 				epoch: Type.Integer({ minimum: 0 }),
-				result: Type.Union([
-					Type.Literal("actionable"),
-					Type.Literal("owner_wait"),
-					Type.Literal("external_wait"),
-					Type.Literal("complete"),
-				]),
+				result: Type.Unsafe<Reconciliation>({ type: "string", enum: [...RECONCILIATIONS] }),
 			}),
 		]),
 		async execute(_id, params) {
@@ -239,7 +241,7 @@ export function register(pi: ExtensionAPI, _config: KitConfig, clock: Clock = re
 			}
 			if (args.trim() === "resume") {
 				if (!eligible(ctx) || state.status === "stopped") return ctx.ui.notify("cannot resume watchdog", "error");
-				state = acknowledge(state, state.assignment);
+				state = acknowledge(state);
 				wake();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}

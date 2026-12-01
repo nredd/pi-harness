@@ -76,7 +76,7 @@ const MODULES: Record<Feature, Register> = {
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
 	unavailableToolHint: registerUnavailableToolHint,
-	watchdog: (pi, config, options) => registerWatchdog(pi, config, options.clock),
+	watchdog: (pi, _config, options) => registerWatchdog(pi, options.clock),
 };
 
 /** Create the real kit without requiring a machine-local agent configuration. */

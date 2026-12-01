@@ -93,19 +93,24 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Orchestrator watchdog
 
-A raw root `/orchestrator <scope>` arms a session-local watchdog. At a completed yield it asks the
-root to reconcile an unchecked epoch, or one reported as actionable. The root calls
-`orchestrator_checkpoint({action: "status"})`, then `reconcile` with the returned `assignment` and
-`epoch` and one of `actionable`, `owner_wait`, `external_wait`, or `complete`. Wait receipts stay
-quiet; complete disarms. Worker completions and monitor events advance the epoch, with duplicate
-identities ignored. One nudge per epoch is followed by a visible stall rather than repeated turns;
-new events do not clear a stall without an explicit resume.
-This is a self-report, not a readiness, authority, dispatch or merge decision.
+A raw root `/orchestrator <scope>` arms a session-local watchdog, but only in `tui` or `rpc` mode and only
+when a prompt template named `orchestrator` exists. Print and JSON modes, child sessions and unknown commands
+are never armed. At a completed yield it asks the root to reconcile when something material changed since
+the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
+material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
+then `reconcile` with the returned `assignment` and `epoch` and one of `actionable`, `owner_wait`,
+`external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
+events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
+receipt and gives the next yield a fresh nudge. One nudge per epoch is followed by a visible stall rather than
+repeated turns; new events do not clear a stall without an explicit resume, except human input, which does.
+`actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
+watchdog reads no structured queue state.
 
-Human input suspends automatic wakes; `/orchestrator-watchdog resume` explicitly resumes and
-`/orchestrator-watchdog stop` disarms. Plan mode and parked quota prevent wakes; provider errors
-and aborts suspend. State is in-process only and is discarded on session switch, reload or shutdown.
-Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
+Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
+watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
+Plan mode and parked quota defer wakes without suspending: the assignment stays active and wakes are
+re-armed when the quota park clears. State is in-process only and is discarded on session switch, reload or
+shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
 the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 
 ## Goal and loop

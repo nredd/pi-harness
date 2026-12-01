@@ -7,21 +7,21 @@ import {
 	createTestUiContext,
 	fauxAssistantMessage,
 	fauxToolCall,
-	getMessageText,
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { createSessionKit } from "../src/index.ts";
 import { PLAN_STATE_ENTRY } from "../src/shared.ts";
 import { configFor, spoken } from "./fixtures/session.ts";
+import { advance, type Notify, notifyMock, reconcileTurn } from "./fixtures/watchdog.ts";
 
 describe("watchdog runtime", () => {
 	let cleanup: (() => void) | undefined;
 	let h: Harness | undefined;
 	let events: ExtensionAPI["events"];
 	let extensionApi: ExtensionAPI;
-	let notify: ReturnType<typeof vi.fn<(message: string, type?: "error" | "info" | "warning") => void>>;
+	let notify: Notify;
 	let clock: FakeClock;
 
 	async function start(
@@ -29,7 +29,7 @@ describe("watchdog runtime", () => {
 	): Promise<Harness> {
 		const { template = true, sessionName, mode = "rpc", useRealClock = false } = options;
 		clock = new FakeClock();
-		notify = vi.fn<(message: string, type?: "error" | "info" | "warning") => void>();
+		notify = notifyMock();
 		const root = makeTestTempDir("watchdog-runtime-", (fn) => {
 			cleanup = fn;
 		});
@@ -67,30 +67,7 @@ describe("watchdog runtime", () => {
 		return h;
 	}
 
-	async function advance(ms = 4_000): Promise<void> {
-		clock.advance(ms);
-		for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve));
-		await h?.session.waitForIdle();
-	}
-
-	function reconcileTurn(result: "actionable" | "owner_wait" | "external_wait" | "complete") {
-		return [
-			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
-			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
-				const message = ctx.messages
-					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
-					.at(-1);
-				const { assignment, epoch } = JSON.parse(getMessageText(message as never)) as {
-					assignment: string;
-					epoch: number;
-				};
-				return fauxAssistantMessage(
-					[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result })],
-					{ stopReason: "toolUse" },
-				);
-			},
-		];
-	}
+	const advanceBy = (ms?: number) => advance(h, clock, ms);
 
 	afterEach(async () => {
 		await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
@@ -102,10 +79,11 @@ describe("watchdog runtime", () => {
 
 	it("arms only a real expanded template, including zero arguments", async () => {
 		const session = await start({ useRealClock: true });
-		session.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("nudge")]);
+		session.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("unexpected nudge")]);
 		await session.session.prompt("/orchestrator");
-		expect(spoken(session)).toEqual(["first", "nudge"]);
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("orchestrator watchdog stalled"), "warning");
+		// A genuine wait with no material event stays quiet even before any self-report.
+		expect(spoken(session)).toEqual(["first"]);
+		expect(notify).not.toHaveBeenCalled();
 	});
 
 	it("does not arm an unknown command or non-interactive mode", async () => {
@@ -142,7 +120,7 @@ describe("watchdog runtime", () => {
 		await session.session.prompt("/orchestrator queue");
 		events.emit("session-kit:monitor:stopped", { id: "foreign", sessionId: "different" });
 		events.emit("subagents:completed", { id: "fg", wakesParent: false, settleSeq: 1 });
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting"]);
 		events.emit("subagents:created", { id: "running", wakesParent: true });
 		const completion = { id: "finished", wakesParent: true, settleSeq: 42, status: "done" };
@@ -150,13 +128,13 @@ describe("watchdog runtime", () => {
 		events.emit("subagents:completed", completion);
 		// Second distinct event before timer fires coalesces onto the pending wake timer.
 		events.emit("subagents:completed", { id: "second", wakesParent: true, settleSeq: 43, status: "done" });
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "checked"]);
 		// Same-session monitor stop event wakes once.
 		events.emit("session-kit:monitor:stopped", { id: "local-mon", sessionId: session.sessionManager.getSessionId() });
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "checked", "monitor stopped"]);
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toHaveLength(3);
 	});
 
@@ -189,7 +167,7 @@ describe("watchdog runtime", () => {
 				details: { id: "m1", firstLine: 1, lastLine: 2, status: "running" },
 			},
 		} as never);
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "after match"]);
 
 		// Monitor exit message advances the epoch; root reconciles complete and disarms.
@@ -204,7 +182,7 @@ describe("watchdog runtime", () => {
 				details: { id: "m1", firstLine: 3, lastLine: 3, status: "exited" },
 			},
 		} as never);
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "after match", "done"]);
 
 		// Completed assignment cannot be resumed.
@@ -241,55 +219,84 @@ describe("watchdog runtime", () => {
 
 		await session.session.prompt("/orchestrator-watchdog resume");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog resumed", "info");
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["actionable yield", "ignored nudge", "resumed"]);
 
 		await session.session.prompt("/orchestrator-watchdog stop");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog stopped", "info");
 	});
 
-	it("suspends on human input, quota parking, provider error, and blocks resume in plan mode", async () => {
+	it("keeps the assignment active across human input and quota parking", async () => {
 		const session = await start();
 		session.setResponses([
 			...reconcileTurn("owner_wait"),
 			fauxAssistantMessage("waiting"),
 			fauxAssistantMessage("human reply"),
-			fauxAssistantMessage("after resume"),
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("rechecked"),
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("after unpark"),
 		]);
 		await session.session.prompt("/orchestrator queue");
 
-		// Human input suspends automatic wakes.
+		// Human input is a material event: the watchdog stays active and the next yield is evaluated.
 		await session.session.prompt("check something else");
+		expect(spoken(session)).toEqual(["waiting", "human reply", "rechecked"]);
 		await session.session.prompt("/orchestrator-watchdog");
-		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: suspended, epoch 0", "info");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 1", "info");
 
-		// Quota parking blocks resume until cleared.
+		// Quota parking defers wakes but does not suspend the assignment.
 		events.emit("subagents:scheduled", {
 			type: "added",
 			job: { id: "q1", quotaParked: true, enabled: true, lastStatus: "pending" },
 		});
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		expect(spoken(session)).toHaveLength(3);
+		await session.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 2", "info");
 		await session.session.prompt("/orchestrator-watchdog resume");
 		expect(notify).toHaveBeenLastCalledWith("cannot resume watchdog", "error");
 
-		// Clear quota, enter plan mode: still cannot resume.
+		// Unparking restores the wake without an explicit resume.
 		events.emit("subagents:scheduled", { type: "removed", jobId: "q1" });
+		await advanceBy();
+		expect(spoken(session)).toEqual(["waiting", "human reply", "rechecked", "after unpark"]);
+	});
+
+	it("blocks resume in plan mode and suspends on a provider error until explicit resume", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("waiting"),
+			fauxAssistantMessage("provider failed", { stopReason: "error", errorMessage: "boom" }),
+		]);
+		await session.session.prompt("/orchestrator queue");
+
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
 		await session.session.prompt("/orchestrator-watchdog resume");
 		expect(notify).toHaveBeenLastCalledWith("cannot resume watchdog", "error");
-
-		// Exit plan mode and resume.
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
-		await session.session.prompt("/orchestrator-watchdog resume");
-		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog resumed", "info");
-		await advance();
-		expect(spoken(session)).toEqual(["waiting", "human reply"]);
 
-		// Provider error suspends active assignment.
-		session.setResponses([fauxAssistantMessage("provider failed", { stopReason: "error", errorMessage: "boom" })]);
 		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
-		await advance();
+		await advanceBy();
 		await session.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: suspended, epoch 1", "info");
+		await session.session.prompt("/orchestrator-watchdog resume");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog resumed", "info");
+	});
+
+	it("stays quiet after resuming an assignment that never saw a material change", async () => {
+		const session = await start();
+		session.setResponses([
+			fauxAssistantMessage("provider failed", { stopReason: "error", errorMessage: "boom" }),
+			fauxAssistantMessage("unexpected nudge"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		await session.session.prompt("/orchestrator-watchdog resume");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog resumed", "info");
+		await advanceBy();
+		expect(spoken(session)).toEqual(["provider failed"]);
 	});
 
 	it("rejects checkpoint calls without an active assignment or with stale/suspended state", async () => {
@@ -330,7 +337,7 @@ describe("watchdog runtime", () => {
 		// Arm timer via material event, then enter plan mode before timer fires so wake() skips.
 		events.emit("subagents:completed", { id: "w2", wakesParent: true, settleSeq: 2 });
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
-		await advance();
+		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting"]);
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
 
