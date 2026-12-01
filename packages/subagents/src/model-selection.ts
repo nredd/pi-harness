@@ -311,13 +311,14 @@ export async function admitModelSelection(
 	events: AdmissionEvents,
 	clock: Clock = realClock,
 	signal?: AbortSignal,
+	refresh = false,
 ): Promise<QuotaBlock | undefined> {
 	if (!selection.tierBinding || selection.tierAdmitted)
 		return selection.tier?.kind === "exhausted" ? selection.tier.block : undefined;
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
 		registry,
 		binding: selection.tierBinding,
-		admit: (ref) => admissionOutcome(events, ref, undefined, clock, signal),
+		admit: (ref) => admissionOutcome(events, ref, undefined, clock, signal, refresh),
 	});
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;

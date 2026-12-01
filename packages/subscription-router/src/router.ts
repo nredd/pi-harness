@@ -165,6 +165,12 @@ export interface Admission {
 	/** Earliest known reset when refused. */
 	resetAt?: number;
 	/**
+	 * Relative wait budget in milliseconds until `resetAt`, attached by the
+	 * `router:rpc:admit` RPC handler so callers can arm live timers against
+	 * elapsed time instead of wall-clock subtraction.
+	 */
+	waitMs?: number;
+	/**
 	 * When refused: true if the caller may park the dispatch until `resetAt`
 	 * (the profile's `exhaustionPolicy` is "wait", a reset is known, and it is
 	 * within `maxWaitMinutes`). False means fail now.

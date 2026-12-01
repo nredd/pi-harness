@@ -30,7 +30,9 @@ import {
 	mayPark,
 	modelRef,
 	PARKED_RESUME_DELAY_MS,
+	parkWaitMs,
 	QUOTA_RESTART_GRACE_MS,
+	type QuotaBlock,
 } from "./quota-admission.ts";
 import { type FireSlot, foreignOwnerLive, LEASE_MS, LEASE_RENEW_MS, type ScheduleStore } from "./schedule-store.ts";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.ts";
@@ -57,6 +59,8 @@ export interface NewJobInput {
 	isolation?: IsolationMode;
 	/** Set by quota admission; see `ScheduledSubagent.quotaParked`. */
 	quotaParked?: boolean;
+	/** Ephemeral relative wait budget (ms) for arming a live quota-park timer against elapsed time. */
+	quotaWaitMs?: number;
 }
 
 /** The first interval slot after `now` on the `anchor + k * intervalMs` grid; never slot 0, whatever the clock. */
@@ -179,7 +183,7 @@ export class SubagentScheduler {
 		this.store = store;
 
 		for (const job of store.list()) {
-			if (job.enabled) this.scheduleJob(job);
+			if (job.enabled) this.scheduleJob(job, { restored: true });
 			this.reapOrphan(store, { ...job, ...store.get(job.id) });
 		}
 	}
@@ -279,7 +283,7 @@ export class SubagentScheduler {
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
-		this.scheduleJob(job); // buildJob always creates an enabled job
+		this.scheduleJob(job, input.quotaWaitMs !== undefined ? { waitMs: input.quotaWaitMs } : undefined); // buildJob always creates an enabled job
 		this.emit({ type: "added", job });
 		return job;
 	}
@@ -294,7 +298,11 @@ export class SubagentScheduler {
 	}
 
 	/** Toggle / mutate a job. Re-arms based on the new `enabled` state. */
-	updateJob(id: string, patch: Partial<ScheduledSubagent>): ScheduledSubagent | undefined {
+	updateJob(
+		id: string,
+		patch: Partial<ScheduledSubagent>,
+		options?: { waitMs?: number },
+	): ScheduledSubagent | undefined {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
 		const updated = store.update(id, (job) =>
@@ -302,7 +310,7 @@ export class SubagentScheduler {
 		);
 		if (!updated) return undefined;
 		this.unscheduleJob(id);
-		if (updated.enabled) this.scheduleJob(updated);
+		if (updated.enabled) this.scheduleJob(updated, options);
 		this.emit({ type: "updated", job: updated });
 		return updated;
 	}
@@ -346,7 +354,7 @@ export class SubagentScheduler {
 
 	// ── Scheduling primitives ────────────────────────────────────────────
 
-	private scheduleJob(job: ScheduledSubagent): void {
+	private scheduleJob(job: ScheduledSubagent, options?: { restored?: boolean; waitMs?: number }): void {
 		const store = this.requireStore();
 		if (this.pastDeadline(job)) {
 			this.expireJob(job);
@@ -358,25 +366,35 @@ export class SubagentScheduler {
 				this.intervals.set(job.id, this.armInterval(job, job.intervalMs));
 			} else if (job.scheduleType === "once") {
 				const target = new Date(job.schedule).getTime();
-				let delay = target - this.clock.now();
-				// A quota-parked job whose reset passed while pi was closed still owes a
-				// dispatch: re-admit it shortly after start instead of erroring it.
-				if (delay <= 0 && job.quotaParked) delay = PARKED_RESUME_DELAY_MS;
-				if (delay > 0) {
-					const t = this.clock.setTimeout(() => {
-						this.executeJob(job.id, { at: target, schedule: job.schedule });
-						// Auto-disable one-shots after they fire (mirrors pi-cron-schedule)
-						// Unless another process re-parked or edited the job meanwhile: this timer is stale.
-						store.update(job.id, (fresh) => (fresh.schedule === job.schedule ? { enabled: false } : {}));
-						const updated = store.get(job.id);
-						if (updated) this.emit({ type: "updated", job: updated });
-					}, delay);
-					this.intervals.set(job.id, t);
+				const fire = (refresh: boolean): void => {
+					this.executeJob(job.id, { at: target, schedule: job.schedule }, refresh);
+					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule)
+					// Unless another process re-parked or edited the job meanwhile: this timer is stale.
+					store.update(job.id, (fresh) => (fresh.schedule === job.schedule ? { enabled: false } : {}));
+					const updated = store.get(job.id);
+					if (updated) this.emit({ type: "updated", job: updated });
+				};
+				if (job.quotaParked && options?.restored) {
+					// A persisted quota park cannot trust its wall-clock timestamp after restart:
+					// a rollback could inflate the wait, and firing before quota warm-up can fail open.
+					// Revalidate with the router after the warm-up delay before dispatching or re-parking.
+					this.intervals.set(
+						job.id,
+						this.armRelative(PARKED_RESUME_DELAY_MS, () => fire(true)),
+					);
 				} else {
-					// Past timestamp — disable, mark error, never fire
-					this.scheduled.delete(job.id);
-					store.update(job.id, { enabled: false, lastStatus: "error" });
-					this.emit({ type: "error", jobId: job.id, error: `Scheduled time ${job.schedule} is in the past` });
+					const delay = job.quotaParked && options?.waitMs !== undefined ? options.waitMs : target - this.clock.now();
+					if (delay > 0) {
+						this.intervals.set(
+							job.id,
+							this.armRelative(delay, () => fire(false)),
+						);
+					} else {
+						// Past timestamp — disable, mark error, never fire
+						this.scheduled.delete(job.id);
+						store.update(job.id, { enabled: false, lastStatus: "error" });
+						this.emit({ type: "error", jobId: job.id, error: `Scheduled time ${job.schedule} is in the past` });
+					}
 				}
 			} else {
 				// Pattern only: no croner timer, so the tick a callback fires for is the one we armed.
@@ -391,6 +409,31 @@ export class SubagentScheduler {
 			this.scheduled.delete(job.id);
 			this.emit({ type: "error", jobId: job.id, error: err instanceof Error ? err.message : String(err) });
 		}
+	}
+
+	/**
+	 * Arm a one-shot timer for `delayMs` of elapsed time, stepping in `MAX_TIMER_MS`
+	 * chunks without re-reading wall time so a clock rollback cannot extend the wait.
+	 */
+	private armRelative(delayMs: number, onFire: () => void): TimerHandle {
+		let remaining = delayMs;
+		let current!: TimerHandle;
+		const arm = (): void => {
+			const step = Math.min(remaining, MAX_TIMER_MS);
+			const monotonic = this.clock.monotonicNow;
+			const startedAt = monotonic ? monotonic() : undefined;
+			current = this.clock.setTimeout(() => {
+				const elapsed = monotonic ? Math.max(step, Math.floor(monotonic() - (startedAt as number))) : step;
+				remaining -= elapsed;
+				if (remaining > 0) {
+					arm();
+					return;
+				}
+				onFire();
+			}, step);
+		};
+		arm();
+		return { cancel: () => current.cancel() };
 	}
 
 	/**
@@ -499,7 +542,7 @@ export class SubagentScheduler {
 	 * queue), persist completion. Fire-and-forget: the timer tick returns
 	 * immediately so other jobs keep firing.
 	 */
-	private executeJob(id: string, slot: FireSlot): void {
+	private executeJob(id: string, slot: FireSlot, refresh = false): void {
 		const store = this.store;
 		const pi = this.pi;
 		const ctx = this.ctx;
@@ -538,7 +581,7 @@ export class SubagentScheduler {
 			return;
 		}
 		if (!selection) return;
-		this.dispatchFire({ store, pi, ctx, manager }, id, job, scheduled, token, prior, selection);
+		this.dispatchFire({ store, pi, ctx, manager }, id, job, scheduled, token, prior, selection, refresh);
 	}
 
 	/**
@@ -584,6 +627,7 @@ export class SubagentScheduler {
 		token: string,
 		prior: ScheduledSubagent["lastStatus"],
 		selection: ModelSelection,
+		refresh: boolean,
 	): void {
 		// A quota-parked job re-asks the router before starting: the window it
 		// waited for may have refilled while another is still exhausted.
@@ -610,8 +654,8 @@ export class SubagentScheduler {
 				{ once: true },
 			);
 			const admission = selection.tierBinding
-				? admitModelSelection(selection, ctx.modelRegistry, pi.events, this.clock, controller.signal)
-				: checkAdmission(pi.events, modelRef(admissionModel), undefined, this.clock, controller.signal);
+				? admitModelSelection(selection, ctx.modelRegistry, pi.events, this.clock, controller.signal, refresh)
+				: checkAdmission(pi.events, modelRef(admissionModel), undefined, this.clock, controller.signal, refresh);
 			const settle = (): void => {
 				if (this.pendingRuns.get(id)?.token === controller) this.pendingRuns.delete(id);
 			};
@@ -621,8 +665,8 @@ export class SubagentScheduler {
 					settle();
 					if (!block) {
 						this.spawnJob({ store, pi, ctx, manager }, id, selection, token);
-					} else if (mayPark(block) && block.resetAt > this.clock.now()) {
-						this.repark(id, block.resetAt);
+					} else if (mayPark(block) && parkWaitMs(block, this.clock.now()) > 0) {
+						this.repark(store, id, block, token);
 					} else {
 						// Refused and it cannot wait (`wait: false`, no reset, or a reset
 						// already past): only an explicit admission may spawn, so persist the
@@ -651,13 +695,21 @@ export class SubagentScheduler {
 	 * A job removed while admission was pending stays removed: `updateJob` is a
 	 * no-op for an unknown id.
 	 */
-	private repark(id: string, resetAt: number): void {
-		this.updateJob(id, {
-			enabled: true,
-			schedule: new Date(resetAt + QUOTA_RESTART_GRACE_MS).toISOString(),
-			lastStatus: undefined,
-			quotaParked: true,
-		});
+	private repark(store: ScheduleStore, id: string, block: QuotaBlock & { resetAt: number }, token: string): void {
+		const waitMs = parkWaitMs(block, this.clock.now()) + QUOTA_RESTART_GRACE_MS;
+		releaseFire(store, id, token);
+		this.updateJob(
+			id,
+			{
+				enabled: true,
+				schedule: new Date(block.resetAt + QUOTA_RESTART_GRACE_MS).toISOString(),
+				lastStatus: undefined,
+				lastSlot: undefined,
+				runOwner: undefined,
+				quotaParked: true,
+			},
+			{ waitMs },
+		);
 	}
 
 	/** Spawn a fired job (bypassing the concurrency queue) and persist its outcome. */

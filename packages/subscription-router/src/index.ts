@@ -31,7 +31,7 @@ import {
 } from "./config.ts";
 import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
 import { ExhaustionTracker } from "./exhaustion.ts";
-import { refKey } from "./model-ref.ts";
+import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { SettleRecovery } from "./recovery.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
@@ -230,6 +230,21 @@ function sessionProviders(
 function usageGuidance(selectedTools: readonly string[]): string[] {
 	const reachable = selectedTools.includes("subscription_usage") || selectedTools.includes("search_tools");
 	return reachable ? [USAGE_GUIDANCE, USAGE_TOOL_GUIDANCE] : [USAGE_GUIDANCE];
+}
+
+/** Collected providers that can affect admission for `ref` ("provider/id" or "router/<profile>"). */
+function admitProviders(
+	ref: string,
+	profiles: ReadonlyMap<string, Profile>,
+	declarations: Readonly<Record<string, ProviderConfig>>,
+): string[] {
+	const parsed = parseRef(ref);
+	if (!parsed) return [];
+	const raw =
+		parsed.provider === ROUTER_PROVIDER
+			? (profiles.get(parsed.id)?.chain.map((entry) => entry.provider) ?? [])
+			: [parsed.provider];
+	return [...new Set(raw)].filter((provider) => collectorFor(collectorIdFor(provider, declarations)) !== undefined);
 }
 
 /** Warm cold usage caches in the background; never awaited on the hot path. */
@@ -554,12 +569,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 		});
 
-		// `{ model: "provider/id" }` -> `Admission`. Before the first session_start
-		// there is no context to read usage through, so everything is admitted.
-		handleRpc(pi, RPC_ADMIT, (params) => {
+		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
+		// session_start there is no context to read usage through, so everything is admitted.
+		handleRpc(pi, RPC_ADMIT, async (params) => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
-			return ctx ? router.admit(ref, profileById, routeEnv(ctx, usage, confirmation)) : { ok: true };
+			if (!ctx) return { ok: true };
+			if (params.refresh === true) {
+				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
+			}
+			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));
+			if (admission.ok || admission.resetAt === undefined) return admission;
+			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});
 
 		const rpcProviders = () => [...new Set([...collectedProviders(), ...Object.keys(declarations)])];

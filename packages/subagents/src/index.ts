@@ -180,7 +180,14 @@ import {
 } from "./package-resources.ts";
 import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planningNow } from "./plan-mode-children.ts";
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
-import { checkAdmission, describeBlock, mayPark, modelRef, QUOTA_RESTART_GRACE_MS } from "./quota-admission.ts";
+import {
+	checkAdmission,
+	describeBlock,
+	mayPark,
+	modelRef,
+	parkWaitMs,
+	QUOTA_RESTART_GRACE_MS,
+} from "./quota-admission.ts";
 import { savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
 import { SubagentScheduler } from "./schedule.ts";
@@ -3047,14 +3054,16 @@ Terse command-style prompts produce shallow, generic work.
 					: undefined;
 			if (quotaBlock) {
 				// A parked job is a scheduled job, which has no `cwd` to carry.
+				const waitMs = mayPark(quotaBlock) ? parkWaitMs(quotaBlock, clock.now()) : undefined;
 				const canPark =
 					runInBackground &&
 					!inheritContext &&
 					cwd === undefined &&
-					mayPark(quotaBlock) &&
+					waitMs !== undefined &&
+					waitMs > 0 &&
 					isSchedulingEnabled() &&
 					scheduler.isActive();
-				if (!canPark || !mayPark(quotaBlock)) {
+				if (!canPark) {
 					throw new Error(
 						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
 					);
@@ -3063,7 +3072,7 @@ Terse command-style prompts produce shallow, generic work.
 				const job = scheduler.addJob({
 					name: `${params.description} (quota ${nanoid(4)})`,
 					description: params.description as string,
-					schedule: new Date(quotaBlock.resetAt + QUOTA_RESTART_GRACE_MS).toISOString(),
+					schedule: new Date((quotaBlock.resetAt as number) + QUOTA_RESTART_GRACE_MS).toISOString(),
 					subagent_type: requestedType,
 					prompt: params.prompt as string,
 					// Keep the request, not today's configured/parent pick. Fire-time
@@ -3074,6 +3083,7 @@ Terse command-style prompts produce shallow, generic work.
 					isolated,
 					isolation,
 					quotaParked: true,
+					quotaWaitMs: (waitMs as number) + QUOTA_RESTART_GRACE_MS,
 				});
 				return textResult(
 					`${fallbackNoteFor(undefined)}${describeBlock(quotaBlock)} Queued "${job.name}" (id: ${job.id}) to start at ` +

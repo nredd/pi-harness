@@ -785,6 +785,92 @@ describe("router usage RPC", () => {
 		});
 	});
 
+	it("returns relative waitMs on admission refusals and warms collected providers when refresh is true", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const profile: Profile = {
+			id: "default",
+			name: "Default",
+			chain: [
+				{ provider: "anthropic", id: "sonnet" },
+				{ provider: "local", id: "uncollected" },
+			],
+		};
+		const resetAt = T0 + 10 * MINUTE;
+		const cold = await harness(false, [profile]);
+		cold.fetch.mockImplementation(
+			async () =>
+				new Response(JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(resetAt).toISOString() } })),
+		);
+		const ctx = {
+			scopedModels: [],
+			ui: { notify: vi.fn() },
+			modelRegistry: {
+				find: (provider: string, id: string) => (provider === "anthropic" ? { provider, id } : undefined),
+				hasConfiguredAuth: () => true,
+			},
+		} as unknown as ExtensionContext;
+		cold.handlers.get("session_start")?.({}, ctx);
+		// Let session_start warm-up settle, then clear cache so we can prove refresh: true warms before deciding.
+		await vi.waitFor(() => expect(cold.fetch).toHaveBeenCalledTimes(1));
+		vi.setSystemTime(T0);
+		cold.usage.invalidate("anthropic");
+		cold.fetch.mockClear();
+		expect((await cold.admit({ model: "anthropic/sonnet", refresh: "true" })).data).toEqual({
+			ok: true,
+			resolvedModel: "anthropic/sonnet",
+		});
+		expect(cold.fetch).not.toHaveBeenCalled();
+
+		// With refresh: true, admission warms the physical model's collected provider and refuses with waitMs.
+		expect((await cold.admit({ model: "anthropic/sonnet", refresh: true })).data).toEqual({
+			ok: false,
+			resetAt,
+			waitMs: 10 * MINUTE,
+			wait: true,
+		});
+		expect(cold.fetch).toHaveBeenCalledTimes(1);
+
+		// Profile admission with refresh: true warms only collected chain providers and reports waitMs.
+		cold.usage.invalidate("anthropic");
+		expect((await cold.admit({ model: "router/default", refresh: true })).data).toEqual({
+			ok: false,
+			resetAt,
+			waitMs: 10 * MINUTE,
+			wait: true,
+		});
+		expect(cold.fetch).toHaveBeenCalledTimes(2);
+
+		// Unknown profile, uncollected provider and malformed ref with refresh: true do not fetch.
+		expect((await cold.admit({ model: "router/missing", refresh: true })).data).toEqual({ ok: true });
+		expect((await cold.admit({ model: "local/uncollected", refresh: true })).data).toEqual({
+			ok: true,
+			resolvedModel: "local/uncollected",
+		});
+		expect((await cold.admit({ model: "malformed", refresh: true })).data).toEqual({ ok: true });
+		expect(cold.fetch).toHaveBeenCalledTimes(2);
+
+		// Advance past resetAt in wall clock without advancing tracker's clock to verify 0 clamp.
+		const clamped = await harness(true, []);
+		clamped.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true, window: "five_hour" });
+		vi.setSystemTime(T0 + 10 * MINUTE);
+		expect((await clamped.admit({ model: "anthropic/sonnet" })).data).toEqual({
+			ok: false,
+			resetAt: T0 + 5 * MINUTE,
+			waitMs: 0,
+			wait: true,
+		});
+		// A cached block with no resetAt omits waitMs.
+		vi.setSystemTime(T0);
+		const noReset = await harness(true, []);
+		noReset.fetch.mockResolvedValue(new Response(JSON.stringify({ five_hour: { utilization: 100 } })));
+		await noReset.usage.get(ctx, "anthropic");
+		expect((await noReset.admit({ model: "anthropic/sonnet" })).data).toEqual({
+			ok: false,
+			resetAt: undefined,
+			wait: false,
+		});
+	});
+
 	it.each([
 		["the tool is active", ["subscription_usage"], true],
 		["the tool is discoverable through tool search", ["search_tools"], true],
