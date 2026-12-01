@@ -92,8 +92,12 @@ function parseLinuxAvailable(text: string): number | null {
 }
 
 function parseMacAvailable(text: string, total: number): number | null {
-	const headers = [...text.matchAll(/^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/gm)];
-	const pageSize = headers.length === 1 ? Number(headers[0]?.[1]) : NaN;
+	const headers = text.split("\n").filter((line) => line.startsWith("Mach Virtual Memory Statistics:"));
+	const match =
+		headers.length === 1
+			? /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/.exec(headers[0] ?? "")
+			: null;
+	const pageSize = Number(match?.[1]);
 	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
 	let pages = 0;
 	for (const name of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {

@@ -874,6 +874,8 @@ describe("resource_snapshot mapping", () => {
 			"",
 			vm.replace("16384", "0"),
 			`Mach Virtual Memory Statistics: (page size of 4096 bytes)\n${vm}`,
+			`Mach Virtual Memory Statistics: (page size of 4096 bytes) \n${vm}`,
+			`${vm}Mach Virtual Memory Statistics: (page size of 4096 bytes) \n`,
 			`${vm}Mach Virtual Memory Statistics: (page size of 16384 bytes)\n`,
 			vm.replace("66377", "-1"),
 			vm.replace("Pages inactive:", "Missing:"),
