@@ -91,6 +91,10 @@ the full list grouped by status.
 
 Completion requires nonblank `evidence`; deferral requires a `reason`. Tell the user when a plan item
 is deferred. Batches report each operation's outcome but notify only final net plan deferrals.
+In a delegated child session (`isChildActivation()`), deferring a non-plan task todo still succeeds,
+while the `todo` tool result reminds the child that deferring does not end its delegated task and
+tells it to continue now or hand back with a named blocker; parent sessions defer non-plan tasks as
+before, and plan items keep their user-notification rule in both contexts.
 Open plan items trigger one wrap-up reminder per user prompt. Plan reminders and unattended-work
 reminders pause during Plan mode; old approved obligations resume if replanning ends without approval.
 
@@ -526,6 +530,8 @@ mutations. Tasks survive `/reload`, `/resume`, `/tree` and compaction.
 | Deleted | `Deleted #3: Write the parser` |
 | Cleared | `Cleared 7 tasks` (with plan items: `...; kept 5 plan items (...)`) |
 | Deferred plan item | `Updated #3 (pending → deferred). Tell the user this plan item is descoped and why: <reason>` |
+| Deferred task item in a child agent | `Updated #3 (pending → deferred). Deferring does not end the delegated task: continue the work now, or hand back with a named blocker (missing permission, failing gate you cannot fix, or a decision only the parent can make).` |
+| Deferred task item in a parent agent | `Updated #3 (pending → deferred)` |
 | Batch | `Applied 3 ops`, `[0] Created #1: ...`, ... |
 | `list` header with a plan | `Plan: <title> -- 3/5 plan items open` |
 | `list` row | `[in_progress] #3 Write the parser (writing the parser) ⛓ #1,#2` |

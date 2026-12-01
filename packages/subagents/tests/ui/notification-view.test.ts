@@ -171,3 +171,36 @@ describe("expanded notice", () => {
 		expect(lines.some((l) => l.includes("row 30"))).toBe(false);
 	});
 });
+
+describe("child-deferred todos (#1475)", () => {
+	const deferredTodos = [
+		{ id: 1, subject: "Finish tests", reason: "blocked on missing fixture" },
+		{ id: 2, subject: "Check edge case" },
+	];
+
+	it("leads collapsed individual notices with [deferred-by-child] ahead of long descriptions and expands items", () => {
+		const [collapsed] = render(details({ deferredTodos, description: "x".repeat(300) }), false, true, 80);
+		expect(collapsed).toContain("[deferred-by-child]");
+
+		const expanded = render(details({ deferredTodos }), true).join("\n");
+		expect(expanded).toContain("deferred-by-child");
+		expect(expanded).toContain("- #1 Finish tests: blocked on missing fixture");
+		expect(expanded).toContain("- #2 Check edge case");
+	});
+
+	it("counts child-deferred members in grouped notices ahead of member names", () => {
+		const first = details({ id: "a", description: "a", deferredTodos: [deferredTodos[0]!] });
+		const second = details({ id: "b", description: "b", deferredTodos: [deferredTodos[1]!] });
+		const line = groupSummary([first, second], theme);
+		expect(line).toContain("[deferred-by-child x2]");
+
+		const singleLine = groupSummary([first, details({ id: "c", description: "c" })], theme);
+		expect(singleLine).toContain("[deferred-by-child]");
+		expect(singleLine).not.toContain("[deferred-by-child x");
+	});
+
+	it("omits deferred-by-child when none are deferred", () => {
+		expect(render(details(), false).join("\n")).not.toContain("deferred-by-child");
+		expect(render(details(), true).join("\n")).not.toContain("deferred-by-child");
+	});
+});
