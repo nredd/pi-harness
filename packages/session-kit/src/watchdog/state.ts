@@ -1,0 +1,69 @@
+/** Session-local reconciliation state. No queue readiness or authority is inferred here. */
+export type Reconciliation = "actionable" | "owner_wait" | "external_wait" | "complete";
+export type WatchdogStatus = "active" | "suspended" | "stopped";
+
+export interface Receipt {
+	assignment: string;
+	epoch: number;
+	result: Reconciliation;
+}
+
+export interface WatchdogState {
+	assignment: string;
+	status: WatchdogStatus;
+	epoch: number;
+	/** Material event identities already observed in this assignment. */
+	events: readonly string[];
+	receipt?: Receipt;
+	nudgedEpoch?: number;
+	stalled: boolean;
+}
+
+export function startAssignment(assignment: string): WatchdogState {
+	if (!assignment.trim()) throw new Error("assignment must not be empty");
+	return { assignment, status: "active", epoch: 0, events: [], stalled: false };
+}
+
+/** Duplicate notifications do not create another nudge budget. */
+export function materialEvent(state: WatchdogState, id: string): WatchdogState {
+	if (state.status === "stopped" || !id || state.events.includes(id)) return state;
+	return { ...state, epoch: state.epoch + 1, events: [...state.events, id], receipt: undefined };
+}
+
+/** A receipt applies only to exactly the assignment and epoch the root reconciled. */
+export function reconcile(state: WatchdogState, receipt: Receipt): WatchdogState {
+	if (state.status !== "active" || receipt.assignment !== state.assignment || receipt.epoch !== state.epoch)
+		return state;
+	if (receipt.result === "complete") return { ...state, receipt, status: "stopped", stalled: false };
+	return { ...state, receipt, stalled: false };
+}
+
+/** Human input suspends automatic wakes until the root explicitly acknowledges continuation. */
+export function suspend(state: WatchdogState): WatchdogState {
+	return state.status === "active" ? { ...state, status: "suspended" } : state;
+}
+
+export function acknowledge(state: WatchdogState, assignment: string): WatchdogState {
+	if (state.status === "stopped" || state.assignment !== assignment || (state.status === "active" && !state.stalled))
+		return state;
+	return { ...state, status: "active", stalled: false, nudgedEpoch: undefined };
+}
+
+export function stop(state: WatchdogState): WatchdogState {
+	return { ...state, status: "stopped", stalled: false };
+}
+
+export type Decision = "quiet" | "nudge" | "stall";
+
+/** One turn per epoch; an ignored nudge becomes a visible stall, never another turn. */
+export function decide(state: WatchdogState): Decision {
+	if (state.status !== "active" || state.stalled) return "quiet";
+	if (state.receipt && state.receipt.result !== "actionable") return "quiet";
+	return state.nudgedEpoch === state.epoch ? "stall" : "nudge";
+}
+
+export function recordDecision(state: WatchdogState, decision: Decision): WatchdogState {
+	if (decision === "nudge") return { ...state, nudgedEpoch: state.epoch };
+	if (decision === "stall") return { ...state, stalled: true };
+	return state;
+}
