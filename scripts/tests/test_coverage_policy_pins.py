@@ -560,6 +560,7 @@ def test_ported_computer_suites_are_conventional_tests() -> None:
         "managed-browser-observe",
         "managed-browser-profile",
         "managed-browser-stuck",
+        "tool-schemas",
     }
     in_test = {
         "act-outcomes",
@@ -585,7 +586,6 @@ def test_ported_computer_suites_are_conventional_tests() -> None:
         "rust-coverage",
         "session-lifecycle",
         "swift-sdk",
-        "tool-schemas",
         "unpaired-act",
         "windows-build-scripts",
         "wsl2-diagnostics",
