@@ -60,6 +60,7 @@ export interface LaunchHow {
 	inheritContext?: boolean;
 	isolation?: IsolationMode;
 	structuredOutput?: CompiledSchema;
+	requiredTools?: string[];
 }
 
 export interface ResolvedHow extends Omit<LaunchHow, "model"> {
@@ -129,7 +130,8 @@ export type LaunchRefusalCode =
 	| "session-gone"
 	| "saved-session-refused"
 	| "plan-mode"
-	| "quota-blocked";
+	| "quota-blocked"
+	| "tools-unavailable";
 
 export interface LaunchRefusal {
 	readonly code: LaunchRefusalCode;

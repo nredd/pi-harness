@@ -858,6 +858,7 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/process-budget.ts",
         "src/prompts.ts",
         "src/quota-admission.ts",
+        "src/required-tools.ts",
         "src/resource-loader.ts",
         "src/roster-tools.ts",
         "src/saved-agent-record.ts",

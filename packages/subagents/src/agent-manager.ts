@@ -617,6 +617,8 @@ interface SpawnOptions {
 	configProjectTrusted?: boolean;
 	/** Root session id, inherited by nested launches so transcripts stay grouped. */
 	rootSessionId?: string;
+	/** Tool names the child must have available; refuses before starting work if any is missing. */
+	requiredTools?: string[];
 }
 
 interface ResumeOptions {
@@ -634,6 +636,8 @@ interface ResumeOptions {
 	 * afresh from the resume prompt (#368).
 	 */
 	maxTurns?: number;
+	/** Tool names the resumed child must have available; refuses before prompting if any is missing. */
+	requiredTools?: string[];
 	/** Called on streaming text and model-call changes during this resume. */
 	onTextDelta?: (delta: string, fullText: string) => void;
 	onModelCall?: (event: ModelCallEvent) => void;
@@ -1423,6 +1427,7 @@ export class AgentManager {
 			modelSelection: record.modelSelection!,
 			maxTurns: options.maxTurns,
 			isolated: options.isolated,
+			requiredTools: options.requiredTools,
 			inheritContext: options.inheritContext,
 			thinkingLevel: options.thinkingLevel,
 			structuredOutput: options.structuredOutput,
@@ -1974,6 +1979,7 @@ export class AgentManager {
 				await resumeAgent(record.session, prompt, {
 					type: record.type,
 					maxTurns: options?.maxTurns ?? record.invocation?.maxTurns,
+					requiredTools: options?.requiredTools,
 					onTurnEnd: options?.onTurnEnd,
 					onTextDelta: options?.onTextDelta,
 					onModelCall: options?.onModelCall,
@@ -2123,6 +2129,7 @@ export class AgentManager {
 		const promise = resumeAgent(record.session, prompt, {
 			type: record.type,
 			maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
+			requiredTools: options.requiredTools,
 			onTurnEnd: options.onTurnEnd,
 			onTextDelta: options.onTextDelta,
 			onModelCall: options.onModelCall,

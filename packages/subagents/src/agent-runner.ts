@@ -51,6 +51,12 @@ import {
 } from "./nested-tools.ts";
 import { type PlanGate, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
+import {
+	registerSessionToolScope,
+	validateResumeTools,
+	validateSessionRequiredTools,
+	validateStaticChildTools,
+} from "./required-tools.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
 import { createRosterTools } from "./roster-tools.ts";
 import { preloadSkills } from "./skill-loader.ts";
@@ -388,6 +394,7 @@ export function installExtensionToolScope(
 	});
 
 	nestedCallGate.allows = (name) => inScope().has(name);
+	registerSessionToolScope(session, inScope);
 
 	const priorBeforeToolCall = session.agent.beforeToolCall;
 	session.agent.beforeToolCall = async (context, signal) => {
@@ -536,6 +543,8 @@ export interface RunOptions {
 	signal?: AbortSignal;
 	/** Applies only when the agent file leaves `isolated:` unset — frontmatter is authoritative. */
 	isolated?: boolean;
+	/** Tool names the child must have available; refuses before prompting if any is missing. */
+	requiredTools?: string[];
 	inheritContext?: boolean;
 	thinkingLevel?: ThinkingLevel;
 	/**
@@ -1062,6 +1071,18 @@ async function runClaimedAgent(
 	const config = getConfig(type);
 	const agentConfig = getAgentConfig(type);
 
+	// Refuse unknown built-in tool names in the agent definition and statically
+	// unsatisfiable `required_tools` before any env detection, loader reload, or session setup.
+	const staticToolRefusal = validateStaticChildTools({
+		type,
+		agentConfig,
+		fallbackConfig: config,
+		isolated: options.isolated,
+		requiredTools: options.requiredTools,
+		hasStructuredOutput: options.structuredOutput !== undefined,
+	});
+	if (staticToolRefusal !== undefined) throw new Error(staticToolRefusal);
+
 	// Resolve working directory: worktree override > parent cwd
 	const effectiveCwd = options.cwd ?? ctx.cwd;
 	// Filesystem work happens in effectiveCwd; config discovery in configCwd.
@@ -1270,22 +1291,6 @@ async function runClaimedAgent(
 		options.homeDir,
 	);
 	await bindChildResourceLoader(loader).reload();
-
-	// Plain entries in `tools:` are expected to be built-in names (extension tools
-	// go through `ext:`), so an unknown name there is unambiguously a typo. Previously
-	// this produced a silently broken agent (#75) — pi-mono accepted the bogus name
-	// into the allowlist, then dropped it at registration with no signal back.
-	if (agentConfig?.builtinToolNames?.length) {
-		const knownBuiltins = new Set([...BUILTIN_TOOL_NAMES, LIST_AGENTS]);
-		for (const name of agentConfig.builtinToolNames) {
-			if (!knownBuiltins.has(name)) {
-				options.onToolActivity?.({
-					type: "end",
-					toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
-				});
-			}
-		}
-	}
 
 	// A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
 	// than aborts. Two distinct misconfigurations to catch:
@@ -1570,6 +1575,23 @@ async function runClaimedAgent(
 		});
 	}
 
+	// Verify caller-declared required tools against the actual bound session
+	// (including extension-registered tools and live scope narrowing) before
+	// announcing the session or sending the first prompt.
+	const sessionToolRefusal = validateSessionRequiredTools({
+		type,
+		session,
+		requiredTools: options.requiredTools,
+	});
+	if (sessionToolRefusal !== undefined) {
+		try {
+			await (session as { dispose?: () => Promise<void> | void }).dispose?.();
+		} catch {
+			/* preserve the tool-refusal error */
+		}
+		throw new Error(sessionToolRefusal);
+	}
+
 	// Plan mode (#437): outermost, so a call Plan refuses reaches no other hook.
 	// Read per call, because the manager decides the gate per run (spawn, resume).
 	const planGate = options.planGate;
@@ -1692,6 +1714,7 @@ export async function resumeAgent(
 	options: Pick<
 		RunOptions,
 		| "maxTurns"
+		| "requiredTools"
 		| "onTurnEnd"
 		| "onTextDelta"
 		| "onModelCall"
@@ -1704,6 +1727,13 @@ export async function resumeAgent(
 		type: SubagentType;
 	},
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
+	const resumeToolRefusal = validateResumeTools({
+		type: options.type,
+		agentConfig: getAgentConfig(options.type),
+		session,
+		requiredTools: options.requiredTools,
+	});
+	if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 	// A persisted session is written only under its writer claim (#1247), held for this run.
 	const file = session.sessionManager?.getSessionFile?.();
 	const claim = file ? claimTranscript(file) : undefined;

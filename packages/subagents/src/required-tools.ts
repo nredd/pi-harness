@@ -1,0 +1,200 @@
+/**
+ * required-tools.ts — Pre-flight and post-bind tool-availability checks for child spawns and resumes.
+ *
+ * Keeps two failure modes from starting a child that cannot do its job:
+ *   1. An agent definition whose `tools:` frontmatter names an unknown built-in.
+ *   2. A dispatcher's `required_tools` list naming any tool the child will not have.
+ *
+ * Strictly a precondition check — never grants tools to a restricted agent.
+ */
+
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
+import { LIST_AGENTS } from "./agent-roster.ts";
+import { BUILTIN_TOOL_NAMES, getMemoryToolNames, getReadOnlyMemoryToolNames } from "./agent-types.ts";
+import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
+import type { AgentConfig } from "./types.ts";
+
+const NESTED_DELEGATION_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"] as const;
+const BLOCKED_WORKFLOW_TOOL_NAMES: ReadonlySet<string> = new Set(["SubagentWorkflow", "Workflow", "workflow"]);
+const EXCLUDED_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set([
+	...NESTED_DELEGATION_TOOL_NAMES,
+	"SubagentWorkflow",
+	LIST_AGENTS,
+]);
+
+/** Live scope resolvers registered by `installExtensionToolScope`, read on post-bind and resume checks. */
+const sessionScopeCheckers = new WeakMap<AgentSession, () => Set<string>>();
+
+export function registerSessionToolScope(session: AgentSession, inScope: () => Set<string>): void {
+	sessionScopeCheckers.set(session, inScope);
+}
+
+/** Trim, drop blanks, and deduplicate while preserving caller order. */
+export function normalizeRequiredTools(tools: readonly string[] | undefined): string[] | undefined {
+	if (!tools?.length) return undefined;
+	const seen = new Set<string>();
+	const out: string[] = [];
+	for (const raw of tools) {
+		const name = raw.trim();
+		if (!name || seen.has(name)) continue;
+		seen.add(name);
+		out.push(name);
+	}
+	return out.length > 0 ? out : undefined;
+}
+
+/** Plain entries in an agent definition's `tools:` that are not known built-ins (or opt-in `list_agents`). */
+export function findUnknownBuiltinTools(config: Pick<AgentConfig, "builtinToolNames"> | undefined): string[] {
+	if (!config?.builtinToolNames?.length) return [];
+	const known = new Set([...BUILTIN_TOOL_NAMES, LIST_AGENTS]);
+	const seen = new Set<string>();
+	const unknown: string[] = [];
+	for (const name of config.builtinToolNames) {
+		if (known.has(name) || seen.has(name)) continue;
+		seen.add(name);
+		unknown.push(name);
+	}
+	return unknown;
+}
+
+export function formatUnknownBuiltinToolsError(type: string, unknown: readonly string[]): string {
+	const list = unknown.map((name) => `"${name}"`).join(", ");
+	return unknown.length === 1
+		? `Refused to start agent "${type}": tool ${list} in its definition is not a known built-in.`
+		: `Refused to start agent "${type}": tools ${list} in its definition are not known built-ins.`;
+}
+
+export function formatMissingRequiredToolsError(type: string, missing: readonly string[]): string {
+	const list = missing.map((name) => `"${name}"`).join(", ");
+	return missing.length === 1
+		? `Refused to start agent "${type}": missing required tool ${list}.`
+		: `Refused to start agent "${type}": missing required tools ${list}.`;
+}
+
+/**
+ * Synchronous pre-flight check before worktree creation, queueing, or session setup.
+ *
+ * Refuses immediately when:
+ *   - the agent definition names an unknown built-in tool;
+ *   - a required tool is blocked in subagents (`SubagentWorkflow`, `Workflow`, `workflow`);
+ *   - a required tool is on `disallowedTools` (except `StructuredOutput` when a schema is active);
+ *   - a required built-in tool is absent from the agent's effective built-in set (including memory additions);
+ *   - a required orchestration tool cannot be injected for this agent;
+ *   - `extensions` are off (`isolated` or `extensions: false`) and a required tool is non-built-in.
+ *
+ * When extensions load, non-built-in required tools are deferred to {@link validateSessionRequiredTools}
+ * after `session.bindExtensions()` so extension-provided tools can register first.
+ */
+export function validateStaticChildTools(input: {
+	type: string;
+	agentConfig: AgentConfig | undefined;
+	fallbackConfig?: Pick<AgentConfig, "builtinToolNames" | "extensions">;
+	isolated?: boolean;
+	requiredTools?: readonly string[];
+	hasStructuredOutput?: boolean;
+}): string | undefined {
+	const unknown = findUnknownBuiltinTools(input.agentConfig);
+	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown);
+
+	const required = normalizeRequiredTools(input.requiredTools);
+	if (!required) return undefined;
+
+	const baseBuiltins =
+		input.agentConfig?.builtinToolNames ?? input.fallbackConfig?.builtinToolNames ?? BUILTIN_TOOL_NAMES;
+	const disallowed = new Set(input.agentConfig?.disallowedTools ?? []);
+	let toolNames = [...baseBuiltins];
+	if (input.agentConfig?.memory) {
+		const existing = new Set(toolNames);
+		const hasWrite =
+			(existing.has("write") && !disallowed.has("write")) || (existing.has("edit") && !disallowed.has("edit"));
+		const extra = hasWrite ? getMemoryToolNames(existing) : getReadOnlyMemoryToolNames(existing);
+		if (extra.length > 0) toolNames = [...toolNames, ...extra];
+	}
+	const effectiveBuiltins = new Set(toolNames.filter((t) => !disallowed.has(t)));
+	const effectiveIsolated = input.agentConfig?.isolated ?? input.isolated ?? false;
+	const extensions = effectiveIsolated
+		? false
+		: (input.agentConfig?.extensions ?? input.fallbackConfig?.extensions ?? true);
+	const noExtensions = extensions === false;
+
+	const possibleInjected = new Set<string>();
+	if (input.hasStructuredOutput) possibleInjected.add(STRUCTURED_OUTPUT_TOOL_NAME);
+	if (!effectiveIsolated) {
+		const wantsRoster =
+			input.agentConfig?.allowedSubagents !== undefined ||
+			input.agentConfig?.builtinToolNames?.includes(LIST_AGENTS) === true;
+		if (wantsRoster && !disallowed.has(LIST_AGENTS)) possibleInjected.add(LIST_AGENTS);
+		if (input.agentConfig?.allowedSubagents !== undefined) {
+			for (const name of NESTED_DELEGATION_TOOL_NAMES) {
+				if (!disallowed.has(name)) possibleInjected.add(name);
+			}
+		}
+	}
+
+	const knownBuiltins = new Set(BUILTIN_TOOL_NAMES);
+	const missing: string[] = [];
+	for (const name of required) {
+		if (BLOCKED_WORKFLOW_TOOL_NAMES.has(name)) {
+			missing.push(name);
+			continue;
+		}
+		if (name === STRUCTURED_OUTPUT_TOOL_NAME && input.hasStructuredOutput) continue;
+		if (disallowed.has(name)) {
+			missing.push(name);
+			continue;
+		}
+		if (knownBuiltins.has(name)) {
+			if (!effectiveBuiltins.has(name)) missing.push(name);
+			continue;
+		}
+		if (EXCLUDED_ORCHESTRATION_TOOL_NAMES.has(name)) {
+			if (!possibleInjected.has(name)) missing.push(name);
+			continue;
+		}
+		if (noExtensions) {
+			missing.push(name);
+		}
+	}
+	return missing.length > 0 ? formatMissingRequiredToolsError(input.type, missing) : undefined;
+}
+
+/**
+ * Verify every required tool against a bound session (post-bind spawn or live resume).
+ *
+ * A tool counts as available iff it is registered on the session, allowed by the
+ * session's live extension scope (when installed), and not blocked in subagents.
+ */
+export function validateSessionRequiredTools(input: {
+	type: string;
+	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
+	requiredTools?: readonly string[];
+	inScope?: () => Set<string>;
+}): string | undefined {
+	const required = normalizeRequiredTools(input.requiredTools);
+	if (!required) return undefined;
+
+	const registered =
+		typeof input.session.getAllTools === "function"
+			? new Set(input.session.getAllTools().map((t) => t.name))
+			: new Set(input.session.getActiveToolNames?.() ?? []);
+	const scopeFn = input.inScope ?? sessionScopeCheckers.get(input.session as AgentSession);
+	const scope = scopeFn ? scopeFn() : undefined;
+
+	const missing = required.filter(
+		(name) =>
+			BLOCKED_WORKFLOW_TOOL_NAMES.has(name) || !registered.has(name) || (scope !== undefined && !scope.has(name)),
+	);
+	return missing.length > 0 ? formatMissingRequiredToolsError(input.type, missing) : undefined;
+}
+
+/** Validate a live resume before touching record state or prompting the session. */
+export function validateResumeTools(input: {
+	type: string;
+	agentConfig: AgentConfig | undefined;
+	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
+	requiredTools?: readonly string[];
+}): string | undefined {
+	const unknown = findUnknownBuiltinTools(input.agentConfig);
+	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown);
+	return validateSessionRequiredTools(input);
+}

@@ -2777,27 +2777,21 @@ describe("agent-runner exclude_extensions", () => {
 	});
 });
 
-// ─── unknown built-in tool names in `tools:` (#75) ──────────────────────
+// ─── unknown built-in tool names in `tools:` (#75, #1453) ────────────────
 describe("agent-runner unknown built-in tools", () => {
-	it("emits a tools-error warning for each plain entry not in BUILTIN_TOOL_NAMES", async () => {
+	it("refuses before creating a session or prompting when plain entries are not in BUILTIN_TOOL_NAMES", async () => {
 		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
 		vi.mocked(getAgentConfig).mockReturnValueOnce(
 			makeAgentConfig({ extensions: false, builtinToolNames: ["read", "reed", "grep", "edt"] }),
 		);
-		vi.mocked(getToolNamesForType).mockReturnValueOnce(["read", "reed", "grep", "edt"]);
 		const { session } = createSession("OK");
 		createAgentSession.mockResolvedValue({ session });
-		const onToolActivity = vi.fn();
 
-		const result = await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
-
-		expect(result.responseText).toBe("OK");
-		const errorMessages = onToolActivity.mock.calls
-			.map((c) => c[0]?.toolName)
-			.filter((n): n is string => typeof n === "string" && n.startsWith("tools-error:"));
-		expect(errorMessages).toHaveLength(2);
-		expect(errorMessages.some((m) => m.includes('"reed"'))).toBe(true);
-		expect(errorMessages.some((m) => m.includes('"edt"'))).toBe(true);
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow(
+			'Refused to start agent "Explore": tools "reed", "edt" in its definition are not known built-ins.',
+		);
+		expect(createAgentSession).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
 	});
 
 	it("does not flag the opt-in list_agents tool as an unknown built-in", async () => {
@@ -2808,13 +2802,9 @@ describe("agent-runner unknown built-in tools", () => {
 		vi.mocked(getToolNamesForType).mockReturnValueOnce(["read", "list_agents"]);
 		const { session } = createSession("OK");
 		createAgentSession.mockResolvedValue({ session });
-		const onToolActivity = vi.fn();
 
-		await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
-
-		expect(
-			onToolActivity.mock.calls.map((c) => c[0]?.toolName).filter((n) => String(n).startsWith("tools-error:")),
-		).toEqual([]);
+		const result = await runAgent(ctx, "Explore", "go", { pi });
+		expect(result.responseText).toBe("OK");
 	});
 
 	it("stays quiet when all plain tool names are valid built-ins", async () => {
@@ -2825,14 +2815,83 @@ describe("agent-runner unknown built-in tools", () => {
 		vi.mocked(getToolNamesForType).mockReturnValueOnce(["read", "grep"]);
 		const { session } = createSession("OK");
 		createAgentSession.mockResolvedValue({ session });
-		const onToolActivity = vi.fn();
 
-		await runAgent(ctx, "Explore", "go", { pi, onToolActivity });
+		const result = await runAgent(ctx, "Explore", "go", { pi });
+		expect(result.responseText).toBe("OK");
+	});
+});
 
-		const errorMessages = onToolActivity.mock.calls
-			.map((c) => c[0]?.toolName)
-			.filter((n): n is string => typeof n === "string" && n.startsWith("tools-error:"));
-		expect(errorMessages).toEqual([]);
+// ─── caller-declared requiredTools (#1453) ───────────────────────────────
+describe("agent-runner requiredTools", () => {
+	it("refuses statically missing built-in tools before session creation", async () => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: false }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(
+			makeAgentConfig({ extensions: false, builtinToolNames: ["read", "grep"] }),
+		);
+		const { session } = createSession("OK");
+		createAgentSession.mockResolvedValue({ session });
+
+		await expect(runAgent(ctx, "Explore", "go", { pi, requiredTools: ["read", "bash"] })).rejects.toThrow(
+			'Refused to start agent "Explore": missing required tool "bash".',
+		);
+		expect(createAgentSession).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("allows extension tools that register and remain in scope after bind", async () => {
+		withExtensions({ "/ext/mcp.ts": ["mcp_search"] });
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+		const { session } = createSession("OK");
+		createAgentSession.mockResolvedValue({ session });
+
+		const result = await runAgent(ctx, "Explore", "go", { pi, requiredTools: ["mcp_search"] });
+		expect(result.responseText).toBe("OK");
+		expect(session.prompt).toHaveBeenCalledTimes(1);
+	});
+
+	it("refuses missing or out-of-scope extension tools post-bind, disposing the session before prompting", async () => {
+		withExtensions({ "/ext/foo.ts": ["foo_tool"], "/ext/bar.ts": ["bar_tool"] });
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(
+			makeAgentConfig({ extensions: true, extSelectors: ["ext:foo/foo_tool"] }),
+		);
+		const { session } = createSession("OK");
+		const dispose = vi.fn(async () => {
+			throw new Error("dispose failed");
+		});
+		(session as any).dispose = dispose;
+		const onSessionCreated = vi.fn();
+		createAgentSession.mockResolvedValue({ session });
+
+		await expect(
+			runAgent(ctx, "Explore", "go", { pi, requiredTools: ["bar_tool", "missing_tool"], onSessionCreated }),
+		).rejects.toThrow('Refused to start agent "Explore": missing required tools "bar_tool", "missing_tool".');
+		expect(dispose).toHaveBeenCalledTimes(1);
+		expect(onSessionCreated).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("resumeAgent refuses missing required tools and unknown definition built-ins before prompting", async () => {
+		const { session } = createSession("OK");
+		session.getAllTools.mockReturnValue([{ name: "read" }]);
+
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ builtinToolNames: ["read"] }));
+		await expect(
+			resumeAgent(session as any, "follow up", { type: "Explore", requiredTools: ["bash"] }),
+		).rejects.toThrow('Refused to start agent "Explore": missing required tool "bash".');
+		expect(session.prompt).not.toHaveBeenCalled();
+
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ builtinToolNames: ["read", "bogus"] }));
+		await expect(resumeAgent(session as any, "follow up", { type: "Explore" })).rejects.toThrow(
+			'Refused to start agent "Explore": tool "bogus" in its definition is not a known built-in.',
+		);
+		expect(session.prompt).not.toHaveBeenCalled();
+
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ builtinToolNames: ["read"] }));
+		const ok = await resumeAgent(session as any, "follow up", { type: "Explore", requiredTools: ["read"] });
+		expect(ok.text).toBe("OK");
+		expect(session.prompt).toHaveBeenCalledTimes(1);
 	});
 });
 

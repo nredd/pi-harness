@@ -73,6 +73,21 @@ export const cwdParam = {
 };
 
 /**
+ * The model-facing `required_tools` parameter, shared by the `Agent` tool and
+ * the nested delegation tool so the two cannot drift.
+ *
+ * Strictly a precondition check — it never grants tools to a restricted agent.
+ */
+export const requiredToolsParam = {
+	required_tools: Type.Optional(
+		Type.Array(Type.String(), {
+			description:
+				'Optional list of tool names the child must have available (e.g. ["bash", "read"]). Does not grant tools — refuses the spawn or resume before the child starts work if any named tool is missing.',
+		}),
+	),
+};
+
+/**
  * Resolve the `Agent` tool's `cwd` against the session cwd: `~` and `~/`
  * expand to the home directory, a relative path resolves against `sessionCwd`.
  * Blank means unset: models that fill every optional parameter send `""`.
