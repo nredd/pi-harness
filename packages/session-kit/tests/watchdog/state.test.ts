@@ -1,16 +1,16 @@
 import { describe, expect, it } from "vitest";
 import {
-	acknowledge,
 	decide,
 	eventId,
 	humanInput,
 	materialEvent,
 	reconcile,
 	recordDecision,
+	resume,
 	startAssignment,
 	stop,
 	suspend,
-} from "../src/watchdog/state.ts";
+} from "../../src/watchdog/state.ts";
 
 describe("orchestrator watchdog state", () => {
 	it("nudges an unchecked material epoch once then stalls", () => {
@@ -23,7 +23,7 @@ describe("orchestrator watchdog state", () => {
 		expect(decide(state)).toBe("quiet");
 		state = materialEvent(state, "critic:2");
 		expect(decide(state)).toBe("quiet");
-		state = acknowledge(state);
+		state = resume(state);
 		expect(decide(state)).toBe("nudge");
 	});
 
@@ -76,18 +76,18 @@ describe("orchestrator watchdog state", () => {
 		expect(decide(state)).toBe("quiet");
 	});
 
-	it("suspends on a provider stop and only explicit acknowledgement resumes", () => {
+	it("suspends on a provider stop and only explicit resumement resumes", () => {
 		let state = suspend(materialEvent(startAssignment("assignment"), "w:1"));
 		expect(suspend(state)).toBe(state);
 		expect(decide(state)).toBe("quiet");
 		state = reconcile(state, { assignment: "assignment", epoch: 1, result: "actionable" });
 		expect(decide(state)).toBe("quiet");
-		state = acknowledge(state);
-		expect(acknowledge(state)).toBe(state);
+		state = resume(state);
+		expect(resume(state)).toBe(state);
 		expect(decide(state)).toBe("nudge");
 		const stopped = stop(state);
 		expect(materialEvent(stopped, "late")).toBe(stopped);
-		expect(acknowledge(stopped)).toBe(stopped);
+		expect(resume(stopped)).toBe(stopped);
 		expect(decide(stopped)).toBe("quiet");
 	});
 

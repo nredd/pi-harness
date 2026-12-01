@@ -6,7 +6,6 @@ import { isChildSession, registerChildIdentity, registerParentTool } from "../ch
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import {
-	acknowledge,
 	decide,
 	eventId,
 	humanInput,
@@ -15,6 +14,7 @@ import {
 	type Reconciliation,
 	reconcile,
 	recordDecision,
+	resume,
 	startAssignment,
 	stop,
 	suspend,
@@ -23,6 +23,9 @@ import {
 
 const TOOL = "orchestrator_checkpoint";
 const WAKE_MS = 4_000;
+/** Plan mode has no exit event; an armed wake re-checks at this cadence for at most `PLAN_RECHECKS`. */
+const PLAN_RECHECK_MS = 30_000;
+const PLAN_RECHECKS = 120;
 
 export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
@@ -59,20 +62,35 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			"warning",
 		);
 	};
-	const wake = (): void => {
+	/** The one nudge sequence: a stall is surfaced, a nudge is recorded and reported as `true`. */
+	const evaluate = (ctx: ExtensionContext, current: WatchdogState): boolean => {
+		const decision = decide(current);
+		if (decision === "stall") stall(ctx, current);
+		if (decision !== "nudge") return false;
+		state = recordDecision(current, decision);
+		return true;
+	};
+	const nudgeMessage = () => ({
+		customType: "session-kit:orchestrator-watchdog",
+		content: prompt(),
+		display: false,
+	});
+	const wake = (recheck = 0): void => {
 		if (timer || !state || state.status !== "active" || state.stalled) return;
-		timer = clock.setTimeout(() => {
-			timer = undefined;
-			const ctx = context;
-			if (!state || !ctx || !eligible(ctx) || !ctx.isIdle() || ctx.hasPendingMessages()) return;
-			const decision = decide(state);
-			if (decision !== "nudge") return;
-			state = recordDecision(state, decision);
-			pi.sendMessage(
-				{ customType: "session-kit:orchestrator-watchdog", content: prompt(), display: false },
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
-		}, WAKE_MS);
+		timer = clock.setTimeout(
+			() => {
+				timer = undefined;
+				const ctx = context;
+				if (!state || !ctx || !eligible(ctx)) {
+					// Parked quota re-arms through `subagents:scheduled`; Plan mode has no signal, so poll briefly.
+					if (ctx && planModeActive(ctx) && recheck < PLAN_RECHECKS) wake(recheck + 1);
+					return;
+				}
+				if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
+				if (evaluate(ctx, state)) pi.sendMessage(nudgeMessage(), { triggerTurn: true, deliverAs: "followUp" });
+			},
+			recheck ? PLAN_RECHECK_MS : WAKE_MS,
+		);
 	};
 	const noteMaterialEvent = (id: string): void => {
 		if (!state) return;
@@ -102,16 +120,13 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			}),
 		);
 	};
-	pi.on("session_start", (_event, ctx) => {
+	const rearm = (_event: unknown, ctx: ExtensionContext): void => {
 		disarm();
 		context = ctx;
 		if (!isChildSession(pi)) attach();
-	});
-	pi.on("session_tree", (_event, ctx) => {
-		disarm();
-		context = ctx;
-		if (!isChildSession(pi)) attach();
-	});
+	};
+	pi.on("session_start", rearm);
+	pi.on("session_tree", rearm);
 	pi.on("session_shutdown", () => {
 		disarm();
 		context = undefined;
@@ -160,18 +175,9 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			ctx.hasPendingMessages()
 		)
 			return;
-		const decision = decide(state);
-		if (decision === "stall") {
-			stall(ctx, state);
-			return;
-		}
-		if (decision !== "nudge") return;
-		state = recordDecision(state, decision);
+		if (!evaluate(ctx, state)) return;
 		return {
-			entries: [
-				...settle.entries,
-				{ type: "custom_message", customType: "session-kit:orchestrator-watchdog", content: prompt(), display: false },
-			],
+			entries: [...settle.entries, { type: "custom_message", ...nudgeMessage() }],
 			continue: true,
 		};
 	});
@@ -241,7 +247,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			}
 			if (args.trim() === "resume") {
 				if (!eligible(ctx) || state.status === "stopped") return ctx.ui.notify("cannot resume watchdog", "error");
-				state = acknowledge(state);
+				state = resume(state);
 				wake();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}

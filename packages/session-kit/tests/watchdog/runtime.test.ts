@@ -11,10 +11,10 @@ import {
 } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionKit } from "../src/index.ts";
-import { PLAN_STATE_ENTRY } from "../src/shared.ts";
-import { configFor, spoken } from "./fixtures/session.ts";
-import { advance, type Notify, notifyMock, reconcileTurn } from "./fixtures/watchdog.ts";
+import { createSessionKit } from "../../src/index.ts";
+import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
+import { configFor, spoken } from "../fixtures/session.ts";
+import { advance, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
 
 describe("watchdog runtime", () => {
 	let cleanup: (() => void) | undefined;
@@ -84,6 +84,17 @@ describe("watchdog runtime", () => {
 		// A genuine wait with no material event stays quiet even before any self-report.
 		expect(spoken(session)).toEqual(["first"]);
 		expect(notify).not.toHaveBeenCalled();
+		// Prove arming happened rather than silence from a broken arm.
+		await session.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+	});
+
+	it("does not arm in print mode", async () => {
+		const session = await start({ mode: "print" });
+		session.setResponses([fauxAssistantMessage("first")]);
+		await session.session.prompt("/orchestrator queue");
+		await session.session.prompt("/orchestrator-watchdog");
+		expect(notify).toHaveBeenLastCalledWith("no orchestrator assignment", "info");
 	});
 
 	it("does not arm an unknown command or non-interactive mode", async () => {
@@ -297,6 +308,84 @@ describe("watchdog runtime", () => {
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog resumed", "info");
 		await advanceBy();
 		expect(spoken(session)).toEqual(["provider failed"]);
+	});
+
+	it("surfaces a stall when the nudge was ignored while quota was parked at settle", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("actionable yield"),
+			() => {
+				// Quota parks mid-run, so the settle hook sees the watchdog ineligible.
+				events.emit("subagents:scheduled", {
+					type: "added",
+					job: { id: "q1", quotaParked: true, enabled: true, lastStatus: "pending" },
+				});
+				return fauxAssistantMessage("ignored nudge");
+			},
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["actionable yield", "ignored nudge"]);
+		expect(notify).not.toHaveBeenCalled();
+		events.emit("subagents:scheduled", { type: "removed", jobId: "q1" });
+		await advanceBy();
+		expect(notify).toHaveBeenCalledWith(expect.stringContaining("orchestrator watchdog stalled"), "warning");
+		expect(spoken(session)).toHaveLength(2);
+	});
+
+	it("keeps an armed wake across Plan mode and re-checks until it is left", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("waiting"),
+			fauxAssistantMessage("after plan"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		await advanceBy(60_000);
+		expect(spoken(session)).toEqual(["waiting"]);
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
+		await advanceBy(60_000);
+		expect(spoken(session)).toEqual(["waiting", "after plan"]);
+	});
+
+	it("gives up re-checking Plan mode after a bounded time and re-arms on the next material event", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("waiting"),
+			fauxAssistantMessage("late"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		for (let i = 0; i < 200; i++) await advanceBy(30_000);
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
+		await advanceBy(60_000);
+		expect(spoken(session)).toEqual(["waiting"]);
+		events.emit("subagents:completed", { id: "w2", wakesParent: true, settleSeq: 2 });
+		await advanceBy();
+		expect(spoken(session)).toEqual(["waiting", "late"]);
+	});
+
+	it("does not nudge from a wake that fires while a turn is running", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			() => {
+				events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+				clock.advance(4_000);
+				return fauxAssistantMessage("still working");
+			},
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("settle nudge handled"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["still working", "settle nudge handled"]);
 	});
 
 	it("rejects checkpoint calls without an active assignment or with stale/suspended state", async () => {

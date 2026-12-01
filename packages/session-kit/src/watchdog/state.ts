@@ -59,7 +59,7 @@ export function suspend(state: WatchdogState): WatchdogState {
 	return state.status === "active" ? { ...state, status: "suspended" } : state;
 }
 
-export function acknowledge(state: WatchdogState): WatchdogState {
+export function resume(state: WatchdogState): WatchdogState {
 	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
 	return { ...state, status: "active", stalled: false, nudgedEpoch: undefined };
 }

@@ -1,11 +1,11 @@
 # pi-session-kit
 
-Session-scoped tools for goals, loops, process monitoring, diffs, offline usage statistics,
+Session-scoped tools for goals, loops, an orchestrator watchdog, process monitoring, diffs, offline usage statistics,
 auto-titles, path rules and a read-only resource dashboard. Each runtime owns its work; no daemon,
 cross-pane supervisor or persistent cron is installed. Closing Pi stops active work.
 
 - [Install and configure](#install-and-config)
-- [Goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
+- [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
 - [Titles and rules](#titles-and-rules), [unavailable tools](#unavailable-tools), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
@@ -108,8 +108,10 @@ watchdog reads no structured queue state.
 
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
-Plan mode and parked quota defer wakes without suspending: the assignment stays active and wakes are
-re-armed when the quota park clears. State is in-process only and is discarded on session switch, reload or
+Plan mode and parked quota defer wakes without suspending: the assignment stays active. A wake that fires in
+Plan mode re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up until
+the next material event; a quota park re-arms the wake when the scheduler reports it cleared. If the root
+ignored a nudge while quota was parked, the stall is surfaced at that re-armed wake. State is in-process only and is discarded on session switch, reload or
 shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
 the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 
