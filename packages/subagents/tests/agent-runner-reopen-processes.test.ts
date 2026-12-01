@@ -16,7 +16,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { isolatedHomeEnv } from "@nredd/pi-test-lib/isolated-home";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it, onTestFinished } from "vitest";
-import { heldClaimRefusal, WRITER_CLAIM_SUFFIX } from "../src/transcript-claim.ts";
+import { heldClaimRefusal, TAKEOVER_SUFFIX, WRITER_CLAIM_SUFFIX } from "../src/transcript-claim.ts";
 
 const CHILD = fileURLToPath(new URL("./fixtures/runner-reopen-child.ts", import.meta.url));
 
@@ -160,9 +160,10 @@ it("lets one of two processes racing runAgent reopen claim, open and write the t
 		outcomes.filter((outcome) => outcome === "verified"),
 		outcomes.join("\n"),
 	).toHaveLength(1);
-	expect(outcomes[reopeners.indexOf(loser)]).toBe(
+	expect([
 		`refused child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
-	);
+		`refused another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${file}${WRITER_CLAIM_SUFFIX}${TAKEOVER_SUFFIX} if none is: ${file}`,
+	]).toContain(outcomes[reopeners.indexOf(loser)]);
 	expect(await loser.finish()).toEqual({ code: 0, remaining: [] });
 	expect(heldClaimRefusal(file)).toBe(
 		`child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,

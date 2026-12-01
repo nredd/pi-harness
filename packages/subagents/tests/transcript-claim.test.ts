@@ -1,6 +1,7 @@
 /** Exclusive writer claims on child transcripts (#1247), in-process and across real processes. */
 import { type ChildProcessWithoutNullStreams, execFileSync, spawn, spawnSync } from "node:child_process";
 import {
+	appendFileSync,
 	existsSync,
 	linkSync,
 	mkdirSync,
@@ -9,7 +10,9 @@ import {
 	readlinkSync,
 	realpathSync,
 	renameSync,
+	statfsSync,
 	symlinkSync,
+	unlinkSync,
 	writeFileSync,
 } from "node:fs";
 import { hostname } from "node:os";
@@ -21,10 +24,18 @@ import {
 	claimHost,
 	claimTranscript,
 	heldClaimRefusal,
+	isCanonicalUnsignedDecimal,
+	isNetworkFilesystemOf,
 	openClaimed,
+	parseProcStatStartTime,
 	pidDomainOf,
+	procReuseIdentityOf,
+	procStartTimeOf,
+	recordSessionWatermark,
 	TAKEOVER_SUFFIX,
 	type TranscriptClaim,
+	transcriptWatermark,
+	verifySessionWatermark,
 	WRITER_CLAIM_SUFFIX,
 	writerClaimHolder,
 } from "../src/transcript-claim.ts";
@@ -73,6 +84,109 @@ describe("pidDomainOf", () => {
 		expect(pidDomainOf("linux", ns, () => " \n")).toBeUndefined();
 		expect(pidDomainOf("linux", () => "", boot)).toBeUndefined();
 		expect(claimHost.pidDomain()).toBe(pidDomainOf(process.platform, readlinkSync, readFileSync));
+	});
+});
+
+describe("Linux PID-reuse and filesystem probes", () => {
+	const statLine = (pid: number, comm: string, start: string) => {
+		// Fields 3..21 (19 fields), then field 22 (starttime), then field 23 (vsize).
+		const middle = Array.from({ length: 19 }, (_, i) => (i === 0 ? "S" : "0")).join(" ");
+		return `${pid} (${comm}) ${middle} ${start} 1024\n`;
+	};
+
+	it("accepts only canonical unsigned decimal values", () => {
+		for (const valid of ["0", "1", "42", "18446744073709551615"]) {
+			expect(isCanonicalUnsignedDecimal(valid)).toBe(true);
+		}
+		for (const invalid of ["", "-1", "01", "00", "1.5", "1e5", " 1", "1 ", "+1", "abc"]) {
+			expect(isCanonicalUnsignedDecimal(invalid)).toBe(false);
+		}
+	});
+
+	it("validates pid (comm) prefix and field 22 start time from /proc/<pid>/stat", () => {
+		expect(parseProcStatStartTime(statLine(123, "node", "98765"), 123)).toBe("98765");
+		// Spaces and nested parentheses inside comm must not shift field indices.
+		expect(parseProcStatStartTime(statLine(123, "pi (worker) 1", "0"), 123)).toBe("0");
+		expect(parseProcStatStartTime(statLine(124, "node", "98765"), 123)).toBeUndefined();
+		expect(parseProcStatStartTime(statLine(123, "node", "98765"), 0)).toBeUndefined();
+		expect(parseProcStatStartTime(statLine(123, "node", "98765"), 1.5)).toBeUndefined();
+		expect(parseProcStatStartTime("123 (no-close-paren S 0", 123)).toBeUndefined();
+		expect(parseProcStatStartTime("123 (comm)X S 0", 123)).toBeUndefined();
+		expect(parseProcStatStartTime("123 (comm) S 0 0", 123)).toBeUndefined();
+		expect(parseProcStatStartTime(statLine(123, "node", "01"), 123)).toBeUndefined();
+		expect(parseProcStatStartTime(statLine(123, "node", "-5"), 123)).toBeUndefined();
+	});
+
+	it("verifies pid namespace, time namespace, and /proc namespace binding", () => {
+		const links =
+			(overrides: Record<string, string> = {}) =>
+			(path: string) => {
+				const map: Record<string, string> = {
+					"/proc/self/ns/pid": "pid:[4026531836]",
+					"/proc/self/ns/time": "time:[4026531834]",
+					"/proc/self": "500",
+					"/proc/500/ns/pid": "pid:[4026531836]",
+					...overrides,
+				};
+				if (!(path in map)) throw new Error(`missing ${path}`);
+				return map[path]!;
+			};
+		const texts =
+			(overrides: Record<string, string> = {}) =>
+			(path: string) => {
+				const map: Record<string, string> = {
+					"/proc/self/stat": statLine(500, "node", "11111"),
+					"/proc/600/stat": statLine(600, "other", "22222"),
+					...overrides,
+				};
+				if (!(path in map)) throw new Error(`missing ${path}`);
+				return map[path]!;
+			};
+		expect(procReuseIdentityOf("darwin", 500, links(), texts())).toBeUndefined();
+		expect(procReuseIdentityOf("linux", 500, links(), texts())).toEqual({
+			timeNs: "time:[4026531834]",
+			startTime: "11111",
+		});
+		expect(procStartTimeOf("linux", 500, 600, links(), texts())).toEqual({
+			timeNs: "time:[4026531834]",
+			startTime: "22222",
+		});
+		// Bad pidNs, bad timeNs, /proc mounted from another PID namespace, or unreadable stat all refuse.
+		expect(procReuseIdentityOf("linux", 500, links({ "/proc/self/ns/pid": "bad" }), texts())).toBeUndefined();
+		expect(procReuseIdentityOf("linux", 500, links({ "/proc/self/ns/time": "bad" }), texts())).toBeUndefined();
+		expect(procReuseIdentityOf("linux", 500, links({ "/proc/self": "999" }), texts())).toBeUndefined();
+		expect(procReuseIdentityOf("linux", 500, links({ "/proc/500/ns/pid": "pid:[999]" }), texts())).toBeUndefined();
+		expect(procReuseIdentityOf("linux", 500, links(), texts({ "/proc/self/stat": "bad" }))).toBeUndefined();
+		expect(
+			procReuseIdentityOf(
+				"linux",
+				500,
+				() => {
+					throw new Error("EACCES");
+				},
+				texts(),
+			),
+		).toBeUndefined();
+		expect(claimHost.reuseIdentity()).toEqual(
+			procReuseIdentityOf(process.platform, process.pid, readlinkSync, readFileSync),
+		);
+		expect(claimHost.processStartTime(process.pid)).toEqual(
+			procStartTimeOf(process.platform, process.pid, process.pid, readlinkSync, readFileSync),
+		);
+	});
+
+	it("detects Linux network filesystems and fails closed when statfs throws", () => {
+		expect(isNetworkFilesystemOf("darwin", "/", () => ({ type: 0x6969 }))).toBe(false);
+		expect(isNetworkFilesystemOf("linux", "/", () => ({ type: 0xef53 }))).toBe(false);
+		expect(isNetworkFilesystemOf("linux", "/", () => ({ type: 0x6969 }))).toBe(true);
+		expect(isNetworkFilesystemOf("linux", "/", () => ({ type: 0xff534d42 }))).toBe(true);
+		expect(isNetworkFilesystemOf("linux", "/", () => ({ type: 0x65735546 }))).toBe(true);
+		expect(
+			isNetworkFilesystemOf("linux", "/", () => {
+				throw new Error("EACCES");
+			}),
+		).toBe(true);
+		expect(claimHost.isNetworkFilesystem(".")).toBe(isNetworkFilesystemOf(process.platform, ".", statfsSync));
 	});
 });
 
@@ -285,6 +399,128 @@ describe("claimTranscript", () => {
 		expect(heldClaimRefusal(file)).toBe(`child session is in use (writer claim held by pid ${process.ppid}): ${file}`);
 		expect(readFileSync(claimPath, "utf8")).toContain(`"pid":${process.ppid}`);
 	});
+
+	it("takes over a reused live PID only with verified matching domain, timeNs, and different startTime", () => {
+		stubVerifiedDomain();
+		const TIME_NS = "time:[4026531834]";
+		const reuseSpy = vi.spyOn(claimHost, "reuseIdentity").mockReturnValue({ timeNs: TIME_NS, startTime: "500" });
+		const startSpy = vi.spyOn(claimHost, "processStartTime").mockReturnValue({ timeNs: TIME_NS, startTime: "999" });
+		onTestFinished(() => {
+			reuseSpy.mockRestore();
+			startSpy.mockRestore();
+		});
+		const { file, claimPath } = transcript();
+		// Same pid, same startTime -> still alive, refused.
+		writeHolder(claimPath, process.ppid, { timeNs: TIME_NS, startTime: "999" });
+		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.ppid}`);
+		// Same pid, different timeNs -> refused.
+		writeHolder(claimPath, process.ppid, { timeNs: "time:[1]", startTime: "100" });
+		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.ppid}`);
+		// Same pid, missing startTime -> refused.
+		writeHolder(claimPath, process.ppid, { timeNs: TIME_NS });
+		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.ppid}`);
+		// Malformed startTime, timeNs, or domain -> unreadable claim refusal.
+		for (const bad of [
+			{ startTime: "01" },
+			{ startTime: "-5" },
+			{ startTime: 123 },
+			{ timeNs: "bad" },
+			{ domain: 42 },
+		]) {
+			writeHolder(claimPath, process.ppid, bad);
+			expect(() => claimTranscript(file)).toThrow(`unreadable writer claim; remove ${claimPath}`);
+		}
+		// This process's own pid is never taken over via pid reuse.
+		writeHolder(claimPath, process.pid, { timeNs: TIME_NS, startTime: "100" });
+		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.pid} (this process)`);
+		// Same domain and timeNs, different startTime -> pid reused, taken over!
+		writeHolder(claimPath, process.ppid, { timeNs: TIME_NS, startTime: "100" });
+		expect(writerClaimHolder(file)).toBeUndefined();
+		const claim = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
+			pid: process.pid,
+			timeNs: TIME_NS,
+			startTime: "500",
+		});
+		claim.release();
+	});
+
+	it("refuses automatic takeover on a network filesystem for both ESRCH and PID reuse", () => {
+		stubExited();
+		stubVerifiedDomain();
+		const TIME_NS = "time:[4026531834]";
+		const startSpy = vi.spyOn(claimHost, "processStartTime").mockReturnValue({ timeNs: TIME_NS, startTime: "999" });
+		const netSpy = vi.spyOn(claimHost, "isNetworkFilesystem").mockReturnValue(true);
+		onTestFinished(() => {
+			startSpy.mockRestore();
+			netSpy.mockRestore();
+		});
+		const { file, claimPath } = transcript();
+		writeHolder(claimPath, EXITED_PID);
+		expect(writerClaimHolder(file)).toContain("on a network filesystem (automatic takeover refused)");
+		expect(() => claimTranscript(file)).toThrow(
+			`writer claim held by exited pid ${EXITED_PID} on a network filesystem (automatic takeover refused); remove ${claimPath}`,
+		);
+		writeHolder(claimPath, process.ppid, { timeNs: TIME_NS, startTime: "100" });
+		expect(() => claimTranscript(file)).toThrow(
+			`writer claim held by exited pid ${process.ppid} on a network filesystem (automatic takeover refused); remove ${claimPath}`,
+		);
+	});
+
+	it("retires a verifiably stale takeover lock left by a crashed process", () => {
+		stubExited();
+		stubVerifiedDomain();
+		const { dir, file, claimPath } = transcript();
+		const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+		// Crash left both stale claim and stale takeover lock.
+		writeHolder(claimPath, EXITED_PID);
+		writeHolder(lockPath, EXITED_PID);
+		const claim = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8")).pid).toBe(process.pid);
+		expect(existsSync(lockPath)).toBe(false);
+		claim.release();
+		expect(readdirSync(dir)).toEqual(["child.jsonl"]);
+		// Crash left only a stale takeover lock (no claim file).
+		writeHolder(lockPath, EXITED_PID);
+		const second = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8")).pid).toBe(process.pid);
+		expect(existsSync(lockPath)).toBe(false);
+		second.release();
+	});
+});
+
+describe("session watermarks", () => {
+	it("detects foreign appends, replacements, and deletions since last settle", () => {
+		const { dir, file } = transcript();
+		const session = {};
+		// Unrecorded session passes.
+		expect(() => verifySessionWatermark(session, file)).not.toThrow();
+		recordSessionWatermark(session, file);
+		expect(() => verifySessionWatermark(session, file)).not.toThrow();
+		// Foreign append changes size.
+		appendFileSync(file, '{"type":"message"}\n');
+		expect(() => verifySessionWatermark(session, file)).toThrow(
+			`child session was modified by another process since it last settled (stale in-memory session; evict or restart to reopen): ${file}`,
+		);
+		// Re-record at new size, then replace with same-size different inode.
+		recordSessionWatermark(session, file);
+		const content = readFileSync(file, "utf8");
+		const replacement = join(dir, "replacement.jsonl");
+		writeFileSync(replacement, content);
+		renameSync(replacement, file);
+		expect(() => verifySessionWatermark(session, file)).toThrow("modified by another process since it last settled");
+		// Missing file watermark.
+		const missing = join(dir, "not-flushed.jsonl");
+		expect(transcriptWatermark(missing)).toEqual({ file: missing, identity: "missing", size: -1 });
+		const freshSession = {};
+		recordSessionWatermark(freshSession, missing);
+		expect(() => verifySessionWatermark(freshSession, missing)).not.toThrow();
+		writeFileSync(missing, "{}\n");
+		expect(() => verifySessionWatermark(freshSession, missing)).toThrow("modified by another process");
+		unlinkSync(missing);
+		// Non-ENOENT stat error passes through.
+		expect(() => transcriptWatermark(join(file, "nested"))).toThrow(expect.objectContaining({ code: "ENOTDIR" }));
+	});
 });
 
 describe("openClaimed", () => {
@@ -429,7 +665,7 @@ describe("two recovering processes", { timeout: 30_000 }, () => {
 		stubVerifiedDomain();
 		const { file, claimPath } = transcript();
 		const { winner, refusals } = await race(file);
-		expect(refusals[0]).toMatch(/^refused child session is in use \(/);
+		expect(refusals[0]).toMatch(/^refused (child session is in use \(|another process is taking over)/);
 		expect(heldClaimRefusal(file)).toBe(
 			`child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
 		);

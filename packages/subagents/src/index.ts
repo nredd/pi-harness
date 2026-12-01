@@ -2865,7 +2865,36 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existing) {
 					// Evicted by the retention sweep, but a persisted conversation is
 					// still on disk: reopen it, as `@handle` does.
-					const entry = manager.tombstoneById(latest);
+					let entry = manager.tombstoneById(latest);
+					if (!entry) {
+						const note = manager.getEvictedNote(latest);
+						// Retry validation on explicit reopen for a saved transcript that was
+						// refused at startup (e.g. a mispointed link since repaired) without
+						// requiring a restart (#1424).
+						if (
+							note?.fromSavedSession &&
+							note.sessionFile &&
+							note.reopenRefusal &&
+							!note.nameTaken &&
+							!note.tombstoneBoundSession
+						) {
+							const checked = savedSessionChecker(ctx)(note, note.sessionFile);
+							if ("refusal" in checked) {
+								note.reopenRefusal = checked.refusal;
+								note.possiblyRunning = checked.recent;
+							} else {
+								note.reopenRefusal = undefined;
+								note.possiblyRunning = undefined;
+								manager.rememberTombstone({
+									...note,
+									handle: note.handle as string,
+									completedAt: note.completedAt as number,
+									sessionFile: checked.file,
+								});
+								entry = manager.tombstoneById(latest);
+							}
+						}
+					}
 					if (!entry) {
 						// Evicted with no session file left to reopen: `rememberAgents` off, or the tombstone was dropped.
 						const note = manager.getEvictedNote(latest);
