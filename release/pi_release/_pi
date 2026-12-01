@@ -181,7 +181,7 @@ _pi() {
     esac
   fi
 
-  _arguments -s \
+  _arguments \
     '--provider[Provider to search for --model]:provider:(anthropic openai openai-codex)' \
     '--model[Model pattern or ID (provider/id, optional :thinking suffix)]:model:' \
     '--api-key[API key]:key:' \

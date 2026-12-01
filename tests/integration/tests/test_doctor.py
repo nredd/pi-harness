@@ -158,6 +158,20 @@ def test_check_router_startup_branches(tmp_path: Path) -> None:
     assert check_router_startup(tmp_path, base_settings).status == "fail"
 
     install_router(tmp_path)
+    # Missing subscription-router.json fails even without subagents.json.
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    # Unknown startup profile fails.
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"other": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
     assert check_router_startup(tmp_path, base_settings).status == "pass"
 
     assert check_router_startup(tmp_path, {**base_settings, "enabledModels": "bad"}).status == "fail"
@@ -193,6 +207,27 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     settings: dict[str, Any] = {"packages": ["npm:@nredd/pi-subscription-router@1.0.0"]}
     assert check_model_tiers(tmp_path, settings).status == "skip"
 
+    # Absent `subagents.json` still validates `agents/*.md` (BOM, CRLF, decode errors) and overlays.
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    (agents_dir / "bom.md").write_bytes(b"\xef\xbb\xbf---\r\nmodel: '@review'\r\n---\r\nbody\r\n")
+    bom_unmapped = check_model_tiers(tmp_path, settings)
+    assert bom_unmapped.status == "fail"
+    assert "'@review'" in bom_unmapped.reason
+
+    overlay_only = write_json(
+        tmp_path / "overlay-only.json",
+        {"subagents": {"modelTiers": {"review": ["openai/gpt-5"]}}},
+    )
+    assert check_model_tiers(tmp_path, settings, overlay_only).status == "warn"
+
+    (agents_dir / "broken.md").write_bytes(b"\xff\xfe")
+    broken_res = check_model_tiers(tmp_path, settings)
+    assert broken_res.status == "fail"
+    assert "cannot read agent file" in broken_res.reason
+    (agents_dir / "broken.md").unlink()
+    (agents_dir / "bom.md").unlink()
+
     subagents_path = tmp_path / "subagents.json"
     subagents_path.write_text("{bad", encoding="utf-8")
     assert check_model_tiers(tmp_path, settings).status == "fail"
@@ -207,8 +242,6 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     assert check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json").status == "fail"
 
     # Frontmatter `@tier` detection (plus non-frontmatter and non-`@` md files).
-    agents_dir = tmp_path / "agents"
-    agents_dir.mkdir()
     (agents_dir / "plain.md").write_text("no frontmatter here\n", encoding="utf-8")
     (agents_dir / "literal.md").write_text("---\nmodel: anthropic/claude\n---\nbody\n", encoding="utf-8")
     (agents_dir / "tiered.md").write_text("---\nmodel: '@review'\n---\nbody\n", encoding="utf-8")
@@ -258,6 +291,34 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
         {"profiles": {"main": {"chain": [{"model": "a/b"}], "exhaustionPolicy": "bogus"}}},
         {"profiles": {"main": {"chain": [{"model": "a/b"}], "maxWaitMinutes": True}}},
         {"profiles": {"main": {"chain": [{"model": "a/b"}], "maxWaitMinutes": 0}}},
+        {
+            "profiles": {
+                "main": {
+                    "chain": [{"model": "a/b"}],
+                    "strategy": "ordered",
+                    "policy": {"version": 1, "kind": "strict-priority"},
+                }
+            }
+        },
+        {
+            "profiles": {
+                "main": {
+                    "chain": [{"model": "a/b"}],
+                    "policy": {"version": 1, "kind": "strict-priority"},
+                    "policyByCaller": {},
+                }
+            }
+        },
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "policy": "bad"}}},
+        {
+            "profiles": {
+                "main": {"chain": [{"model": "a/b"}], "policy": {"version": 2, "kind": "strict-priority"}}
+            }
+        },
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "policy": {"version": 1, "kind": "unknown"}}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": "not-a-dict"},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": {"bad/id": {}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": {"anthropic": {"unknownKey": 1}}},
     ]
     for bad_cfg in invalid_configs:
         write_json(tmp_path / "subscription-router.json", bad_cfg)
@@ -276,15 +337,16 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     assert unknown_res.status == "fail"
     assert "unknown profile 'fast'" in unknown_res.reason
 
-    # All routed tiers valid -> pass (reuses loaded router_profiles across multiple tiers).
+    # All routed tiers valid (including policy v1 and providers) -> pass.
     write_json(
         tmp_path / "subscription-router.json",
         {
+            "providers": {"anthropic": {"quotaGroup": "claude"}},
             "profiles": {
                 "main": {
                     "name": "Main",
                     "chain": [{"model": "anthropic/sonnet", "thinking": "high"}],
-                    "strategy": "ordered",
+                    "policy": {"version": 1, "kind": "strict-priority"},
                     "exhaustionPolicy": "wait",
                     "maxWaitMinutes": 5,
                 },
@@ -293,7 +355,7 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
                     "strategy": "balanced",
                     "exhaustionPolicy": "fail",
                 },
-            }
+            },
         },
     )
     assert check_model_tiers(tmp_path, settings).status == "pass"

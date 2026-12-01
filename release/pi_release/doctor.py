@@ -29,11 +29,17 @@ Status = Literal["pass", "warn", "fail", "skip"]
 
 NPM_PIN = re.compile(r"^npm:((?:@[^/@\s]+/)?[^/@\s]+)@(\S+)$")
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+PROVIDER_ID = re.compile(r"^[^\s/]+$")
 MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
 FRONTMATTER_MODEL = re.compile(r"""^model:\s*["']?(@[^\s"']*)["']?\s*$""", re.MULTILINE)
 VALID_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
 VALID_STRATEGIES = frozenset({"ordered", "balanced"})
 VALID_EXHAUSTION_POLICIES = frozenset({"wait", "fail"})
+VALID_POLICY_KINDS = frozenset({"strict-priority", "remaining-balanced", "lexicographic"})
+VALID_POLICY_KEYS = frozenset({"version", "kind", "by", "switchMargin", "stickiness"})
+VALID_PROVIDER_KEYS = frozenset(
+    {"label", "quotaGroup", "evidence", "fallbackOnReadError", "failure", "windows", "collector"}
+)
 ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
 ROUTER_PACKAGE = "@nredd/pi-subscription-router"
 
@@ -255,6 +261,11 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
             _router_installed(agent_dir, settings),
             f"startup model `router/{default_model}` needs `{ROUTER_PACKAGE}` registered and installed",
         )
+        profiles = _load_valid_router_profiles(agent_dir)
+        _require(
+            default_model in profiles,
+            f"startup model `router/{default_model}` references unknown profile '{default_model}'",
+        )
         if "enabledModels" not in settings:
             return CheckResult("router-startup", "pass", "router installed for startup default")
         models = settings["enabledModels"]
@@ -306,6 +317,40 @@ def _valid_chain(chain: object) -> bool:
     return True
 
 
+def _valid_policy(policy: object) -> bool:
+    """Validate a router profile's `policy` v1 object.
+
+    Parameters:
+        policy (object): raw `policy` field value.
+
+    Returns:
+        bool: `True` when `policy` is a valid v1 policy object.
+    """
+    if not isinstance(policy, dict) or not (policy.keys() <= VALID_POLICY_KEYS):
+        return False
+    version = policy.get("version")
+    return type(version) is int and version == 1 and policy.get("kind") in VALID_POLICY_KINDS
+
+
+def _valid_providers(providers: object) -> bool:
+    """Validate the optional top-level `providers` mapping in `subscription-router.json`.
+
+    Parameters:
+        providers (object): raw `providers` field value.
+
+    Returns:
+        bool: `True` when `providers` maps valid provider IDs to objects with known keys.
+    """
+    if not isinstance(providers, dict):
+        return False
+    return all(
+        PROVIDER_ID.fullmatch(provider_id) is not None
+        and isinstance(entry, dict)
+        and entry.keys() <= VALID_PROVIDER_KEYS
+        for provider_id, entry in providers.items()
+    )
+
+
 def _valid_router_profile(profile_id: str, profile: object) -> bool:
     """Validate one `subscription-router.json` profile entry.
 
@@ -320,13 +365,19 @@ def _valid_router_profile(profile_id: str, profile: object) -> bool:
         return False
     name = profile.get("name")
     strategy = profile.get("strategy")
-    policy = profile.get("exhaustionPolicy")
+    policy = profile.get("policy")
+    policy_by_caller = profile.get("policyByCaller")
+    exhaustion_policy = profile.get("exhaustionPolicy")
     max_wait = profile.get("maxWaitMinutes")
+    if policy is not None and (
+        strategy is not None or policy_by_caller is not None or not _valid_policy(policy)
+    ):
+        return False
     return (
         (name is None or isinstance(name, str))
         and _valid_chain(profile.get("chain"))
         and (strategy is None or strategy in VALID_STRATEGIES)
-        and (policy is None or policy in VALID_EXHAUSTION_POLICIES)
+        and (exhaustion_policy is None or exhaustion_policy in VALID_EXHAUSTION_POLICIES)
         and (
             max_wait is None
             or (isinstance(max_wait, (int, float)) and not isinstance(max_wait, bool) and max_wait > 0)
@@ -335,7 +386,7 @@ def _valid_router_profile(profile_id: str, profile: object) -> bool:
 
 
 def _load_valid_router_profiles(agent_dir: Path) -> dict[str, Any]:
-    """Read and validate every profile in `subscription-router.json`.
+    """Read and validate every profile and optional `providers` section in `subscription-router.json`.
 
     Parameters:
         agent_dir (Path): Pi agent directory.
@@ -344,10 +395,13 @@ def _load_valid_router_profiles(agent_dir: Path) -> dict[str, Any]:
         dict[str, Any]: validated `profiles` mapping.
 
     Raises:
-        _Finding: the file is missing, unreadable, or contains any invalid profile.
+        _Finding: the file is missing, unreadable, or contains any invalid profile or provider config.
     """
-    config = _read_json_object(agent_dir / "subscription-router.json", "subscription-router.json")
-    profiles = config.get("profiles")
+    cfg = _read_json_object(agent_dir / "subscription-router.json", "subscription-router.json")
+    providers = cfg.get("providers")
+    if providers is not None:
+        _require(_valid_providers(providers), "routed model tier is unavailable: invalid router config")
+    profiles = cfg.get("profiles")
     if not isinstance(profiles, dict) or not all(
         _valid_router_profile(profile_id, profile) for profile_id, profile in profiles.items()
     ):
@@ -364,13 +418,20 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
 
     Returns:
         set[str]: referenced `@tier` strings.
+
+    Raises:
+        _Finding: an agent markdown file cannot be read or decoded as UTF-8.
     """
     requested = {value for value in agent_models.values() if isinstance(value, str) and value.startswith("@")}
     agents_dir = agent_dir / "agents"
     if agents_dir.is_dir():
         for md_path in sorted(agents_dir.glob("*.md")):
-            content = md_path.read_text(encoding="utf-8")
-            header = content.split("\n---", 1)[0] if content.startswith("---\n") else ""
+            try:
+                content = md_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise _Finding(f"cannot read agent file '{md_path.name}': {exc}") from exc
+            normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
+            header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
             match = FRONTMATTER_MODEL.search(header)
             if match is not None:
                 requested.add(match.group(1))
@@ -381,7 +442,7 @@ def _validate_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
     tiers: Mapping[str, Any],
-    models: Mapping[str, Any],
+    requested: set[str],
 ) -> bool:
     """Validate all requested and declared model tiers, returning whether static tiers exist.
 
@@ -389,7 +450,7 @@ def _validate_tiers(
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
         tiers (Mapping[str, Any]): `modelTiers` mapping.
-        models (Mapping[str, Any]): `agentModels` mapping.
+        requested (set[str]): `@tier` references collected from `agentModels` and `agents/*.md`.
 
     Returns:
         bool: `True` when at least one non-routed static tier is configured.
@@ -397,7 +458,7 @@ def _validate_tiers(
     Raises:
         _Finding: any requested tier is unmapped or any tier binding/router profile is invalid.
     """
-    for ref in sorted(_requested_tiers(agent_dir, models)):
+    for ref in sorted(requested):
         _require(ref[1:] in tiers, f"model tier '{ref}' is unmapped")
 
     has_static = False
@@ -443,11 +504,11 @@ def check_model_tiers(
         CheckResult: `skip`, `warn`, `pass`, or `fail`.
     """
     subagents_path = agent_dir / "subagents.json"
-    if not subagents_path.is_file():
-        return CheckResult("model-tiers", "skip", "no `subagents.json` present")
+    has_subagents = subagents_path.is_file()
+    has_overlay = overlay_path is not None and overlay_path.is_file()
     try:
-        effective = _read_json_object(subagents_path, "subagents.json")
-        if overlay_path is not None and overlay_path.is_file():
+        effective = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
+        if has_overlay and overlay_path is not None:
             overlay_doc = _read_json_object(overlay_path, "subagents overlay")
             subagents_overlay = overlay_doc.get("subagents", {})
             _require(isinstance(subagents_overlay, dict), "overlay `subagents` section must be an object")
@@ -458,7 +519,10 @@ def check_model_tiers(
             isinstance(tiers, dict) and isinstance(models, dict),
             "`modelTiers` and `agentModels` must be objects",
         )
-        has_static = _validate_tiers(agent_dir, settings, tiers, models)
+        requested = _requested_tiers(agent_dir, models)
+        if not has_subagents and not has_overlay and not requested:
+            return CheckResult("model-tiers", "skip", "no `subagents.json` present")
+        has_static = _validate_tiers(agent_dir, settings, tiers, requested)
     except _Finding as exc:
         return CheckResult("model-tiers", "fail", str(exc))
 

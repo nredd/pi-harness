@@ -61,6 +61,7 @@ def make_snapshot_bytes(
         sources=[
             "npm:@nredd/pi-subagents@0.22.0-nredd.10",
             PackageSource(source="npm:@nredd/pi-preset@1.0.0", extensions=["src/index.ts"]),
+            PackageSource(source="npm:@nredd/pi-todo@1.0.0", skills=[]),
             "git:github.com/example/other@v1.0.0",
         ],
         settings={"quietStartup": "header"},
@@ -69,9 +70,10 @@ def make_snapshot_bytes(
     owned = [
         OwnedPackageEvidence(package="@nredd/pi-subagents@0.22.0-nredd.10", integrity=INTEGRITY_A),
         OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B),
+        OwnedPackageEvidence(package="@nredd/pi-todo@1.0.0", integrity=INTEGRITY_A),
     ]
     if extra_owned_evidence:
-        owned.append(OwnedPackageEvidence(package="@nredd/pi-todo@1.0.0", integrity=INTEGRITY_A))
+        owned.append(OwnedPackageEvidence(package="@nredd/pi-plan-mode@1.0.0", integrity=INTEGRITY_A))
     gates = GateEvidence(
         required_checks=["owned"],
         stack_run_ids=[123],
@@ -85,7 +87,12 @@ def make_snapshot_bytes(
         stack=stack,
         gates=gates,
     )
-    raw = json.dumps(snapshot.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
+    dumped = snapshot.model_dump(mode="json")
+    dumped["stack"]["sources"] = [
+        entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
+        for entry in stack.sources
+    ]
+    raw = json.dumps(dumped, sort_keys=True, separators=(",", ":")).encode()
     pin = StackPin(
         schema_version=1,
         source_sha=source_sha,
@@ -147,13 +154,9 @@ def test_parse_cached_snapshot_checks_digest_schema_and_owned_coverage() -> None
     assert summary["snapshot_sha256"] == pin.snapshot_sha256
     assert summary["core"]["tag"] == "v1.0.0-nredd.1"
     assert summary["pins"]["npm:@nredd/pi-subagents"] == "npm:@nredd/pi-subagents@0.22.0-nredd.10"
-    assert summary["sources"][1] == {
-        "source": "npm:@nredd/pi-preset@1.0.0",
-        "extensions": ["src/index.ts"],
-        "skills": [],
-        "prompts": [],
-        "themes": [],
-    }
+    # Omitted resource fields remain omitted (inherit manifest); explicit `[]` is preserved (disable).
+    assert summary["sources"][1] == {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]}
+    assert summary["sources"][2] == {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []}
 
     wrong_digest_pin = pin.model_copy(update={"snapshot_sha256": "0" * 64})
     with pytest.raises(StackCliError, match="digest differs"):

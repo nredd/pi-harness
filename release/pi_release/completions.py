@@ -23,7 +23,7 @@ def render_zsh() -> str:
     Returns:
         str: complete `#compdef pi` script text.
     """
-    return resources.files(__package__).joinpath(ZSH_COMPLETION_FILE).read_text(encoding="utf-8")
+    return resources.files("pi_release").joinpath(ZSH_COMPLETION_FILE).read_text(encoding="utf-8")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

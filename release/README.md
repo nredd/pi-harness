@@ -71,4 +71,4 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   cached promoted snapshot, `@nredd/pi-subscription-router` startup ordering and profile config,
   and `@nredd/pi-subagents` model-tier bindings
 - `pi-completions zsh`: print the bundled `_pi` zsh completion script pinned to `forks/pi` CLI
-  options and subcommands (`release/pi_release/completions/_pi`)
+  options and subcommands (`release/pi_release/_pi`)

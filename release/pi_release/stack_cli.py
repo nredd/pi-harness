@@ -161,7 +161,7 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
             "integrity": dict(snapshot.stack.core.integrity),
         },
         "sources": [
-            entry if isinstance(entry, str) else entry.model_dump(mode="json")
+            entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
             for entry in snapshot.stack.sources
         ],
         "pins": pins,
@@ -285,6 +285,9 @@ def sync_stack(
 
     Returns:
         Literal["cached", "fetched"]: whether a valid cache entry was reused or fetched anew.
+
+    Raises:
+        StackCliError: the pin is invalid, download/attestation fails, or caching fails.
     """
     pin = read_pin(pin_path)
     try:

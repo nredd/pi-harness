@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
-COMPLETION_PATH = ROOT / "release" / "pi_release" / "completions" / ZSH_COMPLETION_FILE
+COMPLETION_PATH = ROOT / "release" / "pi_release" / ZSH_COMPLETION_FILE
 ARGS_TS = ROOT / "forks" / "pi" / "packages" / "coding-agent" / "src" / "cli" / "args.ts"
 AUTH_TS = ROOT / "forks" / "pi" / "packages" / "coding-agent" / "src" / "cli" / "auth-command.ts"
 MCP_TS = ROOT / "forks" / "pi" / "packages" / "coding-agent" / "src" / "extensions" / "mcp" / "cli.ts"
