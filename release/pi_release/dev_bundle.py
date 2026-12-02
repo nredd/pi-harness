@@ -20,15 +20,27 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from pi_release.files import entry_kind, read_regular_bytes
+from pi_release.runtime_lock import sri
+from pi_release.stack import Stack, canonical_stack_bytes, stack_digest
+
 LOGGER = logging.getLogger(__name__)
 CORE_PACKAGES = ("coding-agent", "tui", "agent", "ai")
 PRESET_FILTERS = {"extensions/expanded-footer.ts": "src/index.ts"}
 COMPUTER_USE_PREBUILTS = tuple(f"prebuilt/macos/{arch}/bridge" for arch in ("arm64", "x64"))
+# The checkout's `release/` project, copied in because consumers outlive the throwaway build
+# clone: they run its `pi-stack`, `pi-stack-install` and `pi-doctor` against this bundle.
+RELEASE_PROJECT = "release"
+RELEASE_IGNORE = shutil.ignore_patterns(
+    ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".ty_cache", "coverage", ".coverage*"
+)
+STACK_FILE = f"{RELEASE_PROJECT}/stacks/personal.json"
 
 
 class PackedPackage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tarball: str = Field(description="Tarball path relative to bundle root")
+    integrity: str = Field(description="npm SHA-512 SRI of the tarball bytes")
     extensions: list[str] = Field(description="Validated pi.extensions paths relative to package root")
     prebuilt_sha256: dict[str, str] = Field(
         default_factory=dict, description="Packed prebuilt SHA-256 hashes"
@@ -38,11 +50,20 @@ class PackedPackage(BaseModel):
     )
 
 
+class BuiltSource(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    sha: str = Field(pattern=r"^[0-9a-f]{40}$", description="Full harness commit the bundle was built from")
+
+
 class Bundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: int = Field(default=1, description="Manifest format version")
     source_sha: str = Field(description="Harness checkout HEAD")
+    source: BuiltSource = Field(description="Built harness commit, validated full SHA")
     core_sha: str = Field(description="Verified core Gitlink commit")
+    stack_sha256: str = Field(
+        description=f"Canonical digest of `{STACK_FILE}`, as `stack_digest` computes it"
+    )
     packages: dict[str, PackedPackage] = Field(description="Owned and core package tarballs")
     core_bin: str = Field(description="Runnable core CLI relative to bundle root")
 
@@ -96,6 +117,7 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
         run(package, "npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(output))
     )
     tarball = relative_entry(packed[0]["filename"])
+    integrity = sri((output / tarball).read_bytes())
     with tarfile.open(output / tarball) as archive:
         member = archive.extractfile("package/package.json")
         if member is None:
@@ -127,7 +149,11 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
     if any(entry not in extensions for entry in mapping.values()):
         raise ValueError("Preset filter mapping does not resolve to a packed extension")
     return PackedPackage(
-        tarball=tarball, extensions=extensions, filter_mapping=mapping, prebuilt_sha256=hashes
+        tarball=tarball,
+        integrity=integrity,
+        extensions=extensions,
+        filter_mapping=mapping,
+        prebuilt_sha256=hashes,
     )
 
 
@@ -201,6 +227,7 @@ def build_bundle(root: Path, output: Path) -> Bundle:
         staging.mkdir()
         run(root, "npm", "run", "build")
         build_core(core, Path(scratch))
+        shutil.copytree(root / RELEASE_PROJECT, staging / RELEASE_PROJECT, ignore=RELEASE_IGNORE)
         packages = {data["name"]: pack_package(path, staging) for path, data in manifests}
         core_deps: dict[str, str] = {}
         for name in CORE_PACKAGES:
@@ -218,15 +245,65 @@ def build_bundle(root: Path, output: Path) -> Bundle:
         cli = "core/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
         if not (staging / cli).is_file():
             raise ValueError("Installed core CLI is missing")
+        source_sha = run(root, "git", "rev-parse", "HEAD").strip()
         bundle = Bundle(
-            source_sha=run(root, "git", "rev-parse", "HEAD").strip(),
+            source_sha=source_sha,
+            source=BuiltSource(sha=source_sha),
             core_sha=core_sha,
+            stack_sha256=stack_digest(staging / STACK_FILE),
             packages=packages,
             core_bin=cli,
         )
         (staging / "manifest.json").write_text(bundle.model_dump_json(indent=2) + "\n")
         staging.rename(output)
     return bundle
+
+
+def bundle_file(root: Path, entry: str) -> tuple[Path, bytes]:
+    """Read one manifest-named regular file that really lives inside the bundle.
+
+    Parameters:
+        root (Path): resolved bundle directory.
+        entry (str): bundle-relative path from the manifest.
+
+    Returns:
+        tuple[Path, bytes]: the file and its exact bytes.
+
+    Raises:
+        ValueError: the entry is unsafe, a link, not a regular file or resolves outside `root`.
+        OSError: the file cannot be read.
+    """
+    path = root / relative_entry(entry)
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"Bundle entry escapes the bundle: '{entry}'")
+    return path, read_regular_bytes(path)
+
+
+def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
+    """Load a built bundle's manifest and its stack copy for a development consumer.
+
+    This is UNATTESTED development input: it proves only that the bundle is internally
+    consistent, never that a release gate passed.
+
+    Parameters:
+        directory (Path): `pi-dev-bundle --output` directory; must be a real directory.
+
+    Returns:
+        tuple[Bundle, Stack]: the manifest and the validated stack it carries.
+
+    Raises:
+        ValueError: the directory, manifest or stack is invalid, or the stack digest differs.
+        OSError: a file cannot be read.
+    """
+    if entry_kind(directory) != "directory":
+        raise ValueError(f"Dev bundle is not a real directory: '{directory}'")
+    root = directory.resolve()
+    bundle = Bundle.model_validate_json(read_regular_bytes(root / "manifest.json"))
+    _, contents = bundle_file(root, STACK_FILE)
+    stack = Stack.model_validate_json(contents)
+    if hashlib.sha256(canonical_stack_bytes(stack)).hexdigest() != bundle.stack_sha256:
+        raise ValueError("Dev bundle stack differs from its manifest `stack_sha256`")
+    return bundle, stack
 
 
 def main(argv: list[str] | None = None) -> int:

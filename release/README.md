@@ -36,6 +36,35 @@ may instead use an explicit allowlist naming only the preset, such as `["pi-pres
 `pi-stack` and `pi-stack-install --packages-only` (#1514) never write `settings.json` or
 `subagents.json`; the full installer manages them.
 
+## Dev mode
+
+Dev mode SKIPS ATTESTATION and every release gate. It is for local developer machines only,
+never release evidence, and nothing it produces satisfies a pinned verification. It is always
+explicit: `--stack` and `--dev-bundle` are separate flags, never inferred from a pin.
+
+Run each tool from the bundle's own `release/` copy (#1583):
+
+```sh
+uv run --locked --project <bundle>/release pi-stack show --stack <bundle>/release/stacks/personal.json
+uv run --locked --project <bundle>/release pi-stack-install --packages-only --dev-bundle <bundle>
+uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays optional
+```
+
+- `pi-stack show --stack FILE` prints the pinned `show` JSON shape plus `"mode": "dev"`.
+  `source_sha` is `null` (read the built commit from the bundle manifest `source.sha`),
+  `snapshot_sha256` is the canonical stack digest (`stack_digest`) and `owned_packages` is
+  empty. `FILE` must be a regular file, not a symlink, holding a valid shippable `personal`
+  stack. `--stack` and `--pin` are mutually exclusive
+- `pi-stack-install --packages-only --dev-bundle DIR` takes no stack SHA. `DIR` must be a real
+  directory. The stack is `DIR/release/stacks/personal.json`, checked against the manifest
+  `stack_sha256`. Each owned (`@nredd/`) stack source installs from its bundle tarball at the
+  tarball's version, checked against the manifest `integrity`; every owned bundle tarball also
+  overrides owned dependencies. Third-party sources install from the public npm registry at
+  their exact stack versions, scripts disabled, with private npm config: this is NOT the
+  promoted runtime graph. npm's lock must record each owned tarball's SHA-512. Core, links and
+  settings are never touched, as in `--packages-only`. `installed.json` records mode
+  `dev-packages-only`, so a later pinned run plans a mode switch instead of trusting it
+
 ## Advisory npm audit
 
 `pi-stack audit [--agent-dir DIR]` checks the installed agent npm lock without repairing or
@@ -72,6 +101,8 @@ succeeds; failures discard staging output. Its version-1 contract is:
 
 - `schema_version`: `1`
 - `source_sha` and `core_sha`: checkout HEAD and verified core Gitlink commit
+- `source.sha`: the built harness commit, full 40-hex SHA
+- `stack_sha256`: canonical digest (`stack_digest`) of `release/stacks/personal.json`
 - `packages`: package-name keyed object, including all `@nredd/` packages and the four core packages
 - Each package has `tarball` (bundle-relative), `extensions` (normalized package-relative
   `pi.extensions` entries read from the actual tarball), and `filter_mapping` (legacy selector
@@ -87,6 +118,10 @@ succeeds; failures discard staging output. Its version-1 contract is:
   Never replace a filtered source with an unrestricted package string
 - `core_bin`: bundle-relative runnable CLI; invoke with Node. The `core/` runtime installs the
   four local tarballs using matching overrides, so their registry versions cannot replace them
+- Each package also has `integrity`: the npm SHA-512 SRI of its tarball bytes
+- `release/`: a copy of the checkout's `release/` project (including `stacks/personal.json` and
+  `stacks/runtime-locks.json`, without `.venv` or caches), since the build clone is deleted.
+  Dev consumers run its tools; see [Dev mode](#dev-mode)
 
 Consumers own checkout/ref acquisition, installing selected tarballs and atomic activation or
 rollback. Resolve paths relative to the manifest, not package source layout. Activation integration
