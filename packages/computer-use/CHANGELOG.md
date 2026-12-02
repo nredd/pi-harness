@@ -4,6 +4,8 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+- Test macOS helper designated requirements across upgrades using a disposable signing identity (#1541).
+
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
