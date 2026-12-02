@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import path from "node:path";
-import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 import { test } from "vitest";
+import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 
 test("isolated headless tests never resolve a production helper", () => {
 	const homeDir = "/tmp/isolated-test-home";
@@ -10,6 +11,19 @@ test("isolated headless tests never resolve a production helper", () => {
 		PI_COMPUTER_USE_HELPER_APP_PATH: "/Applications/pi-computer-use.app",
 	};
 	assert.equal(resolveMacosHelperAppPath({ env, homeDir }), path.join(homeDir, "fake-helper.app"));
+});
+
+test("runner's fake bridge answers diagnostics and exits", () => {
+	const home = process.env.PI_COMPUTER_USE_TEST_HOME;
+	assert.ok(home);
+	const executable = path.join(
+		resolveMacosHelperAppPath({ env: { PI_COMPUTER_USE_TEST_HOME: home } }),
+		"Contents",
+		"MacOS",
+		"bridge",
+	);
+	const response = execFileSync(process.execPath, [executable, "diagnostics"], { encoding: "utf8" });
+	assert.deepEqual(JSON.parse(response), { protocolVersion: 8, fake: true });
 });
 
 test("macOS helper path selection", async () => {

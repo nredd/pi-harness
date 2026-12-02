@@ -855,7 +855,10 @@ describe("install, launch and runProcess", () => {
 			const { client } = await launchRig();
 			let finishProbe;
 			const probe = vi.spyOn(client, "probeResident").mockImplementation(
-				() => new Promise((resolve) => { finishProbe = resolve; }),
+				() =>
+					new Promise((resolve) => {
+						finishProbe = resolve;
+					}),
 			);
 			const controller = new AbortController();
 			controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation());

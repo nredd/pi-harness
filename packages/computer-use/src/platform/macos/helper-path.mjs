@@ -1,4 +1,4 @@
-import { accessSync, constants as fsConstants, existsSync } from "node:fs";
+import { accessSync, existsSync, constants as fsConstants } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 

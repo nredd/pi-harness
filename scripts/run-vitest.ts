@@ -91,7 +91,10 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 		if (!keepHome) mkdirSync(home);
 		const fakeExecutable = join(home, "fake-helper.app", "Contents", "MacOS", "bridge");
 		mkdirSync(join(home, "fake-helper.app", "Contents", "MacOS"), { recursive: true });
-		copyFileSync(fileURLToPath(new URL("../packages/computer-use/test/fixtures/fake-bridge.mjs", import.meta.url)), fakeExecutable);
+		copyFileSync(
+			fileURLToPath(new URL("../packages/computer-use/test/fixtures/fake-bridge.mjs", import.meta.url)),
+			fakeExecutable,
+		);
 		chmodSync(fakeExecutable, 0o755);
 		mkdirSync(temp);
 		const result = spawnSync(
