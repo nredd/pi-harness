@@ -366,9 +366,17 @@ Limits:
   borrower scope` first, even when the candidate has no other hold. With one, the guard walks the
   roots once without following symlinks and keeps when any repository there links into the
   candidate or the common store: `objects/info/alternates` entries (relative paths resolve against
-  the object directory; quoted entries keep), `gitdir:` files, `commondir` files and
-  `core.worktree` (config includes followed). Registered checkouts and the common directory are
-  skipped (the other borrower checks cover them) and `objects/` is not descended. The repository
+  the object directory; quoted entries keep), `gitdir:` files, `commondir` files (trailing
+  whitespace including a carriage return is stripped, as Git does) and `core.worktree` as Git
+  evaluates it for the scanned repository (config includes and `includeIf` followed). Targets are
+  compared by device and inode of the target and its ancestors, so a differently cased or
+  symlinked spelling on a case-insensitive filesystem still matches. Registered checkouts, including
+  the main one, are walked too (an untracked clone nested inside one is a borrower candidate);
+  only each one's own `.git` pointer, the repository's own submodule stores below the common
+  `modules/` and the common directory are skipped. A root inside the common directory keeps.
+  Below a recognized gitdir only `modules` and `worktrees` are descended; a directory that is merely
+  named `objects` elsewhere is walked. Pointer files must be regular files (a FIFO or device keeps
+  without being opened). The repository
   and the candidate must both lie inside a declared root, or the verdict keeps with
   `outside the declared scan root`. Symlinked Git metadata names, an unreadable directory, an
   unparseable pointer, a missing or non-directory root, and a walk over `MAX_TREE_ENTRIES`
@@ -395,7 +403,7 @@ Limits:
 - Non-goals here: a case-only rename can pass the raw comparison when the indexed spelling still
   resolves to the renamed file (e.g. on a case-insensitive filesystem), and so can an intent-to-add
   entry whose file is still empty; the index-vs-`HEAD` check in #1369 covers intent-to-add. The
-  CLI stays keep-only until #1220.
+  CLI keeps `eligible` unreachable until #1221 and #1223 land; the declared scan-root proof shipped.
 - The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
   A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
   older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.

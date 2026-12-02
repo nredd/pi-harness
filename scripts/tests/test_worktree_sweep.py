@@ -11,6 +11,7 @@ import ast
 import json
 import os
 import runpy
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable
@@ -283,7 +284,7 @@ def run(
             "if_fixture = (lambda path, decision, reason, **_: "
             "print(json.dumps(dict(worktree=str(path), verdict=decision, reasons=[reason])))); "
             "globals_['verdict'] = if_fixture if scope_kwargs else globals_['verdict']; "
-            "globals_['assess'] = (lambda *args: 'eligible') "
+            "globals_['assess'] = (lambda *args, **_: 'eligible') "
             "if os.getenv('SWEEP_FORCE_ASSESS') else globals_['assess']; "
             "sys.exit(main(git_binary=git, gh_binary=gh, lsof_binary=lsof, **scope_kwargs))",
             str(GUARD),
@@ -2117,14 +2118,41 @@ def test_other_hold_after_closed_scan_is_the_only_reason(wt: Worktrees) -> None:
 BORROWERS = {
     "alternates": "borrows objects via",
     "relative-alternates": "borrows objects via",
+    "crlf-alternates": "borrows objects via",
+    "alternates-below-admin": "borrows objects via",
     "quoted-alternates": "unsupported alternates entry",
+    "fifo-alternates": "not a regular file",
     "gitdir-file": "gitdir file points into",
     "relative-gitdir-file": "gitdir file points into",
+    "crlf-gitdir-file": "gitdir file points into",
+    "fifo-gitdir-file": "not a regular file",
     "core-worktree": "core.worktree points into",
     "included-core-worktree": "core.worktree points into",
+    "conditional-core-worktree": "core.worktree points into",
     "commondir": "commondir points into",
+    "crlf-commondir": "commondir points into",
     "garbled-gitdir-file": "unparseable",
     "symlinked-git": "cannot verify symlinked Git metadata",
+    "symlinked-info": "cannot verify symlinked Git metadata",
+    "under-objects-dir": "borrows objects via",
+}
+# kind -> (path below the borrower directory, content); {admin}, {rel} and {common} are filled in.
+POINTER_FILES = {
+    "gitdir-file": (".git", "gitdir: {admin}\n"),
+    "relative-gitdir-file": (".git", "gitdir: {rel}\n"),
+    "crlf-gitdir-file": (".git", "gitdir: {admin}\r\n"),
+    "commondir": ("admin/commondir", "{common}\n"),
+    "crlf-commondir": ("admin/commondir", "{common}\r\n"),
+    "garbled-gitdir-file": (".git", "not a gitdir pointer\n"),
+}
+
+
+ALTERNATES_FILES = {
+    "alternates": "{objects}\n",
+    "relative-alternates": "# note\n\n{rel}\n",
+    "crlf-alternates": "{objects}\r\n",
+    "quoted-alternates": '"{objects}"\n',
+    "alternates-below-admin": "{admin}/objects\n",
 }
 
 
@@ -2132,38 +2160,44 @@ def borrow(wt: Worktrees, kind: str) -> None:
     """Create a borrower of the given kind under the scan root."""
     ext = wt.repo.parent / "ext"
     common_objects = wt.repo / ".git/objects"
-    if kind == "alternates":
-        init(ext)
-        (ext / ".git/objects/info/alternates").write_text(f"{common_objects}\n")
-    elif kind == "relative-alternates":
-        init(ext)
-        target = os.path.relpath(wt.admin, ext / ".git/objects")
-        (ext / ".git/objects/info/alternates").write_text(f"# note\n\n{target}\n")
-    elif kind == "quoted-alternates":
-        init(ext)
-        (ext / ".git/objects/info/alternates").write_text(f'"{common_objects}"\n')
-    elif kind == "gitdir-file":
-        ext.mkdir()
-        (ext / ".git").write_text(f"gitdir: {wt.admin}\n")
-    elif kind == "relative-gitdir-file":
-        ext.mkdir()
-        (ext / ".git").write_text(f"gitdir: {os.path.relpath(wt.admin, ext)}\n")
-    elif kind == "core-worktree":
-        init(ext)
-        git(ext, "config", "core.worktree", str(wt.path))
-    elif kind == "included-core-worktree":
-        init(ext)
-        (ext / "more.cfg").write_text(f"[core]\n\tworktree = {wt.path}\n")
-        git(ext, "config", "include.path", str(ext / "more.cfg"))
-    elif kind == "commondir":
-        (ext / "admin").mkdir(parents=True)
-        (ext / "admin/commondir").write_text(f"{wt.repo / '.git'}\n")
-    elif kind == "garbled-gitdir-file":
-        ext.mkdir()
-        (ext / ".git").write_text("not a gitdir pointer\n")
-    else:
+    alternates = ext / ".git/objects/info/alternates"
+    if kind in POINTER_FILES:
+        name, text = POINTER_FILES[kind]
+        (ext / name).parent.mkdir(parents=True)
+        fields = {"admin": wt.admin, "rel": os.path.relpath(wt.admin, ext), "common": wt.repo / ".git"}
+        (ext / name).write_text(text.format(**fields), newline="")
+    elif kind == "under-objects-dir":
+        (ext / "objects").mkdir(parents=True)
+        init(ext / "objects/clone")
+        (ext / "objects/clone/.git/objects/info/alternates").write_text(f"{common_objects}\n")
+    elif kind == "symlinked-git":
         ext.mkdir()
         (ext / ".git").symlink_to(wt.bin)
+    else:
+        init(ext)
+    if kind in ALTERNATES_FILES:
+        fields = {
+            "objects": common_objects,
+            "admin": wt.admin,
+            "rel": os.path.relpath(wt.admin, ext / ".git/objects"),
+        }
+        alternates.write_text(ALTERNATES_FILES[kind].format(**fields), newline="")
+    elif kind == "fifo-alternates":
+        os.mkfifo(alternates)
+    elif kind == "symlinked-info":
+        shutil.rmtree(ext / ".git/objects/info")
+        (ext / ".git/objects/info").symlink_to(wt.bin)
+    elif kind == "fifo-gitdir-file":
+        (ext / ".git").rename(ext / "moved")
+        os.mkfifo(ext / ".git")
+    elif kind == "core-worktree":
+        git(ext, "config", "core.worktree", str(wt.path))
+    elif kind in {"included-core-worktree", "conditional-core-worktree"}:
+        (ext / "more.cfg").write_text(f"[core]\n\tworktree = {wt.path}\n")
+        key = "include.path"
+        if kind.startswith("conditional"):
+            key = f"includeIf.gitdir:{ext.resolve()}/.path"
+        git(ext, "config", key, str(ext / "more.cfg"))
 
 
 @pytest.mark.parametrize("kind", list(BORROWERS))
@@ -2179,20 +2213,100 @@ def test_borrower_inside_scan_root_keeps_with_unproven_scope(wt: Worktrees, kind
 
 
 def test_borrower_outside_scan_root_is_not_claimed(wt: Worktrees, tmp_path: Path) -> None:
-    # The proof is limited to the declared root: the README says nothing outside is covered.
+    # The proof covers only the declared roots; a borrower elsewhere is neither seen nor claimed.
     outside = tmp_path / "outside"
     outside.mkdir()
     (outside / ".git").write_text(f"gitdir: {wt.admin}\n")
-    scoped = tmp_path / "scoped"
-    scoped.mkdir()
+    quiet(wt)
+    code, result = scanned(wt, wt.repo, wt.path)
+    assert code == 0
+    assert result["reasons"] == [NOT_COLLECTED]
+    # Widening the root to include it finds the borrower and drops the claim.
+    code, result = scanned(wt, tmp_path)
+    assert first_reason(result) == UNKNOWN_SCOPE
+    assert "gitdir file points into" in str(result["reasons"])
+
+
+def nest(wt: Worktrees, kind: str) -> list[Path]:
+    """Hide a borrower untracked inside a registered checkout; return the roots covering them."""
+    second = wt.repo.parent / "second"
+    git(wt.repo, "worktree", "add", "-b", "other", str(second))
+    host = {"main-clone": wt.repo, "main-handmade": wt.repo, "sibling-handmade": second}[kind]
+    nested = host / "nested"
+    if kind == "main-clone":
+        git(wt.repo.parent, "clone", "--shared", str(wt.repo), str(nested))
+    else:
+        nested.mkdir()
+        (nested / ".git").write_text(f"gitdir: {wt.admin}\n")
+    return [wt.repo, wt.path, second]
+
+
+@pytest.mark.parametrize("kind", ["main-clone", "main-handmade", "sibling-handmade"])
+def test_borrower_nested_in_a_registered_checkout_keeps(wt: Worktrees, kind: str) -> None:
+    roots = nest(wt, kind)
+    quiet(wt)
+    code, result = scanned(wt, *roots)
+    assert code == 0
+    assert first_reason(result) == UNKNOWN_SCOPE
+    assert "points into" in str(result["reasons"]) or "borrows objects via" in str(result["reasons"])
+
+
+def test_checkout_own_pointers_and_submodule_stores_are_not_borrowers(wt: Worktrees, tmp_path: Path) -> None:
+    source = tmp_path / "subsource"
+    init(source)
+    git(wt.repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "sub")
+    git(wt.repo, "commit", "-m", "Add submodule")
+    quiet(wt)
+    code, result = scanned(wt, wt.repo, wt.path)
+    assert code == 0
+    assert result["reasons"] == [NOT_COLLECTED]
+
+
+def test_alternate_spelled_with_different_case_still_matches(wt: Worktrees) -> None:
+    ext = wt.repo.parent / "ext"
+    init(ext)
+    alias = Path(str(wt.repo / ".git/objects").replace("/repo/", "/REPO/"))
+    (ext / ".git/objects/info/alternates").write_text(f"{alias}\n")
     quiet(wt)
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
-    assert "gitdir file points into" in str(result["reasons"])
-    # Move the borrower away from the declared root and keep both repo and candidate covered.
-    (outside / ".git").unlink()
-    code, result = scanned(wt, wt.repo.parent)
-    assert result["reasons"] == [NOT_COLLECTED]
+    # Only a case-insensitive filesystem makes the alias name the store.
+    assert ("borrows objects via" in str(result["reasons"])) == alias.exists()
+
+
+def test_symlink_alias_of_the_store_matches_by_identity(wt: Worktrees, tmp_path: Path) -> None:
+    alias = tmp_path / "alias"
+    alias.symlink_to(wt.repo)
+    link = GUARD_MODULE["Link"]("alternates", tmp_path / "where", alias / ".git/objects")
+    with pytest.raises(GUARD_MODULE["KeepError"], match="borrows objects via"):
+        GUARD_MODULE["check_scanned"](wt.path, wt.admin, wt.repo / ".git", [link])
+
+
+def test_closed_scope_never_leaks_to_a_later_locked_worktree(wt: Worktrees) -> None:
+    second = wt.repo.parent / "second"
+    git(wt.repo, "worktree", "add", "-b", "other", str(second))
+    git(wt.repo, "worktree", "lock", str(second))
+    quiet(wt)
+    code, results = run(wt, "--scan-root", str(wt.repo.parent), all_paths=True)
+    assert code == 0
+    by_path = {Path(str(result["worktree"])).name: result for result in results}
+    assert by_path["linked worktree"]["reasons"] == [NOT_COLLECTED]
+    for name in ("repo", "second"):
+        assert first_reason(by_path[name]) == UNKNOWN_SCOPE
+
+
+def test_scan_root_inside_the_store_keeps(wt: Worktrees) -> None:
+    quiet(wt)
+    code, result = scanned(wt, wt.repo / ".git", wt.path)
+    assert code == 0
+    assert first_reason(result) == UNKNOWN_SCOPE
+    assert "inside the repository store" in str(result["reasons"])
+
+
+def test_scan_before_collection_keeps(wt: Worktrees) -> None:
+    scope = GUARD_MODULE["Scope"]([wt.repo.parent])
+    with pytest.raises(GUARD_MODULE["KeepError"], match="incomplete scan root scan"):
+        GUARD_MODULE["check_declared"](wt.path, wt.repo / ".git", scope)
 
 
 @pytest.mark.parametrize("covered", ["repo", "candidate"])
@@ -2268,3 +2382,45 @@ def test_links_that_miss_the_candidate_do_not_keep(wt: Worktrees) -> None:
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
     assert result["reasons"] == [NOT_COLLECTED]
+
+
+def test_pointer_swapped_for_a_non_regular_file_after_lstat_keeps(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = tmp_path / "pointer"
+    target.write_text("gitdir: x\n")
+    read_end, write_end = os.pipe()
+    monkeypatch.setattr(GUARD_MODULE["read_small"].__globals__["os"], "open", lambda *_a, **_k: read_end)
+    try:
+        with pytest.raises(GUARD_MODULE["KeepError"], match="not a regular file"):
+            GUARD_MODULE["read_small"](target, 100)
+    finally:
+        os.close(write_end)
+        with pytest.raises(OSError, match="Bad file descriptor"):
+            os.close(read_end)
+
+
+def test_oversized_pointer_keeps(tmp_path: Path) -> None:
+    target = tmp_path / "pointer"
+    target.write_bytes(b"gitdir: " + b"x" * 5000)
+    with pytest.raises(GUARD_MODULE["KeepError"], match="oversized"):
+        GUARD_MODULE["pointer"](target, b"gitdir: ", "gitdir file")
+
+
+def test_unstatable_target_keeps(tmp_path: Path) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "inner").mkdir()
+    locked.chmod(0)
+    try:
+        with pytest.raises(GUARD_MODULE["KeepError"], match="cannot stat"):
+            GUARD_MODULE["identity_of"](locked / "inner")
+    finally:
+        locked.chmod(0o755)
+
+
+def test_registered_checkout_missing_from_disk_is_not_an_identity(wt: Worktrees) -> None:
+    scope = GUARD_MODULE["Scope"]([wt.repo.parent])
+    records = [(wt.repo, []), (wt.repo.parent / "gone", [])]
+    GUARD_MODULE["collect_links"](scope, wt.repo, records, wt.repo / ".git")
+    assert isinstance(scope.links, list)
