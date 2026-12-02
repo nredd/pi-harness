@@ -6,7 +6,7 @@ it is not an automatic machine-configuration installer. The personal stack still
 `skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
 The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shipping.md` at
 `284d4548052d5bd60b6dcfaf2a86389c7aec77d5`, with the original-base clause replaced by a
-`code-review` step 1 pointer and the axis retry reference corrected to step 5. The shipping skills
+`code-review` step 1 pointer and the retry reference pointing at the step 5 review-state table. The shipping skills
 also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
 `Closes`/`Refs`.
 Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
@@ -445,10 +445,17 @@ Limits:
 The preset is the single source for the shipping skills, contract and agents; the former dotfiles
 copies are retired and their policy-only rules live here (#1560). Review evidence includes pinned
 surrounding source and explicit evidence for binary or submodule changes; truncated results are not
-evidence. `code-review` step 5 holds the retry rule: axis failures rerun both axes, while a
-critic-only reconciliation failure leaves valid axes intact when their bundle and HEAD still verify.
-`get-it-merged` treats a required merge queue as deferred admission and never admits on corrective
-receipts. The selected round reaches critic reconciliation and adjudication before whole-round and CI admission checks; critic reuse requires matching mode, both bases and HEAD. Any axis without a currently accepted receipt is pending separately from the critic in the review handback and PR body, including both axes invalidated by paired retry. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
+evidence. The review-state table in `code-review` step 5 is the single source of truth for review
+status: each of the Standards axis, the Spec axis and the critic sits in one row (not dispatched,
+no handle, rejected, paired retry, critic-only failure, retry succeeded, accepted) whose status cell
+`ship-issue` reports verbatim on its own PR-body line and whose next action callers follow. An axis
+failure pairs both axes for retry; a critic-only failure with a re-verified axes bundle and unchanged
+HEAD retries only the critic. Worker and parent critics get separate lines, and only an accepted
+parent critic receipt clears `Parent critic: PENDING`. Corrective rounds can authorize fixes but
+never admit. `packages/preset/tests/resources.test.ts` generates its per-row checks from that table.
+`get-it-merged` treats a required merge queue as deferred admission, checks only the two axes before
+dispatching the critic, and reconciles the critic before adjudication; critic reuse requires
+matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 
 Critic receipts retain the original SHA-bound
