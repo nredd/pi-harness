@@ -1320,7 +1320,8 @@ The runtime is state-scoped and outline-first:
   - `@o` pages a state produced before a graft saw protection stay readable (#1279).
   - Session restore reads the outline saved by `observe_ui`/`act_ui`; a scoped graft is not persisted, so a restart restores the pre-graft text under the same `stateId` (#1279).
   - Windows password edits carry no protection signal on the wire, so none of the above triggers for them (#1263).
-  - Screenshots and OCR pixels: the macOS helper does not mask protected rects before OCR or image encoding, so an attached screenshot can still show them, and a box placed outside a protected node whose rect is wrong escapes the overlap check (#1263). Masking is native work.
+  - macOS window looks walk the full AX window before and after capture. The updated helper masks the union of protected rectangles before JPEG encoding or OCR. Changed window or non-protected tree identity returns a semantic outline with `protected_ax_identity_changed`; an incomplete walk, unclassifiable node or unknown protected geometry returns `protected_ax_unconfirmed`. Neither reply includes pixels or runs OCR. The code appears as `details.imageReason` and in the tool text.
+  - **AX capture ABA limit (#1263):** Accessibility cannot detect a secure field that exists only between the two walks. Masking also depends on the app reporting accurate AX roles and geometry. This applies to macOS window looks, not whole-display screenshots. Use semantic mode when pixels must not leave the helper.
   - `read_text` reads live text from the helper, independent of retained outlines, and error `@o` pages are not tied to a state.
 - `act_ui` is the state-scoped desktop action entrypoint. The carried macOS `desktop_input` tool is a separately gated physical fallback with a shared transaction lock.
 - UI observations are immutable records; request-local hydration replaces global current state.

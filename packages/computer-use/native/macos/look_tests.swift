@@ -8,7 +8,7 @@ import ImageIO
 /// an application handle for a pid above the macOS pid range, stored as a native window ref, so every AX
 /// read fails at once and no process receives the `AXEnhancedUserInterface` setters. The window owner and
 /// the capture are injected; the capture returns an in-memory bitmap. Pairing reads the live CG window
-/// list (read-only), where no window has that pid. `readText: always` (Vision OCR) is never requested.
+/// list (read-only), where no window has that pid. The injected OCR reader samples the bitmap instead of invoking Vision.
 func runLookAssertions() throws {
     let absentPid = Int32.max - 4
     let frame = CGRect(x: 100, y: 50, width: 200, height: 100)
@@ -21,6 +21,17 @@ func runLookAssertions() throws {
     let root = AXUIElementCreateApplication(absentPid)
     let rootRef = refStore.storeWindow(root)
     var trace: [String] = []
+    let secure = AXUIElementCreateApplication(absentPid - 2)
+    let ordinary = AXUIElementCreateApplication(absentPid - 3)
+    let upper = CGRect(x: 110.25, y: 60.25, width: 30, height: 20)
+    let lower = CGRect(x: 210.25, y: 105.25, width: 30, height: 20)
+    var before: [AXUIElement: CGRect] = [:]
+    var after: [AXUIElement: CGRect] = [:]
+    var unreadAfter = false
+    var unreadBefore = false
+    var changedTree = false
+    var changedFrame = false
+    var checkedOCR = false
     func look(_ request: [String: Any]) throws -> [String: Any] {
         var full = request
         full["cmd"] = "look"
@@ -30,6 +41,23 @@ func runLookAssertions() throws {
         }, lookCapture: { id in
             trace.append("capture:\(id)")
             return CapturedWindowImage(image: bitmap, windowId: id, frame: frame)
+        }, lookProtectionWalk: { element, pid, id, _ in
+            expect(CFEqual(element, root) && pid == absentPid && id == 42, "protection scans the full resolved window")
+            let isAfter = trace.contains("capture:42")
+            trace.append(isAfter ? "after" : "before")
+            let rects = isAfter ? after : before
+            let extra = isAfter && changedTree ? [ordinary] : []
+            return try ProtectionWalk.read(root: element, frame: isAfter && changedFrame ? frame.offsetBy(dx: 1, dy: 0) : frame,
+                expired: { false }, children: { CFEqual($0, element) ? Array(rects.keys) + extra : [] },
+                isProtected: { (isAfter ? unreadAfter : unreadBefore) ? nil : rects[$0] != nil }, rect: { rects[$0] })
+        }, lookOCR: { image, width, height in
+            trace.append("ocr")
+            checkedOCR = true
+            expect(width == 400 && height == 200, "OCR gets output dimensions")
+            expect(lookBlue(image, x: 50, y: 40) == false && lookBlue(image, x: 250, y: 130) == false,
+                "OCR sees both masks, including the rect only seen before capture")
+            expect(lookBlue(image, x: 350, y: 180) == true, "OCR still sees unrelated pixels")
+            return []
         })
         guard let object = reply as? [String: Any] else {
             expect(false, "look: expected an object reply, got \(reply)")
@@ -55,7 +83,7 @@ func runLookAssertions() throws {
         var request: [String: Any] = ["windowId": 42, "includeImage": true, "readText": "never"]
         request["windowRef"] = windowRef
         refused("root_not_found", "Root is not available through Accessibility", request)
-        expect(trace == ["owner:42", "capture:42"], "an unresolvable AX root \(windowRef ?? "nil") fails after capture, got \(trace)")
+        expect(trace == ["owner:42"], "an unresolvable AX root \(windowRef ?? "nil") fails before capture, got \(trace)")
     }
     expect(refStore.elementCount == 0, "a look that fails before its outline mints no element refs")
 
@@ -68,7 +96,7 @@ func runLookAssertions() throws {
     // An image look downscales the capture, maps rects into it and records its geometry.
     trace = []
     let image = try look(["pid": Int(absentPid), "windowId": 42, "windowRef": rootRef, "maxDimension": 100, "readText": "auto"])
-    expect(trace == ["owner:42", "capture:42"], "an image look resolves ownership, then captures once, got \(trace)")
+    expect(trace == ["owner:42", "before", "capture:42", "after"], "an image look brackets capture with two AX walks, got \(trace)")
     expect(image["lookId"] as? String == "look_1", "the first stored look is look_1")
     let imageWindow = image["window"] as? [String: Any] ?? [:]
     expect(imageWindow["windowId"] as? Int == 42 && imageWindow["rootRef"] as? String == rootRef, "the look names the requested window id and root ref")
@@ -133,6 +161,80 @@ func runLookAssertions() throws {
     expect(bridge.lookRecord(for: "look_3") == nil, "the eleventh look evicts look_3")
     expect(refStore.element(for: imageOutlineRef) == nil, "evicting the incremental look drops the refs it took over")
     expect(refStore.elementCount == 2 + 8, "only the two direct refs and the eight retained looks' outline roots remain, got \(refStore.elementCount)")
+    let visualRequest: [String: Any] = ["windowId": 42, "windowRef": rootRef, "includeImage": true, "readText": "never"]
+    func checkMask(_ label: String, _ first: CGRect?, _ second: CGRect?, upperMasked: Bool, lowerMasked: Bool) throws {
+        trace = []
+        before = first.map { [secure: $0] } ?? [:]
+        after = second.map { [secure: $0] } ?? [:]
+        let reply = try look(visualRequest)
+        guard let payload = reply["image"] as? [String: Any], let base64 = payload["jpegBase64"] as? String,
+            let bytes = Data(base64Encoded: base64), let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+            let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+            expect(false, "\(label): expected JPEG, got \(lookWithheldReason(reply) ?? "no reason")")
+            return
+        }
+        expect(lookWithheldReason(reply) == nil, "\(label): no refusal")
+        expect(trace == ["owner:42", "before", "capture:42", "after"], "\(label): both walks bracket capture")
+        expect(lookBlue(image, x: 50, y: 40) == !upperMasked, "\(label): upper AX rect (top-left pixels)")
+        expect(lookBlue(image, x: 250, y: 130) == !lowerMasked, "\(label): lower AX rect (top-left pixels)")
+        expect(lookBlue(image, x: 350, y: 180) == true, "\(label): unrelated pixels unchanged")
+    }
+    try checkMask("stable field", upper, upper, upperMasked: true, lowerMasked: false)
+    try checkMask("appears after capture", nil, lower, upperMasked: false, lowerMasked: true)
+    try checkMask("disappears after capture", upper, nil, upperMasked: true, lowerMasked: false)
+    try checkMask("moves across capture", upper, lower, upperMasked: true, lowerMasked: true)
+    try checkMask("no protected fields", nil, nil, upperMasked: false, lowerMasked: false)
+    try checkMask("off-window field", upper.offsetBy(dx: 500, dy: 0), nil, upperMasked: false, lowerMasked: false)
+
+    trace = []
+    before = [secure: upper]
+    after = [secure: lower]
+    let ocr = try look(["windowId": 42, "windowRef": rootRef, "includeImage": false, "readText": "always"])
+    expect(checkedOCR && trace == ["owner:42", "before", "capture:42", "after", "ocr"], "OCR-only uses the same protected capture")
+    expect(ocr["image"] == nil && (ocr["readText"] as? [String: Any])?["executed"] as? Bool == true, "OCR-only emits no JPEG")
+    before = [:]
+    after = [:]
+
+    func checkWithheld(_ code: String, trace expected: [String] = ["owner:42", "before", "capture:42", "after"]) throws {
+        trace = []
+        var request = visualRequest
+        request["readText"] = "always"
+        request["baseLookId"] = "look_3"
+        let reply = try look(request)
+        expect(trace == expected, "\(code): wrong capture ordering \(trace)")
+        expect(reply["outline"] != nil && reply["image"] == nil, "\(code): semantic outline only")
+        expect(lookWithheldReason(reply) == code, "expected refusal \(code)")
+        expect((reply["readText"] as? [String: Any])?["executed"] as? Bool == false, "\(code): do not OCR unconfirmed pixels")
+        expect(bridge.lookRecord(for: reply["lookId"] as? String ?? "")?.hasImage == false, "\(code): no coordinate image basis")
+    }
+    changedTree = true
+    try checkWithheld("protected_ax_identity_changed")
+    changedTree = false
+    changedFrame = true
+    try checkWithheld("protected_ax_identity_changed")
+    changedFrame = false
+    unreadAfter = true
+    try checkWithheld("protected_ax_unconfirmed")
+    unreadAfter = false
+    unreadBefore = true
+    try checkWithheld("protected_ax_unconfirmed", trace: ["owner:42", "before"])
+    unreadBefore = false
+    after = [secure: .zero]
+    try checkWithheld("protected_ax_unconfirmed")
+
+    func checkInvalidWalk(_ label: String, limit: Int = 2000, expired: Bool = false, children: [Int]?) {
+        do {
+            _ = try ProtectionWalk.read(root: 0, frame: frame, nodeLimit: limit, expired: { expired },
+                children: { $0 == 0 ? children : [] }, isProtected: { _ in false }, rect: { _ in nil })
+            expect(false, "\(label): the walk must fail closed")
+        } catch {
+            expect(error as? VisualWithheld == .unconfirmed, "\(label): must report unconfirmed protection")
+        }
+    }
+    checkInvalidWalk("child read failure", children: nil)
+    checkInvalidWalk("child cycle", children: [0])
+    checkInvalidWalk("node budget", limit: 1, children: [1])
+    checkInvalidWalk("time budget", expired: true, children: [])
     print("macos look assertions passed")
 }
 
@@ -143,6 +245,26 @@ private func lookRect(_ value: Any?) -> CGRect? {
         let w = number(rect["w"]), let h = number(rect["h"])
     else { return nil }
     return CGRect(x: x, y: y, width: w, height: h)
+}
+
+private func lookWithheldReason(_ reply: [String: Any]) -> String? {
+    let window = reply["window"] as? [String: Any]
+    return (window?["metadata"] as? [String: Any])?["visualWithheldReason"] as? String
+}
+
+/// Sample a decoded top-left pixel away from JPEG block edges.
+private func lookBlue(_ image: CGImage, x: Int, y: Int) -> Bool? {
+    guard let pixel = image.cropping(to: CGRect(x: x, y: y, width: 1, height: 1)) else { return nil }
+    var bytes: [UInt8] = [0, 0, 0, 0]
+    return bytes.withUnsafeMutableBytes { buffer in
+        guard let context = CGContext(data: buffer.baseAddress, width: 1, height: 1, bitsPerComponent: 8,
+            bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        context.draw(pixel, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let red = buffer[0], green = buffer[1], blue = buffer[2]
+        guard red < 20, green < 20, blue < 20 || blue > 230 else { return nil }
+        return blue > 230
+    }
 }
 
 private func lookBitmap(width: Int, height: Int) -> CGImage? {

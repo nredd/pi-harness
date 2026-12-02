@@ -838,6 +838,88 @@ struct CapturedWindowImage {
 	let frame: CGRect
 }
 
+enum VisualWithheld: String, Error {
+	case identityChanged = "protected_ax_identity_changed"
+	case unconfirmed = "protected_ax_unconfirmed"
+}
+
+/// A full-window, text-free snapshot. A cut, unread node or unknown protected frame proves nothing.
+struct ProtectionWalk<Element: Hashable> {
+	struct Edge: Equatable {
+		let element: Element
+		let parent: Element?
+	}
+
+	let root: Element
+	let frame: CGRect
+	let edges: [Edge]
+	let protectedRects: [Element: CGRect]
+
+	static func read(
+		root: Element, frame: CGRect, nodeLimit: Int = 2000, expired: () -> Bool,
+		children: (Element) -> [Element]?, isProtected: (Element) -> Bool?, rect: (Element) -> CGRect?
+	) throws -> Self {
+		guard usableProtectionFrame(frame) else { throw VisualWithheld.unconfirmed }
+		var edges = [Edge(element: root, parent: nil)]
+		var seen: Set<Element> = [root]
+		var protectedRects: [Element: CGRect] = [:]
+		var index = 0
+		while index < edges.count {
+			let element = edges[index].element
+			guard !expired(), let secure = isProtected(element), let descendants = children(element),
+				descendants.count <= nodeLimit - edges.count
+			else { throw VisualWithheld.unconfirmed }
+			if secure {
+				guard let bounds = rect(element), usableProtectionFrame(bounds) else { throw VisualWithheld.unconfirmed }
+				protectedRects[element] = bounds
+			}
+			for child in descendants {
+				guard seen.insert(child).inserted else { throw VisualWithheld.unconfirmed }
+				edges.append(Edge(element: child, parent: element))
+			}
+			index += 1
+		}
+		guard !expired() else { throw VisualWithheld.unconfirmed }
+		return Self(root: root, frame: frame, edges: edges, protectedRects: protectedRects)
+	}
+
+	/// Ignore secure nodes on either side when comparing topology: their insertion, removal or
+	/// role transition is exactly what the union is for. A change to any other edge fails closed.
+	func mask(_ capture: CapturedWindowImage, after: Self, windowId: UInt32) throws -> CapturedWindowImage {
+		let secure = Set(protectedRects.keys).union(after.protectedRects.keys)
+		guard capture.windowId == windowId, root == after.root, frame == after.frame, frame == capture.frame,
+			edges.filter({ !secure.contains($0.element) }) == after.edges.filter({ !secure.contains($0.element) })
+		else { throw VisualWithheld.identityChanged }
+		if secure.isEmpty { return capture }
+		let image = capture.image
+		let width = CGFloat(image.width), height = CGFloat(image.height)
+		let sx = width / frame.width, sy = height / frame.height
+		guard sx.isFinite, sy.isFinite, let context = CGContext(
+			data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0,
+			space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		) else { throw VisualWithheld.unconfirmed }
+		context.setBlendMode(.copy)
+		context.interpolationQuality = .none
+		context.setShouldAntialias(false)
+		context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+		context.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
+		for rect in Array(protectedRects.values) + Array(after.protectedRects.values) {
+			let clipped = frame.intersection(rect)
+			if clipped.isNull || clipped.isEmpty { continue }
+			let x = floor((clipped.minX - frame.minX) * sx), y = floor((frame.maxY - clipped.maxY) * sy)
+			let right = ceil((clipped.maxX - frame.minX) * sx), top = ceil((frame.maxY - clipped.minY) * sy)
+			context.fill(CGRect(x: x, y: y, width: right - x, height: top - y))
+		}
+		guard let masked = context.makeImage() else { throw VisualWithheld.unconfirmed }
+		return CapturedWindowImage(image: masked, windowId: windowId, frame: frame)
+	}
+}
+
+private func usableProtectionFrame(_ frame: CGRect) -> Bool {
+	frame.origin.x.isFinite && frame.origin.y.isFinite && frame.maxX.isFinite && frame.maxY.isFinite
+		&& frame.size.width > 0 && frame.size.height > 0
+}
+
 // BEGIN PURE (headless_tests.swift links this production file without instantiating Bridge)
 /// Native refs for AX windows and elements. Window refs are deduped and live for the process
 /// (bounded by the number of windows). Element refs are minted fresh per look: refs owned by a look
@@ -2251,7 +2333,9 @@ final class Bridge {
 		_ request: [String: Any], clientID: UUID?,
 		discoverRoots: ((Int32?, String?) throws -> [String: Any])? = nil,
 		lookWindowOwner: ((UInt32) -> Int32?)? = nil,
-		lookCapture: ((UInt32) throws -> CapturedWindowImage)? = nil
+		lookCapture: ((UInt32) throws -> CapturedWindowImage)? = nil,
+		lookProtectionWalk: ((AXUIElement, Int32, UInt32, TimeInterval) throws -> ProtectionWalk<AXUIElement>)? = nil,
+		lookOCR: ((CGImage, Int, Int) throws -> [OCRBox])? = nil
 	) throws -> Any {
 		let cmd = try stringArg(request, "cmd")
 		if let refusal = lockedSessionRefusal(cmd: cmd, session: readSession()) {
@@ -2307,7 +2391,8 @@ final class Bridge {
 		case "setWindowFrame":
 			return try setWindowFrame(request)
 		case "look":
-			return try look(request, windowOwner: lookWindowOwner ?? pidForWindowId, captureWindow: lookCapture ?? captureWindow)
+			return try look(request, windowOwner: lookWindowOwner ?? pidForWindowId, captureWindow: lookCapture ?? captureWindow,
+				protectionWalk: lookProtectionWalk ?? readWindowProtection, recognize: lookOCR ?? recognizeText)
 		case "act":
 			return try act(request)
 		case "actBatch":
@@ -3001,7 +3086,9 @@ final class Bridge {
 
 	private func look(
 		_ request: [String: Any], windowOwner: (UInt32) -> Int32?,
-		captureWindow: (UInt32) throws -> CapturedWindowImage
+		captureWindow: (UInt32) throws -> CapturedWindowImage,
+		protectionWalk: (AXUIElement, Int32, UInt32, TimeInterval) throws -> ProtectionWalk<AXUIElement>,
+		recognize: (CGImage, Int, Int) throws -> [OCRBox]
 	) throws -> [String: Any] {
 		// PID first, then window ID: a request with both malformed reports the PID error.
 		let suppliedPid = try request["pid"] == nil || request["pid"] is NSNull ? nil : pidArg(request)
@@ -3035,8 +3122,6 @@ final class Bridge {
 		if let suppliedPid, suppliedPid != pid {
 			throw BridgeFailure(message: "pid does not match the resolved root owner", code: "pid_mismatch")
 		}
-		let capture = try shouldCapture ? windowId.map(captureWindow) : nil
-		let captureMs = capture.map { _ in elapsedMs(captureStart) } ?? 0
 		ensureEnhancedAccessibility(pid: pid)
 		if let windowRef, windowRef.hasPrefix("cgmenu:"), refStore.window(for: windowRef) == nil {
 			let frame = windowId.flatMap { windowInfo(windowId: $0)?.bounds } ?? CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -3064,6 +3149,21 @@ final class Bridge {
 			rootElement = window
 		}
 
+		var capture: CapturedWindowImage?
+		var visualWithheld: VisualWithheld?
+		var captureMs = 0
+		if shouldCapture, let windowId {
+			do {
+				let before = try protectionWalk(window, pid, windowId, requestDeadline)
+				let captureTime = Date()
+				let raw = try captureWindow(windowId)
+				captureMs = elapsedMs(captureTime)
+				let after = try protectionWalk(window, pid, windowId, requestDeadline)
+				capture = try before.mask(raw, after: after, windowId: windowId)
+			} catch let reason as VisualWithheld {
+				visualWithheld = reason
+			}
+		}
 		let rootFrame = frameForWindow(window)
 		let imageWidth: Int
 		let imageHeight: Int
@@ -3102,7 +3202,7 @@ final class Bridge {
 		if let capture, readText == "always" {
 			readTextExecuted = true
 			let textStart = Date()
-			let boxes = try recognizeText(in: capture.image, outputWidth: imageWidth, outputHeight: imageHeight)
+			let boxes = try recognize(capture.image, imageWidth, imageHeight)
 			attachOCR(boxes, to: outline)
 			readTextMs = elapsedMs(textStart)
 		}
@@ -3117,13 +3217,15 @@ final class Bridge {
 			windowFrame: baseRecord?.windowFrame ?? capture?.frame ?? rootFrame,
 			imageWidth: baseRecord?.imageWidth ?? imageWidth,
 			imageHeight: baseRecord?.imageHeight ?? imageHeight,
-			hasImage: baseRecord?.hasImage ?? (capture != nil)
+			hasImage: visualWithheld == nil && (baseRecord?.hasImage ?? (capture != nil))
 		))
 		let scale = (capture?.frame.width ?? rootFrame.width) > 0 ? Double(imageWidth) / (capture?.frame.width ?? rootFrame.width) : displayScaleFactor(for: rootFrame)
 		let pairing = pairingForWindow(window, pid: pid)
 		let role = stringAttribute(window, attribute: kAXRoleAttribute as CFString) ?? ""
 		let subrole = stringAttribute(window, attribute: kAXSubroleAttribute as CFString) ?? ""
 		let sheetCount = sheetElements(of: window).count
+		var metadata = rootMetadata(pairing: pairing, sheetCount: sheetCount)
+		if let visualWithheld { metadata["visualWithheldReason"] = visualWithheld.rawValue }
 		var response: [String: Any] = [
 			"lookId": lookId,
 			"capturedAt": captureStart.timeIntervalSince1970,
@@ -3134,7 +3236,7 @@ final class Bridge {
 				"framePoints": ["x": (capture?.frame ?? rootFrame).origin.x, "y": (capture?.frame ?? rootFrame).origin.y, "w": (capture?.frame ?? rootFrame).width, "h": (capture?.frame ?? rootFrame).height],
 				"scaleFactor": scale,
 				"isModal": isModalRoot(window, role: role, subrole: subrole, sheetCount: sheetCount),
-				"metadata": rootMetadata(pairing: pairing, sheetCount: sheetCount),
+				"metadata": metadata,
 				"role": role,
 				"subrole": subrole,
 			],
@@ -3144,6 +3246,67 @@ final class Bridge {
 		]
 		if let imagePayload { response["image"] = imagePayload }
 		return response
+	}
+
+	/// Independently rebind the retained AX root to the CG window on both sides of capture.
+	/// A fuzzy pairing is fine for listing roots, not for choosing which pixels to mask.
+	private func readWindowProtection(window: AXUIElement, pid: Int32, id: UInt32, deadline: TimeInterval) throws -> ProtectionWalk<AXUIElement> {
+		func expired() -> Bool { ProcessInfo.processInfo.systemUptime >= deadline }
+		guard let info = windowInfo(windowId: id), info.pid == pid else { throw VisualWithheld.identityChanged }
+		let app = AXUIElementCreateApplication(pid)
+		AXUIElementSetMessagingTimeout(app, 1.0)
+		guard !expired(), let windows = protectionElements(app, kAXWindowsAttribute), windows.count <= 128 else {
+			throw VisualWithheld.unconfirmed
+		}
+		var matches: [AXUIElement] = []
+		for candidate in windows {
+			guard !expired(), let frame = frameForElement(candidate), usableProtectionFrame(frame) else {
+				throw VisualWithheld.unconfirmed
+			}
+			if frame == info.bounds { matches.append(candidate) }
+		}
+		let cgMatches = allCGWindowEntries().filter { entry in
+			guard (entry[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == pid,
+				let bounds = entry[kCGWindowBounds as String] as? [String: Any] else { return false }
+			return CGRect(dictionaryRepresentation: bounds as CFDictionary) == info.bounds
+		}
+		guard matches.count == 1, CFEqual(matches[0], window), cgMatches.count == 1,
+			(cgMatches[0][kCGWindowNumber as String] as? NSNumber)?.uint32Value == id
+		else { throw VisualWithheld.identityChanged }
+		return try ProtectionWalk.read(root: matches[0], frame: info.bounds, expired: expired,
+			children: { self.protectionElements($0, kAXChildrenAttribute) },
+			isProtected: protectionClassification, rect: frameForElement)
+	}
+
+	private func protectionClassification(_ element: AXUIElement) -> Bool? {
+		guard case .value(let role) = protectionString(element, kAXRoleAttribute), !role.isEmpty else { return nil }
+		switch protectionString(element, kAXSubroleAttribute) {
+		case .value(let subrole): return isSecureTextElement(role: role, subrole: subrole)
+		case .absent: return isSecureTextElement(role: role, subrole: "")
+		case .failed: return nil
+		}
+	}
+
+	// Unlike outline reads, an invalid element or a malformed success is not evidence of absence.
+	private func protectionString(_ element: AXUIElement, _ attribute: String) -> AXStringRead {
+		var value: CFTypeRef?
+		switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
+		case .success: return (value as? String).map(AXStringRead.value) ?? .failed
+		case .attributeUnsupported, .noValue: return .absent
+		default: return .failed
+		}
+	}
+
+	private func protectionElements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
+		var value: CFTypeRef?
+		switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
+		case .success:
+			guard let array = value as? [AnyObject] else { return nil }
+			let children = array.compactMap(asAXElement)
+			return children.count == array.count ? children : nil
+		case .attributeUnsupported, .noValue: return []
+		default: return nil
+		}
 	}
 
 	private func elapsedMs(_ start: Date) -> Int {
@@ -5466,7 +5629,7 @@ final class Bridge {
 	private func captureWindow(windowId: UInt32) throws -> CapturedWindowImage {
 		if #available(macOS 14.0, *) {
 			let semaphore = DispatchSemaphore(value: 0)
-			let capturedImage = Box<CGImage?>(nil)
+			let capturedImage = Box<CapturedWindowImage?>(nil)
 			let capturedError = Box<Error?>(nil)
 
 			let task = Task {
@@ -5490,7 +5653,7 @@ final class Bridge {
 					config.ignoreShadowsSingleWindow = true
 
 					let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-					capturedImage.value = image
+					capturedImage.value = CapturedWindowImage(image: image, windowId: windowId, frame: window.frame)
 				} catch {
 					capturedError.value = error
 				}
@@ -5521,7 +5684,7 @@ final class Bridge {
 				throw BridgeFailure(message: "Capture failed", code: "capture_failed")
 			}
 
-			return CapturedWindowImage(image: image, windowId: windowId, frame: currentWindowBounds(windowId: windowId) ?? CGRect(x: 0, y: 0, width: image.width, height: image.height))
+			return image
 		}
 		if let payload = try cgWindowScreenshotFallback(windowId: windowId) {
 			return payload
@@ -5564,6 +5727,7 @@ final class Bridge {
 	}
 
 	private func systemScreenshotWindow(windowId: UInt32) throws -> CapturedWindowImage? {
+		guard let frame = windowInfo(windowId: windowId)?.bounds else { throw VisualWithheld.unconfirmed }
 		let tempUrl = FileManager.default.temporaryDirectory.appendingPathComponent("pi-cu-\(UUID().uuidString).png")
 		defer { try? FileManager.default.removeItem(at: tempUrl) }
 		// Owner-only perms in case TMPDIR ever resolves to a shared directory.
@@ -5571,7 +5735,7 @@ final class Bridge {
 
 		let process = Process()
 		process.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-		process.arguments = ["-x", "-l", String(windowId), tempUrl.path]
+		process.arguments = ["-x", "-o", "-l", String(windowId), tempUrl.path]
 		try process.run()
 		let deadline = Date().addingTimeInterval(5)
 		while process.isRunning && Date() < deadline {
@@ -5586,14 +5750,7 @@ final class Bridge {
 		guard process.terminationStatus == 0 else { return nil }
 		guard let data = try? Data(contentsOf: tempUrl), !data.isEmpty else { return nil }
 		guard let imageRep = NSBitmapImageRep(data: data), let cgImage = imageRep.cgImage else { return nil }
-		return CapturedWindowImage(image: cgImage, windowId: windowId, frame: currentWindowBounds(windowId: windowId) ?? CGRect(x: 0, y: 0, width: cgImage.width, height: cgImage.height))
-	}
-
-	private func currentWindowBounds(windowId: UInt32) -> CGRect? {
-		if #available(macOS 14.0, *), let scBounds = currentWindowBoundsViaScreenCaptureKit(windowId: windowId) {
-			return scBounds
-		}
-		return windowInfo(windowId: windowId)?.bounds
+		return CapturedWindowImage(image: cgImage, windowId: windowId, frame: frame)
 	}
 
 	private func windowInfo(windowId: UInt32) -> (pid: Int32, bounds: CGRect)? {
@@ -5616,33 +5773,6 @@ final class Bridge {
 			return nil
 		}
 		return (pid, bounds)
-	}
-
-	@available(macOS 14.0, *)
-	private func currentWindowBoundsViaScreenCaptureKit(windowId: UInt32) -> CGRect? {
-		let semaphore = DispatchSemaphore(value: 0)
-		let output = Box<CGRect?>(nil)
-
-		let task = Task {
-			defer { semaphore.signal() }
-			do {
-				if Task.isCancelled {
-					return
-				}
-				let shareable = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
-				if let window = shareable.windows.first(where: { $0.windowID == windowId }) {
-					output.value = window.frame
-				}
-			} catch {
-				output.value = nil
-			}
-		}
-
-		if semaphore.wait(timeout: .now() + .seconds(2)) == .timedOut {
-			task.cancel()
-			return nil
-		}
-		return output.value
 	}
 
 	/// Stamps at post time from a monotonic clock: a drag's release is allocated before its mouse-down, so its
