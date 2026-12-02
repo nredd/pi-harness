@@ -185,6 +185,33 @@ test.each(["directory", "socket"])("a symlinked %s override still refuses a stal
 
 const managedSocket = (home: string) => path.join(home, "Library", "Caches", "pi-computer-use", "bridge.sock");
 
+test.each(["desktopScreenshot", "desktopInput", "glow"])(
+	"refuses a replaced managed executable before %s",
+	async (cmd) => {
+		const { client, glow, fake, commands } = await rig(current);
+		await client.ensureProtocol();
+		fake.diagnostics.executableId = "0:1";
+		const before = commands().length;
+		await assert.rejects(cmd === "glow" ? glow.setActive(true) : client.command(cmd), { code: "helper_mismatch" });
+		assert.deepEqual(commands().slice(before), ["diagnostics"]);
+	},
+);
+
+test("restart propagates a managed executable mismatch without sending shutdown", async () => {
+	const { client, fake, commands } = await rig(current);
+	fake.diagnostics.executableId = "0:1";
+	await assert.rejects(client.restart(), { code: "helper_mismatch" });
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
+test("external connections remain exempt from installed executable checks", async () => {
+	const { client, glow, fake, commands } = await rig(older, { external: true, installed: false });
+	fake.script("desktopInput", ok({}));
+	await client.command("desktopInput");
+	await glow.setActive(true);
+	assert.deepEqual(commands(), ["diagnostics", "diagnostics", "desktopInput", "diagnostics", "setActivityGlow"]);
+});
+
 test("a default socket pathname that links to the override is managed", async () => {
 	const { client, glow, home, fake, commands } = await rig(current, { external: true });
 	mkdirSync(path.dirname(managedSocket(home)), { recursive: true });
@@ -388,7 +415,7 @@ test.each([
 	async (caller, retry) => {
 		const setup = caller === "ensureInstalled setup";
 		const { client, fake, connect, spawn } = await rig(current, { installed: !setup });
-		fake.script("diagnostics", [silent(), ok({ protocolVersion: 8, pid: 0, buildIdentity: current })]);
+		fake.script("diagnostics", [silent(), ok({ ...fake.diagnostics })]);
 		if (retry === "absent")
 			connect.afterConnect = () => {
 				connect.failWith = "ENOENT";
@@ -432,7 +459,7 @@ test.each([
 	"a healthy resident whose diagnostics take %i ms is used, not launched or reinstalled (installed: %s)",
 	async (ms, installed) => {
 		const { client, fake, spawn, commands } = await rig(current, { installed });
-		fake.script("diagnostics", slow(ms, ok({ protocolVersion: 8, pid: 0, buildIdentity: current })));
+		fake.script("diagnostics", slow(ms, ok({ ...fake.diagnostics })));
 		const launch = vi.spyOn(client, "launchDaemon");
 		if (installed) assert.deepEqual(await client.command("listApps"), []);
 		else await client.ensureInstalled();

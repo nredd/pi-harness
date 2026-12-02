@@ -271,7 +271,9 @@ async function installedExecutableMismatch(reportedId: string | undefined): Prom
  * Missing evidence is a mismatch, never a match: protocol, executable path and the mapped executable's `dev:ino`
  * must all match `HELPER_APP_EXECUTABLE_PATH`. Neither side reads timestamps.
  */
-async function residentMismatch(diagnostics: PlatformDiagnostics): Promise<string | undefined> {
+async function residentMismatch(
+	diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
+): Promise<string | undefined> {
 	if (diagnostics.protocolVersion !== HELPER_PROTOCOL_VERSION) {
 		return `reports protocol ${diagnostics.protocolVersion} (expected ${HELPER_PROTOCOL_VERSION})`;
 	}
@@ -417,6 +419,23 @@ export class MacosHelperClient {
 				"stale_helper",
 			);
 		}
+	}
+
+	/** Verify the mapped executable on the same connection before sending an effect. */
+	async verifyResident(result: Record<string, unknown> | undefined, managed: boolean): Promise<void> {
+		this.verifyBuild(result, managed);
+		if (!managed) return;
+		const mismatch = await residentMismatch({
+			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
+			executablePath: toOptionalString(result?.executablePath),
+			executableId: parseExecutableId(result?.executableId),
+		});
+		if (mismatch === undefined) return;
+		this.daemonAvailable = false;
+		throw new HelperCommandError(
+			`pi-computer-use helper at ${HELPER_SOCKET_PATH} has this package's build but ${mismatch}; it was not restarted or stopped. ${RESIDENT_MISMATCH_REPAIR}`,
+			"helper_mismatch",
+		);
 	}
 
 	/** Whether the configured socket is an external helper, run and restarted by its own operator. */
@@ -567,12 +586,27 @@ export class MacosHelperClient {
 						if (probe.id !== probeId || probe.ok !== true) {
 							throw new HelperTransportError("Invalid helper build probe reply.");
 						}
-						this.verifyBuild(probe.result, managed);
-						if (KEYBOARD_COMMANDS.has(cmd))
-							keyboardDeadlineUptimeMs = helperKeyboardDeadline(probe.result?.uptimeMs, deadlineMs, performance.now());
-						checkingBuild = false;
-						buffer = "";
-						sendCommand();
+						socket.pause();
+						void this.verifyResident(probe.result, managed)
+							.then(() => {
+								if (settled) return;
+								if (KEYBOARD_COMMANDS.has(cmd))
+									keyboardDeadlineUptimeMs = helperKeyboardDeadline(
+										probe.result?.uptimeMs,
+										deadlineMs,
+										performance.now(),
+									);
+								checkingBuild = false;
+								buffer = "";
+								sendCommand();
+								socket.resume();
+							})
+							.catch((error: unknown) =>
+								settle(() => {
+									socket.destroy();
+									reject(error);
+								}),
+							);
 					} catch (error) {
 						settle(() => {
 							socket.destroy();
@@ -734,7 +768,10 @@ export class MacosHelperClient {
 			throw new HelperTransportError(`External helper at ${HELPER_SOCKET_PATH} must be restarted by its operator.`);
 		}
 		// A failed shutdown is not fatal; the probe below still refuses a stale or unverifiable resident.
-		await this.command("shutdown", {}, { signal, timeoutMs: 2_000 }).catch(() => undefined);
+		await this.command("shutdown", {}, { signal, timeoutMs: 2_000 }).catch((error: unknown) => {
+			if (error instanceof HelperCommandError && (error.code === "helper_mismatch" || error.code === "stale_helper"))
+				throw error;
+		});
 		this.daemonAvailable = false;
 		await sleep(400, signal);
 		if (!(await this.ensureDaemon(signal))) {
@@ -838,7 +875,7 @@ class MacosActivityGlowConnection {
 						if (this.socket === socket) this.socket = undefined;
 					});
 					const verify = async () => {
-						macosHelper.verifyBuild(await this.send(socket, "diagnostics"), managed);
+						await macosHelper.verifyResident(await this.send(socket, "diagnostics"), managed);
 						this.socket = socket;
 						resolve(socket);
 					};

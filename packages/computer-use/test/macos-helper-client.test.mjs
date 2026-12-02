@@ -98,6 +98,7 @@ async function fakeOn({ protocol = 8, ...options } = {}) {
 		socketPath,
 		protocolVersion: protocol,
 		...options,
+		// Managed effect connections also require the mapped executable identity.
 		diagnostics: { buildIdentity: matchingBuild, ...options.diagnostics },
 	});
 	cleanups.push(async () => {
@@ -484,7 +485,8 @@ describe("daemon availability", () => {
 	test(
 		"restart shuts the daemon down, waits and reconnects; failure to come back throws",
 		async () => {
-			const fake = await fakeOn();
+			installExecutable();
+			const fake = await fakeOn({ diagnostics: { executablePath: executable, executableId: statExecutableId() } });
 			const { MacosHelperClient, HELPER_APP_PATH } = await load({ external: false, fake, spawn: createFakeSpawn({}) });
 			const client = new MacosHelperClient();
 			fake.relaunchAfterExit();
@@ -511,7 +513,11 @@ describe("daemon availability", () => {
 	test(
 		"restart ignores a failing shutdown and reconnects to the surviving daemon",
 		async () => {
-			const fake = await fakeOn({ handlers: { shutdown: fail("cannot stop", "internal_error") } });
+			installExecutable();
+			const fake = await fakeOn({
+				diagnostics: { executablePath: executable, executableId: statExecutableId() },
+				handlers: { shutdown: fail("cannot stop", "internal_error") },
+			});
 			const { MacosHelperClient } = await load({ external: false, fake });
 			await new MacosHelperClient().restart();
 			assert.deepEqual(
@@ -621,12 +627,12 @@ test.each([8, 6])("external daemon from another executable with protocol %s is n
 	assert.deepEqual(spawn.calls, []);
 });
 
-describe("ensureProtocol", () => {
-	function statExecutableId(filePath = executable) {
-		const stats = statSync(filePath, { bigint: true });
-		return `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
-	}
+function statExecutableId(filePath = executable) {
+	const stats = statSync(filePath, { bigint: true });
+	return `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
+}
 
+describe("ensureProtocol", () => {
 	async function protocolRig({ diagnostics = {}, install = true } = {}) {
 		if (install) installExecutable();
 		const defaultId = install ? { executableId: statExecutableId() } : {};
