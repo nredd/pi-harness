@@ -672,11 +672,9 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`
   state dir), then installs a macOS LaunchAgent (`~/Library/LaunchAgents/io.github.nredd.pi-usage-sync.plist`,
   900s interval) or Linux systemd user unit (`TimeoutStartSec=600`) + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
-  15min interval) invoking `/bin/sh ~/.local/bin/pi-usage-schedule run`. External wrapper
-  repositories only need thin shell wrappers delegating to
-  `node "$HOME/.local/lib/pi-stats-export.mjs" sync "$@"` and
-  `node "$HOME/.local/lib/pi-stats-export.mjs" schedule "$@"` (setting `PATH` for non-interactive
-  service managers). `schedule run` strips the environment to an explicit minimal set (blanking
+  15min interval) invoking the resolved absolute Node and exporter paths with `schedule run` and a
+  service-safe `PATH`, without an external wrapper. Reinstall replaces an existing wrapper-based job;
+  a changed loaded LaunchAgent is booted out and bootstrapped again. `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.
 

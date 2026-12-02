@@ -137,6 +137,61 @@ describe("schedule config, export args, quoting and stderr classification", () =
 });
 
 describe("installSchedule and transportWarning", () => {
+	it("migrates loaded wrapper jobs on macOS and systemd to the resolved exporter", () => {
+		for (const platform of ["darwin", "linux"]) {
+			const home = join(dir, platform);
+			const path =
+				platform === "darwin"
+					? join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`)
+					: join(home, ".config/systemd/user/pi-usage-sync.service");
+			mkdirSync(join(path, ".."), { recursive: true });
+			writeFileSync(path, "/bin/sh ~/.local/bin/pi-usage-schedule run\n");
+			const calls: string[][] = [];
+			expect(
+				installSchedule({
+					home,
+					platform,
+					source: "/tmp/source",
+					uid: 501,
+					environment: {},
+					run: (_cmd, args) => {
+						calls.push(args);
+						return true;
+					},
+				}),
+			).toBe(true);
+			const job = readFileSync(path, "utf8");
+			expect(job).not.toContain("pi-usage-schedule");
+			expect(job).toContain(process.execPath);
+			expect(job).toContain("pi-stats-export.mjs");
+			expect(job).toContain("PATH");
+			if (platform === "darwin")
+				expect(calls.map((args) => args[0])).toEqual(["print", "print", "bootout", "bootstrap"]);
+		}
+	});
+
+	it("retains the old plist when launchd cannot stop the loaded job", () => {
+		const home = join(dir, "failed-stop");
+		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(plist, "old wrapper");
+		expect(
+			installSchedule({
+				home,
+				platform: "darwin",
+				source: "/tmp/source",
+				run: (_command, args) => args[0] !== "bootout",
+			}),
+		).toBe(false);
+		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
+	});
+
+	it("propagates errors reading a systemd unit", () => {
+		const home = join(dir, "bad-unit");
+		mkdirSync(join(home, ".config/systemd/user/pi-usage-sync.service"), { recursive: true });
+		expect(() => installSchedule({ home, platform: "linux", source: "/tmp/source" })).toThrow();
+	});
+
 	it("installs macOS LaunchAgent plist, preserves roots/harnesses, and never boots out loaded jobs", () => {
 		const home = join(dir, "home-mac");
 		const claude = join(dir, "claude");
@@ -194,9 +249,7 @@ describe("installSchedule and transportWarning", () => {
 				run: () => false,
 			}),
 		).toBe(false);
-		expect(readFileSync(join(home, "Library/LaunchAgents/io.github.nredd.custom-sync.plist"), "utf8")).toContain(
-			"<string>io.github.nredd.custom-sync</string>",
-		);
+		expect(() => readFileSync(join(home, "Library/LaunchAgents/io.github.nredd.custom-sync.plist"), "utf8")).toThrow();
 	});
 
 	it("installs Linux systemd user service/timer and returns false on unsupported platforms", () => {
@@ -249,7 +302,7 @@ describe("installSchedule and transportWarning", () => {
 				home: badCfgHome,
 				platform: "win32",
 				source: "/tmp/source",
-				runner: "/usr/bin/true",
+				entrypoint: "/usr/bin/true",
 			}),
 		).toThrow();
 		const dirCfgHome = join(dir, "dir-cfg-home");
@@ -481,6 +534,10 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 			"pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.",
 		);
 
+		process.argv = ["node", "", "schedule", "install"];
+		delete process.argv[1];
+		await expect(main(dir, () => true)).rejects.toThrow();
+
 		// schedule install with HTTP origin prints transportWarning; with existing config omits --harness.
 		const cliHome = join(dir, "cli-sched-home");
 		const cliSource = join(dir, "cli-source");
@@ -491,14 +548,14 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		});
 		delete process.env.PI_USAGE_SOURCE_DIR;
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
-		process.argv = ["node", "pi-stats-export", "schedule", "install", "--harness", "pi"];
+		process.argv = ["node", process.execPath, "schedule", "install", "--harness", "pi"];
 		process.exitCode = 0;
 		await main(cliHome, () => true);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("example.com"));
 
 		// Second install reads source from config.json when env vars are unset.
 		delete process.env.CHEZMOI_SOURCE_DIR;
-		process.argv = ["node", "pi-stats-export", "schedule", "install"];
+		process.argv = ["node", process.execPath, "schedule", "install"];
 		await main(cliHome, () => true);
 
 		// schedule run with empty argv[1], synthetic argv[1], and real argv[1].
@@ -519,7 +576,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		// Install keeps the original precedence: CHEZMOI_SOURCE_DIR, never PI_USAGE_SOURCE_DIR.
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
 		process.env.PI_USAGE_SOURCE_DIR = join(dir, "decoy-source");
-		process.argv = ["node", "pi-stats-export", "schedule", "install"];
+		process.argv = ["node", process.execPath, "schedule", "install"];
 		await main(cliHome, () => true);
 		expect(JSON.parse(readFileSync(join(cliHome, ".local/state/pi-usage-sync/config.json"), "utf8")).source).toBe(
 			cliSource,
@@ -527,7 +584,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 
 		delete process.env.PI_USAGE_SOURCE_DIR;
 		delete process.env.CHEZMOI_SOURCE_DIR;
-		process.argv = ["node", "pi-stats-export", "schedule", "install"];
+		process.argv = ["node", process.execPath, "schedule", "install"];
 		await expect(main(join(dir, "fresh-no-source"), () => false)).rejects.toThrow("Invalid usage scheduler paths");
 
 		const dummyEntry = join(dir, "dummy-entry.mjs");
@@ -538,7 +595,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		expect(process.exitCode).toBe(0);
 
 		// schedule install with unavailable scheduler prints warning.
-		process.argv = ["node", "pi-stats-export", "schedule", "install"];
+		process.argv = ["node", process.execPath, "schedule", "install"];
 		await main(cliHome, () => false);
 		expect(error).toHaveBeenCalledWith("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
 

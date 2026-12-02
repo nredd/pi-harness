@@ -62,7 +62,7 @@ export interface InstallScheduleOptions {
 	run?: (command: string, args: string[]) => boolean;
 	harnesses?: string[];
 	environment?: NodeJS.ProcessEnv;
-	runner?: string;
+	entrypoint?: string;
 	label?: string;
 }
 
@@ -246,8 +246,8 @@ function defaultManager(command: string, args: string[]): boolean {
 }
 
 /**
- * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the thin runner.
- * Never performs a synchronous transport operation or boots out a live launchd job.
+ * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the exporter.
+ * Never performs a synchronous transport operation.
  */
 export function installSchedule({
 	home,
@@ -257,10 +257,10 @@ export function installSchedule({
 	run = defaultManager,
 	harnesses,
 	environment = process.env,
-	runner = join(home, ".local/bin/pi-usage-schedule"),
+	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
 	label = SCHEDULE_LABEL,
 }: InstallScheduleOptions): boolean {
-	if (!home.startsWith("/") || hasPathControls(home) || !runner.startsWith("/") || hasPathControls(runner)) {
+	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
 	}
 	const state = scheduleStateDirectory(home);
@@ -282,22 +282,29 @@ export function installSchedule({
 		const directory = join(home, "Library/LaunchAgents");
 		mkdirSync(directory, { recursive: true });
 		const plist = join(directory, `${label}.plist`);
-		writeAtomic(
-			plist,
-			`<?xml version="1.0" encoding="UTF-8"?>
+		const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>${xmlEscape(label)}</string>
-<key>ProgramArguments</key><array><string>/bin/sh</string><string>${xmlEscape(runner)}</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>${xmlEscape(process.execPath)}</string><string>${xmlEscape(entrypoint)}</string><string>schedule</string><string>run</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEscape(`${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}</string></dict>
 <key>RunAtLoad</key><true/>
 <key>StartInterval</key><integer>900</integer>
 <key>ProcessType</key><string>Background</string>
 </dict></plist>
-`,
-		);
+`;
 		const domain = `gui/${uid}`;
 		if (!run("launchctl", ["print", domain])) return false;
-		if (run("launchctl", ["print", `${domain}/${label}`])) return true;
+		const loaded = run("launchctl", ["print", `${domain}/${label}`]);
+		let unchanged = false;
+		try {
+			unchanged = readFileSync(plist, "utf8") === text;
+		} catch (error) {
+			if (!hasErrnoCode(error, "ENOENT")) throw error;
+		}
+		if (loaded && unchanged) return true;
+		if (loaded && !run("launchctl", ["bootout", `${domain}/${label}`])) return false;
+		writeAtomic(plist, text);
 		return run("launchctl", ["bootstrap", domain, plist]);
 	}
 
@@ -310,7 +317,8 @@ export function installSchedule({
 Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
-ExecStart=/bin/sh ${unitQuote(runner)} run
+Environment=${unitQuote(`PATH=${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}
+ExecStart=${unitQuote(process.execPath)} ${unitQuote(entrypoint)} schedule run
 TimeoutStartSec=600
 StandardOutput=null
 StandardError=null

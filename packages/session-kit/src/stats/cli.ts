@@ -88,10 +88,12 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			const source =
 				process.env.CHEZMOI_SOURCE_DIR || readScheduleConfiguration(scheduleStateDirectory(home))?.source || "";
 			const harnessesArg = rest[1];
+			const entrypoint = realpathSync(process.argv[1] ?? "");
 			if (
 				!installSchedule({
 					home,
 					source,
+					entrypoint,
 					run: installRun,
 					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
 				})
