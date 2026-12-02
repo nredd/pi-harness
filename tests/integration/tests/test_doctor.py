@@ -965,6 +965,9 @@ def write_dev_archive(root: Path, name: str, version: str) -> None:
         output.addfile(member, io.BytesIO(data))
         extra = tarfile.TarInfo("package/README.md")
         output.addfile(extra, io.BytesIO(b""))
+        directory = tarfile.TarInfo("package/docs")
+        directory.type = tarfile.DIRTYPE
+        output.addfile(directory)
     write_json(
         root / "manifest.json",
         {
