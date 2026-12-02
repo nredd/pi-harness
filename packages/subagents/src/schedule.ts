@@ -421,7 +421,8 @@ export class SubagentScheduler {
 					// Auto-disable one-shots after they fire (mirrors pi-cron-schedule). A fire still waiting on
 					// admission is disabled when it concludes instead: cancelling it (stop, edit, quit) must
 					// leave the job armed for the next session, not disabled and never fired.
-					if ((this.admissions.get(job.id)?.size ?? 0) === 0) this.disableFired(store, job, !claimed);
+					if (claimed !== "live-owner" && (this.admissions.get(job.id)?.size ?? 0) === 0)
+						this.disableFired(store, job, claimed !== "claimed");
 				};
 				const arming = job.quotaParked
 					? this.quotaArming(parkTiming)
@@ -621,32 +622,34 @@ export class SubagentScheduler {
 	 * queue), persist completion. Fire-and-forget: the timer tick returns
 	 * immediately so other jobs keep firing.
 	 */
-	private executeJob(id: string, slot: FireSlot, revalidate?: Revalidation): boolean {
+	private executeJob(id: string, slot: FireSlot, revalidate?: Revalidation): "claimed" | "live-owner" | "other" {
 		const store = this.store;
 		const pi = this.pi;
 		const ctx = this.ctx;
 		const manager = this.manager;
 		const scheduled = this.scheduled.get(id);
-		if (!store || !pi || !ctx || !manager || !scheduled) return false;
+		if (!store || !pi || !ctx || !manager || !scheduled) return "other";
 		const job = store.get(id);
-		if (!job?.enabled) return false;
+		if (!job?.enabled) return "other";
 		if (this.pastDeadline(job)) {
 			this.expireJob(job);
-			return false;
+			return "other";
 		}
 
 		// Claim the fire under the store lock: another process on this session may have
 		// fired this slot, or disabled, edited or removed the job since our cache loaded. The claim writes
 		// "running" and the owner in one write; a lost claim skips the fire.
 		const now = this.clock.now();
-		const claim = store.claim(
+		const localOwnerLive = this.hasLiveRun(store, id);
+		const claim = store.claimWithOutcome(
 			id,
 			{ pid: process.pid, leaseUntil: now + LEASE_MS },
 			now,
 			slot,
-			revalidate !== undefined && !this.hasLiveRun(store, id),
+			revalidate !== undefined && !localOwnerLive,
+			localOwnerLive,
 		);
-		if (!claim) return false;
+		if (claim.outcome !== "claimed") return claim.outcome;
 		const token = holdFire(store, this.clock, id);
 
 		// A fire that overlaps a pending admission inherits its prior status.
@@ -663,11 +666,11 @@ export class SubagentScheduler {
 		} catch (err) {
 			this.endFire(store, id, token, { lastRun: new Date(this.clock.now()).toISOString(), lastStatus: "error" });
 			this.emit({ type: "error", jobId: id, error: err instanceof Error ? err.message : String(err) });
-			return true;
+			return "claimed";
 		}
-		if (!selection) return true;
+		if (!selection) return "claimed";
 		this.dispatchFire({ store, pi, ctx, manager }, { id, job, scheduled, token, prior, selection, revalidate });
-		return true;
+		return "claimed";
 	}
 
 	/**
