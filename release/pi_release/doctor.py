@@ -184,7 +184,7 @@ def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
     return _OwnedPin(name, version)
 
 
-def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
+def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: bool = False) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
     Parameters:
@@ -206,6 +206,8 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
             and (npm_root(agent_dir) / ROUTER_PACKAGE / "package.json").is_file()
         ):
             return True
+        if not dev_bundle:
+            continue
         try:
             dev = _dev_package(agent_dir, source)
             if dev is not None and dev.name == ROUTER_PACKAGE:
@@ -286,7 +288,9 @@ def _verify_owned_entries(
     return unavailable
 
 
-def _owned_package_pins(agent_dir: Path, packages: list[Any]) -> tuple[list[_OwnedPin], int]:
+def _owned_package_pins(
+    agent_dir: Path, packages: list[Any], dev_bundle: bool
+) -> tuple[list[_OwnedPin], int]:
     """Select exact owned npm pins and count validated unattested dev package paths.
 
     Parameters:
@@ -305,7 +309,7 @@ def _owned_package_pins(agent_dir: Path, packages: list[Any]) -> tuple[list[_Own
         source = entry_source(entry)
         if source is None or not is_owned_source(source):
             continue
-        dev = _dev_package(agent_dir, source)
+        dev = _dev_package(agent_dir, source) if dev_bundle else None
         if dev is not None:
             dev_count += 1
             continue
@@ -326,6 +330,9 @@ def check_owned_integrity(
     agent_dir: Path,
     settings: Mapping[str, Any],
     owned_evidence: Sequence[OwnedPackageEvidence] | None,
+    *,
+    dev_bundle: bool = False,
+    pin_supplied: bool = False,
 ) -> CheckResult:
     """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
 
@@ -346,7 +353,7 @@ def check_owned_integrity(
         packages = settings.get("packages", [])
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected, dev_count = _owned_package_pins(agent_dir, packages)
+        selected, dev_count = _owned_package_pins(agent_dir, packages, dev_bundle and not pin_supplied)
         if dev_count:
             _require(not selected, "cannot mix dev packages with npm owned pins")
             return CheckResult(OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)")
@@ -385,7 +392,9 @@ def check_owned_integrity(
     )
 
 
-def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckResult:
+def check_router_startup(
+    agent_dir: Path, settings: Mapping[str, Any], *, dev_bundle: bool = False
+) -> CheckResult:
     """Verify router startup defaults have the router installed and ordered ahead of physical models.
 
     Parameters:
@@ -401,7 +410,7 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
         default_model = settings.get("defaultModel")
         _require(isinstance(default_model, str) and bool(default_model), "`defaultModel` must be nonempty")
         _require(
-            _router_installed(agent_dir, settings),
+            _router_installed(agent_dir, settings, dev_bundle),
             f"startup model `router/{default_model}` needs `{ROUTER_PACKAGE}` registered and installed",
         )
         profiles = _load_valid_router_profiles(agent_dir)
@@ -584,6 +593,7 @@ def _validate_tiers(
     settings: Mapping[str, Any],
     tiers: Mapping[str, Any],
     requested: set[str],
+    dev_bundle: bool = False,
 ) -> bool:
     """Validate all requested and declared model tiers, returning whether static tiers exist.
 
@@ -617,7 +627,8 @@ def _validate_tiers(
             continue
         _require(len(members) == 1, f"model tier '{tier}' cannot mix router and static members")
         _require(
-            _router_installed(agent_dir, settings), "routed model tier is unavailable: router not installed"
+            _router_installed(agent_dir, settings, dev_bundle),
+            "routed model tier is unavailable: router not installed",
         )
         if router_profiles is None:
             router_profiles = _load_valid_router_profiles(agent_dir)
@@ -662,6 +673,8 @@ def check_model_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
     overlay_path: Path | None = None,
+    *,
+    dev_bundle: bool = False,
 ) -> CheckResult:
     """Validate `subagents.json` model-tier bindings and any referenced router profiles.
 
@@ -688,7 +701,7 @@ def check_model_tiers(
         requested = _requested_tiers(agent_dir, models)
         if not has_subagents and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
-        has_static = _validate_tiers(agent_dir, settings, tiers, requested)
+        has_static = _validate_tiers(agent_dir, settings, tiers, requested, dev_bundle)
     except _Finding as exc:
         return CheckResult(MODEL_TIERS, "fail", str(exc))
     # Only tiers the file itself defines and that survived the overlay merge unchanged count.
@@ -975,6 +988,7 @@ def run_doctor(
     overlay_path: Path | None = None,
     env: Mapping[str, str] | None = None,
     strict: bool = False,
+    dev_bundle: bool = False,
 ) -> list[CheckResult]:
     """Run all read-only harness checks against `agent_dir`.
 
@@ -1017,9 +1031,11 @@ def run_doctor(
             check_retired_sources(settings),
             check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
-            check_owned_integrity(agent_dir, settings, owned_evidence),
-            check_router_startup(agent_dir, settings),
-            check_model_tiers(agent_dir, settings, overlay_path),
+            check_owned_integrity(
+                agent_dir, settings, owned_evidence, dev_bundle=dev_bundle, pin_supplied=pin_path is not None
+            ),
+            check_router_startup(agent_dir, settings, dev_bundle=dev_bundle and pin_path is None),
+            check_model_tiers(agent_dir, settings, overlay_path, dev_bundle=dev_bundle and pin_path is None),
             check_tier_runtime(agent_dir, settings, overlay_path),
             check_memory_pins(agent_dir, settings, os.environ if env is None else env),
         ]
@@ -1069,6 +1085,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     )
     parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
+    parser.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument(
         "--overlay",
         type=Path,
@@ -1095,6 +1112,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             overlay_path=args.overlay,
             env=values,
             strict=args.strict,
+            dev_bundle=args.dev_bundle,
         )
     except Exception:
         sys.stderr.write(f"pi-doctor: {UNEXPECTED_ERROR_MESSAGE}\n")

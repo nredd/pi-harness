@@ -95,6 +95,18 @@ def test_stack_shape_unfiltered_and_failures(tmp_path: Path) -> None:
     write_json(agent / "settings.json", {"packages": "bad"})
     assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
     assert _statuses(run_doctor(agent))["retired-sources"] == "fail"
+    name = "@nredd/pi-preset"
+    root = tmp_path / "bundle"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "manifest.json", {"packages": {name: {}}})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_json(agent / "settings.json", {"packages": [str(package)]})
+    for dev_bundle in (False, True):
+        assert (
+            _statuses(run_doctor(agent, pin_path=pin, env=env, dev_bundle=dev_bundle))["owned-integrity"]
+            == "fail"
+        )
 
 
 @pytest.mark.parametrize(
@@ -939,7 +951,8 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     lock = root / "package-lock.json"
     write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     settings = {"packages": [str(package)]}
-    assert check_owned_integrity(tmp_path, settings, None).status == "warn"
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "warn"
     write_json(manifest, {"name": "@nredd/other", "version": "1.0.0"})
     assert check_owned_integrity(tmp_path, settings, None).status == "fail"
     write_json(manifest, {"name": name, "version": "2.0.0"})
@@ -963,7 +976,8 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     write_json(bundle, {"packages": {name: {}}})
     write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     source = str(package.relative_to(tmp_path))
-    assert doctor._router_installed(tmp_path, {"packages": [None, "npm:other@1.0.0", source]})
+    assert not doctor._router_installed(tmp_path, {"packages": [source]})
+    assert doctor._router_installed(tmp_path, {"packages": [None, "npm:other@1.0.0", source]}, True)
     assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]})
     mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
     assert check_owned_integrity(tmp_path, mixed, None).status == "fail"
