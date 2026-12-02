@@ -360,9 +360,23 @@ Limits:
   receives `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR`, `HTTPS_PROXY`, `HTTP_PROXY` and
   `NO_PROXY`. Its local config and proxy settings can still affect routing and authentication.
   The guard does not sandbox the interpreter, the binaries or their trusted environment.
-- The CLI cannot prove a closed borrower scope: Git cannot enumerate independent clones,
-  alternate stores or unmounted checkouts. Every verdict carries that hold first, even when the
-  candidate has no other hold. Report only the guard's evidence; delete nothing.
+- Git cannot enumerate independent clones, alternate stores or unmounted checkouts, so the CLI
+  proves a closed borrower scope only inside an operator-declared `--scan-root <dir>` (repeatable,
+  absent by default). Without one, every verdict carries `cannot establish a complete external
+  borrower scope` first, even when the candidate has no other hold. With one, the guard walks the
+  roots once without following symlinks and keeps when any repository there links into the
+  candidate or the common store: `objects/info/alternates` entries (relative paths resolve against
+  the object directory; quoted entries keep), `gitdir:` files, `commondir` files and
+  `core.worktree` (config includes followed). Registered checkouts and the common directory are
+  skipped (the other borrower checks cover them) and `objects/` is not descended. The repository
+  and the candidate must both lie inside a declared root, or the verdict keeps with
+  `outside the declared scan root`. Symlinked Git metadata names, an unreadable directory, an
+  unparseable pointer, a missing or non-directory root, and a walk over `MAX_TREE_ENTRIES`
+  or the 30-second deadline (`incomplete scan root scan`) also keep. Only a clean walk drops the
+  unknown-scope reason; the proof says nothing about repositories outside the declared roots
+  (e.g. a `--shared` clone elsewhere) or about anything created after the walk. `eligible` is
+  still never emitted: a closed scope only removes that one reason, and `status not collected`
+  remains until #1221 and #1223 land. Report only the guard's evidence; delete nothing.
 - The guard does not probe upstream transports. With no PR, it reports
   `no PR; live upstream not checked; <local evidence>`. The local evidence is
   `local graph: fetched <ref> contains HEAD`, `local graph: HEAD has commits outside fetched <ref>`,

@@ -56,9 +56,12 @@ TIMEOUT = 30
 MAX_TREE_ENTRIES = 100_000
 MAX_CONTENT_BYTES = 1 << 29
 QUIET_SECONDS = 3600
+INCOMPLETE_SCAN_ROOT = "incomplete scan root scan"
 UNKNOWN_SCOPE = "cannot establish a complete external borrower scope"
 STATUS_NOT_COLLECTED = "status not collected: `git status` was not run"
 INCOMPLETE_CONTENT_SCAN = "incomplete tracked content scan"
+METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
+POINTER_BYTES = 4096
 CHUNK = 1 << 20
 HASHES = {b"sha1": ("sha1", 40), b"sha256": ("sha256", 64)}
 STAGE = re.compile(rb"(100644|100755|120000) ([a-f0-9]+) 0\t(.+)", re.DOTALL)
@@ -893,6 +896,150 @@ def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
                             )
 
 
+def pointer(location: Path, prefix: bytes, label: str) -> Path:
+    """Resolve a one-line Git path pointer written relative to its own directory.
+
+    Parameters:
+        location: Path, File holding the pointer.
+        prefix: bytes, Required leading text, empty if the file is a bare path.
+        label: str, Name to use in diagnostics.
+    Returns:
+        Path: Resolved target
+    Raises:
+        KeepError: The pointer is oversized, empty or malformed.
+        OSError: The file cannot be read.
+    """
+    with location.open("rb") as handle:
+        data = handle.read(POINTER_BYTES + 1)
+    line = data[:-1] if data.endswith(b"\n") else data
+    value = line[len(prefix) :]
+    if (
+        len(data) > POINTER_BYTES
+        or b"\n" in line
+        or not line.startswith(prefix)
+        or not value
+    ):
+        raise KeepError(f"unparseable {label} {str(location)!r}")
+    return (location.parent / os.fsdecode(value)).resolve()
+
+
+def alternates(location: Path) -> list[Path]:
+    """Resolve the object directories an alternates file names.
+
+    Parameters:
+        location: Path, `objects/info/alternates` file.
+    Returns:
+        list[Path]: Resolved alternate object directories
+    Raises:
+        KeepError: An entry uses quoting this guard does not interpret.
+        OSError: The file cannot be read.
+    """
+    targets = []
+    for line in location.read_bytes().split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        if line.startswith(b'"'):
+            raise KeepError(f"unsupported alternates entry in {str(location)!r}")
+        targets.append((location.parent.parent / os.fsdecode(line)).resolve())
+    return targets
+
+
+def scan_links(
+    roots: list[Path], skip: set[Path], cwd: Path
+) -> list[tuple[str, Path, Path]]:
+    """Collect every Git link into another repository inside the declared scan roots.
+
+    Walks without following symlinks, skipping registered checkouts and the common
+    directory (the other checks cover them) and object stores below `objects/`. Links
+    recorded are alternates, `gitdir:` files, `commondir` files and `core.worktree`
+    (following config includes). Symlinked Git metadata names, unreadable directories,
+    unparseable pointers and a walk over the entry or time budget keep. Nothing outside
+    the roots is read.
+
+    Parameters:
+        roots: list[Path], Resolved declared scan roots.
+        skip: set[Path], Resolved directories whose links are checked elsewhere.
+        cwd: Path, Working directory for config reads.
+    Returns:
+        list[tuple[str, Path, Path]]: Link kind, file naming it and resolved target
+    Raises:
+        KeepError: The scan cannot be completed or a link cannot be interpreted.
+        OSError: A directory cannot be read.
+    """
+    links = []
+    entries = 0
+    deadline = time.monotonic() + TIMEOUT
+    for root in dict.fromkeys(roots):
+        if any(inside(root, skipped) for skipped in skip):
+            continue
+        for directory, dirs, names in os.walk(root, onerror=fail):
+            current = Path(directory)
+            entries += len(dirs) + len(names)
+            if entries > MAX_TREE_ENTRIES or time.monotonic() > deadline:
+                raise KeepError(INCOMPLETE_SCAN_ROOT)
+            dirs[:] = [name for name in dirs if current / name not in skip]
+            for name in METADATA_NAMES.intersection(dirs + names):
+                if (current / name).is_symlink():
+                    raise KeepError(
+                        f"cannot verify symlinked Git metadata under {str(current)!r}"
+                    )
+            if current.name == "objects":
+                dirs[:] = [name for name in dirs if name == "info"]
+            if ".git" in names:
+                where = current / ".git"
+                links.append(
+                    ("gitdir", where, pointer(where, b"gitdir: ", "gitdir file"))
+                )
+            if "commondir" in names:
+                where = current / "commondir"
+                links.append(
+                    ("commondir", where, pointer(where, b"", "commondir file"))
+                )
+            if current.parts[-2:] == ("objects", "info") and "alternates" in names:
+                where = current / "alternates"
+                links.extend(
+                    ("alternates", where, target) for target in alternates(where)
+                )
+            if "HEAD" in names and "config" in names:
+                where = current / "config"
+                value = config(cwd, "core.worktree", "--file", str(where), "--includes")
+                if value:
+                    links.append(("core.worktree", where, (current / value).resolve()))
+    return links
+
+
+def check_scanned(
+    path: Path, admin: Path, common: Path, links: list[tuple[str, Path, Path]]
+) -> None:
+    """Keep if any link found in the declared scan roots reaches the candidate.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        admin: Path, Candidate metadata directory.
+        common: Path, Common Git metadata directory.
+        links: list[tuple[str, Path, Path]], Links from `scan_links`.
+    Returns:
+        None.
+    Raises:
+        KeepError: A scanned repository borrows from the candidate or its store.
+    """
+    reaches = {
+        "alternates": (path, admin, common / "objects"),
+        "gitdir": (path, admin, common),
+        "commondir": (path, admin, common),
+        "core.worktree": (path, admin),
+    }
+    messages = {
+        "alternates": "another checkout borrows objects via",
+        "gitdir": "another checkout's gitdir file points into the candidate or store:",
+        "commondir": "another checkout's commondir points into the candidate or store:",
+        "core.worktree": "another checkout's core.worktree points into the candidate:",
+    }
+    for kind, where, target in links:
+        if any(inside(target, root) for root in reaches[kind]):
+            raise KeepError(f"{messages[kind]} {str(where)!r}")
+
+
 def check_history(path: Path, admin: Path, oid_width: int) -> None:
     """Protect worktree-local refs, operations, reflog-only commits and raw filtered files.
 
@@ -1133,6 +1280,70 @@ def check_remote(path: Path, branch: str, base: str, gh: Path) -> str:
     return f"merged PR #{number} matches HEAD"
 
 
+def declared_roots(roots: list[Path]) -> list[Path]:
+    """Resolve operator-declared scan roots; each must be an existing directory.
+
+    Parameters:
+        roots: list[Path], Roots as given on the command line.
+    Returns:
+        list[Path]: Resolved roots
+    Raises:
+        KeepError: A root is not a directory.
+        OSError: A root does not exist.
+    """
+    resolved = [root.resolve(strict=True) for root in roots]
+    for root in resolved:
+        if not root.is_dir():
+            raise KeepError(f"scan root is not a directory: {str(root)!r}")
+    return resolved
+
+
+def collect_links(
+    opts: argparse.Namespace, records: list[tuple[Path, list[bytes]]], common: Path
+) -> None:
+    """Walk the declared roots once, so every candidate shares one outcome.
+
+    Parameters:
+        opts: argparse.Namespace, Declared roots; receives `links` (links or the keep).
+        records: list[tuple[Path, list[bytes]]], Registered worktree inventory.
+        common: Path, Common Git metadata directory.
+    Returns:
+        None.
+    Raises:
+        None.
+    """
+    if not opts.scan_roots:
+        return
+    skip = {path.resolve() for path, _ in records} | {common}
+    try:
+        opts.links = scan_links(opts.scan_roots, skip, opts.repo)
+    except SCAN_ERRORS as exc:
+        opts.links = exc if isinstance(exc, KeepError) else KeepError(str(exc))
+
+
+def check_declared(path: Path, common: Path, opts: argparse.Namespace) -> None:
+    """Require the declared roots to cover the repository and candidate, then to hold no borrower.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        common: Path, Common Git metadata directory.
+        opts: argparse.Namespace, Declared roots and the one-time scan outcome.
+    Returns:
+        None.
+    Raises:
+        KeepError: The roots do not cover them, the scan failed, or a borrower exists.
+    """
+    for label, location in (("repository", common), ("candidate", path)):
+        if not any(inside(location, root) for root in opts.scan_roots):
+            raise KeepError(f"{label} is outside the declared scan root")
+    if isinstance(opts.links, KeepError):
+        raise opts.links
+    admin = Path(
+        os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))
+    ).resolve(strict=True)
+    check_scanned(path, admin, common, opts.links)
+
+
 def assess(
     path: Path,
     common: Path,
@@ -1149,7 +1360,7 @@ def assess(
         opts: argparse.Namespace, Additional scan or command options.
         now: float, Scan start time in epoch seconds.
     Returns:
-        str: Description of remote proof
+        str: Description of remote proof; `opts.closed` records a proven borrower scope
     Raises:
         KeepError: A local or remote predicate failed.
     """
@@ -1173,6 +1384,11 @@ def assess(
         raise KeepError("worktree inventory or HEAD changed during remote proof")
     check_admin(opts.repo, common, fresh)
     check_borrowed(path, admin, common, records, opts.borrower_gitdirs or ())
+    if opts.scan_roots:
+        # Closure holds only inside the declared roots, and only if both the
+        # repository and the candidate lie in them; later holds still apply.
+        check_declared(path, common, opts)
+        opts.closed = True
     check_activity(path, admin, opts.hold, now, opts.lsof)
     check_history(path, admin, len(head.strip()))
     check_status(path, admin)
@@ -1203,6 +1419,43 @@ def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> Non
     )
 
 
+def parse_args() -> argparse.Namespace:
+    """Parse the command line and add the run state shared by the checks.
+
+    Parameters:
+        None.
+    Returns:
+        argparse.Namespace: Options, plus `closed` and `links` scan state
+    Raises:
+        SystemExit: Invalid CLI arguments.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("base_repo", help="owner/repo or host/owner/repo for GitHub")
+    parser.add_argument(
+        "--worktree", type=Path, help="evaluate only this exact registered path"
+    )
+    parser.add_argument(
+        "--hold",
+        type=Path,
+        action="append",
+        default=[],
+        help="exact worktree with a known owner or retained claimed directory; repeatable",
+    )
+    parser.add_argument(
+        "--scan-root",
+        type=Path,
+        action="append",
+        default=[],
+        dest="scan_roots",
+        help="directory in which borrower closure is proven; repeatable, absent by default",
+    )
+    opts = parser.parse_args()
+    opts.closed = False
+    opts.links = None
+    return opts
+
+
 def main(
     *,
     git_binary: str | None = None,
@@ -1222,20 +1475,7 @@ def main(
     Raises:
         SystemExit: Invalid CLI arguments.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repo", type=Path)
-    parser.add_argument("base_repo", help="owner/repo or host/owner/repo for GitHub")
-    parser.add_argument(
-        "--worktree", type=Path, help="evaluate only this exact registered path"
-    )
-    parser.add_argument(
-        "--hold",
-        type=Path,
-        action="append",
-        default=[],
-        help="exact worktree with a known owner or retained claimed directory; repeatable",
-    )
-    opts = parser.parse_args()
+    opts = parse_args()
     opts.borrower_gitdirs = borrower_gitdirs
     scope_known = borrower_gitdirs is not None
     try:
@@ -1271,6 +1511,7 @@ def main(
             / os.fsdecode(git(opts.repo, "rev-parse", "--git-common-dir").rstrip(b"\n"))
         ).resolve(strict=True)
         opts.hold = {path.resolve() for path in opts.hold}
+        opts.scan_roots = declared_roots(opts.scan_roots)
         selected = opts.worktree.resolve() if opts.worktree is not None else None
     except SCAN_ERRORS as exc:
         verdict(
@@ -1285,6 +1526,7 @@ def main(
         check_admin(opts.repo, common, records)
     except SCAN_ERRORS as exc:
         global_hold = f"cannot verify prune safety: {exc}"
+    collect_links(opts, records, common)
     now = time.time()
     matched = False
     for index, (path, fields) in enumerate(records):
@@ -1300,11 +1542,12 @@ def main(
                 raise KeepError("locked")
             if global_hold is not None:
                 raise KeepError(global_hold)
+            opts.closed = False
             reason = assess(path.resolve(strict=True), common, records, opts, now)
         except SCAN_ERRORS as exc:
-            verdict(path, "keep", str(exc), scope_known=scope_known)
+            verdict(path, "keep", str(exc), scope_known=scope_known or opts.closed)
         else:
-            verdict(path, "eligible", reason, scope_known=scope_known)
+            verdict(path, "eligible", reason, scope_known=scope_known or opts.closed)
     if not matched:
         verdict(
             opts.worktree or opts.repo,
