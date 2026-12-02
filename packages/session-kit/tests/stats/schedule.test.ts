@@ -177,7 +177,7 @@ describe("installSchedule and transportWarning", () => {
 			alias,
 		);
 		expect(stableNodePath("/usr/bin/node", [])).toBe("/usr/bin/node");
-		expect(() => stableNodePath("/home/user/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
+		expect(() => stableNodePath("/opt/fixture/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() => stableNodePath(versioned, [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() =>
 			installSchedule({ home: dir, source: "/tmp/source", nodeExecutable: versioned, nodeCandidates: [] }),
