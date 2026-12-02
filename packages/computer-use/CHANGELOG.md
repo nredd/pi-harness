@@ -4,14 +4,25 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+- Test macOS helper executable and installed app designated requirements across upgrades using a disposable signing identity (#1541).
+- Run the opt-in Linux X11 desktop scenario in path-gated Ubuntu native-helper CI, including real XTEST journal, token and reconnect-binding checks with a seeded restart debt (#1456).
+- Typecheck ten `tests/` suites and the owned-helper fixture; remaining suites still need migration (#1374).
+
+### Fixed
+
+- Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture limits: AX cannot detect a secure field that exists only between walks, a field that moves away and back to the same rectangle between walks, or a secure field the AX tree has not exposed yet, e.g. during Chromium or Electron tree initialization. Whole-display `desktop_screenshot` / `captureDisplay` does not mask secure fields (#1263).
+
+## [0.8.0] - 2026-12-02
+
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
-- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
+- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). The five moved suites (`managed-browser-headless`, `managed-browser-launch`, `managed-browser-observe`, `managed-browser-profile`, and `managed-browser-stuck`) are not yet in the `tsconfig.json` `include` (#1374); the separately added `managed-browser-profile-config` and `managed-browser-profile-stuck` suites are included.
 - Tests: delete the unused `guard::deliver_to_live_target` and point the Windows live-target guard cases at `validate_live_target` and `deliver_path`, the functions `coordinate_fallback` calls; the README states what they cover (#1386).
 
 ### Fixed
 
+- On macOS, report ambiguous non-web `AXValue` write errors as `unknown` without retrying; retry only errors proving non-delivery. A direct native `actBatch` may acquire its outer input lock before a refused `setText` step (#1420).
 - Check the installed macOS executable identity on every managed effect connection, including whole-desktop commands and the activity glow. Same-inode overwrites remain undetected (#1429).
 - Validate respawned Linux helpers with static compatibility metadata without waiting for desktop diagnostics (#1455).
 - Keep headless tests from launching the macOS helper, skip ScreenCaptureKit after a denied Screen Recording preflight, and report the preflight grant as `screenRecording` in both permission replies (#1532).

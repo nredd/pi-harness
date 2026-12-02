@@ -3,10 +3,13 @@
 // It runs only inside the D-Bus session `tests/fixtures/linux-live.mjs` starts (`npm run test:linux-live`);
 // everywhere else Vitest reports it skipped.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
-import { describe, test } from "vitest";
+import os from "node:os";
+import path from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, onTestFinished, test } from "vitest";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
 const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
@@ -88,6 +91,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 							),
 						"Xvfb socket",
 					);
+					await runLiveJournal(env);
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
 					// Start concurrently; the bounded accessible-root poll below observes actual session readiness.
@@ -396,6 +400,47 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 		);
 	},
 );
+
+/**
+ * Run the production journal and XTEST code against the fresh server in a separate test process.
+ * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @returns {Promise<void>} Completion of the live journal test.
+ * @throws {Error} If compilation, execution or cleanup fails.
+ */
+async function runLiveJournal(env) {
+	const home = makeTestTempDir("pi-cu-live-journal-", onTestFinished);
+	try {
+		const result = spawnSync(
+			"cargo",
+			["test", "--locked", "--lib", "x11::tests::live_x11_journal", "--", "--ignored", "--exact", "--nocapture"],
+			{
+				cwd: path.join(process.cwd(), "native/linux/bridge-rs"),
+				env: {
+					...env,
+					HOME: home,
+					CARGO_HOME: process.env.CARGO_HOME ?? path.join(os.homedir(), ".cargo"),
+					RUSTUP_HOME: process.env.RUSTUP_HOME ?? path.join(os.homedir(), ".rustup"),
+					XDG_SESSION_TYPE: "x11",
+					XDG_SESSION_ID: "pi-cu-live-fixture",
+					PI_CU_LIVE_JOURNAL: "1",
+				},
+				encoding: "utf8",
+				timeout: 180_000,
+			},
+		);
+		if (result.stdout) process.stdout.write(result.stdout);
+		if (result.stderr) process.stderr.write(result.stderr);
+		assert.equal(result.error, undefined, `live X11 journal process failed: ${result.error?.message}`);
+		assert.equal(
+			result.status,
+			0,
+			`live X11 journal process exited ${result.status} (${result.signal ?? "no signal"})`,
+		);
+		assert.match(result.stdout, /1 passed; 0 failed/, "live X11 journal test was not executed");
+	} finally {
+		await fs.rm(home, { recursive: true, force: true });
+	}
+}
 
 /**
  * Start an owned live fixture in the outer D-Bus session's cleanup group.

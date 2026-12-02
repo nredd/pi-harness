@@ -60,6 +60,35 @@ def test_overlay_corpus(
         assert output.err == ""
 
 
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_overlay_explicit_manifest_corpus(
+    case: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An explicit parked path applies the same corpus, except absence is an error."""
+    materialize(case, tmp_path)
+    active = tmp_path / "enterprise.local.json"
+    parked = tmp_path / "enterprise.disabled.local.json"
+    if active.is_symlink() or active.exists():
+        active.rename(parked)
+    result = main(["overlay", "settings", "--manifest", str(parked)], {})
+    output = capsys.readouterr()
+    if case["verdict"] != "valid":
+        assert result == 1
+        assert output.out == ""
+        assert output.err == "pi-stack: invalid enterprise manifest\n"
+    else:
+        assert result == 0
+        assert isinstance(json.loads(output.out), dict)
+        assert output.err == ""
+
+
+def test_overlay_manifest_excludes_agent_dir(tmp_path: Path) -> None:
+    """Explicit manifest and agent directory cannot be combined."""
+    with pytest.raises(SystemExit) as raised:
+        main(["overlay", "settings", "--manifest", str(tmp_path / "m"), "--agent-dir", str(tmp_path)], {})
+    assert raised.value.code == 2
+
+
 def test_overlay_sections(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Return exact present sections, preserve unknown keys and default missing sections to empty."""
     manifest = tmp_path / "enterprise.local.json"

@@ -1480,6 +1480,39 @@ function lineageRetirements(
 	return successors;
 }
 
+/** Backfill only unchanged sealed rows whose unique scanned position was recorded by the previous publication. */
+function backfillLineage(
+	previous: readonly CompactShard[],
+	next: MachineSnapshot,
+	current: string,
+): Map<string, number> {
+	const occupancy = priorOccupancy(previous);
+	const positions = new Map<string, Set<number>>();
+	for (const shard of previous)
+		for (const occupant of shard.occupancy ?? []) {
+			const key = JSON.stringify([occupant.sessionId, occupant.id]);
+			const origins = positions.get(key) ?? new Set<number>();
+			origins.add(occupant.origin);
+			positions.set(key, origins);
+		}
+	const scanned = new Map(next.shards.flatMap((shard) => shard.events.map((event) => [event.id, event] as const)));
+	const result = new Map<string, number>();
+	for (const shard of previous) {
+		if (shard.month >= current || shard.version !== 3) continue;
+		for (const event of shard.events) {
+			if (!legacyPi(event) || typeof event.origin === "number") continue;
+			const match = scanned.get(event.id);
+			if (match?.sessionId !== event.sessionId || typeof match.origin !== "number") continue;
+			const origins = positions.get(JSON.stringify([event.sessionId, event.id]));
+			if (origins?.size !== 1 || !origins.has(match.origin)) continue;
+			if (occupancy.conflicted.has(event.sessionId) || !occupancy.sole(event.sessionId, match.origin, event.id))
+				continue;
+			result.set(event.id, match.origin);
+		}
+	}
+	return result;
+}
+
 /** `shard` with the rows `successors` names moved, losslessly, to its retired rows; `undefined` if none. */
 function retireRows(shard: CompactShard, successors: ReadonlyMap<string, string>): CompactShard | undefined {
 	const moved = shard.events.filter((e) => successors.has(e.id));
@@ -2149,7 +2182,18 @@ async function publishStats(
 		previousGeneration ? monthOf(previousGeneration.manifest.exportedAt) : undefined,
 		snapshot,
 	);
-	const lineaged = previousShards.map((shard) => retireRows(shard, successors));
+	const backfilled = backfillLineage(previousShards, snapshot, current);
+	const lineaged = previousShards.map((shard) => {
+		const retired = retireRows(shard, successors);
+		const source = retired ?? shard;
+		if (!source.events.some((event) => backfilled.has(event.id))) return retired;
+		return withLineage({
+			...source,
+			events: source.events.map((event) =>
+				backfilled.has(event.id) ? { ...event, origin: backfilled.get(event.id) as number } : event,
+			),
+		});
+	});
 	const lineagedShards = previousShards.map((shard, i) => lineaged[i] ?? shard);
 	const retiredIds = new Set(lineagedShards.flatMap((shard) => shard.retired?.map((e) => e.id) ?? []));
 	/** A sealed shard to keep: its published reference, or none when lineage rewrote it. */

@@ -1091,7 +1091,7 @@ proves who ever occupied a position, with no inference from the current scan. Th
 added to: sealed months gain it in delta shards, and the active month, which is rebuilt from the scan,
 keeps what its previous generation recorded. A snapshot published before the record existed has none,
 so it is evidence unavailable: nothing retires on it until the rows are observed again by an export
-with this kit, and no migration rewrites old shards. First export after the upgrade therefore adds one
+with this kit. The first export after the upgrade adds one
 delta shard per sealed month holding legacy rows. The record counts against the 128 MiB expanded machine budget like any shard; when a scan with it does not
 fit, the export is refused with `history-over-budget` rather than publishing less evidence. Archive old
 sessions outside the scan, then remove `<agent-dir>/pi-session-kit/stats-cache.json` so the next scan
@@ -1126,8 +1126,12 @@ naming its `successor` and `reason` (`revised`), and the successor is published 
 row survives every later export, lossless packing past 32 shards and month regeneration; a scanned row
 identical to a retired one is not counted again. A legacy row gets no origin when its fingerprint
 occurs more than once in its session or more than one transcript occupies its position, even if the
-scan deduplicates those calls. Legacy rows sealed earlier in version 3 shards have no origin to backfill
-from the published history. Revisions of those rows still append beside them. Lineage relies on
+scan deduplicates those calls. Legacy rows sealed before lineage gain an origin only after a previous
+export recorded the same row at its unique current scanned origin. The first export records occupancy
+without rewriting the row; a later export can backfill it. This proves continuity only since occupancy
+was recorded, never where the row occurred before recording. Backfill applies only to version 3 shards;
+version 4 rows with a null origin remain unknown, including rows in a shard rewritten by a partial backfill.
+Changed or ambiguous rows remain counted without an origin. Lineage relies on
 append-only transcripts: a
 rewritten transcript that puts a new call at a published call's origin, same month and model, retires
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).

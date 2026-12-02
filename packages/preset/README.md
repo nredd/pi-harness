@@ -275,13 +275,8 @@ scoped selector.
 Grant changes in `0.5.0`: `architect` gains the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
 is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` (was
-`all`). Passive waits and merged-worktree sweeps stay with the continuing parent; workers only prune
-worktree metadata. Workers remove their untracked scratch before handback and claim any leftovers
-with a creation record. After merge, the parent removes only verified claims and sweeps again.
-Scratch removal is limited to regular files and symlinks with a `??` status entry and a matching
-creation-time type and SHA-256. Both roles hash file bytes or raw `readlink` bytes (no added newline).
-Check that the file's real path, or the link parent's real path joined with the link name, stays
-inside the worktree. Unlink only the link, without resolving its target. See the shipping skills.
+`all`). Passive waits and merged-worktree sweeps stay with the continuing parent; workers never sweep
+worktrees or prune worktree metadata. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
 Use `architect` for architecture reviews and web research. It preloads `codebase-design`
 and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It treats
@@ -334,6 +329,8 @@ parses one, so `model: "@review:high"` fails. A best-effort prose scan also fail
 provider-qualified refs, model ids and family names. The guard lives in `tests/lib/src/model-guard.ts` (`@nredd/pi-test-lib/model-guard`);
 pi-subagents' default-agent test shares it.
 
+`code-review` v4 bundles scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. The default remains v3; v4 requires `--version 4` until the default flips in a follow-up. Source labels matching `Object.prototype` properties are reserved.
+
 `code-review` captures the original PR merge-base
 and one full reviewed HEAD, binds both axis diffs and prompts to that entire range, and discards both
 reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
@@ -345,14 +342,14 @@ runs one supplementary critic only when the caller's allowed-subagent list permi
 restricted to `code-reviewer` keeps its permissions and returns `Parent critic: PENDING`. Either way
 the continuing parent runs its independent final critic after exact-HEAD review.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
-only when applicable protection is readable, effective and not bypassable by the merging caller.
+only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.
 Before creating an issue worktree and after merge, the parent follows the
 [guarded sweep](skills/get-it-merged/SKILL.md#guarded-merged-worktree-sweep). The preset ships
 [`sweep_guard.py`](skills/ship-issue/sweep_guard.py) beside `ship-issue`. It needs Python 3.8+,
 Git 2.36+, `gh` and `lsof`. The guard keeps without reading the candidate if the Git version
 is too old or cannot be parsed. This rollout is keep-only: the shipped CLI never emits `eligible` and
-never authorizes removing a worktree or even one claimed scratch file. Supply known
+never authorizes removing a worktree or scratch; verified task-artifact hygiene is separate. Supply known
 ownership and retained directory holds with `--hold`; `lsof` only sees processes visible to the
 caller. The guard requires one hour of quiet on the checkout and Git activity markers. Exit `0`
 means a scan produced verdicts; unreadable inventory or no matching worktree exits `1`.
@@ -432,8 +429,7 @@ Limits:
   true. It is a reason, never removal authority.
 - The guard omits `git status`. Attributes
   or driver configuration could change after an attribute scan and cause `git status` to run a
-  clean filter. Untracked and ignored paths are reported separately. Never run standalone
-  `git status` or `git diff` on a retained worktree to fill that gap.
+  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts. With Git 2.36+, use `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> ls-files --others -z` and `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> diff-index --cached --name-only -z HEAD --` for untracked, ignored and staged paths. Tracked worktree content is not verified by these commands; the guard may stop before its content comparison for an open PR or hold. Report that gap and treat handback evidence as incomplete, not clean.
 - The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,
   but does not close, the race window. Any future deletion must separately exclude writers through
   removal.
