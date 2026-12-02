@@ -12,6 +12,9 @@ const SYSTEM_HELPER_APP_PATH = path.join("/Applications", HELPER_APP_NAME);
  */
 export function resolveMacosHelperAppPath(options = {}) {
 	const env = options.env ?? process.env;
+	if (env.PI_COMPUTER_USE_TEST_HOME && env.PI_COMPUTER_USE_LIVE !== "1") {
+		return path.join(env.PI_COMPUTER_USE_TEST_HOME, "fake-helper.app");
+	}
 	const explicitPath = env.PI_COMPUTER_USE_HELPER_APP_PATH?.trim();
 	if (explicitPath) return path.resolve(explicitPath);
 

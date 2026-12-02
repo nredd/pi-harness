@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -89,6 +89,10 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 		const home = join(sandbox, "home");
 		const temp = join(sandbox, "tmp");
 		if (!keepHome) mkdirSync(home);
+		const fakeExecutable = join(home, "fake-helper.app", "Contents", "MacOS", "bridge");
+		mkdirSync(join(home, "fake-helper.app", "Contents", "MacOS"), { recursive: true });
+		copyFileSync(fileURLToPath(new URL("../packages/computer-use/test/fixtures/fake-bridge.mjs", import.meta.url)), fakeExecutable);
+		chmodSync(fakeExecutable, 0o755);
 		mkdirSync(temp);
 		const result = spawnSync(
 			engine === "node" ? process.execPath : "bun",
@@ -105,6 +109,7 @@ export function main(argv: readonly string[], env: NodeJS.ProcessEnv): number {
 					...(engine === "bun" ? BUN_RUNTIME_ENV : {}),
 					...(keepHome ? {} : { ...toolchainHomeEnv(env), ...isolatedHomeEnv(home) }),
 					...TEST_JITI_ENV,
+					PI_COMPUTER_USE_TEST_HOME: home,
 					// Node, Bun and child tools use different precedence across platforms.
 					TMPDIR: temp,
 					TMP: temp,

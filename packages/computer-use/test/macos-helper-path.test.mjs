@@ -3,6 +3,15 @@ import path from "node:path";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
 import { test } from "vitest";
 
+test("isolated headless tests never resolve a production helper", () => {
+	const homeDir = "/tmp/isolated-test-home";
+	const env = {
+		PI_COMPUTER_USE_TEST_HOME: homeDir,
+		PI_COMPUTER_USE_HELPER_APP_PATH: "/Applications/pi-computer-use.app",
+	};
+	assert.equal(resolveMacosHelperAppPath({ env, homeDir }), path.join(homeDir, "fake-helper.app"));
+});
+
 test("macOS helper path selection", async () => {
 	const homeDir = path.join(path.sep, "Users", "standard-user");
 	const systemHelperAppPath = path.join(path.sep, "Applications", "pi-computer-use.app");
