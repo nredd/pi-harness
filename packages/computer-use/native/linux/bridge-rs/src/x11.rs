@@ -3527,6 +3527,11 @@ mod tests {
         release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
         assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
         assert_eq!(probes_after.get(), 0);
+        // The first character completed; the second press was never posted.
+        let events = input.sink.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event, KEY_PRESS_EVENT);
+        assert_eq!(events[1].event, KEY_RELEASE_EVENT);
         // Only the two release-debt cleanup publishes may follow cancellation.
         assert_eq!(publishes.get(), 5);
         assert!(state.owing().debt.is_empty() && state.owing().held.is_empty());
