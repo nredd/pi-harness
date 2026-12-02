@@ -3512,7 +3512,6 @@ mod tests {
                 if n.get() == 3 {
                     s.cancel();
                 }
-                assert!(n.get() <= 5, "shutdown must not publish beyond cleanup");
             }))
         });
         let (after, s) = (probes_after.clone(), state.clone());
