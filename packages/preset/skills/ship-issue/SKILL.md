@@ -185,7 +185,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
   force-remove a worktree or discard another worker's changes
-- Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and removes only verified task-created content; the sweep guard remains keep-only for anything unverified.
+- Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
   owner. Leave the worktree and both branches in place
@@ -195,7 +195,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 
 Short. Issue -> branch -> PR URL -> gate result -> review outcome -> guarded sweep report. For each
 retained worktree report the path and only the guard's reasons and any status evidence it already
-collected. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts; use filter-safe `git ls-files --others -z` without exclude rules for untracked and ignored paths, cached `diff-index` for staged changes, and the guard's raw tracked-content hash comparison. The guard can stop before collecting these; treat missing or unsafe evidence as incomplete, not clean. No closing summary paragraph, no restating the plan back.
+collected. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts. With Git 2.36+, use `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> ls-files --others -z` and `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> diff-index --cached --name-only -z HEAD --` for untracked, ignored and staged paths. Tracked worktree content is not verified by these commands; the guard may stop before its content comparison for an open PR or hold. Report that gap and treat handback evidence as incomplete, not clean. No closing summary paragraph, no restating the plan back.
 
 ## Guardrails
 

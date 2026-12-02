@@ -932,10 +932,14 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
 	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
 	for (const policy of [ship, merge, readme]) {
-		assert.ok(policy.includes("`git ls-files --others -z` without exclude rules"));
-		assert.ok(policy.includes("cached `diff-index` for staged changes"));
-		assert.ok(policy.includes("guard's raw tracked-content hash comparison"));
-		assert.ok(policy.includes("treat missing or unsafe evidence as incomplete, not clean"));
+		const hardened =
+			"git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree>";
+		assert.ok(policy.includes(`${hardened} ls-files --others -z`));
+		assert.ok(policy.includes(`${hardened} diff-index --cached --name-only -z HEAD --`));
+		assert.ok(policy.includes("Tracked worktree content is not verified by these commands"));
+		assert.ok(policy.includes("treat handback evidence as incomplete, not clean"));
+		assert.ok(policy.includes("has the owning worker remove remaining verified task-created content"));
+		assert.ok(policy.includes("a worker removes only its own artifacts), then rechecks"));
 	}
 	const guardClauses = (policy: string) =>
 		policy.includes("A `keep` verdict never authorizes deletion") &&

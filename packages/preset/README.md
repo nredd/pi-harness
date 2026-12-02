@@ -276,7 +276,7 @@ Grant changes in `0.5.0`: `architect` gains the four `pi-web-access` research to
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
 is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` (was
 `all`). Passive waits and merged-worktree sweeps stay with the continuing parent; workers never sweep
-worktrees or prune worktree metadata. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies those paths and removes only verified task-created content. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
+worktrees or prune worktree metadata. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
 Use `architect` for architecture reviews and web research. It preloads `codebase-design`
 and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It treats
@@ -427,7 +427,7 @@ Limits:
   true. It is a reason, never removal authority.
 - The guard omits `git status`. Attributes
   or driver configuration could change after an attribute scan and cause `git status` to run a
-  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts; use filter-safe `git ls-files --others -z` without exclude rules for untracked and ignored paths, cached `diff-index` for staged changes, and the guard's raw tracked-content hash comparison. The guard can stop before collecting these; treat missing or unsafe evidence as incomplete, not clean.
+  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts. With Git 2.36+, use `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> ls-files --others -z` and `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> diff-index --cached --name-only -z HEAD --` for untracked, ignored and staged paths. Tracked worktree content is not verified by these commands; the guard may stop before its content comparison for an open PR or hold. Report that gap and treat handback evidence as incomplete, not clean.
 - The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,
   but does not close, the race window. Any future deletion must separately exclude writers through
   removal.
