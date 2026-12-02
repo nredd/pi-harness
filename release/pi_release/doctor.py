@@ -24,6 +24,7 @@ import sys
 import tarfile
 import zlib
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -46,7 +47,7 @@ from pi_release.stack_cli import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
 
@@ -176,7 +177,7 @@ def _bundle_path(root: Path, path: Path) -> Path:
 
 
 @contextmanager
-def _bundle_root(root: Path):
+def _bundle_root(root: Path) -> Iterator[int]:
     """Hold a real bundle directory open while its members are inspected."""
     try:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
@@ -224,7 +225,29 @@ class _DevPackage:
     version: str
 
 
+_DEV_PACKAGE_CACHE: ContextVar[dict[tuple[Path, str], _DevPackage | _Finding | None] | None] = ContextVar(
+    "dev_package_cache", default=None
+)
+
+
 def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
+    """Reuse a package validation only within the current doctor run."""
+    cache = _DEV_PACKAGE_CACHE.get()
+    key = (agent_dir, source)
+    if cache is None:
+        return _load_dev_package(agent_dir, source)
+    if key not in cache:
+        try:
+            cache[key] = _load_dev_package(agent_dir, source)
+        except _Finding as exc:
+            cache[key] = exc
+    result = cache[key]
+    if isinstance(result, _Finding):
+        raise result
+    return result
+
+
+def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
     """Validate an unattested bundle package path against its manifest and lockfile."""
     if PACKAGE_SOURCE_SCHEME.match(source):
         return None
@@ -1128,6 +1151,7 @@ def run_doctor(
         overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
             `enterprise.local.json` shape); loaded through the shared validator.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        dev_bundle (bool): opt in to unattested local bundle paths; ignored when `pin_path` is supplied.
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
@@ -1154,21 +1178,31 @@ def run_doctor(
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 
-    results.extend(
-        [
-            check_stack_shape(agent_dir, settings, snapshot, overlay_path),
-            check_retired_sources(settings),
-            check_enterprise_manifest(agent_dir),
-            check_settings_keys(settings, schema_path),
-            check_owned_integrity(
-                agent_dir, settings, owned_evidence, dev_bundle=dev_bundle, pin_supplied=pin_path is not None
-            ),
-            check_router_startup(agent_dir, settings, dev_bundle=dev_bundle and pin_path is None),
-            check_model_tiers(agent_dir, settings, overlay_path, dev_bundle=dev_bundle and pin_path is None),
-            check_tier_runtime(agent_dir, settings, overlay_path),
-            check_memory_pins(agent_dir, settings, os.environ if env is None else env),
-        ]
-    )
+    token = _DEV_PACKAGE_CACHE.set({})
+    try:
+        results.extend(
+            [
+                check_stack_shape(agent_dir, settings, snapshot, overlay_path),
+                check_retired_sources(settings),
+                check_enterprise_manifest(agent_dir),
+                check_settings_keys(settings, schema_path),
+                check_owned_integrity(
+                    agent_dir,
+                    settings,
+                    owned_evidence,
+                    dev_bundle=dev_bundle,
+                    pin_supplied=pin_path is not None,
+                ),
+                check_router_startup(agent_dir, settings, dev_bundle=dev_bundle and pin_path is None),
+                check_model_tiers(
+                    agent_dir, settings, overlay_path, dev_bundle=dev_bundle and pin_path is None
+                ),
+                check_tier_runtime(agent_dir, settings, overlay_path),
+                check_memory_pins(agent_dir, settings, os.environ if env is None else env),
+            ]
+        )
+    finally:
+        _DEV_PACKAGE_CACHE.reset(token)
     if strict:
         required = STRICT_REQUIRED_CHECKS
         for conditional in (TIER_RUNTIME, MEMORY_PINS):

@@ -995,6 +995,42 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
+def test_dev_bundle_is_validated_once_per_doctor_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One run reuses its dev package validation for startup and routed tiers."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    agent = tmp_path / "agent"
+    write_json(
+        agent / "settings.json",
+        {"packages": [str(package)], "defaultProvider": "router", "defaultModel": "default"},
+    )
+    write_json(
+        agent / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    write_json(
+        agent / "subagents.json", {"modelTiers": {"one": ["router/default"], "two": ["router/default"]}}
+    )
+    original = doctor._inspect_dev_package
+    calls = []
+
+    def inspect(root: Path, fd: int, path: Path, package_name: str) -> Any:
+        calls.append(package_name)
+        return original(root, fd, path, package_name)
+
+    monkeypatch.setattr(doctor, "_inspect_dev_package", inspect)
+    result = _statuses(run_doctor(agent, dev_bundle=True))
+    assert result["owned-integrity"] == "warn"
+    assert result["router-startup"] == result["model-tiers"] == "pass"
+    assert calls == [name]
+    run_doctor(agent, dev_bundle=True)
+    assert calls == [name, name]
+
+
 def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Bad archive bytes, inaccessible members, and escaped metadata fail closed."""
     root = tmp_path / "bundle"
@@ -1111,7 +1147,7 @@ def test_dev_bundle_corrupt_gzip_fails_as_json_row(
     archive.write_bytes(data)
     write_json(
         root / "manifest.json",
-        {"packages": {name: {"tarball": archive.name, "integrity": sri(data), "extensions": []}}},
+        {"packages": {name: {"tarball": archive.name, "integrity": sri(bytes(data)), "extensions": []}}},
     )
     write_json(tmp_path / "settings.json", {"packages": [str(package)]})
     assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
