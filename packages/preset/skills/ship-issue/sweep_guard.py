@@ -911,7 +911,7 @@ def read_small(location: Path, limit: int) -> bytes:
     finally:
         os.close(descriptor)
     if len(data) > limit:
-        raise KeepError(f"oversized Git pointer file: {str(location)!r}")
+        raise KeepError(f"oversized Git metadata file: {str(location)!r}")
     return data
 
 
@@ -1019,11 +1019,10 @@ class Link(NamedTuple):
 
 @dataclass
 class Scope:
-    """Declared scan roots, their one-time walk outcome and the current proof."""
+    """Declared scan roots and the one-time outcome of their walk."""
 
     roots: list[Path]
     links: list[Link] | KeepError | None = None
-    closed: bool = False
 
 
 def pointer(location: Path, prefix: bytes, label: str) -> Path:
@@ -1494,11 +1493,12 @@ def collect_links(
         scope.links = exc if isinstance(exc, KeepError) else KeepError(str(exc))
 
 
-def check_declared(path: Path, common: Path, scope: Scope) -> None:
-    """Require the declared roots to cover the repository and candidate, then to hold no borrower.
+def check_declared(path: Path, admin: Path, common: Path, scope: Scope) -> None:
+    """Keep if the declared roots miss the repository or candidate, or hold a borrower.
 
     Parameters:
         path: Path, Candidate checkout.
+        admin: Path, Candidate metadata directory.
         common: Path, Common Git metadata directory.
         scope: Scope, Declared roots and the one-time scan outcome.
     Returns:
@@ -1513,9 +1513,6 @@ def check_declared(path: Path, common: Path, scope: Scope) -> None:
         raise scope.links
     if scope.links is None:
         raise KeepError(INCOMPLETE_SCAN_ROOT)
-    admin = Path(
-        os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))
-    ).resolve(strict=True)
     check_scanned(path, admin, common, scope.links)
 
 
@@ -1536,7 +1533,7 @@ def assess(
         records: list[tuple[Path, list[bytes]]], Original worktree inventory.
         opts: argparse.Namespace, Additional scan or command options.
         now: float, Scan start time in epoch seconds.
-        scope: Scope | None, Declared scan roots; `closed` is set once their proof passes.
+        scope: Scope | None, Declared scan roots.
     Returns:
         str: Description of remote proof
     Raises:
@@ -1563,10 +1560,9 @@ def assess(
     check_admin(opts.repo, common, fresh)
     check_borrowed(path, admin, common, records, opts.borrower_gitdirs or ())
     if scope is not None and scope.roots:
-        # Closure holds only inside the declared roots, and only if both the
-        # repository and the candidate lie in them; later holds still apply.
-        check_declared(path, common, scope)
-        scope.closed = True
+        # An extra keep-reason detector only: a clean walk proves nothing and the
+        # unknown-scope reason stays on every verdict.
+        check_declared(path, admin, common, scope)
     check_activity(path, admin, opts.hold, now, opts.lsof)
     check_history(path, admin, len(head.strip()))
     check_status(path, admin)
@@ -1603,7 +1599,7 @@ def parse_args() -> argparse.Namespace:
     Parameters:
         None.
     Returns:
-        argparse.Namespace: Options, plus `closed` and `links` scan state
+        argparse.Namespace: Options
     Raises:
         SystemExit: Invalid CLI arguments.
     """
@@ -1706,7 +1702,6 @@ def main(
     now = time.time()
     matched = False
     for index, (path, fields) in enumerate(records):
-        scope.closed = False
         try:
             if selected is not None and path.resolve() != selected:
                 continue
@@ -1723,9 +1718,9 @@ def main(
                 path.resolve(strict=True), common, records, opts, now, scope=scope
             )
         except SCAN_ERRORS as exc:
-            verdict(path, "keep", str(exc), scope_known=scope_known or scope.closed)
+            verdict(path, "keep", str(exc), scope_known=scope_known)
         else:
-            verdict(path, "eligible", reason, scope_known=scope_known or scope.closed)
+            verdict(path, "eligible", reason, scope_known=scope_known)
     if not matched:
         verdict(
             opts.worktree or opts.repo,

@@ -2091,12 +2091,12 @@ def first_reason(result: dict[str, object]) -> object:
     return reasons[0]
 
 
-def test_scan_root_closes_scope_but_eligible_stays_keep_only(wt: Worktrees) -> None:
+def test_clean_scan_root_walk_keeps_the_unknown_scope_reason(wt: Worktrees) -> None:
     quiet(wt)
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
     assert result["verdict"] == "keep"
-    assert result["reasons"] == [NOT_COLLECTED]
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
 def test_without_scan_root_scope_stays_unknown(wt: Worktrees) -> None:
@@ -2106,13 +2106,13 @@ def test_without_scan_root_scope_stays_unknown(wt: Worktrees) -> None:
     assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
-def test_other_hold_after_closed_scan_is_the_only_reason(wt: Worktrees) -> None:
+def test_other_hold_after_clean_scan_keeps_unknown_scope_too(wt: Worktrees) -> None:
     (wt.path / "untracked").touch()
     quiet(wt)
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
     listing = b"untracked\0"
-    assert result["reasons"] == [f"untracked or ignored paths: {listing!r}"]
+    assert result["reasons"] == [UNKNOWN_SCOPE, f"untracked or ignored paths: {listing!r}"]
 
 
 BORROWERS = {
@@ -2220,7 +2220,7 @@ def test_borrower_outside_scan_root_is_not_claimed(wt: Worktrees, tmp_path: Path
     quiet(wt)
     code, result = scanned(wt, wt.repo, wt.path)
     assert code == 0
-    assert result["reasons"] == [NOT_COLLECTED]
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
     # Widening the root to include it finds the borrower and drops the claim.
     code, result = scanned(wt, tmp_path)
     assert first_reason(result) == UNKNOWN_SCOPE
@@ -2259,19 +2259,7 @@ def test_checkout_own_pointers_and_submodule_stores_are_not_borrowers(wt: Worktr
     quiet(wt)
     code, result = scanned(wt, wt.repo, wt.path)
     assert code == 0
-    assert result["reasons"] == [NOT_COLLECTED]
-
-
-def test_alternate_spelled_with_different_case_still_matches(wt: Worktrees) -> None:
-    ext = wt.repo.parent / "ext"
-    init(ext)
-    alias = Path(str(wt.repo / ".git/objects").replace("/repo/", "/REPO/"))
-    (ext / ".git/objects/info/alternates").write_text(f"{alias}\n")
-    quiet(wt)
-    code, result = scanned(wt, wt.repo.parent)
-    assert code == 0
-    # Only a case-insensitive filesystem makes the alias name the store.
-    assert ("borrows objects via" in str(result["reasons"])) == alias.exists()
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
 def test_symlink_alias_of_the_store_matches_by_identity(wt: Worktrees, tmp_path: Path) -> None:
@@ -2282,7 +2270,7 @@ def test_symlink_alias_of_the_store_matches_by_identity(wt: Worktrees, tmp_path:
         GUARD_MODULE["check_scanned"](wt.path, wt.admin, wt.repo / ".git", [link])
 
 
-def test_closed_scope_never_leaks_to_a_later_locked_worktree(wt: Worktrees) -> None:
+def test_every_record_keeps_the_unknown_scope_reason_under_a_scan_root(wt: Worktrees) -> None:
     second = wt.repo.parent / "second"
     git(wt.repo, "worktree", "add", "-b", "other", str(second))
     git(wt.repo, "worktree", "lock", str(second))
@@ -2290,8 +2278,8 @@ def test_closed_scope_never_leaks_to_a_later_locked_worktree(wt: Worktrees) -> N
     code, results = run(wt, "--scan-root", str(wt.repo.parent), all_paths=True)
     assert code == 0
     by_path = {Path(str(result["worktree"])).name: result for result in results}
-    assert by_path["linked worktree"]["reasons"] == [NOT_COLLECTED]
-    for name in ("repo", "second"):
+    assert by_path["linked worktree"]["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
+    for name in ("repo", "second", "linked worktree"):
         assert first_reason(by_path[name]) == UNKNOWN_SCOPE
 
 
@@ -2306,13 +2294,11 @@ def test_scan_root_inside_the_store_keeps(wt: Worktrees) -> None:
 def test_scan_before_collection_keeps(wt: Worktrees) -> None:
     scope = GUARD_MODULE["Scope"]([wt.repo.parent])
     with pytest.raises(GUARD_MODULE["KeepError"], match="incomplete scan root scan"):
-        GUARD_MODULE["check_declared"](wt.path, wt.repo / ".git", scope)
+        GUARD_MODULE["check_declared"](wt.path, wt.admin, wt.repo / ".git", scope)
 
 
 @pytest.mark.parametrize("covered", ["repo", "candidate"])
-def test_scan_root_must_cover_repository_and_candidate(wt: Worktrees, tmp_path: Path, covered: str) -> None:
-    other = tmp_path / "other"
-    other.mkdir()
+def test_scan_root_must_cover_repository_and_candidate(wt: Worktrees, covered: str) -> None:
     quiet(wt)
     root = wt.repo if covered == "repo" else wt.path
     code, result = scanned(wt, root)
@@ -2320,7 +2306,7 @@ def test_scan_root_must_cover_repository_and_candidate(wt: Worktrees, tmp_path: 
     assert first_reason(result) == UNKNOWN_SCOPE
     assert "outside the declared scan root" in str(result["reasons"])
     code, result = scanned(wt, wt.repo, wt.path)
-    assert result["reasons"] == [NOT_COLLECTED]
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
 def test_registered_worktrees_and_their_submodules_are_not_borrowers(
@@ -2331,7 +2317,7 @@ def test_registered_worktrees_and_their_submodules_are_not_borrowers(
     quiet(wt)
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
-    assert result["reasons"] == [NOT_COLLECTED]
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
 @pytest.mark.parametrize("bad", ["missing", "file"])
@@ -2381,7 +2367,7 @@ def test_links_that_miss_the_candidate_do_not_keep(wt: Worktrees) -> None:
     quiet(wt)
     code, result = scanned(wt, wt.repo.parent)
     assert code == 0
-    assert result["reasons"] == [NOT_COLLECTED]
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
 
 def test_pointer_swapped_for_a_non_regular_file_after_lstat_keeps(

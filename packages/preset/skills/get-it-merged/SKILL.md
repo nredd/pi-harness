@@ -84,8 +84,8 @@ collected, not file contents. Never run a standalone `git status` (or `git diff`
 evidence: it can run configured filters. Keep disputed files and refs until the operator preserves or
 resolves them, then rerun the guard. Do not bypass a keep verdict.
 
-This rollout is keep-only: the shipped CLI proves a closed borrower scope only inside an
-operator-declared `--scan-root` (never assume one) and never emits `eligible`. Do not remove worktrees, branches or scratch. No automatic prune and no call to the
+This rollout is keep-only: the shipped CLI cannot prove a closed borrower scope and never emits
+`eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do not remove worktrees, branches or scratch. No automatic prune and no call to the
 legacy mutating helper from this skill.
 
 ## 5. Report
