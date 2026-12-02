@@ -742,6 +742,14 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+test("critic reuse matches every round binding", () => {
+	const policy = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	const binding =
+		"Reuse the parent critic only when its selected mode, original base, review base and exact HEAD match the current round";
+	assert.ok(policy.includes(binding));
+	assert.ok(!policy.replace(binding, "Reuse the parent critic when HEAD matches").includes(binding));
+});
+
 test("valid corrective evidence can authorize a fix but never admission", () => {
 	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
 	assert.ok(admission.includes("Incomplete or invalid round evidence blocks both patching and admission"));
