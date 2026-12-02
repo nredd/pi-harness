@@ -14,6 +14,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import gzip
 import io
 import json
 import os
@@ -21,6 +22,7 @@ import re
 import stat
 import sys
 import tarfile
+import zlib
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -92,6 +94,9 @@ ENTERPRISE_MANIFEST = "enterprise-manifest"
 # pi-memory 0.4.2 in release/stacks/personal.json.
 MEMORY_TOOLS = frozenset({"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"})
 MANIFEST_MAX_BYTES = 1024 * 1024
+DEV_ARCHIVE_COMPRESSED_LIMIT = 64 * 1024 * 1024
+DEV_ARCHIVE_DECODED_LIMIT = 256 * 1024 * 1024
+DEV_ARCHIVE_MEMBER_LIMIT = 100_000
 PACKAGE_SOURCE_SCHEME = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
     re.IGNORECASE,
@@ -262,12 +267,26 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
         raise _Finding(f"dev package version invalid for {_label(name)}")
     if not isinstance(packages, dict) or name not in packages:
         raise _Finding(f"dev bundle missing {_label(name)}")
+    installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
+    _require(
+        isinstance(installed, dict) and installed.get("version") == version,
+        f"dev package version differs for {_label(name)}",
+    )
     try:
         record = PackedPackage.model_validate(packages[name])
-        content = _bundle_read(root, root_fd, root / relative_entry(record.tarball))
+        content = _bundle_read(
+            root, root_fd, root / relative_entry(record.tarball), DEV_ARCHIVE_COMPRESSED_LIMIT
+        )
         _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
-        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as archive:
-            members = [member for member in archive if member.name == "package/package.json"]
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as compressed:
+            decoded = compressed.read(DEV_ARCHIVE_DECODED_LIMIT + 1)
+        _require(len(decoded) <= DEV_ARCHIVE_DECODED_LIMIT, "dev archive decoded size exceeded")
+        with tarfile.open(fileobj=io.BytesIO(decoded), mode="r:") as archive:
+            members = []
+            for count, member in enumerate(archive, start=1):
+                _require(count <= DEV_ARCHIVE_MEMBER_LIMIT, "dev archive member count exceeded")
+                if member.name == "package/package.json":
+                    members.append(member)
             _require(
                 len(members) == 1 and members[0].isfile() and members[0].size <= MANIFEST_MAX_BYTES,
                 "dev archive package manifest invalid",
@@ -280,13 +299,16 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
             f"dev archive identity differs for {_label(name)}",
         )
-    except (OSError, ValueError, tarfile.TarError, UnicodeDecodeError, RecursionError, EOFError) as exc:
+    except (
+        OSError,
+        ValueError,
+        tarfile.TarError,
+        UnicodeDecodeError,
+        RecursionError,
+        EOFError,
+        zlib.error,
+    ) as exc:
         raise _Finding(f"dev archive invalid for {_label(name)}") from exc
-    installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
-    _require(
-        isinstance(installed, dict) and installed.get("version") == version,
-        f"dev package version differs for {_label(name)}",
-    )
     return _DevPackage(name, version)
 
 

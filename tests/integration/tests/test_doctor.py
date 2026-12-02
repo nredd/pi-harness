@@ -7,6 +7,7 @@ References:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -14,6 +15,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -1084,6 +1086,77 @@ def test_dev_bundle_unavailable_root_and_invalid_json(
         assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
     (root / "manifest.json").write_text("{")
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+@pytest.mark.parametrize("kind", ["deflate", "trailer"])
+def test_dev_bundle_corrupt_gzip_fails_as_json_row(
+    tmp_path: Path, kind: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Corrupt gzip content and its trailer produce a structured failure."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    archive = root / "package.tgz"
+    data = bytearray(archive.read_bytes())
+    if kind == "deflate":
+        start = 10 + (data[10:].index(0) + 1 if data[3] & 8 else 0)
+        data[start] |= 6
+        with pytest.raises(zlib.error):
+            gzip.decompress(data)
+    else:
+        data[-8] ^= 255
+    archive.write_bytes(data)
+    write_json(
+        root / "manifest.json",
+        {"packages": {name: {"tarball": archive.name, "integrity": sri(data), "extensions": []}}},
+    )
+    write_json(tmp_path / "settings.json", {"packages": [str(package)]})
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert _statuses([doctor.CheckResult(**row) for row in result["checks"]])["owned-integrity"] == "fail"
+    assert len(result["checks"]) > 1
+
+
+def test_dev_bundle_checks_lock_before_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An incorrect lock entry is rejected before the archive is read."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "2.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    original = doctor._bundle_read
+    reads: list[Path] = []
+
+    def track(base: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+        reads.append(path)
+        return original(base, fd, path, limit)
+
+    monkeypatch.setattr(doctor, "_bundle_read", track)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+    assert root / "package.tgz" not in reads
+
+
+@pytest.mark.parametrize(
+    "limit", ["DEV_ARCHIVE_COMPRESSED_LIMIT", "DEV_ARCHIVE_DECODED_LIMIT", "DEV_ARCHIVE_MEMBER_LIMIT"]
+)
+def test_dev_bundle_archive_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    """All archive budgets cause failure rows when exceeded."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    monkeypatch.setattr(doctor, limit, 0)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
 
 
 def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
