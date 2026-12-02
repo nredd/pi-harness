@@ -102,11 +102,37 @@ const conditionProperties = {
 	timeoutMs: Type.Optional(Type.Number({ description: "Maximum wait, default 10000ms", minimum: 100, maximum: 60000 })),
 };
 
+const READ_ONLY_ANNOTATIONS = {
+	readOnlyHint: true,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: false,
+} as const;
+const MUTATING_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: true,
+	idempotentHint: false,
+	openWorldHint: true,
+} as const;
+const BROWSER_NAV_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: false,
+	idempotentHint: false,
+	openWorldHint: true,
+} as const;
+const DESKTOP_SCREENSHOT_ANNOTATIONS = {
+	readOnlyHint: false,
+	destructiveHint: false,
+	idempotentHint: true,
+	openWorldHint: false,
+} as const;
+
 const findTool = defineTool({
 	name: "find_roots",
 	label: "Find Roots",
 	description: "Find a bounded, ranked set of controllable UI roots with refs, geometry, and focus state.",
 	promptSnippet: "Find a target root before observe_ui when needed.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({
 		text: Type.Optional(Type.String({ description: "Ranked app or title text", maxLength: 256 })),
 		app: Type.Optional(Type.String({ description: "Exact normalized app name", maxLength: 256 })),
@@ -140,6 +166,7 @@ const observeTool = defineTool({
 		"Use @e outline refs from observe_ui/search_ui for act_ui; pictureOnly refs are coordinate-only and blocked by UI-tree-only policy.",
 		"Use search_ui for unlisted controls; expand_ui on the root ref or detail=outline for structure.",
 	],
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({
 		root: Type.Optional(Type.String({ description: "Exact @r ref issued by find_roots" })),
 		mode: Type.Optional(
@@ -163,6 +190,7 @@ const searchUiTool = defineTool({
 		"Return a bounded, deterministically ranked search of the cached outline. At least one predicate is required.",
 	promptSnippet:
 		"Find targets not shown in the compact observe_ui output; refine broad searches instead of paging matches.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({
 		text: Type.Optional(Type.String({ description: "Human-readable text or label", maxLength: 256 })),
 		role: Type.Optional(Type.String({ description: "Exact normalized role, e.g. button", maxLength: 128 })),
@@ -177,6 +205,7 @@ const expandUiTool = defineTool({
 	label: "Expand UI",
 	description: "Unfold bounded local outline context for one @e ref; use the root ref for full structure.",
 	promptSnippet: "Expand a specific ref instead of dumping unrelated UI.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({
 		ref: Type.String(),
 		depth: Type.Optional(Type.Number({ minimum: 1, maximum: 8, description: "Subtree depth, default 3" })),
@@ -190,6 +219,7 @@ const inspectUiTool = defineTool({
 	label: "Inspect UI",
 	description: "Inspect one exact outline ref with fields, geometry, capabilities, and annotations.",
 	promptSnippet: "Use when a target's evidence or provenance matters.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({ ref: Type.String(), stateId }),
 	execute: executeInspectUi,
 });
@@ -202,6 +232,7 @@ const actTool = defineTool({
 	promptGuidelines: [
 		"After clicking an editable region, omit ref from typeText/keypress so input follows the established focus.",
 	],
+	annotations: MUTATING_ANNOTATIONS,
 	parameters: Type.Object({
 		stateId,
 		expect: Type.Optional(Type.Object(conditionProperties)),
@@ -215,6 +246,7 @@ const readTextTool = defineTool({
 	label: "Read Text",
 	description: "Read a fixed-size page from an @e UI ref or immutable @o truncated-output ref.",
 	promptSnippet: "Use @e with its stateId; @o continuation refs don't need stateId.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({
 		ref: Type.String(),
 		offset: Type.Optional(Type.Number({ minimum: 0 })),
@@ -228,6 +260,7 @@ const waitForTool = defineTool({
 	label: "Wait For",
 	description: "Wait for one scoped UI condition and return the successor state.",
 	promptSnippet: "Use after asynchronous UI changes instead of polling observe_ui.",
+	annotations: READ_ONLY_ANNOTATIONS,
 	parameters: Type.Object({ ...conditionProperties, stateId }),
 	execute: executeWaitFor,
 });
@@ -238,6 +271,7 @@ const launchBrowserTool = defineTool({
 	description: "Launch the configured Pi-managed CDP browser and return an observed browser-page state.",
 	promptSnippet: "Use for browser work that needs a managed CDP context.",
 	promptGuidelines: ["Prefer curl through bash when the page is directly fetchable."],
+	annotations: BROWSER_NAV_ANNOTATIONS,
 	parameters: Type.Object({ url: Type.Optional(Type.String({ maxLength: 8192 })) }),
 	execute: executeLaunchBrowser,
 });
@@ -247,6 +281,7 @@ const navigateBrowserTool = defineTool({
 	label: "Navigate Browser",
 	description: "Navigate an observed CDP browser-page state to an HTTP(S) URL.",
 	promptSnippet: "Native browser windows use act_ui; this tool is CDP-only.",
+	annotations: BROWSER_NAV_ANNOTATIONS,
 	parameters: Type.Object({ url: Type.String({ maxLength: 8192 }), stateId }),
 	execute: executeNavigateBrowser,
 });
@@ -256,6 +291,7 @@ const evaluateBrowserTool = defineTool({
 	label: "Evaluate Browser",
 	description: "Evaluate targeted JavaScript in a CDP browser-page state; returned output is strictly bounded.",
 	promptSnippet: "Prefer observe/search/read; return selected fields, aggregates, or bounded slices.",
+	annotations: MUTATING_ANNOTATIONS,
 	parameters: Type.Object({ stateId, expression: Type.String({ maxLength: 65_536 }) }),
 	execute: executeEvaluateBrowser,
 });
@@ -295,6 +331,7 @@ function formatConfigStatus(): string {
 			: []),
 		...blocklistStatus,
 		...loaded.blockedAppsErrors.map((error) => `blocked_apps error: ${error}`),
+		...loaded.blockedAppsWarnings.map((warning) => `blocked_apps warning: ${warning}`),
 		"",
 		"Sources:",
 		...loaded.sources.map(
@@ -312,6 +349,7 @@ const desktopScreenshotTool = defineTool({
 		"Capture a whole display (all apps, menu bar, cursor). Coordinates for desktop_input are global points; the result states the image-to-point mapping.",
 	promptSnippet:
 		"Use for anything outside one app window; screenshot, act with desktop_input, screenshot again to verify.",
+	annotations: DESKTOP_SCREENSHOT_ANNOTATIONS,
 	parameters: Type.Object({
 		display: Type.Optional(Type.Integer({ minimum: 0, description: "Display index, 0 is the main display" })),
 		maxDimension: Type.Optional(Type.Integer({ minimum: 200, maximum: 4000 })),
@@ -326,6 +364,7 @@ const desktopInputTool = defineTool({
 		"Physical mouse and keyboard input in global screen points, like a person at the keys. Moves the real cursor; keys and text go to the FRONTMOST app, so call activateApp first. Also reads/writes clipboard text.",
 	promptSnippet:
 		"activateApp before typing or keys (input goes to the frontmost app); verify with desktop_screenshot; prefer act_ui for ref-targetable app controls.",
+	annotations: MUTATING_ANNOTATIONS,
 	parameters: Type.Object({
 		action: Type.Union(
 			[
@@ -392,7 +431,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		loadComputerUseConfig(ctx.cwd);
+		const loaded = loadComputerUseConfig(ctx.cwd);
+		for (const warning of loaded.blockedAppsWarnings) {
+			if (ctx.hasUI) ctx.ui.notify(`blocked_apps warning: ${warning}`, "warning");
+			else process.stderr.write(`pi-computer-use: blocked_apps warning: ${warning}\n`);
+		}
 		reconstructStateFromBranch(ctx);
 		if (!ctx.hasUI) return;
 		try {

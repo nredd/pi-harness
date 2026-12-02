@@ -212,3 +212,80 @@ describe("formatContent — clear", () => {
 		);
 	});
 });
+
+describe("formatContent — child-activation deferral guidance (#1475)", () => {
+	const EXPECTED_GUIDANCE =
+		"Updated #1 (pending → deferred). Deferring does not end the delegated task: continue the work now, or hand back with a named blocker (missing permission, failing gate you cannot fix, or a decision only the parent can make).";
+
+	it("guides a child session when a non-plan task todo is deferred", () => {
+		const state = stateWith(t({ id: 1, subject: "Write tests", status: "deferred", reason: "later" }));
+		const op: Op = {
+			kind: "update",
+			id: 1,
+			fromStatus: "pending",
+			toStatus: "deferred",
+			changed: true,
+			task: state.tasks[0],
+			deferredReason: "later",
+		};
+		expect(formatContent(op, state, { childActivation: true })).toBe(EXPECTED_GUIDANCE);
+		expect(formatContent(op, state, { childActivation: false })).toBe("Updated #1 (pending → deferred)");
+		expect(formatContent(op, state)).toBe("Updated #1 (pending → deferred)");
+	});
+
+	it("keeps the existing user-notification rule for plan items even inside a child session", () => {
+		const state = stateWith(
+			t({ id: 1, subject: "Plan step", status: "deferred", source: "plan", reason: "blocked on infra" }),
+		);
+		const op: Op = {
+			kind: "update",
+			id: 1,
+			fromStatus: "pending",
+			toStatus: "deferred",
+			changed: true,
+			task: state.tasks[0],
+			deferredReason: "blocked on infra",
+		};
+		expect(formatContent(op, state, { childActivation: true })).toBe(
+			"Updated #1 (pending → deferred). Tell the user this plan item is descoped and why: blocked on infra",
+		);
+	});
+
+	it("propagates childActivation into batch ops without changing parent batches", () => {
+		const state = stateWith(
+			t({ id: 1, subject: "Task", status: "deferred", reason: "skipped" }),
+			t({ id: 2, subject: "Plan", status: "deferred", source: "plan", reason: "descoped" }),
+		);
+		const op: Op = {
+			kind: "batch",
+			results: [
+				{
+					kind: "update",
+					id: 1,
+					fromStatus: "pending",
+					toStatus: "deferred",
+					changed: true,
+					task: state.tasks[0],
+					deferredReason: "skipped",
+				},
+				{
+					kind: "update",
+					id: 2,
+					fromStatus: "pending",
+					toStatus: "deferred",
+					changed: true,
+					task: state.tasks[1],
+					deferredReason: "descoped",
+				},
+			],
+		};
+		const childText = formatContent(op, state, { childActivation: true });
+		expect(childText).toContain(`[0] ${EXPECTED_GUIDANCE}`);
+		expect(childText).toContain(
+			"[1] Updated #2 (pending → deferred). Tell the user this plan item is descoped and why: descoped",
+		);
+		const parentText = formatContent(op, state, { childActivation: false });
+		expect(parentText).toContain("[0] Updated #1 (pending → deferred)\n");
+		expect(parentText).not.toContain("Deferring does not end the delegated task");
+	});
+});

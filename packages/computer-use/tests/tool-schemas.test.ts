@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
 
 test("registered tool schemas stay function-call compatible", async () => {
@@ -7,11 +8,27 @@ test("registered tool schemas stay function-call compatible", async () => {
 	const files = ["src/index.ts"];
 
 	// Every registered tool must have an object-typed root schema (function-call validators reject anyOf roots).
-	const registered = [];
+	const registered: { name: string; parameters: unknown }[] = [];
 	const { default: register } = await import("../src/index.ts");
-	register({ registerTool: (tool) => registered.push(tool), registerCommand() {}, on() {} });
+	const api: Pick<ExtensionAPI, "registerTool" | "registerCommand" | "on"> = {
+		registerTool(tool) {
+			registered.push(tool);
+		},
+		registerCommand() {},
+		on() {
+			return () => {};
+		},
+	};
+	register(api as ExtensionAPI);
 	for (const tool of registered) {
-		if (tool.parameters?.type !== "object") throw new Error(`Tool ${tool.name} root schema is not type:object`);
+		if (
+			!tool.parameters ||
+			typeof tool.parameters !== "object" ||
+			!("type" in tool.parameters) ||
+			tool.parameters.type !== "object"
+		) {
+			throw new Error(`Tool ${tool.name} root schema is not type:object`);
+		}
 	}
 	if (registered.length < 11) throw new Error(`expected at least 11 tools, saw ${registered.length}`);
 	const failures = [];

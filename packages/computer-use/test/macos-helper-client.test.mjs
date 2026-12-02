@@ -817,11 +817,28 @@ describe("install, launch and runProcess", () => {
 			const abandoned = client.ensureDaemon(controller.signal);
 			await vi.waitFor(() => assert.equal(opens(), 1));
 			controller.abort();
-			const fresh = client.ensureDaemon();
 			assert.deepEqual(hung.signals, ["SIGTERM"]);
+			const fresh = client.ensureDaemon();
 			await assert.rejects(abandoned, /Operation aborted\./);
 			assert.equal(await fresh, true);
 			assert.equal(opens(), 2);
+		});
+
+		test("a synthetic abort event does not abandon a live waiter", async () => {
+			const { client } = await launchRig();
+			let finishProbe;
+			const probe = vi.spyOn(client, "probeResident").mockImplementation(
+				() => new Promise((resolve) => { finishProbe = resolve; }),
+			);
+			const controller = new AbortController();
+			controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
+			const first = client.ensureDaemon(controller.signal);
+			controller.signal.dispatchEvent(new Event("abort"));
+			assert.equal(controller.signal.aborted, false);
+			const second = client.ensureDaemon();
+			assert.equal(probe.mock.calls.length, 1);
+			finishProbe(true);
+			assert.deepEqual(await Promise.all([first, second]), [true, true]);
 		});
 
 		test("a reentrant abort listener cannot join an abandoned start", async () => {

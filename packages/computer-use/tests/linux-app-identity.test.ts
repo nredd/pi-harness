@@ -146,6 +146,17 @@ function useLinuxRoots(onTestFinished: (fn: () => void) => void, initial: Root[]
 	return { state, userFile, find, observe, looks, calls, search, readText, waitFor, helperLog };
 }
 
+test("Linux preserves trailing whitespace in JSON block aliases", async ({ onTestFinished }) => {
+	const { userFile, find } = useLinuxRoots(onTestFinished, [
+		linuxRoot(101, "Ruby", "ruby", { blockAliases: ["tool.rb "] }),
+		linuxRoot(102, "Ruby", "ruby", { blockAliases: ["tool.rb"] }),
+	]);
+	writeFileSync(userFile, JSON.stringify({ blocked_apps: ["tool.rb "] }));
+	const roots = await find();
+	expect(roots.find((root) => root.pid === 101)?.blocked).toBe(true);
+	expect(roots.find((root) => root.pid === 102)?.blocked).toBe(false);
+});
+
 test("Linux blocks roots by executable basename, never by the accessible app name", async ({ onTestFinished }) => {
 	const { state, userFile, find, observe, looks } = useLinuxRoots(onTestFinished, [
 		linuxRoot(101, "keepassxc", "fixture-editor"),

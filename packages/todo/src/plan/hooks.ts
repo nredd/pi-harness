@@ -40,6 +40,7 @@ import { commitState, getState, sid } from "../state/store.ts";
 import { sanitizeTerminalText } from "../tool/sanitize.ts";
 import {
 	CARRYOVER_LIST_MESSAGE_TYPE,
+	CHILD_REMINDER_MESSAGE_TYPE,
 	COMPACTION_LIST_MESSAGE_TYPE,
 	EMPTY_REMINDER_MESSAGE_TYPE,
 	HELD_REMINDER_MESSAGE_TYPE,
@@ -65,6 +66,9 @@ export const PLAN_REMINDER_MARKER = "[rpiv-todo] Plan items were still open when
 /** Persisted marker text for the held-work reminder. */
 export const HELD_REMINDER_MARKER =
 	"[rpiv-todo] Todos were held with nothing armed to wake you when this run tried to finish.";
+
+/** Persisted marker text for the child-session `in_progress` reminder. */
+export const CHILD_REMINDER_MARKER = "[rpiv-todo] Delegated task had in_progress todos when this run tried to finish.";
 
 export const STALE_REMINDER_MARKER = "[rpiv-todo] The open todo list went stale.";
 
@@ -395,15 +399,28 @@ export function unarmedHeld(state: TaskState, lookup: AgentStateLookup, facts: S
 		.map((r) => r.task);
 }
 
+function formatTaskBullets(tasks: readonly Task[]): string[] {
+	return tasks.map((t) => {
+		const owner = ownerLabel(t.owner);
+		return `- #${t.id} ${sanitizeTerminalText(t.subject)}${owner ? ` (${owner})` : ""}`;
+	});
+}
+
 /** The transient reminder for `unarmedHeld` todos; the `context` hook swaps it in for the marker. */
 export function formatHeldReminder(tasks: readonly Task[]): string {
 	return [
 		"Nothing is armed to wake you: no running background agent with a completion notice and no running monitor linked to them with `todo`. These todos are still in_progress and only you can move them:",
-		...tasks.map((t) => {
-			const owner = ownerLabel(t.owner);
-			return `- #${t.id} ${sanitizeTerminalText(t.subject)}${owner ? ` (${owner})` : ""}`;
-		}),
+		...formatTaskBullets(tasks),
 		"Keep working on them now. If one is actually done, complete it with evidence; if it cannot proceed, defer it with a reason. If you are waiting on something external, start a monitor or background agent that wakes you, or tell the user exactly what is pending. If a running monitor is a todo's continuation, monitor_stop it and monitor_start it again with todo: <id>. Do not end the turn by announcing an action you have not taken.",
+	].join("\n");
+}
+
+/** The transient reminder for a delegated child session's `in_progress` todos; the `context` hook swaps it in for the marker. */
+export function formatChildReminder(tasks: readonly Task[]): string {
+	return [
+		"Your delegated task is not finished. These todos are still in_progress:",
+		...formatTaskBullets(tasks),
+		"Continue it now. If a todo is actually done, complete it with evidence. Hand back only with a completed result or a named blocker (missing permission, failing gate you cannot fix, or a decision only the parent can make), deferring any blocked todo with that reason. Do not end the turn by announcing an action you have not taken.",
 	].join("\n");
 }
 
@@ -496,6 +513,19 @@ export interface PlanSessionHooks {
 	sessionEnded(sessionId: string): void;
 }
 
+const UNFINISHED_REMINDER = {
+	child: {
+		type: CHILD_REMINDER_MESSAGE_TYPE,
+		marker: CHILD_REMINDER_MARKER,
+		details: (ids: number[]) => ({ inProgress: ids }),
+	},
+	parent: {
+		type: HELD_REMINDER_MESSAGE_TYPE,
+		marker: HELD_REMINDER_MARKER,
+		details: (ids: number[]) => ({ held: ids }),
+	},
+} as const;
+
 export function registerPlanHooks(
 	pi: ExtensionAPI,
 	onStateChange: (sessionId: string) => Promise<void>,
@@ -577,6 +607,7 @@ export function registerPlanHooks(
 	};
 	const emptyConfig = getEmptyReminderConfig(options.homeDir);
 	const childActivation = isChildActivation();
+	const unfinished = UNFINISHED_REMINDER[childActivation ? "child" : "parent"];
 	const emptyTrackers = new Map<string, ReturnType<typeof trackEmptyReminder>>();
 
 	const onSettle: SettleHandler = (event, ctx) => {
@@ -597,11 +628,11 @@ export function registerPlanHooks(
 					open: open.map((t) => t.id),
 				});
 		}
-		// Held work with nothing armed can never wake the parent: remind once per prompt, not every settle.
-		if (!remindedSinceLastPrompt(messages, HELD_REMINDER_MESSAGE_TYPE)) {
+		// Held work with nothing armed can never wake the parent; child activations emit a child-specific reminder once per prompt.
+		if (!remindedSinceLastPrompt(messages, unfinished.type)) {
 			const held = unarmedHeld(state, agentLookup(id), settleFacts(id));
 			if (held.length)
-				return reminderDraft(event, HELD_REMINDER_MESSAGE_TYPE, HELD_REMINDER_MARKER, { held: held.map((t) => t.id) });
+				return reminderDraft(event, unfinished.type, unfinished.marker, unfinished.details(held.map((t) => t.id)));
 		}
 		// Age only completed settles that would otherwise stop, independent of any armed wake.
 		if (!parentTuiSessions.has(id) || !hasOpenTodos(state)) return undefined;
@@ -682,10 +713,10 @@ export function registerPlanHooks(
 		if (isReminder(last)) {
 			if (!selectOpenPlanItems(state).length) return undefined;
 			content = formatPlanReminder(state);
-		} else if (isReminder(last, HELD_REMINDER_MESSAGE_TYPE)) {
+		} else if (isReminder(last, CHILD_REMINDER_MESSAGE_TYPE) || isReminder(last, HELD_REMINDER_MESSAGE_TYPE)) {
 			const held = unarmedHeld(state, agentLookup(id), settleFacts(id));
 			if (!held.length) return undefined;
-			content = formatHeldReminder(held);
+			content = isReminder(last, CHILD_REMINDER_MESSAGE_TYPE) ? formatChildReminder(held) : formatHeldReminder(held);
 		} else if (isReminder(last, STALE_REMINDER_MESSAGE_TYPE)) {
 			if (pendingNudge !== STALE_REMINDER_MESSAGE_TYPE || !hasOpenTodos(state)) return undefined;
 			content =

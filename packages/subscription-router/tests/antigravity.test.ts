@@ -7,13 +7,17 @@ import { BUILTIN_COLLECTORS, parseAntigravity } from "../src/builtin-collectors.
 import { collectedProviders, collectorFor, registerCollector } from "../src/collectors.ts";
 import type { ChainEntry, Profile } from "../src/config.ts";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
-import { refKey } from "../src/model-ref.ts";
+import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { scoreQuota } from "../src/selection.ts";
-import { UsageService, type UsageTransport } from "../src/usage.ts";
+import { scoreQuota as observedScore } from "../src/selection.ts";
+import { isFreshReading, UsageService, type UsageSnapshot, type UsageTransport } from "../src/usage.ts";
 import { describe as describeViews } from "../src/view.ts";
 
 const T0 = 1_700_000_000_000;
+
+/** Observes freshness once, as a caller boundary does. */
+const scoreQuota = (target: ModelRef, data: UsageSnapshot | undefined, now: number) =>
+	observedScore(target, data, now, data ? isFreshReading(data, now) : false);
 const HOUR = 3_600_000;
 const RESET_5H = new Date(T0 + 2 * HOUR).toISOString();
 const RESET_WEEK = new Date(T0 + 72 * HOUR).toISOString();
@@ -383,7 +387,14 @@ describe("antigravity balanced routing", () => {
 			"https://api.anthropic.com/api/oauth/usage": anthropic(sonnetUsed),
 		});
 		await Promise.all([usage.get(ctx, "antigravity"), usage.get(ctx, "anthropic")]);
-		const router = new Router(usage, new ExhaustionTracker(() => clock.now), () => clock.now);
+		const router = new Router(
+			usage,
+			new ExhaustionTracker(
+				() => clock.now,
+				() => clock.now - T0,
+			),
+			() => clock.now,
+		);
 		const env: RouteEnv = { resolve: model, refresh: async () => undefined };
 		return (await router.route(profile, request(), env)).model;
 	}
@@ -403,7 +414,14 @@ describe("antigravity balanced routing", () => {
 	it("admission parks only Gemini dispatches on a cached exhausted Gemini 5h window", async () => {
 		const { usage, clock } = service({ [URL]: summary(0, 0.9) });
 		await usage.get(ctx, "antigravity");
-		const router = new Router(usage, new ExhaustionTracker(() => clock.now), () => clock.now);
+		const router = new Router(
+			usage,
+			new ExhaustionTracker(
+				() => clock.now,
+				() => clock.now - T0,
+			),
+			() => clock.now,
+		);
 		const env: RouteEnv = { resolve: model, refresh: async () => undefined };
 		const profiles = new Map([[profile.id, profile]]);
 		expect(router.admit("antigravity/gemini-4-neon", profiles, env)).toEqual({
@@ -431,7 +449,10 @@ describe("antigravity balanced routing", () => {
 				getAccessToken: async () => CREDENTIAL,
 			};
 			const usage = new UsageService(transport);
-			const tracker = new ExhaustionTracker(() => wall);
+			const tracker = new ExhaustionTracker(
+				() => wall,
+				() => elapsed,
+			);
 			const router = new Router(usage, tracker, () => wall);
 			const env: RouteEnv = {
 				resolve: model,
@@ -466,7 +487,10 @@ describe("antigravity balanced routing", () => {
 			getAccessToken: async () => CREDENTIAL,
 		};
 		const usage = new UsageService(transport);
-		const tracker = new ExhaustionTracker(() => wall);
+		const tracker = new ExhaustionTracker(
+			() => wall,
+			() => elapsed,
+		);
 		const router = new Router(usage, tracker, () => wall);
 		const env: RouteEnv = {
 			resolve: model,
@@ -498,7 +522,14 @@ describe("antigravity balanced routing", () => {
 				monotonicNow: () => elapsed,
 				getAccessToken: async () => "synthetic",
 			});
-			const router = new Router(usage, new ExhaustionTracker(() => wall), () => wall);
+			const router = new Router(
+				usage,
+				new ExhaustionTracker(
+					() => wall,
+					() => elapsed,
+				),
+				() => wall,
+			);
 			const env: RouteEnv = {
 				resolve: model,
 				refresh: async (target, signal, notBefore) =>
@@ -546,6 +577,7 @@ describe("antigravity balanced routing", () => {
 		const usage = new UsageService({
 			fetch: async () => (fail ? new Response("unavailable", { status: 503 }) : Response.json(body)),
 			now: () => clock.now,
+			monotonicNow: () => clock.now - T0,
 			getAccessToken: async () => CREDENTIAL,
 		});
 		const bounded = await usage.get(ctx, "antigravity");
@@ -567,7 +599,10 @@ describe("antigravity balanced routing", () => {
 			status: "available",
 			windows: [{ name: "5h", usedPercent: 100, resetAt: undefined }],
 		});
-		const tracker = new ExhaustionTracker(() => clock.now);
+		const tracker = new ExhaustionTracker(
+			() => clock.now,
+			() => clock.now - T0,
+		);
 		const router = new Router(usage, tracker, () => clock.now);
 		const env: RouteEnv = {
 			resolve: model,

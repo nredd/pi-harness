@@ -62,7 +62,6 @@
   "packages/computer-use: test/strict-headless-invariant.test.mjs: test-extension",
   "packages/computer-use: test/swift-coverage.test.mjs: test-extension",
   "packages/computer-use: test/swift-sdk.test.mjs: test-extension",
-  "packages/computer-use: test/tool-schemas.test.mjs: test-extension",
   "packages/computer-use: test/unpaired-act.test.mjs: test-extension",
   "packages/computer-use: test/windows-build-scripts.test.mjs: test-extension",
   "packages/computer-use: test/windows-helper-client.test.mjs: test-extension",

@@ -3,12 +3,13 @@
  * The premise test pins the Vitest behavior the guard exists for, on both engines.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { API } from "typescript/unstable/async";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { makeTestTempDir } from "../../tests/lib/src/temp-dir.ts";
 import { checkFiles, checkTestMatchers, dispatch } from "../check-test-matchers.ts";
+import { fixture, scan as shared } from "./matcher-fixture.ts";
 
 /** Every parse-only project directory `checkFiles` writes a config into, and an optional failure for that write. */
 const projects = vi.hoisted(() => ({ made: [] as string[], writeError: undefined as Error | undefined }));
@@ -40,20 +41,9 @@ function onlyProject(): string {
 	return projects.made[0] as string;
 }
 
-/** Write `sources` under a fresh root and return it. */
-function fixture(sources: Record<string, string>): string {
-	const root = makeTestTempDir("pi-test-matchers-fixture-", onTestFinished);
-	for (const [name, text] of Object.entries(sources)) {
-		const path = join(root, name);
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, text);
-	}
-	return root;
-}
-
 /** Scan one source named `a.test.ts` and return its findings without the shared suffix. */
 async function scan(source: string, name = "a.test.ts"): Promise<string[]> {
-	const problems = await checkFiles(fixture({ [name]: source }), [name]);
+	const problems = await shared(source, name);
 	return problems.map((problem) =>
 		problem.replace(/ matches any value; use expect\.stringMatching\(\.\.\.\) or an exact value$/, ""),
 	);
@@ -177,7 +167,7 @@ test("leaves a name alone unless one const binding in scope holds it (#1302)", a
 		"expect(x).toMatchObject({ loop, ping, ...spread });",
 		'import { imported } from "./other";',
 	].join("\n");
-	expect(await scan(source)).toEqual([]);
+	expect(await scan(source)).toEqual(["a.test.ts:12:34: bare /i/ in toMatchObject via `own` at 12:68"]);
 });
 
 test("resolves a name reused across scopes to its nearest const (#1315)", async () => {
@@ -193,6 +183,7 @@ test("resolves a name reused across scopes to its nearest const (#1315)", async 
 		"{ list.map((re) => expect(x).toMatchObject({ m: re })); expect(y).toMatchObject({ m: re }); }",
 		"switch (k) { case 1: const cased = /c/; default: expect(x).toMatchObject({ m: cased }); }",
 		"switch (k) { default: const fallback = /f/; expect(x).toMatchObject({ m: fallback }); }",
+		// The checker does not bind names inside a `with` body, so a const used there is never followed.
 		"with ({}) { const inside = /w/; expect(x).toMatchObject({ m: inside }); }",
 	].join("\n");
 	expect(await scan(source)).toEqual([
@@ -202,7 +193,6 @@ test("resolves a name reused across scopes to its nearest const (#1315)", async 
 		"a.test.ts:8:12: bare /p/ in toMatchObject via `re` at 9:86",
 		"a.test.ts:10:36: bare /c/ in toMatchObject via `cased` at 10:79",
 		"a.test.ts:11:40: bare /f/ in toMatchObject via `fallback` at 11:74",
-		"a.test.ts:12:28: bare /w/ in toMatchObject via `inside` at 12:62",
 	]);
 });
 
@@ -231,7 +221,7 @@ test("does not follow a const past a nearer binding of the name it does not mode
 		"export {};\n{ function expected() {} expect(x).toMatchObject({ m: expected }); }",
 		"{ class expected {} expect(x).toMatchObject({ m: expected }); }",
 		"{ enum expected { A } expect(x).toMatchObject({ m: expected }); }",
-		"namespace O { namespace expected {} expect(x).toMatchObject({ m: expected }); }",
+		"namespace O { namespace expected { export const v = 1; } expect(x).toMatchObject({ m: expected }); }",
 		"enum E { expected = 1 }\nenum E { other = expect(x).toMatchObject({ m: expected }) }",
 		"namespace N { export enum E { expected = 1 } }\nnamespace N { export enum E { other = expect(x).toMatchObject({ m: expected }) } }",
 		"namespace N { export class expected {} }\nnamespace N { expect(x).toMatchObject({ m: expected }); }",
@@ -240,7 +230,10 @@ test("does not follow a const past a nearer binding of the name it does not mode
 	const control = "{ { const expected = 'ok'; } expect(x).toMatchObject({ m: expected }); }";
 	const found = [];
 	for (const body of [control, ...cases]) found.push(...(await scan(`const expected = /a/;\n${body}`)));
-	expect(found).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 2:59"]);
+	expect(found).toEqual([
+		"a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 2:59",
+		"a.test.ts:2:45: bare /x/ in toMatchObject via `expected` at 2:89",
+	]);
 });
 
 test("follows a local namespace-block const and scopes catch, for header and destructured bindings exactly (#1334)", async () => {
@@ -293,6 +286,95 @@ test("scopes class, enum, namespace, expression and module function names to the
 	]);
 });
 
+test("separates same-named members of unrelated namespaces (#1356)", async () => {
+	const source =
+		"namespace A { export const expected = /x/; } namespace B { export const expected = 'ok'; } namespace A { expect(x).toMatchObject({ expected }); }";
+	expect(await scan(source)).toHaveLength(1);
+});
+
+test("exported import aliases stay in their namespace (#1356)", async () => {
+	const source =
+		"const expected = /x/; namespace N { export import expected = A.value; } expect(x).toMatchObject({ expected });";
+	expect(await scan(source)).toHaveLength(1);
+});
+
+test("wrapped namespace receivers veto member following (#1356)", async () => {
+	for (const receiver of ["(N)", "N!", "(N as typeof N)", "(N satisfies typeof N)"]) {
+		const source = `namespace N { export const expected = /x/; } ${receiver}.expected.m = 'ok'; namespace N { expect(x).toMatchObject({ expected }); }`;
+		expect(await scan(source), receiver).toEqual([]);
+	}
+});
+
+test("follows exports in block-scoped namespaces (#1356)", async () => {
+	const source =
+		"{ namespace N { export const expected = /a/; } namespace N { expect(x).toMatchObject({ m: expected }); } }";
+	expect(await scan(source)).toEqual(["a.test.ts:1:41: bare /a/ in toMatchObject via `expected` at 1:91"]);
+});
+
+test("exported namespace members do not shadow names outside their namespace (#1356)", async () => {
+	const source =
+		"const expected = /a/; namespace N { export const expected = 'ok'; } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:98"]);
+});
+
+test("exported namespace classes do not shadow outside their namespace (#1356)", async () => {
+	const source =
+		"const expected = /a/; namespace N { export class expected {} } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:93"]);
+	expect(
+		await scan(
+			"const expected = /a/; namespace N { namespace M { export class expected {} } } expect(x).toMatchObject({ m: expected });",
+		),
+	).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:109"]);
+});
+
+test("keeps external module declarations conservative (#1356)", async () => {
+	const source =
+		"const expected = /a/; declare module 'x' { export class expected {} export namespace N { export const value = 1; } } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual([]);
+});
+
+test("does not follow namespace members accessed through their namespace (#1356)", async () => {
+	const source =
+		"namespace N { export const expected = /a/; } N.expected = 'ok'; namespace N { expect(x).toMatchObject({ m: expected }); }";
+	expect(await scan(source)).toEqual([]);
+	expect(
+		await scan("namespace N { export const expected = /a/; expect(x).toMatchObject({ m: expected }); } N[key] = 1;"),
+	).toEqual([]);
+	expect(
+		await scan(
+			"namespace N { export const expected = /a/; expect(x).toMatchObject({ m: expected }); } N['expected'] = 1;",
+		),
+	).toEqual([]);
+});
+
+test("a var in a class static block does not shadow outside it (#1356)", async () => {
+	const source =
+		"const expected = /a/; class C { static { var expected = 'ok'; } } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:96"]);
+});
+
+test("namespace vars and var destructuring stay in their namespace block (#1356)", async () => {
+	const source =
+		"const expected = /a/; namespace N { for (var expected of []); } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(source)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:94"]);
+	const destructured =
+		"const expected = /a/; namespace N { var { expected } = {}; } expect(x).toMatchObject({ m: expected });";
+	expect(await scan(destructured)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:91"]);
+});
+
+test("keeps writes inside with conservative when a parameter shadows the const (#1356)", async () => {
+	const source =
+		"const outer = { m: /o/ }; function f(outer) { with (obj) { outer.m = 'ok'; } } expect(x).toMatchObject(outer);";
+	expect(await scan(source, "a.test.cjs")).toEqual([]);
+	expect(
+		await scan(
+			"{ const outer = { m: /o/ }; with (obj) { outer.m = 'ok'; } expect(x).toMatchObject(outer); }",
+			"a.test.cjs",
+		),
+	).toEqual([]);
+});
+
 test("vetoes a const only for writes inside its scope (#1334)", async () => {
 	const source = [
 		'test("a", () => { const expected = { m: /x/ }; expect(a).toMatchObject(expected); });',
@@ -305,9 +387,10 @@ test("vetoes a const only for writes inside its scope (#1334)", async () => {
 		// The pattern records the later `expected.z` before the walk reaches the earlier write inside the arrow.
 		"[x[(() => { const expected = { m: /w/ }; expected.m = 'ok'; expect(a).toMatchObject(expected); })()], expected.z] = [];",
 	].join("\n");
-	// `outer` stays vetoed: the write inside its scope hits a parameter, but resolving writes would add machinery.
+	// The write to the shadowing parameter cannot mutate the outer binding directly.
 	expect(await scan(source)).toEqual([
 		"a.test.ts:1:41: bare /x/ in toMatchObject via `expected` at 1:72",
+		"a.test.ts:3:20: bare /o/ in toMatchObject via `outer` at 7:27",
 		"a.test.ts:6:19: bare /e/ in toMatchObject via `each` at 7:42",
 	]);
 	// A write at position 0 starts exactly where the file scope does.
@@ -321,8 +404,12 @@ test("skips arguments across a function and the object of a with statement (#131
 		"{ const arguments = 'unused'; }",
 	].join("\n");
 	expect(await scan(sloppy, "a.test.cjs")).toEqual([]);
-	// The object is evaluated before it can shadow anything; skipping it anyway can only cause a miss.
-	expect(await scan("const re = /x/; with (expect(a).toMatchObject({ m: re })) {}", "a.test.cjs")).toEqual([]);
+	// The object is evaluated before it can shadow anything, so the checker resolves it normally.
+	expect(await scan("const re = /x/; with (expect(a).toMatchObject({ m: re })) {}", "a.test.cjs")).toEqual([
+		"a.test.cjs:1:12: bare /x/ in toMatchObject via `re` at 1:52",
+	]);
+	// The body is not bound at all, so a name used there is never followed.
+	expect(await scan("const re = /x/; with (o) { expect(a).toMatchObject({ m: re }); }", "a.test.cjs")).toEqual([]);
 });
 
 test("resolves many sibling tests reusing one name without rescanning every declaration (#1315)", async () => {
@@ -338,7 +425,7 @@ test("resolves many sibling tests reusing one name without rescanning every decl
 });
 
 test("vetoes per scope across many sibling tests that each write their own name (#1334)", async () => {
-	// Pins behavior, not complexity: the per-use write lookup is a binary search, a linear scan gives the same findings.
+	// Pins behavior only: every test's write resolves to its own symbol, so siblings never veto each other.
 	const lines = [];
 	for (let index = 0; index < 400; index++) {
 		const write = index % 2 === 0 ? " expected.n = 1;" : "";

@@ -12,8 +12,15 @@
 
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
-import type { ResetDeadline } from "./reset-deadline.ts";
-import { COLLECTOR_EVIDENCE, COLLECTOR_RESET, modelMatchesFamily, type UsageSnapshot } from "./usage.ts";
+import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
+import {
+	COLLECTOR_EVIDENCE,
+	COLLECTOR_FRESHNESS,
+	COLLECTOR_RESET,
+	isFreshReading,
+	modelMatchesFamily,
+	type UsageSnapshot,
+} from "./usage.ts";
 
 const BACKOFF_BASE_MS = 5 * 60_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
@@ -54,7 +61,10 @@ export class ExhaustionTracker {
 	private readonly counted = new Map<string, ReadonlySet<string>>();
 	private readonly listeners = new Set<() => void>();
 
-	constructor(private readonly now: () => number = Date.now) {}
+	constructor(
+		private readonly now: () => number = Date.now,
+		private readonly monotonicNow: () => number = () => performance.now(),
+	) {}
 
 	/**
 	 * Record confirmed evidence, unless its collector reset or inferred deadline already passed.
@@ -64,6 +74,8 @@ export class ExhaustionTracker {
 		// One clock sample for the check and the write: crossing the deadline between two samples
 		// would otherwise turn a valid deadline into a fresh backoff.
 		const now = this.now();
+		const freshness = decision[COLLECTOR_FRESHNESS];
+		if (freshness && freshness(now) <= now) return undefined;
 		const anchor = decision[COLLECTOR_RESET];
 		const resetAt = anchor?.(now) ?? decision.resetAt;
 		if ((anchor || decision.expiry === "hinted" || decision.expiry === "window-reset") && (resetAt ?? -Infinity) <= now)
@@ -120,7 +132,10 @@ export class ExhaustionTracker {
 			mark.markedAt = now;
 		}
 		this.detach(key);
-		this.marks.set(key, { mark, deadline: resetKnown ? decision[COLLECTOR_RESET] : undefined });
+		this.marks.set(key, {
+			mark,
+			deadline: resetKnown ? decision[COLLECTOR_RESET] : anchorElapsed(backoff, this.monotonicNow(), this.monotonicNow),
+		});
 		if (failure === undefined) this.counted.delete(key);
 		else this.counted.set(key, new Set(counted).add(failure));
 		const signal = decision[COLLECTOR_EVIDENCE];
@@ -164,7 +179,7 @@ export class ExhaustionTracker {
 	 * evidence. A usage read never clears an inferred mark: it did not confirm that block.
 	 */
 	reconcile(snapshot: UsageSnapshot): void {
-		if (snapshot.status !== "available" || snapshot.expiresAt <= this.now()) return;
+		if (!isFreshReading(snapshot, this.now())) return;
 		for (const [key, { mark }] of this.marks) {
 			if (mark.provider !== snapshot.provider || mark.evidence) continue;
 			if (

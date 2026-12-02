@@ -442,7 +442,12 @@ it("validates the copied reading", async () => {
 it("bounds external reset evidence", async () => {
 	vi.useFakeTimers();
 	let now = T0;
-	const usage = new UsageService({ fetch: vi.fn(), now: () => now, getAccessToken: async () => "fake-token" });
+	const usage = new UsageService({
+		fetch: vi.fn(),
+		now: () => now,
+		monotonicNow: () => now - T0,
+		getAccessToken: async () => "fake-token",
+	});
 	const horizon = 31 * 24 * 60 * 60_000;
 	const millennia = T0 + 1_000 * 365 * 24 * 60 * 60_000;
 	install({

@@ -18,6 +18,7 @@ import type { MonitorProcess, SpawnOptions } from "./monitor/process.ts";
 import { register as registerRules } from "./rules/index.ts";
 import { register as registerStats } from "./stats/index.ts";
 import { register as registerTitles } from "./titles/index.ts";
+import { register as registerWatchdog } from "./watchdog/index.ts";
 
 /** Explicit configuration and filesystem roots for SDK hosts; omitted values keep CLI defaults. */
 export interface SessionKitOptions {
@@ -75,6 +76,7 @@ const MODULES: Record<Feature, Register> = {
 	stats: (pi, config, options) => registerStats(pi, config, options),
 	mon: (pi, _config, options) => registerMon(pi, { createSource: () => createSamplerSource(), clock: options.clock }),
 	unavailableToolHint: registerUnavailableToolHint,
+	watchdog: (pi, _config, options) => registerWatchdog(pi, options.clock),
 };
 
 /** Create the real kit without requiring a machine-local agent configuration. */

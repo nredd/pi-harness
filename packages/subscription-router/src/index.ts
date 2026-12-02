@@ -423,6 +423,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			description:
 				"Inspect subscription quota windows and the router's confirmed exhaustion blocks. Exhausted families are skipped by router/* models until they reset.",
 			promptSnippet: "Inspect subscription quota before expensive subagent fan-out",
+			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 			parameters: Type.Object({
 				provider: Type.Optional(Type.String({ description: "Provider to inspect. Omit for every relevant provider." })),
 				refresh: Type.Optional(Type.Boolean({ description: "Request a live refresh. Limited to once per minute." })),

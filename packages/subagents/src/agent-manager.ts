@@ -61,6 +61,7 @@ import {
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
+import { readChildDeferredTodos } from "./status-note.ts";
 import type {
 	AgentInvocation,
 	AgentRecord,
@@ -658,6 +659,13 @@ interface ResumeOptions {
 
 /** Best-effort ceiling on one child's shutdown handlers, so teardown can't strand a quit. */
 const CHILD_SHUTDOWN_TIMEOUT_MS = 3_000;
+
+/** Refresh `record.deferredTodos` from the settled child session's own branch. */
+function syncDeferredTodos(record: AgentRecord): void {
+	const deferred = readChildDeferredTodos(record.session);
+	if (deferred) record.deferredTodos = deferred;
+	else delete record.deferredTodos;
+}
 
 /**
  * Close the extension lifecycle `runAgent` opened with `bindExtensions`, then dispose.
@@ -1647,6 +1655,7 @@ export class AgentManager {
 	 * the acquire.
 	 */
 	private settleRun(record: AgentRecord, guardCallback: boolean): void {
+		syncDeferredTodos(record);
 		if (!record.isBackground) markConsumed(record, this.clock.now());
 		// Nobody waits on a settled run; a later foreground resume must not look
 		// like a spawn `sendToBackground` could hand off.
@@ -1858,6 +1867,7 @@ export class AgentManager {
 			record.consumedAt = undefined;
 			record.result = undefined;
 			record.error = undefined;
+			delete record.deferredTodos;
 			record.completedAt = undefined;
 			record.status = "queued";
 
@@ -1917,6 +1927,7 @@ export class AgentManager {
 		record.completedAt = undefined;
 		record.result = undefined;
 		record.error = undefined;
+		delete record.deferredTodos;
 		// Fresh controller, as on the detached path: `abort()` fires whatever
 		// `record.abortController` holds, and the spawn's has long settled — so a
 		// stop from `/agents` or the caller's Esc would mark the record stopped
@@ -1998,6 +2009,7 @@ export class AgentManager {
 		} catch (err) {
 			this.failResume(record, err);
 		}
+		syncDeferredTodos(record);
 		this.detachParentAbort(record);
 		// The caller gets the settled record inline, whatever the outcome.
 		markConsumed(record, this.clock.now());
@@ -2096,6 +2108,7 @@ export class AgentManager {
 		}
 
 		const settle = () => {
+			syncDeferredTodos(record);
 			detachParentSignal?.();
 			detachParentSignal = undefined;
 			// Final flush of streaming output file
