@@ -643,6 +643,7 @@ PRESET_CONTRACT = PackageContract(
         "skills/get-it-merged/SKILL.md",
         "skills/ship-issue/SKILL.md",
         "skills/ship-issue/sweep_guard.py",
+        "skills/shipping-contract/SKILL.md",
         "themes/belafonte-day.json",
         "themes/tokyonight-storm.json",
     ),
@@ -5384,7 +5385,8 @@ def run_audit_gate(
                         [installed + '/src/index.ts']);
                     assert.deepEqual(loader.getSkills().diagnostics, []);
                     assert.deepEqual(loader.getSkills().skills.map(s => s.name).sort(),
-                        ['code-review', 'coding-like-redd', 'get-it-merged', 'ship-issue']);
+                        ['code-review', 'coding-like-redd', 'get-it-merged', 'ship-issue',
+                         'shipping-contract']);
                     console.log('Packed preset loads in stock Pi ' + VERSION);
                     """),
                 str(DEFAULT_STOCK_PREFIX / "node_modules" / STOCK_PI_PACKAGE / "dist/index.js"),

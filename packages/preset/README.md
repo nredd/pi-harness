@@ -2,7 +2,13 @@
 
 Published to npm as `@nredd/pi-preset` (public). This package is the canonical source of the
 generic agent and workflow skill definitions below. Deployments select resources explicitly;
-it is not an automatic machine-configuration installer.
+it is not an automatic machine-configuration installer. The personal stack still selects preset
+`skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
+The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shipping.md` at
+`284d4548052d5bd60b6dcfaf2a86389c7aec77d5`, with the original-base clause replaced by a
+`code-review` step 1 pointer and the axis retry reference corrected to step 5. The shipping skills
+also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
+`Closes`/`Refs`.
 Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
 manual-publication receipt is `releases/2026-10-18-npm-publication.json`.
 
@@ -217,7 +223,7 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
+- `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python/Rust conventions of the
   author) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -461,7 +467,7 @@ pi-subagents source (below):
 
 - Skills: Pi keeps the first discovered skill of a name and reports the packaged one as a
   collision. A same-named skill in `~/.agents/skills` therefore shadows the packaged one. Any
-  existing global copy of the four skills (and the `code-review` from `mattpocock/skills`, which
+  existing global copy of the five skills (and the `code-review` from `mattpocock/skills`, which
   shares the name) collides the same way
 - Agents: package agents load first and any global (`~/.pi/agent/agents`) or project agent of the
   same name overrides them

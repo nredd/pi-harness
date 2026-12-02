@@ -2,7 +2,7 @@
 // declared external dependencies, and the host-import surface of the footer code.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
 import { modelLeaks, modelValues, TIER_REF } from "@nredd/pi-test-lib/model-guard";
@@ -22,7 +22,7 @@ const AGENTS = [
 	"verifier",
 ];
 const PROMPTS = ["orchestrator"];
-const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue"];
+const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue", "shipping-contract"];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 const AGENT_KEYS = new Set([
 	"name",
@@ -305,7 +305,7 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
+test("the five owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
@@ -315,6 +315,7 @@ test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and th
 			"get-it-merged/SKILL.md",
 			"ship-issue/SKILL.md",
 			"ship-issue/sweep_guard.py",
+			"shipping-contract/SKILL.md",
 		],
 	);
 	for (const skill of SKILLS) {
@@ -326,6 +327,51 @@ test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and th
 		assert.ok(description.length > 0 && description.length <= 1024, `${skill}: description length`);
 		assert.ok(body.trim().length > 0);
 	}
+});
+
+test("the shipping contract is discoverable and every caller names it", () => {
+	const { frontmatter, body } = frontmatterOf("skills/shipping-contract/SKILL.md");
+	assert.match(String(frontmatter.description), /shipping review, admission, merge or tracker write/);
+	for (const label of [
+		"Original base",
+		"Parent",
+		"Finding disposition",
+		"Safety escalation",
+		"Parked lanes",
+		"Tracker owner",
+	]) {
+		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
+	}
+	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
+	assert.ok(body.includes("`/skill:code-review` step 5's axis retry rule"));
+	assert.ok(body.includes("Workers link their PR and report blockers"));
+	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
+	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
+	assert.ok(readText("skills/get-it-merged/SKILL.md").includes("`Parent` rule in `/skill:shipping-contract`"));
+	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
+	for (const rel of [
+		"prompts/orchestrator.md",
+		...["ship-issue", "get-it-merged", "code-review"].map((s) => `skills/${s}/SKILL.md`),
+	]) {
+		assert.ok(readText(rel).includes("/skill:shipping-contract"), rel);
+	}
+});
+
+/** Scan package source files, excluding generated dependency and coverage trees. */
+function presetFiles(dir = ""): string[] {
+	return readdirSync(join(pkgRoot, dir), { withFileTypes: true }).flatMap((entry) => {
+		const rel = join(dir, entry.name);
+		if (entry.isDirectory()) return ["node_modules", "coverage"].includes(entry.name) ? [] : presetFiles(rel);
+		return entry.isFile() ? [rel] : [];
+	});
+}
+
+test("all preset source files reject the retired contract path", () => {
+	const forbidden = ["contracts", "shipping"].join("/");
+	const containsRetiredPath = (text: string) => text.includes(forbidden);
+	for (const rel of presetFiles()) assert.ok(!containsRetiredPath(readText(rel)), rel);
+	assert.ok(containsRetiredPath(`prefix ${forbidden}.md suffix`));
+	assert.ok(!containsRetiredPath("shipping-contract"));
 });
 
 test("shipped prompts are well-formed and carry no model or role references", () => {
@@ -363,7 +409,7 @@ const missingDriveClauses = (policy: string): string[] => {
 	return missing({
 		"pinned auto-merge": /gh pr merge <N> --auto --<method> --match-head-commit <full-sha>/.test(drive),
 		"pinned explicit merge when unprotected":
-			/Backend not proven protected: keep auto-merge OFF[^\n]*gh pr merge <N> --<method> --match-head-commit <full-sha>/.test(
+			/Backend not proven protected[^\n]*keep auto-merge OFF[^\n]*gh pr merge <N> --<method> --match-head-commit <full-sha>/.test(
 				drive,
 			),
 		"uncertain protection is unprotected":

@@ -6,6 +6,8 @@ argument-hint: <issue-url-or-number> [extra instructions]
 
 # ship-issue
 
+Load `/skill:shipping-contract` for role ownership, review and admission rules.
+
 Take a GitHub issue from "here is the URL" to a reviewed PR in an isolated worktree. The parent
 owns the final critic, native CI monitoring, and protected merge outcome; a delegated
 worker hands those back with concrete handles.
@@ -22,7 +24,7 @@ The headers in *this* file are instructions to you, not a template.
 
 ## 1. Resolve the issue
 
-No issue yet? File one first with `gh issue create`, then use its number and `Closes #N`.
+No issue yet? Follow the `Tracker owner` rule in `/skill:shipping-contract`.
 
 Accept a full URL, `#128`, or a bare `128`. From a URL, pull owner/repo too -- it may not be the
 cwd repo.
@@ -137,14 +139,14 @@ and the original whole-PR range, and renews it after a HEAD change. Pass the iss
 rules; do not use the ambiguous `/code-review` workflow command.
 
 The critic is supplementary, never a substitute for either axis. It is read-only and already
-carries the refute-before-report rule, so name the final diff and issue only. Its receipt preserves
+carries the refute-before-report rule; bind its invocation and evidence bundle per the `Critic` rule in `/skill:shipping-contract`. Its receipt preserves
 the original invocation's full SHA (or a recorded short-ref -> full-SHA resolution), identity/model,
 and tool-routing metadata. Accept only the critic's native `No findings.` or structured finding
 output -- never manufacture `Checked:` evidence. A delegated worker's critic does not replace
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
-- Fix every real blocking finding, rerun the affected gate, and push the follow-up
+- A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
 - Every change to HEAD invalidates the critic and both review axes. Renew both axes and every permitted critic on the final SHA; a restricted worker leaves the parent critic explicitly PENDING
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata, native output, and each finding disposition
 - Document a concrete rationale for any retained judgement finding
@@ -156,7 +158,7 @@ scratchpad; do not fight shell quoting.
 
 Body, in order:
 
-- `Closes #<N>.` (or `Fixes #<N>.`)
+- `Closes #<N>.` when complete under repo policy, otherwise `Refs #<N>.`
 - `Changes:` plus bullets -- one concrete change each, backtick every identifier, path, and
   dotted module path
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test

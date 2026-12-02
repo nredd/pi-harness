@@ -141,7 +141,13 @@ def test_preset_resource_selection(sandbox: Sandbox) -> None:
     if name == "local":
         expected["skills"] = [
             f"skills/{skill}/SKILL.md"
-            for skill in ("code-review", "coding-like-redd", "get-it-merged", "ship-issue")
+            for skill in (
+                "code-review",
+                "coding-like-redd",
+                "get-it-merged",
+                "ship-issue",
+                "shipping-contract",
+            )
         ]
         expected["prompts"] = ["prompts/orchestrator.md"]
         expected["themes"] = ["themes/belafonte-day.json", "themes/tokyonight-storm.json"]
