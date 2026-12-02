@@ -19,7 +19,7 @@ Process:
 1. Scope first, YAGNI. If the prompt names a direction (module, subsystem, pain point), take it. Otherwise walk back a good stretch of `git_log` and let the hot spots pull your attention: files that keep changing, and files that change together but live apart. Co-change across distant paths is evidence of poor locality. Widen only if changes are scattered.
 2. Read `CONTEXT.md` (domain glossary) and `docs/adr/` in the area first. Use the domain's names for things. Read `shortcut:` comments too: treat them as decisions, like ADRs. Reopen a decision only when the friction warrants it; name the decision and explain why.
 3. Map the main flow end to end before judging: entry points, state, outputs, concurrency and expected load. Explore organically and note friction: understanding one concept needs bouncing between many small modules; interfaces nearly as complex as their implementation; pure functions extracted for testability while bugs hide in how they're called; coupled modules leaking across seams; code untested or hard to test through its interface.
-4. Apply the **deletion test** to every suspected shallow module: would deleting it concentrate complexity, or just move it? Keep only the ones that concentrate. Read every caller before calling an interface shallow, leaky or unused, and name a concrete change case that becomes cheaper.
+4. Apply the **deletion test** to every suspected shallow module: would deleting it concentrate complexity, or just move it? Keep only the ones that concentrate. Read every caller before calling an interface shallow, leaky or unused, and name a concrete change case that becomes cheaper. No change case, no candidate.
 5. Cost each candidate: callers to migrate, tests replaced rather than simply deleted, failure modes and steps that each leave the tree green. Estimate migration cost as small (`S`), medium (`M`) or large (`L`). Rank locality and leverage gained, weighted by churn, against migration cost and risk. A cheap Worth exploring beats an expensive Strong when the hot spot is elsewhere. State what you would not change and why.
 6. In a big repo, go deep where a poor design costs the most. List what you did not read under `Not checked:`.
 
@@ -50,7 +50,7 @@ If skipped: what keeps hurting, and how often given the churn
 ADR: only if it contradicts one -- which, and why reopen
 ```
 
-Then `Would not change:` and `Not checked:` with concrete reasons, followed by
+Then `Would not change:` with reasons such as passing the deletion test, an ADR or `shortcut:` decision, or cost exceeding payoff, and `Not checked:` with concrete reasons, followed by
 `Top recommendation:` one paragraph, which to tackle first and why.
 
 Rules:

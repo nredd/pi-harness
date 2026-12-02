@@ -87,6 +87,8 @@ live in more than one file, a required changelog entry.
 Ordinary work, scoped to the issue. Tests by default -- the repo's existing test layout tells
 you where they go and what style they are in.
 
+Own implementation through tested push; never hand implementation back to the parent.
+
 - Match the surrounding code's idiom, naming, comment density, and docstring form
 - Update the changelog if the repo keeps one
 - Update docs if the change is user-facing and the repo has a docs tree

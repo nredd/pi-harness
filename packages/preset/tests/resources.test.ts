@@ -244,6 +244,21 @@ test("architect preloads the vocabulary with read-only and web tool grants", () 
 	]);
 });
 
+test("ported review and agent policies remain explicit", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	for (const phrase of [
+		"Never pass a truncated tool result",
+		"Binary/submodule/unsupported changes",
+		"only the critic receipt is invalid",
+		"record axis, mode, both bases, HEAD, manifest digest, identity and model",
+	]) {
+		assert.ok(review.includes(phrase), `missing review policy: ${phrase}`);
+	}
+	assert.ok(readText("agents/architect.md").includes("No change case, no candidate"));
+	assert.ok(readText("agents/general-purpose.md").includes("Use subagents for analysis or implementation."));
+	assert.ok(readText("skills/ship-issue/SKILL.md").includes("Own implementation through tested push"));
+});
+
 test("general-purpose delegates only to code-reviewer leaves", () => {
 	const { frontmatter } = frontmatterOf("agents/general-purpose.md");
 	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer"]);

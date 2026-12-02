@@ -441,6 +441,7 @@ Limits:
 - The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
   A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
   older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.
+Review evidence includes pinned surrounding source and explicit evidence for binary or submodule changes; truncated results are not evidence. Axis failures require both axes to be rerun, while a critic-only reconciliation failure leaves valid axes intact when their bundle and HEAD still verify. The architect requires a concrete change case for each candidate and explains what it would not change.
 Critic receipts retain the original SHA-bound
 invocation and tool-routing metadata, accepting its native findings-only output rather than a
 fabricated `Checked:` checklist. A future configurable role is not permission to silently

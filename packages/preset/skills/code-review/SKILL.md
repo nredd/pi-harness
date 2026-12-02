@@ -69,6 +69,8 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and an actual root-session Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`; nested callers receive the anchor and `PI_REVIEW_ROOT_SESSION_ID` from the parent). The default remains v3; v4 requires `--version 4` until the default flips in a follow-up:
 
+Never pass a truncated tool result as evidence. Binary/submodule/unsupported changes require explicit additional evidence.
+
 - **Prepare:** `node <skill-dir>/evidence.mjs prepare --version 4 [--context-lines N] [--max-pages N] [--snapshot [AXIS[,AXIS]:|optional:]repo/path ...] [--pr | --corrective <prior-head>] <repo> <base> <anchor> [[AXIS[,AXIS]:|optional:]LABEL=/abs/path ...]`. Pass `--pr` for whole-PR reviews (required to enforce ancestry) and `--corrective <prior-head>` for corrective reviews; omit `--pr` only for non-PR three-dot reviews. Bundle the relevant standards and spec, and copy relevant surrounding source when needed, never only as `optional:`. Standards and Spec receive the normal diff; the critic receives the wider context diff (default 40 lines). All receive commits and the path inventory. Snapshots are explicit. The default cap is 48 required pages per axis, at most 96; split oversized changes by path group, not corrective rounds. Retain the printed `directory`, `manifest`, `sha256`, `cleanupReceipt`, `mode`, `base`, `reviewBase`, and `head`, and verify they match step 1 before dispatch.
 - **Verify & reconcile:** Run `node <skill-dir>/evidence.mjs verify --version 4 <dir> <sha256>` before dispatch, and `node <skill-dir>/evidence.mjs reconcile --version 4 <dir> <sha256> <axis> <transcript.jsonl>` after every axis (and shipping `critic`) returns. `reconcile` re-verifies the bundle and `HEAD`, proves one complete native `read` per required page, and validates the 3-SHA round-binding headers and strict report skeleton. If `verify` or `reconcile` fails, keep the round pending and obtain valid replacement evidence for the same selected mode, original base, review base and HEAD per the `Finding disposition` rule in `/skill:shipping-contract`. If `HEAD` moved, invalidate the round and select a new one.
 - **Cleanup:** Once consumers finish (for shipping critics, retain the bundle until critic reconciliation passes or round invalidation), run `node <skill-dir>/evidence.mjs cleanup <anchor> <dir> <cleanup-receipt>` on success, failure, or invalidation; never remove the transcript anchor.
@@ -76,6 +78,8 @@ Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the 
 ### 5. Spawn both sub-agents in parallel
 
 A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session omits `run_in_background`, uses the supported blocking calls, and consumes both inline results before returning. The configured `agentModels` route selects the reviewer model. The agent is read-only and already carries the 3-SHA output template, the hard/judgement rule and the word cap: do NOT restate them. Each prompt names its axis and supplies only the axis material. If the review route is quota-parked, wait; do not silently substitute a model.
+
+For every invocation, including non-shipping reviews, record axis, mode, both bases, HEAD, manifest digest, identity and model.
 
 **Standards prompt** (`Axis: Standards`) includes:
 
@@ -89,7 +93,7 @@ A top-level parent spawns two `Agent` calls in one message, both `subagent_type:
 
 Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full reviewed HEAD (with mode and both bases) so it returns the authentic SHA-bound no-spec skeleton. An unlocated spec without confirmation is not verified absence; ask before dispatch. A delegated worker asks its parent for that confirmation rather than claiming absence.
 
-If a sub-agent returns something that does not match the template or fails `evidence.mjs reconcile` (including a bare verdict with no `Checked:` list), report it verbatim under its axis, say so, and re-run that axis; do not reformat or re-derive findings.
+If an axis report fails validation or `evidence.mjs reconcile` (including a bare verdict with no `Checked:` list), report it verbatim and apply the step 4 retry rule; do not reformat or re-derive findings.
 
 ### 6. Aggregate
 
