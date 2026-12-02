@@ -22,7 +22,7 @@ const AGENTS = [
 	"verifier",
 ];
 const PROMPTS = ["orchestrator"];
-const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue"];
+const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue", "shipping-contract"];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 const AGENT_KEYS = new Set([
 	"name",
@@ -305,7 +305,7 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
+test("the five owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
@@ -315,6 +315,7 @@ test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and th
 			"get-it-merged/SKILL.md",
 			"ship-issue/SKILL.md",
 			"ship-issue/sweep_guard.py",
+			"shipping-contract/SKILL.md",
 		],
 	);
 	for (const skill of SKILLS) {
@@ -325,6 +326,31 @@ test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and th
 		const description = String(frontmatter.description ?? "");
 		assert.ok(description.length > 0 && description.length <= 1024, `${skill}: description length`);
 		assert.ok(body.trim().length > 0);
+	}
+});
+
+test("the shipping contract is discoverable and every caller names it", () => {
+	const { frontmatter, body } = frontmatterOf("skills/shipping-contract/SKILL.md");
+	assert.match(String(frontmatter.description), /shipping review, admission, merge or tracker write/);
+	for (const label of [
+		"Original base",
+		"Parent",
+		"Finding disposition",
+		"Safety escalation",
+		"Parked lanes",
+		"Tracker owner",
+	]) {
+		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
+	}
+	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
+	for (const rel of [
+		"prompts/orchestrator.md",
+		...["ship-issue", "get-it-merged", "code-review"].map((s) => `skills/${s}/SKILL.md`),
+	]) {
+		assert.ok(readText(rel).includes("/skill:shipping-contract"), rel);
+	}
+	for (const rel of [...walk("agents"), ...walk("skills"), ...walk("prompts")]) {
+		assert.ok(!readText(rel).includes("~/.agents/contracts/"), rel);
 	}
 });
 

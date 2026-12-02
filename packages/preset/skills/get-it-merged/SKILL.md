@@ -6,6 +6,8 @@ argument-hint: "[pr-numbers-or-repo] [extra instructions]"
 
 # get-it-merged
 
+Load `/skill:shipping-contract` for role ownership, review and admission rules.
+
 Land a requested set of PRs as a serialized merge train. The repository's `CLAUDE.md` /
 `AGENTS.md` overrides this procedure.
 

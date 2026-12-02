@@ -6,6 +6,8 @@ argument-hint: <issue-url-or-number> [extra instructions]
 
 # ship-issue
 
+Load `/skill:shipping-contract` for role ownership, review and admission rules.
+
 Take a GitHub issue from "here is the URL" to a reviewed PR in an isolated worktree. The parent
 owns the final critic, native CI monitoring, and protected merge outcome; a delegated
 worker hands those back with concrete handles.

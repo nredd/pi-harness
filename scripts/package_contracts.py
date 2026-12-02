@@ -643,6 +643,7 @@ PRESET_CONTRACT = PackageContract(
         "skills/get-it-merged/SKILL.md",
         "skills/ship-issue/SKILL.md",
         "skills/ship-issue/sweep_guard.py",
+        "skills/shipping-contract/SKILL.md",
         "themes/belafonte-day.json",
         "themes/tokyonight-storm.json",
     ),
