@@ -366,8 +366,8 @@ Limits:
   optional, repeatable `--scan-root <dir>` (absent by default) only ADDS keep reasons: the guard
   walks the root once without following symlinks and keeps when a repository there links into the
   candidate or the common store. A clean walk proves nothing and unlocks nothing; the CLI stays
-  keep-only and `eligible` stays unreachable until a sound closure mechanism lands (#1221, #1223
-  and a follow-up). Report only the guard's evidence; delete nothing.
+  keep-only and `eligible` stays unreachable until a sound closure mechanism lands (#1536, with
+  #1221 and #1223). Report only the guard's evidence; delete nothing.
 - What the walk detects: `objects/info/alternates` entries (relative paths resolve against the
   object directory; quoted entries keep), `gitdir:` files, `commondir` files (trailing whitespace
   including a carriage return is stripped, as Git does) and `core.worktree` as Git evaluates it for
@@ -379,7 +379,10 @@ Limits:
   inside the common directory keeps. Below a recognized gitdir only `modules` and `worktrees` are
   descended; a directory merely named `objects` elsewhere is walked. Pointer files must be regular
   files (a FIFO or device keeps without being opened). The repository and the candidate must both
-  lie inside a declared root, or the verdict keeps with `outside the declared scan root`.
+  lie inside a declared root, or the verdict keeps with `outside the declared scan root`. Scan-root
+  reasons are appended after every existing keep reason, never replacing one, so with and without
+  `--scan-root` the earlier reasons are identical. An unusable root (missing, not a directory) adds
+  `unusable scan root: ...` to every worktree's verdict; it does not fail the run.
   Symlinked Git metadata names, an unreadable directory, an unparseable pointer, a missing or
   non-directory root, and a walk over `MAX_TREE_ENTRIES` or the 30-second deadline
   (`incomplete scan root scan`) also keep.
@@ -407,7 +410,8 @@ Limits:
 - Non-goals here: a case-only rename can pass the raw comparison when the indexed spelling still
   resolves to the renamed file (e.g. on a case-insensitive filesystem), and so can an intent-to-add
   entry whose file is still empty; the index-vs-`HEAD` check in #1369 covers intent-to-add. The
-  CLI keeps `eligible` unreachable until #1221 and #1223 land; the declared scan-root proof shipped.
+  CLI keeps `eligible` unreachable until #1221, #1223 and a sound closure mechanism (#1536) land;
+  the scan root proves nothing.
 - The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
   A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
   older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.

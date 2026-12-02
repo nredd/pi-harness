@@ -135,6 +135,24 @@ class KeepError(Exception):
     """A failed or unverifiable safety check."""
 
 
+class Keeps(KeepError):
+    """A keep whose later, independent reasons follow the first."""
+
+    def __init__(self, first: str, later: tuple[str, ...]) -> None:
+        """Record the first reason and the ones to append.
+
+        Parameters:
+            first: str, Reason reported first.
+            later: tuple[str, ...], Further reasons, in order.
+        Returns:
+            None.
+        Raises:
+            None.
+        """
+        super().__init__(first)
+        self.later = later
+
+
 SCAN_ERRORS = (
     KeepError,
     OSError,
@@ -1023,6 +1041,7 @@ class Scope:
 
     roots: list[Path]
     links: list[Link] | KeepError | None = None
+    unusable: KeepError | None = None
 
 
 def pointer(location: Path, prefix: bytes, label: str) -> Path:
@@ -1480,7 +1499,7 @@ def collect_links(
     Raises:
         None.
     """
-    if not scope.roots:
+    if not scope.roots or scope.links is not None:
         return
     try:
         registered = set()
@@ -1506,11 +1525,11 @@ def check_declared(path: Path, admin: Path, common: Path, scope: Scope) -> None:
     Raises:
         KeepError: The roots do not cover them, the scan failed, or a borrower exists.
     """
+    if isinstance(scope.links, KeepError):
+        raise scope.links
     for label, location in (("repository", common), ("candidate", path)):
         if not any(inside(location, root) for root in scope.roots):
             raise KeepError(f"{label} is outside the declared scan root")
-    if isinstance(scope.links, KeepError):
-        raise scope.links
     if scope.links is None:
         raise KeepError(INCOMPLETE_SCAN_ROOT)
     check_scanned(path, admin, common, scope.links)
@@ -1559,19 +1578,40 @@ def assess(
         raise KeepError("worktree inventory or HEAD changed during remote proof")
     check_admin(opts.repo, common, fresh)
     check_borrowed(path, admin, common, records, opts.borrower_gitdirs or ())
+    held = None
+    try:
+        check_activity(path, admin, opts.hold, now, opts.lsof)
+        check_history(path, admin, len(head.strip()))
+        check_status(path, admin)
+    except SCAN_ERRORS as exc:
+        held = exc
+    extra = None
     if scope is not None and scope.roots:
-        # An extra keep-reason detector only: a clean walk proves nothing and the
-        # unknown-scope reason stays on every verdict.
-        check_declared(path, admin, common, scope)
-    check_activity(path, admin, opts.hold, now, opts.lsof)
-    check_history(path, admin, len(head.strip()))
-    check_status(path, admin)
+        # An extra keep-reason detector only: it follows every existing reason, and a
+        # clean walk proves nothing, so the unknown-scope reason stays on every verdict.
+        try:
+            check_declared(path, admin, common, scope)
+        except SCAN_ERRORS as exc:
+            extra = exc
+    if held is not None and extra is not None:
+        raise Keeps(str(held), (str(extra),)) from extra
+    if held is not None:
+        raise held
+    if extra is not None:
+        raise extra
     if opts.borrower_gitdirs is None:
         raise KeepError(STATUS_NOT_COLLECTED)
     return reason
 
 
-def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> None:
+def verdict(
+    path: Path,
+    decision: str,
+    reason: str,
+    *,
+    scope_known: bool,
+    later: tuple[str, ...] = (),
+) -> None:
     """Write one machine-readable verdict, escaping unusual path characters.
 
     Parameters:
@@ -1579,6 +1619,7 @@ def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> Non
         decision: str, Internal classification, never a deletion authorization.
         reason: str, Explanation of the result.
         scope_known: bool, Whether the caller supplied a closed borrower scope.
+        later: tuple[str, ...], Further reasons reported after the first.
     Returns:
         None.
     Raises:
@@ -1586,15 +1627,52 @@ def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> Non
     """
     if decision == "eligible":
         reason = STATUS_NOT_COLLECTED
-    reasons = [reason] if scope_known else list(dict.fromkeys((UNKNOWN_SCOPE, reason)))
+    reasons = [] if scope_known else [UNKNOWN_SCOPE]
+    reasons = list(dict.fromkeys((*reasons, reason, *later)))
     sys.stdout.write(
         json.dumps({"worktree": str(path), "verdict": "keep", "reasons": reasons})
         + "\n"
     )
 
 
+def open_scope(roots: list[Path]) -> Scope:
+    """Resolve the declared roots; an unusable one becomes a keep, not a failed run.
+
+    Parameters:
+        roots: list[Path], Roots as given on the command line.
+    Returns:
+        Scope: The roots, or the unusable-root keep that every verdict will carry
+    Raises:
+        None.
+    """
+    try:
+        return Scope(declared_roots(roots))
+    except SCAN_ERRORS as exc:
+        unusable = KeepError(f"unusable scan root: {exc}")
+        return Scope(list(roots), unusable, unusable)
+
+
+def keep(path: Path, exc: Exception, scope: Scope, *, scope_known: bool) -> None:
+    """Report a keep, appending reasons that follow the first.
+
+    Parameters:
+        path: Path, Path being reported.
+        exc: Exception, The first failed check.
+        scope: Scope, Declared scan roots.
+        scope_known: bool, Whether the caller supplied a closed borrower scope.
+    Returns:
+        None.
+    Raises:
+        OSError: The output stream cannot be written.
+    """
+    later = getattr(exc, "later", ())
+    if scope.unusable is not None:
+        later = (*later, str(scope.unusable))
+    verdict(path, "keep", str(exc), scope_known=scope_known, later=later)
+
+
 def parse_args() -> argparse.Namespace:
-    """Parse the command line and add the run state shared by the checks.
+    """Build the command-line parser and parse the arguments.
 
     Parameters:
         None.
@@ -1622,7 +1700,9 @@ def parse_args() -> argparse.Namespace:
         action="append",
         default=[],
         dest="scan_roots",
-        help="directory in which borrower closure is proven; repeatable, absent by default",
+        help="directory walked for additional borrower keep reasons; proves nothing, "
+        "and `eligible` stays unreachable until a sound closure mechanism lands "
+        "(#1536); repeatable, absent by default",
     )
     return parser.parse_args()
 
@@ -1649,7 +1729,7 @@ def main(
     opts = parse_args()
     opts.borrower_gitdirs = borrower_gitdirs
     scope_known = borrower_gitdirs is not None
-    scope = Scope([])
+    scope = open_scope(opts.scan_roots)
     try:
         overrides = sorted(REPO_ENV.intersection(os.environ))
         if overrides:
@@ -1683,7 +1763,6 @@ def main(
             / os.fsdecode(git(opts.repo, "rev-parse", "--git-common-dir").rstrip(b"\n"))
         ).resolve(strict=True)
         opts.hold = {path.resolve() for path in opts.hold}
-        scope.roots = declared_roots(opts.scan_roots)
         selected = opts.worktree.resolve() if opts.worktree is not None else None
     except SCAN_ERRORS as exc:
         verdict(
@@ -1718,7 +1797,7 @@ def main(
                 path.resolve(strict=True), common, records, opts, now, scope=scope
             )
         except SCAN_ERRORS as exc:
-            verdict(path, "keep", str(exc), scope_known=scope_known)
+            keep(path, exc, scope, scope_known=scope_known)
         else:
             verdict(path, "eligible", reason, scope_known=scope_known)
     if not matched:

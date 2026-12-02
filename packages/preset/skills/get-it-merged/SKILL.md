@@ -85,8 +85,9 @@ evidence: it can run configured filters. Keep disputed files and refs until the 
 resolves them, then rerun the guard. Do not bypass a keep verdict.
 
 This rollout is keep-only: the shipped CLI cannot prove a closed borrower scope and never emits
-`eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do not remove worktrees, branches or scratch. No automatic prune and no call to the
-legacy mutating helper from this skill.
+`eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do
+not remove worktrees, branches or scratch. No automatic prune and no call to the legacy mutating
+helper from this skill.
 
 ## 5. Report
 
