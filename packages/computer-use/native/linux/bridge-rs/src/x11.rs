@@ -1315,7 +1315,7 @@ impl Input<XtestSink> {
     ) -> Result<Self, ProtocolError> {
         let previous = state.journal_slot().take();
         let continuing = previous.is_some();
-        let journal = match previous {
+        let mut journal = match previous {
             Some(journal) => journal,
             None if exiting => {
                 return Err(journal_error(
@@ -1342,6 +1342,16 @@ impl Input<XtestSink> {
                     journal_error(journal.recovery(&error.message))
                 }
             })?;
+            journal.select_server(&binding).map_err(|cause| {
+                state.set_journal_problem(Some(cause.clone()));
+                journal_error(cause)
+            })?;
+            if !continuing {
+                journal.require_fresh().map_err(|cause| {
+                    state.set_journal_problem(Some(cause.clone()));
+                    journal_error(cause)
+                })?;
+            }
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
