@@ -60,7 +60,7 @@ func runLookAssertions() throws {
             checkedOCR = true
             expect(width == 400 && height == 200, "OCR gets output dimensions")
             expect(lookBlue(image, x: 50, y: 40) == false && lookBlue(image, x: 250, y: 130) == false,
-                "OCR sees both masks, including the rect only seen before capture")
+                "OCR sees both masks for fields stable across both walks")
             expect(lookBlue(image, x: 350, y: 180) == true, "OCR still sees unrelated pixels")
             return []
         })

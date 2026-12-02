@@ -44,13 +44,14 @@ function clock(day: string): void {
 interface Row {
 	ms: number;
 	model?: string;
+	provider?: string;
 	input?: number;
 	output?: number;
 	cost?: number;
 }
 /** A pi assistant entry from before entry IDs existed: no `id`, so only its tuple and position identify it. */
-function legacy({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }: Row): string {
-	const row = JSON.parse(assistantLine({ ms, provider: "physical", model, input, output, cost }));
+function legacy({ ms, model = "fixture", provider = "physical", input = 100, output = 10, cost = 0.01 }: Row): string {
+	const row = JSON.parse(assistantLine({ ms, provider, model, input, output, cost }));
 	delete row.id;
 	return JSON.stringify(row);
 }
@@ -699,6 +700,80 @@ describe("row lineage", () => {
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
 		expect(counted()).toEqual(published);
+	});
+
+	it("backfills only after a previous export records the unique origin", async () => {
+		await seal();
+		stripLineage();
+		await exportStats(agent, out);
+		expect(counted().map((e) => e.origin)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+		await exportStats(agent, out);
+		expect(counted().map((e) => e.origin)).toEqual([0, 1, 2, 3, 4]);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(retired()).toHaveLength(1);
+	});
+
+	it.each([
+		["month", { ms: utc("2026-09-30") }],
+		["provider", { provider: "other" }],
+		["model", { model: "other" }],
+	])("keeps a backfilled row with a successor in a different %s", async (_, change) => {
+		await seal();
+		stripLineage();
+		await exportStats(agent, out);
+		await exportStats(agent, out);
+		transcript(
+			"a.jsonl",
+			"a",
+			october().map((row, i) => (i === 2 ? { ...row, ...change } : row)),
+		);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(await viewed()).toHaveLength(6);
+	});
+
+	it("does not backfill a lineage-era row published with an ambiguous origin", async () => {
+		await seal();
+		rewriteShards(
+			(shard) => ({
+				...shard,
+				events: shard.events.map((event) => (event.input === 100 ? { ...event, origin: null } : event)),
+			}),
+			"2026-10",
+		);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin).toBeNull();
+	});
+
+	it("does not backfill a fingerprint previously recorded at multiple origins", async () => {
+		const [duplicate, unique] = october() as [Row, Row, ...Row[]];
+		await seal([duplicate, duplicate, unique]);
+		stripLineage();
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [duplicate, unique]);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === duplicate.input)?.origin ?? null).toBeNull();
+	});
+
+	it("does not backfill a position with a previously recorded competing occupant", async () => {
+		await seal();
+		stripLineage();
+		await hiddenOccupant("b.jsonl", [{ ms: utc("2026-10-06"), input: 777 }]);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin ?? null).toBeNull();
+	});
+
+	it("does not backfill a changed row or an ambiguous scanned position", async () => {
+		await seal();
+		stripLineage();
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ms: utc("2026-10-06"), input: 777 }]);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin).toBeNull();
+		expect(counted().find((event) => event.input === 102 && event.output === 10)?.origin).toBeNull();
+		expect(retired()).toEqual([]);
 	});
 
 	it("leaves rows published before lineage counted beside a correction", async () => {

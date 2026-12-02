@@ -1483,6 +1483,11 @@ func axPressNotDelivered(axError: Int32) -> Bool {
 	[AXError.invalidUIElement, .actionUnsupported, .illegalArgument, .apiDisabled, .notImplemented].map(\.rawValue).contains(axError)
 }
 
+/// Only these AXValue errors prove the write was not delivered; other failures may hide an applied write.
+func axValueWriteNotDelivered(axError: Int32) -> Bool {
+	[AXError.invalidUIElement, .attributeUnsupported, .illegalArgument, .apiDisabled, .notImplemented].map(\.rawValue).contains(axError)
+}
+
 /// A step that may have delivered its input without proof (`evidence.deliveryUnknown`): a batch must stop there, so a
 /// later step neither runs on an unknown state nor hides it (#1240). A generic `unknown` does not stop the batch.
 func stepDeliveryUnknown(_ step: [String: Any]) -> Bool {
@@ -4065,7 +4070,7 @@ final class Bridge {
 			}
 			var targetElement = element
 			var status = world.setAttribute(targetElement, kAXValueAttribute as CFString, text as CFTypeRef)
-			if status != .success, let refreshed = refreshElement() {
+			if status != .success, axValueWriteNotDelivered(axError: status.rawValue), let refreshed = refreshElement() {
 				targetElement = refreshed
 				status = world.setAttribute(targetElement, kAXValueAttribute as CFString, text as CFTypeRef)
 			}
@@ -4080,9 +4085,13 @@ final class Bridge {
 				if let value { evidence["value"] = value }
 				return finish(["outcome": "unknown", "performed": performed, "evidence": evidence])
 			}
-			// `setText` has no coordinate form: a refused write is reported as is, with no lock, activation or hit test (#1365).
 			performed["grounding"] = "description"
 			performed["delivery"] = "ax"
+			if !axValueWriteNotDelivered(axError: status.rawValue) {
+				return finish(["outcome": "unknown", "performed": performed, "evidence": ["deliveryUnknown": true],
+					"error": ["code": "ax_delivery_unknown", "message": "AXValue write failed (AXError \(status.rawValue)) and may have been delivered; it was not retried"]])
+			}
+			// The act step has no coordinate form and takes no input lock for a refused write (#1365).
 			return finish(["outcome": "didnt", "performed": performed, "error": ["code": "ax_write_failed", "message": "The element refused AXValue (AXError \(status.rawValue))"]])
 		} else if action == "typeText" {
 			try rejectInStrictHeadless("Typing requires synthesized keyboard input, which strict headless mode prohibits")
@@ -6145,7 +6154,7 @@ The resulting outline preserves native semantics where they are available. It do
 The helper prefers AX operations before synthesized input:
 
 - press and eligible click actions call [`AXUIElementPerformAction`](https://developer.apple.com/documentation/applicationservices/1462091-axuielementperformaction) with `AXPress`;
-- `setText` writes `AXValue` through [`AXUIElementSetAttributeValue`](https://developer.apple.com/documentation/applicationservices/1460434-axuielementsetattributevalue) and reads the value back; on the non-web path an accepted `AXValue` write that the readback does not confirm is `unknown`, and the bridge does not automatically resend it (a later explicit action may still write the field); a write refused on the cached and the refound handle is `didnt` with `ax_write_failed` and the `AXError`, with no coordinate fallback, input lock, activation or hit test;
+- `setText` writes `AXValue` through [`AXUIElementSetAttributeValue`](https://developer.apple.com/documentation/applicationservices/1460434-axuielementsetattributevalue) and reads the value back; on the non-web path an accepted `AXValue` write that the readback does not confirm is `unknown`, and the bridge does not automatically resend it (a later explicit action may still write the field); a write is retried on the refound handle only after an error proving non-delivery. Ambiguous errors such as `cannotComplete` return `unknown` with `ax_delivery_unknown` and `evidence.deliveryUnknown`, without another write. A proven refusal is `didnt` with `ax_write_failed` and the `AXError`; the `act` step takes no input lock, activation, hit test or coordinate fallback, although a direct native `actBatch` can acquire its outer lock first;
 - semantic scrolling walks the target and its ancestors for supported AX scroll actions;
 - foreground coordinate delivery uses `AXUIElementCopyElementAtPosition` as an occlusion preflight.
 
@@ -6212,7 +6221,8 @@ OCR-derived nodes are marked `pictureOnly`. They can provide text and geometry e
 ## Failure boundaries
 
 - A successful permission readiness check does not guarantee capture of every window.
-- AX capture ABA limit: a secure field present only between the walks cannot be detected. A protected field at the same rectangle in both walks can move away and back during capture, exposing its intermediate pixels. AX roles and geometry must be accurate.
+- AX capture limits: a secure field present only between the walks cannot be detected. A protected field at the same rectangle in both walks can move away and back during capture, exposing its intermediate pixels. Secure fields AX has not exposed yet are not masked, e.g. a Chromium or Electron tree still building after the first `AXManualAccessibility` toggle on a non-browser app. AX roles and geometry must be accurate.
+- Whole-display `desktop_screenshot` / `captureDisplay` performs no secure-field masking.
 - Protected, remote, transient, or rapidly closing surfaces may not produce an image.
 - AX-to-Core-Graphics pairing can be uncertain, and unpaired roots are never capturable.
 - OCR recognizes pixels, not control semantics.
@@ -6241,7 +6251,7 @@ Actions and the successor capture stay on the root the state belongs to; `act_ui
 
 ## AX delivery
 
-Eligible presses use `AXPress`. A failed press is re-pressed on a refreshed element, or falls back to a pointer click, only after an error that proves it was not delivered (a dead element, or an action the element, API or app refused); `cannotComplete`, `failure` and any other error return `unknown` with `error.code` `ax_delivery_unknown` and `evidence.deliveryUnknown`, are never delivered again, and stop the transaction. Non-web text replacement writes `AXValue`; an accepted write is `worked` only when the readback matches, otherwise `unknown` with `evidence.deliveryUnknown`, not automatically resent in the foreground, and it stops the transaction (#1290). Web text replacement posts `cmd+a` (unless the selection write took) and the text; a readback that does not confirm the text is likewise `unknown` with `evidence.deliveryUnknown`, never `didnt` (#1281). Semantic scrolling searches the target and ancestor chain for AX scroll actions. These paths are described in [Accessibility and AX](./accessibility.mdx).
+Eligible presses use `AXPress`. A failed press is re-pressed on a refreshed element, or falls back to a pointer click, only after an error that proves it was not delivered (a dead element, or an action the element, API or app refused); `cannotComplete`, `failure` and any other error return `unknown` with `error.code` `ax_delivery_unknown` and `evidence.deliveryUnknown`, are never delivered again, and stop the transaction. Non-web text replacement writes `AXValue`; ambiguous write errors such as `cannotComplete` are `unknown` with `ax_delivery_unknown` and `evidence.deliveryUnknown`, are not retried, and stop the transaction. An accepted write is `worked` only when the readback matches, otherwise `unknown` with `evidence.deliveryUnknown`, not automatically resent in the foreground, and it stops the transaction (#1290). Web text replacement posts `cmd+a` (unless the selection write took) and the text; a readback that does not confirm the text is likewise `unknown` with `evidence.deliveryUnknown`, never `didnt` (#1281). Semantic scrolling searches the target and ancestor chain for AX scroll actions. These paths are described in [Accessibility and AX](./accessibility.mdx).
 
 `secondaryAction` runs one named AX action (e.g. `AXShowMenu`) that the element currently advertises; the bridge validates the name against the `inspect_ui` actions, and the helper re-checks it live. `selectText` writes `AXSelectedTextRange` (UTF-16 units) and reads it back. Both are AX-only: they never fall back to coordinates and stay allowed in strict headless mode. `secondaryAction` reports `worked` only when a value, selection or window change is observed, otherwise `unknown` (an AX `cannotComplete` failure is also `unknown`, and only a dead element is retried); an opened menu appears in `rootDelta`. Both are implemented on macOS only; Linux and Windows fail them with `unsupported_command`.
 

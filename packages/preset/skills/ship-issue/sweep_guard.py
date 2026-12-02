@@ -475,7 +475,7 @@ def check_activity(
         KeepError: The evidence is unsafe or incomplete.
     """
     if path in holds:
-        raise KeepError("recorded owner or retained claimed directory")
+        raise KeepError("recorded owner or retained task-created directory")
     if inside(Path.cwd().resolve(), path):
         raise KeepError("current directory is inside worktree")
     cwd_fields = out(lsof, "lsof cwd", "-d", "cwd", "-F0n").split(b"\0")
@@ -1706,7 +1706,7 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         action="append",
         default=[],
-        help="exact worktree with a known owner or retained claimed directory; repeatable",
+        help="exact worktree with a known owner or retained task-created directory; repeatable",
     )
     parser.add_argument(
         "--scan-root",

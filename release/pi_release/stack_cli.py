@@ -701,7 +701,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 
     overlay_parser = sub.add_parser("overlay", help="Print a validated enterprise manifest section")
     overlay_parser.add_argument("section", choices=("settings", "models", "subagents"))
-    overlay_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
+    overlay_source = overlay_parser.add_mutually_exclusive_group()
+    overlay_source.add_argument("--agent-dir", type=Path, help="Pi agent directory")
+    overlay_source.add_argument("--manifest", type=Path, help="Explicit enterprise manifest path")
 
     audit_parser = sub.add_parser("audit", help="Audit the installed npm prefix without modifying it")
     audit_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
@@ -712,10 +714,12 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             values = os.environ if env is None else env
             return audit_prefix(_agent_dir(args.agent_dir, values), values)
         if args.command == "overlay":
-            values = os.environ if env is None else env
-            agent_dir = _agent_dir(args.agent_dir, values)
             try:
-                manifest = enterprise_local.load(agent_dir)
+                manifest = (
+                    enterprise_local.validate(args.manifest)
+                    if args.manifest is not None
+                    else enterprise_local.load(_agent_dir(args.agent_dir, os.environ if env is None else env))
+                )
             except enterprise_local.EnterpriseLocalError as exc:
                 raise StackCliError("invalid enterprise manifest") from exc
             section = (
