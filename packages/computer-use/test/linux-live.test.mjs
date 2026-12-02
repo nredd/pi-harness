@@ -8,7 +8,8 @@ import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, test } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { describe, onTestFinished, test } from "vitest";
 
 // The launcher's whole-session budget. Its own deadline still bounds startup and teardown around this case.
 const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
@@ -407,7 +408,7 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
  * @throws {Error} If compilation, execution or cleanup fails.
  */
 async function runLiveJournal(env) {
-	const home = await fs.mkdtemp(path.join(os.tmpdir(), "pi-cu-live-journal-"));
+	const home = makeTestTempDir("pi-cu-live-journal-", onTestFinished);
 	try {
 		const result = spawnSync(
 			"cargo",
