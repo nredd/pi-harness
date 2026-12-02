@@ -38,7 +38,7 @@ import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
 import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
-import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
+import { collectorIdFor, type FailureBoundary, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
 
 export {
@@ -54,6 +54,28 @@ const SHARED_KEY: unique symbol = Symbol.for("pi-subscription-router.shared");
 const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decisions");
 const SELECTIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.selections");
 const FAILURES_KEY: unique symbol = Symbol.for("pi-subscription-router.failures");
+const BOUNDARIES_KEY: unique symbol = Symbol.for("pi-subscription-router.failure-boundaries");
+
+/** Share one boundary for the same observed message across sessions using the same usage service. */
+function failureBoundary(usage: RouterUsage, failure: object | undefined): FailureBoundary | undefined {
+	if (!usage.failureBoundary) return undefined;
+	const host = globalThis as typeof globalThis & {
+		[BOUNDARIES_KEY]?: WeakMap<RouterUsage, WeakMap<object, FailureBoundary>>;
+	};
+	host[BOUNDARIES_KEY] ??= new WeakMap();
+	let boundaries = host[BOUNDARIES_KEY].get(usage);
+	if (!boundaries) {
+		boundaries = new WeakMap();
+		host[BOUNDARIES_KEY].set(usage, boundaries);
+	}
+	if (failure) {
+		const existing = boundaries.get(failure);
+		if (existing) return existing;
+	}
+	const boundary = usage.failureBoundary();
+	if (failure) boundaries.set(failure, boundary);
+	return boundary;
+}
 
 /**
  * Failure counts belong to the marks they can create: every router sharing a tracker, including
@@ -188,7 +210,7 @@ interface Confirmation {
 }
 
 /** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
-function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
+export function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
 	const read: UsageRead = {
 		get: (provider, options) => usage.get(ctx, provider, options),
 		followsBoundary: (snapshot, boundary) => usage.followsBoundary?.(snapshot, boundary) === true,
@@ -200,6 +222,8 @@ function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, hist
 			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
 		},
 		refresh: (model, signal, notBefore, failed) => {
+			const boundary = failureBoundary(usage, failed);
+			if (!boundary) return Promise.resolve(undefined);
 			const declared = Object.hasOwn(declarations, model.provider) ? declarations[model.provider] : undefined;
 			return confirmEvidence(
 				read,
@@ -208,7 +232,7 @@ function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, hist
 			)({
 				model,
 				failedAt: notBefore,
-				boundary: usage.failureBoundary?.(),
+				boundary,
 				signal,
 				message: failed,
 			});
