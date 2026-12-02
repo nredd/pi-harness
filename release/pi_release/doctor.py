@@ -174,7 +174,10 @@ def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
     """Validate an unattested bundle package path against its manifest and lockfile."""
     if PACKAGE_SOURCE_SCHEME.match(source):
         return None
-    path = Path(source).expanduser()
+    try:
+        path = Path(source).expanduser()
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise _Finding("dev package path unavailable") from exc
     if not path.is_absolute():
         path = agent_dir / path
     path = path.absolute()

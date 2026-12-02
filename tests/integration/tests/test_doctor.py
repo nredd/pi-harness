@@ -989,6 +989,12 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     assert check_owned_integrity(tmp_path, settings, None).status == "fail"
 
 
+def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
+    """An unresolvable tilde is reported as a check failure, not an unexpected exception."""
+    settings = {"packages": ["~pi_doctor_nonexistent_nredd_user/node_modules/@nredd/pi-preset"]}
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
 def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     """Router paths require a matching dev package and malformed candidates fail closed."""
     root = tmp_path / "bundle"
