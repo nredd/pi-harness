@@ -58,3 +58,20 @@ test("a callback may cancel or schedule timers while the queue is draining", () 
 	clock.advance(20);
 	expect(log).toEqual(["chained"]);
 });
+
+test("monotonicNow counts elapsed time only and ignores a wall rollback, which keeps pending delays", () => {
+	const clock = new FakeClock(1_000);
+	const log: number[] = [];
+	clock.setTimeout(() => log.push(clock.now()), 50);
+	expect(clock.monotonicNow()).toBe(0);
+	clock.advance(20);
+	expect(clock.monotonicNow()).toBe(20);
+	clock.rollBackWall(500);
+	expect(clock.now()).toBe(520);
+	expect(clock.monotonicNow()).toBe(20);
+	clock.advance(29);
+	expect(log).toEqual([]);
+	clock.advance(1);
+	expect(log).toEqual([550]);
+	expect(clock.monotonicNow()).toBe(50);
+});

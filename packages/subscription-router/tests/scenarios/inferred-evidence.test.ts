@@ -539,7 +539,12 @@ describe("chain situations", () => {
 		await s.prompt();
 		const until = nextPacificMidnight(s.times[0] as number);
 		expect(await s.admit("router/mixed")).toEqual({ ok: true, resolvedModel: "google/gemini-4-neon" });
-		expect(await s.admit("google/gemini-4-carbon")).toEqual({ ok: false, resetAt: until, wait: true });
+		expect(await s.admit("google/gemini-4-carbon")).toEqual({
+			ok: false,
+			resetAt: until,
+			waitMs: until - s.clock.now(),
+			wait: true,
+		});
 	});
 
 	it.each([true, false])(

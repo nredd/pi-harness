@@ -67,6 +67,7 @@ The exported clock contract matches session-kit's scheduling boundary:
 interface TimerHandle { cancel(): void; unref?(): void }
 interface Clock {
   now(): number;
+  monotonicNow?(): number; // optional elapsed-time source; the default clock uses performance.now()
   setTimeout(callback: () => void, ms: number): TimerHandle;
   setInterval(callback: () => void, ms: number): TimerHandle;
 }
@@ -77,14 +78,14 @@ are referenced or unreferenced. The default clock does not add or remove `unref(
 must be deferred, not invoked synchronously by `setTimeout` / `setInterval`.
 
 The clock controls relative schedule parsing, ISO validation, one-shot/interval dispatch, quota
-re-parking, the Agent admission timeout, manager retention and lifecycle timestamps, model-call
+re-parking, the admission timeouts (Agent dispatch and scheduled re-admission, including the 25s `refresh` wait), manager retention and lifecycle timestamps, model-call
 activity/stall ages, UI repaint tickers and the 200ms idle completion hold, and cron dispatch. Croner still owns cron
 validation and next-run calculation; the scheduler arms each tick with the clock so every fire claims the tick it was armed for.
 `SubagentScheduler` also accepts `{ clock }` directly, and `CompletionOutbox` accepts it as its third
 constructor argument. Static `detectSchedule(s, now?)` and `parseRelativeTime(s, now?)` accept epoch
 milliseconds; omitted `now` uses `Date.now()`.
 
-This is not a whole-extension virtual clock: scheduled re-admission's RPC timeout, group-join
+This is not a whole-extension virtual clock: group-join
 holds, workflow execution timers, child-shutdown watchdogs, detached-spool filenames, core scrollbar
 auto-hide and schedule-store lock retries retain native time. Queued result waits use the manager's
 start gate when present; legacy queued resumes retain the clock-driven fallback.
@@ -188,11 +189,19 @@ Restrictions:
 
 ### Quota admission
 
-With a subscription router installed (e.g. [pi-subscription-router](https://github.com/nredd/pi-subscription-router)), a fresh `Agent` dispatch first asks it whether the model is out of included quota, over `pi.events`: `router:rpc:admit` `{ requestId, model: "provider/id" }`, replied on `router:rpc:admit:reply:<requestId>` as `{ success, data: { ok, resolvedModel?, resetAt?, wait? } }` (`resolvedModel` labels the admitted model for tiers; `wait: false` is the router's exhaustion policy saying fail now, absent means wait).
+With a subscription router installed (e.g. [pi-subscription-router](https://github.com/nredd/pi-subscription-router)), a fresh `Agent` dispatch first asks it whether the model is out of included quota, over `pi.events`: `router:rpc:admit` `{ requestId, model: "provider/id", refresh?: boolean }`, replied on `router:rpc:admit:reply:<requestId>` as `{ success, data: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted model for tiers; `waitMs` is the router's relative wait budget in milliseconds; `wait: false` is the router's exhaustion policy saying fail now, absent means wait).
 
-- Admitted, or no router answers within 100ms: the agent starts as usual
-- Refused, background, reset known, `wait` not `false`, scheduling on: the dispatch is parked as a one-shot scheduled job a minute after the reset, persisted like any schedule. When it fires it asks again and re-parks at the new reset while still blocked; if the refusal can no longer park (`wait: false`, no reset, or a reset already past) the job is not started and ends with `lastStatus: "error"` and an error event. Only an explicit admission, or no router answering, starts it. If pi was closed through the reset, it asks again 10s after the session starts, once the router has warmed its usage cache
-- Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
+- Admitted, or no router answers within 100ms: a fresh dispatch starts as usual (admission fails open: silence, a router error or a garbage reply admit fresh dispatches, live-wait fires and spent-wait revalidations alike; restart revalidation of an enabled saved park instead respects a future saved target and waits up to 25s for a `refresh: true` reply, subject to the limits below)
+- Refused, background, reset known with positive wait, `wait` not `false`, scheduling on: the dispatch is parked as a one-shot scheduled job a minute after the reset, persisted like any schedule. Its live timer counts the router's relative `waitMs` (falling back to `resetAt - now` for older routers, plus the minute) against elapsed time, using the clock's `monotonicNow()` when it has one, so a wall-clock rollback while the session stays open cannot extend the wait. Editing, or disabling and re-enabling, a live park carries the wait it has left; a new schedule is the owner's new target. When it fires it asks again and re-parks at the new reset while still blocked; if the refusal can no longer park (`wait: false`, no reset, or a reset already past) the job is not started and ends with `lastStatus: "error"` and an error event. Only an explicit admission, or no router answering, starts it
+- Restart: 10s after the session starts (router warm-up), each enabled saved park with a resolvable model asks with `refresh: true`. A fresh refusal re-parks from the router's `waitMs`
+- Restart, anything else (admit, router error, garbage, silence, or a model-less park that is never asked): the saved wall-clock target is a floor while still ahead, so the job waits for it. A target already past starts on admission or no router signal (silence, error, or garbage). Without a fresh refusal, a wall-clock rollback across restart delays the start; a forward jump can put the target in the past
+- Same process (live wait, session re-bind, edit, disable/enable with retained budget): the remaining wait is kept against elapsed time and a rollback cannot extend it. A wait that ran out is re-admitted after 10s with `refresh: true` and never errored; there an admit, or router silence, error or garbage, starts the job with no wall-clock floor. Exception: a park with no resolvable model at fire time sends no admission request, so a spent wait starts it without one
+- A restart revalidation is cancellable: stopping the scheduler (session switch, quit) or editing the job inside the 25s refresh window leaves it enabled and idle for the next session, and a disable stays disabled
+- Known limits of restart revalidation ([#1534](https://github.com/nredd/pi-harness/issues/1534)):
+  - A hard crash (`kill -9`, power loss) inside the 25s refresh window leaves `lastSlot` set with the park still enabled; on restart the claim for the same slot is refused, so the park is disabled and later reaped as `error` instead of revalidated
+  - A second pi process on the same session can disable a park whose revalidation is pending in the first (the deferred disable only checks this process's admissions); a later stop or quit in the first then leaves it disabled
+  - A park saved disabled across restart and re-enabled in the new process has no retained budget or arming. It arms from `target - clock.now()` in wall-clock time and fires a plain 100ms cached admission without refresh: rollback before re-arming adds time, and a target inside router warm-up can still fail open ([follow-up](https://github.com/nredd/pi-harness/issues/1534#issuecomment-7336455640))
+- Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown/past reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
 
 Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child.
 

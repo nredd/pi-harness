@@ -7,6 +7,8 @@ export interface TimerHandle {
 /** Scheduling boundary, structurally compatible with pi-session-kit's clock. */
 export interface Clock {
 	now(): number;
+	/** Monotonic elapsed milliseconds, when the host provides one. */
+	monotonicNow?(): number;
 	setTimeout(callback: () => void, ms: number): TimerHandle;
 	setInterval(callback: () => void, ms: number): TimerHandle;
 }
@@ -14,6 +16,7 @@ export interface Clock {
 /** Native timers keep their original reference/unref behavior; cancellation uses the native clear functions. */
 export const realClock: Clock = {
 	now: () => Date.now(),
+	monotonicNow: () => performance.now(),
 	setTimeout(callback, ms) {
 		const timer = setTimeout(callback, ms);
 		return { cancel: () => clearTimeout(timer) };
