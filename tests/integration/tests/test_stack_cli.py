@@ -78,6 +78,12 @@ def test_source_identity_variants() -> None:
     assert source_identity("./local/pkg") == "./local/pkg"
 
 
+def test_is_owned_source() -> None:
+    """`is_owned_source` identifies owned npm sources."""
+    assert is_owned_source("npm:@nredd/pi-preset@1.0.0")
+    assert not is_owned_source("npm:example@1.0.0")
+
+
 def test_parse_cached_snapshot_checks_digest_schema_and_owned_coverage() -> None:
     """`parse_cached_snapshot` returns consumer summary and rejects digest/schema/owned mismatches."""
     raw, pin = make_snapshot_bytes()
@@ -131,8 +137,6 @@ def test_load_cached_stack_miss_corrupt_and_io_error(tmp_path: Path, monkeypatch
     cache_file.write_bytes(raw)
     assert load_cached_stack(pin_path, env)["source_sha"] == SOURCE_SHA
     assert load_cached_snapshot(pin_path, env).source_sha == SOURCE_SHA
-    assert is_owned_source("npm:@nredd/pi-preset@1.0.0")
-    assert not is_owned_source("npm:example@1.0.0")
 
     original_read_bytes = Path.read_bytes
 

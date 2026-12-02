@@ -31,8 +31,8 @@ omitted when that policy makes no change. The consumer owns the final `packageAg
 may instead use an explicit allowlist naming only the preset, such as `["pi-preset"]`.
 `show` reports the snapshot policy, not the consumer's effective configuration.
 
-`pi-stack` does not write `settings.json` or `subagents.json`. An installer offering
-`--packages-only` likewise leaves both files to the consumer; the full installer manages them.
+`pi-stack` and `pi-stack-install --packages-only` (#1514) never write `settings.json` or
+`subagents.json`; the full installer manages them.
 
 ## Development bundles
 
