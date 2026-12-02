@@ -378,7 +378,7 @@ describe("claimTranscript", () => {
 		stubExited();
 		const { file, claimPath } = transcript();
 		const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-		const refusal = `another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`;
+		const refusal = `child session is in use (unreadable writer claim; remove ${lockPath} once no pi process writes it): ${file}`;
 		writeHolder(claimPath, EXITED_PID);
 		writeFileSync(lockPath, "{}");
 		expect(() => claimTranscript(file)).toThrow(refusal);
@@ -676,15 +676,18 @@ describe("two recovering processes", { timeout: 30_000 }, () => {
 		const winners = recoverers.filter((_, i) => outcomes[i] === "claimed");
 		expect(winners, outcomes.join("\n")).toHaveLength(1);
 		const refusals = outcomes.filter((outcome) => outcome !== "claimed");
-		for (const refusal of refusals) expect(refusal).toMatch(/^refused (child session|another process)/);
-		return { winner: winners[0] as Recoverer, refusals };
+		const winner = winners[0] as Recoverer;
+		// Plain contention, whichever of the lock or the claim the loser met: the winner is named.
+		for (const refusal of refusals) {
+			expect(refusal).toBe(`refused child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`);
+		}
+		return { winner, refusals };
 	}
 
 	it("lets one of two processes write a transcript both judged free", async () => {
 		stubVerifiedDomain();
 		const { file, claimPath } = transcript();
-		const { winner, refusals } = await race(file);
-		expect(refusals[0]).toMatch(/^refused (child session is in use \(|another process is taking over)/);
+		const { winner } = await race(file);
 		expect(heldClaimRefusal(file)).toBe(
 			`child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
 		);

@@ -2876,8 +2876,11 @@ Terse command-style prompts produce shallow, generic work.
 							note.sessionFile &&
 							note.reopenRefusal &&
 							!note.nameTaken &&
-							!note.tombstoneBoundSession
+							!note.tombstoneBoundSession &&
+							note.handle !== undefined &&
+							note.completedAt !== undefined
 						) {
+							const { handle, completedAt } = note;
 							const checked = savedSessionChecker(ctx)(note, note.sessionFile);
 							if ("refusal" in checked) {
 								note.reopenRefusal = checked.refusal;
@@ -2887,8 +2890,8 @@ Terse command-style prompts produce shallow, generic work.
 								note.possiblyRunning = undefined;
 								manager.rememberTombstone({
 									...note,
-									handle: note.handle as string,
-									completedAt: note.completedAt as number,
+									handle,
+									completedAt,
 									sessionFile: checked.file,
 								});
 								entry = manager.tombstoneById(latest);

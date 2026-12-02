@@ -113,7 +113,8 @@ it("refuses a stale-lock retirement when the lock changes before it is replaced"
 it("serializes a split rename during takeover against a concurrent fresh publisher (#1424)", () => {
 	const { dir, file, claimPath } = setup(true);
 	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-	const refusal = `another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`;
+	// The taker's lock is live (this process): plain contention, named as any held claim.
+	const refusal = `child session is in use (writer claim held by pid ${process.pid} (this process)): ${file}`;
 	let splitObserved = false;
 	let rivalError: unknown;
 	// Simulate an NFSv3 silly-rename splitting `renameSync(staging, claimPath)`
@@ -329,14 +330,17 @@ it("passes a takeover lock error and missing-transcript lstat error through", ()
 it("refuses a fresh claim when a live or unreadable takeover lock is already held", () => {
 	const { file, claimPath } = setup(false);
 	const lockPath = `${claimPath}.takeover`;
-	const refusal = `another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`;
 	actual.writeFileSync(lockPath, "{}");
-	expect(() => claimTranscript(file)).toThrow(refusal);
+	expect(() => claimTranscript(file)).toThrow(
+		`child session is in use (unreadable writer claim; remove ${lockPath} once no pi process writes it): ${file}`,
+	);
 	expect(actual.existsSync(claimPath)).toBe(false);
 	expect(actual.existsSync(lockPath)).toBe(true);
-	// Live holder in the lock also refuses.
+	// A live holder in the lock reads as any live holder does.
 	actual.writeFileSync(lockPath, holderBody(process.ppid));
-	expect(() => claimTranscript(file)).toThrow(refusal);
+	expect(() => claimTranscript(file)).toThrow(
+		`child session is in use (writer claim held by pid ${process.ppid}): ${file}`,
+	);
 	expect(actual.existsSync(claimPath)).toBe(false);
 });
 

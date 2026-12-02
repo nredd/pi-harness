@@ -1257,9 +1257,7 @@ it("retries validation on explicit reopen after a mispointed startup link is rep
 	const child = fixture.physical("kid", "child", [answer("ORIGINAL"), answer("REPAIRED RESUME")]);
 	const sessionDir = join(fixture.agentDir, "sessions");
 	const target = join(fixture.root, "real-sessions");
-	const wrong = join(fixture.root, "wrong-sessions");
 	mkdirSync(target);
-	mkdirSync(wrong);
 	symlinkSync(target, sessionDir, "dir");
 	const parent = SessionManager.create(fixture.cwd, join(fixture.root, "parents"));
 	const parentFile = parent.getSessionFile();
@@ -1273,20 +1271,22 @@ it("retries validation on explicit reopen after a mispointed startup link is rep
 		const file = first.sessionFile;
 		if (!file || !parentFile) throw new Error("Missing session path");
 		settle(file);
-		// Temporarily move the child transcript aside so startup refuses it (missing/broken).
-		const moved = join(wrong, basename(file));
-		renameSync(file, moved);
+		// Point the transcript's own path at a link to a valid copy, so startup
+		// refuses a transcript that no longer resolves to the one recorded.
+		const copy = join(dirname(file), "copy.jsonl");
+		renameSync(file, copy);
+		symlinkSync(copy, file);
 		host.cleanup();
 		Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:manager"));
 		host = await fixture.start({ harness: { sessionManager: SessionManager.open(parentFile) } });
-		// Still broken: explicit reopen retries validation and reports the current refusal.
+		// Still mispointed: explicit reopen retries validation and reports the current refusal.
 		host.setResponses([toolCalls(spawn("still broken", { resume: first.id })), answer("CHECKED")]);
 		await host.session.prompt("resume broken");
 		expect(outcomes(host, "Agent").at(-1)?.isError).toBe(true);
-		expect(outcomes(host, "Agent").at(-1)?.text).toContain("child session is missing or unreadable");
-		// Repair the file in place (without restarting Pi): explicit reopen now succeeds!
-		renameSync(moved, file);
-		settle(file);
+		expect(outcomes(host, "Agent").at(-1)?.text).toContain("no longer resolves to its recorded transcript");
+		// Restore the transcript (without restarting Pi): explicit reopen now succeeds!
+		unlinkSync(file);
+		renameSync(copy, file);
 		host.setResponses([toolCalls(spawn("after repair", { resume: first.id })), answer("CHECKED")]);
 		await host.session.prompt("resume repaired");
 		const reopened = outcomes(host, "Agent").at(-1);

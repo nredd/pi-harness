@@ -38,9 +38,7 @@ import {
 } from "node:fs";
 import { hostname } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { validChildPath, WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
-
-export { WRITER_CLAIM_MARKER_TYPE };
+import { validChildPath } from "./saved-child-session.ts";
 
 /** Appended to the canonical transcript path to name its writer claim. */
 export const WRITER_CLAIM_SUFFIX = ".writer";
@@ -410,7 +408,7 @@ function holderReason(raw: string, claimPath: string, networkFs: boolean): strin
 			return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}`;
 		}
 		if (networkFs) {
-			return `writer claim held by exited pid ${holder.pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
+			return networkFsRefusal(holder.pid, claimPath);
 		}
 		return undefined;
 	}
@@ -420,9 +418,13 @@ function holderReason(raw: string, claimPath: string, networkFs: boolean): strin
 		return `writer claim held by pid ${holder.pid} in an unverified PID namespace (automatic takeover needs Linux); remove ${claimPath} once it has exited`;
 	}
 	if (networkFs) {
-		return `writer claim held by exited pid ${holder.pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
+		return networkFsRefusal(holder.pid, claimPath);
 	}
 	return undefined;
+}
+
+function networkFsRefusal(pid: number, claimPath: string): string {
+	return `writer claim held by exited pid ${pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
 }
 
 function inUse(reason: string, file: string): string {
@@ -464,9 +466,9 @@ function acquireLock(lockPath: string, body: string, file: string, networkFs: bo
 		if (createExclusive(lockPath, body)) return;
 		throw takeoverRefusal(lockPath, file);
 	}
-	if (holderReason(held, lockPath, networkFs) !== undefined) {
-		throw takeoverRefusal(lockPath, file);
-	}
+	// A live holder is plain contention: name it as `claimTranscript` names any holder.
+	const reason = holderReason(held, lockPath, networkFs);
+	if (reason !== undefined) throw new Error(inUse(reason, file));
 	const retirePath = `${lockPath}${RETIRE_SUFFIX}.${retireTag(held)}`;
 	if (!createExclusive(retirePath, body)) throw takeoverRefusal(lockPath, file);
 	try {

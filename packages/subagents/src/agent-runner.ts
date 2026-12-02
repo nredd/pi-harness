@@ -53,6 +53,7 @@ import { type PlanGate, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
 import { createRosterTools } from "./roster-tools.ts";
+import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.ts";
@@ -63,7 +64,6 @@ import {
 	recordSessionWatermark,
 	type TranscriptClaim,
 	verifySessionWatermark,
-	WRITER_CLAIM_MARKER_TYPE,
 } from "./transcript-claim.ts";
 import type { SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
