@@ -1,5 +1,5 @@
-//! Private, atomic journal for XTEST releases. A single slot per home serializes
-//! even different DISPLAY aliases of the same server.
+//! Private, atomic XTEST release journals keyed by server instance.
+//! A single lock per home still serializes all cooperating helpers.
 
 use std::collections::hash_map::RandomState;
 use std::fs::File;
@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rustix::fs::{
     fchmod, flock, fstat, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, Dir,
     FileType, FlockOperation, Mode, OFlags, CWD,
@@ -99,6 +100,8 @@ pub(super) struct Journal {
     record: Option<Record>,
     bytes: Option<Vec<u8>>,
     identity: Option<String>,
+    name: String,
+    selected_server: Option<String>,
 }
 
 impl Journal {
@@ -139,7 +142,7 @@ impl Journal {
             Some((record, bytes)) => (Some(record), Some(bytes)),
             None => (None, None),
         };
-        let identity = destination_identity(&dir)?;
+        let identity = destination_identity(&dir, RECORD)?;
         Ok(Self {
             dir,
             _lock: lock,
@@ -147,7 +150,42 @@ impl Journal {
             record,
             bytes,
             identity,
+            name: RECORD.to_owned(),
+            selected_server: None,
         })
+    }
+
+    /// Select the slot for a live server while retaining the legacy per-home lock.
+    pub(super) fn select_server(&mut self, binding: &Binding) -> Result<(), String> {
+        if let Some(selected) = &self.selected_server {
+            return if selected == &binding.server_id {
+                self.bind(binding)
+            } else {
+                Err(self.recovery("The journal is already bound to another X server."))
+            };
+        }
+        self.require_fresh()?;
+        self.validate_destination()?;
+        let name = format!(
+            "server-{}.json",
+            URL_SAFE_NO_PAD.encode(binding.server_id.as_bytes())
+        );
+        let path = self.path.with_file_name(&name);
+        let (record, bytes) = match read_existing_record(&self.dir, &name)
+            .map_err(|cause| unreadable_record_message(&path, &cause))?
+        {
+            Some((record, bytes)) => (Some(record), Some(bytes)),
+            None => (None, None),
+        };
+        let identity = destination_identity(&self.dir, &name)
+            .map_err(|cause| unreadable_record_message(&path, &cause))?;
+        self.name = name;
+        self.path = path;
+        self.record = record;
+        self.bytes = bytes;
+        self.identity = identity;
+        self.selected_server = Some(binding.server_id.clone());
+        self.bind(binding)
     }
 
     /// Refuse restart debt before even connecting to X11. The old connection's
@@ -202,9 +240,9 @@ impl Journal {
 
     /// Verify the destination still has the identity and content loaded under the lock.
     fn validate_destination(&self) -> Result<(), String> {
-        let identity = destination_identity(&self.dir)
+        let identity = destination_identity(&self.dir, &self.name)
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
-        let current = read_existing_record(&self.dir, RECORD)
+        let current = read_existing_record(&self.dir, &self.name)
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
         if identity != self.identity
             || current.as_ref().map(|(record, _)| record) != self.record.as_ref()
@@ -274,6 +312,13 @@ impl Journal {
             }
         });
         self.bind(server)?;
+        if self
+            .selected_server
+            .as_ref()
+            .is_some_and(|id| id != &server.server_id)
+        {
+            return Err(self.recovery("The journal is bound to another X server."));
+        }
         let next = (!releases.is_empty()).then(|| Record {
             version: 1,
             server: server.clone(),
@@ -296,7 +341,7 @@ impl Journal {
             if self.record.is_none() {
                 return Ok(());
             }
-            match unlinkat(&self.dir, RECORD, AtFlags::empty()) {
+            match unlinkat(&self.dir, &self.name, AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(err) => return Err(err.into()),
             }
@@ -325,7 +370,7 @@ impl Journal {
             file.write_all(&bytes)?;
             file.sync_all()?;
             self.validate_destination().map_err(io::Error::other)?;
-            renameat(&self.dir, &stage, &self.dir, RECORD).map_err(io::Error::from)
+            renameat(&self.dir, &stage, &self.dir, &self.name).map_err(io::Error::from)
         })();
         if let Err(err) = result {
             let _ = unlinkat(&self.dir, &stage, AtFlags::empty());
@@ -335,7 +380,7 @@ impl Journal {
         // the directory sync fails; callers must still refuse the press.
         self.record = next;
         self.bytes = Some(bytes);
-        self.identity = destination_identity(&self.dir).map_err(io::Error::other)?;
+        self.identity = destination_identity(&self.dir, &self.name).map_err(io::Error::other)?;
         sync(&self.dir)
     }
 }
@@ -380,8 +425,8 @@ fn remove_stale_staging(dir: &OwnedFd) {
 }
 
 /// Inspect the real destination without following a symlink.
-fn destination_identity(dir: &OwnedFd) -> Result<Option<String>, String> {
-    match statat(dir, RECORD, AtFlags::SYMLINK_NOFOLLOW) {
+fn destination_identity(dir: &OwnedFd, name: &str) -> Result<Option<String>, String> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
             Ok(Some(format!("{}:{}", stat.st_dev, stat.st_ino)))
         }
@@ -630,6 +675,75 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[test]
+    fn server_slots_keep_foreign_debt_unchanged() {
+        let home = tempfile::tempdir().unwrap();
+        let a = Binding {
+            server_id: "server-a".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        let b = Binding {
+            server_id: "server-b".into(),
+            ..a.clone()
+        };
+        let owed = Owed {
+            event: super::super::KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: true,
+        };
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal.select_server(&a).unwrap();
+        journal.sync(&a, vec![owed]).unwrap();
+        let a_path = journal.path.clone();
+        let bytes = fs::read(&a_path).unwrap();
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal.select_server(&b).unwrap();
+        journal.require_fresh().unwrap();
+        journal.sync(&b, vec![owed]).unwrap();
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+        assert!(journal.sync(&a, vec![]).is_err());
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal.select_server(&a).unwrap();
+        assert!(journal.require_fresh().is_err());
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        let changed_session = Binding {
+            session_id: Some("other".into()),
+            ..a.clone()
+        };
+        assert!(journal.select_server(&changed_session).is_err());
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_debt_blocks_server_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let binding = Binding {
+            server_id: "server".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: super::super::KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let path = journal.path.clone();
+        let bytes = fs::read(&path).unwrap();
+        assert!(journal.select_server(&binding).is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 
     #[test]
     fn publish_preserves_unexpected_destination_before_reservation_and_clear() {
