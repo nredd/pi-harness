@@ -10,6 +10,8 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
+- Refuse X11 input when the shared runtime lock is unavailable or the server identity token is lost or unwitnessed; preserve the downgrade marker on journal scan errors (#1432).
+- Key Linux X11 release-debt records by the server's screen-0 instance token while retaining the per-home lock and legacy-debt refusal. A version 2 marker at `release-debt.json` makes older helpers refuse while server-keyed debt exists, and a per-server lock under `/run/user/<uid>` serializes one server across homes when that directory exists. Live two-server contention and recovery are deferred to #1456 (#1432).
 - Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture limits: AX cannot detect a secure field that exists only between walks, a field that moves away and back to the same rectangle between walks, or a secure field the AX tree has not exposed yet, e.g. during Chromium or Electron tree initialization. Whole-display `desktop_screenshot` / `captureDisplay` does not mask secure fields (#1263).
 
 ## [0.8.0] - 2026-12-02

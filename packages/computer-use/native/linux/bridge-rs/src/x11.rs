@@ -1315,7 +1315,7 @@ impl Input<XtestSink> {
     ) -> Result<Self, ProtocolError> {
         let previous = state.journal_slot().take();
         let continuing = previous.is_some();
-        let journal = match previous {
+        let mut journal = match previous {
             Some(journal) => journal,
             None if exiting => {
                 return Err(journal_error(
@@ -1342,6 +1342,16 @@ impl Input<XtestSink> {
                     journal_error(journal.recovery(&error.message))
                 }
             })?;
+            let mut contended = false;
+            journal
+                .select_server(&binding, &mut contended)
+                .map_err(|cause| {
+                    // A busy server lock is not a journal problem, as for the home lock.
+                    if !contended {
+                        state.set_journal_problem(Some(cause.clone()));
+                    }
+                    journal_error(cause)
+                })?;
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
@@ -2307,19 +2317,43 @@ fn server_id_of(conn: &RustConnection) -> Result<String, ProtocolError> {
         .first()
         .ok_or_else(|| err("X11 screen 0 is missing", ErrorCode::CapabilityDeferred))?
         .root;
-    let atom = intern(conn, SERVER_ID_ATOM)?;
-    let utf8 = intern(conn, "UTF8_STRING")?;
-    if let Some(existing) = read_server_id(conn, root0, atom, utf8)? {
-        return Ok(existing);
-    }
-    // Only grab during first initialization. Different home directories do not
-    // share the filesystem lock but must agree on the server token.
+    // Atoms persist until the X server resets even if a client deletes a property.
+    // Serialize initialization with every other client, including older helpers.
     conn.grab_server().map_err(xerr)?.check().map_err(xerr)?;
     let result = (|| {
-        if let Some(existing) = read_server_id(conn, root0, atom, utf8)? {
+        let atom = conn
+            .intern_atom(true, SERVER_ID_ATOM.as_bytes())
+            .map_err(xerr)?
+            .reply()
+            .map_err(xerr)?
+            .atom;
+        let utf8 = intern(conn, "UTF8_STRING")?;
+        if atom != x11rb::NONE {
+            let existing = read_server_id(conn, root0, atom, utf8)?.ok_or_else(|| {
+                err(
+                    "X11 server identity was lost; manual recovery required",
+                    ErrorCode::InputUnsafe,
+                )
+            })?;
+            let witness = format!("{SERVER_ID_ATOM}_{existing}");
+            let witness_atom = conn
+                .intern_atom(true, witness.as_bytes())
+                .map_err(xerr)?
+                .reply()
+                .map_err(xerr)?
+                .atom;
+            if witness_atom == x11rb::NONE {
+                return Err(err(
+                    "X11 server identity cannot be verified; manual recovery required",
+                    ErrorCode::InputUnsafe,
+                ));
+            }
             return Ok(existing);
         }
+        let atom = intern(conn, SERVER_ID_ATOM)?;
         let fresh = random_hex_128();
+        let witness = format!("{SERVER_ID_ATOM}_{fresh}");
+        intern(conn, &witness)?;
         conn.change_property(
             PropMode::REPLACE,
             root0,
@@ -3163,14 +3197,9 @@ mod tests {
         );
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         let (conn, root) = connect_xtest().expect("connect to live XTEST server");
+        let binding = live_binding(&conn).expect("initialize root-window server token");
         let atom = intern(&conn, SERVER_ID_ATOM).unwrap();
         let utf8 = intern(&conn, "UTF8_STRING").unwrap();
-        assert_eq!(
-            read_server_id(&conn, root, atom, utf8).unwrap(),
-            None,
-            "fresh Xvfb must not have a server token"
-        );
-        let binding = live_binding(&conn).expect("initialize root-window server token");
         assert_eq!(
             read_server_id(&conn, root, atom, utf8).unwrap(),
             Some(binding.server_id.clone())
@@ -3216,8 +3245,27 @@ mod tests {
             .check()
             .expect("set fixture active window");
 
+        // Route the cross-home server lock to a private stand-in for `/run/user/<uid>`.
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        release_journal::RUNTIME_ROOT
+            .with(|root| *root.borrow_mut() = Some(runtime.path().to_path_buf()));
         let state = Arc::new(InputState::default());
-        let journal = state.open_fresh_journal(&home).unwrap();
+        let mut journal = state.open_fresh_journal(&home).unwrap();
+        journal
+            .select_server(&binding, &mut false)
+            .expect("select the live server's record");
+        let other_home = tempfile::tempdir().unwrap();
+        let mut contended = false;
+        assert!(
+            Journal::open(other_home.path())
+                .unwrap()
+                .select_server(&binding, &mut contended)
+                .is_err()
+                && contended,
+            "another home must not take the same live server"
+        );
         let sink = XtestSink::new(conn, root, target).unwrap();
         let input = Input::with_state(sink, Arc::clone(&state));
         *input.journal.borrow_mut() = Some((journal, binding.clone()));
@@ -3230,18 +3278,28 @@ mod tests {
         held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key)
             .expect("admit, journal and post real XTEST press");
         assert_eq!(input.sink.is_down(false, key).unwrap(), Some(true));
-        let path = home.join(".pi-computer-use-input/release-debt.json");
+        let path = home.join(format!(
+            ".pi-computer-use-input/server-{}.json",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&binding.server_id)
+        ));
+        let marker = home.join(".pi-computer-use-input/release-debt.json");
         assert!(path.is_file(), "press must persist a debt record");
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            br#"{"version":2,"server_records":true}"#,
+            "server debt must make older helpers refuse"
+        );
         held.release().expect("post and persist real XTEST release");
         assert_eq!(input.sink.is_down(false, key).unwrap(), Some(false));
         assert!(
-            !path.exists(),
-            "confirmed release must clear the debt record"
+            !path.exists() && !marker.exists(),
+            "confirmed release must clear the debt record and marker"
         );
         drop(held);
         drop(input);
 
         let mut journal = Journal::open(&home).unwrap();
+        journal.select_server(&binding, &mut false).unwrap();
         let owed = Owed {
             event: KEY_RELEASE_EVENT,
             detail: key,
@@ -3265,8 +3323,10 @@ mod tests {
             "reconnect must reject a different server"
         );
         drop(journal);
-        let restarted = InputState::default();
-        let error = restarted.open_fresh_journal(&home).unwrap_err();
+        let error = match Input::open_journaled(target, Arc::new(InputState::default()), false) {
+            Ok(_) => panic!("a restarted helper must refuse the live server's debt"),
+            Err(error) => error,
+        };
         assert_eq!(error.code, ErrorCode::InputUnsafe);
         assert!(error.message.contains("Manual recovery required"));
         assert_eq!(
@@ -3286,6 +3346,17 @@ mod tests {
             retained,
             "focus refusal must retain debt"
         );
+        reconnected
+            .delete_property(root, atom)
+            .unwrap()
+            .check()
+            .unwrap();
+        let error = match Input::open_journaled(target, Arc::new(InputState::default()), false) {
+            Ok(_) => panic!("lost server token must refuse input"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
     }
 
     fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
@@ -3295,8 +3366,14 @@ mod tests {
             session_id: Some("test-session".into()),
             boot_id: "test-boot".into(),
         };
-        let journal = Journal::open(home.path()).unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal.select_server(&binding, &mut false).unwrap();
         (home, binding, journal)
+    }
+
+    /// The server-keyed record `journal_fixture` selects under `home`.
+    fn fixture_record(home: &std::path::Path) -> std::path::PathBuf {
+        home.join(".pi-computer-use-input/server-dGVzdC1zZXJ2ZXI.json")
     }
 
     #[test]
@@ -3331,7 +3408,7 @@ mod tests {
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         input.check_journal_for_effect().unwrap();
-        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let path = fixture_record(home.path());
         let (other_home, other_binding, mut other) = journal_fixture();
         other
             .sync(
@@ -3343,12 +3420,7 @@ mod tests {
                 }],
             )
             .unwrap();
-        let bytes = std::fs::read(
-            other_home
-                .path()
-                .join(".pi-computer-use-input/release-debt.json"),
-        )
-        .unwrap();
+        let bytes = std::fs::read(fixture_record(other_home.path())).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         input.settle().unwrap();
@@ -3377,15 +3449,10 @@ mod tests {
                 }],
             )
             .unwrap();
-        let valid = std::fs::read(
-            other_home
-                .path()
-                .join(".pi-computer-use-input/release-debt.json"),
-        )
-        .unwrap();
+        let valid = std::fs::read(fixture_record(other_home.path())).unwrap();
         for bytes in [valid, b"{broken".to_vec()] {
             let (home, binding, journal) = journal_fixture();
-            let path = home.path().join(".pi-computer-use-input/release-debt.json");
+            let path = fixture_record(home.path());
             let input = Input::with_sink(RecordingSink::default());
             *input.journal.borrow_mut() = Some((journal, binding));
             let dest = path.clone();
@@ -3738,7 +3805,7 @@ mod tests {
     fn replaced_destination_refuses_focus_and_press() {
         {
             let (home, binding, journal) = journal_fixture();
-            let path = home.path().join(".pi-computer-use-input/release-debt.json");
+            let path = fixture_record(home.path());
             let sink = ChangingTarget {
                 inner: RecordingSink::default(),
                 path,
@@ -3752,7 +3819,7 @@ mod tests {
             assert!(input.sink.inner.events().is_empty());
         }
         let (home, binding, journal) = journal_fixture();
-        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let path = fixture_record(home.path());
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         let state = Arc::clone(&input.state);
@@ -3834,11 +3901,15 @@ mod tests {
         let error = focus_with_journal(
             &state,
             || {
-                state.open_fresh_journal(home.path()).map(|journal| {
-                    let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
-                    *input.journal.borrow_mut() = Some((journal, binding));
-                    input
-                })
+                let mut journal = state.open_fresh_journal(home.path())?;
+                journal
+                    .select_server(&binding, &mut false)
+                    .map_err(journal_error)
+                    .map(|()| {
+                        let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+                        *input.journal.borrow_mut() = Some((journal, binding));
+                        input
+                    })
             },
             None,
             || Ok(()),
@@ -3959,7 +4030,7 @@ mod tests {
         let mut held = Held::new(&input);
         held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
         let dir = home.path().join(".pi-computer-use-input");
-        let record = dir.join("release-debt.json");
+        let record = fixture_record(home.path());
         let before: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         assert_eq!(before["releases"][0]["ambiguous"], true);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -4110,8 +4181,7 @@ mod tests {
             },
         );
         assert!(left[0].contains("delivery unknown"));
-        let bytes =
-            std::fs::read(home.path().join(".pi-computer-use-input/release-debt.json")).unwrap();
+        let bytes = std::fs::read(fixture_record(home.path())).unwrap();
         assert!(
             serde_json::from_slice::<Value>(&bytes).unwrap()["releases"][0]["ambiguous"]
                 .as_bool()
@@ -4215,7 +4285,7 @@ mod tests {
     fn journal_write_failure_refuses_press_without_posting() {
         let (home, binding, journal) = journal_fixture();
         // The destination cannot be replaced by rename. Staging and rename are real.
-        std::fs::create_dir(home.path().join(".pi-computer-use-input/release-debt.json")).unwrap();
+        std::fs::create_dir(fixture_record(home.path())).unwrap();
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         let error = Held::new(&input)

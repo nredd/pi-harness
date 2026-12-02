@@ -1,5 +1,6 @@
-//! Private, atomic journal for XTEST releases. A single slot per home serializes
-//! even different DISPLAY aliases of the same server.
+//! Private, atomic XTEST release journals keyed by server instance.
+//! A single lock per home still serializes all cooperating helpers in that home, and
+//! a per-server lock in the user's runtime directory serializes helpers across homes.
 
 use std::collections::hash_map::RandomState;
 use std::fs::File;
@@ -8,6 +9,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use rustix::fs::{
     fchmod, flock, fstat, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, Dir,
     FileType, FlockOperation, Mode, OFlags, CWD,
@@ -21,6 +23,12 @@ use super::Owed;
 const DIR: &str = ".pi-computer-use-input";
 const RECORD: &str = "release-debt.json";
 const LOCK: &str = "lock";
+/// Server-keyed record names: `server-<base64url(server id)>.json`.
+const SERVER_PREFIX: &str = "server-";
+const SERVER_SUFFIX: &str = ".json";
+/// Kept at the legacy path while any server-keyed record exists. Version 1 readers
+/// refuse it as unreadable, so a downgraded helper refuses input instead of missing debt.
+const MARKER: &[u8] = br#"{"version":2,"server_records":true}"#;
 const MAX_RECORD_BYTES: usize = 64 * 1024;
 const MAX_BOOT_ID_BYTES: usize = 128;
 
@@ -29,6 +37,9 @@ thread_local! {
     pub(super) static PROBE_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
     pub(super) static PROBE_WRITE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNC_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
+    static FAIL_MARKER_SCAN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// Stands in for `/run/user/<uid>`; `None` skips the cross-home lock in tests.
+    pub(super) static RUNTIME_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
 /// Live X server instance, login session (if exported), and local boot.
@@ -99,6 +110,10 @@ pub(super) struct Journal {
     record: Option<Record>,
     bytes: Option<Vec<u8>>,
     identity: Option<String>,
+    name: String,
+    selected_server: Option<String>,
+    /// Cross-home lock for the selected server, when the runtime directory exists.
+    _server_lock: Option<OwnedFd>,
 }
 
 impl Journal {
@@ -132,14 +147,15 @@ impl Journal {
         sync_dir(&anchor)
             .map_err(|err| format!("cannot sync journal parent '{}': {err}", home.display()))?;
         let lock_path = dir_path.join(LOCK);
-        let lock = acquire_lock(&dir, &lock_path, contended)?;
+        let lock = acquire_lock(&dir, LOCK, &lock_path, contended)?;
         remove_stale_staging(&dir);
+        remove_unused_marker(&dir);
         let path = dir_path.join(RECORD);
         let (record, bytes) = match read_existing_record(&dir, RECORD)? {
             Some((record, bytes)) => (Some(record), Some(bytes)),
             None => (None, None),
         };
-        let identity = destination_identity(&dir)?;
+        let identity = destination_identity(&dir, RECORD)?;
         Ok(Self {
             dir,
             _lock: lock,
@@ -147,7 +163,51 @@ impl Journal {
             record,
             bytes,
             identity,
+            name: RECORD.to_owned(),
+            selected_server: None,
+            _server_lock: None,
         })
+    }
+
+    /// Select the slot for a live server while retaining the legacy per-home lock, and
+    /// take the server's cross-home lock. `contended` reports a busy server lock. The
+    /// first selection is a fresh helper's, so it refuses that server's restart debt;
+    /// later ones, by a helper still holding the journal, only bind.
+    pub(super) fn select_server(
+        &mut self,
+        binding: &Binding,
+        contended: &mut bool,
+    ) -> Result<(), String> {
+        if let Some(selected) = &self.selected_server {
+            return if selected == &binding.server_id {
+                self.bind(binding)
+            } else {
+                Err(self.recovery("The journal is already bound to another X server."))
+            };
+        }
+        self.require_fresh()?;
+        self.validate_destination()?;
+        let key = URL_SAFE_NO_PAD.encode(binding.server_id.as_bytes());
+        let server_lock = acquire_server_lock(&format!("{SERVER_PREFIX}{key}.lock"), contended)?;
+        let name = format!("{SERVER_PREFIX}{key}{SERVER_SUFFIX}");
+        let path = self.path.with_file_name(&name);
+        let (record, bytes) = match read_existing_record(&self.dir, &name)
+            .map_err(|cause| unreadable_record_message(&path, &cause))?
+        {
+            Some((record, bytes)) => (Some(record), Some(bytes)),
+            None => (None, None),
+        };
+        let identity = destination_identity(&self.dir, &name)
+            .map_err(|cause| unreadable_record_message(&path, &cause))?;
+        self.name = name;
+        self.path = path;
+        self.record = record;
+        self.bytes = bytes;
+        self.identity = identity;
+        self.selected_server = Some(binding.server_id.clone());
+        self._server_lock = server_lock;
+        self.bind(binding)?;
+        self.require_fresh()
     }
 
     /// Refuse restart debt before even connecting to X11. The old connection's
@@ -202,9 +262,9 @@ impl Journal {
 
     /// Verify the destination still has the identity and content loaded under the lock.
     fn validate_destination(&self) -> Result<(), String> {
-        let identity = destination_identity(&self.dir)
+        let identity = destination_identity(&self.dir, &self.name)
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
-        let current = read_existing_record(&self.dir, RECORD)
+        let current = read_existing_record(&self.dir, &self.name)
             .map_err(|cause| unreadable_record_message(&self.path, &cause))?;
         if identity != self.identity
             || current.as_ref().map(|(record, _)| record) != self.record.as_ref()
@@ -274,6 +334,13 @@ impl Journal {
             }
         });
         self.bind(server)?;
+        if self
+            .selected_server
+            .as_ref()
+            .is_some_and(|id| id != &server.server_id)
+        {
+            return Err(self.recovery("The journal is bound to another X server."));
+        }
         let next = (!releases.is_empty()).then(|| Record {
             version: 1,
             server: server.clone(),
@@ -296,7 +363,7 @@ impl Journal {
             if self.record.is_none() {
                 return Ok(());
             }
-            match unlinkat(&self.dir, RECORD, AtFlags::empty()) {
+            match unlinkat(&self.dir, &self.name, AtFlags::empty()) {
                 Ok(()) | Err(Errno::NOENT) => {}
                 Err(err) => return Err(err.into()),
             }
@@ -304,6 +371,9 @@ impl Journal {
             self.record = None;
             self.bytes = None;
             self.identity = None;
+            if self.name != RECORD {
+                remove_unused_marker(&self.dir);
+            }
             return Ok(());
         };
         let bytes = serde_json::to_vec(record).map_err(io::Error::other)?;
@@ -312,32 +382,138 @@ impl Journal {
                 "release-debt record exceeded its size limit",
             ));
         }
-        let stage = format!(".stage-{}-{}", std::process::id(), random_hex_128());
-        let fd = openat(
-            &self.dir,
-            &stage,
-            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::RUSR | Mode::WUSR,
-        )?;
-        let result = (|| {
-            fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
-            let mut file = File::from(fd);
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            self.validate_destination().map_err(io::Error::other)?;
-            renameat(&self.dir, &stage, &self.dir, RECORD).map_err(io::Error::from)
-        })();
-        if let Err(err) = result {
-            let _ = unlinkat(&self.dir, &stage, AtFlags::empty());
-            return Err(err);
+        if self.name != RECORD {
+            // The marker must be durable before the first server-keyed record exists.
+            ensure_marker(&self.dir)?;
         }
+        stage_and_rename(&self.dir, &bytes, &self.name, || {
+            self.validate_destination().map_err(io::Error::other)
+        })?;
         // Rename already published the record. Keep it for recovery even if
         // the directory sync fails; callers must still refuse the press.
         self.record = next;
         self.bytes = Some(bytes);
-        self.identity = destination_identity(&self.dir).map_err(io::Error::other)?;
+        self.identity = destination_identity(&self.dir, &self.name).map_err(io::Error::other)?;
         sync(&self.dir)
     }
+}
+
+/// Durably stage `bytes` and rename them over `name` once `check` passes.
+fn stage_and_rename(
+    dir: &OwnedFd,
+    bytes: &[u8],
+    name: &str,
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    let stage = format!(".stage-{}-{}", std::process::id(), random_hex_128());
+    let fd = openat(
+        dir,
+        &stage,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    let result = (|| {
+        fchmod(&fd, Mode::RUSR | Mode::WUSR)?;
+        let mut file = File::from(fd);
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        check()?;
+        renameat(dir, &stage, dir, name).map_err(io::Error::from)
+    })();
+    if result.is_err() {
+        let _ = unlinkat(dir, &stage, AtFlags::empty());
+    }
+    result
+}
+
+fn is_server_record_name(name: &str) -> bool {
+    name.len() > SERVER_PREFIX.len() + SERVER_SUFFIX.len()
+        && name.starts_with(SERVER_PREFIX)
+        && name.ends_with(SERVER_SUFFIX)
+}
+
+/// Publish the downgrade marker at the legacy path unless it is already there. Runs
+/// under the home lock, which older helpers also take, so nothing races the check.
+fn ensure_marker(dir: &OwnedFd) -> io::Result<()> {
+    match read_private_file(dir, RECORD) {
+        Ok(Some(bytes)) if bytes == MARKER => return Ok(()),
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return Err(io::Error::other(format!(
+                "'{RECORD}' holds a legacy record, not the server-record marker"
+            )))
+        }
+        Err(cause) => return Err(io::Error::other(format!("'{RECORD}': {cause}"))),
+    }
+    stage_and_rename(dir, MARKER, RECORD, || Ok(()))?;
+    sync_dir(dir)
+}
+
+fn marker_scan(dir: &OwnedFd) -> io::Result<Dir> {
+    #[cfg(test)]
+    if FAIL_MARKER_SCAN.with(std::cell::Cell::get) == 1 {
+        return Err(io::Error::other("injected marker scan failure"));
+    }
+    Dir::read_from(dir).map_err(io::Error::from)
+}
+
+/// Best effort: drop the marker once no server-keyed entry remains. A leftover marker
+/// only makes older helpers refuse; any entry with a server-record name keeps it.
+fn remove_unused_marker(dir: &OwnedFd) {
+    let Ok(entries) = marker_scan(dir) else {
+        return;
+    };
+    #[cfg(test)]
+    let mut entries = entries.map(|entry| {
+        if FAIL_MARKER_SCAN.with(std::cell::Cell::get) == 2 {
+            return Err(Errno::IO);
+        }
+        entry
+    });
+    #[cfg(not(test))]
+    let mut entries = entries;
+    let in_use = loop {
+        match entries.next() {
+            Some(Ok(entry)) if entry.file_name().to_str().is_ok_and(is_server_record_name) => {
+                break true;
+            }
+            Some(Ok(_)) => {}
+            Some(Err(_)) => return,
+            None => break false,
+        }
+    };
+    let marked = matches!(read_private_file(dir, RECORD), Ok(Some(bytes)) if bytes == MARKER);
+    if !in_use && marked && unlinkat(dir, RECORD, AtFlags::empty()).is_ok() {
+        let _ = sync_dir(dir);
+    }
+}
+
+/// `/run/user/<uid>`, shared by every home of this user and cleared on logout or reboot.
+fn runtime_root() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        RUNTIME_ROOT.with(|root| root.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        Some(PathBuf::from(format!("/run/user/{}", geteuid().as_raw())))
+    }
+}
+
+/// Take the per-server lock shared across homes. A missing or unsafe runtime
+/// directory fails closed rather than allowing a separate per-home lock namespace.
+fn acquire_server_lock(name: &str, contended: &mut bool) -> Result<Option<OwnedFd>, String> {
+    let Some(root) = runtime_root() else {
+        return Ok(None);
+    };
+    if let Err(err) = statat(CWD, &root, AtFlags::SYMLINK_NOFOLLOW) {
+        return Err(format!("cannot stat '{}': {err}", root.display()));
+    }
+    let uid = geteuid().as_raw();
+    let anchor = open_anchor_dir(&root, uid, true)?;
+    let dir_path = root.join(DIR);
+    let dir = descend_dir(&anchor, DIR, &dir_path, uid, true)?;
+    acquire_lock(&dir, name, &dir_path.join(name), contended).map(Some)
 }
 
 /// The pid in a staging name this module writes: `.stage-<pid>-<32 hex>` for a record, or
@@ -380,8 +556,8 @@ fn remove_stale_staging(dir: &OwnedFd) {
 }
 
 /// Inspect the real destination without following a symlink.
-fn destination_identity(dir: &OwnedFd) -> Result<Option<String>, String> {
-    match statat(dir, RECORD, AtFlags::SYMLINK_NOFOLLOW) {
+fn destination_identity(dir: &OwnedFd, name: &str) -> Result<Option<String>, String> {
+    match statat(dir, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile => {
             Ok(Some(format!("{}:{}", stat.st_dev, stat.st_ino)))
         }
@@ -500,13 +676,14 @@ fn validate_dir_fd(
 
 fn acquire_lock(
     dir_fd: &OwnedFd,
+    name: &str,
     lock_path: &Path,
     contended: &mut bool,
 ) -> Result<OwnedFd, String> {
     let uid = geteuid().as_raw();
     let (fd, created) = match openat(
         dir_fd,
-        LOCK,
+        name,
         OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     ) {
@@ -514,7 +691,7 @@ fn acquire_lock(
         Err(err) if err == Errno::EXIST => {
             let fd = openat(
                 dir_fd,
-                LOCK,
+                name,
                 OFlags::RDWR | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
                 Mode::empty(),
             )
@@ -568,10 +745,23 @@ fn acquire_lock(
     Ok(fd)
 }
 
+/// Read a server-keyed record, or the legacy record. The marker at the legacy path
+/// stands for "no legacy debt"; anywhere else it is invalid.
 fn read_existing_record(
     dir_fd: &OwnedFd,
     record_name: &str,
 ) -> Result<Option<(Record, Vec<u8>)>, String> {
+    let Some(bytes) = read_private_file(dir_fd, record_name)? else {
+        return Ok(None);
+    };
+    if record_name == RECORD && bytes == MARKER {
+        return Ok(None);
+    }
+    parse_record(&bytes).map(|record| Some((record, bytes)))
+}
+
+/// Read a bounded, private, regular file without following a symlink.
+fn read_private_file(dir_fd: &OwnedFd, record_name: &str) -> Result<Option<Vec<u8>>, String> {
     let fd = match openat(
         dir_fd,
         record_name,
@@ -605,8 +795,13 @@ fn read_existing_record(
     if bytes.len() > MAX_RECORD_BYTES {
         return Err(format!("exceeds {MAX_RECORD_BYTES} bytes"));
     }
+    Ok(Some(bytes))
+}
 
-    let record: Record = serde_json::from_slice(&bytes).map_err(|err| err.to_string())?;
+/// Accept only a non-empty, duplicate-free version 1 record. Older helpers apply exactly
+/// this check, so anything it rejects makes them refuse input.
+fn parse_record(bytes: &[u8]) -> Result<Record, String> {
+    let record: Record = serde_json::from_slice(bytes).map_err(|err| err.to_string())?;
     if record.version != 1
         || record.releases.is_empty()
         || record.releases.iter().enumerate().any(|(i, entry)| {
@@ -618,7 +813,7 @@ fn read_existing_record(
     {
         return Err("invalid release-debt record".into());
     }
-    Ok(Some((record, bytes)))
+    Ok(record)
 }
 
 fn sync_dir(dir: &OwnedFd) -> io::Result<()> {
@@ -630,6 +825,282 @@ mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::{symlink, PermissionsExt};
+
+    fn select(journal: &mut Journal, binding: &Binding) -> Result<(), String> {
+        let mut contended = false;
+        let result = journal.select_server(binding, &mut contended);
+        assert!(!contended || result.is_err());
+        result
+    }
+
+    fn binding(server_id: &str) -> Binding {
+        Binding {
+            server_id: server_id.into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        }
+    }
+
+    const OWED: Owed = Owed {
+        event: super::super::KEY_RELEASE_EVENT,
+        detail: 37,
+        ambiguous: true,
+    };
+
+    /// Point the cross-home lock at a private temporary runtime directory.
+    fn with_runtime_root<T>(root: Option<&Path>, body: impl FnOnce() -> T) -> T {
+        RUNTIME_ROOT.with(|slot| *slot.borrow_mut() = root.map(Path::to_path_buf));
+        let result = body();
+        RUNTIME_ROOT.with(|slot| *slot.borrow_mut() = None);
+        result
+    }
+
+    #[test]
+    fn marker_keeps_version_1_readers_refusing_while_server_debt_exists() {
+        // Older helpers parse the legacy path with exactly `parse_record`.
+        assert!(parse_record(MARKER).is_err());
+        let home = tempfile::tempdir().unwrap();
+        let legacy = home.path().join(DIR).join(RECORD);
+        let (a, b) = (binding("server-a"), binding("server-b"));
+        let mut journal = Journal::open(home.path()).unwrap();
+        select(&mut journal, &a).unwrap();
+        assert!(!legacy.exists());
+        journal.sync(&a, vec![OWED]).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        assert_eq!(
+            fs::metadata(&legacy).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        drop(journal);
+        // The marker is not legacy debt: a helper on another server proceeds.
+        let mut other = Journal::open(home.path()).unwrap();
+        other.require_fresh().unwrap();
+        select(&mut other, &b).unwrap();
+        other.sync(&b, vec![OWED]).unwrap();
+        other.sync(&b, vec![]).unwrap();
+        // Server A's record still needs the marker, and a fresh helper refuses it.
+        assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        drop(other);
+        let mut fresh = Journal::open(home.path()).unwrap();
+        assert!(select(&mut fresh, &a)
+            .unwrap_err()
+            .contains("Manual recovery required"));
+        // Manual recovery removes A's record; the next open drops the unused marker.
+        fs::remove_file(&fresh.path).unwrap();
+        drop(fresh);
+        let mut owner = Journal::open(home.path()).unwrap();
+        assert!(!legacy.exists());
+        select(&mut owner, &a).unwrap();
+        owner.sync(&a, vec![OWED]).unwrap();
+        assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        owner.sync(&a, vec![]).unwrap();
+        assert!(!legacy.exists());
+    }
+
+    #[test]
+    fn open_drops_only_an_unused_marker() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Journal::open(home.path()).unwrap());
+        let dir = home.path().join(DIR);
+        let legacy = dir.join(RECORD);
+        let write_marker = || {
+            fs::write(&legacy, MARKER).unwrap();
+            fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        // A crash between publishing the marker and the first record leaves it unused.
+        write_marker();
+        drop(Journal::open(home.path()).unwrap());
+        assert!(!legacy.exists());
+        // Any entry named like a server record keeps it, even one this helper cannot parse.
+        write_marker();
+        fs::write(dir.join("server-x.json"), b"junk").unwrap();
+        for failure in [1, 2] {
+            FAIL_MARKER_SCAN.with(|fail| fail.set(failure));
+            drop(Journal::open(home.path()).unwrap());
+            FAIL_MARKER_SCAN.with(|fail| fail.set(0));
+            assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        }
+        drop(Journal::open(home.path()).unwrap());
+        assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        fs::remove_file(dir.join("server-x.json")).unwrap();
+        // A marker in a server slot is not a record.
+        let mut journal = Journal::open(home.path()).unwrap();
+        let key = URL_SAFE_NO_PAD.encode(b"server");
+        let slot = dir.join(format!("{SERVER_PREFIX}{key}{SERVER_SUFFIX}"));
+        fs::write(&slot, MARKER).unwrap();
+        fs::set_permissions(&slot, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(select(&mut journal, &binding("server"))
+            .unwrap_err()
+            .contains("cannot be read safely"));
+    }
+
+    #[test]
+    fn marker_never_replaces_a_legacy_record() {
+        let home = tempfile::tempdir().unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        let a = binding("a");
+        select(&mut journal, &a).unwrap();
+        let legacy = home.path().join(DIR).join(RECORD);
+        // Only an out-of-lock writer can do this; the marker refuses to overwrite it.
+        fs::write(&legacy, b"{}").unwrap();
+        fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(journal
+            .sync(&a, vec![OWED])
+            .unwrap_err()
+            .contains("legacy record"));
+        assert_eq!(fs::read(&legacy).unwrap(), b"{}");
+        assert!(!journal.path.exists());
+        fs::remove_file(&legacy).unwrap();
+        symlink("elsewhere", &legacy).unwrap();
+        assert!(journal.sync(&a, vec![OWED]).is_err());
+        assert!(!journal.path.exists());
+    }
+
+    #[test]
+    fn server_lock_serializes_one_server_across_homes() {
+        let runtime = tempfile::tempdir().unwrap();
+        let (home_a, home_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let missing = runtime.path().join("late-runtime");
+        with_runtime_root(Some(&missing), || {
+            let mut first = Journal::open(home_a.path()).unwrap();
+            assert!(select(&mut first, &binding("x")).is_err());
+            fs::create_dir(&missing).unwrap();
+            fs::set_permissions(&missing, fs::Permissions::from_mode(0o700)).unwrap();
+            let mut second = Journal::open(home_b.path()).unwrap();
+            select(&mut second, &binding("x")).unwrap();
+            let mut contended = false;
+            assert!(first.select_server(&binding("x"), &mut contended).is_err());
+            assert!(contended);
+        });
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        with_runtime_root(Some(runtime.path()), || {
+            let mut first = Journal::open(home_a.path()).unwrap();
+            select(&mut first, &binding("x")).unwrap();
+            let mut second = Journal::open(home_b.path()).unwrap();
+            let mut contended = false;
+            let error = second
+                .select_server(&binding("x"), &mut contended)
+                .unwrap_err();
+            assert!(contended, "{error}");
+            assert!(
+                error.contains("cannot acquire release-debt lock"),
+                "{error}"
+            );
+            // Another server is independent of the held lock.
+            select(&mut second, &binding("y")).unwrap();
+            drop(second);
+            drop(first);
+            let mut again = Journal::open(home_b.path()).unwrap();
+            select(&mut again, &binding("x")).unwrap();
+        });
+        let dir = runtime.path().join(DIR);
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert!(dir
+            .join(format!(
+                "{SERVER_PREFIX}{}.lock",
+                URL_SAFE_NO_PAD.encode(b"x")
+            ))
+            .is_file());
+    }
+
+    #[test]
+    fn server_lock_fails_closed_on_an_unsafe_runtime_dir_only() {
+        let runtime = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let missing = runtime.path().join("missing");
+        with_runtime_root(Some(&missing), || {
+            let mut journal = Journal::open(home.path()).unwrap();
+            assert!(select(&mut journal, &binding("x")).is_err());
+        });
+        assert!(!missing.exists());
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o755)).unwrap();
+        with_runtime_root(Some(runtime.path()), || {
+            let mut journal = Journal::open(home.path()).unwrap();
+            let mut contended = false;
+            let error = journal
+                .select_server(&binding("x"), &mut contended)
+                .unwrap_err();
+            assert!(!contended && error.contains("0700"), "{error}");
+        });
+        fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
+        symlink("elsewhere", runtime.path().join(DIR)).unwrap();
+        with_runtime_root(Some(runtime.path()), || {
+            let mut journal = Journal::open(home.path()).unwrap();
+            assert!(select(&mut journal, &binding("x")).is_err());
+        });
+    }
+
+    #[test]
+    fn server_slots_keep_foreign_debt_unchanged() {
+        let home = tempfile::tempdir().unwrap();
+        let a = Binding {
+            server_id: "server-a".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        let b = Binding {
+            server_id: "server-b".into(),
+            ..a.clone()
+        };
+        let owed = Owed {
+            event: super::super::KEY_RELEASE_EVENT,
+            detail: 37,
+            ambiguous: true,
+        };
+        let mut journal = Journal::open(home.path()).unwrap();
+        select(&mut journal, &a).unwrap();
+        journal.sync(&a, vec![owed]).unwrap();
+        let a_path = journal.path.clone();
+        let bytes = fs::read(&a_path).unwrap();
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        select(&mut journal, &b).unwrap();
+        journal.sync(&b, vec![owed]).unwrap();
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+        assert!(journal.sync(&a, vec![]).is_err());
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        assert!(select(&mut journal, &a)
+            .unwrap_err()
+            .contains("Manual recovery required"));
+        drop(journal);
+        let mut journal = Journal::open(home.path()).unwrap();
+        let changed_session = Binding {
+            session_id: Some("other".into()),
+            ..a.clone()
+        };
+        assert!(select(&mut journal, &changed_session).is_err());
+        assert_eq!(fs::read(&a_path).unwrap(), bytes);
+    }
+
+    #[test]
+    fn legacy_debt_blocks_server_selection() {
+        let home = tempfile::tempdir().unwrap();
+        let binding = Binding {
+            server_id: "server".into(),
+            session_id: Some("session".into()),
+            boot_id: "boot".into(),
+        };
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal
+            .sync(
+                &binding,
+                vec![Owed {
+                    event: super::super::KEY_RELEASE_EVENT,
+                    detail: 37,
+                    ambiguous: true,
+                }],
+            )
+            .unwrap();
+        let path = journal.path.clone();
+        let bytes = fs::read(&path).unwrap();
+        assert!(select(&mut journal, &binding).is_err());
+        assert_eq!(fs::read(path).unwrap(), bytes);
+    }
 
     #[test]
     fn publish_preserves_unexpected_destination_before_reservation_and_clear() {
