@@ -26,34 +26,26 @@ def private_step(job: str) -> str:
     return match.group(1)
 
 
-def test_both_loops_append_extra_targets_from_a_repo_variable() -> None:
-    """Linux and macOS loops add `vars.SMOKE_EXTRA_TARGETS` (space separated) after the neutral targets."""
-    for job in ("pi-linux", "pi-macos"):
+def test_both_loops_hand_the_repo_variable_to_the_measured_script() -> None:
+    """Linux and macOS pass `vars.SMOKE_EXTRA_TARGETS` to `ci_runner_smoke.py` with their own connector."""
+    for job, connector in (("pi-linux", "tcp"), ("pi-macos", "nc")):
         step = private_step(job)
         assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step, job
-        assert re.search(r"for target in [^\n]*\$SMOKE_EXTRA_TARGETS; do", step), job
-        assert re.search(r'-z "\$\{?SMOKE_EXTRA_TARGETS\}?"', step), job
-        assert "note:" in step, job
+        assert f"run: python3 scripts/ci_runner_smoke.py networks --connector {connector}\n" in step, job
 
 
 def test_owner_home_probe_comes_from_a_repo_variable() -> None:
-    """The home-directory probe reads `vars.SMOKE_OWNER_HOME` and skips with a note when unset."""
+    """The home probe reads `vars.SMOKE_OWNER_HOME` and runs the measured script."""
     block = job_block("pi-macos")
     assert "SMOKE_OWNER_HOME: ${{ vars.SMOKE_OWNER_HOME }}" in block
-    assert re.search(r'ls "\$SMOKE_OWNER_HOME"', block)
-    assert re.search(r'-z "\$\{?SMOKE_OWNER_HOME\}?"', block)
+    assert "run: python3 scripts/ci_runner_smoke.py home\n" in block
 
 
-def test_malformed_extra_target_fails_loudly() -> None:
-    """Each target is validated as `host:port` and a bad entry fails the job instead of reading as blocked."""
+def test_no_step_keeps_inline_probe_logic() -> None:
+    """Keep the workflow to argv wiring: no multi-line probe block and no checkout with credentials."""
+    text = WORKFLOW.read_text(encoding="utf-8")
+    assert "/dev/tcp" not in text
+    assert "nc -z" not in text
+    assert text.count("persist-credentials: false") == 2
     for job in ("pi-linux", "pi-macos"):
-        step = private_step(job)
-        assert re.search(r'\[\[ "\$target" =~ \^\[[^\]]+\]\+:\[0-9\]\+\$ \]\]', step), job
-        assert "::error::malformed target" in step, job
-
-
-def test_missing_owner_home_fails_loudly() -> None:
-    """A set but nonexistent `SMOKE_OWNER_HOME` is an error, not a pass."""
-    block = job_block("pi-macos")
-    assert re.search(r'\[ ! -d "\$SMOKE_OWNER_HOME" \]', block)
-    assert "::error::SMOKE_OWNER_HOME is not a directory" in block
+        assert "actions/checkout@" in job_block(job), job
