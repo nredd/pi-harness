@@ -88,6 +88,8 @@ async function rig(
 	}
 	vi.stubEnv("PI_CU_SOCKET_PATH", override);
 	vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", app);
+	// All process launches are mocked below; this selects the fixture app rather than the runner's fake.
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", "1");
 	if (executableError) {
 		vi.doMock("node:fs/promises", async (original) => {
 			const real = await original<typeof import("node:fs/promises")>();
