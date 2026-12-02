@@ -126,3 +126,14 @@ explicit path, not a bare subagents object. Invalid and world-readable files fai
   download, attestation or validation exception text (only the error class); unexpected errors
   print one fixed message and exit `1`. Doctor results do list unknown settings keys, model
   tier, router profile and package names taken from the local configuration being checked.
+
+  Doctor rows are `enterprise-manifest`, `settings-keys`, `owned-integrity`, `router-startup`,
+  `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, and `retired-sources`. With `--pin`,
+  `stack-shape` compares filtered declarations to the verified snapshot and accepts `packageAgents`
+  set to `false` or an allowlist naming only the snapshot preset. It does not compare snapshot
+  settings: consumers may intentionally override them. `retired-sources` rejects retired package
+  identities even without a pin.
+
+  Dotfiles retains machine and personal checks: `brew-pin`, `scratch-routing`, `chezmoi-diff`,
+  `trusted-roots`, `plan-prefixes`, `deferred-pins`, `managed-settings`, `workflow-keyword`,
+  `subagent-models`, `quiet-startup`, and the personal `retired-settings` checks.

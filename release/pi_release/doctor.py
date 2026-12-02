@@ -25,9 +25,11 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
+from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
     NPM_SCHEME,
     OWNED_NPM_SCOPE,
+    RETIRED_SOURCE_IDENTITIES,
     UNEXPECTED_ERROR_MESSAGE,
     StackCliError,
     entry_source,
@@ -39,7 +41,7 @@ from pi_release.stack_cli import (
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
-    from pi_release.promotion import OwnedPackageEvidence
+    from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
 
 Status = Literal["pass", "warn", "fail", "skip"]
 
@@ -852,6 +854,69 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
     return CheckResult(ENTERPRISE_MANIFEST, "pass", "enterprise manifest is valid", 1)
 
 
+def check_stack_shape(
+    agent_dir: Path, settings: Mapping[str, Any], snapshot: StackSnapshot | None
+) -> CheckResult:
+    """Compare filtered installed declarations with the verified snapshot."""
+    if snapshot is None:
+        return CheckResult("stack-shape", "skip", "no verified stack snapshot supplied")
+    try:
+        packages = settings.get("packages", [])
+        _require(isinstance(packages, list), "`packages` must be an array")
+        stack = snapshot.stack
+        declarations = package_declarations(stack, [source_string(entry) for entry in stack.sources])
+        filtered = [item for item in declarations if isinstance(item, dict)]
+        for expected in filtered:
+            identity = source_identity(expected["source"])
+            matches = [
+                entry
+                for entry in packages
+                if (source := entry_source(entry)) is not None and source_identity(source) == identity
+            ]
+            _require(
+                len(matches) == 1 and matches[0] == expected,
+                f"filtered source {_label(identity)} differs from snapshot",
+            )
+        if package_agents_policy(stack):
+            path = agent_dir / "subagents.json"
+            subagents = _read_json_object(path, "subagents.json") if path.is_file() else {}
+            value = subagents.get("packageAgents", True)
+            preset_names = {
+                source_identity(source_string(entry)).removeprefix(f"{NPM_SCHEME}{OWNED_NPM_SCOPE}")
+                for entry in stack.sources
+                if source_identity(source_string(entry)) == f"{NPM_SCHEME}{OWNED_NPM_SCOPE}pi-preset"
+            }
+            _require(
+                value is False
+                or (
+                    isinstance(value, list)
+                    and all(isinstance(item, str) and item in preset_names for item in value)
+                ),
+                "`packageAgents` must be false or allow only the snapshot preset",
+            )
+    except _Finding as exc:
+        return CheckResult("stack-shape", "fail", str(exc))
+    return CheckResult("stack-shape", "pass", "filtered declarations match snapshot", len(filtered))
+
+
+def check_retired_sources(settings: Mapping[str, Any]) -> CheckResult:
+    """Reject retired package source identities independently of snapshot availability."""
+    packages = settings.get("packages", [])
+    if not isinstance(packages, list):
+        return CheckResult("retired-sources", "fail", "`packages` must be an array")
+    retired = set(RETIRED_SOURCE_IDENTITIES) | {
+        # Core transcript rendering replaced the third-party renderer.
+        "npm:@vanillagreen/pi-tool-renderer"
+    }
+    for entry in packages:
+        source = entry_source(entry)
+        if source is not None and (
+            source_identity(source) in retired or "pi-tool-renderer" in source_identity(source).lower()
+        ):
+            return CheckResult("retired-sources", "fail", f"retired source {_label(source_identity(source))}")
+    return CheckResult("retired-sources", "pass", "no retired sources selected", len(packages))
+
+
 def run_doctor(
     agent_dir: Path,
     *,
@@ -888,14 +953,18 @@ def run_doctor(
 
     results: list[CheckResult] = []
     owned_evidence: Sequence[OwnedPackageEvidence] | None = None
+    snapshot: StackSnapshot | None = None
     if pin_path is not None:
         try:
-            owned_evidence = load_cached_snapshot(pin_path, env).gates.owned_packages
+            snapshot = load_cached_snapshot(pin_path, env)
+            owned_evidence = snapshot.gates.owned_packages
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 
     results.extend(
         [
+            check_stack_shape(agent_dir, settings, snapshot),
+            check_retired_sources(settings),
             check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
             check_owned_integrity(agent_dir, settings, owned_evidence),
