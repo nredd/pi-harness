@@ -63,18 +63,19 @@ def connect_nc(host: str, port: str) -> bool:
         port (str): Decimal port.
 
     Returns:
-        bool: True when `nc` reported a connection.
-
-    Raises:
-        OSError: `nc` could not be run, which must not read as `blocked`.
+        bool: True when `nc` reported a connection. An `nc` that cannot run reads as `blocked`, as the
+            original Bash did (a pre-existing gap, kept so this port changes no verdict).
     """
-    result = subprocess.run(
-        [NC, "-z", "-G", str(NC_TIMEOUT_SECONDS), host, port],
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            [NC, "-z", "-G", str(NC_TIMEOUT_SECONDS), host, port],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            check=False,
+        )
+    except OSError:
+        return False
     return result.returncode == 0
 
 
@@ -152,11 +153,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "home":
         return probe_home(os.environ.get("SMOKE_OWNER_HOME", ""))
     neutral = tuple(args.neutral_target) if args.neutral_target else NEUTRAL_TARGETS
-    try:
-        return probe_networks(neutral, os.environ.get("SMOKE_EXTRA_TARGETS", ""), CONNECTORS[args.connector])
-    except OSError as error:
-        sys.stdout.write(f"::error::cannot run the {args.connector} probe: {error}\n")
-        return 1
+    return probe_networks(neutral, os.environ.get("SMOKE_EXTRA_TARGETS", ""), CONNECTORS[args.connector])
 
 
 if __name__ == "__main__":

@@ -39,15 +39,19 @@ def listener() -> Iterator[str]:
     """Yield a loopback `host:port` that accepts connections."""
     with closing(socket.socket()) as server:
         server.bind(("127.0.0.1", 0))
-        server.listen(5)
+        server.listen(128)  # never accepted: a small backlog fills after a few probes
         yield f"127.0.0.1:{server.getsockname()[1]}"
 
 
-def closed_port() -> str:
-    """Return a loopback `host:port` nothing listens on."""
+@contextmanager
+def closed_target() -> Iterator[str]:
+    """Yield a loopback `host:port` that refuses connections.
+
+    The socket stays bound but never listens, so no other process can take the port mid-test.
+    """
     with closing(socket.socket()) as probe:
         probe.bind(("127.0.0.1", 0))
-        return f"127.0.0.1:{probe.getsockname()[1]}"
+        yield f"127.0.0.1:{probe.getsockname()[1]}"
 
 
 def networks(neutral: list[str], extra: str) -> tuple[int, str, str]:
@@ -61,14 +65,13 @@ def networks(neutral: list[str], extra: str) -> tuple[int, str, str]:
 def oracle(neutral: list[str], extra: str) -> tuple[int, str, str]:
     """Run the original Bash loop against the same loopback targets."""
     cmd = [BASH, "-e", str(FIXTURES / "runner-smoke-probe.bash.txt")]
-    return run(cmd, {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral)})
+    return run(cmd, {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral), "TCP_TIMEOUT": "60"})
 
 
 @needs_timeout
 def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
     """Match Bash on status, streams and per-target order for every verdict."""
-    with listener() as open_target:
-        closed = closed_port()
+    with listener() as open_target, closed_target() as closed:
         for neutral, extra in (
             ([closed], ""),
             ([open_target], ""),
@@ -82,9 +85,10 @@ def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
 def test_tcp_parity_for_unresolvable_and_out_of_range_targets() -> None:
     """Treat a name that cannot resolve and a port above 65535 as blocked, like Bash."""
     extra = "no-such-host.invalid:80 127.0.0.1:99999"
-    neutral = [closed_port()]
-    assert networks(neutral, extra) == oracle(neutral, extra)
-    assert networks(neutral, extra)[0] == 0
+    with closed_target() as closed:
+        neutral = [closed]
+        assert networks(neutral, extra) == oracle(neutral, extra)
+        assert networks(neutral, extra)[0] == 0
 
 
 def test_extra_targets_are_split_on_any_whitespace_without_globbing() -> None:
@@ -142,22 +146,10 @@ def test_connect_nc_uses_exit_status(monkeypatch: pytest.MonkeyPatch) -> None:
     assert calls[0] == ["/usr/bin/nc", "-z", "-G", "3", "h", "9"]
 
 
-def test_missing_nc_fails_loudly_instead_of_reading_as_blocked(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A probe that cannot run must not pass the isolation smoke."""
+def test_missing_nc_reads_as_blocked_like_the_original_bash(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the original verdict when `nc` cannot run (`if nc ...; then` was false)."""
     monkeypatch.setattr(ci_runner_smoke, "NC", "/nonexistent/nc")
-    monkeypatch.delenv("SMOKE_EXTRA_TARGETS", raising=False)
-    assert ci_runner_smoke.main(["networks", "--connector", "nc"]) == 1
-    assert capsys.readouterr().out.startswith("note: SMOKE_EXTRA_TARGETS is empty")
-
-
-def test_missing_nc_message(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """Name the probe that could not run."""
-    monkeypatch.setattr(ci_runner_smoke, "NC", "/nonexistent/nc")
-    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "x:1")
-    assert ci_runner_smoke.main(["networks", "--connector", "nc"]) == 1
-    assert "::error::cannot run the nc probe" in capsys.readouterr().out
+    assert ci_runner_smoke.connect_nc("h", "9") is False
 
 
 def test_main_defaults_use_the_neutral_targets(monkeypatch: pytest.MonkeyPatch) -> None:

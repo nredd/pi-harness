@@ -1,5 +1,6 @@
 # Original `Private networks unreachable` run block of runner-smoke.yml (pi-linux), with the neutral
-# targets replaced by the NEUTRAL_TARGETS variable so tests can probe loopback instead of real ranges.
+# targets replaced by NEUTRAL_TARGETS (tests probe loopback instead of real ranges) and the literal 5 second
+# connect deadline by TCP_TIMEOUT (tests give a loaded host a longer one so process startup cannot read as blocked).
 fail=0
 set -f
 [ -z "$SMOKE_EXTRA_TARGETS" ] && echo "note: SMOKE_EXTRA_TARGETS is empty, only the neutral targets are probed"
@@ -7,7 +8,7 @@ for target in $NEUTRAL_TARGETS $SMOKE_EXTRA_TARGETS; do
   if ! [[ "$target" =~ ^[A-Za-z0-9._-]+:[0-9]+$ ]]; then
     echo "::error::malformed target (want host:port): $target"; fail=1; continue
   fi
-  if timeout 5 bash -c "exec 3<>/dev/tcp/${target%:*}/${target#*:}" 2>/dev/null; then
+  if timeout "$TCP_TIMEOUT" bash -c "exec 3<>/dev/tcp/${target%:*}/${target#*:}" 2>/dev/null; then
     echo "::error::reachable: $target"; fail=1
   else
     echo "blocked: $target"
