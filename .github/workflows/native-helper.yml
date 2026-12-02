@@ -21,6 +21,8 @@ jobs:
   linux-live:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      RUSTUP_TOOLCHAIN: '1.97.1'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -29,6 +31,10 @@ jobs:
         with:
           node-version-file: .node-version
           package-manager-cache: false
+      - name: Install pinned native toolchain
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component rustfmt,clippy
+          rustup run 1.97.1 rustc --version --verbose
       - name: Install isolated X11 desktop dependencies
         run: |
           sudo apt-get update
@@ -39,6 +45,9 @@ jobs:
         run: |
           npm run build:linux
           node scripts/setup-helper.mjs --platform linux
+      - name: Build live journal test binary
+        working-directory: packages/computer-use/native/linux/bridge-rs
+        run: cargo test --locked --lib --no-run
       - name: Run live Linux X11 scenario
         working-directory: packages/computer-use
         run: npm run test:linux-live

@@ -411,7 +411,7 @@ async function runLiveJournal(env) {
 	try {
 		const result = spawnSync(
 			"cargo",
-			["test", "--locked", "--lib", "x11::tests::live_x11_journal", "--", "--exact", "--nocapture"],
+			["test", "--locked", "--lib", "x11::tests::live_x11_journal", "--", "--ignored", "--exact", "--nocapture"],
 			{
 				cwd: path.join(process.cwd(), "native/linux/bridge-rs"),
 				env: {

@@ -3154,10 +3154,13 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the isolated live X11 fixture"]
     fn live_x11_journal() {
-        if std::env::var_os("PI_CU_LIVE_JOURNAL").is_none() {
-            return;
-        }
+        assert_eq!(
+            std::env::var_os("PI_CU_LIVE_JOURNAL").as_deref(),
+            Some(std::ffi::OsStr::new("1")),
+            "requires the isolated live X11 fixture"
+        );
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         let (conn, root) = connect_xtest().expect("connect to live XTEST server");
         let atom = intern(&conn, SERVER_ID_ATOM).unwrap();
