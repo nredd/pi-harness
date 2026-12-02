@@ -1342,16 +1342,16 @@ impl Input<XtestSink> {
                     journal_error(journal.recovery(&error.message))
                 }
             })?;
-            journal.select_server(&binding).map_err(|cause| {
-                state.set_journal_problem(Some(cause.clone()));
-                journal_error(cause)
-            })?;
-            if !continuing {
-                journal.require_fresh().map_err(|cause| {
-                    state.set_journal_problem(Some(cause.clone()));
+            let mut contended = false;
+            journal
+                .select_server(&binding, &mut contended)
+                .map_err(|cause| {
+                    // A busy server lock is not a journal problem, as for the home lock.
+                    if !contended {
+                        state.set_journal_problem(Some(cause.clone()));
+                    }
                     journal_error(cause)
                 })?;
-            }
             journal
                 .bind_for_reconnect(&binding)
                 .map_err(journal_error)?;
@@ -3226,8 +3226,27 @@ mod tests {
             .check()
             .expect("set fixture active window");
 
+        // Route the cross-home server lock to a private stand-in for `/run/user/<uid>`.
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(runtime.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        release_journal::RUNTIME_ROOT
+            .with(|root| *root.borrow_mut() = Some(runtime.path().to_path_buf()));
         let state = Arc::new(InputState::default());
-        let journal = state.open_fresh_journal(&home).unwrap();
+        let mut journal = state.open_fresh_journal(&home).unwrap();
+        journal
+            .select_server(&binding, &mut false)
+            .expect("select the live server's record");
+        let other_home = tempfile::tempdir().unwrap();
+        let mut contended = false;
+        assert!(
+            Journal::open(other_home.path())
+                .unwrap()
+                .select_server(&binding, &mut contended)
+                .is_err()
+                && contended,
+            "another home must not take the same live server"
+        );
         let sink = XtestSink::new(conn, root, target).unwrap();
         let input = Input::with_state(sink, Arc::clone(&state));
         *input.journal.borrow_mut() = Some((journal, binding.clone()));
@@ -3240,18 +3259,28 @@ mod tests {
         held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key)
             .expect("admit, journal and post real XTEST press");
         assert_eq!(input.sink.is_down(false, key).unwrap(), Some(true));
-        let path = home.join(".pi-computer-use-input/release-debt.json");
+        let path = home.join(format!(
+            ".pi-computer-use-input/server-{}.json",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(&binding.server_id)
+        ));
+        let marker = home.join(".pi-computer-use-input/release-debt.json");
         assert!(path.is_file(), "press must persist a debt record");
+        assert_eq!(
+            std::fs::read(&marker).unwrap(),
+            br#"{"version":2,"server_records":true}"#,
+            "server debt must make older helpers refuse"
+        );
         held.release().expect("post and persist real XTEST release");
         assert_eq!(input.sink.is_down(false, key).unwrap(), Some(false));
         assert!(
-            !path.exists(),
-            "confirmed release must clear the debt record"
+            !path.exists() && !marker.exists(),
+            "confirmed release must clear the debt record and marker"
         );
         drop(held);
         drop(input);
 
         let mut journal = Journal::open(&home).unwrap();
+        journal.select_server(&binding, &mut false).unwrap();
         let owed = Owed {
             event: KEY_RELEASE_EVENT,
             detail: key,
@@ -3275,8 +3304,10 @@ mod tests {
             "reconnect must reject a different server"
         );
         drop(journal);
-        let restarted = InputState::default();
-        let error = restarted.open_fresh_journal(&home).unwrap_err();
+        let error = match Input::open_journaled(target, Arc::new(InputState::default()), false) {
+            Ok(_) => panic!("a restarted helper must refuse the live server's debt"),
+            Err(error) => error,
+        };
         assert_eq!(error.code, ErrorCode::InputUnsafe);
         assert!(error.message.contains("Manual recovery required"));
         assert_eq!(
@@ -3305,8 +3336,14 @@ mod tests {
             session_id: Some("test-session".into()),
             boot_id: "test-boot".into(),
         };
-        let journal = Journal::open(home.path()).unwrap();
+        let mut journal = Journal::open(home.path()).unwrap();
+        journal.select_server(&binding, &mut false).unwrap();
         (home, binding, journal)
+    }
+
+    /// The server-keyed record `journal_fixture` selects under `home`.
+    fn fixture_record(home: &std::path::Path) -> std::path::PathBuf {
+        home.join(".pi-computer-use-input/server-dGVzdC1zZXJ2ZXI.json")
     }
 
     #[test]
@@ -3341,7 +3378,7 @@ mod tests {
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         input.check_journal_for_effect().unwrap();
-        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let path = fixture_record(home.path());
         let (other_home, other_binding, mut other) = journal_fixture();
         other
             .sync(
@@ -3353,12 +3390,7 @@ mod tests {
                 }],
             )
             .unwrap();
-        let bytes = std::fs::read(
-            other_home
-                .path()
-                .join(".pi-computer-use-input/release-debt.json"),
-        )
-        .unwrap();
+        let bytes = std::fs::read(fixture_record(other_home.path())).unwrap();
         std::fs::write(&path, &bytes).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         input.settle().unwrap();
@@ -3387,15 +3419,10 @@ mod tests {
                 }],
             )
             .unwrap();
-        let valid = std::fs::read(
-            other_home
-                .path()
-                .join(".pi-computer-use-input/release-debt.json"),
-        )
-        .unwrap();
+        let valid = std::fs::read(fixture_record(other_home.path())).unwrap();
         for bytes in [valid, b"{broken".to_vec()] {
             let (home, binding, journal) = journal_fixture();
-            let path = home.path().join(".pi-computer-use-input/release-debt.json");
+            let path = fixture_record(home.path());
             let input = Input::with_sink(RecordingSink::default());
             *input.journal.borrow_mut() = Some((journal, binding));
             let dest = path.clone();
@@ -3748,7 +3775,7 @@ mod tests {
     fn replaced_destination_refuses_focus_and_press() {
         {
             let (home, binding, journal) = journal_fixture();
-            let path = home.path().join(".pi-computer-use-input/release-debt.json");
+            let path = fixture_record(home.path());
             let sink = ChangingTarget {
                 inner: RecordingSink::default(),
                 path,
@@ -3762,7 +3789,7 @@ mod tests {
             assert!(input.sink.inner.events().is_empty());
         }
         let (home, binding, journal) = journal_fixture();
-        let path = home.path().join(".pi-computer-use-input/release-debt.json");
+        let path = fixture_record(home.path());
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         let state = Arc::clone(&input.state);
@@ -3844,11 +3871,15 @@ mod tests {
         let error = focus_with_journal(
             &state,
             || {
-                state.open_fresh_journal(home.path()).map(|journal| {
-                    let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
-                    *input.journal.borrow_mut() = Some((journal, binding));
-                    input
-                })
+                let mut journal = state.open_fresh_journal(home.path())?;
+                journal
+                    .select_server(&binding, &mut false)
+                    .map_err(journal_error)
+                    .map(|()| {
+                        let input = Input::with_state(RecordingSink::default(), Arc::clone(&state));
+                        *input.journal.borrow_mut() = Some((journal, binding));
+                        input
+                    })
             },
             None,
             || Ok(()),
@@ -3969,7 +4000,7 @@ mod tests {
         let mut held = Held::new(&input);
         held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37).unwrap();
         let dir = home.path().join(".pi-computer-use-input");
-        let record = dir.join("release-debt.json");
+        let record = fixture_record(home.path());
         let before: Value = serde_json::from_slice(&std::fs::read(&record).unwrap()).unwrap();
         assert_eq!(before["releases"][0]["ambiguous"], true);
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
@@ -4120,8 +4151,7 @@ mod tests {
             },
         );
         assert!(left[0].contains("delivery unknown"));
-        let bytes =
-            std::fs::read(home.path().join(".pi-computer-use-input/release-debt.json")).unwrap();
+        let bytes = std::fs::read(fixture_record(home.path())).unwrap();
         assert!(
             serde_json::from_slice::<Value>(&bytes).unwrap()["releases"][0]["ambiguous"]
                 .as_bool()
@@ -4225,7 +4255,7 @@ mod tests {
     fn journal_write_failure_refuses_press_without_posting() {
         let (home, binding, journal) = journal_fixture();
         // The destination cannot be replaced by rename. Staging and rename are real.
-        std::fs::create_dir(home.path().join(".pi-computer-use-input/release-debt.json")).unwrap();
+        std::fs::create_dir(fixture_record(home.path())).unwrap();
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
         let error = Held::new(&input)
