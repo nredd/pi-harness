@@ -38,7 +38,7 @@ let executable;
 
 beforeEach(({ onTestFinished }) => {
 	tmp = makeTestTempDir("mhc-", onTestFinished);
-	appPath = path.join(tmp, "pi-computer-use.app");
+	appPath = path.join(tmp, "fake-helper.app");
 	executable = path.join(appPath, "Contents", "MacOS", "bridge");
 });
 
@@ -65,6 +65,8 @@ function installExecutable() {
  */
 async function load({ external, fake, spawn }) {
 	vi.resetModules();
+	// Keep the guarded app and the explicit app identical even when no spawn mock opts into LIVE.
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
 	vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
 	if (external) vi.stubEnv("PI_CU_SOCKET_PATH", fake.socketPath);
 	else vi.stubEnv("PI_CU_SOCKET_PATH", undefined);
@@ -89,7 +91,9 @@ async function load({ external, fake, spawn }) {
 			return { ...patched, default: patched };
 		});
 	}
-	return await import("../src/platform/macos/helper.ts");
+	const helper = await import("../src/platform/macos/helper.ts");
+	assert.equal(helper.HELPER_APP_EXECUTABLE_PATH, executable);
+	return helper;
 }
 
 async function fakeOn({ protocol = 8, ...options } = {}) {
@@ -98,6 +102,7 @@ async function fakeOn({ protocol = 8, ...options } = {}) {
 		socketPath,
 		protocolVersion: protocol,
 		...options,
+		// Managed effect connections also require the mapped executable identity.
 		diagnostics: { buildIdentity: matchingBuild, ...options.diagnostics },
 	});
 	cleanups.push(async () => {
@@ -484,7 +489,8 @@ describe("daemon availability", () => {
 	test(
 		"restart shuts the daemon down, waits and reconnects; failure to come back throws",
 		async () => {
-			const fake = await fakeOn();
+			installExecutable();
+			const fake = await fakeOn({ diagnostics: { executablePath: executable, executableId: statExecutableId() } });
 			const { MacosHelperClient, HELPER_APP_PATH } = await load({ external: false, fake, spawn: createFakeSpawn({}) });
 			const client = new MacosHelperClient();
 			fake.relaunchAfterExit();
@@ -511,7 +517,11 @@ describe("daemon availability", () => {
 	test(
 		"restart ignores a failing shutdown and reconnects to the surviving daemon",
 		async () => {
-			const fake = await fakeOn({ handlers: { shutdown: fail("cannot stop", "internal_error") } });
+			installExecutable();
+			const fake = await fakeOn({
+				diagnostics: { executablePath: executable, executableId: statExecutableId() },
+				handlers: { shutdown: fail("cannot stop", "internal_error") },
+			});
 			const { MacosHelperClient } = await load({ external: false, fake });
 			await new MacosHelperClient().restart();
 			assert.deepEqual(
@@ -621,12 +631,12 @@ test.each([8, 6])("external daemon from another executable with protocol %s is n
 	assert.deepEqual(spawn.calls, []);
 });
 
-describe("ensureProtocol", () => {
-	function statExecutableId(filePath = executable) {
-		const stats = statSync(filePath, { bigint: true });
-		return `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
-	}
+function statExecutableId(filePath = executable) {
+	const stats = statSync(filePath, { bigint: true });
+	return `${BigInt.asUintN(64, stats.dev)}:${BigInt.asUintN(64, stats.ino)}`;
+}
 
+describe("ensureProtocol", () => {
 	async function protocolRig({ diagnostics = {}, install = true } = {}) {
 		if (install) installExecutable();
 		const defaultId = install ? { executableId: statExecutableId() } : {};

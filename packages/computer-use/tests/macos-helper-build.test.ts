@@ -134,7 +134,10 @@ async function rig(
 		throw new Error("Unexpected helper process launch");
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original<object>()), spawn }));
-	const { macosHelper, macosActivityGlow } = await import("../src/platform/macos/helper.ts");
+	const { macosHelper, macosActivityGlow, HELPER_APP_EXECUTABLE_PATH } = await import(
+		"../src/platform/macos/helper.ts"
+	);
+	assert.equal(HELPER_APP_EXECUTABLE_PATH, executable);
 	onTestFinished(() => macosActivityGlow.close());
 	return {
 		client: macosHelper,
@@ -184,6 +187,69 @@ test.each(["directory", "socket"])("a symlinked %s override still refuses a stal
 });
 
 const managedSocket = (home: string) => path.join(home, "Library", "Caches", "pi-computer-use", "bridge.sock");
+
+test.each(["captureDisplay", "desktopInput", "glow"])(
+	"refuses a replaced managed executable before %s",
+	async (cmd) => {
+		const { client, glow, fake, commands } = await rig(current);
+		await client.ensureProtocol();
+		fake.diagnostics.executableId = "0:1";
+		const before = commands().length;
+		await assert.rejects(cmd === "glow" ? glow.setActive(true) : client.command(cmd), { code: "helper_mismatch" });
+		assert.deepEqual(commands().slice(before), ["diagnostics"]);
+	},
+);
+
+test("aborting during resident verification never sends the command after verification completes", async () => {
+	const { client, commands } = await rig(current);
+	await client.ensureProtocol();
+	let release!: () => void;
+	let entered!: () => void;
+	const checking = new Promise<void>((resolve) => {
+		entered = resolve;
+	});
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const verified = vi.spyOn(client, "verifyResident").mockImplementation(async () => {
+		entered();
+		await gate;
+	});
+	const controller = new AbortController();
+	const pending = client.command("captureDisplay", {}, { signal: controller.signal });
+	await checking;
+	controller.abort();
+	await assert.rejects(pending, /aborted/);
+	const before = commands().slice();
+	release();
+	await verified.mock.results[0]?.value;
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(commands(), before);
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
+test("refuses keyboard commands when the managed helper has no uptime clock", async () => {
+	const { client, fake, commands } = await rig(current);
+	await client.ensureProtocol();
+	fake.diagnostics.uptimeMs = undefined;
+	await assert.rejects(client.command("desktopInput"), { code: "helper_protocol" });
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
+test("restart propagates a managed executable mismatch without sending shutdown", async () => {
+	const { client, fake, commands } = await rig(current);
+	fake.diagnostics.executableId = "0:1";
+	await assert.rejects(client.restart(), { code: "helper_mismatch" });
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
+test("external connections remain exempt from installed executable checks", async () => {
+	const { client, glow, fake, commands } = await rig(older, { external: true, installed: false });
+	fake.script("desktopInput", ok({}));
+	await client.command("desktopInput");
+	await glow.setActive(true);
+	assert.deepEqual(commands(), ["diagnostics", "diagnostics", "desktopInput", "diagnostics", "setActivityGlow"]);
+});
 
 test("a default socket pathname that links to the override is managed", async () => {
 	const { client, glow, home, fake, commands } = await rig(current, { external: true });
@@ -388,7 +454,7 @@ test.each([
 	async (caller, retry) => {
 		const setup = caller === "ensureInstalled setup";
 		const { client, fake, connect, spawn } = await rig(current, { installed: !setup });
-		fake.script("diagnostics", [silent(), ok({ protocolVersion: 8, pid: 0, buildIdentity: current })]);
+		fake.script("diagnostics", [silent(), ok({ ...fake.diagnostics })]);
 		if (retry === "absent")
 			connect.afterConnect = () => {
 				connect.failWith = "ENOENT";
@@ -432,7 +498,7 @@ test.each([
 	"a healthy resident whose diagnostics take %i ms is used, not launched or reinstalled (installed: %s)",
 	async (ms, installed) => {
 		const { client, fake, spawn, commands } = await rig(current, { installed });
-		fake.script("diagnostics", slow(ms, ok({ protocolVersion: 8, pid: 0, buildIdentity: current })));
+		fake.script("diagnostics", slow(ms, ok({ ...fake.diagnostics })));
 		const launch = vi.spyOn(client, "launchDaemon");
 		if (installed) assert.deepEqual(await client.command("listApps"), []);
 		else await client.ensureInstalled();

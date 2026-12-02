@@ -10,6 +10,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
+- Check the installed macOS executable identity on every managed effect connection, including whole-desktop commands and the activity glow. Same-inode overwrites remain undetected (#1429).
 - Validate respawned Linux helpers with static compatibility metadata without waiting for desktop diagnostics (#1455).
 - Keep headless tests from launching the macOS helper, skip ScreenCaptureKit after a denied Screen Recording preflight, and report the preflight grant as `screenRecording` in both permission replies (#1532).
 - On macOS and Windows, a command whose reply is lost after the write rejects with `reply_lost`, as on Linux, instead of a plain error: on macOS a timeout, abort, disconnect, malformed or non-object reply, or socket error such as `ECONNRESET` after the command line was written (the original error is `cause`, e.g. `helper_timeout`, `helper_disconnected` or `helper_malformed`); on Windows an abort or a helper exit (`cause.code` `helper_disconnected`). A macOS `act` or `actBatch` or a Windows `act` that loses its reply now stops `act_ui` as `unknown` with `stoppedAt`, the completed prefix and the do-not-replay text, instead of failing the call. A failure before the write (the macOS build probe, an abort before a Windows send), a `diagnostics` command (still `helper_timeout` for the resident probe retry) and a proven write error (`EPIPE` on the write) stay as they were. Code that matched `helper_disconnected` on `error.code` must read `error.cause.code` (#1379).
