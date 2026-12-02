@@ -684,22 +684,8 @@ export class UsageService {
 					// Follow only later owners, never older reads: the dependency graph
 					// is acyclic. The caller's total wait is bounded across supersessions.
 					const newer = this.inFlight.get(provider);
-					const latest = newer ? await newer.read : this.cache.get(provider);
-					const freshEnough = (snapshot: UsageSnapshot | undefined): snapshot is UsageSnapshot =>
-						snapshot !== undefined &&
-						isFreshReading(snapshot, this.transport.now()) &&
-						(this.readOrder.get(snapshot) as number) >= order;
-					if (freshEnough(latest)) return latest;
-					// This caller can use its exact live result, but must not overwrite
-					// the newer owner's cache or clear the newer failure's backoff.
-					if (freshEnough(outcome.snapshot)) return outcome.snapshot;
-					if (latest) return latest;
-					return errorSnapshot(
-						provider,
-						"error",
-						this.transport.now(),
-						"Usage request was superseded by a newer read.",
-					);
+					// Selection belongs to each caller; this shared promise only follows ownership.
+					return (newer ? await newer.read : this.cache.get(provider)) ?? outcome.snapshot;
 				}
 				if (outcome.snapshot.status === "available" && !isFreshReading(outcome.snapshot, this.transport.now())) {
 					// The fetch resolved after the reading's elapsed budget: keep the data, never as available.
