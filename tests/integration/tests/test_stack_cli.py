@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -384,6 +385,83 @@ def test_store_cached_removes_temp_file_on_failure(tmp_path: Path, monkeypatch: 
     with pytest.raises(StackCliError, match="Cannot store cached snapshot"):
         stack_cli._store_cached(raw, pin, env)
     assert list((tmp_path / "cache").iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("payload", "exit_code", "expected"),
+    [
+        (
+            '{"vulnerabilities": {}, "metadata": {"vulnerabilities": '
+            '{"moderate": 0, "high": 0, "critical": 0}}}',
+            0,
+            0,
+        ),
+        (
+            '{"vulnerabilities": {"example": {"severity": "high"}}, "metadata": '
+            '{"vulnerabilities": {"moderate": 0, "high": 1, "critical": 0}}}',
+            1,
+            1,
+        ),
+        ("not-json-secret", 1, 3),
+        ('{"error": "secret"}', 1, 3),
+        (
+            '{"vulnerabilities": [], "metadata": {"vulnerabilities": '
+            '{"moderate": 0, "high": 0, "critical": 0}}}',
+            0,
+            3,
+        ),
+        (
+            '{"vulnerabilities": {"BAD NAME": {"severity": "high"}}, "metadata": '
+            '{"vulnerabilities": {"moderate": 0, "high": 1, "critical": 0}}}',
+            1,
+            3,
+        ),
+        (
+            '{"vulnerabilities": {}, "metadata": {"vulnerabilities": '
+            '{"moderate": 0, "high": 0, "critical": 0}}}',
+            1,
+            3,
+        ),
+    ],
+)
+def test_audit_fake_npm(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], payload: str, exit_code: int, expected: int
+) -> None:
+    """Run an audit without modifying the prefix or leaking npm diagnostics."""
+    prefix = tmp_path / "agent" / "npm"
+    prefix.mkdir(parents=True)
+    (prefix / "package-lock.json").write_text("{}")
+    npm = tmp_path / "npm"
+    args_file = tmp_path / "args.json"
+    npm.write_text(
+        "#!/usr/bin/python3\nimport json, sys\nfrom pathlib import Path\n"
+        f"Path({str(args_file)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        f"print({payload!r})\nsys.exit({exit_code})\n"
+    )
+    npm.chmod(0o755)
+    before = {p.name: p.read_bytes() for p in prefix.iterdir()}
+    result = main(["audit", "--agent-dir", str(prefix.parent)], os.environ | {"PATH": str(tmp_path)})
+    output = capsys.readouterr()
+    assert result == expected
+    assert "secret" not in output.out + output.err
+    assert {p.name: p.read_bytes() for p in prefix.iterdir()} == before
+    assert json.loads(args_file.read_text()) == [
+        "audit",
+        "--json",
+        "--audit-level=moderate",
+        "--prefix",
+        str(prefix),
+    ]
+
+
+def test_audit_missing_lock_and_npm(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Missing lock or executable is advisory failure, not a repair."""
+    prefix = tmp_path / "npm"
+    prefix.mkdir()
+    assert main(["audit", "--agent-dir", str(tmp_path)], {"PATH": ""}) == 3
+    (prefix / "package-lock.json").write_text("{}")
+    assert main(["audit", "--agent-dir", str(tmp_path)], {"PATH": ""}) == 3
+    assert "fix" not in capsys.readouterr().out
 
 
 SENTINEL = "SENTINEL-d34db33f-do-not-echo"

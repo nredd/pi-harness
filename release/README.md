@@ -34,6 +34,14 @@ may instead use an explicit allowlist naming only the preset, such as `["pi-pres
 `pi-stack` and `pi-stack-install --packages-only` (#1514) never write `settings.json` or
 `subagents.json`; the full installer manages them.
 
+## Advisory npm audit
+
+`pi-stack audit [--agent-dir DIR]` checks the installed agent npm lock without repairing or
+modifying the prefix. It exits 0 when clean, 1 for moderate or higher findings, 3 when the
+audit cannot run, and 2 for invalid usage. Remediate findings by refreshing the runtime lock
+in this repository and promoting a new stack, never by running a local `npm audit fix`: local
+repairs change the attested runtime bytes.
+
 ## Enterprise manifest
 
 `pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict; contents that must not be committed raw, such as invalid UTF-8 or a BOM, are `bytes_hex` and written at test time) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. The TypeScript tests share one loader and layout helper, `@nredd/pi-test-lib/enterprise-corpus`. Both CLI surfaces use this validator.
