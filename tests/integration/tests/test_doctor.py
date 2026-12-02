@@ -1040,6 +1040,31 @@ def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.Monkey
     )
 
 
+@pytest.mark.parametrize("member", ["manifest.json", "package-lock.json"])
+def test_dev_bundle_metadata_fifo_fails_without_blocking(tmp_path: Path, member: str) -> None:
+    """A FIFO in either metadata position fails promptly instead of blocking the doctor."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    (root / member).unlink()
+    os.mkfifo(root / member)
+    script = (
+        "from pi_release.doctor import check_owned_integrity; import pathlib,sys; "
+        "p=pathlib.Path(sys.argv[1]); print(check_owned_integrity(p, {'packages':[sys.argv[2]]}, None, dev_bundle=True).status)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path), str(package)],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=True,
+    )
+    assert result.stdout.strip() == "fail"
+
+
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
     """An unresolvable tilde is reported as a check failure, not an unexpected exception."""
     settings = {"packages": ["~pi_doctor_nonexistent_nredd_user/node_modules/@nredd/pi-preset"]}

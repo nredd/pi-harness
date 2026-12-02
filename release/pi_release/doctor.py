@@ -184,7 +184,7 @@ def _bundle_root(root: Path):
         os.close(fd)
 
 
-def _bundle_read(root: Path, root_fd: int, path: Path) -> bytes:
+def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None) -> bytes:
     """Read a regular bundle member by walking no-follow directory descriptors."""
     _bundle_path(root, path)
     try:
@@ -200,7 +200,9 @@ def _bundle_read(root: Path, root_fd: int, path: Path) -> bytes:
             try:
                 _require(stat.S_ISREG(os.fstat(child).st_mode), "dev bundle member is not regular")
                 with os.fdopen(child, "rb", closefd=False) as stream:
-                    return stream.read()
+                    data = stream.read() if limit is None else stream.read(limit + 1)
+                _require(limit is None or len(data) <= limit, "dev bundle member too large")
+                return data
             finally:
                 os.close(child)
         finally:
@@ -237,15 +239,21 @@ def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
         return _inspect_dev_package(root, root_fd, path, name)
 
 
+def _bundle_json(root: Path, root_fd: int, path: Path) -> dict[str, Any]:
+    """Read a bounded JSON object from an already held bundle directory."""
+    try:
+        value = json.loads(_bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise _Finding("dev bundle JSON invalid") from exc
+    _require(isinstance(value, dict), "dev bundle JSON invalid")
+    return value
+
+
 def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _DevPackage:
     """Validate a selected package using its held bundle directory."""
-    try:
-        package = json.loads(_bundle_read(root, root_fd, path / "package.json"))
-    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
-        raise _Finding("dev package manifest invalid") from exc
-    _require(isinstance(package, dict), "dev package manifest invalid")
-    bundle = _read_json_object(_bundle_path(root, root / "manifest.json"), "dev bundle manifest")
-    lock = _read_json_object(_bundle_path(root, root / "package-lock.json"), "dev bundle lockfile")
+    package = _bundle_json(root, root_fd, path / "package.json")
+    bundle = _bundle_json(root, root_fd, root / "manifest.json")
+    lock = _bundle_json(root, root_fd, root / "package-lock.json")
     entries = lock.get("packages")
     packages = bundle.get("packages")
     version = package.get("version")
