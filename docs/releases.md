@@ -303,7 +303,7 @@ or more segments. Requirements check both the source workspace and packed tarbal
 4. Watch the `Publish` workflow. It runs `verify -> attest -> publish -> release`, serially per tag with no
    cancellation. Never publish locally or rebuild an accepted tarball.
 5. Promote the reviewed stack snapshot only after pi-harness CI's `stack` job is green for the candidate package set in `release/stacks/personal.json` and matching core Gitlink release. Promotion verifies each owned npm source's registry integrity, signature and SLSA provenance; an owner-bootstrapped package without provenance cannot be promoted.
-   Adoption is the consumer pinning the promoted `stack/<sha>`; activation is the consumer's own step. npm publication alone is not a promotion gate.
+   Adoption is the consumer (the consumer of a promoted stack, e.g. the machine owner's own setup) pinning the promoted `stack/<sha>`; activation is the consumer's own step. npm publication alone is not a promotion gate.
 
 `verify` refuses unknown packages, tag/version skew, tags not at the checkout commit, commits outside
 `origin/main`, and versions already present on npm. It installs with `npm ci --ignore-scripts`, runs

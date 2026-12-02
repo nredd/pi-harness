@@ -225,8 +225,9 @@ make help                    # every target
 - `promote-stack.yml` attests a gated `main` commit as `stack/<sha>`:
   [stack promotion](#stack-promotion). Anyone installs one with a single `uvx` command:
   [install](docs/install.md)
-- Adoption is the consumer pinning the promoted `stack/<sha>`; activation is the consumer's own
-  step, and the consumer verifies its own activation. Nothing here reads a machine's home, Brewfile or chezmoi source
+- Adoption is the consumer (the consumer of a promoted stack, e.g. the machine owner's own setup)
+  pinning the promoted `stack/<sha>`; activation is the consumer's own step, and the consumer is
+  responsible for verifying its own activation. Nothing here reads a machine's home, Brewfile or chezmoi source
 
 ### Required checks
 
