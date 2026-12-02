@@ -20,6 +20,10 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+## Enterprise manifest
+
+`pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. CLI and doctor wiring are separate (#1518).
+
 ## Development bundles
 
 From an initialized checkout with `make install-owned` completed:

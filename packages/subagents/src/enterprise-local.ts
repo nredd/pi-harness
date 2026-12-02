@@ -6,13 +6,16 @@
  * at `<agentDir>/enterprise.local.json`; it is never read from a project.
  */
 
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { errorMessage } from "./error-message.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 
 const MANIFEST_VERSION = 1;
 const MANIFEST_NAME = "enterprise.local.json";
+// Open without following a symlink and judge the opened file, matching `pi_release.enterprise_local`.
+// O_NONBLOCK keeps a FIFO from stalling the open. Windows lacks both constants; `undefined | x` is `x`.
+const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
 export interface EnterpriseLocalManifest {
 	version: number;
@@ -32,15 +35,28 @@ export function enterpriseLocalPath(homeDir?: string): string {
  */
 export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalManifest | undefined {
 	const path = enterpriseLocalPath(homeDir);
-	if (!existsSync(path)) return undefined;
-
 	try {
-		const mode = statSync(path).mode & 0o777;
-		if ((mode & 0o077) !== 0) {
-			console.warn(`[pi-subagents] Ignoring ${path}: permissions must not grant group or other access.`);
-			return undefined;
+		const fd = openSync(path, OPEN_FLAGS);
+		let text: string;
+		try {
+			const info = fstatSync(fd);
+			if (!info.isFile()) throw new Error("must be a regular file");
+			const mode = info.mode & 0o777;
+			if ((mode & 0o077) !== 0) {
+				console.warn(`[pi-subagents] Ignoring ${path}: permissions must not grant group or other access.`);
+				return undefined;
+			}
+			text = readFileSync(fd, "utf-8");
+		} finally {
+			closeSync(fd);
 		}
-		const raw: unknown = JSON.parse(readFileSync(path, "utf-8"));
+		let raw: unknown;
+		try {
+			raw = JSON.parse(text);
+		} catch {
+			// V8's SyntaxError message quotes a slice of the input: never forward it.
+			throw new Error("not valid JSON");
+		}
 		if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 			throw new Error("expected a JSON object");
 		}
@@ -63,6 +79,7 @@ export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalMa
 		}
 		return manifest as unknown as EnterpriseLocalManifest;
 	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
 		const reason = errorMessage(error);
 		console.warn(`[pi-subagents] Ignoring invalid ${path}: ${reason}`);
 		return undefined;

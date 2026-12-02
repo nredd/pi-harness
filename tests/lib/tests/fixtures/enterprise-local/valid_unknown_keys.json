@@ -1,0 +1,1 @@
+{ "version": 1, "future": { "anything": [1, 2, 3] }, "subagents": { "modelAliases": { "fast": ["example-provider/example-model"] } } }
