@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { writeFile as asyncWriteFile } from "node:fs/promises";
 import { join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -9,7 +9,6 @@ import { dedupCalls, opaqueId } from "../../src/stats/load.ts";
 import {
 	decodeShard,
 	encodeShard,
-	eventId,
 	exportStats,
 	importStats,
 	loadCombined,
@@ -278,7 +277,7 @@ it("prunes superseded active generations, ignores unrelated files and retains la
 	const ref = before.shards[0];
 	if (!ref) throw new Error("Missing reference");
 	writeFileSync(join(first.snapshotDir, "unrelated.txt"), "keep");
-	const stale = `2025-01-${"a".repeat(64)}.json`;
+	const stale = `2025-01-${"a".repeat(64)}.json.gz`;
 	writeFileSync(join(first.snapshotDir, stale), "{}");
 	sessionFile(path, {
 		startMs: now,
@@ -306,19 +305,8 @@ it("prunes superseded active generations, ignores unrelated files and retains la
 	expect((await readGlobal(viewer)).machines).toEqual(cached.machines);
 });
 
-it("rejects noncanonical legacy bytes and duplicate quota rows without weakening old schemas", () => {
+it("rejects duplicate quota rows in one shard", () => {
 	const { snapshot, shard } = fixture();
-	const legacy = {
-		...shard,
-		version: 2,
-		events: shard.events.map((event) => {
-			const e = { ...event, entryId: event.entryId?.padEnd(64, "0") ?? null };
-			return { ...e, id: eventId(e, 2) };
-		}),
-	};
-	expect(() =>
-		decodeShard(Buffer.from(JSON.stringify(legacy, null, 1)), { ...snapshot.manifest, version: 2 }, shard.month),
-	).toThrow("Noncanonical shard JSON");
 	const quota = {
 		harness: "codex",
 		provider: "physical",
@@ -435,39 +423,4 @@ it("accepts independently compressed canonical JSON and authenticates cached pro
 		writeFileSync(cachePath, JSON.stringify(changed));
 		expect((await readGlobal(viewer)).problems).toEqual(["Unreadable global cache"]);
 	}
-});
-
-it("authenticates legacy cached shard bytes without requiring a v3 wire array", async () => {
-	const root = makeTestTempDir("stats-v2-cache-", onTestFinished);
-	const { snapshot, shard } = fixture();
-	const legacy = {
-		...shard,
-		version: 2,
-		events: shard.events.map((event) => {
-			const e = { ...event, entryId: event.entryId?.padEnd(64, "0") ?? null };
-			return { ...e, id: eventId(e, 2) };
-		}),
-	};
-	const text = JSON.stringify(legacy);
-	const sha256 = opaqueId(text);
-	const manifest = {
-		...snapshot.manifest,
-		version: 2,
-		shards: [{ month: shard.month, file: `${shard.month}-${sha256}.json`, sha256, bytes: Buffer.byteLength(text) }],
-	};
-	const doc = {
-		version: 2,
-		importedAt: ms,
-		machines: { [identity.machineId]: { manifest, shards: [legacy] } },
-		problems: [],
-	};
-	const path = join(root, "pi-session-kit", "stats-global.json");
-	mkdirSync(join(root, "pi-session-kit"));
-	writeFileSync(path, JSON.stringify(doc));
-	expect((await readGlobal(root)).problems).toEqual([]);
-	const session = legacy.sessions[0];
-	if (!session) throw new Error("Missing session");
-	session.endMs++;
-	writeFileSync(path, JSON.stringify(doc));
-	expect((await readGlobal(root)).problems).toEqual(["Unreadable global cache"]);
 });

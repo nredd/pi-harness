@@ -373,6 +373,7 @@ describe("loadUsage", () => {
 			diagnostics: [],
 			errors: 0,
 			badLines: 0,
+			observed: [],
 		});
 		sessionFile(join(root, "a.jsonl"), { startMs: at("2026-10-01"), lines: [opus("2026-10-01", 1, 1)] });
 		writeFileSync(join(dir, "file"), "");
