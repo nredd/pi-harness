@@ -9,7 +9,9 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path
 from typing import Any
@@ -190,6 +192,44 @@ def toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Toolchain:
     tools = Toolchain(tmp_path / "checkout")
     monkeypatch.setattr(subprocess, "check_output", tools)
     return tools
+
+
+def test_doctor_cli_consumes_producer_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
+    """Run the CLI against the actual output of the bundle producer."""
+    output = tmp_path / "bundle"
+    bundle = build_bundle(toolchain.root, output)
+    name = "@nredd/pi-preset"
+    (output / "package.json").write_text(
+        json.dumps({"private": True, "dependencies": {name: f"file:{bundle.packages[name].tarball}"}})
+    )
+    npm = shutil.which("npm")
+    assert npm is not None
+    subprocess.run(
+        [npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
+        cwd=output,
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "settings.json").write_text(json.dumps({"packages": [str(output / "node_modules" / name)]}))
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from pi_release.doctor import main; raise SystemExit(main())",
+            "--agent-dir",
+            str(agent),
+            "--dev-bundle",
+            "--json",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    rows = {row["name"]: row["status"] for row in json.loads(result.stdout)["checks"]}
+    assert rows["owned-integrity"] == "warn"
 
 
 def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
