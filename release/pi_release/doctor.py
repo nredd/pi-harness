@@ -2,12 +2,13 @@
 
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
 verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
-`@nredd/pi-subscription-router` config and startup-order checks) without touching credentials,
-network resources, or dotfiles-specific state. This doctor is POSIX-only.
+`@nredd/pi-subscription-router` config and startup-order checks, and memory-pins) without touching
+credentials, network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1505
 - https://github.com/nredd/pi-harness/issues/1519
+- https://github.com/nredd/pi-harness/issues/1520
 """
 
 from __future__ import annotations
@@ -754,7 +755,15 @@ def check_tier_runtime(
 
 
 def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
-    """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does."""
+    """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does.
+
+    Parameters:
+        agent_dir (Path): default Pi agent directory.
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        Path: selected deferred-tools config path.
+    """
     override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
     if override:
         return Path(override)
@@ -768,13 +777,23 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
         if configured == "~" or configured.startswith("~/"):
             configured = str(Path.home()) + configured[1:]
         elif configured.startswith("file://"):
+            # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
             configured = unquote(urlparse(configured).path)
         return Path(configured) / "deferred-tools.json"
     return agent_dir / "deferred-tools.json"
 
 
 def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping[str, str]) -> CheckResult:
-    """Verify the static deferred-tool invariants for selected memory and engine packages."""
+    """Verify the static deferred-tool invariants for selected memory and engine packages.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed settings.
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        CheckResult: `skip`, `fail`, or `pass`; `verified` counts pinned memory tools.
+    """
     packages = settings.get("packages", [])
     if not isinstance(packages, list):
         return CheckResult(MEMORY_PINS, "skip", "packages are not an array")
@@ -791,10 +810,12 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
         fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
         try:
             _require(stat.S_ISREG(os.fstat(fd).st_mode), "deferred-tools.json is not a regular file")
-            with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
-                cfg = json.load(stream)
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read(MANIFEST_MAX_BYTES + 1)
         finally:
             os.close(fd)
+        _require(len(content) <= MANIFEST_MAX_BYTES, "deferred-tools.json exceeds size limit")
+        cfg = json.loads(content.decode("utf-8"))
         _require(isinstance(cfg, dict), "deferred-tools.json must be a JSON object")
         _require(cfg.get("promotionLifetime") == "session", "`promotionLifetime` must be session")
         for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
@@ -838,7 +859,8 @@ def run_doctor(
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
             `tier-runtime` is required only when effective agent models reference a tier;
-            a skip remains legal.
+            `memory-pins` is required only when both memory and the deferred engine are selected.
+            Their skips remain legal.
             Nothing else is guaranteed: `router-startup` stays conditional.
 
     Returns:
@@ -921,7 +943,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "--strict",
         action="store_true",
         help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
-        "owned package, subagents.json or tier); require tier-runtime for agent model tiers",
+        "owned package, subagents.json or tier); require tier-runtime for agent model tiers and "
+        "memory-pins when memory and the deferred engine are selected",
     )
     args = parser.parse_args(argv)
 

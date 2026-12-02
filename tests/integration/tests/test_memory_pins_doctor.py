@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from pi_release.doctor import run_doctor
+from pi_release.doctor import MANIFEST_MAX_BYTES, run_doctor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -92,6 +92,22 @@ def test_config_paths(tmp_path: Path) -> None:
     assert result(agent, {"PI_CONFIG_DIR": str(root)}) == "fail"
     assert result(agent, {"PI_CODING_AGENT_DIR": str(agent)}) == "pass"
     assert result(agent, {"PI_CODING_AGENT_DIR": agent.as_uri()}) == "pass"
+
+
+@pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
+def test_invalid_utf8_fails(tmp_path: Path, bytes_hex: str) -> None:
+    """Invalid UTF-8 is reported as a failed check."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    (tmp_path / "deferred-tools.json").write_bytes(bytes.fromhex(bytes_hex))
+    assert result(tmp_path, {}) == "fail"
+
+
+def test_oversized_config_fails(tmp_path: Path) -> None:
+    """A valid JSON object exceeding the byte cap fails."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    raw = json.dumps(valid()).encode()
+    (tmp_path / "deferred-tools.json").write_bytes(raw + b" " * (MANIFEST_MAX_BYTES + 1 - len(raw)))
+    assert result(tmp_path, {}) == "fail"
 
 
 def test_fifo_config_fails_promptly(tmp_path: Path) -> None:
