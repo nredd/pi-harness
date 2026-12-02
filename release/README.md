@@ -151,7 +151,8 @@ world-readable files fail closed.
   and no `--pin`, local bundle paths are also allowed: the package must remain within the bundle, have
   a valid manifest record and matching lockfile version, and match the name and version inside its
   SHA-512-checked bundle tarball. Dev paths are unattested and return `warn`, not verified integrity;
-  mixing dev and npm owned sources fails. A supplied `--pin` always rejects local owned paths.
+  exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
+  always rejects local owned paths.
   Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,

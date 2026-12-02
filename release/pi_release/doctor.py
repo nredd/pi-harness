@@ -170,7 +170,15 @@ def _bundle_path(root: Path, path: Path) -> Path:
         raise _Finding("dev bundle path unavailable") from exc
 
 
-def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
+@dataclass(frozen=True)
+class _DevPackage:
+    """An unattested bundle package whose archive identity was checked."""
+
+    name: str
+    version: str
+
+
+def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
     """Validate an unattested bundle package path against its manifest and lockfile."""
     if PACKAGE_SOURCE_SCHEME.match(source):
         return None
@@ -223,7 +231,7 @@ def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
         isinstance(installed, dict) and installed.get("version") == version,
         f"dev package version differs for {_label(name)}",
     )
-    return _OwnedPin(name, version)
+    return _DevPackage(name, version)
 
 
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: bool = False) -> bool:
@@ -395,9 +403,10 @@ def check_owned_integrity(
         packages = settings.get("packages", [])
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected, dev_count = _owned_package_pins(agent_dir, packages, dev_bundle and not pin_supplied)
+        selected, dev_count = _owned_package_pins(
+            agent_dir, packages, dev_bundle and not pin_supplied and owned_evidence is None
+        )
         if dev_count:
-            _require(not selected, "cannot mix dev packages with npm owned pins")
             return CheckResult(OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)")
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")

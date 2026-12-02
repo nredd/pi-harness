@@ -1017,7 +1017,15 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     outside.rename(package)
     assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]})
     mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
-    assert check_owned_integrity(tmp_path, mixed, None).status == "fail"
+    assert check_owned_integrity(tmp_path, mixed, None, dev_bundle=True).status == "warn"
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    write_json(tmp_path / "subagents.json", {"modelTiers": {"default": ["router/default"]}})
+    settings = {"packages": [source], "defaultProvider": "router", "defaultModel": "default"}
+    assert check_router_startup(tmp_path, settings, dev_bundle=True).status == "pass"
+    assert check_model_tiers(tmp_path, settings, dev_bundle=True).status == "pass"
     write_json(bundle, {"packages": {}})
     assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
     assert not doctor._router_installed(tmp_path, {"packages": [source]})
