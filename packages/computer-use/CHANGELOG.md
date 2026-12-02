@@ -14,6 +14,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
+- On macOS, report ambiguous non-web `AXValue` write errors as `unknown` without retrying; retry only errors proving non-delivery. A direct native `actBatch` may acquire its outer input lock before a refused `setText` step (#1420).
 - Check the installed macOS executable identity on every managed effect connection, including whole-desktop commands and the activity glow. Same-inode overwrites remain undetected (#1429).
 - Validate respawned Linux helpers with static compatibility metadata without waiting for desktop diagnostics (#1455).
 - Keep headless tests from launching the macOS helper, skip ScreenCaptureKit after a denied Screen Recording preflight, and report the preflight grant as `screenRecording` in both permission replies (#1532).
