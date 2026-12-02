@@ -244,19 +244,73 @@ test("architect preloads the vocabulary with read-only and web tool grants", () 
 	]);
 });
 
-test("ported review and agent policies remain explicit", () => {
-	const review = readText("skills/code-review/SKILL.md");
-	for (const phrase of [
-		"Never pass a truncated tool result",
-		"Binary/submodule/unsupported changes",
-		"only the critic receipt is invalid",
-		"record axis, mode, both bases, HEAD, manifest digest, identity and model",
-	]) {
-		assert.ok(review.includes(phrase), `missing review policy: ${phrase}`);
+test("ported dotfiles shipping and agent policies remain explicit", () => {
+	const pins: Record<string, string[]> = {
+		"skills/code-review/SKILL.md": [
+			"Never pass a truncated tool result",
+			"Binary/submodule/unsupported changes",
+			"accept transcript paths from agent-written prose",
+			"one bounded read-only Scout first",
+			"Copy relevant source at the pinned commits",
+			"Labels `diff`, `commits`, `head-file`, `context` and `inventory` are reserved",
+			"tool-free, with a normal stop",
+			"**Critic bundles:**",
+			"never remove the transcript anchor or another caller's bundle. Report any cleanup failure.",
+			"only when each yields an identifiable transcript handle",
+			"record axis, mode, both bases, HEAD, manifest digest, identity and model",
+			"never an abbreviation",
+			"Do not aggregate an incomplete report as a pass.",
+			"**Retry rule.** Axis retry:",
+			"Critic-only retry:",
+			"only the critic receipt is invalid",
+			"never reused as receipts",
+			"disposition ledger separate, keyed by invariant, scenario and HEAD",
+		],
+		"skills/get-it-merged/SKILL.md": [
+			"Tools no longer available: monitor_start",
+			"Corrective-mode receipts never admit a merge",
+			"apply the `code-review` step 5 retry rule",
+			"Only then adjudicate all three reports together in the parent ledger",
+			"Treat a required merge queue as deferred admission",
+			"read back each linked issue and apply the `Tracker owner` rule",
+			"Corrective-only reports can authorize fixes, never admission",
+		],
+		"skills/ship-issue/SKILL.md": [
+			"Own implementation through tested push",
+			"Existing public fixture seams and low-risk reversible fixture choices are approved",
+			"invariants and adversarial-cases note before safety implementation",
+			"Turn each critic scenario into a failing test",
+			"Mutation-check the tests",
+			"Self-review before dispatching reviewers",
+			"Before committing each green step, run the repo's full gate",
+			"Leave the worktree clean at that pushed HEAD before entering step 7",
+			"Reconcile every axis and critic transcript deterministically",
+			"return the PR URL, original base, final SHA",
+			"Never run `git worktree remove` or\n  `git branch -D` by hand",
+			"close only with evidence per the `Tracker owner` rule",
+		],
+		"agents/architect.md": [
+			"no edit, write, shell or agent tools",
+			"replace-don't-layer",
+			"(a few hundred commits)",
+			"Trace it in code, not from file names.",
+			"No change case, no candidate",
+			"error modes, ordering, partial failure, concurrency",
+			"which shallow tests get replaced by tests at the new interface",
+			"Sequencing: 2-4 steps",
+			'numbered so the caller can say "grill 3"',
+			"Would not change:` with reasons such as passing the deletion test",
+			"what it unblocks or makes cheaper among the others",
+			"one on why the current shape holds",
+			"never ask what a grep would answer",
+			"Offer an ADR only for a load-bearing rejection.",
+		],
+		"agents/general-purpose.md": ["Use subagents for analysis or implementation."],
+	};
+	for (const [path, phrases] of Object.entries(pins)) {
+		const body = readText(path);
+		for (const phrase of phrases) assert.ok(body.includes(phrase), `${path} missing ported policy: ${phrase}`);
 	}
-	assert.ok(readText("agents/architect.md").includes("No change case, no candidate"));
-	assert.ok(readText("agents/general-purpose.md").includes("Use subagents for analysis or implementation."));
-	assert.ok(readText("skills/ship-issue/SKILL.md").includes("Own implementation through tested push"));
 });
 
 test("general-purpose delegates only to code-reviewer leaves", () => {

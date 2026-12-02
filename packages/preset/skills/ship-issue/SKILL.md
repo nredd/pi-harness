@@ -89,6 +89,12 @@ you where they go and what style they are in.
 
 Own implementation through tested push; never hand implementation back to the parent.
 
+- Existing public fixture seams and low-risk reversible fixture choices are approved. Escalate scope, ownership or unavailable mandatory infrastructure, not fixture choices
+- Hand back an invariants and adversarial-cases note before safety implementation, not a repo plan
+- Turn each critic scenario into a failing test, covering failure, nonreturn/stall and adjacent orderings
+- Mutation-check the tests
+- Self-review before dispatching reviewers
+- Before committing each green step, run the repo's full gate in step 5; commit only after it passes
 - Match the surrounding code's idiom, naming, comment density, and docstring form
 - Update the changelog if the repo keeps one
 - Update docs if the change is user-facing and the repo has a docs tree
@@ -120,6 +126,9 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 - `git push -u origin <branch>`
 - Never `git push --force` to the default branch. Force-push only your own issue branch, and
   only with `--force-with-lease`
+- Leave the worktree clean at that pushed HEAD before entering step 7. For a delegated worker, do
+  not write uncommitted review-fix edits or push follow-up review commits until step 7's parent
+  adjudication authorizes them
 
 ## 7. Review round -- exact final HEAD
 
@@ -145,6 +154,7 @@ output -- never manufacture `Checked:` evidence. A delegated worker's critic doe
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
+- Reconcile every axis and critic transcript deterministically via `evidence.mjs reconcile` before accepting any receipt; collect the current round's required reports before any fix
 - A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
 - Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew both whole axes and the parent critic on the final SHA for admission. A restricted worker leaves the parent critic explicitly PENDING
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
@@ -183,14 +193,16 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Never delegate passive watching or waiting to a watcher agent
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
-- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
+- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, original base, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
-  force-remove a worktree or discard another worker's changes
+  force-remove a worktree or discard another worker's changes. Never run `git worktree remove` or
+  `git branch -D` by hand
 - Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
-  owner. Leave the worktree and both branches in place
+  owner. Leave the worktree and both branches in place. For the issue itself, read back its state
+  and close only with evidence per the `Tracker owner` rule in `/skill:shipping-contract`
 - Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (never foreground wait). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report
