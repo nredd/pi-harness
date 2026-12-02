@@ -179,7 +179,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Do not require a rebase merely because the base advanced. Update only for a functional dependency or actual conflict; release/deploy work separately requires the frozen combined gate
 - Never delegate passive watching or waiting to a watcher agent
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
-- Parent completion: continue until this PR is `MERGED`, or a genuine external blocker has a named owner and an armed continuation monitor linked to its todo (without native monitors: the exact resume command). Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
+- Parent completion: continue until this PR is `MERGED`, or a genuine external blocker has a named owner and an armed continuation monitor linked to its todo (without native monitors: the exact resume command). If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
 - Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
@@ -191,7 +191,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
   owner. Leave the worktree and both branches in place
-- Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (no foreground waiting). Report the next owner and exact resume command rather than claiming a continuation monitor exists
+- Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (never foreground wait). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report
 

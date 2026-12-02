@@ -516,25 +516,62 @@ test("the original-base rule is pinned across code-review, get-it-merged and shi
 	}
 });
 
+function monitorWaitViolations(text: string): string[] {
+	const violations: string[] = [];
+	for (const line of text.split("\n")) {
+		const patterns = [
+			/gh pr checks[^`\n]*--watch/gi,
+			/gh run watch[^`\n]*/gi,
+			/foreground\s+(?:wait|poll)\w*|(?:wait|poll)\w*(?:\s+\w+){0,5}\s+in the foreground/gi,
+		];
+		for (const pattern of patterns) {
+			for (const match of line.matchAll(pattern)) {
+				const prefix = line.slice(0, match.index);
+				if (/\b(?:never|do not|don't|must not)(?:\s+\w+){0,3}\s*`?$/i.test(prefix)) continue;
+				if (/^gh run watch/i.test(match[0])) {
+					const sentence = prefix.split(/[.;]/).at(-1) ?? "";
+					const interval = /--interval[ =](\d+)/.exec(match[0]);
+					if (/\b(?:start|use)\s+`?monitor(?:_start)?\b/i.test(sentence) && interval && Number(interval[1]) >= 60)
+						continue;
+				}
+				violations.push(line);
+			}
+		}
+	}
+	return violations;
+}
+
 test("shipped skills and agents never instruct a foreground CI wait (monitor-only)", () => {
 	const files = [...walk("skills"), ...walk("agents"), ...walk("prompts")].filter((rel) => rel.endsWith(".md"));
 	assert.ok(files.includes("skills/get-it-merged/SKILL.md"));
 	for (const rel of files) {
-		for (const line of readText(rel).split("\n")) {
-			const forbidding = /\b(never|do not|don't|no)\b/i.test(line);
-			if (!forbidding) assert.ok(!/gh pr checks[^`\n]*--watch/.test(line), `${rel}: gh pr checks --watch: ${line}`);
-			for (const [watch] of line.matchAll(/gh run watch[^`\n]*/g)) {
-				if (forbidding && !/--interval/.test(watch)) continue;
-				const interval = /--interval[ =](\d+)/.exec(watch);
-				assert.ok(interval && Number(interval[1]) >= 60, `${rel}: gh run watch needs --interval >= 60: ${line}`);
-			}
-			assert.ok(!/foreground (?:wait|poll)s?\b/i.test(line) || forbidding, `${rel}: foreground CI wait: ${line}`);
-		}
+		assert.deepEqual(monitorWaitViolations(readText(rel)), [], rel);
 	}
 	const merge = readText("skills/get-it-merged/SKILL.md");
 	assert.ok(merge.includes("CI waits are MONITOR-ONLY"));
 	assert.ok(merge.includes("timeout 1500 gh run watch <run-id> --interval 60 --exit-status"));
 	assert.ok(!merge.includes("bounded foreground waits"));
+	for (const bad of [
+		"If monitor_start is unavailable, run `timeout 1500 gh run watch <id> --interval 60 --exit-status` until it finishes; no watcher agent",
+		"wait in the foreground",
+		"poll CI in the foreground",
+		"no watcher agent; use `gh pr checks --watch`",
+	]) {
+		assert.notDeepEqual(monitorWaitViolations(`${merge}\n${bad}`), [], bad);
+	}
+	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
+		const text = readText(rel);
+		for (const phrase of [
+			"no monitor is available",
+			"nothing else is ready",
+			"YIELD",
+			"owner, exact-HEAD run IDs",
+			"continuation: none armed",
+			"exact resume action to arm a monitor",
+		]) {
+			assert.ok(text.includes(phrase), `${rel}: missing ${phrase}`);
+		}
+	}
 });
 
 test("get-it-merged gates admission on the parent critic; negative controls", () => {

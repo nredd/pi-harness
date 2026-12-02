@@ -32,7 +32,7 @@ Parent only: use native session-kit monitors (`monitor_start`, discover via `sea
 pollers. Pass `todo: <id>` (or a list) when a todo tracks the wait: only a linked monitor arms that in_progress todo. A worker returns the proposed monitor command instead. Keep model turns and subagents for substantive work, not repeated status polling.
 
 Detect a missing monitor from the tool list and `search_tools`, never from error wording.
-CI waits are MONITOR-ONLY. If `monitor_start` is unavailable, do NOT wait or poll in the foreground and do NOT spawn a watcher agent: keep the PR's CI wait pending with a named owner, the exact-HEAD run IDs and the exact resume action (arm a monitor), report that no continuation monitor exists, and continue unrelated ready lanes. A worker never waits on CI: it returns the run IDs and the proposed monitor command to the parent. Never use `gh pr checks --watch`. A monitor polls no faster than every 120 s (`gh run watch` only with `--interval 60` or slower); on HTTP 403/429 rate limiting, wait until the recorded reset rather than retry-spinning.
+CI waits are MONITOR-ONLY. If `monitor_start` is unavailable, do NOT wait or poll in the foreground and do NOT spawn a watcher agent: keep the PR's CI wait pending with a named owner, the exact-HEAD run IDs and the exact resume action (arm a monitor), report that no continuation monitor exists, and continue unrelated ready lanes. A worker never waits on CI: it returns the run IDs and the proposed monitor command to the parent. Never use `gh pr checks --watch`. A monitor polls PR state no faster than every 120 s; use `monitor_start` for `gh run watch <run-id> --interval 60` or slower; on HTTP 403/429 rate limiting, wait until the recorded reset rather than retry-spinning.
 
 ## 2. Order candidates
 
@@ -64,6 +64,7 @@ For the next unblocked PR in the order:
 - Keep a heartbeat monitor linked to the tracked todos (`todo: [<id>, ...]`) while any PR remains so the loop continues unprompted. Without native monitors, keep CI waits pending with a named owner and exact resume action (step 1); do not poll in the foreground
 - Before stopping, apply the "Guarded merged-worktree sweep" below. Any scratch deletion, even one claimed file, requires a verdict that proves a closed borrower scope. A `keep` verdict, including `untracked or ignored paths`, never authorizes deletion. An exact `??` path and hash match identifies a file, not whether another repository depends on it. With the shipped guard, do not delete scratch: report it and keep the worktree.
 - Stop only when every requested PR is merged, or the remaining ones have a genuine external blocker (e.g. required human approval, an outage) with a named owner and a continuation monitor armed and linked to its todo (without native monitors: the exact resume command). Ordinary docs, test, or conflict work is not a blocker
+- If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor
 
 A release or deployment is different: run the repository's frozen combined gate immediately before
 publish/deploy. Do not impose that gate on ordinary PR merges.
