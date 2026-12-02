@@ -212,6 +212,12 @@ describe("/computer-use", () => {
 		assert.match(await run(), /^browser_use: disabled$/m);
 	});
 
+	test("Linux status warns about preserved blocklist padding", async () => {
+		setPlatform("linux");
+		writeUserConfig({ blocked_apps: ["keepassxc "] });
+		assert.match(await run(), /^blocked_apps warning: .*preserves whitespace.*remove unintended padding$/m);
+	});
+
 	test("rejected blocked_apps and an unreadable project file are reported", async () => {
 		writeUserConfig({ blocked_apps: "com.example.vault" });
 		writeProjectConfig("{ not json");
@@ -230,6 +236,22 @@ describe("/computer-use", () => {
 });
 
 describe("session_start", () => {
+	test.each([true, false])("warns about Linux padding with UI %s", async (hasUI) => {
+		setPlatform("linux");
+		writeUserConfig({ blocked_apps: ["keepassxc "] });
+		const pi = createRecordingPi();
+		extension(pi.pi);
+		const ctx = fakeCtx({ hasUI });
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await pi.handlers.get("session_start")[0]({ reason: "startup" }, ctx);
+			if (hasUI) assert.match(ctx.notes[0].message, /blocked_apps warning: .*preserves whitespace/);
+			else assert.match(stderr.mock.calls[0][0], /blocked_apps warning: .*preserves whitespace/);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	test("headless of a UI-less session loads config and restores state without setup", async () => {
 		writeProjectConfig({ headless: true });
 		const pi = createRecordingPi();
