@@ -57,11 +57,9 @@ def test_missing_native_tool_skips_locally_but_not_in_ci(
     with pytest.raises(pytest.skip.Exception, match=reason):
         require_native_tools(tmp_path, tools)
     monkeypatch.setenv(ci, "")
-    try:
-        with pytest.raises(pytest.fail.Exception, match=reason):
-            require_native_tools(tmp_path, tools)
-    except pytest.skip.Exception as error:
-        raise AssertionError(f"Missing {missing} skipped with {ci} set") from error
+    monkeypatch.setattr(pytest, "skip", Mock(side_effect=AssertionError(f"Missing {missing} skipped in CI")))
+    with pytest.raises(pytest.fail.Exception, match=reason):
+        require_native_tools(tmp_path, tools)
 
 
 @pytest.mark.parametrize("ci", [None, "CI", "GITHUB_ACTIONS"])
