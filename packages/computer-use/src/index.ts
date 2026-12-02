@@ -331,6 +331,7 @@ function formatConfigStatus(): string {
 			: []),
 		...blocklistStatus,
 		...loaded.blockedAppsErrors.map((error) => `blocked_apps error: ${error}`),
+		...loaded.blockedAppsWarnings.map((warning) => `blocked_apps warning: ${warning}`),
 		"",
 		"Sources:",
 		...loaded.sources.map(
@@ -430,7 +431,11 @@ export default function computerUseExtension(pi: ExtensionAPI): void {
 	});
 
 	pi.on("session_start", async (_event, ctx) => {
-		loadComputerUseConfig(ctx.cwd);
+		const loaded = loadComputerUseConfig(ctx.cwd);
+		for (const warning of loaded.blockedAppsWarnings) {
+			if (ctx.hasUI) ctx.ui.notify(`blocked_apps warning: ${warning}`, "warning");
+			else process.stderr.write(`pi-computer-use: blocked_apps warning: ${warning}\n`);
+		}
 		reconstructStateFromBranch(ctx);
 		if (!ctx.hasUI) return;
 		try {
