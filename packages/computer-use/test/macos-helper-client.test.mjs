@@ -119,6 +119,18 @@ test("headless launch guard fails before invoking LaunchServices", async () => {
 	assert.equal(spawn.calls.length, 0);
 });
 
+test("headless setup guard refuses installation after an absent resident", async () => {
+	const fake = await fakeOn();
+	const spawn = createFakeSpawn({});
+	const { MacosHelperClient } = await load({ external: false, fake, spawn });
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", undefined);
+	const client = new MacosHelperClient();
+	vi.spyOn(client, "probeResident").mockResolvedValue(false);
+	await assert.rejects(client.ensureInstalled(), /Headless tests must not install or launch/);
+	assert.equal(spawn.calls.length, 0);
+});
+
 describe("daemon commands over the socket", () => {
 	test("round trips flat requests with sequential ids and joins split frames", async () => {
 		const fake = await fakeOn({ handlers: { look: split(ok({ roots: [1, 2] }), 3) } });
