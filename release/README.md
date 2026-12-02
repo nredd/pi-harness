@@ -86,6 +86,10 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   `subagents.json` or tier) is a `fail`. `tier-runtime` must verify a runtime when an effective
   agent model references a tier; otherwise its skip is legal. Embedded NUL paths and
   oversized JSON integers fail the affected check instead of producing the unexpected-error exit.
+  `memory-pins` runs only when both `pi-memory` and `pi-deferred-context-engine` are selected:
+  it checks the active deferred-tools config for session promotion, all five memory pins and no
+  matching blocks. It honors the engine's file and config-directory environment overrides;
+  otherwise it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit
   `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
   `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor

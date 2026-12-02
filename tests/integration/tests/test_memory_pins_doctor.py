@@ -1,0 +1,118 @@
+"""Static memory pin checks for pi-doctor.
+
+References:
+- https://github.com/nredd/pi-harness/issues/1520
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from typing import TYPE_CHECKING
+
+import pytest
+from pi_release.doctor import run_doctor
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+TOOLS = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
+PACKAGES = ["npm:pi-deferred-context-engine@0.5.0", {"source": "npm:pi-memory@0.4.2"}]
+
+
+def write_json(path: Path, data: object) -> None:
+    """Write a JSON fixture."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
+def result(agent: Path, env: dict[str, str]) -> str:
+    """Return the memory check status."""
+    return next(row.status for row in run_doctor(agent, env=env, strict=True) if row.name == "memory-pins")
+
+
+def valid() -> dict[str, object]:
+    """Return a valid deferred-tools config."""
+    return {"promotionLifetime": "session", "alwaysActive": TOOLS, "neverDefer": TOOLS}
+
+
+@pytest.mark.parametrize("packages", [[], PACKAGES[:1], PACKAGES[1:]])
+def test_skip(tmp_path: Path, packages: list[object]) -> None:
+    """Both packages are required to run the check."""
+    write_json(tmp_path / "settings.json", {"packages": packages})
+    assert result(tmp_path, {}) == "skip"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"promotionLifetime": "run"},
+        {"alwaysActive": []},
+        {"neverDefer": []},
+        {"blockedTools": ["memory_read"]},
+        {"blockedPrefixes": ["memory_"]},
+        {"blockedTools": "memory_read"},
+        {"blockedPrefixes": [4]},
+    ],
+)
+def test_bad_config(tmp_path: Path, change: dict[str, object]) -> None:
+    """Missing, blocked or malformed pins fail."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid() | change)
+    assert result(tmp_path, {}) == "fail"
+
+
+def test_config_paths(tmp_path: Path) -> None:
+    """Overrides and nested config precedence follow the engine, including dangling links."""
+    agent = tmp_path / "home-agent"
+    write_json(agent / "settings.json", {"packages": PACKAGES})
+    write_json(agent / "deferred-tools.json", valid())
+    assert result(agent, {}) == "pass"
+    override = tmp_path / "override.json"
+    write_json(override, valid())
+    assert (
+        result(agent, {"PI_DEFERRED_TOOLS_CONFIG": str(override), "OMP_DEFERRED_TOOLS_CONFIG": "missing"})
+        == "pass"
+    )
+    assert result(agent, {"OMP_DEFERRED_TOOLS_CONFIG": str(override)}) == "pass"
+    root = tmp_path / "root"
+    write_json(root / "deferred-tools.json", valid())
+    assert result(agent, {"PI_CONFIG_DIR": str(root), "OMP_CONFIG_DIR": "missing"}) == "pass"
+    assert result(agent, {"OMP_CONFIG_DIR": str(root)}) == "pass"
+    nested = root / "agent" / "deferred-tools.json"
+    write_json(nested, valid() | {"promotionLifetime": "run"})
+    assert result(agent, {"PI_CONFIG_DIR": str(root)}) == "fail"
+    nested.unlink()
+    nested.symlink_to(root / "missing")
+    assert result(agent, {"PI_CONFIG_DIR": str(root)}) == "fail"
+    nested.unlink()
+    (root / "deferred-tools.json").unlink()
+    assert result(agent, {"PI_CONFIG_DIR": str(root)}) == "fail"
+    assert result(agent, {"PI_CODING_AGENT_DIR": str(agent)}) == "pass"
+    assert result(agent, {"PI_CODING_AGENT_DIR": agent.as_uri()}) == "pass"
+
+
+def test_fifo_config_fails_promptly(tmp_path: Path) -> None:
+    """A FIFO cannot block a doctor invocation."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    os.mkfifo(tmp_path / "deferred-tools.json")
+    script = (
+        "from pathlib import Path; from pi_release.doctor import run_doctor; import sys; "
+        "print(next(x.status for x in run_doctor(Path(sys.argv[1]), env={}) if x.name == 'memory-pins'))"
+    )
+    proc = subprocess.run(
+        [sys.executable, "-c", script, str(tmp_path)], capture_output=True, text=True, timeout=3, check=False
+    )
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "fail"
+
+
+def test_tilde_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only Pi's literal tilde and slash-prefixed tilde expand."""
+    monkeypatch.setattr("pi_release.doctor.Path.home", lambda: tmp_path)
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": "~"}) == "pass"
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": "~/missing"}) == "fail"

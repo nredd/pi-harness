@@ -21,6 +21,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from urllib.parse import unquote, urlparse
 
 from pi_release.stack_cli import (
     NPM_SCHEME,
@@ -77,6 +78,9 @@ TIER_RUNTIME_LINE = "0.22.0-nredd"
 TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0-9]*)$", re.ASCII)
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
+MEMORY_PINS = "memory-pins"
+# pi-memory 0.4.2 in release/stacks/personal.json.
+MEMORY_TOOLS = frozenset({"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"})
 MANIFEST_MAX_BYTES = 1024 * 1024
 PACKAGE_SOURCE_SCHEME = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
@@ -749,6 +753,70 @@ def check_tier_runtime(
         return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
+def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
+    """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does."""
+    override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
+    if override:
+        return Path(override)
+    root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
+    if root:
+        nested = Path(root) / "agent" / "deferred-tools.json"
+        flat = Path(root) / "deferred-tools.json"
+        return nested if os.path.lexists(nested) or not os.path.lexists(flat) else flat
+    configured = env.get("PI_CODING_AGENT_DIR")
+    if configured:
+        if configured == "~" or configured.startswith("~/"):
+            configured = str(Path.home()) + configured[1:]
+        elif configured.startswith("file://"):
+            configured = unquote(urlparse(configured).path)
+        return Path(configured) / "deferred-tools.json"
+    return agent_dir / "deferred-tools.json"
+
+
+def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping[str, str]) -> CheckResult:
+    """Verify the static deferred-tool invariants for selected memory and engine packages."""
+    packages = settings.get("packages", [])
+    if not isinstance(packages, list):
+        return CheckResult(MEMORY_PINS, "skip", "packages are not an array")
+    selected = set()
+    for entry in packages:
+        source = entry_source(entry)
+        if source is not None:
+            match = NPM_PIN.fullmatch(source)
+            selected.add(match.group(1) if match else source.removeprefix(NPM_SCHEME))
+    if not {"pi-deferred-context-engine", "pi-memory"} <= selected:
+        return CheckResult(MEMORY_PINS, "skip", "memory and deferred engine are not both selected")
+    try:
+        path = _deferred_tools_path(agent_dir, env)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "deferred-tools.json is not a regular file")
+            with os.fdopen(fd, encoding="utf-8", closefd=False) as stream:
+                cfg = json.load(stream)
+        finally:
+            os.close(fd)
+        _require(isinstance(cfg, dict), "deferred-tools.json must be a JSON object")
+        _require(cfg.get("promotionLifetime") == "session", "`promotionLifetime` must be session")
+        for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
+            values = cfg.get(key, [])
+            _require(
+                isinstance(values, list) and all(isinstance(v, str) for v in values),
+                f"`{key}` must be an array of strings",
+            )
+            if key in ("alwaysActive", "neverDefer"):
+                _require(set(values) >= MEMORY_TOOLS, f"`{key}` is missing memory pins")
+            elif key == "blockedTools":
+                _require(not MEMORY_TOOLS.intersection(values), "memory tool is blocked")
+            else:
+                _require(
+                    not any(tool.startswith(prefix) for prefix in values if prefix for tool in MEMORY_TOOLS),
+                    "memory tool matches blocked prefix",
+                )
+    except (_Finding, OSError, ValueError, RecursionError) as exc:
+        return CheckResult(MEMORY_PINS, "fail", str(exc))
+    return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
+
+
 def run_doctor(
     agent_dir: Path,
     *,
@@ -796,12 +864,14 @@ def run_doctor(
             check_router_startup(agent_dir, settings),
             check_model_tiers(agent_dir, settings, overlay_path),
             check_tier_runtime(agent_dir, settings, overlay_path),
+            check_memory_pins(agent_dir, settings, os.environ if env is None else env),
         ]
     )
     if strict:
         required = STRICT_REQUIRED_CHECKS
-        if any(result.name == TIER_RUNTIME and result.status != "skip" for result in results):
-            required = required | {TIER_RUNTIME}
+        for conditional in (TIER_RUNTIME, MEMORY_PINS):
+            if any(result.name == conditional and result.status != "skip" for result in results):
+                required = required | {conditional}
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
             if result.name in required and result.status != "fail" and result.verified == 0

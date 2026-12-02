@@ -687,6 +687,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
         "router-startup": "skip",
         "model-tiers": "skip",
         "tier-runtime": "skip",
+        "memory-pins": "skip",
     }
 
     # Uncached pin surfaces `stack-pin` failure and skips `owned-integrity`.
@@ -1005,6 +1006,7 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
         "router-startup": "skip",
         "model-tiers": "warn",
         "tier-runtime": "skip",
+        "memory-pins": "skip",
     }
     assert {item.name: item.verified for item in results}["owned-integrity"] == 1
     argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema), "--strict"]
