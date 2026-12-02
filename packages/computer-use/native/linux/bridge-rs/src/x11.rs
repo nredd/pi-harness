@@ -3153,6 +3153,104 @@ mod tests {
         assert_eq!(state.possibly_held(), ["keycode 8"]);
     }
 
+    #[test]
+    fn live_x11_journal() {
+        if std::env::var_os("PI_CU_LIVE_JOURNAL").is_none() {
+            return;
+        }
+        let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
+        let (conn, root) = connect_xtest().expect("connect to live XTEST server");
+        let atom = intern(&conn, SERVER_ID_ATOM).unwrap();
+        let utf8 = intern(&conn, "UTF8_STRING").unwrap();
+        assert_eq!(
+            read_server_id(&conn, root, atom, utf8).unwrap(),
+            None,
+            "fresh Xvfb must not have a server token"
+        );
+        let binding = live_binding(&conn).expect("initialize root-window server token");
+        assert_eq!(
+            read_server_id(&conn, root, atom, utf8).unwrap(),
+            Some(binding.server_id.clone())
+        );
+        let (reconnected, _) = connect_xtest().expect("reconnect to live XTEST server");
+        assert_eq!(
+            live_binding(&reconnected).unwrap(),
+            binding,
+            "reconnect must read the same root token"
+        );
+
+        let state = Arc::new(InputState::default());
+        let journal = state.open_fresh_journal(&home).unwrap();
+        let sink = XtestSink::new(conn, root, root).unwrap();
+        let input = Input::with_state(sink, Arc::clone(&state));
+        *input.journal.borrow_mut() = Some((journal, binding.clone()));
+        let key = input
+            .sink
+            .keycode(u32::from(b'a'))
+            .unwrap()
+            .expect("Xvfb keymap must contain a");
+        let mut held = Held::new(&input);
+        held.press_admitted(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key, || Ok(()))
+            .expect("journal and post real XTEST press");
+        assert_eq!(input.sink.is_down(false, key).unwrap(), Some(true));
+        let path = home.join(".pi-computer-use-input/release-debt.json");
+        assert!(path.is_file(), "press must persist a debt record");
+        held.release().expect("post and persist real XTEST release");
+        assert_eq!(input.sink.is_down(false, key).unwrap(), Some(false));
+        assert!(
+            !path.exists(),
+            "confirmed release must clear the debt record"
+        );
+        drop(held);
+        drop(input);
+
+        let mut journal = Journal::open(&home).unwrap();
+        let owed = Owed {
+            event: KEY_RELEASE_EVENT,
+            detail: key,
+            ambiguous: true,
+        };
+        journal.sync(&binding, vec![owed]).unwrap();
+        let retained = std::fs::read(&path).unwrap();
+        let reconnect_state = Arc::new(InputState::default());
+        *reconnect_state.journal_slot() = Some(journal);
+        let resumed = Input::open_journaled(root, Arc::clone(&reconnect_state), false)
+            .expect("same live server and session must bind on reconnect");
+        drop(resumed);
+        let journal = reconnect_state
+            .journal_slot()
+            .take()
+            .expect("reconnect must retain debt");
+        let mut other = binding.clone();
+        other.server_id = "another-server".into();
+        assert!(
+            journal.bind_for_reconnect(&other).is_err(),
+            "reconnect must reject a different server"
+        );
+        drop(journal);
+        let restarted = InputState::default();
+        let error = restarted.open_fresh_journal(&home).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert!(error.message.contains("Manual recovery required"));
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            retained,
+            "restart must retain debt"
+        );
+        let error = focus_window(
+            root,
+            PhysicalPolicy::Foreground,
+            Instant::now() + Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            retained,
+            "focus refusal must retain debt"
+        );
+    }
+
     fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
         let home = tempfile::tempdir().unwrap();
         let binding = Binding {

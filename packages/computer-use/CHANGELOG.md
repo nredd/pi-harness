@@ -4,7 +4,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
-- Run the opt-in Linux X11 desktop scenario in path-gated Ubuntu native-helper CI (#1456).
+- Run the opt-in Linux X11 desktop scenario in path-gated Ubuntu native-helper CI, including real XTEST journal, token and reconnect-binding checks with a seeded restart debt (#1456).
 
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 
