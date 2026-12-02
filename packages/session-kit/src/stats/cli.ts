@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { agentDir } from "../agent-dir.ts";
 import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
 import {
+	DEFERRED_JOB_ERROR,
 	installSchedule,
 	readScheduleConfiguration,
 	resetSchedule,
@@ -17,6 +18,8 @@ import {
 	scheduleStatus,
 	synchronizeSchedule,
 	transportWarning,
+	UNLOADED_JOB_ERROR,
+	VERSIONED_NODE_ERROR,
 } from "./schedule.ts";
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
@@ -211,6 +214,12 @@ const oneLine = (text: string): string =>
 		const named: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 		return named[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
 	});
+/** Only expose fixed scheduler diagnostics, never arbitrary paths. */
+export function scheduleErrorMessage(message: string): string {
+	return [DEFERRED_JOB_ERROR, UNLOADED_JOB_ERROR, VERSIONED_NODE_ERROR].includes(message)
+		? message
+		: "pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.";
+}
 /**
  * Run `main`, converting failures to one diagnostic and a nonzero process exit code. An export refusal
  * ends with one fixed `pi-stats-refusal: {"code":...}` line; no such line means the cause is unclassified.
@@ -226,7 +235,7 @@ export async function run(): Promise<void> {
 		if (command === "sync") {
 			console.error(`${SYNC_ERROR_PREFIX}${oneLine(message)}`);
 		} else if (command === "schedule" && message !== USAGE) {
-			console.error("pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.");
+			console.error(scheduleErrorMessage(message));
 		} else {
 			console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
 			if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);

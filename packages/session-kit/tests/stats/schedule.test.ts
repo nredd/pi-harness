@@ -3,11 +3,13 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, syml
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { main, run } from "../../src/stats/cli.ts";
+import { main, run, scheduleErrorMessage } from "../../src/stats/cli.ts";
 import {
 	classifySyncStderr,
+	DEFERRED_JOB_ERROR,
 	gitConfigEnv,
 	installSchedule,
+	launchdJobRunning,
 	outboxSignature,
 	readScheduleConfiguration,
 	resetSchedule,
@@ -15,9 +17,12 @@ import {
 	scheduleExportArguments,
 	scheduleStateDirectory,
 	scheduleStatus,
+	stableNodePath,
 	synchronizeSchedule,
 	transportWarning,
+	UNLOADED_JOB_ERROR,
 	unitQuote,
+	VERSIONED_NODE_ERROR,
 	validateScheduleConfiguration,
 } from "../../src/stats/schedule.ts";
 import {
@@ -137,6 +142,73 @@ describe("schedule config, export args, quoting and stderr classification", () =
 });
 
 describe("installSchedule and transportWarning", () => {
+	it("selects stable executable aliases and refuses version-pinned binaries", () => {
+		const versioned = join(dir, "Cellar/node/1/bin/node");
+		mkdirSync(join(versioned, ".."), { recursive: true });
+		writeFileSync(versioned, "node", { mode: 0o755 });
+		const alias = join(dir, "node");
+		symlinkSync(versioned, alias);
+		expect(stableNodePath(versioned, ["relative", versioned, join(dir, "missing"), "/usr/bin/false", alias])).toBe(
+			alias,
+		);
+		expect(stableNodePath("/usr/bin/node", [])).toBe("/usr/bin/node");
+		expect(() => stableNodePath(versioned, [])).toThrow(VERSIONED_NODE_ERROR);
+		expect(() =>
+			installSchedule({ home: dir, source: "/tmp/source", nodeExecutable: versioned, nodeCandidates: [] }),
+		).toThrow(VERSIONED_NODE_ERROR);
+	});
+
+	it("fails closed when launchctl cannot confirm a stopped job", () => {
+		const command = join(dir, "launchctl");
+		process.env.PATH = dir;
+		writeFileSync(command, "#!/bin/sh\nprintf 'state = running\\n'\n", { mode: 0o755 });
+		expect(launchdJobRunning("gui/1/test")).toBe(true);
+		writeFileSync(command, "#!/bin/sh\nprintf 'state = waiting\\n'\n");
+		expect(launchdJobRunning("gui/1/test")).toBe(false);
+		writeFileSync(command, "#!/bin/sh\nprintf 'unknown\\n'\n");
+		expect(launchdJobRunning("gui/1/test")).toBe(true);
+		writeFileSync(command, "#!/bin/sh\nexit 1\n");
+		expect(launchdJobRunning("gui/1/test")).toBe(true);
+	});
+
+	it("defers running jobs and retries failed bootstraps", () => {
+		const home = join(dir, "deferred");
+		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(plist, "old wrapper");
+		const calls: string[] = [];
+		const base = {
+			home,
+			platform: "darwin",
+			source: "/tmp/source",
+			jobRunning: () => true,
+			run: (_cmd: string, args: string[]) => {
+				calls.push(args[0] ?? "");
+				return true;
+			},
+		};
+		expect(() => installSchedule(base)).toThrow(DEFERRED_JOB_ERROR);
+		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
+		expect(calls).toEqual(["print", "print"]);
+		let attempts = 0;
+		let delays = 0;
+		const retry = {
+			...base,
+			jobRunning: () => false,
+			retryDelay: () => {
+				delays++;
+			},
+			run: (_cmd: string, args: string[]) => args[0] !== "bootstrap" || ++attempts === 3,
+		};
+		expect(installSchedule(retry)).toBe(true);
+		expect([attempts, delays]).toEqual([3, 2]);
+		writeFileSync(plist, "old wrapper");
+		attempts = 0;
+		expect(() =>
+			installSchedule({ ...retry, retryDelay: undefined, run: (_cmd, args) => args[0] !== "bootstrap" }),
+		).toThrow(UNLOADED_JOB_ERROR);
+	});
+
 	it("migrates loaded wrapper jobs on macOS and systemd to the resolved exporter", () => {
 		for (const platform of ["darwin", "linux"]) {
 			const home = join(dir, platform);
@@ -154,6 +226,7 @@ describe("installSchedule and transportWarning", () => {
 					source: "/tmp/source",
 					uid: 501,
 					environment: {},
+					jobRunning: () => false,
 					run: (_cmd, args) => {
 						calls.push(args);
 						return true;
@@ -162,7 +235,9 @@ describe("installSchedule and transportWarning", () => {
 			).toBe(true);
 			const job = readFileSync(path, "utf8");
 			expect(job).not.toContain("pi-usage-schedule");
-			expect(job).toContain(process.execPath);
+			expect(job).toContain(
+				stableNodePath(process.execPath, ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]),
+			);
 			expect(job).toContain("pi-stats-export.mjs");
 			expect(job).toContain("PATH");
 			if (platform === "darwin")
@@ -180,6 +255,7 @@ describe("installSchedule and transportWarning", () => {
 				home,
 				platform: "darwin",
 				source: "/tmp/source",
+				jobRunning: () => false,
 				run: (_command, args) => args[0] !== "bootout",
 			}),
 		).toBe(false);
@@ -538,6 +614,10 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		delete process.argv[1];
 		await expect(main(dir, () => true)).rejects.toThrow();
 
+		expect(scheduleErrorMessage(DEFERRED_JOB_ERROR)).toBe(DEFERRED_JOB_ERROR);
+		expect(scheduleErrorMessage(UNLOADED_JOB_ERROR)).toBe(UNLOADED_JOB_ERROR);
+		expect(scheduleErrorMessage(VERSIONED_NODE_ERROR)).toBe(VERSIONED_NODE_ERROR);
+
 		// schedule install with HTTP origin prints transportWarning; with existing config omits --harness.
 		const cliHome = join(dir, "cli-sched-home");
 		const cliSource = join(dir, "cli-source");
@@ -550,13 +630,13 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
 		process.argv = ["node", process.execPath, "schedule", "install", "--harness", "pi"];
 		process.exitCode = 0;
-		await main(cliHome, () => true);
+		await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("example.com"));
 
 		// Second install reads source from config.json when env vars are unset.
 		delete process.env.CHEZMOI_SOURCE_DIR;
 		process.argv = ["node", process.execPath, "schedule", "install"];
-		await main(cliHome, () => true);
+		await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
 
 		// schedule run with empty argv[1], synthetic argv[1], and real argv[1].
 		process.argv = ["node", "", "schedule", "run"];
@@ -577,7 +657,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
 		process.env.PI_USAGE_SOURCE_DIR = join(dir, "decoy-source");
 		process.argv = ["node", process.execPath, "schedule", "install"];
-		await main(cliHome, () => true);
+		await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
 		expect(JSON.parse(readFileSync(join(cliHome, ".local/state/pi-usage-sync/config.json"), "utf8")).source).toBe(
 			cliSource,
 		);

@@ -2,11 +2,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+	accessSync,
+	constants,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
+	realpathSync as resolveNodePath,
 	rmSync,
 	type Stats,
 	writeFileSync,
@@ -64,6 +67,10 @@ export interface InstallScheduleOptions {
 	environment?: NodeJS.ProcessEnv;
 	entrypoint?: string;
 	label?: string;
+	nodeExecutable?: string;
+	nodeCandidates?: string[];
+	jobRunning?: (target: string) => boolean;
+	retryDelay?: () => void;
 }
 
 export interface SynchronizeOptions {
@@ -245,6 +252,32 @@ function defaultManager(command: string, args: string[]): boolean {
 	return spawnSync(command, args, { timeout: 10_000, stdio: "ignore" }).status === 0;
 }
 
+const PINNED_NODE = /\/(?:Cellar|\.nvm\/versions|\.fnm|mise\/installs|\.volta|\.bun\/install)\//;
+export const VERSIONED_NODE_ERROR = "node path is version-pinned; install from a stable node on PATH";
+export const DEFERRED_JOB_ERROR = "usage scheduler migration deferred: job is running; rerun install later";
+export const UNLOADED_JOB_ERROR = "usage scheduler job is unloaded: rerun install";
+
+/** Select an executable stable alias for the Node binary running the installer. */
+export function stableNodePath(executable: string, candidates: string[]): string {
+	for (const candidate of candidates) {
+		try {
+			if (!candidate.startsWith("/") || PINNED_NODE.test(candidate)) continue;
+			accessSync(candidate, constants.X_OK);
+			if (resolveNodePath(candidate) === executable) return candidate;
+		} catch {
+			// Missing or inaccessible candidates cannot be installed.
+		}
+	}
+	if (PINNED_NODE.test(executable)) throw new Error(VERSIONED_NODE_ERROR);
+	return executable;
+}
+
+export function launchdJobRunning(target: string): boolean {
+	const result = spawnSync("launchctl", ["print", target], { encoding: "utf8", timeout: 10_000 });
+	if (result.status !== 0 || !/^\s*state\s*=\s*\S+/m.test(result.stdout)) return true;
+	return /^\s*state\s*=\s*running\s*$/m.test(result.stdout);
+}
+
 /**
  * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the exporter.
  * Never performs a synchronous transport operation.
@@ -259,10 +292,24 @@ export function installSchedule({
 	environment = process.env,
 	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
 	label = SCHEDULE_LABEL,
+	nodeExecutable = process.execPath,
+	nodeCandidates = [
+		join(home, ".local/bin/node"),
+		"/opt/homebrew/bin/node",
+		"/home/linuxbrew/.linuxbrew/bin/node",
+		"/usr/local/bin/node",
+		"/usr/bin/node",
+		"/bin/node",
+	],
+	jobRunning = launchdJobRunning,
+	retryDelay = () => {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+	},
 }: InstallScheduleOptions): boolean {
 	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
 	}
+	const node = stableNodePath(nodeExecutable, nodeCandidates);
 	const state = scheduleStateDirectory(home);
 	const previous = readScheduleConfiguration(state);
 	const roots: Partial<Record<HarnessRootEnvKey, string>> = { ...previous?.roots };
@@ -286,7 +333,7 @@ export function installSchedule({
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>${xmlEscape(label)}</string>
-<key>ProgramArguments</key><array><string>${xmlEscape(process.execPath)}</string><string>${xmlEscape(entrypoint)}</string><string>schedule</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>${xmlEscape(node)}</string><string>${xmlEscape(entrypoint)}</string><string>schedule</string><string>run</string></array>
 <key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEscape(`${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}</string></dict>
 <key>RunAtLoad</key><true/>
 <key>StartInterval</key><integer>900</integer>
@@ -303,9 +350,14 @@ export function installSchedule({
 			if (!hasErrnoCode(error, "ENOENT")) throw error;
 		}
 		if (loaded && unchanged) return true;
+		if (loaded && jobRunning(`${domain}/${label}`)) throw new Error(DEFERRED_JOB_ERROR);
 		if (loaded && !run("launchctl", ["bootout", `${domain}/${label}`])) return false;
 		writeAtomic(plist, text);
-		return run("launchctl", ["bootstrap", domain, plist]);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			if (run("launchctl", ["bootstrap", domain, plist])) return true;
+			if (attempt < 2) retryDelay();
+		}
+		throw new Error(UNLOADED_JOB_ERROR);
 	}
 
 	if (platform === "linux") {
@@ -318,7 +370,7 @@ Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
 Environment=${unitQuote(`PATH=${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}
-ExecStart=${unitQuote(process.execPath)} ${unitQuote(entrypoint)} schedule run
+ExecStart=${unitQuote(node)} ${unitQuote(entrypoint)} schedule run
 TimeoutStartSec=600
 StandardOutput=null
 StandardError=null
