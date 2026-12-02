@@ -1854,7 +1854,20 @@ def test_github_tokens_reach_no_child_but_gh(
         captured.append((argv, kwargs["env"]))
         return "v22.19.0\n"
 
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        """Record one `pi --version` launch.
+
+        Parameters:
+            argv (list[str]): command.
+            **kwargs (Any): subprocess options.
+
+        Returns:
+            SimpleNamespace: a completed process answering `--version`.
+        """
+        return SimpleNamespace(stdout=record(argv, **kwargs))
+
     monkeypatch.setattr(install.subprocess, "check_output", record)
+    monkeypatch.setattr(install.subprocess, "run", run)
     assert install.node_version("/usr/bin/node") == (22, 19, 0)
     assert install.post_check(harness.layout) == "v22.19.0"
     assert len(captured) == 2
@@ -8333,16 +8346,27 @@ def _prerequisite_error(which: Callable[[str], str | None]) -> UnsupportedError:
 def test_leftover_installer_link_never_stands_in_for_the_callers_pi(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A full install's `pi` link is skipped on `PATH`; the caller's own `pi` is the one checked."""
+    """A full install's `pi` link is skipped on `PATH`, with `shutil.which` semantics for the rest."""
     harness = Harness(tmp_path, monkeypatch)
     assert harness.run() == ExitCode.OK
     layout = harness.layout
     owner = fake_pi(tmp_path / "owner", monkeypatch, "1.2.9")
+    find = install.which_skipping_installer_link
     monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}{os.environ['PATH']}")
-    assert install.caller_pi(layout, "pi") == str(owner / "pi")
-    assert install.caller_pi(layout, "sh") == shutil.which("sh")
+    assert find(layout, "pi") == str(owner / "pi")
+    assert find(layout, "sh") == shutil.which("sh")
+    # An empty entry is the working directory, even when it is the last entry left.
+    cwd = tmp_path / "cwd"
+    fake_pi(cwd, monkeypatch, "1.2.9")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}")
+    assert Path(find(layout, "pi") or "").absolute() == cwd / "pi"
     monkeypatch.setenv("PATH", str(layout.bin_dir))
-    assert install.caller_pi(layout, "pi") is None
+    assert find(layout, "pi") is None
+    monkeypatch.setenv("PATH", "")
+    assert find(layout, "pi") is None
+    monkeypatch.delenv("PATH")
+    assert find(layout, "definitely-not-a-tool") is None
     monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}{owner}")
     # The caller's core is stale (1.2.9), so the switch refuses and the installer's link stays.
     with pytest.raises(UnsupportedError, match=r"reports '1\.2\.9'"):
@@ -8387,3 +8411,138 @@ def test_retire_path_tolerates_a_path_that_vanished(tmp_path: Path, monkeypatch:
             install.retire_path(journal, core, f"core-{core.name}")
         assert [step["target"] for step in journal.steps] == [str(core)]
         assert journal.steps[0]["backup"] is None
+
+
+def full_then_plan_packages_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Harness, install.Plan]:
+    """Make a full install, put a matching caller `pi` on `PATH`, and plan the switch.
+
+    Parameters:
+        tmp_path (Path): private directory.
+        monkeypatch (pytest.MonkeyPatch): module patcher.
+
+    Returns:
+        tuple[Harness, install.Plan]: the harness and the packages-only plan.
+    """
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    fake_pi(tmp_path / "bin", monkeypatch)
+    return harness, plan_install(harness.layout, harness.verified, packages_only=True)
+
+
+def test_plan_says_core_and_link_are_retired_not_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """After a full install, `--plan` names the retirement and only claims the settings files untouched."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    caplog.set_level("INFO")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "OVERWRITE retire installer core" in caplog.text
+    assert "OVERWRITE remove installer link" in caplog.text
+    assert (
+        "RETIRED this run: the installer's core prefix and its `pi` link (see OVERWRITE above); "
+        "only 'settings.json' and 'subagents.json' are NOT touched"
+    ) in caplog.text
+    assert "core and the `pi` link are NOT touched" not in caplog.text
+    caplog.clear()
+    layout = harness.layout
+    shutil.rmtree(layout.core(harness.snapshot.stack.core.tag))
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "RETIRED this run: its `pi` link (see OVERWRITE above)" in caplog.text
+    caplog.clear()
+    layout.link.unlink()
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "core and the `pi` link are NOT touched, and 'settings.json'" in caplog.text
+
+
+@pytest.mark.parametrize("changed", ["link", "core"])
+def test_retire_rechecks_what_is_still_ours_before_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    """A link or core the caller replaced during staging is never backed up or removed."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    layout = harness.layout
+    core = layout.core(harness.snapshot.stack.core.tag)
+    real_stage = install.stage
+
+    def stage_then_change(*args: Any, **kwargs: Any) -> Path | None:
+        """Stage, then replace the planned retirement behind the installer's back.
+
+        Parameters:
+            *args (Any): `install.stage` arguments.
+            **kwargs (Any): `install.stage` keyword arguments.
+
+        Returns:
+            Path | None: the staged agent tree.
+        """
+        staged = real_stage(*args, **kwargs)
+        if changed == "link":
+            layout.link.unlink()
+            layout.link.write_text("caller file\n")
+        else:
+            shutil.rmtree(core)
+            core.write_text("caller file\n")
+        return staged
+
+    monkeypatch.setattr(install, "stage", stage_then_change)
+    before = json.loads(layout.state.read_text())
+    with pytest.raises(InstallError, match="changed since planning"):
+        harness.run(packages_only=True, yes=True)
+    assert (layout.link if changed == "link" else core).read_text() == "caller file\n"
+    assert json.loads(layout.state.read_text()) == before
+    assert not layout.journal.exists()
+
+
+def test_retire_is_refused_up_front_across_filesystems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retire renames into `backups/`, so a split layout is exit 2 before anything changes."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    layout = harness.layout
+    real = install.device
+    monkeypatch.setattr(install, "device", lambda path: 99 if path == layout.bin_dir else real(path))
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match="one filesystem"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+    # Without anything to retire, only the paths the mode writes must share a filesystem.
+    layout.state.write_text(json.dumps({"stack_sha256": "0" * 64, "mode": "packages-only"}))
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+
+
+def test_bin_dir_full_install_keeps_its_core_and_says_why(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A link recorded outside the default `--bin-dir` is never left dangling: its core is kept."""
+    harness = Harness(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    assert install.run(Options(SHA, True, False, elsewhere, False), harness.env, None) == ExitCode.OK
+    core = harness.layout.core(harness.snapshot.stack.core.tag)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    caplog.set_level("INFO")
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert (elsewhere / "pi").resolve().is_file()
+    assert core.is_dir()
+    assert "Keeping installer core" in caplog.text
+    assert "retire installer core" not in caplog.text
+    assert json.loads(harness.layout.state.read_text())["mode"] == "packages-only"
+
+
+def test_pi_version_ignores_stderr_noise_and_names_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runtime warning on stderr cannot change the version; a failing `pi` shows its stderr."""
+    harness = Harness(tmp_path, monkeypatch)
+    directory = fake_pi(tmp_path / "bin", monkeypatch)
+    pi = directory / "pi"
+    pi.write_text("#!/bin/sh\necho '(node:1) Warning: deprecated' >&2\necho 1.3.0\n")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    pi.write_text("#!/bin/sh\necho launcher banner\necho 1.3.0\n")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    pi.write_text("#!/bin/sh\nexit 0\n")
+    with pytest.raises(UnsupportedError, match="reports ''"):
+        harness.run(packages_only=True, plan_only=True)
+    pi.write_text("#!/bin/sh\necho 'boom: cannot load' >&2\nexit 3\n")
+    with pytest.raises(UnsupportedError, match="boom: cannot load"):
+        harness.run(packages_only=True, plan_only=True)

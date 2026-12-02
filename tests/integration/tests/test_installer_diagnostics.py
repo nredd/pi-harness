@@ -191,6 +191,7 @@ def prepare_boundary(
         monkeypatch.setattr(install, "checked_version", failed_operation)
         return FailureBoundary(harness.run, install.InstallError)
     monkeypatch.setattr(subprocess, "check_output", failed_child)
+    monkeypatch.setattr(subprocess, "run", failed_child)
     tarball = shim_core_tarball()
     monkeypatch.setattr(release, "fetch_bytes", lambda request: tarball)
     checksums = {
