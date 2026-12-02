@@ -6,9 +6,11 @@ References:
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
+from pi_release import doctor
 from pi_release.doctor import (
     check_model_tiers,
     check_owned_integrity,
@@ -18,7 +20,7 @@ from pi_release.doctor import (
     run_doctor,
 )
 
-from tests.test_stack_cli import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
+from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -239,8 +241,6 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     write_json(subagents_path, {"modelTiers": {}, "agentModels": {"*": "@fast"}})
     bad_overlay = write_json(tmp_path / "bad-overlay.json", {"subagents": []})
     assert check_model_tiers(tmp_path, settings, bad_overlay).status == "fail"
-    assert check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json").status == "fail"
-
     # Frontmatter `@tier` detection (plus non-frontmatter and non-`@` md files).
     (agents_dir / "plain.md").write_text("no frontmatter here\n", encoding="utf-8")
     (agents_dir / "literal.md").write_text("---\nmodel: anthropic/claude\n---\nbody\n", encoding="utf-8")
@@ -409,3 +409,126 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert results[0].status == "fail"
     assert main(["--pin", str(pin_path)], missing_cache_env) == 1
     assert "FAIL  stack-pin:" in capsys.readouterr().out
+
+
+def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
+    """A base config that passes still fails when an explicit `--overlay` is missing or a directory."""
+    settings: dict[str, Any] = {"packages": []}
+    write_json(tmp_path / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    assert check_model_tiers(tmp_path, settings).status == "warn"
+
+    missing = check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json")
+    assert missing.status == "fail"
+    assert "overlay" in missing.reason
+    assert check_model_tiers(tmp_path, settings, tmp_path).status == "fail"
+
+    present = write_json(tmp_path / "overlay.json", {"subagents": {}})
+    assert check_model_tiers(tmp_path, settings, present).status == "warn"
+
+
+def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    """Build an agent dir where every required input exists, returning (agent, pin, schema, env)."""
+    raw, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    agent = tmp_path / "agent"
+    write_json(agent / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    write_json(
+        agent / "npm" / "node_modules" / ".package-lock.json",
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A}
+            }
+        },
+    )
+    write_json(agent / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    schema = write_json(tmp_path / "schema.json", {"properties": {"packages": {}}})
+    return agent, pin_path, schema, {"PI_STACK_CACHE": str(cache)}
+
+
+def test_strict_turns_skipped_required_checks_into_failures(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Default mode skips checks without inputs; `--strict` fails them; full inputs stay green."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    (agent / "subagents.json").unlink()
+
+    default = {item.name: item.status for item in run_doctor(agent, env=env)}
+    assert default["settings-keys"] == default["owned-integrity"] == default["model-tiers"] == "skip"
+    assert main(["--agent-dir", str(agent)], env) == 0
+    capsys.readouterr()
+
+    strict = {item.name: item for item in run_doctor(agent, env=env, strict=True)}
+    for name in ("settings-keys", "owned-integrity", "model-tiers"):
+        assert strict[name].status == "fail"
+        assert "--strict" in strict[name].reason
+    assert strict["router-startup"].status == "skip"
+    assert main(["--agent-dir", str(agent), "--strict"], env) == 1
+    assert "FAIL  settings-keys:" in capsys.readouterr().out
+
+    # Missing `subagents.json` alone fails strict even when an overlay is supplied.
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    only_missing = run_doctor(agent, pin_path=pin_path, schema_path=schema, overlay_path=overlay, env=env)
+    assert {item.name: item.status for item in only_missing}["model-tiers"] == "warn"
+    strict_missing = run_doctor(
+        agent, pin_path=pin_path, schema_path=schema, overlay_path=overlay, env=env, strict=True
+    )
+    assert {item.name: item.status for item in strict_missing}["model-tiers"] == "fail"
+
+    # An uncached pin cannot satisfy the integrity check: `stack-pin` fails and the skip is promoted.
+    write_json(agent / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    bad_env = {"PI_STACK_CACHE": str(tmp_path / "empty")}
+    broken = {
+        item.name: item.status for item in run_doctor(agent, pin_path=pin_path, env=bad_env, strict=True)
+    }
+    assert broken["stack-pin"] == broken["owned-integrity"] == "fail"
+
+    complete = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert {item.name: item.status for item in complete} == {
+        "settings-keys": "pass",
+        "owned-integrity": "pass",
+        "router-startup": "skip",
+        "model-tiers": "warn",
+    }
+    argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema), "--strict"]
+    assert main(argv, env) == 0
+
+
+def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cached snapshot carrying a sentinel value fails without the sentinel reaching output."""
+    raw, pin = make_snapshot_bytes()
+    document = json.loads(raw)
+    document["schema_version"] = "SENTINEL-do-not-echo"
+    poisoned = json.dumps(document).encode()
+    pin = pin.model_copy(update={"snapshot_sha256": hashlib.sha256(poisoned).hexdigest()})
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(poisoned)
+    agent = tmp_path / "agent"
+    write_json(agent / "settings.json", {"packages": []})
+
+    env = {"PI_STACK_CACHE": str(cache)}
+    assert main(["--agent-dir", str(agent), "--pin", str(pin_path), "--json"], env) == 1
+    captured = capsys.readouterr()
+    assert "stack-pin" in captured.out
+    assert "SENTINEL" not in captured.out + captured.err
+
+
+def test_main_maps_unexpected_exceptions_to_fixed_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unexpected failures exit nonzero with one fixed message and no detail."""
+
+    def explode(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyError("SENTINEL-do-not-echo")
+
+    monkeypatch.setattr(doctor, "run_doctor", explode)
+    assert main(["--agent-dir", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"pi-doctor: {doctor.UNEXPECTED_ERROR_MESSAGE}\n"
+    assert captured.out == ""

@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pi_release.stack_cli import StackCliError, load_cached_stack
+from pi_release.stack_cli import StackCliError, entry_source, load_cached_stack
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -42,6 +42,8 @@ VALID_PROVIDER_KEYS = frozenset(
 )
 ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
 ROUTER_PACKAGE = "@nredd/pi-subscription-router"
+STRICT_REQUIRED_CHECKS = frozenset({"settings-keys", "owned-integrity", "model-tiers"})
+UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 
 
 class _Finding(Exception):
@@ -92,22 +94,6 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     return parsed
 
 
-def _source_of(entry: object) -> str | None:
-    """Extract the package source string from a settings `packages` entry.
-
-    Parameters:
-        entry (object): string or package-object entry.
-
-    Returns:
-        str | None: source string, or `None` if absent or non-string.
-    """
-    if isinstance(entry, str):
-        return entry
-    if isinstance(entry, dict) and isinstance(entry.get("source"), str):
-        return entry["source"]
-    return None
-
-
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
@@ -122,7 +108,7 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     if not isinstance(packages, list):
         return False
     registered = any(
-        (source := _source_of(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
+        (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
     )
     manifest = agent_dir / "npm" / "node_modules" / ROUTER_PACKAGE / "package.json"
     return registered and manifest.is_file()
@@ -214,7 +200,7 @@ def check_owned_integrity(
         selected_ids = [
             f"{match.group(1)}@{match.group(2)}"
             for entry in packages
-            if (source := _source_of(entry)) is not None
+            if (source := entry_source(entry)) is not None
             and (match := NPM_PIN.fullmatch(source)) is not None
             and match.group(1).startswith("@nredd/")
         ]
@@ -492,6 +478,8 @@ def check_model_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
     overlay_path: Path | None = None,
+    *,
+    strict: bool = False,
 ) -> CheckResult:
     """Validate `subagents.json` model-tier bindings and any referenced router profiles.
 
@@ -499,6 +487,7 @@ def check_model_tiers(
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
         overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+        strict (bool): fail when `subagents.json` is missing instead of skipping.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`.
@@ -506,6 +495,10 @@ def check_model_tiers(
     subagents_path = agent_dir / "subagents.json"
     has_subagents = subagents_path.is_file()
     has_overlay = overlay_path is not None and overlay_path.is_file()
+    if overlay_path is not None and not has_overlay:
+        return CheckResult("model-tiers", "fail", "explicit overlay is missing or not a regular file")
+    if strict and not has_subagents:
+        return CheckResult("model-tiers", "fail", "`subagents.json` is missing (required by --strict)")
     try:
         effective = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
         if has_overlay and overlay_path is not None:
@@ -542,6 +535,7 @@ def run_doctor(
     schema_path: Path | None = None,
     overlay_path: Path | None = None,
     env: Mapping[str, str] | None = None,
+    strict: bool = False,
 ) -> list[CheckResult]:
     """Run all read-only harness checks against `agent_dir`.
 
@@ -551,6 +545,8 @@ def run_doctor(
         schema_path (Path | None): optional `settings.schema.json` for settings key validation.
         overlay_path (Path | None): optional JSON file carrying a `subagents` overlay section.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        strict (bool): turn any skipped required check (missing schema, pin or `subagents.json`)
+            into `fail` so a green run cannot silently check nothing.
 
     Returns:
         list[CheckResult]: ordered check outcomes.
@@ -573,9 +569,16 @@ def run_doctor(
             check_settings_keys(settings, schema_path),
             check_owned_integrity(agent_dir, settings, stack_summary),
             check_router_startup(agent_dir, settings),
-            check_model_tiers(agent_dir, settings, overlay_path),
+            check_model_tiers(agent_dir, settings, overlay_path, strict=strict),
         ]
     )
+    if strict:
+        results = [
+            CheckResult(result.name, "fail", f"{result.reason} (required by --strict)")
+            if result.status == "skip" and result.name in STRICT_REQUIRED_CHECKS
+            else result
+            for result in results
+        ]
     return results
 
 
@@ -615,17 +618,27 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
     parser.add_argument("--overlay", type=Path, help="Optional local overlay JSON with a `subagents` section")
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail when a required check is skipped (no --schema, --pin or subagents.json)",
+    )
     args = parser.parse_args(argv)
 
     values = os.environ if env is None else env
     agent_dir = args.agent_dir.resolve() if args.agent_dir is not None else _default_agent_dir(values)
-    results = run_doctor(
-        agent_dir,
-        pin_path=args.pin,
-        schema_path=args.schema,
-        overlay_path=args.overlay,
-        env=values,
-    )
+    try:
+        results = run_doctor(
+            agent_dir,
+            pin_path=args.pin,
+            schema_path=args.schema,
+            overlay_path=args.overlay,
+            env=values,
+            strict=args.strict,
+        )
+    except Exception:
+        sys.stderr.write(f"pi-doctor: {UNEXPECTED_ERROR_MESSAGE}\n")
+        return 1
     ok = all(result.status != "fail" for result in results)
     if args.as_json:
         sys.stdout.write(

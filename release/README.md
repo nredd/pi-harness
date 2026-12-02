@@ -66,9 +66,14 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot, `@nredd/pi-subscription-router` startup ordering and profile config,
-  and `@nredd/pi-subagents` model-tier bindings
+  and `@nredd/pi-subagents` model-tier bindings. By default a check without its input
+  (`--schema`, `--pin`, `subagents.json`) is `skip`; `--strict` turns those skips into `fail`
+  so a green run cannot check nothing (router startup stays conditional). An explicit
+  `--overlay` that is missing or not a regular file always fails. `pi-stack` and `pi-doctor`
+  diagnostics never echo fetched or parsed input values; unexpected errors print one fixed
+  message and exit `1`
 - `pi-completions zsh`: print the bundled `_pi` zsh completion script pinned to `forks/pi` CLI
   options and subcommands (`release/pi_release/_pi`)

@@ -12,6 +12,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -40,6 +41,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 CACHE_MISS_EXIT_CODE = 3
+UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
     "git:github.com/nredd/pi-subagents": "npm:@nredd/pi-subagents",
     "git:github.com/nredd/pi-plan-mode": "npm:@nredd/pi-plan-mode",
@@ -106,7 +108,7 @@ def read_pin(pin_path: Path) -> StackPin:
     try:
         return StackPin.model_validate_json(raw)
     except ValidationError as exc:
-        raise StackCliError(f"Invalid pin '{pin_path}': {exc}") from exc
+        raise StackCliError(f"Invalid pin '{pin_path}': {type(exc).__name__} (details withheld)") from exc
 
 
 def source_identity(source: str) -> str:
@@ -121,6 +123,22 @@ def source_identity(source: str) -> str:
     colon = source.find(":") + 1
     at = source.rfind("@")
     return source[:at] if at > colon else source
+
+
+def entry_source(entry: object) -> str | None:
+    """Extract the package source string from a settings `packages` entry.
+
+    Parameters:
+        entry (object): string or package-object entry.
+
+    Returns:
+        str | None: source string, or `None` if absent or non-string.
+    """
+    if isinstance(entry, str):
+        return entry
+    if isinstance(entry, dict) and isinstance(entry.get("source"), str):
+        return entry["source"]
+    return None
 
 
 def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
@@ -141,7 +159,7 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
     try:
         snapshot = load_promoted_snapshot(contents, pin.source_sha)
     except (ValidationError, ValueError) as exc:
-        raise StackCliError(f"Invalid promoted snapshot: {exc}") from exc
+        raise StackCliError(f"Invalid promoted snapshot: {type(exc).__name__} (details withheld)") from exc
 
     owned_sources = [
         source.removeprefix("npm:")
@@ -221,7 +239,9 @@ def _download_and_verify(
     try:
         contents = fetch(snapshot_url(source_sha))
     except (FetchError, OSError) as exc:
-        raise StackCliError(f"Cannot download snapshot for '{source_sha}': {exc}") from exc
+        raise StackCliError(
+            f"Cannot download snapshot for '{source_sha}': {type(exc).__name__} (details withheld)"
+        ) from exc
 
     digest = hashlib.sha256(contents).hexdigest()
     pin = StackPin(schema_version=1, source_sha=source_sha, snapshot_sha256=expected_digest or digest)
@@ -235,7 +255,9 @@ def _download_and_verify(
         try:
             verify(verified_file, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF)
         except (FileNotFoundError, RuntimeError, OSError) as exc:
-            raise StackCliError(f"Snapshot attestation verification failed: {exc}") from exc
+            raise StackCliError(
+                f"Snapshot attestation verification failed: {type(exc).__name__} (details withheld)"
+            ) from exc
 
     return contents, pin
 
@@ -264,6 +286,8 @@ def _store_cached(contents: bytes, pin: StackPin, env: Mapping[str, str] | None)
             handle.write(contents)
         temp.replace(target)
     except OSError as exc:
+        with contextlib.suppress(OSError):
+            temp.unlink(missing_ok=True)
         raise StackCliError(f"Cannot store cached snapshot '{target}': {exc}") from exc
     return target
 
@@ -410,13 +434,7 @@ def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
 
     repinned: list[dict[str, Any]] = []
     for pkg in packages:
-        source = (
-            pkg
-            if isinstance(pkg, str)
-            else pkg.get("source")
-            if isinstance(pkg, dict) and isinstance(pkg.get("source"), str)
-            else None
-        )
+        source = entry_source(pkg)
         identity = None if source is None else source_identity(source)
         replacement = None if identity is None else RETIRED_SOURCE_IDENTITIES.get(identity)
         pinned = None if identity is None else pins.get(replacement or identity)
@@ -461,7 +479,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
+        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors. Diagnostics never echo
+        fetched or parsed input values, and unexpected exceptions map to one fixed message.
     """
     parser = argparse.ArgumentParser(
         prog="pi-stack",
@@ -492,7 +511,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             try:
                 packages = json.loads(sys.stdin.read())
             except json.JSONDecodeError as exc:
-                raise StackCliError(f"Invalid JSON on stdin: {exc}") from exc
+                raise StackCliError("Invalid JSON on stdin (details withheld)") from exc
             stack = load_cached_stack(args.pin, env)
             sys.stdout.write(json.dumps(repin_packages(packages, stack["pins"])) + "\n")
         else:
@@ -503,5 +522,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         return CACHE_MISS_EXIT_CODE
     except StackCliError as exc:
         sys.stderr.write(f"pi-stack: {exc}\n")
+        return 1
+    except Exception:
+        sys.stderr.write(f"pi-stack: {UNEXPECTED_ERROR_MESSAGE}\n")
         return 1
     return 0

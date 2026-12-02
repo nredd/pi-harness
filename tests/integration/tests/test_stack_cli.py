@@ -14,24 +14,15 @@ from typing import Any
 
 import pytest
 from pi_release import stack_cli
-from pi_release.promotion import (
-    SNAPSHOT_REPO,
-    SNAPSHOT_SIGNER_WORKFLOW,
-    SNAPSHOT_SOURCE_REF,
-    CoreEvidence,
-    GateEvidence,
-    OwnedPackageEvidence,
-    StackSnapshot,
-    stack_bytes,
-)
+from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF
 from pi_release.release import FetchError
-from pi_release.stack import CoreRelease, PackageSource, Stack
 from pi_release.stack_cli import (
     CACHE_MISS_EXIT_CODE,
     CacheMissError,
     StackCliError,
     StackPin,
     cache_dir,
+    entry_source,
     load_cached_stack,
     main,
     parse_cached_snapshot,
@@ -42,69 +33,7 @@ from pi_release.stack_cli import (
     sync_stack,
 )
 
-SOURCE_SHA = "a" * 40
-CORE_SHA256 = "b" * 64
-INTEGRITY_A = "sha512-" + "A" * 86 + "=="
-INTEGRITY_B = "sha512-" + "B" * 86 + "=="
-
-
-def make_snapshot_bytes(
-    *,
-    source_sha: str = SOURCE_SHA,
-    extra_owned_evidence: bool = False,
-) -> tuple[bytes, StackPin]:
-    """Build valid canonical snapshot bytes and their matching `StackPin`."""
-    stack = Stack(
-        schema_version=1,
-        name="personal",
-        core=CoreRelease(tag="v1.0.0-nredd.1", integrity={"pi-coding-agent.tgz": CORE_SHA256}),
-        sources=[
-            "npm:@nredd/pi-subagents@0.22.0-nredd.10",
-            PackageSource(source="npm:@nredd/pi-preset@1.0.0", extensions=["src/index.ts"]),
-            PackageSource(source="npm:@nredd/pi-todo@1.0.0", skills=[]),
-            "git:github.com/example/other@v1.0.0",
-        ],
-        settings={"quietStartup": "header"},
-        disabled_extensions={},
-    )
-    owned = [
-        OwnedPackageEvidence(package="@nredd/pi-subagents@0.22.0-nredd.10", integrity=INTEGRITY_A),
-        OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B),
-        OwnedPackageEvidence(package="@nredd/pi-todo@1.0.0", integrity=INTEGRITY_A),
-    ]
-    if extra_owned_evidence:
-        owned.append(OwnedPackageEvidence(package="@nredd/pi-plan-mode@1.0.0", integrity=INTEGRITY_A))
-    gates = GateEvidence(
-        required_checks=["owned"],
-        stack_run_ids=[123],
-        owned_packages=owned,
-        core=CoreEvidence(tag=stack.core.tag, integrity=stack.core.integrity),
-    )
-    snapshot = StackSnapshot(
-        schema_version=1,
-        source_sha=source_sha,
-        stack_sha256=stack_bytes(stack).sha256,
-        stack=stack,
-        gates=gates,
-    )
-    dumped = snapshot.model_dump(mode="json")
-    dumped["stack"]["sources"] = [
-        entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
-        for entry in stack.sources
-    ]
-    raw = json.dumps(dumped, sort_keys=True, separators=(",", ":")).encode()
-    pin = StackPin(
-        schema_version=1,
-        source_sha=source_sha,
-        snapshot_sha256=hashlib.sha256(raw).hexdigest(),
-    )
-    return raw, pin
-
-
-def write_pin(path: Path, pin: StackPin) -> Path:
-    """Write a `StackPin` document to `path`."""
-    path.write_text(json.dumps(pin.model_dump(mode="json")) + "\n", encoding="utf-8")
-    return path
+from tests.stack_fixtures import SOURCE_SHA, make_snapshot_bytes, write_pin
 
 
 def test_cache_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -381,3 +310,132 @@ def test_main_cli_subcommands(
     assert main(["pin", "--pin", str(new_pin_path), SOURCE_SHA], env) == 0
     assert f"pinned stack/{SOURCE_SHA}" in capsys.readouterr().out
     assert read_pin(new_pin_path) == pin
+
+
+def test_entry_source_variants() -> None:
+    """`entry_source` reads string and object entries and ignores everything else."""
+    assert entry_source("npm:a@1") == "npm:a@1"
+    assert entry_source({"source": "npm:a@1", "skills": []}) == "npm:a@1"
+    assert entry_source({"source": 3}) is None
+    assert entry_source({}) is None
+    assert entry_source(42) is None
+
+
+def test_store_cached_removes_temp_file_on_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed atomic replace leaves no `<digest>.json.<pid>.tmp` behind."""
+    raw, pin = make_snapshot_bytes()
+    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
+
+    def fail_replace(self: Path, _target: Path) -> Path:
+        raise OSError("replace failed")
+
+    monkeypatch.setattr(Path, "replace", fail_replace)
+    with pytest.raises(StackCliError, match="Cannot store cached snapshot"):
+        stack_cli._store_cached(raw, pin, env)
+    assert list((tmp_path / "cache").iterdir()) == []
+
+
+SENTINEL = "SENTINEL-d34db33f-do-not-echo"
+
+
+def _snapshot_with(mutate: Any) -> tuple[bytes, StackPin]:
+    """Return digest-matched snapshot bytes whose document was changed by `mutate`."""
+    raw, pin = make_snapshot_bytes()
+    document = json.loads(raw)
+    mutate(document)
+    mutated = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+    return mutated, pin.model_copy(update={"snapshot_sha256": hashlib.sha256(mutated).hexdigest()})
+
+
+def _poison_schema(document: dict[str, Any]) -> None:
+    document["schema_version"] = SENTINEL
+
+
+def _poison_source_sha(document: dict[str, Any]) -> None:
+    document["source_sha"] = "c" * 40
+
+
+@pytest.mark.parametrize(("mutate", "sentinel"), [(_poison_schema, SENTINEL), (_poison_source_sha, "c" * 40)])
+def test_cli_diagnostics_never_echo_fetched_content(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    mutate: Any,
+    sentinel: str,
+) -> None:
+    """Invalid fetched/cached snapshots fail with fixed text on `sync`, `show` and `pin`."""
+    raw, pin = _snapshot_with(mutate)
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
+    monkeypatch.setattr(stack_cli, "fetch_bytes", lambda _url: raw)
+    monkeypatch.setattr(stack_cli, "verify_public_attestation", lambda *_args: None)
+
+    assert main(["sync", "--pin", str(pin_path)], env) == 1
+    assert main(["pin", "--pin", str(tmp_path / "new.json"), SOURCE_SHA], env) == 1
+
+    cached = tmp_path / "cache" / f"{pin.snapshot_sha256}.json"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(raw)
+    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+
+    captured = capsys.readouterr()
+    assert "details withheld" in captured.err
+    assert sentinel not in captured.out + captured.err
+
+
+def test_cli_pin_and_stdin_diagnostics_never_echo_input(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Invalid pin documents and stdin JSON do not echo their values."""
+    bad_pin = tmp_path / "bad.json"
+    bad_pin.write_text(json.dumps({"schema_version": SENTINEL, "source_sha": SENTINEL}), encoding="utf-8")
+    assert main(["show", "--pin", str(bad_pin)], {}) == 1
+    monkeypatch.setattr("sys.stdin", io.StringIO("{" + SENTINEL))
+    _, pin = make_snapshot_bytes()
+    assert main(["repin", "--pin", str(write_pin(tmp_path / "pin.json", pin))], {}) == 1
+    captured = capsys.readouterr()
+    assert "Invalid pin" in captured.err
+    assert SENTINEL not in captured.out + captured.err
+
+
+def test_cli_download_and_attestation_failures_withhold_error_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fetch and attestation errors report only their class, never their message."""
+    raw, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
+
+    def boom_fetch(_url: str) -> bytes:
+        raise OSError(SENTINEL)
+
+    monkeypatch.setattr(stack_cli, "fetch_bytes", boom_fetch)
+    assert main(["sync", "--pin", str(pin_path)], env) == 1
+
+    def boom_verify(*_args: Any) -> None:
+        raise RuntimeError(SENTINEL)
+
+    monkeypatch.setattr(stack_cli, "fetch_bytes", lambda _url: raw)
+    monkeypatch.setattr(stack_cli, "verify_public_attestation", boom_verify)
+    assert main(["sync", "--pin", str(pin_path)], env) == 1
+    captured = capsys.readouterr()
+    assert "OSError" in captured.err
+    assert "RuntimeError" in captured.err
+    assert SENTINEL not in captured.out + captured.err
+
+
+def test_cli_maps_unexpected_exceptions_to_fixed_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unexpected exceptions exit nonzero with one fixed message and no traceback or detail."""
+    _, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+
+    def explode(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyError(SENTINEL)
+
+    monkeypatch.setattr(stack_cli, "load_cached_stack", explode)
+    assert main(["show", "--pin", str(pin_path)], {}) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"pi-stack: {stack_cli.UNEXPECTED_ERROR_MESSAGE}\n"
+    assert captured.out == ""
