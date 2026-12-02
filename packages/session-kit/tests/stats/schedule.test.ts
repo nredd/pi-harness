@@ -494,7 +494,8 @@ describe("installSchedule and transportWarning", () => {
 		mkdirSync(join(dirCfgState, "config.json"), { mode: 0o700 });
 		expect(() => readScheduleConfiguration(dirCfgState)).toThrow("Unsafe usage scheduler state");
 
-		// writeAtomic throws non-ENOENT when destination is a directory (plist path).
+		// A directory at the plist path surfaces its non-ENOENT read error. The stubbed manager reports a live
+		// GUI domain with the job unloaded, so no host reaches this through the real `launchctl` (Linux has none).
 		const plistDirHome = join(dir, "plist-dir-home");
 		mkdirSync(join(plistDirHome, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`), { recursive: true });
 		expect(() =>
@@ -502,9 +503,10 @@ describe("installSchedule and transportWarning", () => {
 				home: plistDirHome,
 				platform: "darwin",
 				source: "/tmp/source",
-				run: (_command, args) => (args[1]?.startsWith("gui/") ?? false) && !args[1]?.includes(SCHEDULE_LABEL),
+				uid: 501,
+				run: (command, args) => command === "launchctl" && args.join(" ") === "print gui/501",
 			}),
-		).toThrow();
+		).toThrow(/EISDIR/);
 
 		// Unreadable root (non-ENOENT) throws during validateScheduleConfiguration.
 		const blockedParent = join(dir, "blocked-parent");
