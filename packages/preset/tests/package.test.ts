@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { test } from "vitest";
 import { manifest, pkgRoot, readText, resourceFiles } from "./fixtures/package.ts";
 
-const SHIPPED_DIRS = ["agents", "extensions", "lib", "licenses", "settings", "skills", "themes"];
+const SHIPPED_DIRS = ["agents", "extensions", "lib", "licenses", "prompts", "settings", "skills", "themes"];
 const HOST_PEERS = ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"];
 const HOST_PACKAGES = ["@earendil-works/pi-ai", "@earendil-works/pi-agent-core", ...HOST_PEERS, "typebox"];
 /** Require a domain TLD so pinned npm specs are not mistaken for addresses. */
@@ -38,14 +38,14 @@ test("pi manifest declares exactly the preset resources, all inside the package"
 	const { pi } = manifest();
 	assert.deepEqual(pi, {
 		extensions: ["./src/index.ts"],
+		prompts: ["./prompts"],
 		skills: ["./skills"],
 		themes: ["./themes"],
 		subagents: { agents: ["./agents"] },
 	});
-	for (const path of [...pi.extensions, ...pi.skills, ...pi.themes, ...pi.subagents.agents]) {
+	for (const path of [...pi.extensions, ...pi.prompts, ...pi.skills, ...pi.themes, ...pi.subagents.agents]) {
 		assert.ok(path.startsWith("./") && !path.includes(".."), path);
 	}
-	assert.ok(!("prompts" in pi), "no prompts are shipped");
 	assert.ok(!SHIPPED_DIRS.includes("keybindings"));
 });
 

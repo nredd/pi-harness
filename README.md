@@ -258,11 +258,20 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   is only its unmeasured compatibility bootstrap. `scripts/merge_pr_checks.py` retains the read-only CI
   predicate. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
   exact final-report HEAD and axis, unresolved-revision errors, receipt posting and
-  `--match-head-commit`. Each reviewer's **final assistant report** must begin with these literal
-  lines (use `Axis: Spec` for the other axis), then its normal `Checked:` and `Findings:` sections (`Findings:` alone on its line, then findings or `None.`; the inline `Findings: None.` refuses). `packages/preset/agents/code-reviewer.md` ships this exact skeleton and a test feeds it through `merge-pr.sh`:
+  `--match-head-commit`. Each reviewer's **final assistant report** is validated by the same
+  `validateReport` as `packages/preset/skills/code-review/evidence.mjs reconcile`: the full 3-SHA
+  skeleton in order (`Axis`, `Mode: whole`, `Original base`, `Review base`, `Reviewed HEAD`), then strict
+  `Checked:` entries and `Findings:` alone on its line (findings or `None.`; the inline `Findings: None.`
+  refuses). The legacy 2-line header refuses. All three ids are 40 or 64 lowercase hex of one width (the
+  argv SHA too), `Original base` equals `Review base`, and Standards and Spec must carry the same
+  `Original base`. Set `MERGE_PR_ORIGINAL_BASE` to the recorded original base to require equality with it.
+  The posted receipt names both bases. `packages/preset/agents/code-reviewer.md` ships this exact skeleton and a test feeds it through `merge-pr.sh`:
   ```text
   Axis: Standards
-  Reviewed HEAD: <full-40-character-reviewed-sha>
+  Mode: whole
+  Original base: <full-git-object-id>
+  Review base: <full-git-object-id>
+  Reviewed HEAD: <full-git-object-id>
   ```
   Missing, duplicate or conflicting declarations refuse. A SHA in an earlier request, tool call or
   incidental prose is not a receipt. Git diagnostic detection requires explicit boolean `isError`
@@ -606,7 +615,7 @@ The Linux runner registers repo-scoped with a single-use JIT config: it takes on
 
 ### Smoke
 
-`runner-smoke.yml` is `workflow_dispatch` only. The Linux pool must show: runner name and arch, public internet reachable, and non-identifying private, shared-address and link-local targets blocked. These probes do not prove every address is blocked. Host-specific extra targets go in the repository variable `SMOKE_EXTRA_TARGETS` (space-separated `host:port`, appended to the neutral targets in the loop; the job prints a note when it is empty and fails on any entry that is not `host:port`). Set it privately, never in the repository. `scripts/tests/test_private_probe_addresses.py` enforces this across every tracked file except `forks/`, lockfiles and generated build output (`dist/` and `*.map`). Any RFC1918, CGNAT (`100.64/10`) or link-local address, tailnet-style hostname (`*.ts.net`, `*.tailscale.net`) or ULA/link-local IPv6 address (also zero-padded octets and IPv4-mapped IPv6 forms), and any path rooted at a `Users` or `home` directory whose next segment is not `<user>`, `$USER` or `runner`, fails unless it is one of the neutral probe targets allowlisted in that test. Fixture files that carry synthetic values (e.g. made-up home names or private-range test addresses) are scanned too: their exact values are listed per file in `FIXTURE_VALUES`, and a stale entry fails the test.
+`runner-smoke.yml` is `workflow_dispatch` only. The `pi-linux` private-network probe is `scripts/ci_runner_smoke.py`, part of the `python-scripts` signal and compared with the original Bash in `scripts/tests/test_ci_runner_smoke.py`; its job checks out the repository without credentials and runs the script with the pool's `python3` (no uv). NOT VERIFIED: that the pool has a `python3` (the script is written to the py39 syntax floor) and that a `workflow_dispatch` run passes; the owner confirms both. A target port outside 1..65535 is reported as malformed, not probed. The Linux pool must show: runner name and arch, public internet reachable, and non-identifying private, shared-address and link-local targets blocked. These probes do not prove every address is blocked. Host-specific extra targets go in the repository variable `SMOKE_EXTRA_TARGETS` (space-separated `host:port`, appended to the neutral targets in the loop; the job prints a note when it is empty and fails on any entry that is not `host:port`). Set it privately, never in the repository. `scripts/tests/test_private_probe_addresses.py` enforces this across every tracked file except `forks/`, lockfiles and generated build output (`dist/` and `*.map`). Any RFC1918, CGNAT (`100.64/10`) or link-local address, tailnet-style hostname (`*.ts.net`, `*.tailscale.net`) or ULA/link-local IPv6 address (also zero-padded octets and IPv4-mapped IPv6 forms), and any path rooted at a `Users` or `home` directory whose next segment is not `<user>`, `$USER` or `runner`, fails unless it is one of the neutral probe targets allowlisted in that test. Fixture files that carry synthetic values (e.g. made-up home names or private-range test addresses) are scanned too: their exact values are listed per file in `FIXTURE_VALUES`, and a stale entry fails the test.
 
 ### Throttled synthetic PTY experiment
 

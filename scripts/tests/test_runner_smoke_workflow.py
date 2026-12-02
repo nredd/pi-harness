@@ -26,19 +26,12 @@ def private_step(job: str) -> str:
     return match.group(1)
 
 
-def test_linux_loop_append_extra_targets_from_a_repo_variable() -> None:
-    """Linux adds `vars.SMOKE_EXTRA_TARGETS` (space separated) after the neutral targets."""
-    for job in ("pi-linux",):
-        step = private_step(job)
-        assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step, job
-        assert re.search(r"for target in [^\n]*\$SMOKE_EXTRA_TARGETS; do", step), job
-        assert re.search(r'-z "\$\{?SMOKE_EXTRA_TARGETS\}?"', step), job
-        assert "note:" in step, job
-
-
-def test_malformed_extra_target_fails_loudly() -> None:
-    """Each target is validated as `host:port` and a bad entry fails the job instead of reading as blocked."""
-    for job in ("pi-linux",):
-        step = private_step(job)
-        assert re.search(r'\[\[ "\$target" =~ \^\[[^\]]+\]\+:\[0-9\]\+\$ \]\]', step), job
-        assert "::error::malformed target" in step, job
+def test_linux_loop_hands_the_repo_variable_to_the_measured_script() -> None:
+    """Linux passes `vars.SMOKE_EXTRA_TARGETS` to `ci_runner_smoke.py`, checked out without credentials."""
+    block = job_block("pi-linux")
+    step = private_step("pi-linux")
+    assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step
+    assert "run: python3 scripts/ci_runner_smoke.py\n" in step
+    assert "/dev/tcp" not in block
+    assert "actions/checkout@" in block
+    assert "persist-credentials: false" in block

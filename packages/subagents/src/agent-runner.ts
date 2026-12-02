@@ -23,21 +23,16 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
-import {
-	BUILTIN_TOOL_NAMES,
-	getAgentConfig,
-	getConfig,
-	getMemoryToolNames,
-	getReadOnlyMemoryToolNames,
-	getToolNamesForType,
-} from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
+import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
 import { detectEnv } from "./env.ts";
 import { normalizeHomePath, resolveAgentDir } from "./home-paths.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.ts";
+import { withMemoryTools } from "./memory-tools.ts";
 import type { ModelCallEvent } from "./model-call.ts";
 import type { ModelFallback } from "./model-resolver.ts";
 import type { ModelSelection } from "./model-selection.ts";
@@ -51,12 +46,26 @@ import {
 } from "./nested-tools.ts";
 import { type PlanGate, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
+import {
+	registerSessionToolScope,
+	validateResumeTools,
+	validateSessionRequiredTools,
+	validateStaticChildTools,
+} from "./required-tools.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
 import { createRosterTools } from "./roster-tools.ts";
+import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.ts";
-import { claimCreated, claimTranscript, openClaimed, type TranscriptClaim } from "./transcript-claim.ts";
+import {
+	claimCreated,
+	claimTranscript,
+	openClaimed,
+	recordSessionWatermark,
+	type TranscriptClaim,
+	verifySessionWatermark,
+} from "./transcript-claim.ts";
 import type { SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
 import type { CompiledSchema } from "./workflow/json-schema.ts";
@@ -388,6 +397,7 @@ export function installExtensionToolScope(
 	});
 
 	nestedCallGate.allows = (name) => inScope().has(name);
+	registerSessionToolScope(session, inScope);
 
 	const priorBeforeToolCall = session.agent.beforeToolCall;
 	session.agent.beforeToolCall = async (context, signal) => {
@@ -536,6 +546,8 @@ export interface RunOptions {
 	signal?: AbortSignal;
 	/** Applies only when the agent file leaves `isolated:` unset — frontmatter is authoritative. */
 	isolated?: boolean;
+	/** Tool names the child must have available; refuses before prompting if any is missing. */
+	requiredTools?: string[];
 	inheritContext?: boolean;
 	thinkingLevel?: ThinkingLevel;
 	/**
@@ -1062,6 +1074,18 @@ async function runClaimedAgent(
 	const config = getConfig(type);
 	const agentConfig = getAgentConfig(type);
 
+	// Refuse unknown built-in tool names in the agent definition and statically
+	// unsatisfiable `required_tools` before any env detection, loader reload, or session setup.
+	const staticToolRefusal = validateStaticChildTools({
+		type,
+		agentConfig,
+		fallbackConfig: config,
+		isolated: options.isolated,
+		requiredTools: options.requiredTools,
+		hasStructuredOutput: options.structuredOutput !== undefined,
+	});
+	if (staticToolRefusal !== undefined) throw new Error(staticToolRefusal);
+
 	// Resolve working directory: worktree override > parent cwd
 	const effectiveCwd = options.cwd ?? ctx.cwd;
 	// Filesystem work happens in effectiveCwd; config discovery in configCwd.
@@ -1106,27 +1130,14 @@ async function runClaimedAgent(
 		}
 	}
 
-	let toolNames = getToolNamesForType(type);
+	const memoryTools = withMemoryTools(getToolNamesForType(type), agentConfig);
+	const toolNames = memoryTools.toolNames;
 
-	// Persistent memory: detect write capability and branch accordingly.
-	// Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
+	// Persistent memory: the read-write block only when write capability survives `disallowedTools`.
 	if (agentConfig?.memory) {
-		const existingNames = new Set(toolNames);
-		const denied = agentConfig.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
-		const effectivelyHas = (name: string) => existingNames.has(name) && !denied?.has(name);
-		const hasWriteTools = effectivelyHas("write") || effectivelyHas("edit");
-
-		if (hasWriteTools) {
-			// Read-write memory: add any missing memory tool names (read/write/edit)
-			const extraNames = getMemoryToolNames(existingNames);
-			if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-			extras.memoryBlock = buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
-		} else {
-			// Read-only memory: only add read tool name, use read-only prompt
-			const extraNames = getReadOnlyMemoryToolNames(existingNames);
-			if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-			extras.memoryBlock = buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
-		}
+		extras.memoryBlock = memoryTools.readWrite
+			? buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir)
+			: buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
 	}
 
 	// At (or past) the cap this agent can never spawn, so it can never own a child
@@ -1148,6 +1159,19 @@ async function runClaimedAgent(
 	);
 	const agentAvailable = nestingPossible && !agentConfig?.disallowedTools?.includes("Agent");
 	if (agentConfig?.allowedSubagents && !agentAvailable) extras.nestingDisabled = true;
+
+	// Now that the depth cap and the allowlist are resolved, refuse a required `Agent` (or sibling)
+	// this child will not receive BEFORE any session exists, so no extension has started.
+	const nestingToolRefusal = validateStaticChildTools({
+		type,
+		agentConfig,
+		fallbackConfig: config,
+		isolated: options.isolated,
+		requiredTools: options.requiredTools,
+		hasStructuredOutput: options.structuredOutput !== undefined,
+		nestingPossible,
+	});
+	if (nestingToolRefusal !== undefined) throw new Error(nestingToolRefusal);
 
 	// Build system prompt from agent config
 	let systemPrompt: string;
@@ -1270,22 +1294,6 @@ async function runClaimedAgent(
 		options.homeDir,
 	);
 	await bindChildResourceLoader(loader).reload();
-
-	// Plain entries in `tools:` are expected to be built-in names (extension tools
-	// go through `ext:`), so an unknown name there is unambiguously a typo. Previously
-	// this produced a silently broken agent (#75) — pi-mono accepted the bogus name
-	// into the allowlist, then dropped it at registration with no signal back.
-	if (agentConfig?.builtinToolNames?.length) {
-		const knownBuiltins = new Set([...BUILTIN_TOOL_NAMES, LIST_AGENTS]);
-		for (const name of agentConfig.builtinToolNames) {
-			if (!knownBuiltins.has(name)) {
-				options.onToolActivity?.({
-					type: "end",
-					toolName: `tools-error:tool "${name}" requested by agent "${type}" is not a known built-in`,
-				});
-			}
-		}
-	}
 
 	// A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
 	// than aborts. Two distinct misconfigurations to catch:
@@ -1498,9 +1506,15 @@ async function runClaimedAgent(
 			// Claimed first, then checked and opened under the claim.
 			openClaimed(resumeFile, claims, (claimed) => SessionManager.open(claimed, sessionDir), options.verifyResumeFile)
 		: persistSession
-			? // A fresh transcript is not on disk until its first flush; claim its
-				// path now, written at the canonical path the claim covers.
-				claimCreated(createSession(sessionDir), claims, createSession)
+			? (() => {
+					// A fresh transcript is not on disk until its first flush; claim its
+					// path now, written at the canonical path the claim covers, and
+					// journal the ownership marker as line 2 so later restarts can tell
+					// "claimed and released" from a legacy unclaimed transcript (#1424).
+					const created = claimCreated(createSession(sessionDir), claims, createSession);
+					created.appendCustomEntry?.(WRITER_CLAIM_MARKER_TYPE, { version: 1 });
+					return created;
+				})()
 			: SessionManager.inMemory(effectiveCwd);
 
 	// Pi 0.80.8 replaced createAgentSession's modelRegistry option with
@@ -1568,6 +1582,21 @@ async function runClaimedAgent(
 			nestedCallGate,
 			workflowError,
 		});
+	}
+
+	// Verify caller-declared required tools against the actual bound session
+	// (including extension-registered tools and live scope narrowing) before
+	// announcing the session or sending the first prompt.
+	const sessionToolRefusal = validateSessionRequiredTools({
+		type,
+		session,
+		requiredTools: options.requiredTools,
+	});
+	if (sessionToolRefusal !== undefined) {
+		// Same teardown as eviction: `bindExtensions` already fired `session_start`, so the
+		// matching `session_shutdown` must run or timers/MCP processes armed there leak.
+		await shutdownChildSession(session);
+		throw new Error(sessionToolRefusal);
 	}
 
 	// Plan mode (#437): outermost, so a call Plan refuses reaches no other hook.
@@ -1646,6 +1675,8 @@ async function runClaimedAgent(
 		run.unsubscribe();
 		collector.unsubscribe();
 		cleanupAbort();
+		const activeClaim = claims[claims.length - 1];
+		if (activeClaim) recordSessionWatermark(session, activeClaim.file);
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
@@ -1692,6 +1723,7 @@ export async function resumeAgent(
 	options: Pick<
 		RunOptions,
 		| "maxTurns"
+		| "requiredTools"
 		| "onTurnEnd"
 		| "onTextDelta"
 		| "onModelCall"
@@ -1704,6 +1736,14 @@ export async function resumeAgent(
 		type: SubagentType;
 	},
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
+	// The choke point: every resume reaches here, so callers that skipped an earlier check are still refused.
+	const resumeToolRefusal = validateResumeTools({
+		type: options.type,
+		agentConfig: getAgentConfig(options.type),
+		session,
+		requiredTools: options.requiredTools,
+	});
+	if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 	// A persisted session is written only under its writer claim (#1247), held for this run.
 	const file = session.sessionManager?.getSessionFile?.();
 	const claim = file ? claimTranscript(file) : undefined;
@@ -1712,7 +1752,13 @@ export async function resumeAgent(
 		if (claim && claim.file !== file) {
 			throw new Error(`child session is written through a link, not at its claimed path ${claim.file}: ${file}`);
 		}
-		return await resumeClaimedAgent(session, prompt, options);
+		// Detect foreign writes since this in-memory session last settled (#1424).
+		if (claim) verifySessionWatermark(session, claim.file);
+		try {
+			return await resumeClaimedAgent(session, prompt, options);
+		} finally {
+			if (claim) recordSessionWatermark(session, claim.file);
+		}
 	} finally {
 		claim?.release();
 	}

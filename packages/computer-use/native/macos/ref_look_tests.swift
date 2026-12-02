@@ -68,6 +68,95 @@ private func runAXTraversalAssertions() {
   print("macos AX descendant traversal checks passed")
 }
 
+/// `LookOwnFields` reads: classification failures suppress text, absence and secure fields behave.
+private func runLookOwnFieldsAssertions() {
+  func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() {
+      print("FAIL: \(message)")
+      exit(1)
+    }
+  }
+  var requested: [String] = []
+  let failedSubrole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    requested.append(name)
+    if name == kAXRoleAttribute { return .value("AXTextField") }
+    if name == kAXSubroleAttribute { return .failed }
+    return .value("secret")
+  })
+  check(
+    !failedSubrole.ownFieldsRead && failedSubrole.role.isEmpty && failedSubrole.subrole.isEmpty
+      && failedSubrole.identifier.isEmpty && failedSubrole.title.isEmpty && failedSubrole.description.isEmpty
+      && failedSubrole.value.isEmpty && !requested.contains(kAXValueAttribute),
+    "failed subrole read emits empty role/subrole and reads no text")
+  requested.removeAll()
+  let failedRole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    requested.append(name)
+    return name == kAXRoleAttribute ? .failed : .value("secret")
+  })
+  check(
+    !failedRole.ownFieldsRead && failedRole.role.isEmpty && failedRole.value.isEmpty && requested == [kAXRoleAttribute, kAXSubroleAttribute],
+    "failed role read reads no text")
+  let noSubrole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    if name == kAXRoleAttribute { return .value("AXTextField") }
+    if name == kAXSubroleAttribute { return .absent }
+    return .value("visible")
+  })
+  check(noSubrole.ownFieldsRead && noSubrole.role == "AXTextField" && noSubrole.value == "visible", "absent subrole keeps text")
+  let failedText = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    if name == kAXRoleAttribute { return .value("AXGroup") }
+    return name == kAXTitleAttribute ? .failed : .absent
+  })
+  check(!failedText.ownFieldsRead && failedText.role == "AXGroup", "failed own text read is incomplete")
+  var secureRequested: [String] = []
+  let secure = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    secureRequested.append(name)
+    if name == kAXRoleAttribute { return .value("AXSecureTextField") }
+    return name == kAXSubroleAttribute ? .absent : .value("secret")
+  })
+  check(secure.ownFieldsRead && secure.value.isEmpty && !secureRequested.contains(kAXValueAttribute), "secure look never reads value")
+}
+
+/// Refind snapshots: a failed subrole read and all-absent (empty-role) fields store none, so a stale ref fails
+/// instead of matching a lookalike; complete fields still store theirs.
+private func runRefindSnapshotAssertions(element: AXUIElement) {
+  func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+    if !condition() {
+      print("FAIL: \(message)")
+      exit(1)
+    }
+  }
+  func fields(subrole: AXStringRead) -> LookOwnFields {
+    LookOwnFields(read: { attribute in
+      switch attribute as String {
+      case kAXRoleAttribute: return .value("AXTextField")
+      case kAXSubroleAttribute: return subrole
+      case kAXTitleAttribute: return .value("Name")
+      default: return .absent
+      }
+    })
+  }
+  let store = AXRefStore()
+  func storedRef(_ fields: LookOwnFields) -> String {
+    store.storeElement(element, snapshot: refindSnapshot(fields: fields, rect: .zero, normalize: { $0.trimmingCharacters(in: .whitespaces) }), owner: "look")
+  }
+  let blankRef = storedRef(fields(subrole: .failed))
+  check(
+    store.element(for: blankRef) != nil && store.snapshot(for: blankRef) == nil,
+    "incomplete own fields keep the live ref but store no refind snapshot")
+  check(
+    refindSnapshot(fields: LookOwnFields(read: { _ in .absent }), rect: .zero, normalize: { $0 }) == nil,
+    "all-absent own fields (destroyed element) store no refind snapshot")
+  let completeSnapshot = store.snapshot(for: storedRef(fields(subrole: .absent)))
+  check(
+    completeSnapshot?.role == "AXTextField" && completeSnapshot?.label == "Name",
+    "complete own fields still store their snapshot")
+}
+
 /// Assert ref ownership and wire payloads against production types, without AX attribute queries.
 func runRefLookAssertions() {
   func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -88,6 +177,8 @@ func runRefLookAssertions() {
   // Constructing application handles and comparing CF identity does not contact the AX server.
   let element = AXUIElementCreateApplication(getpid())
   let equivalent = AXUIElementCreateApplication(getpid())
+  runRefindSnapshotAssertions(element: element)
+  runLookOwnFieldsAssertions()
   // Own the other PID rather than naming an unrelated app. cat waits only for this pipe's EOF.
   // Reap it BEFORE any assertion can exit(1); refs below are inert handles even after child exit.
   let fixture = Process()
@@ -310,6 +401,15 @@ private func runLookOutlineAssertions() {
       actions: [], canPress: false, canFocus: false, canSetValue: false, canScroll: false, canIncrement: false,
       canDecrement: false, isTextInput: false, rect: .zero)
   }
+  let unreadable = LookNode(
+    element: nil, ref: "unreadable", role: "", subrole: "", identifier: "", title: "", description: "", value: "",
+    actions: [], canPress: false, canFocus: false, canSetValue: false, canScroll: false, canIncrement: false,
+    canDecrement: false, isTextInput: false, rect: .zero, ownFieldsRead: false)
+  check(unreadable.truncated, "failed own-field read truncates the node")
+  let truncatedEmpty = LookOutlineWorld<Node>(
+    children: { _ in [] }, rootNode: { _ in unreadable }, childNodes: { _ in { node($0.name) } }, now: { 0 }
+  ).build(root: Node("unreadable"), nodeLimit: 10, timeLimit: 10, requestDeadline: .infinity)
+  check(truncatedEmpty.truncated && truncatedEmpty.children.isEmpty, "empty successful children keep own-field truncation")
   /// The clock reads 0 when the walk sets its deadline and one second more at each later reading, so the walk
   /// expires at its `expiresAfter + 1`-th budget check.
   func build(_ root: Node, children: [String: [Node]], unreadable: Set<String> = [], nodeLimit: Int = 2000, expiresAfter: Int = 1_000_000) -> LookNode {

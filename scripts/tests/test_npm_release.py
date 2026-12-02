@@ -1176,6 +1176,12 @@ def test_verify_checks_then_packs_and_routes_exact_bytes(
     monkeypatch.setattr(nr, "command", command)
     monkeypatch.setattr(pc, "pack", pack)
     monkeypatch.setattr(pc, "run_gate", stock_gate)
+    # The packed helper checks need real Mach-O bytes and a macOS host; record that they read the candidate.
+    monkeypatch.setattr(
+        nr,
+        "check_packed_macos_helpers",
+        lambda tarball: events.append("helpers" if tarball == candidate[0] else "helpers-other-bytes"),
+    )
 
     def audit_gate(
         _work: Path, _contract: pc.PackageContract, supplied: dict[str, Path]
@@ -1196,11 +1202,9 @@ def test_verify_checks_then_packs_and_routes_exact_bytes(
     monkeypatch.setattr(pc, "run_audit_gate", audit_gate)
     target = nr.resolve_target(repo, f"{contract.name}@1.2.3")
     nr.verify(repo, target, tmp_path / "candidate")
-    expected = [*verify_events, "pack"]
-    if "stock" in descriptor.contract_gates:
-        expected.append("stock")
-    if "audit" in descriptor.contract_gates:
-        expected.append("audit")
+    # The packed macOS helpers are exercised before any gate sees the candidate.
+    expected = [*verify_events, "pack", *(["helpers"] if descriptor.native_build_commands else [])]
+    expected.extend(kind for kind in ("stock", "audit") if kind in descriptor.contract_gates)
     assert events == expected
     if contract.directory == "plan-mode":
         assert events == ["ci", "run", "pack", "stock"]
