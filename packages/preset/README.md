@@ -382,9 +382,40 @@ Limits:
   receives `GH_TOKEN`, `GITHUB_TOKEN`, `GH_HOST`, `GH_CONFIG_DIR`, `HTTPS_PROXY`, `HTTP_PROXY` and
   `NO_PROXY`. Its local config and proxy settings can still affect routing and authentication.
   The guard does not sandbox the interpreter, the binaries or their trusted environment.
-- The CLI cannot prove a closed borrower scope: Git cannot enumerate independent clones,
-  alternate stores or unmounted checkouts. Every verdict carries that hold first, even when the
-  candidate has no other hold. Report only the guard's evidence; delete nothing.
+- Git cannot enumerate independent clones, alternate stores or unmounted checkouts, so the CLI
+  cannot prove a closed borrower scope. Every verdict carries `cannot establish a complete external
+  borrower scope` first, even when the candidate has no other hold, and that never changes. An
+  optional, repeatable `--scan-root <dir>` (absent by default) only ADDS keep reasons: the guard
+  walks the root once without following symlinks and keeps when a repository there links into the
+  candidate or the common store. A clean walk proves nothing and unlocks nothing; the CLI stays
+  keep-only and `eligible` stays unreachable until a sound closure mechanism lands (#1536, with
+  #1221 and #1223). Report only the guard's evidence; delete nothing.
+- What the walk detects: `objects/info/alternates` entries (relative paths resolve against the
+  object directory; quoted entries keep), `gitdir:` files, `commondir` files (trailing whitespace
+  including a carriage return is stripped, as Git does) and `core.worktree` as Git evaluates it for
+  the scanned repository (config includes and `includeIf` followed). A detected borrower takes
+  precedence over a Git config read error; otherwise the error keeps. Targets are compared by device
+  and inode of the target and its ancestors, so a differently cased or symlinked spelling of the
+  target matches. Registered checkouts, including the main one, are walked too (an untracked clone
+  nested inside one is a borrower candidate); only each one's own `.git` pointer, the repository's
+  own submodule stores below the common `modules/` and the common directory are skipped. A root
+  inside the common directory keeps. Below a recognized gitdir only `modules` and `worktrees` are
+  descended; a directory merely named `objects` elsewhere is walked. Pointer files must be regular
+  files (a FIFO or device keeps without being opened). The repository and the candidate must both
+  lie inside a declared root, or the verdict keeps with `outside the declared scan root`. Scan-root
+  reasons are appended after existing keep reasons only for candidates that reach the walk check.
+  Earlier keeps (including main, locked, detached, remote and Git safety checks) are reported
+  exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
+  `unusable scan root: ...` to every worktree's verdict; it does not fail the run.
+  Symlinked Git metadata names, an unreadable directory, an unparseable pointer, a missing or
+  non-directory root, and a walk over `MAX_TREE_ENTRIES` or the 30-second deadline
+  (`incomplete scan root scan`) also keep.
+- Known uncovered classes (the walk can miss these, so a clean walk means nothing):
+  - Anything outside the declared roots (e.g. a `--shared` clone elsewhere) or created after the walk
+  - Alternates chains that pass through an object directory that is not a repository
+  - Case-insensitive spellings of metadata names (`.GIT`, `OBJECTS`, `Alternates`)
+  - Submodule stores that borrow the common objects
+  - Repositories nested under a recognized gitdir's subtree other than `modules` and `worktrees`
 - The guard does not probe upstream transports. With no PR, it reports
   `no PR; live upstream not checked; <local evidence>`. The local evidence is
   `local graph: fetched <ref> contains HEAD`, `local graph: HEAD has commits outside fetched <ref>`,
@@ -403,7 +434,8 @@ Limits:
 - Non-goals here: a case-only rename can pass the raw comparison when the indexed spelling still
   resolves to the renamed file (e.g. on a case-insensitive filesystem), and so can an intent-to-add
   entry whose file is still empty; the index-vs-`HEAD` check in #1369 covers intent-to-add. The
-  CLI stays keep-only until #1220.
+  CLI keeps `eligible` unreachable until #1221, #1223 and a sound closure mechanism (#1536) land;
+  the scan root proves nothing.
 - The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
   A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
   older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.

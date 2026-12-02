@@ -20,8 +20,10 @@ import sys
 import time
 from contextlib import ExitStack
 from contextvars import ContextVar
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import urlsplit
 
 GIT_LOCATIONS = ("/usr/bin/git", "/opt/homebrew/bin/git", "/usr/local/bin/git")
@@ -56,9 +58,37 @@ TIMEOUT = 30
 MAX_TREE_ENTRIES = 100_000
 MAX_CONTENT_BYTES = 1 << 29
 QUIET_SECONDS = 3600
+INCOMPLETE_SCAN_ROOT = "incomplete scan root scan"
 UNKNOWN_SCOPE = "cannot establish a complete external borrower scope"
 STATUS_NOT_COLLECTED = "status not collected: `git status` was not run"
 INCOMPLETE_CONTENT_SCAN = "incomplete tracked content scan"
+METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
+GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
+POINTER_BYTES = 4096
+ALTERNATES_BYTES = 1 << 20
+SPACE = b" \t\n\r\f\v"
+ALTERNATES, GITDIR, COMMONDIR, CORE_WORKTREE = (
+    "alternates",
+    "gitdir",
+    "commondir",
+    "core.worktree",
+)
+# Link kind -> (candidate anchors a target must not lie within, keep message).
+LINK_RULES = {
+    ALTERNATES: (("path", "admin", "objects"), "another checkout borrows objects via"),
+    GITDIR: (
+        ("path", "admin", "common"),
+        "another checkout's gitdir file points into the candidate or store:",
+    ),
+    COMMONDIR: (
+        ("path", "admin", "common"),
+        "another checkout's commondir points into the candidate or store:",
+    ),
+    CORE_WORKTREE: (
+        ("path", "admin"),
+        "another checkout's core.worktree points into the candidate:",
+    ),
+}
 CHUNK = 1 << 20
 HASHES = {b"sha1": ("sha1", 40), b"sha256": ("sha256", 64)}
 STAGE = re.compile(rb"(100644|100755|120000) ([a-f0-9]+) 0\t(.+)", re.DOTALL)
@@ -103,6 +133,24 @@ REPO_ENV = {
 
 class KeepError(Exception):
     """A failed or unverifiable safety check."""
+
+
+class Keeps(KeepError):
+    """A keep whose later, independent reasons follow the first."""
+
+    def __init__(self, first: str, later: tuple[str, ...]) -> None:
+        """Record the first reason and the ones to append.
+
+        Parameters:
+            first: str, Reason reported first.
+            later: tuple[str, ...], Further reasons, in order.
+        Returns:
+            None.
+        Raises:
+            None.
+        """
+        super().__init__(first)
+        self.later = later
 
 
 SCAN_ERRORS = (
@@ -846,6 +894,96 @@ def fail(error: OSError) -> None:
     raise error
 
 
+def symlinked(current: Path) -> KeepError:
+    """Build the keep for symlinked Git metadata, which no walk can verify.
+
+    Parameters:
+        current: Path, Directory holding the symlink.
+    Returns:
+        KeepError: The error to raise
+    Raises:
+        None.
+    """
+    return KeepError(f"cannot verify symlinked Git metadata under {str(current)!r}")
+
+
+def read_small(location: Path, limit: int) -> bytes:
+    """Read a small regular file without blocking on a FIFO or following a symlink.
+
+    Parameters:
+        location: Path, File to read.
+        limit: int, Largest accepted size in bytes.
+    Returns:
+        bytes: File contents
+    Raises:
+        KeepError: The entry is not a regular file or exceeds the limit.
+        OSError: The file cannot be read.
+    """
+    if not stat.S_ISREG(location.lstat().st_mode):
+        raise KeepError(f"not a regular file: {str(location)!r}")
+    descriptor = os.open(location, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            raise KeepError(f"not a regular file: {str(location)!r}")
+        data = os.read(descriptor, limit + 1)
+    finally:
+        os.close(descriptor)
+    if len(data) > limit:
+        raise KeepError(f"oversized Git metadata file: {str(location)!r}")
+    return data
+
+
+def alternates(location: Path) -> list[Path]:
+    """Resolve the object directories an alternates file names.
+
+    Relative entries resolve against the object directory. An entry ending in a
+    carriage return is also tried without it, since Git does not strip it.
+
+    Parameters:
+        location: Path, `objects/info/alternates` file.
+    Returns:
+        list[Path]: Resolved alternate object directories
+    Raises:
+        KeepError: An entry uses quoting this guard does not interpret.
+        OSError: The file cannot be read.
+    """
+    targets = []
+    for line in read_small(location, ALTERNATES_BYTES).split(b"\n"):
+        if not line or line.startswith(b"#"):
+            continue
+        if line.startswith(b'"'):
+            raise KeepError(f"unsupported alternates entry in {str(location)!r}")
+        for variant in dict.fromkeys((line, line.rstrip(b"\r"))):
+            targets.append((location.parent.parent / os.fsdecode(variant)).resolve())
+    return targets
+
+
+def declared_worktree(cwd: Path, gitdir: Path) -> str:
+    """Read `core.worktree` as Git sees it for that repository, following includes.
+
+    Running against the gitdir itself lets conditional includes (`gitdir:`,
+    `onbranch:`) evaluate for the repository being scanned, not the caller.
+
+    Parameters:
+        cwd: Path, Directory to run Git from.
+        gitdir: Path, Metadata directory of the scanned repository.
+    Returns:
+        str: Effective value, or empty if unset
+    Raises:
+        KeepError: Git cannot read the repository's configuration.
+    """
+    value = git(
+        cwd,
+        f"--git-dir={gitdir}",
+        "config",
+        "--includes",
+        "--get",
+        CORE_WORKTREE,
+        missing=1,
+    ).decode()
+    return value[:-1]
+
+
 def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
     """Verify the known Git metadata roots, without following filesystem aliases.
 
@@ -867,9 +1005,7 @@ def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
             elif "HEAD" in names:
                 dirs[:] = [name for name in dirs if name in {"objects", "modules"}]
             if any((current / name).is_symlink() for name in dirs):
-                raise KeepError(
-                    f"cannot verify symlinked Git metadata under {str(current)!r}"
-                )
+                raise symlinked(current)
             if {"objects", "HEAD", "config"}.issubset(
                 set(dirs) | set(names)
             ) and inside(current.resolve(), admin):
@@ -878,19 +1014,228 @@ def check_stores(path: Path, admin: Path, roots: list[Path]) -> None:
                 )
                 if target and not inside((current / target).resolve(), path):
                     raise KeepError(f"another checkout uses gitdir {str(current)!r}")
-            alternates = current / "alternates"
+            location = current / "alternates"
             if (
                 current.parts[-2:] == ("objects", "info")
                 and "alternates" in names
                 and not inside(current.resolve(), admin)
             ):
-                for line in alternates.read_bytes().split(b"\n"):
-                    if line:
-                        target_path = (current.parent / os.fsdecode(line)).resolve()
-                        if inside(target_path, admin) or inside(target_path, path):
-                            raise KeepError(
-                                f"another checkout borrows objects via {str(alternates)!r}"
-                            )
+                for target_path in alternates(location):
+                    if inside(target_path, admin) or inside(target_path, path):
+                        raise KeepError(
+                            f"{LINK_RULES[ALTERNATES][1]} {str(location)!r}"
+                        )
+
+
+class Link(NamedTuple):
+    """One Git link found in the declared scan roots."""
+
+    kind: str
+    where: Path
+    target: Path
+    error: str = ""
+
+
+@dataclass
+class Scope:
+    """Declared scan roots and the one-time outcome of their walk."""
+
+    roots: list[Path]
+    links: list[Link] | KeepError | None = None
+    unusable: KeepError | None = None
+
+
+def pointer(location: Path, prefix: bytes, label: str) -> Path:
+    """Resolve a one-line Git path pointer written relative to its own directory.
+
+    Git strips all trailing whitespace, including a carriage return.
+
+    Parameters:
+        location: Path, File holding the pointer.
+        prefix: bytes, Required leading text, empty if the file is a bare path.
+        label: str, Name to use in diagnostics.
+    Returns:
+        Path: Resolved target
+    Raises:
+        KeepError: The pointer is not a regular file, or is oversized, empty or malformed.
+        OSError: The file cannot be read.
+    """
+    line = read_small(location, POINTER_BYTES).rstrip(SPACE)
+    value = line[len(prefix) :]
+    if b"\n" in line or not line.startswith(prefix) or not value:
+        raise KeepError(f"unparseable {label} {str(location)!r}")
+    return (location.parent / os.fsdecode(value)).resolve()
+
+
+def identity_of(path: Path) -> tuple[int, int] | None:
+    """Name a filesystem object by device and inode, so spelling and case cannot differ.
+
+    Parameters:
+        path: Path, Path to stat, following symlinks.
+    Returns:
+        tuple[int, int] | None: Identity, or None if the path does not exist
+    Raises:
+        KeepError: Existence cannot be established.
+    """
+    try:
+        return identity(path.stat())
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError as exc:
+        raise KeepError(f"cannot stat {str(path)!r}: {exc}") from exc
+
+
+def lineage(path: Path) -> set[tuple[int, int]]:
+    """Identify a path and each existing ancestor.
+
+    Parameters:
+        path: Path, Resolved path.
+    Returns:
+        set[tuple[int, int]]: Identities of the path and its ancestors
+    Raises:
+        KeepError: Existence cannot be established.
+    """
+    found = set()
+    for part in (path, *path.parents):
+        known = identity_of(part)
+        if known is not None:
+            found.add(known)
+    return found
+
+
+def scan_links(
+    roots: list[Path], registered: set[tuple[int, int]], store: Path, cwd: Path
+) -> list[Link]:
+    """Collect every Git link into another repository inside the declared scan roots.
+
+    Walks without following symlinks. Registered checkouts are walked like any
+    other directory (an untracked clone nested in one is a borrower candidate); only
+    each one's own `.git` pointer and the common directory are skipped, since the other
+    borrower checks cover them. Below a recognized gitdir only `modules` and
+    `worktrees` are descended and its alternates are read directly; a directory
+    merely named `objects` elsewhere is walked. Links recorded are alternates,
+    `gitdir:` files, `commondir` files and `core.worktree` as Git evaluates it for
+    that repository. Symlinked metadata names, non-regular pointer files, unreadable
+    directories, unparseable pointers and a walk over the entry or time budget keep.
+    Nothing outside the roots is read.
+
+    Parameters:
+        roots: list[Path], Resolved declared scan roots.
+        registered: set[tuple[int, int]], Identities of registered checkouts.
+        store: Path, Common Git metadata directory.
+        cwd: Path, Working directory for config reads.
+    Returns:
+        list[Link]: Links found
+    Raises:
+        KeepError: The scan cannot be completed or a link cannot be interpreted.
+        OSError: A directory cannot be read.
+    """
+    links = []
+    stored = identity_of(store)
+    entries = 0
+    deadline = time.monotonic() + TIMEOUT
+    for root in dict.fromkeys(roots):
+        if stored in lineage(root):
+            raise KeepError(f"scan root is inside the repository store: {str(root)!r}")
+        for directory, dirs, names in os.walk(root, onerror=fail):
+            current = Path(directory)
+            entries += len(dirs) + len(names)
+            if entries > MAX_TREE_ENTRIES or time.monotonic() > deadline:
+                raise KeepError(INCOMPLETE_SCAN_ROOT)
+            dirs[:] = [name for name in dirs if identity_of(current / name) != stored]
+            gitdir = "HEAD" in names and "objects" in dirs
+            watched = METADATA_NAMES | (GITDIR_CHILDREN if gitdir else frozenset())
+            if any(
+                (current / name).is_symlink()
+                for name in watched.intersection(dirs + names)
+            ):
+                raise symlinked(current)
+            if ".git" in names and identity_of(current) not in registered:
+                where = current / ".git"
+                links.append(
+                    Link(GITDIR, where, pointer(where, b"gitdir: ", "gitdir file"))
+                )
+            if "commondir" in names:
+                where = current / "commondir"
+                links.append(
+                    Link(COMMONDIR, where, pointer(where, b"", "commondir file"))
+                )
+            if gitdir:
+                dirs[:] = [name for name in dirs if name in GITDIR_CHILDREN]
+                links.extend(gitdir_links(current, cwd))
+    return links
+
+
+def gitdir_links(gitdir: Path, cwd: Path) -> list[Link]:
+    """List the alternates and `core.worktree` link of one recognized gitdir.
+
+    Parameters:
+        gitdir: Path, Metadata directory holding `HEAD` and `objects`.
+        cwd: Path, Working directory for config reads.
+    Returns:
+        list[Link]: Links the repository declares
+    Raises:
+        KeepError: A link cannot be interpreted.
+        OSError: A file cannot be read.
+    """
+    links = []
+    info = gitdir / "objects" / "info"
+    if info.is_symlink():
+        raise symlinked(gitdir / "objects")
+    location = info / "alternates"
+    if present(location):
+        links.extend(
+            Link(ALTERNATES, location, target) for target in alternates(location)
+        )
+    try:
+        value = declared_worktree(cwd, gitdir)
+    except SCAN_ERRORS as exc:
+        links.append(Link(CORE_WORKTREE, gitdir, gitdir, str(exc)))
+    else:
+        if value:
+            links.append(Link(CORE_WORKTREE, gitdir, (gitdir / value).resolve()))
+    return links
+
+
+def check_scanned(path: Path, admin: Path, common: Path, links: list[Link]) -> None:
+    """Keep for a borrower or recorded Git config-read error, prioritizing borrowers.
+
+    Targets are compared to the candidate, its metadata and the store by device
+    and inode of the target and its ancestors, so a differently cased spelling on a
+    case-insensitive filesystem still matches. The repository's own submodule
+    stores below `modules` are not the candidate's and are exempt.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        admin: Path, Candidate metadata directory.
+        common: Path, Common Git metadata directory.
+        links: list[Link], Links from `scan_links`.
+    Returns:
+        None.
+    Raises:
+        KeepError: A scanned repository borrows from the candidate or its store,
+            or no borrower was found and a Git config read failed.
+    """
+    anchors = {
+        "path": identity_of(path),
+        "admin": identity_of(admin),
+        "common": identity_of(common),
+        "objects": identity_of(common / "objects"),
+    }
+    modules = identity_of(common / "modules")
+    errors = []
+    for link in links:
+        if link.error:
+            errors.append(link.error)
+            continue
+        names, message = LINK_RULES[link.kind]
+        reached = lineage(link.target)
+        hit = {name for name in names if anchors[name] in reached}
+        own_module = hit == {"common"} and modules in reached
+        if hit and not own_module:
+            raise KeepError(f"{message} {str(link.where)!r}")
+    if errors:
+        raise KeepError(errors[0])
 
 
 def check_history(path: Path, admin: Path, oid_width: int) -> None:
@@ -1133,12 +1478,83 @@ def check_remote(path: Path, branch: str, base: str, gh: Path) -> str:
     return f"merged PR #{number} matches HEAD"
 
 
+def declared_roots(roots: list[Path]) -> list[Path]:
+    """Resolve operator-declared scan roots; each must be an existing directory.
+
+    Parameters:
+        roots: list[Path], Roots as given on the command line.
+    Returns:
+        list[Path]: Resolved roots
+    Raises:
+        KeepError: A root is not a directory.
+        OSError: A root does not exist.
+    """
+    resolved = [root.resolve(strict=True) for root in roots]
+    for root in resolved:
+        if not root.is_dir():
+            raise KeepError(f"scan root is not a directory: {str(root)!r}")
+    return resolved
+
+
+def collect_links(
+    scope: Scope, repo: Path, records: list[tuple[Path, list[bytes]]], common: Path
+) -> None:
+    """Walk the declared roots once, so every candidate shares one outcome.
+
+    Parameters:
+        scope: Scope, Declared roots; receives `links` (the links or the keep).
+        repo: Path, Repository owning the worktrees.
+        records: list[tuple[Path, list[bytes]]], Registered worktree inventory.
+        common: Path, Common Git metadata directory.
+    Returns:
+        None.
+    Raises:
+        None.
+    """
+    if not scope.roots or scope.links is not None:
+        return
+    try:
+        registered = set()
+        for path, _ in records:
+            known = identity_of(path)
+            if known is not None:
+                registered.add(known)
+        scope.links = scan_links(scope.roots, registered, common, repo)
+    except SCAN_ERRORS as exc:
+        scope.links = exc if isinstance(exc, KeepError) else KeepError(str(exc))
+
+
+def check_declared(path: Path, admin: Path, common: Path, scope: Scope) -> None:
+    """Keep if the declared roots miss the repository or candidate, or hold a borrower.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        admin: Path, Candidate metadata directory.
+        common: Path, Common Git metadata directory.
+        scope: Scope, Declared roots and the one-time scan outcome.
+    Returns:
+        None.
+    Raises:
+        KeepError: The roots do not cover them, the scan failed, or a borrower exists.
+    """
+    if isinstance(scope.links, KeepError):
+        raise scope.links
+    for label, location in (("repository", common), ("candidate", path)):
+        if not any(inside(location, root) for root in scope.roots):
+            raise KeepError(f"{label} is outside the declared scan root")
+    if scope.links is None:
+        raise KeepError(INCOMPLETE_SCAN_ROOT)
+    check_scanned(path, admin, common, scope.links)
+
+
 def assess(
     path: Path,
     common: Path,
     records: list[tuple[Path, list[bytes]]],
     opts: argparse.Namespace,
     now: float,
+    *,
+    scope: Scope | None = None,
 ) -> str:
     """Require every per-worktree check before allowing the candidate.
 
@@ -1148,6 +1564,7 @@ def assess(
         records: list[tuple[Path, list[bytes]]], Original worktree inventory.
         opts: argparse.Namespace, Additional scan or command options.
         now: float, Scan start time in epoch seconds.
+        scope: Scope | None, Declared scan roots.
     Returns:
         str: Description of remote proof
     Raises:
@@ -1173,15 +1590,42 @@ def assess(
         raise KeepError("worktree inventory or HEAD changed during remote proof")
     check_admin(opts.repo, common, fresh)
     check_borrowed(path, admin, common, records, opts.borrower_gitdirs or ())
-    check_activity(path, admin, opts.hold, now, opts.lsof)
-    check_history(path, admin, len(head.strip()))
-    check_status(path, admin)
+    held = None
+    try:
+        check_activity(path, admin, opts.hold, now, opts.lsof)
+        check_history(path, admin, len(head.strip()))
+        check_status(path, admin)
+    except SCAN_ERRORS as exc:
+        held = exc
+    extra = None
+    if scope is not None and scope.roots:
+        # An extra keep-reason detector only: it follows every existing reason, and a
+        # clean walk proves nothing, so the unknown-scope reason stays on every verdict.
+        try:
+            check_declared(path, admin, common, scope)
+        except SCAN_ERRORS as exc:
+            extra = exc
+    if held is not None and extra is not None:
+        raise Keeps(str(held), (str(extra),)) from extra
+    if held is not None:
+        raise held
     if opts.borrower_gitdirs is None:
+        if extra is not None:
+            raise Keeps(STATUS_NOT_COLLECTED, (str(extra),)) from extra
         raise KeepError(STATUS_NOT_COLLECTED)
+    if extra is not None:
+        raise extra
     return reason
 
 
-def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> None:
+def verdict(
+    path: Path,
+    decision: str,
+    reason: str,
+    *,
+    scope_known: bool,
+    later: tuple[str, ...] = (),
+) -> None:
     """Write one machine-readable verdict, escaping unusual path characters.
 
     Parameters:
@@ -1189,6 +1633,7 @@ def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> Non
         decision: str, Internal classification, never a deletion authorization.
         reason: str, Explanation of the result.
         scope_known: bool, Whether the caller supplied a closed borrower scope.
+        later: tuple[str, ...], Further reasons reported after the first.
     Returns:
         None.
     Raises:
@@ -1196,11 +1641,84 @@ def verdict(path: Path, decision: str, reason: str, *, scope_known: bool) -> Non
     """
     if decision == "eligible":
         reason = STATUS_NOT_COLLECTED
-    reasons = [reason] if scope_known else list(dict.fromkeys((UNKNOWN_SCOPE, reason)))
+    reasons = [] if scope_known else [UNKNOWN_SCOPE]
+    reasons = list(dict.fromkeys((*reasons, reason, *later)))
     sys.stdout.write(
         json.dumps({"worktree": str(path), "verdict": "keep", "reasons": reasons})
         + "\n"
     )
+
+
+def open_scope(roots: list[Path]) -> Scope:
+    """Resolve the declared roots; an unusable one becomes a keep, not a failed run.
+
+    Parameters:
+        roots: list[Path], Roots as given on the command line.
+    Returns:
+        Scope: The roots, or the unusable-root keep that every verdict will carry
+    Raises:
+        None.
+    """
+    try:
+        return Scope(declared_roots(roots))
+    except SCAN_ERRORS as exc:
+        unusable = KeepError(f"unusable scan root: {exc}")
+        return Scope(list(roots), unusable, unusable)
+
+
+def keep(path: Path, exc: Exception, scope: Scope, *, scope_known: bool) -> None:
+    """Report a keep, appending reasons that follow the first.
+
+    Parameters:
+        path: Path, Path being reported.
+        exc: Exception, The first failed check.
+        scope: Scope, Declared scan roots.
+        scope_known: bool, Whether the caller supplied a closed borrower scope.
+    Returns:
+        None.
+    Raises:
+        OSError: The output stream cannot be written.
+    """
+    later = getattr(exc, "later", ())
+    if scope.unusable is not None:
+        later = (*later, str(scope.unusable))
+    verdict(path, "keep", str(exc), scope_known=scope_known, later=later)
+
+
+def parse_args() -> argparse.Namespace:
+    """Build the command-line parser and parse the arguments.
+
+    Parameters:
+        None.
+    Returns:
+        argparse.Namespace: Options
+    Raises:
+        SystemExit: Invalid CLI arguments.
+    """
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("repo", type=Path)
+    parser.add_argument("base_repo", help="owner/repo or host/owner/repo for GitHub")
+    parser.add_argument(
+        "--worktree", type=Path, help="evaluate only this exact registered path"
+    )
+    parser.add_argument(
+        "--hold",
+        type=Path,
+        action="append",
+        default=[],
+        help="exact worktree with a known owner or retained claimed directory; repeatable",
+    )
+    parser.add_argument(
+        "--scan-root",
+        type=Path,
+        action="append",
+        default=[],
+        dest="scan_roots",
+        help="directory walked for additional borrower keep reasons; proves nothing, "
+        "and `eligible` stays unreachable until a sound closure mechanism lands "
+        "(#1536); repeatable, absent by default",
+    )
+    return parser.parse_args()
 
 
 def main(
@@ -1222,22 +1740,10 @@ def main(
     Raises:
         SystemExit: Invalid CLI arguments.
     """
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("repo", type=Path)
-    parser.add_argument("base_repo", help="owner/repo or host/owner/repo for GitHub")
-    parser.add_argument(
-        "--worktree", type=Path, help="evaluate only this exact registered path"
-    )
-    parser.add_argument(
-        "--hold",
-        type=Path,
-        action="append",
-        default=[],
-        help="exact worktree with a known owner or retained claimed directory; repeatable",
-    )
-    opts = parser.parse_args()
+    opts = parse_args()
     opts.borrower_gitdirs = borrower_gitdirs
     scope_known = borrower_gitdirs is not None
+    scope = open_scope(opts.scan_roots)
     try:
         overrides = sorted(REPO_ENV.intersection(os.environ))
         if overrides:
@@ -1285,6 +1791,7 @@ def main(
         check_admin(opts.repo, common, records)
     except SCAN_ERRORS as exc:
         global_hold = f"cannot verify prune safety: {exc}"
+    collect_links(scope, opts.repo, records, common)
     now = time.time()
     matched = False
     for index, (path, fields) in enumerate(records):
@@ -1300,9 +1807,11 @@ def main(
                 raise KeepError("locked")
             if global_hold is not None:
                 raise KeepError(global_hold)
-            reason = assess(path.resolve(strict=True), common, records, opts, now)
+            reason = assess(
+                path.resolve(strict=True), common, records, opts, now, scope=scope
+            )
         except SCAN_ERRORS as exc:
-            verdict(path, "keep", str(exc), scope_known=scope_known)
+            keep(path, exc, scope, scope_known=scope_known)
         else:
             verdict(path, "eligible", reason, scope_known=scope_known)
     if not matched:
