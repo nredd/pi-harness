@@ -5,10 +5,13 @@ import { setTimeout as delay } from "node:timers/promises";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 // The private directory and child handle are the only cleanup authorities.
+/** @param {string} command @param {string[]} prefix */
 export function createOwnedHelper(command, prefix = []) {
 	const { dir: directory, remove } = makeOwnedTempDir("cu-owned-");
 	const socketPath = path.join(directory, "bridge.sock");
+	/** @type {import('node:child_process').ChildProcess | undefined} */
 	let child;
+	/** @type {Promise<{error: Error} | {code: number | null, signal: NodeJS.Signals | null}>} */
 	let exited;
 	return {
 		socketPath,
@@ -17,10 +20,11 @@ export function createOwnedHelper(command, prefix = []) {
 		},
 		async start() {
 			if (child) throw new Error("helper already started");
-			child = spawn(command, [...prefix, "serve", "--socket", socketPath], { stdio: "ignore" });
+			const started = spawn(command, [...prefix, "serve", "--socket", socketPath], { stdio: "ignore" });
+			child = started;
 			exited = new Promise((resolve) => {
-				child.once("error", (error) => resolve({ error }));
-				child.once("exit", (code, signal) => resolve({ code, signal }));
+				started.once("error", (error) => resolve({ error }));
+				started.once("exit", (code, signal) => resolve({ code, signal }));
 			});
 			for (let i = 0; i < 200; i += 1) {
 				if (existsSync(socketPath)) return;

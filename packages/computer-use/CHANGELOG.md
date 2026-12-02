@@ -4,6 +4,8 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+- Typecheck ten `tests/` suites and the owned-helper fixture; remaining suites still need migration (#1374).
+
 ### Fixed
 
 - Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture limits: AX cannot detect a secure field that exists only between walks, a field that moves away and back to the same rectangle between walks, or a secure field the AX tree has not exposed yet, e.g. during Chromium or Electron tree initialization. Whole-display `desktop_screenshot` / `captureDisplay` does not mask secure fields (#1263).
@@ -13,7 +15,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
-- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
+- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). The five moved suites (`managed-browser-headless`, `managed-browser-launch`, `managed-browser-observe`, `managed-browser-profile`, and `managed-browser-stuck`) are not yet in the `tsconfig.json` `include` (#1374); the separately added `managed-browser-profile-config` and `managed-browser-profile-stuck` suites are included.
 - Tests: delete the unused `guard::deliver_to_live_target` and point the Windows live-target guard cases at `validate_live_target` and `deliver_path`, the functions `coordinate_fallback` calls; the README states what they cover (#1386).
 
 ### Fixed
