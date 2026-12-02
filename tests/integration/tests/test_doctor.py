@@ -102,9 +102,10 @@ def test_stack_shape_unfiltered_and_failures(tmp_path: Path) -> None:
     root = tmp_path / "bundle"
     package = root / "node_modules" / name
     write_json(package / "package.json", {"name": name, "version": "1.0.0"})
-    write_json(root / "manifest.json", {"packages": {name: {}}})
+    write_dev_archive(root, name, "1.0.0")
     write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     write_json(agent / "settings.json", {"packages": [str(package)]})
+    assert _statuses(run_doctor(agent, env=env, dev_bundle=True))["owned-integrity"] == "warn"
     for dev_bundle in (False, True):
         assert (
             _statuses(run_doctor(agent, pin_path=pin, env=env, dev_bundle=dev_bundle))["owned-integrity"]
