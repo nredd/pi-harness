@@ -500,14 +500,13 @@ fn runtime_root() -> Option<PathBuf> {
     }
 }
 
-/// Take the per-server lock shared across homes. A missing runtime directory leaves
-/// only the home lock; one that exists but is not private to this uid fails closed.
+/// Take the per-server lock shared across homes. A missing or unsafe runtime
+/// directory fails closed rather than allowing a separate per-home lock namespace.
 fn acquire_server_lock(name: &str, contended: &mut bool) -> Result<Option<OwnedFd>, String> {
     let Some(root) = runtime_root() else {
         return Ok(None);
     };
     match statat(CWD, &root, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => return Ok(None),
         Err(err) => return Err(format!("cannot stat '{}': {err}", root.display())),
         Ok(_) => {}
     }
@@ -962,6 +961,18 @@ mod tests {
     fn server_lock_serializes_one_server_across_homes() {
         let runtime = tempfile::tempdir().unwrap();
         let (home_a, home_b) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let missing = runtime.path().join("late-runtime");
+        with_runtime_root(Some(&missing), || {
+            let mut first = Journal::open(home_a.path()).unwrap();
+            assert!(select(&mut first, &binding("x")).is_err());
+            fs::create_dir(&missing).unwrap();
+            fs::set_permissions(&missing, fs::Permissions::from_mode(0o700)).unwrap();
+            let mut second = Journal::open(home_b.path()).unwrap();
+            select(&mut second, &binding("x")).unwrap();
+            let mut contended = false;
+            assert!(first.select_server(&binding("x"), &mut contended).is_err());
+            assert!(contended);
+        });
         fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o700)).unwrap();
         with_runtime_root(Some(runtime.path()), || {
             let mut first = Journal::open(home_a.path()).unwrap();
@@ -1003,7 +1014,7 @@ mod tests {
         let missing = runtime.path().join("missing");
         with_runtime_root(Some(&missing), || {
             let mut journal = Journal::open(home.path()).unwrap();
-            select(&mut journal, &binding("x")).unwrap();
+            assert!(select(&mut journal, &binding("x")).is_err());
         });
         assert!(!missing.exists());
         fs::set_permissions(runtime.path(), fs::Permissions::from_mode(0o755)).unwrap();
