@@ -9,6 +9,7 @@ import {
 	agentStack,
 	ask,
 	closeAgentStack,
+	GH_CONTEXT,
 	GIT_READS,
 	listTools,
 	READS,
@@ -47,10 +48,12 @@ afterAll(async () => {
 	}
 });
 
-it("reviewer exposes exactly seven reads plus the refusal helper", async () => {
+it("reviewer exposes exactly its reads, the gh context reads and the refusal helper", async () => {
 	const answer = await ask(h, "code-reviewer", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
-	expect(answer.slice(6).trim().split(",").sort()).toEqual([...READS, ...GIT_READS, "SubagentWorkflow"].sort());
+	expect(answer.slice(6).trim().split(",").sort()).toEqual(
+		[...READS, ...GIT_READS, ...GH_CONTEXT, "SubagentWorkflow"].sort(),
+	);
 });
 
 it("reviewer executes each permitted read", async () => {

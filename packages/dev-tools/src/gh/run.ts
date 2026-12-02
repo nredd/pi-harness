@@ -11,7 +11,7 @@ import { existsSync } from "node:fs";
 import { abnormalExit, type RunResult, run } from "../core/index.ts";
 
 /** Fixed `<group> <subcommand>` pairs a tool may run. Everything else is refused. */
-export const READ_COMMANDS: ReadonlySet<string> = new Set([
+const READ_COMMANDS: ReadonlySet<string> = new Set([
 	"issue view",
 	"issue list",
 	"pr view",
@@ -303,14 +303,20 @@ export function formatRateLimit(body: string, now: number = Date.now()): string 
 	return `rate limit: ${parts.join("; ")}; wait for the reset, do not retry`;
 }
 
-/**
- * Ask `gh api rate_limit` (not counted against the limit) once; never retries the call. With
- * `onlyIfExhausted` (a 403 that may be a permission error) the note is returned only when a resource is at 0.
- */
-export async function rateLimitNote(opts: GhRunOptions, onlyIfExhausted: boolean): Promise<string | undefined> {
-	const r = await gh(apiArgs("rate_limit"), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
-	if (r.exitCode !== 0)
-		return onlyIfExhausted ? undefined : "rate limit: reset unknown (gh api rate_limit failed); do not retry";
-	if (onlyIfExhausted && !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
+function readRateLimit(opts: GhRunOptions): Promise<RunResult> {
+	return gh(apiArgs("rate_limit"), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
+}
+
+/** Ask `gh api rate_limit` (not counted against the limit) once for the reset; never retries the call. */
+export async function rateLimitNote(opts: GhRunOptions): Promise<string> {
+	const r = await readRateLimit(opts);
+	if (r.exitCode !== 0) return "rate limit: reset unknown (gh api rate_limit failed); do not retry";
 	return formatRateLimit(r.stdout) ?? "rate limit: reset unknown; do not retry";
+}
+
+/** Like `rateLimitNote`, for a 403 that may be a permission error: a note only when a resource is at 0. */
+export async function exhaustedRateLimitNote(opts: GhRunOptions): Promise<string | undefined> {
+	const r = await readRateLimit(opts);
+	if (r.exitCode !== 0 || !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
+	return formatRateLimit(r.stdout);
 }

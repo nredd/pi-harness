@@ -17,6 +17,7 @@ import {
 	assertFilter,
 	assertGetMethod,
 	assertRepo,
+	exhaustedRateLimitNote,
 	type GhRunOptions,
 	ghFailure,
 	isChecksResult,
@@ -63,7 +64,6 @@ type Common = { cwd?: string; repo?: string; timeout_s?: number };
 interface GhInvocation {
 	what: string;
 	args: string[];
-	label: string;
 	/** Non-zero exits that are results, not failures (`gh pr checks` exits 8 while checks are pending). */
 	accepts?: (r: RunResult) => boolean;
 }
@@ -87,13 +87,15 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		if (failure) {
 			// A 403 may be permissions or SAML, not the limit: add the reset only when a resource is exhausted.
 			const note =
-				failure.state === "rate limited" || failure.state === "forbidden"
-					? await rateLimitNote(opts, failure.state === "forbidden")
-					: undefined;
+				failure.state === "rate limited"
+					? await rateLimitNote(opts)
+					: failure.state === "forbidden"
+						? await exhaustedRateLimitNote(opts)
+						: undefined;
 			return failed(note ? `${failure.message}\n${note}` : failure.message);
 		}
 		const text = redactTokens(r.stdout).trimEnd() || "(no output)";
-		const body = await bound(text, { label: spec.label, alreadyDropped: r.stdoutDropped });
+		const body = await bound(text, { label: spec.what.replace(/ /g, "-"), alreadyDropped: r.stdoutDropped });
 		return toolResult({
 			text: body.text,
 			structured: {
@@ -174,7 +176,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 					`--limit=${p.limit ?? DEFAULT_LIMIT}`,
 					...f.flags,
 				];
-				return exec({ what, label: what.replace(/ /g, "-"), args }, p, signal, ctx.cwd);
+				return exec({ what, args }, p, signal, ctx.cwd);
 			},
 		});
 	}
@@ -199,7 +201,6 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			exec(
 				{
 					what: "gh issue view",
-					label: "gh-issue-view",
 					args: ["issue", "view", String(p.number), `--json=${ISSUE_FIELDS}${p.comments ? ",comments" : ""}`],
 				},
 				p,
@@ -232,7 +233,6 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			return exec(
 				{
 					what: "gh pr view",
-					label: "gh-pr-view",
 					args: ["pr", "view", String(p.number), `--json=${[PR_FIELDS, ...extra].join(",")}`],
 				},
 				p,
@@ -276,7 +276,6 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			exec(
 				{
 					what: "gh pr diff",
-					label: "gh-pr-diff",
 					args: ["pr", "diff", String(p.number), "--color=never", ...(p.files_only ? ["--name-only"] : [])],
 				},
 				p,
@@ -298,7 +297,6 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			exec(
 				{
 					what: "gh pr checks",
-					label: "gh-pr-checks",
 					args: ["pr", "checks", String(p.number), "--json=name,state,bucket,workflow,link,startedAt,completedAt"],
 					// 8 = checks pending, 1 with the check JSON = a check failed; both are results.
 					accepts: isChecksResult,
@@ -333,7 +331,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 				args.push(
 					"--json=databaseId,status,conclusion,workflowName,displayTitle,headSha,headBranch,event,url,createdAt,updatedAt,jobs",
 				);
-			return exec({ what: "gh run view", label: "gh-run-view", args }, p, signal, ctx.cwd);
+			return exec({ what: "gh run view", args }, p, signal, ctx.cwd);
 		},
 	});
 
@@ -354,7 +352,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		async execute(_id, p, signal, _u, ctx) {
 			const refusal = assertGetMethod(p.method) ?? assertApiPath(p.path);
 			if (refusal) return failed(`gh api: ${refusal}`);
-			return exec({ what: "gh api", label: "gh-api", args: apiArgs(p.path) }, p, signal, ctx.cwd);
+			return exec({ what: "gh api", args: apiArgs(p.path) }, p, signal, ctx.cwd);
 		},
 	});
 }
