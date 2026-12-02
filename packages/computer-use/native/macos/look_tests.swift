@@ -185,10 +185,8 @@ func runLookAssertions() throws {
         expect(lookBlue(image, x: 350, y: 180) == true, "\(label): unrelated pixels unchanged")
     }
     try checkMask("stable field", upper, upper, upperMasked: true, lowerMasked: false)
-    try checkMask("appears after capture", nil, lower, upperMasked: false, lowerMasked: true)
-    try checkMask("disappears after capture", upper, nil, upperMasked: true, lowerMasked: false)
     try checkMask("no protected fields", nil, nil, upperMasked: false, lowerMasked: false)
-    try checkMask("off-window field", upper.offsetBy(dx: 500, dy: 0), nil, upperMasked: false, lowerMasked: false)
+    try checkMask("off-window field", upper.offsetBy(dx: 500, dy: 0), upper.offsetBy(dx: 500, dy: 0), upperMasked: false, lowerMasked: false)
 
     func transition(_ firstSecure: CGRect?, _ firstReadable: CGRect?, _ lastSecure: CGRect?, _ lastReadable: CGRect?) throws {
         before = firstSecure.map { [secure: $0] } ?? [:]
@@ -209,6 +207,8 @@ func runLookAssertions() throws {
     try transition(upper, nil, nil, lower)
     try transition(nil, lower, upper, nil)
     try transition(upper, nil, nil, upper)
+    try transition(nil, nil, lower, nil)
+    try transition(upper, nil, nil, nil)
     changedTree = true
     try transition(upper, nil, nil, nil)
     changedTree = false
@@ -217,8 +217,16 @@ func runLookAssertions() throws {
     trace = []
     before = [secure: upper]
     after = [secure2: lower]
+    let replaced = try look(["windowId": 42, "windowRef": rootRef, "includeImage": false, "readText": "always"])
+    expect(lookWithheldReason(replaced) == "protected_ax_identity_changed", "a recreated secure handle must withhold")
+    expect(replaced["image"] == nil && (replaced["readText"] as? [String: Any])?["executed"] as? Bool == false && !trace.contains("ocr"),
+        "a recreated secure handle emits no pixels or OCR")
+
+    trace = []
+    before = [secure: upper, secure2: lower]
+    after = [secure: upper, secure2: lower]
     let ocr = try look(["windowId": 42, "windowRef": rootRef, "includeImage": false, "readText": "always"])
-    expect(checkedOCR && trace == ["owner:42", "before", "capture:42", "after", "ocr"], "OCR-only uses the same protected capture")
+    expect(checkedOCR && trace == ["owner:42", "before", "capture:42", "after", "ocr"], "OCR-only uses the same stable protected capture")
     expect(ocr["image"] == nil && (ocr["readText"] as? [String: Any])?["executed"] as? Bool == true, "OCR-only emits no JPEG")
     before = [:]
     after = [:]

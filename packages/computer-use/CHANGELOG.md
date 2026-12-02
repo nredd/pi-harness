@@ -12,7 +12,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
-- Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture ABA limit: AX cannot detect a secure field that exists only between the walks (#1263).
+- Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture ABA limits: AX cannot detect a secure field that exists only between walks, or a field that moves away and back to the same rectangle between walks (#1263).
 - Check the installed macOS executable identity on every managed effect connection, including whole-desktop commands and the activity glow. Same-inode overwrites remain undetected (#1429).
 - Validate respawned Linux helpers with static compatibility metadata without waiting for desktop diagnostics (#1455).
 - Keep headless tests from launching the macOS helper, skip ScreenCaptureKit after a denied Screen Recording preflight, and report the preflight grant as `screenRecording` in both permission replies (#1532).
