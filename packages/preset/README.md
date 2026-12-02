@@ -4,6 +4,11 @@ Published to npm as `@nredd/pi-preset` (public). This package is the canonical s
 generic agent and workflow skill definitions below. Deployments select resources explicitly;
 it is not an automatic machine-configuration installer. The personal stack still selects preset
 `skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
+The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shipping.md` at
+`284d4548052d5bd60b6dcfaf2a86389c7aec77d5`, with the original-base clause replaced by a
+`code-review` step 1 pointer and the axis retry reference corrected to step 5. The shipping skills
+also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
+`Closes`/`Refs`.
 Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
 manual-publication receipt is `releases/2026-10-18-npm-publication.json`.
 

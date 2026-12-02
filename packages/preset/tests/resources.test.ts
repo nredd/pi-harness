@@ -2,7 +2,7 @@
 // declared external dependencies, and the host-import surface of the footer code.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
 import { modelLeaks, modelValues, TIER_REF } from "@nredd/pi-test-lib/model-guard";
@@ -344,14 +344,10 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	}
 	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
 	assert.ok(body.includes("`/skill:code-review` step 5's axis retry rule"));
-	assert.match(
-		readText("skills/ship-issue/SKILL.md"),
-		/A delegated worker stops and proposes the title and body to the parent/,
-	);
-	assert.match(
-		readText("skills/get-it-merged/SKILL.md"),
-		/Backend proven protected AND required checks enforce fresh review receipts for every new HEAD/,
-	);
+	assert.ok(body.includes("Workers link their PR and report blockers"));
+	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
+	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
+	assert.ok(readText("skills/get-it-merged/SKILL.md").includes("`Parent` rule in `/skill:shipping-contract`"));
 	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
 	for (const rel of [
 		"prompts/orchestrator.md",
@@ -359,9 +355,23 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	]) {
 		assert.ok(readText(rel).includes("/skill:shipping-contract"), rel);
 	}
-	for (const rel of [...walk("agents"), ...walk("skills"), ...walk("prompts")]) {
-		assert.ok(!readText(rel).includes("~/.agents/contracts/"), rel);
-	}
+});
+
+/** Scan package source files, excluding generated dependency and coverage trees. */
+function presetFiles(dir = ""): string[] {
+	return readdirSync(join(pkgRoot, dir), { withFileTypes: true }).flatMap((entry) => {
+		const rel = join(dir, entry.name);
+		if (entry.isDirectory()) return ["node_modules", "coverage"].includes(entry.name) ? [] : presetFiles(rel);
+		return entry.isFile() ? [rel] : [];
+	});
+}
+
+test("all preset source files reject the retired contract path", () => {
+	const forbidden = ["contracts", "shipping"].join("/");
+	const containsRetiredPath = (text: string) => text.includes(forbidden);
+	for (const rel of presetFiles()) assert.ok(!containsRetiredPath(readText(rel)), rel);
+	assert.ok(containsRetiredPath(`prefix ${forbidden}.md suffix`));
+	assert.ok(!containsRetiredPath("shipping-contract"));
 });
 
 test("shipped prompts are well-formed and carry no model or role references", () => {
