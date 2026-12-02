@@ -855,6 +855,34 @@ describe("Linux helper client", () => {
 		assert.equal(result, `1\n${script}`);
 	});
 
+	test("respawn validates without waiting for full desktop diagnostics", async () => {
+		install();
+		const first = linuxEngine({ look: ok("first") });
+		const replacement = linuxEngine({
+			diagnostics: (request) =>
+				request.args.metadataOnly
+					? ok(
+							defaultDiagnostics(11, {
+								invariants: REQUIRED_INVARIANTS,
+								features: [...LINUX_REQUIRED_HELPER_FEATURES],
+							}),
+						)
+					: silent(),
+			look: ok("second"),
+		});
+		const { client, children, setups } = await linux({
+			helper: (list) => realisticChild(list, { engine: list.length ? replacement : first }),
+		});
+		assert.equal(await client.command("look"), "first");
+		children[0].exit(0);
+		assert.equal(await client.command("look", {}, { timeoutMs: 500 }), "second");
+		assert.deepEqual(
+			replacement.requests.map(({ cmd }) => cmd),
+			["diagnostics", "look"],
+		);
+		assert.deepEqual(setups, []);
+	});
+
 	test("respawn does not reinstall on a stalled desktop diagnostic", async () => {
 		install();
 		const first = linuxEngine({ look: ok("first") });
