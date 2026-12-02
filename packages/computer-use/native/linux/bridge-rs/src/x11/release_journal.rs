@@ -9,8 +9,8 @@ use std::os::fd::OwnedFd;
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{
-    fchmod, flock, fstat, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, FileType,
-    FlockOperation, Mode, OFlags, CWD,
+    fchmod, flock, fstat, fsync, mkdirat, openat, renameat, statat, unlinkat, AtFlags, Dir,
+    FileType, FlockOperation, Mode, OFlags, CWD,
 };
 use rustix::io::Errno;
 use rustix::process::geteuid;
@@ -133,6 +133,7 @@ impl Journal {
             .map_err(|err| format!("cannot sync journal parent '{}': {err}", home.display()))?;
         let lock_path = dir_path.join(LOCK);
         let lock = acquire_lock(&dir, &lock_path, contended)?;
+        remove_stale_staging(&dir);
         let path = dir_path.join(RECORD);
         let (record, bytes) = match read_existing_record(&dir, RECORD)? {
             Some((record, bytes)) => (Some(record), Some(bytes)),
@@ -336,6 +337,45 @@ impl Journal {
         self.bytes = Some(bytes);
         self.identity = destination_identity(&self.dir).map_err(io::Error::other)?;
         sync(&self.dir)
+    }
+}
+
+/// The pid in a staging name this module writes: `.stage-<pid>-<32 hex>` for a record, or
+/// `.probe-<pid>-<32 hex>` with an optional `-renamed` for a writability probe.
+fn staging_pid(name: &str) -> Option<u32> {
+    let (rest, probe) = match name.strip_prefix(".probe-") {
+        Some(rest) => (rest, true),
+        None => (name.strip_prefix(".stage-")?, false),
+    };
+    let (pid, tail) = rest.split_once('-')?;
+    let hex = tail
+        .strip_suffix("-renamed")
+        .filter(|_| probe)
+        .unwrap_or(tail);
+    let hex_name = hex.len() == 32 && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'));
+    (hex_name && pid.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| pid.parse().ok())
+        .flatten()
+}
+
+/// Remove staging files a killed or stuck-exit helper left behind. Runs under the held
+/// lock, so no other helper is mid-publish and every name from another pid is stale. The
+/// directory is private to this uid; an entry that is not a regular file (a symlink
+/// included, never followed) is left alone. Best effort: a leftover is only clutter.
+fn remove_stale_staging(dir: &OwnedFd) {
+    let names = Dir::read_from(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter_map(|entry| entry.file_name().to_str().ok().map(str::to_owned))
+        .filter(|name| staging_pid(name).is_some_and(|pid| pid != std::process::id()))
+        .collect::<Vec<_>>();
+    for name in names {
+        let regular = statat(dir, &name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::RegularFile);
+        if regular {
+            let _ = unlinkat(dir, &name, AtFlags::empty());
+        }
     }
 }
 
@@ -815,5 +855,74 @@ mod tests {
         fs::write(&path, vec![b' '; MAX_RECORD_BYTES + 1]).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert!(Journal::open(home.path()).unwrap_err().contains("exceeds"));
+    }
+
+    /// Leftover staging names a killed helper (pid 1 here) and the live one (`mine`) may own.
+    fn staging_names(mine: u32) -> Vec<String> {
+        let hex = "0123456789abcdef0123456789abcdef";
+        vec![
+            format!(".probe-1-{hex}"),
+            format!(".probe-1-{hex}-renamed"),
+            format!(".stage-1-{hex}"),
+            format!(".stage-{mine}-{hex}"),
+        ]
+    }
+
+    #[test]
+    fn open_removes_staging_files_left_by_another_pid_only() {
+        let home = tempfile::tempdir().unwrap();
+        drop(Journal::open(home.path()).unwrap());
+        let dir = home.path().join(DIR);
+        let mine = std::process::id();
+        for name in staging_names(mine) {
+            fs::write(dir.join(&name), b"x").unwrap();
+        }
+        // Lookalikes the journal never writes stay: other names, a non-hex suffix, a
+        // symlink and a directory.
+        let others = [
+            ".stage-1-nothex".to_owned(),
+            ".probe-x-0123456789abcdef0123456789abcdef".to_owned(),
+            ".stage-1-0123456789abcdef0123456789abcdef-renamed".to_owned(),
+            ".probe-1-0123456789abcdef0123456789abcdef-other".to_owned(),
+            ".stage-abc".to_owned(),
+            ".stage-99999999999-0123456789abcdef0123456789abcdef".to_owned(),
+            "release-debt.json.bak".to_owned(),
+        ];
+        for name in &others {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        symlink(
+            "elsewhere",
+            dir.join(".stage-2-0123456789abcdef0123456789abcdef"),
+        )
+        .unwrap();
+        fs::create_dir(dir.join(".stage-3-0123456789abcdef0123456789abcdef")).unwrap();
+        drop(Journal::open(home.path()).unwrap());
+        let mut left = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect::<Vec<_>>();
+        left.sort();
+        let mut expected = others.to_vec();
+        expected.extend([
+            LOCK.to_owned(),
+            format!(".stage-{mine}-0123456789abcdef0123456789abcdef"),
+            ".stage-2-0123456789abcdef0123456789abcdef".to_owned(),
+            ".stage-3-0123456789abcdef0123456789abcdef".to_owned(),
+        ]);
+        expected.sort();
+        assert_eq!(left, expected);
+    }
+
+    #[test]
+    fn a_contended_open_leaves_another_helpers_staging_files_alone() {
+        let home = tempfile::tempdir().unwrap();
+        let holder = Journal::open(home.path()).unwrap();
+        let name = ".stage-1-0123456789abcdef0123456789abcdef";
+        let path = home.path().join(DIR).join(name);
+        fs::write(&path, b"x").unwrap();
+        assert!(Journal::open(home.path()).is_err());
+        assert!(path.exists());
+        drop(holder);
     }
 }

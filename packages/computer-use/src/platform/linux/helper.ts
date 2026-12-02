@@ -24,7 +24,7 @@ const SETUP_KILL_GRACE_MS = 2_000;
 export const HELPER_TERMINATE_GRACE_MS = 750;
 /**
  * Helper exit status when key or button releases stay unconfirmed at exit. The helper keeps that debt in
- * in a journal as well; the client also refuses physical input for the rest of this session.
+ * a journal as well; the client also refuses physical input for the rest of this session.
  */
 export const HELPER_EXIT_RELEASE_DEBT = 3;
 /** Stderr bytes kept per helper, newest last: enough for the exit report, bounded against a chatty helper. */

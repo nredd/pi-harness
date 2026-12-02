@@ -242,8 +242,9 @@ async fn settle_before_exit() -> i32 {
     exit_status(left)
 }
 
-/// The exit status for inputs that may stay held: 0 for none, else
-/// `EXIT_RELEASE_DEBT` with them named on stderr for the client.
+/// The exit status for inputs that may stay held: 0 when none stay held and no journal
+/// problem is unresolved, else 3 with them and the problem named on stderr for the
+/// client. An unresolved journal problem alone, with nothing held, also exits 3.
 fn exit_status(held: Vec<String>) -> i32 {
     InputState::shared().report_exit(held, |line| eprintln!("{line}"))
 }
@@ -499,7 +500,8 @@ async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> 
             "concurrent-requests",
             "transactional-batching"
         ],
-        // Protocol 11 clients also require this Linux-only marker for the AT-SPI snapshot deadline (#1349).
+        // Protocol 11 clients also require these Linux-only markers: `snapshot-deadline` for the
+        // AT-SPI snapshot deadline (#1349) and `release-journal` for the X11 release journal (#1256).
         "features": ["snapshot-deadline", "release-journal"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,

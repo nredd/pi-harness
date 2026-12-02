@@ -383,17 +383,7 @@ pub fn focus_window(
             let atom = intern(&conn, "_NET_ACTIVE_WINDOW")?;
             Ok((conn, root, atom))
         },
-        |(conn, root, atom)| {
-            validate_target(&conn, root, window)?;
-            if state.is_cancelled() {
-                return Err(err(
-                    "Helper is shutting down; the focus request was not sent",
-                    ErrorCode::Cancelled,
-                ));
-            }
-            admit_before(Some(deadline))?;
-            send_active_window(&conn, root, window, atom)
-        },
+        |(conn, root, atom)| send_focus(&conn, root, window, atom, &state, Some(deadline)),
     )?;
     Ok(json!({"focused":true,"delivery":"ewmh","windowId":window}))
 }
@@ -413,7 +403,7 @@ fn focus_with_journal<S: InputSink, P>(
         state,
         deadline,
         prepare,
-        || input.check_journal_for_effect(),
+        || input.reprobe_journal_for_effect(),
         send,
     )
 }
@@ -448,6 +438,27 @@ fn activate_checked<P>(
     }
     admit_before(deadline)?;
     send(prepared)
+}
+
+/// Revalidate `target`, then send its activation unless shutdown began or `deadline` passed
+/// while that blocked.
+fn send_focus(
+    c: &RustConnection,
+    root: Window,
+    target: Window,
+    atom: Atom,
+    state: &InputState,
+    deadline: Option<Instant>,
+) -> Result<(), ProtocolError> {
+    validate_target(c, root, target)?;
+    if state.is_cancelled() {
+        return Err(err(
+            "Helper is shutting down; the focus request was not sent",
+            ErrorCode::Cancelled,
+        ));
+    }
+    admit_before(deadline)?;
+    send_active_window(c, root, target, atom)
 }
 
 /// Ask the window manager to activate `target` with `_NET_ACTIVE_WINDOW` (`atom`).
@@ -726,11 +737,25 @@ pub struct XtestSink {
     conn: RustConnection,
     root: Window,
     target: Window,
+    /// Interned once per connection: an atom is stable for the life of the server, and
+    /// every admitted unit rechecks the target.
+    atoms: NetAtoms,
+}
+impl XtestSink {
+    fn new(conn: RustConnection, root: Window, target: Window) -> Result<Self, ProtocolError> {
+        let atoms = NetAtoms::new(&conn)?;
+        Ok(Self {
+            conn,
+            root,
+            target,
+            atoms,
+        })
+    }
 }
 impl InputSink for XtestSink {
     fn admit(&self) -> Result<(), ProtocolError> {
-        validate_target(&self.conn, self.root, self.target)?;
-        if active_window(&self.conn, self.root)? != Some(self.target) {
+        validate_target_with(&self.conn, self.root, self.target, &self.atoms)?;
+        if active_window_with(&self.conn, self.root, self.atoms.active)? != Some(self.target) {
             return Err(err(
                 "Refusing XTEST delivery because the owning window is no longer active",
                 ErrorCode::ForegroundRequired,
@@ -943,7 +968,8 @@ impl Owing {
 
 /// Helper-wide physical input state shared by every action: releases a cleanup
 /// could not confirm, inputs a running action pressed, and the shutdown flag. It lives
-/// in this process only.
+/// in this process; a release it cannot confirm is also recorded in the on-disk journal,
+/// which is what survives a restart.
 #[derive(Debug, Default)]
 pub struct InputState {
     owing: Mutex<Owing>,
@@ -1247,6 +1273,10 @@ pub struct Input<S: InputSink = XtestSink> {
     deadline: Option<Instant>,
     delivered: Cell<usize>,
     uncertain: Cell<bool>,
+    /// The locked directory was probed writable for this action. Each publish then
+    /// validates its destination and stages a record anyway, so a probe per unit adds
+    /// only fsyncs.
+    probed: Cell<bool>,
 }
 impl Input<XtestSink> {
     /// Connect and settle earlier unconfirmed releases before focusing the target, so
@@ -1273,7 +1303,7 @@ impl Input<XtestSink> {
             policy,
             &input.state,
             input.deadline,
-            || input.check_journal_for_effect(),
+            || input.reprobe_journal_for_effect(),
         )?;
         Ok(input)
     }
@@ -1331,15 +1361,19 @@ impl Input<XtestSink> {
                 return Err(error);
             }
         };
-        let input = Self::with_state(
-            XtestSink {
-                conn,
-                root,
-                target: if exiting { root } else { target },
-            },
-            state,
-        );
+        let sink = match XtestSink::new(conn, root, if exiting { root } else { target }) {
+            Ok(sink) => sink,
+            Err(error) => {
+                if continuing {
+                    *state.journal_slot() = Some(journal);
+                }
+                return Err(error);
+            }
+        };
+        let input = Self::with_state(sink, state);
         *input.journal.borrow_mut() = Some((journal, binding));
+        // `initialize_journaled` probed the slot before the first X server mutation.
+        input.probed.set(!exiting);
         Ok(input)
     }
 }
@@ -1379,6 +1413,7 @@ impl<S: InputSink> Input<S> {
             deadline: None,
             delivered: Cell::new(0),
             uncertain: Cell::new(false),
+            probed: Cell::new(false),
         }
     }
     /// Store the full snapshot outside the state mutex so shutdown can still report
@@ -1693,10 +1728,28 @@ impl<S: InputSink> Input<S> {
         }
         held.release_all()
     }
-    /// Refuse new effects after a journal failure or if the locked slot cannot stage a record.
+    /// Refuse new effects after a journal failure, or if the locked slot cannot stage a
+    /// record. The slot is probed once per action, not per unit.
     fn check_journal_for_effect(&self) -> Result<(), ProtocolError> {
-        self.state
-            .admit_journal(self.journal.borrow().as_ref().map(|(journal, _)| journal))
+        let journal = self.journal.borrow();
+        let journal = journal.as_ref().map(|(journal, _)| journal);
+        if self.probed.get() {
+            return self.state.admit_journal(None);
+        }
+        self.state.admit_journal(journal)?;
+        self.probed.set(journal.is_some());
+        Ok(())
+    }
+    /// Probe the slot again, e.g. after a blocking preparation that ran between the open
+    /// and a one-off activation: one more probe per action, never per unit.
+    fn reprobe_journal_for_effect(&self) -> Result<(), ProtocolError> {
+        self.probed.set(false);
+        self.check_journal_for_effect()
+    }
+    /// Refuse after a journal failure without any filesystem work: for an effect that
+    /// owes no release and so changes no record, e.g. a pointer motion.
+    fn check_journal_failure(&self) -> Result<(), ProtocolError> {
+        self.state.admit_journal(None)
     }
     /// Refuse once shutdown began, or while an earlier release is unconfirmed, then
     /// recheck the live target. Runs before every unit.
@@ -1733,11 +1786,7 @@ impl<S: InputSink> Input<S> {
     /// Admit the target and the point, then post one event unless the deadline passed
     /// during those blocking reads.
     fn fake_at(&self, event: u8, detail: u8, x: i32, y: i32) -> Result<(), ProtocolError> {
-        if self.journal.borrow().is_some() {
-            self.admit_without_journal()?;
-            self.sink.admit_point(x, y)?;
-        }
-        self.check_journal_for_effect()?;
+        self.check_journal_failure()?;
         self.admit_without_journal()?;
         self.sink.admit_point(x, y)?;
         if self.state.is_cancelled() {
@@ -1832,26 +1881,9 @@ impl<'a, S: InputSink> Held<'a, S> {
             detail,
             ambiguous: false,
         };
-        let admit_press = || {
-            if self.input.journal.borrow().is_some() {
-                admit()?;
-                let _ = self
-                    .input
-                    .sink
-                    .is_down(release == BUTTON_RELEASE_EVENT, detail)?;
-            }
-            self.input.check_journal_for_effect()?;
-            if self
-                .input
-                .sink
-                .is_down(release == BUTTON_RELEASE_EVENT, detail)?
-                == Some(true)
-            {
-                return Err(journal_error(format!(
-                    "Refusing to press {}: it is already held",
-                    owed.describe()
-                )));
-            }
+        // Target, shutdown and deadline: all that can change while blocked on a read or
+        // on the disk. Neither check touches the journal directory.
+        let admit_effect = || {
             admit()?;
             if self.input.state.is_cancelled() {
                 return Err(err(
@@ -1861,16 +1893,30 @@ impl<'a, S: InputSink> Held<'a, S> {
             }
             self.input.admit_deadline()
         };
-        admit_press()?;
+        self.input.check_journal_for_effect()?;
+        if self
+            .input
+            .sink
+            .is_down(release == BUTTON_RELEASE_EVENT, detail)?
+            == Some(true)
+        {
+            return Err(journal_error(format!(
+                "Refusing to press {}: it is already held",
+                owed.describe()
+            )));
+        }
+        admit_effect()?;
         self.input.state.hold(owed);
         if let Err(error) = self.input.sync_journal() {
             self.input.state.unhold(owed);
             return Err(error);
         }
         // Re-admit after the disk write, which may have blocked across shutdown or
-        // a focus or occlusion change. No press has run if this check fails.
+        // a focus or occlusion change. No press has run if this check fails. The
+        // publish just validated its destination and staged a record, so the
+        // directory needs no second probe.
         if self.input.journal.borrow().is_some() {
-            if let Err(error) = admit_press() {
+            if let Err(error) = admit_effect() {
                 self.input.update_owing(|state| state.unhold(owed))?;
                 return Err(error);
             }
@@ -2040,6 +2086,14 @@ fn prepare_focus(
     ))
 }
 fn validate_target(c: &RustConnection, root: Window, target: Window) -> Result<(), ProtocolError> {
+    validate_target_with(c, root, target, &NetAtoms::new(c)?)
+}
+fn validate_target_with(
+    c: &RustConnection,
+    root: Window,
+    target: Window,
+    atoms: &NetAtoms,
+) -> Result<(), ProtocolError> {
     if target == 0 || target == root {
         return Err(err(
             "XTEST requires a specific owning X11 window",
@@ -2062,7 +2116,6 @@ fn validate_target(c: &RustConnection, root: Window, target: Window) -> Result<(
             ErrorCode::CoordinateBlocked,
         )
     })?;
-    let atoms = Atoms::new(c)?;
     if attributes.map_state != MapState::VIEWABLE
         || geometry.width == 0
         || geometry.height == 0
@@ -2076,7 +2129,13 @@ fn validate_target(c: &RustConnection, root: Window, target: Window) -> Result<(
     Ok(())
 }
 fn active_window(c: &RustConnection, root: Window) -> Result<Option<Window>, ProtocolError> {
-    let atom = intern(c, "_NET_ACTIVE_WINDOW")?;
+    active_window_with(c, root, intern(c, "_NET_ACTIVE_WINDOW")?)
+}
+fn active_window_with(
+    c: &RustConnection,
+    root: Window,
+    atom: Atom,
+) -> Result<Option<Window>, ProtocolError> {
     Ok(property32(c, root, atom, AtomEnum::WINDOW.into())?
         .first()
         .copied())
@@ -2094,17 +2153,7 @@ fn request_active_window(
         deadline,
         || intern(c, "_NET_ACTIVE_WINDOW"),
         check,
-        |atom| {
-            validate_target(c, root, target)?;
-            if state.is_cancelled() {
-                return Err(err(
-                    "Helper is shutting down; the focus request was not sent",
-                    ErrorCode::Cancelled,
-                ));
-            }
-            admit_before(deadline)?;
-            send_active_window(c, root, target, atom)
-        },
+        |atom| send_focus(c, root, target, atom, state, deadline),
     )
 }
 fn windows_related(c: &RustConnection, hit: Window, target: Window) -> Result<bool, ProtocolError> {
@@ -2206,6 +2255,21 @@ impl Atoms {
             state: intern(c, "_NET_WM_STATE")?,
             hidden: intern(c, "_NET_WM_STATE_HIDDEN")?,
             utf8: intern(c, "UTF8_STRING")?,
+        })
+    }
+}
+/// The atoms a target recheck reads, interned once per XTEST connection.
+struct NetAtoms {
+    active: Atom,
+    state: Atom,
+    hidden: Atom,
+}
+impl NetAtoms {
+    fn new(c: &impl Connection) -> Result<Self, ProtocolError> {
+        Ok(Self {
+            active: intern(c, "_NET_ACTIVE_WINDOW")?,
+            state: intern(c, "_NET_WM_STATE")?,
+            hidden: intern(c, "_NET_WM_STATE_HIDDEN")?,
         })
     }
 }
@@ -3154,7 +3218,10 @@ mod tests {
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         input.settle().unwrap();
         assert_eq!(
-            input.move_pointer(5, 6).unwrap_err().code,
+            Held::new(&input)
+                .press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37)
+                .unwrap_err()
+                .code,
             ErrorCode::InputUnsafe
         );
         assert!(trace(&input).is_empty());
@@ -3265,12 +3332,13 @@ mod tests {
     }
 
     #[test]
-    fn record_size_limit_refuses_pointer_and_focus() {
+    fn record_size_limit_refuses_press_and_focus() {
         release_journal::PROBE_WRITE_LIMIT.with(|limit| limit.set(Some(5)));
         let (_home, binding, journal) = journal_fixture();
         let input = Input::with_sink(RecordingSink::default());
         *input.journal.borrow_mut() = Some((journal, binding));
-        let motion = input.move_pointer(5, 6);
+        // A motion owes no release and changes no record, so it needs no probe.
+        let motion = Held::new(&input).press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37);
         let events = trace(&input);
         let (_other_home, binding, journal) = journal_fixture();
         let focus = Input::with_sink(RecordingSink::default());
@@ -3295,7 +3363,7 @@ mod tests {
     }
 
     #[test]
-    fn unwritable_journal_refuses_pointer_and_focus() {
+    fn unwritable_journal_refuses_press_and_focus() {
         use std::os::unix::fs::PermissionsExt;
         let (home, binding, journal) = journal_fixture();
         let input = Input::with_sink(RecordingSink::default());
@@ -3303,7 +3371,10 @@ mod tests {
         let dir = home.path().join(".pi-computer-use-input");
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         assert_eq!(
-            input.move_pointer(5, 6).unwrap_err().code,
+            Held::new(&input)
+                .press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37)
+                .unwrap_err()
+                .code,
             ErrorCode::InputUnsafe
         );
         assert!(trace(&input).is_empty());
@@ -3361,46 +3432,146 @@ mod tests {
         }
     }
 
-    #[test]
-    fn final_probe_revalidates_target_before_post() {
-        let (home, binding, journal) = journal_fixture();
-        let stale = std::rc::Rc::new(Cell::new(false));
-        let sink = ChangingTarget {
-            inner: RecordingSink::default(),
-            path: home.path().join("unused"),
-            stale: stale.clone(),
-            replace: false,
-        };
-        let input = Input::with_sink(sink).with_deadline(Instant::now() + Duration::from_secs(60));
-        *input.journal.borrow_mut() = Some((journal, binding));
+    /// Run `run` with every journal probe and publish counted: `(probes, publishes)`.
+    fn count_io(run: impl FnOnce()) -> (usize, usize) {
+        let probes = std::rc::Rc::new(Cell::new(0));
+        let syncs = std::rc::Rc::new(Cell::new(0));
+        let (p, s) = (probes.clone(), syncs.clone());
         release_journal::PROBE_HOOK
-            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || stale.set(true))));
-        let result = input.move_pointer(5, 6);
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || p.set(p.get() + 1))));
+        release_journal::SYNC_HOOK
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || s.set(s.get() + 1))));
+        run();
         release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
-        assert_eq!(result.unwrap_err().code, ErrorCode::TargetNotFound);
-        assert!(input.sink.inner.events().is_empty());
+        release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+        (probes.get(), syncs.get())
+    }
 
+    fn journaled_input() -> (tempfile::TempDir, Input<RecordingSink>) {
         let (home, binding, journal) = journal_fixture();
-        let stale = std::rc::Rc::new(Cell::new(false));
-        let sink = ChangingTarget {
-            inner: RecordingSink::default(),
-            path: home.path().join("unused"),
-            stale: stale.clone(),
-            replace: false,
-        };
-        let input = Input::with_sink(sink).with_deadline(Instant::now() + Duration::from_secs(60));
+        let input = Input::with_sink(RecordingSink::default())
+            .with_deadline(Instant::now() + Duration::from_secs(60));
         *input.journal.borrow_mut() = Some((journal, binding));
-        let probes = Cell::new(0);
-        release_journal::PROBE_HOOK.with(|hook| {
+        (home, input)
+    }
+
+    #[test]
+    fn typing_probes_once_and_publishes_twice_per_character() {
+        let (_home, input) = journaled_input();
+        let (probes, syncs) = count_io(|| input.type_text(&"a".repeat(100)).unwrap());
+        assert_eq!(input.sink.events().len(), 200);
+        assert!(probes <= 1, "{probes} probes for 100 characters");
+        // Hold and release per character, plus the final clear.
+        assert!(syncs <= 201, "{syncs} publishes for 100 characters");
+    }
+
+    #[test]
+    fn drag_probes_once_and_motions_owe_nothing() {
+        let (_home, input) = journaled_input();
+        let path = (0..20).map(|i| (i, i)).collect::<Vec<_>>();
+        let (probes, syncs) = count_io(|| input.drag(&path, "left").unwrap());
+        assert!(probes <= 1, "{probes} probes for a drag");
+        // Hold, ambiguous release, clear: none per motion.
+        assert!(syncs <= 3, "{syncs} publishes for a drag");
+    }
+
+    #[test]
+    fn lone_motion_changes_no_record_so_it_probes_and_publishes_nothing() {
+        let (_home, input) = journaled_input();
+        let (probes, syncs) = count_io(|| input.move_pointer(5, 6).unwrap());
+        assert_eq!((probes, syncs), (0, 0));
+        assert_eq!(input.sink.events().len(), 1);
+    }
+
+    #[test]
+    fn a_failed_journal_still_refuses_a_lone_motion() {
+        let (_home, input) = journaled_input();
+        input.state.journal_failed.store(true, Ordering::SeqCst);
+        assert_eq!(
+            input.move_pointer(5, 6).unwrap_err().code,
+            ErrorCode::InputUnsafe
+        );
+        assert!(input.sink.events().is_empty());
+    }
+
+    #[test]
+    fn shutdown_during_a_slow_publish_does_no_probe_work_and_exits_in_time() {
+        let state = Arc::new(InputState::default());
+        let (home, binding, journal) = journal_fixture();
+        let _home = home;
+        let input = Input::with_state(RecordingSink::default(), Arc::clone(&state))
+            .with_deadline(Instant::now() + Duration::from_secs(60));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        let slow = Duration::from_millis(50);
+        let publishes = std::rc::Rc::new(Cell::new(0));
+        let cancelled_at = std::rc::Rc::new(Cell::new(None::<Instant>));
+        let probes_after = std::rc::Rc::new(Cell::new(0));
+        let (n, at, s) = (publishes.clone(), cancelled_at.clone(), state.clone());
+        release_journal::SYNC_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                probes.set(probes.get() + 1);
-                if probes.get() == 2 {
-                    stale.set(true);
+                std::thread::sleep(slow);
+                n.set(n.get() + 1);
+                // SIGTERM lands while the third publish is in flight.
+                if n.get() == 3 {
+                    at.set(Some(Instant::now()));
+                    s.cancel();
                 }
             }))
         });
-        let result = Held::new(&input).press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37);
+        let (after, s) = (probes_after.clone(), state.clone());
+        release_journal::PROBE_HOOK.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::thread::sleep(slow);
+                if s.is_cancelled() {
+                    after.set(after.get() + 1);
+                }
+            }))
+        });
+        let result = input.type_text(&"a".repeat(100));
+        let stopped = Instant::now();
         release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
+        release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+        assert_eq!(probes_after.get(), 0);
+        // `EXIT_JOIN_LIMIT` in `main.rs`.
+        assert!(stopped - cancelled_at.get().unwrap() < Duration::from_millis(300));
+        assert!(state.owing().debt.is_empty() && state.owing().held.is_empty());
+    }
+
+    #[test]
+    fn motion_without_a_record_change_does_not_probe_but_target_is_rechecked() {
+        let (home, binding, journal) = journal_fixture();
+        let stale = std::rc::Rc::new(Cell::new(false));
+        let sink = ChangingTarget {
+            inner: RecordingSink::default(),
+            path: home.path().join("unused"),
+            stale: stale.clone(),
+            replace: false,
+        };
+        let input = Input::with_sink(sink).with_deadline(Instant::now() + Duration::from_secs(60));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        stale.set(true);
+        let result = input.move_pointer(5, 6);
+        assert_eq!(result.unwrap_err().code, ErrorCode::TargetNotFound);
+        assert!(input.sink.inner.events().is_empty());
+    }
+
+    #[test]
+    fn target_change_during_the_hold_publish_stops_before_the_press() {
+        let (home, binding, journal) = journal_fixture();
+        let stale = std::rc::Rc::new(Cell::new(false));
+        let sink = ChangingTarget {
+            inner: RecordingSink::default(),
+            path: home.path().join("unused"),
+            stale: stale.clone(),
+            replace: false,
+        };
+        let input = Input::with_sink(sink).with_deadline(Instant::now() + Duration::from_secs(60));
+        *input.journal.borrow_mut() = Some((journal, binding));
+        release_journal::SYNC_HOOK
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(move || stale.set(true))));
+        let result = Held::new(&input).press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, 37);
+        release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
         assert_eq!(result.unwrap_err().code, ErrorCode::TargetNotFound);
         assert!(input.sink.inner.events().is_empty());
     }
@@ -3430,8 +3601,8 @@ mod tests {
     }
 
     #[test]
-    fn replaced_destination_refuses_focus_motion_and_press() {
-        for press in [false, true] {
+    fn replaced_destination_refuses_focus_and_press() {
+        {
             let (home, binding, journal) = journal_fixture();
             let path = home.path().join(".pi-computer-use-input/release-debt.json");
             let sink = ChangingTarget {
@@ -3442,11 +3613,7 @@ mod tests {
             };
             let input = Input::with_sink(sink);
             *input.journal.borrow_mut() = Some((journal, binding));
-            let result = if press {
-                Held::new(&input).press_at(1, (5, 6))
-            } else {
-                input.move_pointer(5, 6)
-            };
+            let result = Held::new(&input).press_at(1, (5, 6));
             assert_eq!(result.unwrap_err().code, ErrorCode::InputUnsafe);
             assert!(input.sink.inner.events().is_empty());
         }
@@ -4576,6 +4743,7 @@ mod wire_tests {
                 },
                 14 => "geometry".to_owned(),
                 40 => "translate".to_owned(),
+                3 => "attributes".to_owned(),
                 opcode => format!("unexpected opcode {opcode}"),
             };
             labels.push(label.clone());
@@ -4627,6 +4795,12 @@ mod wire_tests {
                     &[0u32.to_ne_bytes(), (10u32 | (20 << 16)).to_ne_bytes()].concat(),
                     &[],
                 ),
+                // `GetWindowAttributes`: a viewable window (`map_state` at byte 26).
+                (3, _) => {
+                    let mut body = [0u8; 24];
+                    body[18] = 2;
+                    reply(seq, 0, &body, &[0; 12])
+                }
                 (_, "_NET_ACTIVE_WINDOW") => answer(Some((33, 32, words(&[0x401])))),
                 (_, "_NET_CLIENT_LIST_STACKING" | "_NET_CLIENT_LIST") => {
                     let ids = fakes.iter().map(|fake| fake.id).collect::<Vec<_>>();
@@ -4682,6 +4856,22 @@ mod wire_tests {
             .map_err(xerr)
             .and_then(|conn| windows_of(&conn, 0));
         (listed, served.join().unwrap())
+    }
+
+    #[test]
+    fn admitting_the_target_interns_its_atoms_once_per_connection() {
+        let (client, server) = UnixStream::pair().unwrap();
+        let served = std::thread::spawn(move || serve(server, windows(None), Vec::new(), None));
+        let (stream, _) = DefaultStream::from_unix_stream(client).unwrap();
+        let conn = RustConnection::connect_to_stream(stream, 0).unwrap();
+        let sink = XtestSink::new(conn, ROOT, 0x401).unwrap();
+        for _ in 0..5 {
+            sink.admit().unwrap();
+        }
+        drop(sink);
+        let labels = served.join().unwrap();
+        assert_eq!(labels.iter().filter(|l| *l == "intern").count(), 3);
+        assert!(!labels.iter().any(|l| l.starts_with("unexpected")));
     }
 
     #[test]
