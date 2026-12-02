@@ -3,12 +3,13 @@
  * The premise test pins the Vitest behavior the guard exists for, on both engines.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { API } from "typescript/unstable/async";
 import { afterEach, expect, onTestFinished, test, vi } from "vitest";
 import { makeTestTempDir } from "../../tests/lib/src/temp-dir.ts";
 import { checkFiles, checkTestMatchers, dispatch } from "../check-test-matchers.ts";
+import { fixture, scan as shared } from "./matcher-fixture.ts";
 
 /** Every parse-only project directory `checkFiles` writes a config into, and an optional failure for that write. */
 const projects = vi.hoisted(() => ({ made: [] as string[], writeError: undefined as Error | undefined }));
@@ -40,20 +41,9 @@ function onlyProject(): string {
 	return projects.made[0] as string;
 }
 
-/** Write `sources` under a fresh root and return it. */
-function fixture(sources: Record<string, string>): string {
-	const root = makeTestTempDir("pi-test-matchers-fixture-", onTestFinished);
-	for (const [name, text] of Object.entries(sources)) {
-		const path = join(root, name);
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, text);
-	}
-	return root;
-}
-
 /** Scan one source named `a.test.ts` and return its findings without the shared suffix. */
 async function scan(source: string, name = "a.test.ts"): Promise<string[]> {
-	const problems = await checkFiles(fixture({ [name]: source }), [name]);
+	const problems = await shared(source, name);
 	return problems.map((problem) =>
 		problem.replace(/ matches any value; use expect\.stringMatching\(\.\.\.\) or an exact value$/, ""),
 	);

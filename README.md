@@ -133,6 +133,8 @@ make help                    # every target
   value later overwritten; fix the test by naming the regex differently or asserting directly. Each
   initializer is walked once per matcher call, so shared initializers stay linear, and a file's write
   targets are resolved once, only when it has a name to follow.
+  Exotic write forms beyond those tabled in `scripts/tests/check-test-matchers-symbols.test.ts` are out
+  of scope, and the guard errs toward reporting.
   The scan uses the `tsgo` parser and checker on the same owned JS/TS test sources as the temp directory check,
   recognizes `.toMatchObject(...)` and `["toMatchObject"](...)` calls, follows object and array
   literals (spreads, parentheses, `as`, `satisfies`, conditional branches) inside the call, and

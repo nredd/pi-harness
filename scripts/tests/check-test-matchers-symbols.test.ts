@@ -6,27 +6,8 @@
  * by destructured names, catch bindings and loop headers, angle-bracket assertions, computed method keys, dotted
  * declarations) plus the #1408 region forms, and the conservative bail-outs.
  */
-import { mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { expect, onTestFinished, test } from "vitest";
-import { makeTestTempDir } from "../../tests/lib/src/temp-dir.ts";
-import { checkFiles } from "../check-test-matchers.ts";
-
-/** Write `sources` under a fresh root and return the findings for `names` (all of them by default). */
-async function scanAll(sources: Record<string, string>, names = Object.keys(sources)): Promise<string[]> {
-	const root = makeTestTempDir("pi-test-matchers-symbols-", onTestFinished);
-	for (const [name, text] of Object.entries(sources)) {
-		const path = join(root, name);
-		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, text);
-	}
-	return await checkFiles(root, names);
-}
-
-/** Findings for one source; the matcher use is appended after `body`, always at file level. */
-async function scan(source: string, name = "a.test.ts"): Promise<string[]> {
-	return await scanAll({ [name]: source });
-}
+import { expect, test } from "vitest";
+import { scan, scanAll } from "./matcher-fixture.ts";
 
 /**
  * A row: the source, and whether the regex must still be found (`followed`). `@@veto|control@@` marks the one
@@ -370,6 +351,36 @@ const WRITES: Row[] = [
 		false,
 	],
 	[
+		"a write to the namespace object through Object.assign",
+		`namespace N { export const expected = { m: /x/ }; } @@Object.assign(N, { expected: 'ok' });|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
+		"a write to the namespace object through Object.defineProperty",
+		`namespace N { export const expected = { m: /x/ }; } @@Object.defineProperty(N, 'expected', { value: 1 });|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
+		"a write to a nested namespace object",
+		`namespace N { export namespace M { export const expected = { m: /x/ }; } } @@Object.assign(N.M, {});|@@ namespace N { export namespace M { ${USE} } }`,
+		false,
+	],
+	[
+		"a write whose base is a conditional over namespaces",
+		`namespace N { export const expected = { m: /x/ }; } namespace O {} @@(flag ? N : O).expected.m = 1;|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
+		"a write whose base is a comma expression over a namespace",
+		`namespace N { export const expected = { m: /x/ }; } @@(0, N).expected.m = 1;|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
+		"a write whose base is a conditional over an alias of the namespace",
+		`namespace N { export const expected = { m: /x/ }; } import A = N; const o = {}; @@(flag ? A : o).expected.m = 1;|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
 		"a write through a quoted key",
 		`namespace N { export const expected = /x/; } @@N["expected"].m = 1;|@@ namespace N { ${USE} }`,
 		false,
@@ -425,6 +436,9 @@ const BAIL: Row[] = [
 		true,
 		"a.test.cjs",
 	],
+	["a parenthesized eval leaves the file alone", `const expected = /x/; @@(eval)(code);|@@ ${USE}`, false],
+	["a non-null eval leaves the file alone", `const expected = /x/; @@eval!(code);|@@ ${USE}`, false],
+	["an asserted eval leaves the file alone", `const expected = /x/; @@(eval as any)(code);|@@ ${USE}`, false],
 	["a direct eval leaves the file alone", `const expected = /x/; @@eval(code);|@@ ${USE}`, false],
 	["a Function constructor call leaves the file alone", `const expected = /x/; @@Function(code)();|@@ ${USE}`, false],
 	["a new Function leaves the file alone", `const expected = /x/; @@new Function(code)();|@@ ${USE}`, false],

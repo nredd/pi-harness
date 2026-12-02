@@ -167,6 +167,11 @@ function unwrap(node: Expression): Expression {
 	return node;
 }
 
+/** Whether `callee` is `eval` or `Function`, which can run code that sees and writes any local. */
+function isDynamicCode(callee: Expression): boolean {
+	return isIdentifier(callee) && (callee.text === "eval" || callee.text === "Function");
+}
+
 /** Whether `declaration` is a function declaration that is not directly in a file, namespace or function body. */
 function inBlock(declaration: Node): boolean {
 	const parent = declaration.parent;
@@ -224,9 +229,7 @@ function scanFile(file: SourceFile): Scan {
 			targets.push(...node.arguments.slice(0, 1));
 		}
 		if (
-			((isCallExpression(node) || isNewExpression(node)) &&
-				isIdentifier(node.expression) &&
-				(node.expression.text === "eval" || node.expression.text === "Function")) ||
+			((isCallExpression(node) || isNewExpression(node)) && isDynamicCode(unwrap(node.expression))) ||
 			(isModuleDeclaration(node) && isStringLiteral(node.name)) ||
 			(inWith && targets.length > before) ||
 			(!strict && isFunctionDeclaration(node) && inBlock(node))
@@ -330,10 +333,7 @@ class Binder {
 	private async markAll(node: Node, writes: Writes): Promise<void> {
 		for (const identifier of identifiersIn(node)) {
 			const symbol = await this.symbolAt(identifier);
-			if (symbol === undefined) continue;
-			// An import alias writes what it names, so mark the target too.
-			writes.symbols.add(symbol.id);
-			writes.symbols.add((await this.follow(symbol)).id);
+			if (symbol !== undefined) await this.markSymbol(symbol, writes);
 		}
 	}
 
@@ -366,7 +366,18 @@ class Binder {
 					: undefined;
 			symbol = member && (await this.follow(member));
 		}
-		if (symbol !== undefined) writes.symbols.add(symbol.id);
+		if (symbol !== undefined) await this.markSymbol(symbol, writes);
+	}
+
+	/**
+	 * Mark a written symbol and, for an import alias, what it names. A namespace written as an object
+	 * (`Object.assign(N, ...)`, `(flag ? N : O).x.m = 1`) can change any of its exports, so it is also a container.
+	 */
+	private async markSymbol(symbol: TsSymbol, writes: Writes): Promise<void> {
+		for (const written of [symbol, await this.follow(symbol)]) {
+			writes.symbols.add(written.id);
+			if ((written.flags & SymbolFlags.Module) !== 0) writes.containers.add(written.id);
+		}
 	}
 }
 
