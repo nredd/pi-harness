@@ -9,6 +9,8 @@ import {
 	agentStack,
 	ask,
 	closeAgentStack,
+	GH_CONTEXT,
+	GH_DIFF,
 	GIT_READS,
 	listTools,
 	MUTATIONS,
@@ -20,15 +22,21 @@ import {
 import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
-	"code-reviewer": { required: ["read"], forbidden: [...GIT_READS, "grep", "find", ...MUTATIONS, ...WEB] },
-	architect: { required: [...READS, ...GIT_READS, ...WEB], forbidden: MUTATIONS },
-	critic: { required: [...READS, ...GIT_READS, "py_test", "cargo_test"], forbidden: [...MUTATIONS, ...WEB] },
+	"code-reviewer": {
+		required: ["read"],
+		forbidden: [...GIT_READS, ...GH_CONTEXT, GH_DIFF, "grep", "find", ...MUTATIONS, ...WEB],
+	},
+	architect: { required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: MUTATIONS },
+	critic: {
+		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "py_test", "cargo_test"],
+		forbidden: [...MUTATIONS, GH_DIFF],
+	},
 	orchestrator: { required: [...READS, "ls"], forbidden: [...GIT_READS, ...MUTATIONS, ...WEB] },
 	"principal-investigator": {
-		required: [...READS, ...GIT_READS, ...WEB, "py_test", "cargo_test"],
+		required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB, "py_test", "cargo_test"],
 		forbidden: MUTATIONS,
 	},
-	researcher: { required: [...READS, ...WEB], forbidden: [...MUTATIONS, ...GIT_READS] },
+	researcher: { required: [...READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: [...MUTATIONS, ...GIT_READS] },
 	verifier: {
 		required: [...READS, "bash", "git_status", "git_log", "git_diff"],
 		forbidden: MUTATIONS.filter((t) => t !== "bash"),

@@ -286,9 +286,10 @@ Limits:
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
   are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
-- `subagents` persists quota parks as wall-clock timestamps. A rollback before re-arm adds wait;
-  firing before quota warm-up on restart can fail open
-  ([#1446](https://github.com/nredd/pi-harness/issues/1446)).
+- `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
+  budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
+  proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
+  the saved target while that is still ahead; only a fresh refusal re-parks from `waitMs`.
 
 Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
 leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as
@@ -460,7 +461,7 @@ Surfaces:
 - `/router resets [refresh]`: cached provider schedule view, or explicit bounded read-only refresh. Details and the free-reset capability boundary are below.
 - `/router [status|refresh|reset]`: cached-only fresh-dispatch forecast, explicit refresh, or clear all LOCAL confirmed blocks. `reset` does not reset provider quota, redeem a grant, or modify usage counters. Status explains each eligible candidate's score and limiting window, unlimited quota, or fallback reason, plus ineligible entries. Status also lists the last five routing decisions of the current session (of the process, on a core without request-owned routing). The forecast uses chain-order ties without a session incumbent, like admission; an existing balanced conversation additionally applies its previous-model hysteresis/stickiness
 - `pi.events` RPC with the pi-subagents envelope (`{ requestId, ... }`, reply on `<channel>:reply:<requestId>` as `{ success, data | error }`):
-  - `router:rpc:admit` `{ model }` -> `{ ok, resolvedModel?, resetAt?, wait? }` (`wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
+  - `router:rpc:admit` `{ model, refresh?: boolean }` -> `{ ok, resolvedModel?, resetAt?, waitMs?, wait? }` (`waitMs`, only when refused with a known reset: relative wait budget in milliseconds until `resetAt` so callers can arm live timers against elapsed time; `wait`, only when refused: the caller may park until `resetAt`, see `exhaustionPolicy`; a physical model uses the default `wait` policy; `refresh: true` warms collected providers for `model` through the ordinary five-minute cache before deciding so restart revalidation does not race warm-up). Unknown models are admitted. A `router/*` profile is refused only when a quota block leaves no entry eligible; a chain unusable for config or credential reasons is admitted so the child reports the real cause. Before the first `session_start`, everything is admitted
   - `router:rpc:usage` `{ refresh?: boolean }` -> `{ snapshots, blocks }`. Omitted refresh is cached-only. `refresh: true` reads registered providers through the ordinary five-minute cache, shared in-flight requests, endpoint timeout and failure backoff; it is not a forced refresh. Before session start it remains cached-only. The personal TUI footer uses this RPC once a minute to show provider-wide remaining quota for both subscriptions, plus the Gemini 5h and 7d windows once `antigravity` has been read, independent of the selected model
 
 Usage and block state is process-global, so in-process subagent sessions share it. A newer

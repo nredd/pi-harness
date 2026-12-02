@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
 import { resolveMacosHelperAppPath } from "./helper-path.mjs";
@@ -489,11 +490,23 @@ export class MacosHelperClient {
 			// `onConnect` is declared below; `connectHelper` calls it only after this executor has returned.
 			const socket = connectHelper((managedAtConnect) => onConnect(managedAtConnect));
 			let buffer = "";
+			// `diagnostics` is the read-only resident probe, which `probeResident` retries on `helper_timeout`: it is
+			// neither build-checked first nor ever read as lost.
+			const notResidentProbe = cmd !== "diagnostics";
 			// Every effect connection is checked first: a replacement daemon gets no command before its own check.
-			let checkingBuild = cmd !== "diagnostics";
+			let checkingBuild = notResidentProbe;
 			let managed = true;
 			let settled = false;
 			let connected = false;
+			// Whether the command line itself, not the build probe, was written; only then is delivery unknown.
+			let written = false;
+			// A write that failed outright proves the command was not delivered.
+			let writeFailed = false;
+			// The original error stays reachable as `cause` (`helper_timeout`, `helper_disconnected`, `helper_malformed`).
+			const lostAfterWrite = (error: Error): Error =>
+				written && notResidentProbe && !writeFailed
+					? replyLost(error, (message) => new HelperTransportError(message, REPLY_LOST))
+					: error;
 			// First outcome wins: the `close` that follows a reply, timeout, abort or error must not settle again.
 			// Socket listeners die with the socket; the timer and the abort listener are released here.
 			const settle = (finish: () => void) => {
@@ -508,7 +521,9 @@ export class MacosHelperClient {
 					settle(() => {
 						socket.destroy();
 						reject(
-							new HelperTransportError(`Daemon command '${cmd}' timed out after ${timeoutMs}ms.`, "helper_timeout"),
+							lostAfterWrite(
+								new HelperTransportError(`Daemon command '${cmd}' timed out after ${timeoutMs}ms.`, "helper_timeout"),
+							),
 						);
 					}),
 				timeoutMs,
@@ -516,11 +531,17 @@ export class MacosHelperClient {
 			const onAbort = () =>
 				settle(() => {
 					socket.destroy();
-					reject(new Error("Operation aborted."));
+					reject(lostAfterWrite(new Error("Operation aborted.")));
 				});
 			// Set from this connection's own build probe, which every keyboard command waits for.
 			let keyboardDeadlineUptimeMs: number | undefined;
-			const sendCommand = () => socket.write(`${JSON.stringify({ id, cmd, ...args, keyboardDeadlineUptimeMs })}\n`);
+			const sendCommand = () => {
+				const line = `${JSON.stringify({ id, cmd, ...args, keyboardDeadlineUptimeMs })}\n`;
+				written = true;
+				socket.write(line, (error) => {
+					if (error) writeFailed = true;
+				});
+			};
 			const onConnect = (managedAtConnect: boolean) => {
 				connected = true;
 				managed = managedAtConnect;
@@ -571,20 +592,25 @@ export class MacosHelperClient {
 								),
 							);
 					} catch (error) {
-						reject(error);
+						// Only `parseReply`'s transport errors can throw here.
+						reject(lostAfterWrite(error as Error));
 					}
 				});
 			};
 			const onError = (error: NodeJS.ErrnoException) =>
 				settle(() => {
 					const absent = !connected && NO_LISTENER_CODES.has(error.code);
-					reject(new HelperTransportError(error.message, absent ? "helper_not_listening" : undefined));
+					reject(lostAfterWrite(new HelperTransportError(error.message, absent ? "helper_not_listening" : undefined)));
 				});
 			// The helper crashed or dropped the socket before a full reply line: fail now, not at the timeout.
 			const onDisconnect = () =>
 				settle(() => {
 					socket.destroy();
-					reject(new HelperTransportError(`Helper disconnected before replying to '${cmd}'.`, "helper_disconnected"));
+					reject(
+						lostAfterWrite(
+							new HelperTransportError(`Helper disconnected before replying to '${cmd}'.`, "helper_disconnected"),
+						),
+					);
 				});
 			signal?.addEventListener("abort", onAbort, { once: true });
 			socket.setEncoding("utf8");

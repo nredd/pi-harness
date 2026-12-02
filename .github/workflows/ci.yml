@@ -27,36 +27,6 @@ permissions:
 # - Historical dev-tools child-sample race (#499): sampler `0.2.0` could drop the whole baseline on a
 #   mid-`/proc` PID exit. Source consumers now pin `0.2.1`, which removes that iterator mechanism.
 #   A new missing-metadata failure is a correctness blocker, not permission to retry
-# - `npm` SIGABRT on the `pi-macos` pool (#542): the job log's shell line reads
-#   `<pid> Abort trap: 6  npm ci ...` or `npm install ...`, the step exits 134 with no npm error output,
-#   the runner is `pi-macos-*` and no other step failed. Cause: macOS LaunchServices aborts in
-#   `_LSApplicationCheckIn` when npm sets `process.title`. Only that exact match allows ONE fresh rerun
-#   of the whole job; record each occurrence on #542 (run, job, host crash report name). An abort from any other
-#   process, any other runner, or with other output is a new correctness failure and blocks. The
-#   allowance lapses when a macOS update removes the `_LSApplicationCheckIn` abort, or when a different
-#   signature appears, which blocks
-# - Runner-supervisor kill on self-hosted macOS runners (#761): the job's check-run annotation reads
-#   `The self-hosted runner lost communication with the server`, a step stays `in_progress` with no
-#   conclusion, the job log is missing (`log not found`, logs API 404) and no test assertion exists.
-#   Attempt 1 of `43177772438` (two jobs) and of `43201041536` (one job) match. In each the supervisor
-#   logged `idle past ttl, killing` for the exact runner while its job ran, and GitHub failed the job
-#   later: `43177772438` killed 2026-11-12 07:57:54 UTC, failed 08:06:54; `43201041536` killed 10:55:03,
-#   failed 11:04:10. Why the scheduler saw those runners as idle is NOT established. Mitigation
-#   `nredd/ci-runners#4` is merged. Deployment is observed, never assumed: in the supervisor-log step the
-#   runner owner records the `nredd/ci-runners` commit the supervisor was running at the kill and confirms
-#   it predates the #4 merge commit. If it includes #4 or cannot be determined, treat as deployed and
-#   block, whatever #761 says. Any deploy comment on #761 sets the deploy time (its stated time, else its
-#   own timestamp); a kill at or after it blocks, even if the recorded commit predates #4. Either signal
-#   alone blocks. The failed job proves nothing about the repository. To triage: read the annotation
-#   (`gh api repos/nredd/pi-harness/check-runs/<job id>/annotations`), then the supervisor log for that
-#   exact runner (runner owner only). ONE fresh rerun per affected whole job is allowed only with ALL
-#   THREE recorded (the annotation; a supervisor kill of that runner while the job ran; the supervisor
-#   commit at the kill, confirmed to predate the #4 merge commit), and when nothing else failed; it must
-#   pass, and both attempts stay in the
-#   history. Jobs lost to one supervisor event are one incident. Until the rerun passes, the cell is a failed
-#   required check. A matching annotation without a supervisor-log kill of that runner, a log-less failure
-#   without the annotation, or any other failure is a new signature and blocks. Record each occurrence on
-#   #761 (run, job, runner). Never read missing logs as a pass
 # - Subagents' genuine manager-reload fixture also includes synchronous TypeScript preparation and child
 #   imports inside its 5 s test deadline. PR #138's macOS failure reported that deadline at 5597 ms
 #   ([here](https://github.com/nredd/pi-harness/actions/runs/40369078357/job/121734701111)). Controlled
@@ -80,32 +50,12 @@ jobs:
   # groups so they cannot displace executing cells. Ubuntu jobs have no job-level concurrency.
 
   # Policy: Self-hosted routing policy
-  # ## Self-hosted pools
-  #
-  # Heavy Linux and macOS cells run on an owned machine while one has room, and on the hosted runner otherwise: `pi-linux` (NAS VMs, 2 slots) takes Linux cells and `pi-macos` (one conservatively usable macOS slot) takes macOS cells. Job names, steps and check names are unchanged; only a cell's runner differs in the `classify` plan. Every cell not in `CELL_SECONDS` is always hosted.
-  #
-  #
-  # - Each pool's host writes the repo variable `PI_LINUX_HEARTBEAT` / `PI_MACOS_HEARTBEAT` every ~45 s as `<epoch>:<free>` (`0` on a clean stop), where free = slots minus running minus queued jobs for that pool's label. It is negative while more jobs wait than the pool can start, which is how a run sees that the queue is already deep. A host that has been told to stop writes `<epoch>:drain` instead: it finishes the job in flight, starts nothing new, and exits. The host only beats while its scheduler loop is alive, so a hung supervisor goes stale like a dead one. `scripts/runner_pools.py` treats a beat as up only if the epoch is a positive integer at most 120 s old (30 s of skew tolerated); a plain epoch (no count) means one free slot. Missing, `0`, stale, `drain` or garbled means hosted. A mistyped `--pool-heartbeat POOL=VALUE` fails `classify` instead of quietly going hosted
-  # - Effective capacity: legacy `<epoch>:<free>` counts configured slots, not healthy accounts. macOS is capped at ONE working account with no queue allowance; other pools keep their working-slot ceilings
-  # - Admission: `classify` reads a census of unfinished CI runs and their latest jobs. Observed pooled jobs consume capacity. Older classifiers, and any run that finished `classify`, reserve the pool's whole run-placeable room before their cells exist (in the pools their unlabeled cells target, else every pool). A run's share of a pool is held to its `run_cap` (one for macOS)
-  # - Fail closed: a missing run id, a missing or incomplete census, or any API failure means hosted, never a fresh spend of the heartbeat. A run that finished `classify` without cells reserves the pool's whole run-placeable room (`pi-linux`: two; macOS: one). GitHub snapshots are not atomic leases: API lag can hide a predecessor
-  # - Token: the census needs `actions: read`. It is a JOB-level permission on `classify` (contents stay read-only), and `GH_TOKEN` is a plain environment variable of the classify step, visible to every child process of repo scripts. The expression gives the token to ALL non-`pull_request` events (pushes and `workflow_dispatch` on any branch) and to same-repo pull requests; a fork PR gets an empty token and `--no-pools`. `actions: read` is job-wide for `classify`. This rests on the same-repo TRUST assumption in `AGENTS.md`; the only verification is a test that the census reader's argv is GET-only. Owner-approved exception recorded in `AGENTS.md` (2026-11-18)
-  # - Result: the nine-run free=5 incident replays to one pooled macOS cell in the visible burst, the rest immediately hosted (a unit replay, not live behaviour)
-  # - Completion-time policy: `CELL_SECONDS` ranks eligible work longest first. With no speculative queue, the admitted longest cell starts self-hosted and shorter peers run hosted. A richer working-account heartbeat can later raise the macOS ceiling without blocking this fix
-  # - Rescue (`runner-rescue.yml`) moves POOL cells to hosted only. A cell queued on a dead or draining pool waits five minutes; on a live pool, ten, and only while no OTHER run has queued hosted jobs of that OS (the run's own siblings are what the restart re-plans)
-  # - Hosted -> pool rescue is intentionally NOT implemented: planning at classify time is the balancing mechanism, and a hosted queue is not moved into a pool (a restart discards finished jobs and re-plans every cell, which repeatedly made runs finish later). Tracked as a follow-up
-  # - `classify` excludes the pools of EVERY earlier attempt, so a stranded pool cannot attract the run back. The three-attempt cap is the final loop guard
-  # - Safety: forks never move. Rescue refuses any started job (status or runner assignment, never `started_at`, which a queued job also carries), refuses full job pages, skips a run whose jobs cannot be read (e.g. rate limit) instead of aborting the tick, exits red and makes no live-pool move that tick (hosted load unknown), and rechecks the picked run's jobs before cancelling the whole run. GitHub has neither per-job migration nor atomic cancel-if-queued: a job can start in the read/cancel gap
-  # - Not a queue-time SLA: five-minute cron delay, running siblings and the three-runs-per-tick limit can extend a wait
-  # - Draining: a pool that is draining, or whose runners keep failing to start (three in a row, e.g. a 403 or rate limit on the JIT mint), writes `<epoch>:drain`, and is treated as down by both `classify` (no new cells) and the rescue (it moves a cell queued on it after the usual 5 minutes, without waiting for the beat to go stale), because a queued job on a pool that starts nothing would otherwise wait for the whole drain. The writer announces `drain` the moment it is told to stop, retries a failed write after 5 s, writes nothing before its first successful poll, and stops beating when it cannot read the queue. A draining host never kills a runner younger than 90 s, since the API may not list its job yet. Residual: a run already at its third attempt is not rescued, so a cell queued on a pool that then drains waits out the drain (up to the 50 minute job cap)
-  # - `classify` ranks the cells this run executes in full by their measured hosted duration (`CELL_SECONDS`, from the clean `main` run 41914882314; the macOS `check-ts` shards are estimates from run 42799667706, #660) and gives the longest to each pool while it has free slots; the rest stay hosted. A cell is eligible only if it is listed, at least `MIN_HEAVY_S` (240 s) long, not in `HOSTED_ONLY_CELLS` (one shared `_routable` check) and not a bypass or setup-only cell. A self-hosted job pays ~25 s to clone and boot a VM plus a few seconds to register, so shorter cells lose. The table plus `HOSTED_ONLY_CELLS` decide CI cell routing; `native-helper.yml` has its own route job on the same admission. Only `owned shard (macos-14, ts)` and `owned shard (ubuntu-24.04, ts)` had passed on a pool before they were listed; the other macOS cells were enabled on request. The `scripts` shard has a hosted timing (1420 s) but no pool-image pass. It DEPARTS from the original issue scope (route it to the pool) and stays hosted: `make install-owned` verifies core provenance with `GH_TOKEN` and the pool has none. Follow-up: make provenance verification work without a token, then drop `HOSTED_ONLY_CELLS`. Unset or dead beats reproduce the all-hosted plan
-  # - macOS routing applies only to non-PR events. The plan carries the choice: an `owned` shard's `runner` in its matrix entry, and a `contracts` or `stack` cell's top-level `runner`, which `runs-on` reads (`plan[cell].runner || matrix.runner`; a bypass cell stays on `ubuntu-24.04`)
-  # - Kill switch: any non-empty repo variable `PI_POOLS_DISABLED` plans every cell hosted and makes the rescue treat every pool as down. Use it when a pool beats but cannot run jobs
-  # - A fork PR never gets a pool: `classify` passes `--no-pools`. This is not the security boundary (a fork edits its own workflow; fork-PR approval for every outside contributor and the ephemeral, network-isolated runners are), it just keeps honest runs honest. The beat variables are readable by fork workflows, which only shows liveness
-  #
-  # - `native-helper.yml` shares macOS admission and falls back to hosted `xcode-27`. The census includes both workflows for macOS. `native-helper.yml` has no pool-image pass: a started failure fails its check. Cron rescue reads every repo run, so a stranded pool `build` is picked up only once every unfinished job of its run is unstarted (e.g. `windows-helper` already done); the whole run is then cancelled and re-run (`windows-helper` re-runs) with `pi-macos` excluded. Only attempt 1 may use the pool: `build` goes hosted on a re-run.
-  # - Not routed, on purpose: `installer.yml` (same-UID package code can reach the read-only gh login; see `AGENTS.md`) and `publish.yml` (OIDC and attestation). Their macOS jobs stay hosted on `xcode-27`.
-  # - GitHub disables scheduled workflows in a public repo after 60 days without repository activity; any push re-enables it, but check Actions if this repo goes quiet
+  # Heavy eligible Linux cells may use the `pi-linux` pool. macOS always uses hosted runners
+  # on main pushes and manual dispatch; pull requests do not expand macOS cells.
+  # Fresh `PI_LINUX_HEARTBEAT` capacity is shared through the read-only unfinished-run census.
+  # Missing, stale, draining or untrusted capacity fails closed to hosted. Retries exclude every
+  # earlier attempt's pools; rescue moves only unstarted stranded cells back to hosted.
+  # Snapshots are not atomic leases, and the rescue has no queue-time SLA.
 
   classify:
     name: classify changed paths
@@ -141,7 +91,6 @@ jobs:
           # Self-hosted pools write these; a pool that is missing, stopped or stale leaves its cells hosted.
           # A fork PR never gets a pool (a fork also controls its own workflow, so this is not the boundary).
           PI_LINUX_HEARTBEAT: ${{ vars.PI_LINUX_HEARTBEAT }}
-          PI_MACOS_HEARTBEAT: ${{ vars.PI_MACOS_HEARTBEAT }}
           # Maintainer kill switch: any non-empty value sends every cell back to hosted runners.
           PI_POOLS_DISABLED: ${{ vars.PI_POOLS_DISABLED }}
           UNTRUSTED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || '' }}

@@ -75,6 +75,16 @@
       "assist": { "enabled": false }
     },
     {
+      "includes": [
+        "tests/lib/tests/fixtures/enterprise-local/not_json.json",
+        "tests/lib/tests/fixtures/enterprise-local/not_json_near_secret.json",
+        "tests/lib/tests/fixtures/enterprise-local/nan_value.json"
+      ],
+      "formatter": { "enabled": false },
+      "linter": { "enabled": false },
+      "assist": { "enabled": false }
+    },
+    {
       "includes": ["**/package.json", "**/tsconfig*.json", "biome.json", "!**/fixtures/**"],
       "json": {
         "formatter": {

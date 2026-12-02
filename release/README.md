@@ -34,6 +34,10 @@ may instead use an explicit allowlist naming only the preset, such as `["pi-pres
 `pi-stack` and `pi-stack-install --packages-only` (#1514) never write `settings.json` or
 `subagents.json`; the full installer manages them.
 
+## Enterprise manifest
+
+`pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict; contents that must not be committed raw, such as invalid UTF-8 or a BOM, are `bytes_hex` and written at test time) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. The TypeScript tests share one loader and layout helper, `@nredd/pi-test-lib/enterprise-corpus`. Both CLI surfaces use this validator.
+
 ## Development bundles
 
 From an initialized checkout with `make install-owned` completed:
@@ -62,7 +66,12 @@ succeeds; failures discard staging output. Its version-1 contract is:
 - Each package has `tarball` (bundle-relative), `extensions` (normalized package-relative
   `pi.extensions` entries read from the actual tarball), and `filter_mapping` (legacy selector
   -> current extension path). Every extension must be a packed regular file or a directory
-  with a packed `index.ts`; absent, unsafe and malformed entries fail closed
+  with a packed `index.ts`; absent, unsafe and malformed entries fail closed. Each package also
+  has `prebuilt_sha256`: package-relative paths to SHA-256 hashes of the packed computer-use
+  macOS arm64 and x64 bridge files. Both must be regular files in the tarball; missing helpers
+  or prebuilt apps that would shadow them fail the bundle before postinstall can fetch a release
+  helper. Other packages have an empty mapping. On non-macOS hosts the bridge build is a no-op,
+  so the bundle requires existing prebuilts
 - The preset maps `extensions/expanded-footer.ts` -> `src/index.ts`. Consumers map only explicit
   extension selectors through this table; retain empty arrays and all other resource filters.
   Never replace a filtered source with an unrestricted package string
@@ -76,6 +85,13 @@ is a separate consumer follow-up; this command does not read or write settings o
 ## Stack cache and doctor
 
 Additional product CLIs absorb harness logic previously duplicated in downstream dotfiles:
+
+`pi-stack overlay {settings,models,subagents} [--agent-dir DIR]` prints the validated section as JSON,
+`{}` when absent, and exits 1 with a fixed message if invalid. `pi-doctor` reports an
+`enterprise-manifest` row: pass if valid, skip if absent, fail if invalid. Both use the fixed path
+`<agentDir>/enterprise.local.json`; `--agent-dir` overrides `PI_CODING_AGENT_DIR`, which overrides
+`~/.pi/agent`. Doctor `--overlay FILE` accepts a validated owner-only versioned manifest at the
+explicit path, not a bare subagents object. Invalid and world-readable files fail closed.
 
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
@@ -105,7 +121,7 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   matching blocks. It honors the engine's file and config-directory environment overrides;
   otherwise it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit
-  `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
+  `--overlay` that is absent or invalid always fails. `pi-stack` diagnostics and
   `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
   download, attestation or validation exception text (only the error class); unexpected errors
   print one fixed message and exit `1`. Doctor results do list unknown settings keys, model

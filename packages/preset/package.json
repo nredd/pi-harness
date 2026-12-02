@@ -99,6 +99,7 @@
             "agents/architect.md",
             "agents/critic.md",
             "agents/principal-investigator.md",
+            "agents/researcher.md",
             "agents/verifier.md"
           ],
           "package": "@nredd/pi-dev-tools",
@@ -108,6 +109,7 @@
           "name": "pi-web-access",
           "requiredBy": [
             "agents/architect.md",
+            "agents/critic.md",
             "agents/principal-investigator.md",
             "agents/researcher.md"
           ],

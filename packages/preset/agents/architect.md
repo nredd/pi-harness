@@ -1,7 +1,7 @@
 ---
 name: architect
 description: "Use for architecture reviews and web research, no shell/ssh: cannot run commands. Finds deepening opportunities (shallow modules, leaky seams, poor locality) and returns ranked candidate cards. Supports caller-requested follow-up grilling. Does not edit or propose interfaces during the survey."
-tools: read, grep, find, ext:pi-dev-tools/git_log, ext:pi-dev-tools/git_diff, ext:pi-dev-tools/git_show, ext:pi-dev-tools/git_status, ext:pi-web-access/web_search, ext:pi-web-access/fetch_content, ext:pi-web-access/get_search_content, ext:pi-web-access/source_check
+tools: read, grep, find, ext:pi-dev-tools/git_log, ext:pi-dev-tools/git_diff, ext:pi-dev-tools/git_show, ext:pi-dev-tools/git_status, ext:pi-dev-tools/gh_issue_view, ext:pi-dev-tools/gh_issue_list, ext:pi-dev-tools/gh_pr_view, ext:pi-dev-tools/gh_pr_list, ext:pi-dev-tools/gh_pr_diff, ext:pi-dev-tools/gh_pr_checks, ext:pi-dev-tools/gh_run_view, ext:pi-dev-tools/gh_api, ext:pi-web-access/web_search, ext:pi-web-access/fetch_content, ext:pi-web-access/get_search_content, ext:pi-web-access/source_check
 extensions: [pi-dev-tools, pi-web-access]
 skills: codebase-design
 max_turns: 60

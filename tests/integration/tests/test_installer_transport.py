@@ -61,7 +61,7 @@ DOCUMENTED_TESTS = (
 )
 SPAWNS = {"run", "Popen", "check_output", "check_call", "call", "getoutput", "getstatusoutput"}
 INSTALLER_SPAWNS = {
-    "install.py": {"node_version", "post_check"},
+    "install.py": {"node_version", "run_pi_version"},
     "release.py": {"gitlink_tag", "verify_attestation", "fetch_release"},
     "runtime_lock.py": {"run_npm", "replay_source"},
 }
@@ -903,7 +903,7 @@ def test_install_docs_define_scope_and_independent_authentication(topic: str) ->
             "dependency-graph.json",
             "before npm consumes them",
             "upstream publisher identity",
-            "dotfiles' existing `pi install` path is UNCHANGED",
+            "`--packages-only` secures the agent package bytes only",
         )
     )
     for term in required:
