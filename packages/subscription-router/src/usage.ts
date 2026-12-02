@@ -379,7 +379,9 @@ export class UsageService {
 				if (
 					candidate &&
 					isFreshReading(candidate, this.transport.now()) &&
-					candidate.retrievedAt >= Math.max(refresh.startedAt, options.notBefore ?? refresh.startedAt) &&
+					(refresh.startedAt >= (options.notBefore ?? refresh.startedAt)
+						? (this.readOrder.get(candidate) as number) >= refresh.order
+						: candidate.retrievedAt >= (options.notBefore as number)) &&
 					(this.readOrder.get(candidate) as number) >= refresh.order &&
 					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
 				)
@@ -637,7 +639,7 @@ export class UsageService {
 						snapshot !== undefined &&
 						isFreshReading(snapshot, this.transport.now()) &&
 						(this.readOrder.get(snapshot) as number) >= order &&
-						snapshot.retrievedAt >= Math.max(now, notBefore ?? now);
+						(now >= (notBefore ?? now) || snapshot.retrievedAt >= (notBefore as number));
 					if (freshEnough(latest)) return latest;
 					// This caller can use its exact live result, but must not overwrite
 					// the newer owner's cache or clear the newer failure's backoff.

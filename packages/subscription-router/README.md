@@ -276,6 +276,8 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
+- Completed successors of a qualifying read are ranked by initiation even across wall-clock rollback;
+  final confirmation still checks wall timestamps, so a successor can be rejected after rollback.
 - Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
   wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
   net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing

@@ -7,6 +7,44 @@ const ctx = {} as never;
 const body = (used: number) => new Response(JSON.stringify({ five_hour: { utilization: used } }));
 
 describe("usage read ownership", () => {
+	it("rollback between overlapping confirmations", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		const pending: ((response: Response) => void)[] = [];
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+			});
+			const first = service.get(ctx, "anthropic", { fresh: true, notBefore: T0 - 120_000 });
+			await vi.advanceTimersByTimeAsync(0);
+			wall = T0 - 60_000;
+			elapsed = 1_000;
+			const second = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(0);
+			wall += 2_000;
+			elapsed += 2_000;
+			const third = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(pending).toHaveLength(3);
+			pending[0]?.(body(100));
+			await vi.advanceTimersByTimeAsync(1_000);
+			wall += 1_000;
+			elapsed += 1_000;
+			pending[1]?.(body(10));
+			await vi.advanceTimersByTimeAsync(19_000);
+			wall += 19_000;
+			elapsed += 19_000;
+			expect((await first).windows[0]?.usedPercent).toBe(10);
+			pending[2]?.(body(20));
+			await Promise.all([second, third]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it("pre-failure cache is not timeout evidence", async () => {
 		vi.useFakeTimers();
 		let wall = T0;
