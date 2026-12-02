@@ -302,8 +302,8 @@ or more segments. Requirements check both the source workspace and packed tarbal
 3. Push only that tag: `git push origin '@nredd/<pkg>@<v>'`.
 4. Watch the `Publish` workflow. It runs `verify -> attest -> publish -> release`, serially per tag with no
    cancellation. Never publish locally or rebuild an accepted tarball.
-5. Promote the reviewed stack snapshot, then bump the dotfiles pin in a reviewed PR only after pi-harness CI's `stack` job is green for the candidate package set in `release/stacks/personal.json` and matching core Gitlink release. Promotion verifies each owned npm source's registry integrity, signature and SLSA provenance; an owner-bootstrapped package without provenance cannot be promoted.
-   Follow the dotfiles activation runbook; npm publication alone is not a promotion gate.
+5. Promote the reviewed stack snapshot, then have the consumer pin the promoted `stack/<sha>` in a reviewed change only after pi-harness CI's `stack` job is green for the candidate package set in `release/stacks/personal.json` and matching core Gitlink release. Promotion verifies each owned npm source's registry integrity, signature and SLSA provenance; an owner-bootstrapped package without provenance cannot be promoted.
+   Activation is the consumer pinning the promoted `stack/<sha>`; npm publication alone is not a promotion gate.
 
 `verify` refuses unknown packages, tag/version skew, tags not at the checkout commit, commits outside
 `origin/main`, and versions already present on npm. It installs with `npm ci --ignore-scripts`, runs
