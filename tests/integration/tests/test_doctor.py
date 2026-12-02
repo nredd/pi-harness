@@ -29,12 +29,14 @@ from pi_release.doctor import (
 from pi_release.promotion import OwnedPackageEvidence
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
+from tests.test_enterprise_local import CASES, materialize
 
 
 def write_json(path: Path, data: Any) -> Path:
     """Write formatted JSON to `path`, creating parent directories."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    path.chmod(0o600)
     return path
 
 
@@ -83,12 +85,44 @@ def test_tier_runtime_npm_versions(tmp_path: Path, version: str | None, status: 
     assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
 
 
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+def test_enterprise_manifest_corpus(
+    case: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The JSON and strict doctor surfaces match the shared corpus."""
+    write_json(tmp_path / "settings.json", {"packages": []})
+    materialize(case, tmp_path)
+    expected = {"valid": "pass", "invalid": "fail", "absent": "skip"}[case["verdict"]]
+    main(["--agent-dir", str(tmp_path), "--json", "--strict"])
+    output = json.loads(capsys.readouterr().out)
+    row = next(item for item in output["checks"] if item["name"] == "enterprise-manifest")
+    assert row["status"] == expected
+    assert "example-provider" not in row["reason"]
+
+
+def test_enterprise_manifest_validation(tmp_path: Path) -> None:
+    """The doctor rejects insecure and legacy manifests without exposing their contents."""
+    write_json(tmp_path / "settings.json", {"packages": []})
+    manifest = tmp_path / "enterprise.local.json"
+    assert _statuses(run_doctor(tmp_path))["enterprise-manifest"] == "skip"
+    write_json(manifest, {"version": 1})
+    manifest.chmod(0o600)
+    assert _statuses(run_doctor(tmp_path))["enterprise-manifest"] == "pass"
+    manifest.chmod(0o644)
+    assert _statuses(run_doctor(tmp_path))["enterprise-manifest"] == "fail"
+    manifest.chmod(0o600)
+    write_json(manifest, {"subagents": {}})
+    assert _statuses(run_doctor(tmp_path, overlay_path=manifest))["model-tiers"] == "fail"
+
+
 def test_tier_runtime_overlay_and_local_package(tmp_path: Path) -> None:
     """An overlay can activate the check against a local package manifest."""
     local = tmp_path / "dev"
     write_json(local / "package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"})
     write_json(tmp_path / "settings.json", {"packages": ["npm:other@1.0.0", "./dev"]})
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"agentModels": {"worker": "@fast"}}})
+    overlay = write_json(
+        tmp_path / "overlay.json", {"version": 1, "subagents": {"agentModels": {"worker": "@fast"}}}
+    )
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "pass"
     write_json(local / "package.json", {"name": "other", "version": "0.22.0-nredd.10"})
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "fail"
@@ -188,9 +222,9 @@ def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path)
         for name in ("model-tiers", "tier-runtime"):
             assert (results[name].status, results[name].reason) == (
                 "fail",
-                "explicit overlay is missing or not a regular file",
+                "invalid enterprise overlay",
             )
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": {}})
+    overlay = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "skip"
 
 
@@ -507,7 +541,7 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
 
     overlay_only = write_json(
         tmp_path / "overlay-only.json",
-        {"subagents": {"modelTiers": {"review": ["openai/gpt-5"]}}},
+        {"version": 1, "subagents": {"modelTiers": {"review": ["openai/gpt-5"]}}},
     )
     assert check_model_tiers(tmp_path, settings, overlay_only).status == "warn"
 
@@ -537,7 +571,10 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     # Static tier passes with warning when all requested tiers are mapped.
     valid_overlay = write_json(
         tmp_path / "overlay.json",
-        {"subagents": {"modelTiers": {"fast": ["anthropic/haiku"], "review": ["openai/gpt-5"]}}},
+        {
+            "version": 1,
+            "subagents": {"modelTiers": {"fast": ["anthropic/haiku"], "review": ["openai/gpt-5"]}},
+        },
     )
     assert check_model_tiers(tmp_path, settings, valid_overlay).status == "warn"
 
@@ -682,6 +719,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is True
     assert {item["name"]: item["status"] for item in report["checks"]} == {
+        "enterprise-manifest": "skip",
         "settings-keys": "pass",
         "owned-integrity": "pass",
         "router-startup": "skip",
@@ -712,7 +750,7 @@ def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
     assert "overlay" in missing.reason
     assert check_model_tiers(tmp_path, settings, tmp_path).status == "fail"
 
-    present = write_json(tmp_path / "overlay.json", {"subagents": {}})
+    present = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
     assert check_model_tiers(tmp_path, settings, present).status == "warn"
 
 
@@ -763,7 +801,9 @@ def test_strict_turns_skipped_required_checks_into_failures(
     assert "FAIL  settings-keys:" in capsys.readouterr().out
 
     # Missing `subagents.json` alone fails strict even when an overlay supplies valid tiers.
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    overlay = write_json(
+        tmp_path / "overlay.json", {"version": 1, "subagents": {"modelTiers": {"fast": ["a/b"]}}}
+    )
     kwargs: dict[str, Any] = {
         "pin_path": pin_path,
         "schema_path": schema,
@@ -784,7 +824,9 @@ def test_strict_overlay_tiers_never_make_model_tiers_verified(tmp_path: Path) ->
     """An overlay tier cannot satisfy `--strict` over an empty `subagents.json`."""
     agent, pin_path, schema, env = _strict_agent(tmp_path)
     write_json(agent / "subagents.json", {})
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    overlay = write_json(
+        tmp_path / "overlay.json", {"version": 1, "subagents": {"modelTiers": {"fast": ["a/b"]}}}
+    )
     kwargs: dict[str, Any] = {
         "pin_path": pin_path,
         "schema_path": schema,
@@ -803,13 +845,15 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     """A non-object file `modelTiers` replaced by a valid overlay leaves no verified file tiers."""
     agent = _strict_agent(tmp_path)[0]
     write_json(agent / "subagents.json", {"modelTiers": "bad"})
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    overlay = write_json(
+        tmp_path / "overlay.json", {"version": 1, "subagents": {"modelTiers": {"fast": ["a/b"]}}}
+    )
     result = check_model_tiers(agent, {}, overlay)
     assert (result.status, result.verified) == ("warn", 0)
 
     # File tiers still count when the overlay leaves `modelTiers` alone.
     write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
-    other = write_json(tmp_path / "other.json", {"subagents": {"agentModels": {}}})
+    other = write_json(tmp_path / "other.json", {"version": 1, "subagents": {"agentModels": {}}})
     assert check_model_tiers(agent, {}, other).verified == 1
 
 
@@ -1001,6 +1045,7 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
     agent, pin_path, schema, env = _strict_agent(tmp_path)
     results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
     assert _statuses(results) == {
+        "enterprise-manifest": "skip",
         "settings-keys": "pass",
         "owned-integrity": "pass",
         "router-startup": "skip",

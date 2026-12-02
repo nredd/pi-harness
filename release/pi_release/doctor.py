@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import unquote, urlparse
 
+from pi_release import enterprise_local
 from pi_release.stack_cli import (
     NPM_SCHEME,
     OWNED_NPM_SCOPE,
@@ -594,16 +595,15 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
-    if overlay_path is not None and not overlay_path.is_file():
-        raise _Finding("explicit overlay is missing or not a regular file")
     path = agent_dir / "subagents.json"
     base = _read_json_object(path, "subagents.json") if path.is_file() else {}
     effective = base
     if overlay_path is not None:
-        overlay = _read_json_object(overlay_path, "subagents overlay")
-        subagents = overlay.get("subagents", {})
-        _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
-        effective = base | subagents
+        try:
+            overlay = enterprise_local.validate(overlay_path)
+        except enterprise_local.EnterpriseLocalError as exc:
+            raise _Finding("invalid enterprise overlay") from exc
+        effective = base | (overlay.subagents or {})
     _require(
         isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
@@ -838,6 +838,17 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
     return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
 
 
+def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
+    """Check the local manifest without disclosing its contents."""
+    try:
+        manifest = enterprise_local.load(agent_dir)
+    except enterprise_local.EnterpriseLocalError:
+        return CheckResult("enterprise-manifest", "fail", "invalid enterprise manifest")
+    if manifest is None:
+        return CheckResult("enterprise-manifest", "skip", "no enterprise manifest present")
+    return CheckResult("enterprise-manifest", "pass", "enterprise manifest is valid", 1)
+
+
 def run_doctor(
     agent_dir: Path,
     *,
@@ -881,6 +892,7 @@ def run_doctor(
 
     results.extend(
         [
+            check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
             check_owned_integrity(agent_dir, settings, owned_evidence),
             check_router_startup(agent_dir, settings),
@@ -912,10 +924,7 @@ def _default_agent_dir(env: Mapping[str, str]) -> Path:
     Returns:
         Path: resolved agent directory path.
     """
-    configured = env.get("PI_CODING_AGENT_DIR")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return (Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent").resolve()
+    return enterprise_local.default_agent_dir(env)
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
