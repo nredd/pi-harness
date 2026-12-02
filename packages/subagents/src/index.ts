@@ -199,7 +199,15 @@ import {
 	type ToolDescriptionMode,
 } from "./settings.ts";
 import { hostStartupErrorClass } from "./startup-error.ts";
-import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix, resumeHint } from "./status-note.ts";
+import {
+	CHILD_DEFERRED_FLAG,
+	formatDeferredTodoLine,
+	getForegroundOutcomeNote,
+	getStatusNote,
+	partialOutputSuffix,
+	resumeHint,
+	withChildDeferredNote,
+} from "./status-note.ts";
 import { writerClaimHolder } from "./transcript-claim.ts";
 import type {
 	AgentConfig,
@@ -338,6 +346,11 @@ function formatTaskNotification(record: AgentRecord, showCost: boolean): NoticeF
 
 	const modelNote = [modelSelectionNote(record), modelIdentityNote(record)].filter(Boolean).join("\n");
 	const hint = resumeHint(record);
+	const deferred = record.deferredTodos?.length ? record.deferredTodos : undefined;
+	const deferredSummary = deferred ? ` [${CHILD_DEFERRED_FLAG}]` : "";
+	const deferredXml = deferred
+		? `<deferred-by-child>\n${escapeXml(deferred.map(formatDeferredTodoLine).join("\n"))}\n</deferred-by-child>`
+		: null;
 
 	const head = [
 		`<task-notification>`,
@@ -345,8 +358,9 @@ function formatTaskNotification(record: AgentRecord, showCost: boolean): NoticeF
 		record.toolCallId ? `<tool-use-id>${escapeXml(record.toolCallId)}</tool-use-id>` : null,
 		record.outputFile ? `<output-file>${escapeXml(record.outputFile)}</output-file>` : null,
 		`<status>${escapeXml(status)}</status>`,
-		`<summary>Agent "${escapeXml(record.description)}" ${record.status}${getStatusNote(record.status, record.stoppedBy)}${hint ? ` (${hint})` : ""}</summary>`,
+		`<summary>Agent "${escapeXml(record.description)}" ${record.status}${getStatusNote(record.status, record.stoppedBy)}${hint ? ` (${hint})` : ""}${deferredSummary}</summary>`,
 		modelNote ? `<model-note>${escapeXml(modelNote)}</model-note>` : null,
+		deferredXml,
 	]
 		.filter(Boolean)
 		.join("\n");
@@ -452,6 +466,7 @@ function buildNotificationDetails(
 		outputFile: record.outputFile,
 		error: record.error,
 		resumeHint: resumeHint(record) || undefined,
+		...(record.deferredTodos?.length ? { deferredTodos: record.deferredTodos } : {}),
 		modelNote: modelSelectionNote(record) || undefined,
 		modelTier: record.modelTier,
 		resultPreview: record.result
@@ -3025,12 +3040,15 @@ Terse command-style prompts produce shallow, generic work.
 				// resume produced (never the previous turn's answer, #144).
 				if (record.status === "error") {
 					return textResult(
-						`${resumeNoteFor(record)}Agent failed: ${record.error}${partialOutputSuffix(record)}`,
+						withChildDeferredNote(
+							`${resumeNoteFor(record)}Agent failed: ${record.error}${partialOutputSuffix(record)}`,
+							record.deferredTodos,
+						),
 						buildDetails(detailBaseFor(record), record, resumeState),
 					);
 				}
 				return textResult(
-					`${continued}${resumeNoteFor(record)}${record.result?.trim() || "No output."}`,
+					`${continued}${resumeNoteFor(record)}${withChildDeferredNote(record.result?.trim() || "No output.", record.deferredTodos)}`,
 					buildDetails(detailBaseFor(record), record, resumeState),
 				);
 			}
@@ -3358,7 +3376,10 @@ Terse command-style prompts produce shallow, generic work.
 			if (record.status === "error") {
 				// Error headline + any partial output the run produced before failing.
 				return textResult(
-					`${fallbackNoteFor(record)}Agent failed: ${record.error}${partialOutputSuffix(record)}`,
+					withChildDeferredNote(
+						`${fallbackNoteFor(record)}Agent failed: ${record.error}${partialOutputSuffix(record)}`,
+						record.deferredTodos,
+					),
 					details,
 				);
 			}
@@ -3372,7 +3393,7 @@ Terse command-style prompts produce shallow, generic work.
 			}
 			return textResult(
 				`${fallbackNoteFor(record)}Agent completed in ${formatMs(durationMs)} (${statsParts.join(", ")})${getForegroundOutcomeNote(record.status, record.stoppedBy)}.\n\n` +
-					(record.result?.trim() || "No output."),
+					withChildDeferredNote(record.result?.trim() || "No output.", record.deferredTodos),
 				details,
 			);
 		},

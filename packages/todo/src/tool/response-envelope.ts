@@ -73,13 +73,18 @@ function formatGetLines(task: Task, state: TaskState): string {
 	return lines.join("\n");
 }
 
+export interface FormatContentOptions {
+	/** Whether the tool is running inside a delegated child session. */
+	childActivation?: boolean;
+}
+
 /**
  * Pure formatter: `(op, state) → string`. Closed switch on `op.kind` —
  * adding a new `Op` variant fails to compile here until a branch is added.
  * The strings on each branch are byte-equivalent to pre-refactor `todo.ts`
  * reducer output.
  */
-export function formatContent(op: Op, state: TaskState): string {
+export function formatContent(op: Op, state: TaskState, options?: FormatContentOptions): string {
 	switch (op.kind) {
 		case "create": {
 			const task = op.task ?? state.tasks.find((candidate) => candidate.id === op.taskId);
@@ -91,8 +96,13 @@ export function formatContent(op: Op, state: TaskState): string {
 			}
 			const transition = op.fromStatus !== op.toStatus ? ` (${op.fromStatus} → ${op.toStatus})` : "";
 			const task = op.task ?? state.tasks.find((candidate) => candidate.id === op.id);
-			if (task?.source === "plan" && op.deferredReason !== undefined) {
-				return `Updated #${op.id}${transition}. Tell the user this plan item is descoped and why: ${sanitizeTerminalText(op.deferredReason)}`;
+			if (op.deferredReason !== undefined) {
+				if (task?.source === "plan") {
+					return `Updated #${op.id}${transition}. Tell the user this plan item is descoped and why: ${sanitizeTerminalText(op.deferredReason)}`;
+				}
+				if (options?.childActivation) {
+					return `Updated #${op.id}${transition}. Deferring does not end the delegated task: continue the work now, or hand back with a named blocker (missing permission, failing gate you cannot fix, or a decision only the parent can make).`;
+				}
 			}
 			return `Updated #${op.id}${transition}`;
 		}
@@ -117,7 +127,7 @@ export function formatContent(op: Op, state: TaskState): string {
 		case "get":
 			return formatGetLines(op.task, state);
 		case "batch": {
-			const lines = op.results.map((result, index) => `[${index}] ${formatContent(result, state)}`);
+			const lines = op.results.map((result, index) => `[${index}] ${formatContent(result, state, options)}`);
 			const header = formatPlanHeader(state);
 			return [`Applied ${op.results.length} ops`, ...lines, ...(header ? [header] : [])].join("\n");
 		}
@@ -138,8 +148,9 @@ export function buildToolResult(
 	params: TaskMutationParams,
 	state: TaskState,
 	op: Op,
+	options?: FormatContentOptions,
 ): { content: Array<{ type: "text"; text: string }>; details: TaskDetails } {
-	const text = formatContent(op, state);
+	const text = formatContent(op, state, options);
 	const details: TaskDetails = {
 		action,
 		params: params as Record<string, unknown>,

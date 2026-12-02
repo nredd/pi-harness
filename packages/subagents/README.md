@@ -394,7 +394,7 @@ By default, foreground and background agents each stream their full conversation
 3 agents finished · ✓ a, ✓ b, ✗ c                                   collapsed, grouped
 ```
 
-Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual.
+Expanded, a notice adds `↻3 · 3 tools · 12.4k token · 4.1s`, the result preview, and the transcript as an OSC 8 hyperlink labelled `transcript ↗` (the path follows it as plain text). A group expands to one block per agent, plus a total when `showCost` is on. The LLM receives structured `<task-notification>` XML for parsing, while the user sees the themed visual. When a child settles with non-plan task todos left `deferred` on its session branch (`rpiv-todo-state`), the completion notification flags `<summary>` with `[deferred-by-child]` and includes a `<deferred-by-child>` block (outside `<result>` so result truncation never clips it) listing each deferred todo and reason, and the visual notice renders `[deferred-by-child]` and those items when expanded. Settled inline/polled reads (`Agent`, `get_subagent_result`) carry the same `[deferred-by-child]` block. Plan items (`source: "plan"`) and todos resolved before the child settles are not flagged.
 
 A failed agent whose session survived is resumable: a provider or credential error (e.g. a transient `!command` API key failure) ends its turn but keeps the whole transcript. Its collapsed notice reads `✗ desc · resume <id> to continue · ...`, and both the expanded notice and the `<task-notification>` `<summary>` say `transcript intact; resume agent <id> to continue`. A run that failed before it had a session carries no such hint.
 
@@ -743,7 +743,7 @@ Check status and retrieve results from a background agent.
 | `wait` | boolean | no | Wait for completion |
 | `verbose` | boolean | no | Include full conversation log |
 
-Cancelling a `wait: true` call (for example, with `Esc`) stops only the wait. The background agent keeps running, and its completion notification still arrives normally.
+Cancelling a `wait: true` call (for example, with `Esc`) stops only the wait. The background agent keeps running, and its completion notification still arrives normally. The tool declares `readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default.
 
 `get_subagent_result`, `steer_subagent` and `stop_subagent` read `agent_id` through one lookup, in this order: the exact agent id (an id that was reopened answers as the id it continues under), a run id, a `SubagentWorkflow` Task ID, a handle or name in any letter case (as typed, then without an `agent-` prefix), then an evicted agent's saved history by the name it had. An evicted agent's id is answered before any run id or name. One leading `@` and surrounding spaces are ignored. An id beats a name, and a live agent beats saved history by name, so a steer of an evicted agent's name reopens it as `@name` would and a read reports what became of it. An exact id that names a nested child is final: it never falls through to another agent's name that spells it. To `get_subagent_result` and `steer_subagent` a nested or workflow child answers `Agent not found: "<input>". It may have been cleaned up.`; `stop_subagent` answers `No agent or workflow "<input>", so there is nothing to stop.` for it, and only `stop_subagent` acts on a Task ID. `get_subagent_result` also reads a survivor that another session left running; `steer_subagent` and `stop_subagent` reach only this session's survivors, since they act through its manager.
 
@@ -1500,7 +1500,7 @@ src/
   clock.ts            # Shared scheduler/outbox/admission/retention/UI clock and native timers
   detached-results.ts # Session-scoped spool and registry for background agents surviving reload/switch
   group-join.ts       # `group` join mode: one notification per turn's batch, with timeout
-  status-note.ts      # Honest status note + salvaged partial output for non-normal outcomes
+  status-note.ts      # Honest status note, salvaged partial output, and child-deferred todo inspection
   error-message.ts    # The text a caught value reports: an Error's message, else String(value)
   usage.ts            # Token usage shapes, accumulators, session-stats readers
 

@@ -23,7 +23,7 @@ import { listRunningDetached } from "./detached-results.ts";
 import { errorMessage } from "./error-message.ts";
 import { modelSelectionNote } from "./model-selection.ts";
 import { planSteerBlocked, planSteerRefusal } from "./plan-mode-children.ts";
-import { getStatusNote, partialOutputSuffix } from "./status-note.ts";
+import { getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentRecord } from "./types.ts";
 import { formatCost, formatDuration, getDisplayName } from "./ui/agent-widget.ts";
 import { getLifetimeCost, getSessionContextPercent } from "./usage.ts";
@@ -143,6 +143,9 @@ export function registerControlTools(deps: ControlToolDeps): void {
 			description:
 				"Check status and retrieve a background agent's full result: use it while the agent runs, or when its completion notification says the result was truncated. Use the agent ID returned by Agent.",
 			promptSnippet: "Check status and retrieve results from a background agent",
+			// Plan mode admits a trusted tool only on `readOnlyHint`. Reading a child's
+			// status or result edits nothing and starts no child, so it stays callable in Plan.
+			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
 			parameters: Type.Object({
 				agent_id: Type.String({
 					description:
@@ -213,9 +216,9 @@ export function registerControlTools(deps: ControlToolDeps): void {
 				if (record.status === "running") {
 					output += "Agent is still running. Use wait: true or check back later.";
 				} else if (record.status === "error") {
-					output += `Error: ${record.error}${partialOutputSuffix(record)}`;
+					output += withChildDeferredNote(`Error: ${record.error}${partialOutputSuffix(record)}`, record.deferredTodos);
 				} else {
-					output += record.result?.trim() || "No output.";
+					output += withChildDeferredNote(record.result?.trim() || "No output.", record.deferredTodos);
 				}
 
 				// Mark result as consumed — suppresses the completion notification

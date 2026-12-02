@@ -366,7 +366,8 @@ async function awaitSharedStart(start: PendingStart, signal?: AbortSignal): Prom
 			if (start.waiters.delete(waiter) && start.waiters.size === 0) start.controller.abort();
 			reject(new Error("Operation aborted."));
 		};
-		const listener = signal ? addAbortListener(signal, onAbort) : undefined;
+		// A dependent signal ignores synthetic events and cannot be blocked by caller listeners.
+		const listener = signal ? addAbortListener(AbortSignal.any([signal]), onAbort) : undefined;
 		void start.promise.then(resolve, reject).finally(() => {
 			start.waiters.delete(waiter);
 			listener?.[Symbol.dispose]();
