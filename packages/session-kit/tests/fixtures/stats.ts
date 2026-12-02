@@ -7,7 +7,7 @@ import { STATUS } from "@nredd/pi-test-lib/terminal";
 import { expect } from "vitest";
 import type { QuotaObservation } from "../../src/stats/harness/common.ts";
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
-import { encodeShard, eventId, type Manifest, type SnapshotEvent } from "../../src/stats/snapshot.ts";
+import { encodeShard, eventId, type Manifest, type Shard, type SnapshotEvent } from "../../src/stats/snapshot.ts";
 import { configFor } from "./session.ts";
 import type { TerminalFixture } from "./terminal.ts";
 
@@ -221,6 +221,39 @@ export interface RemoteEvent {
 	cost?: number | null;
 }
 
+/** Encode `shard` and write it content-addressed under `dir`; returns its manifest reference. */
+export function writeShard(dir: string, shard: Shard): Manifest["shards"][number] {
+	const bytes = encodeShard(shard);
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const file = `${shard.month}-${sha256}.json.gz`;
+	mkdirSync(dir, { recursive: true });
+	writeFileSync(join(dir, file), bytes);
+	return { month: shard.month, file, sha256, bytes: bytes.length };
+}
+
+/** Publish `shards` as `machineId`'s snapshot under `repo`, as an exporter would, and return its manifest. */
+export function publishShards(
+	repo: string,
+	machineId: string,
+	shards: readonly Shard[],
+	exportedAt: number,
+	lastGoodAt: Manifest["lastGoodAt"] = {},
+	label = "fixture",
+): Manifest {
+	const base = join(repo, "machines", machineId);
+	const manifest: Manifest = {
+		version: 3,
+		machineId,
+		label,
+		exportedAt,
+		lastGoodAt,
+		shards: shards.map((shard) => writeShard(base, shard)),
+	};
+	mkdirSync(base, { recursive: true });
+	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
+	return manifest;
+}
+
 /**
  * Write a snapshot of a machine that is not the viewer under `repo`, as an exporter would, ready for
  * `importStats`. Events are unique, so none collapses into another.
@@ -251,26 +284,20 @@ export function publishMachine(
 		};
 		return { id: eventId(bare), ...bare };
 	});
-	const bytes = encodeShard({
-		version: 3,
+	publishShards(
+		repo,
 		machineId,
-		month,
-		events: list.filter((e) => new Date(e.ms).toISOString().startsWith(month)),
-		sessions: [{ id: session, startMs: Date.parse(`${month}-01T01:00:00Z`), endMs: now, child: false }],
-		quota: quota.filter((q) => new Date(q.observedAt).toISOString().startsWith(month)),
-	});
-	const sha256 = createHash("sha256").update(bytes).digest("hex");
-	const file = `${month}-${sha256}.json.gz`;
-	const base = join(repo, "machines", machineId);
-	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), bytes);
-	const manifest: Manifest = {
-		version: 3,
-		machineId,
-		label: "fixture",
-		exportedAt: now,
+		[
+			{
+				version: 3,
+				machineId,
+				month,
+				events: list.filter((e) => new Date(e.ms).toISOString().startsWith(month)),
+				sessions: [{ id: session, startMs: Date.parse(`${month}-01T01:00:00Z`), endMs: now, child: false }],
+				quota: quota.filter((q) => new Date(q.observedAt).toISOString().startsWith(month)),
+			},
+		],
+		now,
 		lastGoodAt,
-		shards: [{ month, file, sha256, bytes: bytes.length }],
-	};
-	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
+	);
 }

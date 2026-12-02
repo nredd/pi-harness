@@ -223,6 +223,7 @@ export type RefusalCode =
 	| "watermark-ahead"
 	| "history-unreadable"
 	| "history-over-budget"
+	| "manifest-retired-format"
 	| "manifest-missing"
 	| "harness-set-narrowed"
 	| "harness-set-unknown"
@@ -506,17 +507,16 @@ export function makeSnapshot(
 		}
 		return s;
 	};
-	const sessionId = snapshotSessionId;
 	// Lineage needs a position that names one row: one shared by two scanned rows (two transcripts with one
 	// session id) is published as `null`, never guessed.
-	const originKey = (c: Call): string => positionKey(sessionId(c.session), c.origin);
+	const originKey = (c: Call): string => positionKey(snapshotSessionId(c.session), c.origin);
 	const positions = new Map<string, number>();
 	for (const c of loaded.calls)
 		if (c.origin !== undefined) positions.set(originKey(c), (positions.get(originKey(c)) ?? 0) + 1);
 	const rowOf = (c: Call) => ({
 		harness: c.harness,
 		entryId: c.entryId?.slice(0, 24) ?? null,
-		sessionId: sessionId(c.session),
+		sessionId: snapshotSessionId(c.session),
 		ms: c.ms,
 		provider: c.provider,
 		model: c.model,
@@ -526,12 +526,17 @@ export function makeSnapshot(
 		cacheWrite: c.cacheWrite,
 		cost: c.cost,
 	});
-	// Every observed legacy row occupies its position, counted or not.
+	// Every observed legacy row occupies its position, counted or not. Only sessions that count a legacy row can
+	// ever anchor or lose a row, so a session whose rows dedup discarded whole (a fork copy) records nothing:
+	// the record grows with the transcripts that publish rows, not with every copy of them.
+	const lineageSessions = new Set(
+		loaded.calls.filter((c) => c.entryId === undefined).map((c) => snapshotSessionId(c.session)),
+	);
 	const occupied = new Set<string>();
 	for (const c of loaded.observed ?? loaded.calls) {
-		if (c.origin === undefined) continue;
-		const o: Occupant = { sessionId: sessionId(c.session), origin: c.origin, id: eventId(rowOf(c)) };
-		const key = JSON.stringify([o.sessionId, o.origin, o.id]);
+		if (c.origin === undefined || !lineageSessions.has(snapshotSessionId(c.session))) continue;
+		const o: Occupant = { sessionId: snapshotSessionId(c.session), origin: c.origin, id: eventId(rowOf(c)) };
+		const key = occupantKey(o);
 		if (occupied.has(key)) continue;
 		occupied.add(key);
 		const target = shard(monthOf(c.ms));
@@ -557,7 +562,7 @@ export function makeSnapshot(
 		});
 	for (const s of sessionsOf(loaded))
 		shard(monthOf(s.startMs)).sessions.push({
-			id: sessionId(s.path),
+			id: snapshotSessionId(s.path),
 			startMs: s.startMs,
 			endMs: s.endMs,
 			child: s.child ?? false,
@@ -974,7 +979,7 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 	const occupants = new Set<string>();
 	for (const o of lineage ? ((value.occupancy ?? []) as unknown[]) : []) {
 		exact(o, ["sessionId", "origin", "id"]);
-		const key = JSON.stringify([o.sessionId, o.origin, o.id]);
+		const key = occupantKey(o as unknown as Occupant);
 		if (!hash(o.sessionId) || !count(o.origin) || !hash(o.id) || occupants.has(key))
 			throw new Error("Invalid occupant");
 		occupants.add(key);
@@ -1100,6 +1105,8 @@ type Previous = (MachineSnapshot & { expandedSizes: number[] }) | null | "unread
  */
 interface Damaged {
 	damaged: string[];
+	/** The manifest names a retired snapshot format (1 or 2) this kit no longer reads. */
+	retiredVersion?: number;
 	manifestDenied?: string;
 	exportedAt?: number;
 	overBudget?: string;
@@ -1116,8 +1123,10 @@ const readFailure = (error: unknown): boolean =>
 
 async function loadPrevious(snapshotDir: string): Promise<Previous | Damaged> {
 	let manifest: Manifest;
+	let raw: unknown;
 	try {
-		manifest = validateManifest(await jsonFile(join(snapshotDir, "manifest.json")));
+		raw = await jsonFile(join(snapshotDir, "manifest.json"));
+		manifest = validateManifest(raw);
 	} catch (error) {
 		// A denied manifest read persists until the owner acts, so retrying never helps: it is damage that
 		// refuses an ordinary export and that explicit replacement publishes over by rename, as before.
@@ -1126,6 +1135,8 @@ async function loadPrevious(snapshotDir: string): Promise<Previous | Damaged> {
 		if (readFailure(error) && (code === "EACCES" || code === "EPERM"))
 			return { damaged: ["manifest.json"], manifestDenied: code };
 		if (readFailure(error)) throw error;
+		if (record(raw) && (raw.version === 1 || raw.version === 2))
+			return { damaged: ["manifest.json"], retiredVersion: raw.version };
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
 	}
 	const shards: Shard[] = [];
@@ -1175,6 +1186,13 @@ function unboundedBy(previous: Previous | Damaged, publishedBefore: boolean): st
 function intactPrevious(previous: Previous | Damaged, replace: boolean): Previous {
 	if (previous === null || previous === "unreadable" || !("damaged" in previous)) return previous;
 	if (replace) return "unreadable";
+	// Neither restoring files nor read access helps: the history is in a format this kit no longer reads.
+	if (previous.retiredVersion !== undefined)
+		throw new ExportRefusal(
+			"manifest-retired-format",
+			`The published manifest is retired snapshot format v${previous.retiredVersion}, which this kit no longer reads; ` +
+				"pass --replace-harnesses to publish a fresh generation, which drops that published history",
+		);
 	// Restoring read access keeps the archived history a replacement would drop; only the errno code is named.
 	if (previous.manifestDenied !== undefined)
 		throw new ExportRefusal(
@@ -1380,7 +1398,7 @@ function lineageAnchors(
  * its published origin; the anchor and the lost row are each the sole live recorded occupant of their own
  * position; and no position of the session records a second live occupant, a row dedup discarded or one
  * another transcript held included. Then the scan holds exactly one legacy row at the lost row's origin of its
- * session (counting rows dedup discards and positions `makeSnapshot` publishes `null` for), in its month,
+ * session (`makeSnapshot` publishes `null` for a shared position), in its month,
  * under its provider and model, that is not published at all (counted or retired); and no other lost row
  * names that same successor (one-to-one: a contested successor retires nobody). A generation without
  * occupancy records, or any ambiguity, establishes no lineage and the row stays counted.
@@ -1393,17 +1411,13 @@ function lineageRetirements(
 ): Map<string, string> {
 	const scanned = new Map<string, SnapshotEvent>();
 	const at = new Map<string, SnapshotEvent>();
-	const current = new Map<string, Set<string>>();
-	for (const shard of next.shards) {
+	// `makeSnapshot` publishes an origin only for a position one scanned row holds, and `flatten` strips it from
+	// every row two transcripts of a session share, so a row at `at` is the scan's only occupant of it.
+	for (const shard of next.shards)
 		for (const e of shard.events) {
 			scanned.set(e.id, e);
 			if (typeof e.origin === "number") at.set(positionKey(e.sessionId, e.origin), e);
 		}
-		for (const o of shard.occupancy ?? []) {
-			const key = positionKey(o.sessionId, o.origin);
-			current.set(key, (current.get(key) ?? new Set<string>()).add(o.id));
-		}
-	}
 	const published = new Set(previous.flatMap((shard) => [...shard.events, ...(shard.retired ?? [])].map((e) => e.id)));
 	const occupancy = priorOccupancy(previous);
 	const anchored = lineageAnchors(previous, previousActiveMonth, scanned, occupancy);
@@ -1417,7 +1431,6 @@ function lineageRetirements(
 			const successor = at.get(key);
 			if (
 				successor === undefined ||
-				(current.get(key) as Set<string>).size !== 1 ||
 				monthOf(successor.ms) !== shard.month ||
 				successor.provider !== e.provider ||
 				successor.model !== e.model ||
@@ -2152,7 +2165,18 @@ async function publishStats(
 		validateShard(shard, snapshot.manifest, month);
 		// Charge the canonical text first: one oversized shard is the same machine-budget failure.
 		const text = compactJson(shard);
-		const expandedBytes = chargeExpansion(Buffer.byteLength(text), remaining);
+		let expandedBytes: number;
+		try {
+			expandedBytes = chargeExpansion(Buffer.byteLength(text), remaining);
+		} catch (error) {
+			throw new ExportRefusal(
+				"history-over-budget",
+				"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
+					"does not fit, and retrying it unchanged will not. Prune transcripts, or pass --replace-harnesses to " +
+					"publish the scan alone",
+				{ cause: error },
+			);
+		}
 		const bytes = gzipCanonical(text);
 		if (bytes.length > MAX_BYTES) throw new Error("Shard exceeds 128 MiB");
 		remaining -= expandedBytes;

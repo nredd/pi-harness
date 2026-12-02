@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -7,7 +6,6 @@ import { isExpired, mergeQuota, type QuotaObservation } from "../../src/stats/ha
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
 import {
 	decodeShard,
-	encodeShard,
 	eventId,
 	exportStats,
 	importStats,
@@ -26,6 +24,7 @@ import {
 import { assistantLine, call, outboxStatePath, sessionFile, utcAt } from "../fixtures/stats/fixtures.ts";
 import { CANARY, claudeRow } from "../fixtures/stats/harness/fixtures.ts";
 import { bumpOpenCode, CODEX_RESET_S, seedHarnessHome } from "../fixtures/stats/harness/home.ts";
+import { publishShards } from "../fixtures/stats.ts";
 
 const OLD_MACHINE = "11111111-1111-4111-8111-111111111111";
 const NEW_MACHINE = "22222222-2222-4222-8222-222222222222";
@@ -66,7 +65,7 @@ const quota = (extra: Partial<QuotaObservation> = {}): QuotaObservation => ({
 	...extra,
 });
 
-/** A v2 event for `harness`, with its real fingerprint. */
+/** An event for `harness`, with its real fingerprint. */
 function event(harness: Harness, entry: string | null, extra: Partial<SnapshotEvent> = {}): SnapshotEvent {
 	const e = {
 		harness,
@@ -92,23 +91,7 @@ function publish(
 	q: QuotaObservation[] = [],
 	sessions = [{ id: opaqueId("s"), startMs: OCT, endMs: OCT, child: false }],
 ): Manifest {
-	const shard: Shard = { version: 3, machineId, month: "2026-10", events, sessions, quota: q };
-	const bytes = encodeShard(shard);
-	const sha256 = createHash("sha256").update(bytes).digest("hex");
-	const file = `2026-10-${sha256}.json.gz`;
-	const base = join(repo, "machines", machineId);
-	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), bytes);
-	const manifest: Manifest = {
-		version: 3,
-		machineId,
-		label: "fixture",
-		exportedAt: OCT,
-		lastGoodAt: {},
-		shards: [{ month: "2026-10", file, sha256, bytes: bytes.length }],
-	};
-	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
-	return manifest;
+	return publishShards(repo, machineId, [{ version: 3, machineId, month: "2026-10", events, sessions, quota: q }], OCT);
 }
 
 describe("event fingerprint", () => {
@@ -121,7 +104,7 @@ describe("event fingerprint", () => {
 });
 
 describe("snapshot schema", () => {
-	const manifest2: Manifest = {
+	const manifest3: Manifest = {
 		version: 3,
 		machineId: NEW_MACHINE,
 		label: "m",
@@ -143,9 +126,9 @@ describe("snapshot schema", () => {
 			[event("claude", "a"), event("codex", "b"), event("opencode", "c", { cost: 0.5 })],
 			[quota(), quota({ window: "5h", limitId: "other", planType: null })],
 		);
-		expect(validateShard(ok, manifest2, "2026-10")).toBe(ok);
-		expect(() => validateManifest(manifest2)).not.toThrow();
-		expect(() => validateManifest({ ...manifest2, version: 99 })).toThrow();
+		expect(validateShard(ok, manifest3, "2026-10")).toBe(ok);
+		expect(() => validateManifest(manifest3)).not.toThrow();
+		expect(() => validateManifest({ ...manifest3, version: 99 })).toThrow();
 	});
 
 	it("rejects bad events and quota", () => {
@@ -171,22 +154,22 @@ describe("snapshot schema", () => {
 			{ ...shard([good]), version: 1 },
 			{ ...shard([good]), version: 2 },
 		];
-		for (const s of bad) expect(() => validateShard(s, manifest2, "2026-10")).toThrow();
+		for (const s of bad) expect(() => validateShard(s, manifest3, "2026-10")).toThrow();
 	});
 
 	it("rejects the retired expanded formats: manifest versions 1 and 2 and their shards", () => {
 		for (const version of [1, 2]) {
-			expect(() => validateManifest({ ...manifest2, version })).toThrow("Invalid or unsupported manifest");
-			expect(() => validateShard({ ...shard([event("pi", "a")]), version }, manifest2, "2026-10")).toThrow();
+			expect(() => validateManifest({ ...manifest3, version })).toThrow("Invalid or unsupported manifest");
+			expect(() => validateShard({ ...shard([event("pi", "a")]), version }, manifest3, "2026-10")).toThrow();
 		}
 		// An expanded shard file name no longer names a shard of the manifest.
 		const ref = { month: "2026-10", file: `2026-10-${"a".repeat(64)}.json`, sha256: "a".repeat(64), bytes: 1 };
-		expect(() => validateManifest({ ...manifest2, shards: [ref] })).toThrow("Invalid shard reference");
+		expect(() => validateManifest({ ...manifest3, shards: [ref] })).toThrow("Invalid shard reference");
 	});
 
 	it("rejects one quota window twice within a shard", () => {
 		const twice = shard([], [quota(), quota({ observedAt: utcAt("2026-10-02") })]);
-		expect(() => validateShard(twice, manifest2, "2026-10")).toThrow("Duplicate quota window");
+		expect(() => validateShard(twice, manifest3, "2026-10")).toThrow("Duplicate quota window");
 	});
 });
 

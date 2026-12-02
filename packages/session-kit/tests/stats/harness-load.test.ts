@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -6,7 +5,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { freshnessLines } from "../../src/stats/freshness.ts";
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
 import {
-	encodeShard,
 	eventId,
 	importStats,
 	loadCombined,
@@ -18,6 +16,7 @@ import {
 import { assistantLine, sessionFile, utcAt } from "../fixtures/stats/fixtures.ts";
 import { CANARY } from "../fixtures/stats/harness/fixtures.ts";
 import { CODEX_RESET_S, seedHarnessHome } from "../fixtures/stats/harness/home.ts";
+import { publishShards } from "../fixtures/stats.ts";
 
 const REMOTE = "33333333-3333-4333-8333-333333333333";
 const OCT = utcAt("2026-10-01");
@@ -67,21 +66,14 @@ function publishRemote(events: Harness[], lastGoodAt: Manifest["lastGoodAt"], ex
 		};
 		return { id: eventId(e), ...e };
 	});
-	const bytes = encodeShard({ version: 3, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] });
-	const sha256 = createHash("sha256").update(bytes).digest("hex");
-	const file = `2026-10-${sha256}.json.gz`;
-	const base = join(repo, "machines", REMOTE);
-	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), bytes);
-	const manifest: Manifest = {
-		version: 3,
-		machineId: REMOTE,
-		label: "remote",
+	publishShards(
+		repo,
+		REMOTE,
+		[{ version: 3, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] }],
 		exportedAt,
 		lastGoodAt,
-		shards: [{ month: "2026-10", file, sha256, bytes: bytes.length }],
-	};
-	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
+		"remote",
+	);
 }
 
 describe("loadCombined with local harness scans", () => {

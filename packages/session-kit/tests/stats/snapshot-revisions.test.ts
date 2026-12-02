@@ -1344,6 +1344,66 @@ it("keeps a matching pre-lineage shard and records its occupancy in one added de
 	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
 });
 
+it.each([
+	[0, true],
+	[1, false],
+])("charges the occupancy-only delta to the machine expansion budget, %i byte over", async (over, fits) => {
+	const path = join(agent, "sessions", "legacy.jsonl");
+	const id = createHash("sha256").update(`session:${path}`).digest("hex");
+	const row = event(8, id);
+	const { before, snapshotDir } = await sealedFixture([{ events: [row], sessions: [{ ...session(1), id }] }]);
+	const { id: _, ...legacy } = JSON.parse(assistantLine({ ...row }));
+	sessionFile(path, { startMs: row.ms, lines: [JSON.stringify(legacy)] });
+	const [ref] = before.shards as [Manifest["shards"][number]];
+	const sealed = gunzipSync(readFileSync(join(snapshotDir, ref.file))).toString("utf8");
+	const delta = encodeShard({
+		version: 4,
+		machineId: before.machineId,
+		month: "2026-10",
+		events: [],
+		sessions: [],
+		quota: [],
+		retired: [],
+		occupancy: [{ sessionId: id, origin: 0, id: row.id }],
+	});
+	const measure = Buffer.byteLength;
+	// Charge the sealed shard as ballast so the budget holds it plus exactly the delta, or one byte less.
+	const padding = 128 * 1024 * 1024 - measure(sealed) - gunzipSync(delta).length + over;
+	vi.spyOn(Buffer, "byteLength").mockImplementation(
+		(value, encoding) => measure(value, encoding) + (value === sealed ? padding : 0),
+	);
+	if (fits) {
+		await exportStats(agent, out);
+		expect(manifest(snapshotDir).shards).toHaveLength(2);
+		expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
+	} else {
+		// A coded refusal, not a bare error: the owner learns that no retry of this scan fits.
+		await expect(exportStats(agent, out)).rejects.toMatchObject({
+			message: expect.stringContaining("Machine snapshot exceeds 128 MiB expanded"),
+			refusal: "history-over-budget",
+		});
+		expect(manifest(snapshotDir)).toEqual(before);
+	}
+});
+
+it.each([1, 2])("refuses a retired v%i manifest with a code, and replaces it only on request", async (version) => {
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: utc("2026-10-01"),
+		lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
+	});
+	const first = await exportStats(agent, out);
+	const path = join(first.snapshotDir, "manifest.json");
+	writeFileSync(path, JSON.stringify({ ...manifest(first.snapshotDir), version }));
+	const retired = readFileSync(path);
+	await expect(exportStats(agent, out)).rejects.toMatchObject({
+		message: expect.stringContaining(`snapshot format v${version}`),
+		refusal: "manifest-retired-format",
+	});
+	expect(readFileSync(path)).toEqual(retired);
+	await exportStats(agent, out, undefined, { replaceHarnesses: true });
+	expect(manifest(first.snapshotDir).version).toBe(3);
+});
+
 it("compaction respects machine expansion budget", async () => {
 	const dense = session(100);
 	const events = Array.from({ length: 8000 }, (_, i) => event(i + 1, dense.id));

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -19,6 +18,7 @@ import {
 	validateSnapshot,
 } from "../../src/stats/snapshot.ts";
 import { assistantLine } from "../fixtures/stats/fixtures.ts";
+import { writeShard } from "../fixtures/stats.ts";
 
 let root: string;
 let agent: string;
@@ -118,39 +118,31 @@ async function hiddenOccupant(file: string, rows: readonly Row[]): Promise<void>
 	rmSync(join(agent, "sessions", "c.jsonl"));
 	forget(file);
 }
-/** Rewrite every published shard as a kit before occupancy records published it: no `occupancy`. */
-function stripOccupancy(): void {
+/** Rewrite the published shards of `months` (all by default) through `rewrite`, in place. */
+function rewriteShards(rewrite: (shard: Shard) => Shard, months?: string): void {
 	const { dir, manifest } = outbox();
-	manifest.shards = manifest.shards.map((ref) => {
-		const shard = decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month);
-		const { occupancy: _, ...rest } = shard;
-		const bytes = encodeShard(rest);
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
-		writeFileSync(join(dir, `${ref.month}-${sha256}.json.gz`), bytes);
-		return { month: ref.month, file: `${ref.month}-${sha256}.json.gz`, sha256, bytes: bytes.length };
-	});
+	manifest.shards = manifest.shards.map((ref) =>
+		months !== undefined && ref.month !== months
+			? ref
+			: writeShard(dir, rewrite(decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month))),
+	);
 	writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
 }
+/** Rewrite every published shard as a kit before occupancy records published it: no `occupancy`. */
+const stripOccupancy = (): void => rewriteShards(({ occupancy: _, ...shard }) => shard);
 /** Rewrite `month`'s published shards as a pre-lineage kit published them: version 3 rows, no origins. */
-function stripLineage(month = "2026-10"): void {
-	const { dir, manifest } = outbox();
-	manifest.shards = manifest.shards.map((ref) => {
-		if (ref.month !== month) return ref;
-		const shard = decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month);
-		const bytes = encodeShard({
+const stripLineage = (month = "2026-10"): void =>
+	rewriteShards(
+		(shard) => ({
 			version: 3,
 			machineId: shard.machineId,
 			month: shard.month,
 			events: shard.events.map(({ origin: _, ...e }) => e),
 			sessions: shard.sessions,
 			quota: shard.quota,
-		});
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
-		writeFileSync(join(dir, `${ref.month}-${sha256}.json.gz`), bytes);
-		return { month: ref.month, file: `${ref.month}-${sha256}.json.gz`, sha256, bytes: bytes.length };
-	});
-	writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
-}
+		}),
+		month,
+	);
 /** What a viewer on another machine counts. */
 async function viewed(): Promise<{ output: number; ms: number; model: string }[]> {
 	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
@@ -387,7 +379,7 @@ describe("row lineage", () => {
 		expect(retired().length).toBe(retires ? 1 : 0);
 	});
 
-	it("refuses a successor position a second scanned row shares", async () => {
+	it("keeps a revised row counted when a second transcript of its session shares the position", async () => {
 		await seal();
 		transcript(
 			"b.jsonl",
@@ -398,7 +390,16 @@ describe("row lineage", () => {
 		);
 		transcript("a.jsonl", "a", october(1));
 		await exportStats(agent, out);
+		// The scan publishes no origin for a shared position (`flatten`), so no successor exists.
 		expect(retired()).toEqual([]);
+	});
+
+	it("records no occupancy for a session whose every legacy row a fork copy shadows", async () => {
+		await seal();
+		transcript("f.jsonl", "f", october());
+		await exportStats(agent, out);
+		// Dedup keeps the original rows and drops the copy whole: nothing could ever anchor or replace under `f`.
+		expect(new Set(shards().flatMap((s) => (s.occupancy ?? []).map((o) => o.sessionId))).size).toBe(1);
 	});
 
 	it("refuses a lost position hidden by an identified copy in another session", async () => {

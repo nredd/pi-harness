@@ -653,7 +653,13 @@ describe("cleanRecovery", () => {
 			"recovery-snapshot-unverified",
 			"history-unreadable",
 		],
-		["a v2 manifest", () => publish([], { version: 2 }), unauthenticated, "recovery-snapshot-unverified"],
+		[
+			"a retired v2 manifest",
+			() => publish([], { version: 2 }),
+			missingOrDamaged,
+			"recovery-snapshot-unverified",
+			"manifest-retired-format",
+		],
 		[
 			"another machine's manifest",
 			() => publish([], { machineId: "11111111-1111-4111-8111-111111111111" }),
