@@ -81,6 +81,18 @@ CELL_SECONDS: dict[CellKey, int] = {
     ("owned", "ubuntu-24.04", "ts"): 428,
 }
 MIN_HEAVY_S = 240
+# Previously routable macOS cells remain recognizable in unfinished-run snapshots so they do not
+# reserve Linux slots. Unknown cell names retain the original conservative all-pools fallback.
+HOSTED_MACOS_CELLS = frozenset(
+    {
+        "owned shard (macos-14, subagents)",
+        "owned shard (macos-14, computer-use)",
+        "owned shard (macos-14, ts)",
+        "owned shard (macos-14, python)",
+        "contracts (macos-14)",
+        "stack (macos-14, local)",
+    }
+)
 
 DRAINING = "drain"
 
@@ -286,16 +298,16 @@ def admit_capacity(
         )
         # Cells without runner labels name the pools they target; a CI run with no cells yet could use any.
         named = {p for job in unfinished if not job.get("labels") and (p := cell_pool(job.get("name", "")))}
-        # A materialized hosted macOS cell cannot consume Linux capacity. Preserve the conservative
-        # fallback for an absent or unknown cell, and for any still-unlabeled non-macOS cell.
+        # Previously routable macOS names identify a hosted target and do not reserve Linux slots.
+        # Without any recognized target, retain the conservative all-pools fallback.
         unlabeled_cells = [
             job.get("name", "")
             for job in unfinished
             if not job.get("labels")
             and job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
         ]
-        hosted_macos_only = bool(unlabeled_cells) and all("(macos-14" in name for name in unlabeled_cells)
-        targeted = named or (set() if hosted_macos_only else set(used))
+        hosted_macos = any(name in HOSTED_MACOS_CELLS for name in unlabeled_cells)
+        targeted = named or (set() if hosted_macos else set(used))
         for pool, occupied_slots in used.items():
             # A run with no cells yet may materialise the pool's whole run-placeable room.
             reserve = _cap(POOLS[pool].slots, POOLS[pool].run_cap)

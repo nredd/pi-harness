@@ -244,10 +244,12 @@ def test_a_newer_run_that_finished_classify_reserves_before_an_older_rerun() -> 
         (["contracts (macos-14)", "stack (macos-14, local)"], 2),
         (["owned shard (macos-14, ts)", "owned shard (ubuntu-24.04, ts)"], 0),
         (["owned shard (unknown, ts)"], 0),
+        (["owned shard (macos-14, scripts)"], 0),
+        (["owned shard (macos-14, ts)", "owned shard (unknown, ts)"], 2),
     ],
 )
 def test_unlabeled_cells_reserve_only_relevant_capacity(names: list[str], remaining: int) -> None:
-    """Hosted-only cells leave Linux free; mixed and unknown targets still fail closed."""
+    """Recognized targets retain the original reservations; unknown targets fail closed alone."""
     runs, jobs = census(2)
     jobs[1] = [{"name": name, "status": "queued", "labels": []} for name in names]
     assert runner_pools.admit_capacity({"pi-linux": 2}, runs, jobs, 2, REPO) == {"pi-linux": remaining}
