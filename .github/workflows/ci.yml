@@ -1100,9 +1100,7 @@ jobs:
   # `tests/integration/scenarios/tui/test_footer_resize.py`, marked `stack`, under xdist `--dist loadfile`.
   # No unported non-boundary Python scenarios remain. Package-native suites and `tests/inprocess/`
   # own the ported assertions.
-  # The thirteen historical `DOTFILES` rows belong to dotfiles, not a distribution check. Eleven
-  # remain doctor checks; the two REA rows were retired in `nredd/dotfiles#58` and replaced with
-  # absence/cleanup regressions in dotfiles' `tests/rea-retirement.test.mjs`. See
+  # The thirteen historical `DOTFILES` rows were consumer checks, not distribution checks. See
   # [here](../../tests/integration/README.md) for inputs, package sets and deliberate headless exclusions.
   #
   # Tap and profile pin bumps require green CI on the candidate stack, not local `pi-harness-e2e make verify`.
