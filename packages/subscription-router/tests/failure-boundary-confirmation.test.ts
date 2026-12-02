@@ -28,6 +28,32 @@ it("fails closed when injected usage cannot capture a failure boundary", async (
 	expect(await env.refresh({ provider: "anthropic", id: "test" }, undefined, failed.timestamp, failed)).toBeUndefined();
 });
 
+it("shares a read during reentrant credential lookup", async () => {
+	let calls = 0;
+	let reentered = false;
+	let nested: Promise<unknown> | undefined;
+	const failed = { timestamp: T0, stopReason: "error" as const, errorMessage: "insufficient_quota" };
+	const model = { provider: "anthropic", id: "test" };
+	const service = new UsageService({
+		now: () => T0,
+		getAccessToken: async () => {
+			if (!reentered) {
+				reentered = true;
+				nested = env.refresh(model, undefined, T0, failed);
+			}
+			return "synthetic";
+		},
+		fetch: async () => {
+			calls++;
+			return body();
+		},
+	});
+	const env = routeEnv(ctx, service, { declarations: {}, history: new FailureHistory() });
+	await env.refresh(model, undefined, T0, failed);
+	await nested;
+	expect(calls).toBe(1);
+});
+
 it("shares one boundary and read for repeated confirmations of the same failure", async () => {
 	let calls = 0;
 	const service = new UsageService({

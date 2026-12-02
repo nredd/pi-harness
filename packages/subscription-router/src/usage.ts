@@ -664,7 +664,14 @@ export class UsageService {
 		const retired = () => errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		const order = ++this.nextReadOrder;
 		const startedMono = this.monotonicNow();
-		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
+		// Publish ownership before credential lookup or any other injected code can reenter.
+		let resolveFetch!: (outcome: FetchOutcome) => void;
+		let rejectFetch!: (error: unknown) => void;
+		const fetch = new Promise<FetchOutcome>((resolve, reject) => {
+			resolveFetch = resolve;
+			rejectFetch = reject;
+		});
+		const refresh = fetch
 			.then(async (outcome) => {
 				if (registration.signal.aborted) return retired();
 				this.evidence.set(outcome.snapshot, registration);
@@ -726,6 +733,7 @@ export class UsageService {
 		const entry: UsageRead = { order, startedAt: now, startedMono, read: refresh };
 		if (existing) existing.newer = entry;
 		this.inFlight.set(provider, entry);
+		void this.fetchSnapshot(ctx, provider, registration, now).then(resolveFetch, rejectFetch);
 		return entry;
 	}
 
