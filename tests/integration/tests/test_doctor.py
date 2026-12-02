@@ -979,14 +979,41 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     write_dev_archive(root, name, "1.0.0")
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "warn"
     write_json(manifest, {"name": "@nredd/other", "version": "1.0.0"})
-    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
     write_json(manifest, {"name": name, "version": "2.0.0"})
-    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    write_dev_archive(root, name, "2.0.0")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
     write_json(manifest, {"name": name, "version": "latest"})
-    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
     write_json(manifest, {"name": name, "version": "1.0.0"})
+    write_json(root / "manifest.json", {"packages": {}})
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
     lock.unlink()
-    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bad archive bytes, inaccessible members, and escaped metadata fail closed."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    settings = {"packages": [str(package)]}
+    archive = root / "package.tgz"
+    data = archive.read_bytes()
+    archive.write_bytes(b"corrupt")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    archive.write_bytes(data)
+    with monkeypatch.context() as patch:
+        patch.setattr(tarfile.TarFile, "extractfile", lambda *args: None)
+        assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    manifest = root / "manifest.json"
+    external = tmp_path / "external.json"
+    manifest.rename(external)
+    manifest.symlink_to(external)
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
@@ -1013,9 +1040,11 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     package.rename(outside)
     package.symlink_to(outside, target_is_directory=True)
     assert not doctor._router_installed(tmp_path, {"packages": [source]}, True)
+    linked = {"packages": [source], "defaultProvider": "router", "defaultModel": "default"}
+    assert check_router_startup(tmp_path, linked, dev_bundle=True).status == "fail"
     package.unlink()
     outside.rename(package)
-    assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]})
+    assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]}, True)
     mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
     assert check_owned_integrity(tmp_path, mixed, None, dev_bundle=True).status == "warn"
     write_json(
@@ -1027,13 +1056,13 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     assert check_router_startup(tmp_path, settings, dev_bundle=True).status == "pass"
     assert check_model_tiers(tmp_path, settings, dev_bundle=True).status == "pass"
     write_json(bundle, {"packages": {}})
-    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
-    assert not doctor._router_installed(tmp_path, {"packages": [source]})
-    write_json(bundle, {"packages": {name: {}}})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
+    assert not doctor._router_installed(tmp_path, {"packages": [source]}, True)
+    write_dev_archive(root, name, "1.0.0")
     write_json(lock, {"packages": []})
-    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
     write_json(manifest, {"name": name})
-    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
 
 
 OWNED_SPELLINGS: list[Any] = [
