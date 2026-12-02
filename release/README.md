@@ -75,8 +75,9 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   `@nredd/pi-subscription-router` startup ordering and profile config,
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels` or
   agent frontmatter reference a tier, the selected npm or local subagents package manifest must
-  be a regular, non-symlink file no larger than 1 MiB in the `0.22.0-nredd` release line at
-  revision 10 or later. By default a check without its input
+  resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
+  release line at revision 10 or later. Frontmatter-only references intentionally trigger this
+  check as well as references in effective `agentModels`. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
   key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a

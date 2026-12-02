@@ -3,10 +3,11 @@
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
 verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
 `@nredd/pi-subscription-router` config and startup-order checks) without touching credentials,
-network resources, or dotfiles-specific state.
+network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1505
+- https://github.com/nredd/pi-harness/issues/1519
 """
 
 from __future__ import annotations
@@ -76,6 +77,7 @@ TIER_RUNTIME_LINE = "0.22.0-nredd"
 TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0-9]*)$", re.ASCII)
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
+MANIFEST_MAX_BYTES = 1024 * 1024
 
 
 class _Finding(Exception):
@@ -123,7 +125,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
         raise _Finding(f"cannot read {label}") from exc
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise _Finding(f"cannot read {label}: {exc}") from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
     return parsed
@@ -573,6 +575,13 @@ def _validate_tiers(
 def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read and validate the base and effective subagents configuration.
 
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        overlay_path (Path | None): optional overlay file.
+
+    Returns:
+        tuple[dict[str, Any], dict[str, Any]]: base and effective configurations.
+
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
@@ -640,23 +649,30 @@ def check_model_tiers(
 
 
 def _read_package_manifest(path: Path) -> dict[str, Any]:
-    """Read a bounded regular package manifest without following links or blocking on FIFOs.
+    """Read a bounded regular package manifest without blocking on FIFOs.
+
+    Parameters:
+        path (Path): package manifest path, including a possible symlink.
+
+    Returns:
+        dict[str, Any]: parsed manifest object.
 
     Raises:
         _Finding: the manifest is unavailable, nonregular, oversized or invalid.
     """
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as stream:
-            _require(
-                stat.S_ISREG(os.fstat(stream.fileno()).st_mode), "subagents package manifest unavailable"
-            )
-            content = stream.read(1048577)
-        _require(len(content) <= 1048576, "subagents package manifest unavailable")
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "subagents package manifest unavailable")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read(MANIFEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        _require(len(content) <= MANIFEST_MAX_BYTES, "subagents package manifest unavailable")
         parsed = json.loads(content)
         _require(isinstance(parsed, dict), "subagents package manifest unavailable")
         return parsed
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise _Finding("subagents package manifest unavailable") from exc
 
 
@@ -672,9 +688,6 @@ def check_tier_runtime(
 
     Returns:
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
-
-    Raises:
-        None: invalid input is returned as a failed check.
     """
     try:
         _, effective = _effective_subagents(agent_dir, overlay_path)
@@ -707,6 +720,7 @@ def check_tier_runtime(
                 continue
             version = manifest.get("version")
             match = TIER_RUNTIME_VERSION.fullmatch(version) if isinstance(version, str) else None
+            # Python int() refuses digit strings over its conversion limit; compare lengths first.
             _require(
                 match is not None
                 and (
@@ -772,9 +786,9 @@ def run_doctor(
         ]
     )
     if strict:
-        required = STRICT_REQUIRED_CHECKS | {
-            result.name for result in results if result.name == TIER_RUNTIME and result.status != "skip"
-        }
+        required = STRICT_REQUIRED_CHECKS
+        if any(result.name == TIER_RUNTIME and result.status != "skip" for result in results):
+            required = required | {TIER_RUNTIME}
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
             if result.name in required and result.status != "fail" and result.verified == 0

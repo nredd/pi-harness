@@ -2,6 +2,7 @@
 
 References:
 - https://github.com/nredd/pi-harness/issues/1505
+- https://github.com/nredd/pi-harness/issues/1519
 """
 
 from __future__ import annotations
@@ -11,7 +12,8 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING, Any
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pi_release import doctor, stack_cli
@@ -27,9 +29,6 @@ from pi_release.doctor import (
 from pi_release.promotion import OwnedPackageEvidence
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
-
-if TYPE_CHECKING:
-    from pathlib import Path
 
 
 def write_json(path: Path, data: Any) -> Path:
@@ -178,9 +177,52 @@ def test_bad_package_manifests_fail(tmp_path: Path) -> None:
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
     manifest = npm_root(tmp_path) / "@nredd/pi-subagents/package.json"
     manifest.parent.mkdir(parents=True)
-    for data in ("[]", "{", " " * 1048577):
+    for data in ("[]", "{", "[" * 100000, " " * (doctor.MANIFEST_MAX_BYTES + 1)):
         manifest.write_text(data, encoding="utf-8")
         assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
+def test_symlinked_manifest_and_directory_fd_cleanup(tmp_path: Path) -> None:
+    """Regular symlink targets pass; a directory manifest cannot leak descriptors."""
+    local = tmp_path / "dev"
+    local.mkdir()
+    target = write_json(
+        tmp_path / "manifest.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
+    )
+    manifest = local / "package.json"
+    manifest.symlink_to(target)
+    write_json(tmp_path / "settings.json", {"packages": ["./dev"]})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+    manifest.unlink()
+    manifest.mkdir()
+    before = len(list(Path("/dev/fd").iterdir()))
+    for _ in range(5):
+        assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    assert len(list(Path("/dev/fd").iterdir())) == before
+
+
+def test_manifest_fdopen_failure_does_not_leak(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failure wrapping an open regular descriptor still closes the descriptor."""
+    local = tmp_path / "dev"
+    write_json(local / "package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"})
+    write_json(tmp_path / "settings.json", {"packages": ["./dev"]})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+
+    def fail_fdopen(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("fdopen failed")
+
+    before = len(list(Path("/dev/fd").iterdir()))
+    monkeypatch.setattr(doctor.os, "fdopen", fail_fdopen)
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    assert len(list(Path("/dev/fd").iterdir())) == before
+
+
+def test_deeply_nested_settings_returns_failure(tmp_path: Path) -> None:
+    """Deep JSON in other doctor inputs produces a failed check, not a crash."""
+    (tmp_path / "settings.json").write_text("[" * 100000, encoding="utf-8")
+    (result,) = run_doctor(tmp_path)
+    assert (result.name, result.status) == ("settings", "fail")
 
 
 def test_strict_requires_referenced_runtime_verification(
