@@ -1,8 +1,9 @@
 // Opt-in live check of the Swift helper glue against a real modal NSAlert. It also activates Finder and
 // the fixture, and round-trips the clipboard (restoring the original text).
 // Run: PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false   (needs Accessibility; sends no input events). The
-// launcher's isolated HOME puts the helper socket in the test home, so this starts, restarts and shuts down
-// its OWN instance of the installed helper app, never the shared daemon other pi sessions use.
+// test starts the installed executable directly as an owned child on a private socket, then stops that
+// exact child and removes its socket. It never restarts or shuts down the shared daemon. Direct launch
+// attributes TCC access to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import os from "node:os";
@@ -10,15 +11,14 @@ import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, test, vi } from "vitest";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
+import { createOwnedHelper } from "../tests/fixtures/owned-helper.mjs";
 
 // Measured on an M-series Mac under fleet load: 43 s with swiftc's default module cache, 87 s with a cold
 // one. ~2x the cold figure, like the INV-8/INV-17 budgets in `invariants.test.mjs`.
 const FIXTURE_BUILD_TIMEOUT_MS = 180_000;
 // Never timed live. The bounded waits a passing run can hit: the 30 x 200 ms root poll, axWaitFor's 1.4 s,
-// and restart's 2 s shutdown + 400 ms + 30 x (1 s probe + 100 ms) relaunch wait, about 45 s, plus ~40 helper
-// round trips. Each helper command is separately capped at 15 s by `src/platform/macos/helper.ts`.
+// and the owned child's bounded stop and startup waits, plus ~40 helper round trips. Each helper command is separately capped at 15 s by `src/platform/macos/helper.ts`.
 const SCENARIO_TIMEOUT_MS = 120_000;
-const SHUTDOWN_TIMEOUT_MS = 2000;
 
 const live = process.platform === "darwin" && process.env.PI_COMPUTER_USE_LIVE === "1";
 
@@ -27,6 +27,7 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 	let child;
 	let macosBackend;
 	let macosHelper;
+	let ownedHelper;
 
 	let dispose;
 	beforeAll(async () => {
@@ -37,6 +38,10 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 				resolveMacosHelperAppPath({ env: {}, homeDir: os.userInfo().homedir }),
 			);
 		}
+		const appPath = resolveMacosHelperAppPath();
+		ownedHelper = createOwnedHelper(path.join(appPath, "Contents", "MacOS", "bridge"));
+		vi.stubEnv("PI_CU_SOCKET_PATH", ownedHelper.socketPath);
+		await ownedHelper.start();
 		const helper = await import("../src/platform/macos/helper.ts");
 		assert.notEqual(
 			helper.HELPER_SOCKET_PATH,
@@ -57,11 +62,13 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 	}, FIXTURE_BUILD_TIMEOUT_MS);
 
 	afterAll(async () => {
-		// Stop only the helper instance this file launched on its private socket.
-		await macosHelper?.command("shutdown", {}, { timeoutMs: SHUTDOWN_TIMEOUT_MS }).catch(() => undefined);
-		child?.kill();
-		dispose?.();
-		vi.unstubAllEnvs();
+		try {
+			await ownedHelper?.dispose();
+		} finally {
+			child?.kill();
+			dispose?.();
+			vi.unstubAllEnvs();
+		}
 	});
 
 	test(
@@ -115,7 +122,8 @@ describe.skipIf(!live)("macos live helper checks (PI_COMPUTER_USE_LIVE=1 on macO
 
 			// Refs carry a per-process epoch (w<epoch>-<n>), so a restarted helper cannot reuse an old ref.
 			assert.match(ref, /^w[0-9a-f]+-\d+$/, `unexpected native ref shape: ${ref}`);
-			await macosHelper.restart();
+			await ownedHelper.stop();
+			await ownedHelper.start();
 			const afterRestart = await macosHelper.command("axWaitFor", {
 				pid: child.pid,
 				windowRef: ref,

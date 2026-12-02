@@ -9,6 +9,18 @@ func runPureAssertions() {
     var failures = 0
     func check(_ ok: Bool, _ name: String) { if !ok { failures += 1; print("FAIL: \(name)") } }
 
+    // A negative TCC preflight must not start a ScreenCaptureKit probe.
+    var captureProbes = 0
+    let denied = screenRecordingReadiness(preflight: false) { captureProbes += 1; return true }
+    check(!denied.granted && !denied.capturable && captureProbes == 0, "denied preflight never probes capture")
+    let unavailable = screenRecordingReadiness(preflight: true) { captureProbes += 1; return false }
+    check(unavailable.granted && !unavailable.capturable && captureProbes == 1, "capture failure does not revoke grant")
+    let ready = screenRecordingReadiness(preflight: true) { captureProbes += 1; return true }
+    check(ready.granted && ready.capturable && captureProbes == 2, "granted preflight can probe capture")
+
+    let registration = screenRecordingRegistrationFields(grant: true, capturable: false)
+    check(registration.screenRecording && !registration.screenRecordingCapturable, "registration keeps grant separate from capture readiness")
+
     // Modal classification
     check(!classifyModal(axModal: false, sheetCount: 0, role: "AXWindow", subrole: "AXDialog"), "AXModal=0 + AXDialog is nonmodal (Fusion sidebar)")
     check(classifyModal(axModal: true, sheetCount: 0, role: "AXWindow", subrole: "AXStandardWindow"), "AXModal=1 is modal")

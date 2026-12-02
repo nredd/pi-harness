@@ -1981,6 +1981,16 @@ func mappedExecutableId(
 	return "\(dev):\(vst.vst_ino)"
 }
 
+/// Keep a denied grant separate from capture readiness without probing ScreenCaptureKit on denial.
+func screenRecordingReadiness(preflight: Bool, probe: () -> Bool) -> (granted: Bool, capturable: Bool) {
+	(preflight, preflight && probe())
+}
+
+/// Map the post-request preflight grant and capture probe to their distinct wire fields.
+func screenRecordingRegistrationFields(grant: Bool, capturable: Bool) -> (screenRecording: Bool, screenRecordingCapturable: Bool) {
+	(grant, capturable)
+}
+
 final class Bridge {
 	private let protocolVersion = 8
 	private let executableId: String?
@@ -2455,8 +2465,8 @@ final class Bridge {
 	/// Live Screen Recording probe. `CGPreflightScreenCaptureAccess()`
 	/// answers from a per-process cache that goes stale after `tccutil
 	/// reset` or a Settings toggle; a ScreenCaptureKit content fetch only
-	/// succeeds when THIS process can genuinely capture right now. When the
-	/// two disagree, the preflight boolean is the one lying.
+	/// checks whether content is available to this process. A failed probe
+	/// reports capture unavailability separately from the preflight grant.
 	private func screenRecordingCapturable() -> Bool {
 		if #available(macOS 14.0, *) {
 			let sema = DispatchSemaphore(value: 0)
@@ -2526,22 +2536,19 @@ final class Bridge {
 		} else {
 			screenRecordingPreflight = true
 		}
-		let capturable = screenRecordingCapturable()
+		let readiness = screenRecordingReadiness(preflight: screenRecordingPreflight, probe: screenRecordingCapturable)
 		let result: [String: Any] = [
 			"accessibility": accessibility,
-			// The live probe is authoritative; the preflight boolean is kept
-			// for diagnostics (a true/false split identifies a stale cache or
-			// a grant belonging to a different responsible process).
-			"screenRecording": capturable,
+			"screenRecording": readiness.granted,
 			"screenRecordingPreflight": screenRecordingPreflight,
-			"screenRecordingCapturable": capturable,
+			"screenRecordingCapturable": readiness.capturable,
 			"source": permissionSource(),
 		]
 		// A successful TCC grant is process-stable in practice. Cache only the
 		// positive result so missing grants are always rechecked after the user
 		// enables them, while fresh agent processes avoid repeating a multi-second
 		// ScreenCaptureKit probe against the same long-lived helper daemon.
-		if accessibility && capturable {
+		if accessibility && readiness.capturable {
 			permissionCacheLock.lock()
 			grantedPermissionStatus = result
 			permissionCacheLock.unlock()
@@ -2560,11 +2567,17 @@ final class Bridge {
 		if #available(macOS 10.15, *) {
 			_ = CGRequestScreenCaptureAccess()
 		}
-		let capturable = screenRecordingCapturable()
+		let grant: Bool
+		if #available(macOS 10.15, *) {
+			grant = CGPreflightScreenCaptureAccess()
+		} else {
+			grant = true
+		}
+		let fields = screenRecordingRegistrationFields(grant: grant, capturable: screenRecordingCapturable())
 		return [
 			"accessibility": accessibility,
-			"screenRecording": capturable,
-			"screenRecordingCapturable": capturable,
+			"screenRecording": fields.screenRecording,
+			"screenRecordingCapturable": fields.screenRecordingCapturable,
 		]
 	}
 
@@ -6220,7 +6233,7 @@ Two grants are required for the complete feature set:
 - Accessibility is checked with `AXIsProcessTrusted()` and requested with `AXIsProcessTrustedWithOptions(_:)` ([Apple: `AXIsProcessTrusted`](https://developer.apple.com/documentation/applicationservices/1460720-axisprocesstrusted), [Apple: `AXIsProcessTrustedWithOptions`](https://developer.apple.com/documentation/applicationservices/1459186-axisprocesstrustedwithoptions), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables Accessibility API observation and actions.
 - Screen Recording is preflighted and requested with `CGPreflightScreenCaptureAccess()` and `CGRequestScreenCaptureAccess()` ([Apple: preflight](https://developer.apple.com/documentation/coregraphics/cgpreflightscreencaptureaccess%28%29), [Apple: request](https://developer.apple.com/documentation/coregraphics/cgrequestscreencaptureaccess%28%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L872)). It enables window image capture.
 
-The extension reports Screen Recording as ready only when the helper can also retrieve nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
+Both `checkPermissions` and `registerPermissions` report the preflight grant as `screenRecording` and capture readiness as `screenRecordingCapturable`. Capture readiness additionally requires nonempty display content through `SCShareableContent`. Apple documents that API as retrieving matching displays, apps, and windows; the project uses it as an additional readiness check, not as an Apple-defined permission-status API ([Apple: `getExcludingDesktopWindows`](https://developer.apple.com/documentation/screencapturekit/scshareablecontent/getexcludingdesktopwindows%28_%3Aonscreenwindowsonly%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L812)).
 
 Setup invokes the request APIs before opening the relevant System Settings pane, then restarts the helper after the user chooses recheck ([permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L82), [permissions.ts](https://github.com/injaneity/pi-computer-use/blob/main/src/platform/macos/permissions.ts#L136)). The helper reports `source.attribution: helper-app` only when its executable path is inside the installed bundle and its parent PID is 1; every other launch reports `caller` ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L836)). This is a project launch diagnostic, not an Apple API statement about grant ownership.
 

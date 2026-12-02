@@ -28,6 +28,8 @@ const DIAGNOSTICS_PROBE_TIMEOUT_MS = 4_000;
  */
 const READ_ONLY_PROBE_BUDGET_MS = 8_000;
 
+const HEADLESS_LAUNCH_REFUSAL =
+	"refusing to launch the production helper app from a test without PI_COMPUTER_USE_LIVE=1";
 export const HELPER_BUNDLE_ID = "com.injaneity.pi-computer-use";
 export const HELPER_APP_PATH = resolveMacosHelperAppPath();
 export const HELPER_APP_EXECUTABLE_PATH = path.join(HELPER_APP_PATH, "Contents", "MacOS", "bridge");
@@ -443,6 +445,9 @@ export class MacosHelperClient {
 		// Setup can replace the app and stop a running helper, so it runs only on positive absence: a resident
 		// that answers is used as is, and an inconclusive probe throws.
 		if (await this.probeResident(signal)) return;
+		if (process.env.PI_COMPUTER_USE_TEST_HOME && process.env.PI_COMPUTER_USE_LIVE !== "1") {
+			throw new Error("Headless tests must not install or launch the macOS helper.");
+		}
 		// Re-enter Electron and Bun standalone hosts as their JavaScript runtimes.
 		await runProcess(process.execPath, [SETUP_HELPER_SCRIPT, "--runtime"], HELPER_SETUP_TIMEOUT_MS, signal, {
 			...process.env,
@@ -458,6 +463,9 @@ export class MacosHelperClient {
 	async launchDaemon(signal?: AbortSignal): Promise<void> {
 		if (usingExternalHelperSocket)
 			throw new HelperTransportError(`External helper socket is unavailable at ${HELPER_SOCKET_PATH}.`);
+		if (process.env.PI_COMPUTER_USE_TEST_HOME && process.env.PI_COMPUTER_USE_LIVE !== "1") {
+			throw new Error(HEADLESS_LAUNCH_REFUSAL);
+		}
 		await mkdir(path.dirname(HELPER_SOCKET_PATH), { recursive: true });
 		// Open the resolved bundle directly so a legacy system-wide copy with the
 		// same bundle id cannot win LaunchServices resolution.
@@ -692,7 +700,9 @@ export class MacosHelperClient {
 		// Launch only on positive absence: `probeResident` throws on anything inconclusive, and `launchDaemon`
 		// refuses an external socket.
 		if (!(await this.probeResident(signal))) {
-			await this.launchDaemon(signal).catch(() => undefined);
+			await this.launchDaemon(signal).catch((error: unknown) => {
+				if (error instanceof Error && error.message === HEADLESS_LAUNCH_REFUSAL) throw error;
+			});
 			for (let index = 1; !(await this.probeResident(signal)); index += 1) {
 				if (index >= 30) return false;
 				await sleep(100, signal);

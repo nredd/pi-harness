@@ -69,6 +69,8 @@ async function load({ external, fake, spawn }) {
 	if (external) vi.stubEnv("PI_CU_SOCKET_PATH", fake.socketPath);
 	else vi.stubEnv("PI_CU_SOCKET_PATH", undefined);
 	if (spawn) {
+		// This fixture intercepts every spawn, including `open`; no live app is started.
+		vi.stubEnv("PI_COMPUTER_USE_LIVE", "1");
 		vi.doMock("node:child_process", async (original) => ({ ...(await original()), spawn }));
 	}
 	// Always: the default socket path must never be the host's real one, even for an external override.
@@ -103,6 +105,43 @@ async function fakeOn({ protocol = 8, ...options } = {}) {
 	});
 	return fake;
 }
+
+test("headless launch guard fails before invoking LaunchServices", async () => {
+	const fake = await fakeOn();
+	const spawn = createFakeSpawn({});
+	const { MacosHelperClient } = await load({ external: false, fake, spawn });
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", undefined);
+	await assert.rejects(
+		new MacosHelperClient().launchDaemon(),
+		/refusing to launch the production helper app from a test without PI_COMPUTER_USE_LIVE=1/,
+	);
+	assert.equal(spawn.calls.length, 0);
+});
+
+test("headless daemon startup propagates the launch refusal", async () => {
+	const fake = await fakeOn();
+	const spawn = createFakeSpawn({});
+	const { MacosHelperClient } = await load({ external: false, fake, spawn });
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", undefined);
+	const client = new MacosHelperClient();
+	vi.spyOn(client, "probeResident").mockResolvedValue(false);
+	await assert.rejects(client.ensureDaemon(), /refusing to launch the production helper app from a test/);
+	assert.equal(spawn.calls.length, 0);
+});
+
+test("headless setup guard refuses installation after an absent resident", async () => {
+	const fake = await fakeOn();
+	const spawn = createFakeSpawn({});
+	const { MacosHelperClient } = await load({ external: false, fake, spawn });
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", undefined);
+	const client = new MacosHelperClient();
+	vi.spyOn(client, "probeResident").mockResolvedValue(false);
+	await assert.rejects(client.ensureInstalled(), /Headless tests must not install or launch/);
+	assert.equal(spawn.calls.length, 0);
+});
 
 describe("daemon commands over the socket", () => {
 	test("round trips flat requests with sequential ids and joins split frames", async () => {
@@ -950,7 +989,10 @@ describe("install, launch and runProcess", () => {
 			const { client } = await launchRig();
 			let finishProbe;
 			const probe = vi.spyOn(client, "probeResident").mockImplementation(
-				() => new Promise((resolve) => { finishProbe = resolve; }),
+				() =>
+					new Promise((resolve) => {
+						finishProbe = resolve;
+					}),
 			);
 			const controller = new AbortController();
 			controller.signal.addEventListener("abort", (event) => event.stopImmediatePropagation());
@@ -1262,6 +1304,7 @@ describe("helper app path resolution", () => {
 	});
 
 	test("an omitted env is process.env, and a blank override is ignored", () => {
+		vi.stubEnv("PI_COMPUTER_USE_LIVE", "1");
 		vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", "rel/custom.app");
 		assert.equal(resolveMacosHelperAppPath(), path.resolve("rel/custom.app"));
 		vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", "  ");
