@@ -321,7 +321,7 @@ class Plan:
     install_packages: bool = False
     packages_only: bool = False
     retire_core: Path | None = None
-    retire_link: Path | None = None  # the launcher the installer's own link must still point at
+    retire_link_target: Path | None = None  # set when the installer's link is retired: its launcher
     link: str | None = None
     settings: dict[str, Any] | None = None
     subagents: dict[str, Any] | None = None
@@ -778,7 +778,9 @@ def device(path: Path) -> int:
     return path.stat().st_dev
 
 
-def require_one_filesystem(layout: Layout, *, packages_only: bool = False) -> None:
+def require_one_filesystem(
+    layout: Layout, *, packages_only: bool = False, extra: tuple[Path, ...] = ()
+) -> None:
     """Refuse a layout whose switch-over renames would cross filesystems.
 
     Staging and backups live under the installer root and are moved into the agent and link
@@ -788,12 +790,13 @@ def require_one_filesystem(layout: Layout, *, packages_only: bool = False) -> No
     Parameters:
         layout (Layout): installer paths.
         packages_only (bool): the `pi` link and core prefix are not touched, so neither is checked.
+        extra (tuple[Path, ...]): further paths the run renames (retirements), checked too.
 
     Raises:
         UnsupportedError: the installer root, agent dir and link dir are not on one filesystem.
     """
     # The installer directory's own `staging`, `backups` and `core` may be mount points.
-    paths = (layout.root, layout.root / "staging", layout.backups, layout.agent_dir)
+    paths = (layout.root, layout.root / "staging", layout.backups, layout.agent_dir, *extra)
     if not packages_only:
         paths = (*paths, layout.root / "core", layout.bin_dir)
     if len({device(path) for path in paths}) > 1:
@@ -967,23 +970,8 @@ def state_mode(state: object) -> str | None:
     return state.get("mode", MODE_FULL) if isinstance(state, dict) else None
 
 
-def packages_ready(layout: Layout, verified: Verified, *, packages_only: bool = False) -> bool:
-    """Report whether the live package trees already hold this snapshot's exact packages.
-
-    Parameters:
-        layout (Layout): installer paths.
-        verified (Verified): verified installation input.
-        packages_only (bool): the run is `--packages-only`; a record of the other mode is not ready.
-
-    Returns:
-        bool: whether the last completed install was this snapshot in this mode and every version
-            still matches.
-    """
-    return state_ready(read_marker(layout.state), layout, verified, packages_only=packages_only)
-
-
 def state_ready(state: object, layout: Layout, verified: Verified, *, packages_only: bool) -> bool:
-    """Apply `packages_ready` to an `installed.json` the caller already read.
+    """Report whether the live package trees already hold this snapshot's exact packages.
 
     Parameters:
         state (object): the decoded record, or `None`.
@@ -992,7 +980,8 @@ def state_ready(state: object, layout: Layout, verified: Verified, *, packages_o
         packages_only (bool): the run is `--packages-only`.
 
     Returns:
-        bool: as `packages_ready`.
+        bool: whether the last completed install was this snapshot in this mode and every version
+            still matches.
     """
     if not isinstance(state, dict) or state.get("stack_sha256") != verified.snapshot.stack_sha256:
         return False
@@ -1108,7 +1097,8 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
 
     Only paths the installer itself created are retired: the recorded versioned core prefix and the
     link pointing at it. A link recorded elsewhere (a full install made with `--bin-dir`) cannot be
-    journaled by this mode, so its core is KEPT, with a warning, rather than leaving it dangling.
+    journaled by this mode, so the switch is REFUSED until the owner removes it: retiring only the
+    core would leave that link dangling, and recording the new mode would orphan the core.
     Everything retired is journaled and backed up like any replaced state, and re-checked at switch
     time (`require_retire_unchanged`).
 
@@ -1118,7 +1108,8 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
         state (object): the decoded `installed.json` of the full install being left.
 
     Raises:
-        UnsupportedError: a retirement would cross filesystems (nothing changed).
+        UnsupportedError: the recorded link lives outside the default link directory and still points
+            at the core, or a retirement would cross filesystems (nothing changed).
     """
     fields = state if isinstance(state, dict) else {}
     recorded = Path(str(fields.get("core", "")))
@@ -1127,21 +1118,28 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
     launcher = recorded / "bin" / "pi"
     other = Path(str(fields.get("link", layout.link)))
     if other != layout.link and other.is_symlink() and other.readlink() == launcher:
-        LOGGER.warning(
-            f"Keeping installer core '{recorded}': the recorded link '{other}' (a full install made with "
-            "`--bin-dir`) still points at it and `--packages-only` cannot retire it. Remove that link "
-            "yourself, then rerun to retire the core"
+        raise UnsupportedError(
+            f"The full install recorded its `pi` link at '{other}' (made with `--bin-dir`), which "
+            "`--packages-only` cannot retire. Remove that link yourself, then rerun; "
+            "nothing changed and nothing recorded"
         )
-        return
     if recorded.exists(follow_symlinks=False):
         plan.retire_core = recorded
         plan.overwrites.append(f"retire installer core '{recorded}' (backed up): the caller owns core now")
     if layout.link.is_symlink() and layout.link.readlink() == launcher:
-        plan.retire_link = launcher
+        plan.retire_link_target = launcher
         plan.overwrites.append(f"remove installer link '{layout.link}' (backed up): the caller owns `pi` now")
-    if plan.retire_core is not None or plan.retire_link is not None:
-        # The retired entries are renamed into `backups/` like any replaced state.
-        require_one_filesystem(layout)
+    # The retired entries are renamed into `backups/`: only those paths must share its filesystem.
+    renamed = tuple(
+        path
+        for path, planned in (
+            (layout.root / "core", plan.retire_core is not None),
+            (layout.bin_dir, plan.retire_link_target is not None),
+        )
+        if planned
+    )
+    if renamed:
+        require_one_filesystem(layout, packages_only=True, extra=renamed)
 
 
 def require_retire_unchanged(layout: Layout, plan: Plan) -> None:
@@ -1160,8 +1158,8 @@ def require_retire_unchanged(layout: Layout, plan: Plan) -> None:
     core = plan.retire_core
     if core is not None and entry_kind(core) not in {"directory", "symlink"}:
         raise InstallError(f"Core '{core}' changed since planning; nothing was changed, rerun")
-    if plan.retire_link is not None and not (
-        layout.link.is_symlink() and layout.link.readlink() == plan.retire_link
+    if plan.retire_link_target is not None and not (
+        layout.link.is_symlink() and layout.link.readlink() == plan.retire_link_target
     ):
         raise InstallError(f"Link '{layout.link}' changed since planning; nothing was changed, rerun")
 
@@ -1259,7 +1257,7 @@ def replaced_targets(layout: Layout, plan: Plan, core: Path | None = None) -> li
         targets.append(layout.agent_dir / SETTINGS_FILE)
     if plan.subagents is not None:
         targets.append(layout.agent_dir / SUBAGENTS_FILE)
-    if plan.link is not None or plan.retire_link is not None:
+    if plan.link is not None or plan.retire_link_target is not None:
         targets.append(layout.link)
     return [*([core] if core is not None else []), *targets, layout.state]
 
@@ -1423,7 +1421,7 @@ def report_plan(plan: Plan, verified: Verified) -> None:
             what
             for what, planned in (
                 ("the installer's core prefix", plan.retire_core is not None),
-                ("its `pi` link", plan.retire_link is not None),
+                ("its `pi` link", plan.retire_link_target is not None),
             )
             if planned
         )
@@ -2866,7 +2864,7 @@ def switch_anchored(
     require_retire_unchanged(layout, plan)
     if plan.retire_core is not None:
         retire_path(journal, plan.retire_core, f"core-{plan.retire_core.name}")
-    if plan.retire_link is not None:
+    if plan.retire_link_target is not None:
         retire_path(journal, layout.link, LINK_BACKUP)
     if staged_agent is not None:
         # Every existing tree is replaced, as planned, even when the stack stages none of it: a
@@ -3404,12 +3402,10 @@ def run_verified(
             f"Installed `stack/{opts.source_sha}` packages into '{layout.agent_dir}' "
             f"(caller-owned core {core_version})"
         )
-    else:
-        LOGGER.info(f"Installed `stack/{opts.source_sha}`: {version} at '{layout.link}'")
-    if backups.exists():
-        LOGGER.info(f"Replaced state is kept in '{backups}'")
-    if opts.packages_only:
+        report_backups(backups)
         return ExitCode.OK
+    LOGGER.info(f"Installed `stack/{opts.source_sha}`: {version} at '{layout.link}'")
+    report_backups(backups)
     if not any(
         Path(entry).resolve() == layout.bin_dir.resolve()
         for entry in env.get("PATH", "").split(os.pathsep)
@@ -3422,6 +3418,16 @@ def run_verified(
     ]
     LOGGER.info("Configure yourself:\n- " + "\n- ".join([*SELF_CONFIGURED, *disabled]))
     return ExitCode.OK
+
+
+def report_backups(backups: Path) -> None:
+    """Log where replaced state was kept, when anything was.
+
+    Parameters:
+        backups (Path): this run's backup directory.
+    """
+    if backups.exists():
+        LOGGER.info(f"Replaced state is kept in '{backups}'")
 
 
 def parse(argv: list[str] | None) -> Options:

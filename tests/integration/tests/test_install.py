@@ -3220,7 +3220,7 @@ def test_lock_keeps_bytes_and_excludes_contenders(tmp_path: Path, monkeypatch: p
 def test_rerun_manifest_read_race_is_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
 ) -> None:
-    """Reject a static FIFO, and a swap after lookup, on the real packages_ready rerun path."""
+    """Reject a static FIFO, and a swap after lookup, on the real `state_ready` rerun path."""
     harness = Harness(tmp_path, monkeypatch)
     assert harness.run() == ExitCode.OK
     script = dedent(
@@ -3254,7 +3254,9 @@ def test_rerun_manifest_read_race_is_bounded(
             path = original(sources[0], layout.agent_dir) / "package.json"
             path.unlink()
             os.mkfifo(path)
-        assert not install.packages_ready(layout, install.Verified(snapshot, sources, {}))
+        verified = install.Verified(snapshot, sources, {})
+        state = install.read_marker(layout.state)
+        assert not install.state_ready(state, layout, verified, packages_only=False)
         """
     )
     subprocess.run(
@@ -3784,7 +3786,9 @@ def test_malformed_live_manifest_plans_repair_without_mutation(
     manifest = harness.layout.agent_dir / "npm" / "node_modules" / "pi-memory" / "package.json"
     manifest.write_text(MALFORMED_MANIFESTS[case])
     before = tree(harness.home)
-    assert not install.packages_ready(harness.layout, harness.verified)
+    assert not install.state_ready(
+        install.read_marker(harness.layout.state), harness.layout, harness.verified, packages_only=False
+    )
     assert plan_install(harness.layout, harness.verified).install_packages
     with pytest.raises(ConsentError):
         harness.run()
@@ -3808,7 +3812,9 @@ def test_malformed_lock_entry_plans_repair_without_mutation(
     with pytest.raises(InstallError, match="pi-todo") as raised:
         install.verify_owned_integrity(harness.snapshot, harness.layout.agent_dir)
     assert "`packages`" in str(raised.value)
-    assert not install.packages_ready(harness.layout, harness.verified)
+    assert not install.state_ready(
+        install.read_marker(harness.layout.state), harness.layout, harness.verified, packages_only=False
+    )
     with pytest.raises(ConsentError):
         harness.run()
     assert tree(harness.home) == before
@@ -8037,6 +8043,7 @@ def test_packages_only_plan_has_no_core_link_settings_or_subagents(
     harness = Harness(tmp_path, monkeypatch)
     seed_existing(harness.home)
     plan = plan_install(harness.layout, harness.verified, packages_only=True)
+    before = tree(harness.home)
     text = "\n".join([*plan.creates, *plan.overwrites])
     assert plan.install_packages
     assert not plan.install_core
@@ -8056,7 +8063,7 @@ def test_packages_only_plan_has_no_core_link_settings_or_subagents(
     for source in stack.disabled_extensions:
         assert f"note: `{source}` is declared with `extensions: []` (installed, never loaded)" in caplog.text
     assert "install your own extra packages AFTER this installer" in caplog.text
-    assert not harness.layout.root.exists() or not harness.layout.state.exists()
+    assert tree(harness.home) == before
 
 
 def test_packages_only_run_leaves_core_link_and_settings_untouched(
@@ -8386,7 +8393,7 @@ def test_retire_ignores_state_that_names_no_installer_core(
     layout.state.write_text(json.dumps(state))
     plan = plan_install(layout, harness.verified, packages_only=True)
     assert plan.retire_core is None
-    assert not plan.retire_link
+    assert not plan.retire_link_target
     state["core"] = str(layout.core(harness.snapshot.stack.core.tag))
     layout.state.write_text(json.dumps(state))
     layout.link.unlink()
@@ -8394,7 +8401,7 @@ def test_retire_ignores_state_that_names_no_installer_core(
     shutil.rmtree(layout.core(harness.snapshot.stack.core.tag))
     plan = plan_install(layout, harness.verified, packages_only=True)
     assert plan.retire_core is None
-    assert not plan.retire_link
+    assert not plan.retire_link_target
     assert layout.link.read_text() == "not ours\n"
 
 
@@ -8506,27 +8513,34 @@ def test_retire_is_refused_up_front_across_filesystems(
     with pytest.raises(UnsupportedError, match="one filesystem"):
         harness.run(packages_only=True, yes=True)
     assert tree(harness.home) == before
-    # Without anything to retire, only the paths the mode writes must share a filesystem.
-    layout.state.write_text(json.dumps({"stack_sha256": "0" * 64, "mode": "packages-only"}))
+    # With the link gone only the core is renamed, so the link directory's device is irrelevant.
+    layout.link.unlink()
     assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not layout.core(harness.snapshot.stack.core.tag).exists()
 
 
-def test_bin_dir_full_install_keeps_its_core_and_says_why(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+def test_bin_dir_full_install_refuses_the_switch_until_its_link_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A link recorded outside the default `--bin-dir` is never left dangling: its core is kept."""
+    """A link recorded outside the default `--bin-dir` blocks the switch; removing it lets the core retire."""
     harness = Harness(tmp_path, monkeypatch)
     elsewhere = tmp_path / "elsewhere"
     assert install.run(Options(SHA, True, False, elsewhere, False), harness.env, None) == ExitCode.OK
-    core = harness.layout.core(harness.snapshot.stack.core.tag)
+    layout = harness.layout
+    core = layout.core(harness.snapshot.stack.core.tag)
     fake_pi(tmp_path / "bin", monkeypatch)
-    caplog.set_level("INFO")
+    before = tree(harness.home), tree(elsewhere)
+    with pytest.raises(
+        UnsupportedError, match=r"Remove that link yourself.*nothing changed and nothing recorded"
+    ):
+        harness.run(packages_only=True, yes=True)
+    assert (tree(harness.home), tree(elsewhere)) == before
+    assert "mode" not in json.loads(layout.state.read_text())
+    (elsewhere / "pi").unlink()
     assert harness.run(packages_only=True, yes=True) == ExitCode.OK
-    assert (elsewhere / "pi").resolve().is_file()
-    assert core.is_dir()
-    assert "Keeping installer core" in caplog.text
-    assert "retire installer core" not in caplog.text
-    assert json.loads(harness.layout.state.read_text())["mode"] == "packages-only"
+    assert not core.exists()
+    assert not (elsewhere / "pi").is_symlink()
+    assert json.loads(layout.state.read_text())["mode"] == "packages-only"
 
 
 def test_pi_version_ignores_stderr_noise_and_names_failures(
