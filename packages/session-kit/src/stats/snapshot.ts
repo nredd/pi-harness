@@ -1498,7 +1498,7 @@ function backfillLineage(
 	const scanned = new Map(next.shards.flatMap((shard) => shard.events.map((event) => [event.id, event] as const)));
 	const result = new Map<string, number>();
 	for (const shard of previous) {
-		if (shard.month >= current) continue;
+		if (shard.month >= current || shard.version !== 3) continue;
 		for (const event of shard.events) {
 			if (!legacyPi(event) || typeof event.origin === "number") continue;
 			const match = scanned.get(event.id);

@@ -1119,9 +1119,11 @@ row survives every later export, lossless packing past 32 shards and month regen
 identical to a retired one is not counted again. A legacy row gets no origin when its fingerprint
 occurs more than once in its session or more than one transcript occupies its position, even if the
 scan deduplicates those calls. Legacy rows sealed before lineage gain an origin only after a previous
-export recorded the same row at its unique current scanned origin. The first export records occupancy without rewriting the row; a later
-export can backfill it. This proves continuity only since occupancy was recorded, never where the row
-occurred before recording. Changed or ambiguous rows remain counted without an origin. Lineage relies on
+export recorded the same row at its unique current scanned origin. The first export records occupancy
+without rewriting the row; a later export can backfill it. This proves continuity only since occupancy
+was recorded, never where the row occurred before recording. Backfill applies only to version 3 shards;
+version 4 rows with a null origin remain unknown, including rows in a shard rewritten by a partial backfill.
+Changed or ambiguous rows remain counted without an origin. Lineage relies on
 append-only transcripts: a
 rewritten transcript that puts a new call at a published call's origin, same month and model, retires
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).

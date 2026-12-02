@@ -733,6 +733,37 @@ describe("row lineage", () => {
 		expect(await viewed()).toHaveLength(6);
 	});
 
+	it("does not backfill a lineage-era row published with an ambiguous origin", async () => {
+		await seal();
+		rewriteShards(
+			(shard) => ({
+				...shard,
+				events: shard.events.map((event) => (event.input === 100 ? { ...event, origin: null } : event)),
+			}),
+			"2026-10",
+		);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin).toBeNull();
+	});
+
+	it("does not backfill a fingerprint previously recorded at multiple origins", async () => {
+		const [duplicate, unique] = october() as [Row, Row, ...Row[]];
+		await seal([duplicate, duplicate, unique]);
+		stripLineage();
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [duplicate, unique]);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === duplicate.input)?.origin ?? null).toBeNull();
+	});
+
+	it("does not backfill a position with a previously recorded competing occupant", async () => {
+		await seal();
+		stripLineage();
+		await hiddenOccupant("b.jsonl", [{ ms: utc("2026-10-06"), input: 777 }]);
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin ?? null).toBeNull();
+	});
+
 	it("does not backfill a changed row or an ambiguous scanned position", async () => {
 		await seal();
 		stripLineage();
