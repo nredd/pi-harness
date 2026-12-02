@@ -2,13 +2,17 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
+	accessSync,
+	constants,
 	lstatSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
+	realpathSync as resolveNodePath,
 	rmSync,
 	type Stats,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -62,8 +66,13 @@ export interface InstallScheduleOptions {
 	run?: (command: string, args: string[]) => boolean;
 	harnesses?: string[];
 	environment?: NodeJS.ProcessEnv;
-	runner?: string;
+	entrypoint?: string;
 	label?: string;
+	nodeOverride?: string;
+	nodeExecutable?: string;
+	nodeCandidates?: string[];
+	jobRunning?: (target: string) => boolean;
+	retryDelay?: (milliseconds: number) => void;
 }
 
 export interface SynchronizeOptions {
@@ -245,9 +254,46 @@ function defaultManager(command: string, args: string[]): boolean {
 	return spawnSync(command, args, { timeout: 10_000, stdio: "ignore" }).status === 0;
 }
 
+export const VERSIONED_NODE_ERROR =
+	"node path is not stable; use --node <absolute path> or PI_STATS_NODE. Accepted aliases: /usr/bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin, ~/.local/bin, /run/current-system/sw/bin; PATH is not consulted";
+export const MIGRATION_ERROR = "usage scheduler migration not applied; rerun install";
+export const SERVICE_PATH =
+	"/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
+export const DEFERRED_JOB_ERROR = "usage scheduler migration deferred: job is running; rerun install later";
+export const UNLOADED_JOB_ERROR = "usage scheduler job is unloaded: rerun install";
+
+/** Select an executable stable alias for the Node binary running the installer. */
+export function stableNodePath(executable: string, candidates: string[], home = ""): string {
+	const stable = [
+		"/usr/bin",
+		"/usr/local/bin",
+		"/opt/homebrew/bin",
+		"/home/linuxbrew/.linuxbrew/bin",
+		"/run/current-system/sw/bin",
+		...(home ? [join(home, ".local/bin")] : []),
+	];
+	if (stable.some((dir) => executable === join(dir, "node"))) return executable;
+	for (const candidate of candidates) {
+		try {
+			if (!candidate.startsWith("/") || candidate === executable) continue;
+			accessSync(candidate, constants.X_OK);
+			if (resolveNodePath(candidate) === executable) return candidate;
+		} catch {
+			// Missing or inaccessible candidates cannot be installed.
+		}
+	}
+	throw new Error(VERSIONED_NODE_ERROR);
+}
+
+export function launchdJobRunning(target: string): boolean {
+	const result = spawnSync("launchctl", ["print", target], { encoding: "utf8", timeout: 10_000 });
+	if (result.status !== 0 || !/^\s*state\s*=\s*\S+/m.test(result.stdout)) return true;
+	return /^\s*state\s*=\s*running\s*$/m.test(result.stdout);
+}
+
 /**
- * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the thin runner.
- * Never performs a synchronous transport operation or boots out a live launchd job.
+ * Install per-user launchd (macOS) or systemd user timer (Linux) units invoking the exporter.
+ * Never performs a synchronous transport operation.
  */
 export function installSchedule({
 	home,
@@ -257,12 +303,37 @@ export function installSchedule({
 	run = defaultManager,
 	harnesses,
 	environment = process.env,
-	runner = join(home, ".local/bin/pi-usage-schedule"),
+	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
 	label = SCHEDULE_LABEL,
+	nodeOverride,
+	nodeExecutable = process.execPath,
+	nodeCandidates = [
+		join(home, ".local/bin/node"),
+		"/opt/homebrew/bin/node",
+		"/home/linuxbrew/.linuxbrew/bin/node",
+		"/usr/local/bin/node",
+		"/usr/bin/node",
+		"/run/current-system/sw/bin/node",
+	],
+	jobRunning = launchdJobRunning,
+	retryDelay = (milliseconds) => {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+	},
 }: InstallScheduleOptions): boolean {
-	if (!home.startsWith("/") || hasPathControls(home) || !runner.startsWith("/") || hasPathControls(runner)) {
+	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
 	}
+	let node: string;
+	if (nodeOverride !== undefined) {
+		if (!nodeOverride.startsWith("/") || hasPathControls(nodeOverride)) throw new Error(VERSIONED_NODE_ERROR);
+		try {
+			accessSync(nodeOverride, constants.X_OK);
+			if (!statSync(nodeOverride).isFile()) throw new Error(VERSIONED_NODE_ERROR);
+		} catch {
+			throw new Error(VERSIONED_NODE_ERROR);
+		}
+		node = nodeOverride;
+	} else node = stableNodePath(nodeExecutable, nodeCandidates, home);
 	const state = scheduleStateDirectory(home);
 	const previous = readScheduleConfiguration(state);
 	const roots: Partial<Record<HarnessRootEnvKey, string>> = { ...previous?.roots };
@@ -282,26 +353,45 @@ export function installSchedule({
 		const directory = join(home, "Library/LaunchAgents");
 		mkdirSync(directory, { recursive: true });
 		const plist = join(directory, `${label}.plist`);
-		writeAtomic(
-			plist,
-			`<?xml version="1.0" encoding="UTF-8"?>
+		const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
 <key>Label</key><string>${xmlEscape(label)}</string>
-<key>ProgramArguments</key><array><string>/bin/sh</string><string>${xmlEscape(runner)}</string><string>run</string></array>
+<key>ProgramArguments</key><array><string>${xmlEscape(node)}</string><string>${xmlEscape(entrypoint)}</string><string>schedule</string><string>run</string></array>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEscape(`${home}/.local/bin:${SERVICE_PATH}`)}</string></dict>
 <key>RunAtLoad</key><true/>
 <key>StartInterval</key><integer>900</integer>
 <key>ProcessType</key><string>Background</string>
 </dict></plist>
-`,
-		);
+`;
 		const domain = `gui/${uid}`;
 		if (!run("launchctl", ["print", domain])) return false;
-		if (run("launchctl", ["print", `${domain}/${label}`])) return true;
-		return run("launchctl", ["bootstrap", domain, plist]);
+		const loaded = run("launchctl", ["print", `${domain}/${label}`]);
+		let unchanged = false;
+		try {
+			unchanged = readFileSync(plist, "utf8") === text;
+		} catch (error) {
+			if (!hasErrnoCode(error, "ENOENT")) throw error;
+		}
+		if (loaded && unchanged) return true;
+		const target = `${domain}/${label}`;
+		if (loaded && jobRunning(target)) {
+			if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+			throw new Error(DEFERRED_JOB_ERROR);
+		}
+		const stopped = !loaded || run("launchctl", ["bootout", target]);
+		if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+		if (!stopped) return false;
+		writeAtomic(plist, text);
+		for (let attempt = 0; attempt < 5; attempt++) {
+			if (run("launchctl", ["bootstrap", domain, plist])) return true;
+			if (attempt < 4) retryDelay(200 * 2 ** attempt);
+		}
+		throw new Error(UNLOADED_JOB_ERROR);
 	}
 
 	if (platform === "linux") {
+		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		const directory = join(home, ".config/systemd/user");
 		mkdirSync(directory, { recursive: true });
 		writeAtomic(
@@ -310,7 +400,8 @@ export function installSchedule({
 Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
-ExecStart=/bin/sh ${unitQuote(runner)} run
+Environment=${unitQuote(`PATH=${home}/.local/bin:${SERVICE_PATH}`)}
+ExecStart=${unitQuote(node)} ${unitQuote(entrypoint)} schedule run
 TimeoutStartSec=600
 StandardOutput=null
 StandardError=null
@@ -327,7 +418,6 @@ OnUnitActiveSec=15min
 WantedBy=timers.target
 `,
 		);
-		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		if (!run("systemctl", ["--user", "daemon-reload"])) return false;
 		return run("systemctl", ["--user", "enable", "--now", "pi-usage-sync.timer"]);
 	}
@@ -462,7 +552,7 @@ function prepareSchedule(options: SynchronizeOptions, state: string): PreparedSc
 	const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
 	const env: NodeJS.ProcessEnv = {
 		HOME: home,
-		PATH: `${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+		PATH: `${home}/.local/bin:${SERVICE_PATH}`,
 		TMPDIR: "/tmp",
 		PI_USAGE_SOURCE_DIR: config.source,
 		GIT_TERMINAL_PROMPT: "0",

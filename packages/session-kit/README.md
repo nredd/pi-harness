@@ -552,7 +552,7 @@ node ARTIFACT restore --agent-dir DIR --input SRC --output OUT
 node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
-node ARTIFACT schedule install [--harness pi,claude,codex,opencode]
+node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
@@ -672,11 +672,19 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`
   state dir), then installs a macOS LaunchAgent (`~/Library/LaunchAgents/io.github.nredd.pi-usage-sync.plist`,
   900s interval) or Linux systemd user unit (`TimeoutStartSec=600`) + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
-  15min interval) invoking `/bin/sh ~/.local/bin/pi-usage-schedule run`. External wrapper
-  repositories only need thin shell wrappers delegating to
-  `node "$HOME/.local/lib/pi-stats-export.mjs" sync "$@"` and
-  `node "$HOME/.local/lib/pi-stats-export.mjs" schedule "$@"` (setting `PATH` for non-interactive
-  service managers). `schedule run` strips the environment to an explicit minimal set (blanking
+  15min interval) invoking the resolved absolute Node and exporter paths with `schedule run` and a
+  service-safe `PATH`, without an external wrapper. Install chooses a stable Node alias matching the running
+  binary and refuses other Node paths without one. `--node /absolute/path` or `PI_STATS_NODE` explicitly
+  selects an executable Node path; this override is trusted to remain available. `PATH` is not searched.
+  Reinstall checks whether a changed LaunchAgent is running and defers when it is. A run can still start
+  between that check and bootout and be terminated. The next tick retries, but an interrupted export can leave
+  `.export.lock` behind: no operation reclaims it by age, so stop writers, verify none is running and remove
+  the lock as described above. Refusal latches retain their normal `schedule status`/`reset` behavior.
+  Install enables the job before bootstrapping and retries bootstrap five times over about three seconds; if all attempts fail the job
+  is unloaded and install reports that it must be rerun. An unavailable manager on a fresh install warns and exits zero;
+  failure to migrate an existing job returns nonzero.
+  A script path inside a versioned manager directory warns that reinstall may be needed after an upgrade.
+  `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.
 
