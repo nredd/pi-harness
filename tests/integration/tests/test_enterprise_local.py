@@ -35,14 +35,14 @@ def materialize(case: dict[str, Any], agent_dir: Path) -> None:
     if case["kind"] == "directory":
         path.mkdir(mode=0o700)
         return
-    source = CORPUS / case["file"]
+    data = bytes.fromhex(case["bytes_hex"]) if "bytes_hex" in case else (CORPUS / case["file"]).read_bytes()
     if case["kind"] == "symlink":
         target = agent_dir / "target.json"
-        target.write_bytes(source.read_bytes())
+        target.write_bytes(data)
         target.chmod(int(case["mode"], 8))
         path.symlink_to(target)
         return
-    path.write_bytes(source.read_bytes())
+    path.write_bytes(data)
     path.chmod(int(case["mode"], 8))
 
 

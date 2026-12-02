@@ -1,4 +1,4 @@
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
+import { chmodSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -13,8 +13,10 @@ export const MANIFEST_NAME = "enterprise.local.json";
 /** One `cases.json` entry: how to lay the case out and what every reader must conclude. */
 export interface EnterpriseCase {
 	name: string;
-	/** Fixture file under the corpus directory; `null` for absent and directory cases. */
+	/** Fixture file under the corpus directory; `null` for absent, directory and `bytes_hex` cases. */
 	file: string | null;
+	/** Hex of the exact bytes to write, for contents that must never be committed raw (invalid UTF-8, BOM). */
+	bytes_hex?: string;
 	kind: "absent" | "directory" | "file" | "symlink";
 	/** Octal mode string, or `null` when nothing is created. */
 	mode: string | null;
@@ -44,15 +46,18 @@ export function materializeEnterpriseCase(entry: EnterpriseCase, agentDir: strin
 		mkdirSync(path, { mode: 0o700 });
 		return;
 	}
-	const source = join(ENTERPRISE_CORPUS_DIR, entry.file as string);
+	const bytes =
+		entry.bytes_hex === undefined
+			? readFileSync(join(ENTERPRISE_CORPUS_DIR, entry.file as string))
+			: Buffer.from(entry.bytes_hex, "hex");
 	const mode = Number.parseInt(entry.mode as string, 8);
 	if (entry.kind === "symlink") {
 		const target = join(agentDir, "target.json");
-		copyFileSync(source, target);
+		writeFileSync(target, bytes);
 		chmodSync(target, mode);
 		symlinkSync(target, path);
 		return;
 	}
-	copyFileSync(source, path);
+	writeFileSync(path, bytes);
 	chmodSync(path, mode);
 }

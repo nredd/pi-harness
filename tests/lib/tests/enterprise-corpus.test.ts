@@ -22,6 +22,8 @@ test("every case names a file that exists and a verdict-consistent reason", () =
 	const cases = enterpriseCases();
 	expect(new Set(cases.map((entry) => entry.name)).size).toBe(cases.length);
 	for (const entry of cases) {
+		const needsFile = (entry.kind === "file" || entry.kind === "symlink") && entry.bytes_hex === undefined;
+		expect(entry.file !== null).toBe(needsFile);
 		if (entry.file !== null) expect(readFileSync(join(ENTERPRISE_CORPUS_DIR, entry.file)).length).toBeGreaterThan(0);
 		expect(entry.reason === null).toBe(entry.verdict !== "invalid");
 	}
@@ -48,4 +50,12 @@ test.skipIf(process.platform === "win32")("symlink points at an owner-only copy"
 	expect(lstatSync(path).isSymbolicLink()).toBe(true);
 	expect(readlinkSync(path)).toBe(join(dir, "target.json"));
 	expect(lstatSync(join(dir, "target.json")).mode & 0o777).toBe(0o600);
+});
+
+test.skipIf(process.platform === "win32")("bytes_hex cases write the exact bytes, never a fixture file", () => {
+	const { entry, path } = layout("non_utf8");
+	expect(entry.file).toBeNull();
+	expect(readFileSync(path)).toEqual(Buffer.from(entry.bytes_hex as string, "hex"));
+	expect(() => new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(path))).toThrow();
+	expect(readFileSync(layout("bom").path).subarray(0, 3)).toEqual(Buffer.from([0xef, 0xbb, 0xbf]));
 });

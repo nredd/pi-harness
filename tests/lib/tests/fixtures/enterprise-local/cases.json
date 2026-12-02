@@ -261,21 +261,23 @@
     },
     {
       "name": "non_utf8",
-      "file": "non_utf8.json",
+      "file": null,
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
       "aliases": {},
-      "reason": "cannot be read"
+      "reason": "cannot be read",
+      "bytes_hex": "7b2276657273696f6e223a312c2273657474696e6773223a7b2278223a22e9227d2c227375626167656e7473223a7b226d6f64656c416c6961736573223a7b2266617374223a5b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d7d7d7d0a"
     },
     {
       "name": "bom",
-      "file": "bom.json",
+      "file": null,
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
       "aliases": {},
-      "reason": "not valid JSON"
+      "reason": "not valid JSON",
+      "bytes_hex": "efbbbf7b202276657273696f6e223a20312c20227375626167656e7473223a207b20226d6f64656c416c6961736573223a207b202266617374223a205b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d207d207d207d0a"
     },
     {
       "name": "not_json_near_secret",
