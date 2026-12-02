@@ -119,6 +119,11 @@ watchdog reads no structured queue state. A live continuation from another handl
 the nudge, which then waits for the next real yield. `/orchestrator-watchdog stop` is terminal for the
 assignment: there is no reversible pause, so start a new `/orchestrator` to re-arm.
 
+With `pi-deferred-context-engine`, add `orchestrator_checkpoint` to both `alwaysActive` and
+`neverDefer` in `deferred-tools.json` to make it available on the first request without promotion or a
+keep-pinned dialog. Explicit blocks still win. This pin is session-independent: the tool remains visible
+outside an assignment, where calls return an error; it is not a scoped activation.
+
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
 One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
