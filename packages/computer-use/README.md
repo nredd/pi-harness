@@ -1715,7 +1715,7 @@ Use a current semantic ref when the target exposes the required action. If the w
 
 A mutation must use the `stateId` that owns its refs and must still match the resource epoch. Use the successor state returned by `act_ui`. If another actor changed the app, the state was evicted, or the target identity is uncertain, call `observe_ui` and resolve the target again.
 
-The native helper may reacquire an element from stored role, identifier, label, and geometry, but this is best effort and does not override epoch checks.
+The native helper may reacquire an element from stored role, identifier, label, and geometry, but this is best effort and does not override epoch checks. A look node whose own fields were not all read, or whose role is empty, stores no such identity, so its stale ref fails as `stale_ref` instead of being reacquired.
 
 ## Recover from rejected coordinates
 

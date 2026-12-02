@@ -57,10 +57,11 @@ enum AXReadEvidence: Equatable {
 	case failed
 }
 
-/// Refind identity for a look node, or nil when its own fields were not all read: a blank snapshot would let a
-/// stale ref be refound onto any unrelated element whose reads also fail or are absent.
+/// Refind identity for a look node, or nil when its own fields were not all read or its role is empty (every read
+/// reported absence, e.g. a destroyed element): a blank snapshot would let a stale ref be refound onto any
+/// unrelated element whose reads also fail or are absent.
 func refindSnapshot(fields: LookOwnFields, rect: CGRect, normalize: (String) -> String) -> AXRefStore.Snapshot? {
-	guard fields.ownFieldsRead else { return nil }
+	guard fields.ownFieldsRead, !fields.role.isEmpty else { return nil }
 	return AXRefStore.Snapshot(
 		role: fields.role, identifier: fields.identifier,
 		label: normalize([fields.title, fields.description, fields.value].joined(separator: " ")), rect: rect)
@@ -93,13 +94,13 @@ struct LookOwnFields {
 			ownFieldsRead = false
 			return
 		}
-		var complete = true
+		var allRead = true
 		func text(_ read: AXStringRead) -> String {
 			switch read {
 			case .value(let string): return string
 			case .absent: return ""
 			case .failed:
-				complete = false
+				allRead = false
 				return ""
 			}
 		}
@@ -112,7 +113,7 @@ struct LookOwnFields {
 		description = text(read(kAXDescriptionAttribute as CFString))
 		let secure = roleText == "AXSecureTextField" || subroleText == "AXSecureTextField"
 		value = secure ? "" : text(read(kAXValueAttribute as CFString))
-		self.ownFieldsRead = complete
+		self.ownFieldsRead = allRead
 	}
 }
 
