@@ -24,7 +24,7 @@ The headers in *this* file are instructions to you, not a template.
 
 ## 1. Resolve the issue
 
-No issue yet? File one first with `gh issue create`, then use its number and `Closes #N`.
+No issue yet? The driving session files it first with `gh issue create`. A delegated worker stops and proposes the title and body to the parent. Use `Closes #N` only when the issue is complete.
 
 Accept a full URL, `#128`, or a bare `128`. From a URL, pull owner/repo too -- it may not be the
 cwd repo.

@@ -342,6 +342,16 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	]) {
 		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
 	}
+	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
+	assert.ok(body.includes("`/skill:code-review` step 5's axis retry rule"));
+	assert.match(
+		readText("skills/ship-issue/SKILL.md"),
+		/A delegated worker stops and proposes the title and body to the parent/,
+	);
+	assert.match(
+		readText("skills/get-it-merged/SKILL.md"),
+		/Backend proven protected AND required checks enforce fresh review receipts for every new HEAD/,
+	);
 	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
 	for (const rel of [
 		"prompts/orchestrator.md",
@@ -389,7 +399,7 @@ const missingDriveClauses = (policy: string): string[] => {
 	return missing({
 		"pinned auto-merge": /gh pr merge <N> --auto --<method> --match-head-commit <full-sha>/.test(drive),
 		"pinned explicit merge when unprotected":
-			/Backend not proven protected: keep auto-merge OFF[^\n]*gh pr merge <N> --<method> --match-head-commit <full-sha>/.test(
+			/Backend not proven protected[^\n]*keep auto-merge OFF[^\n]*gh pr merge <N> --<method> --match-head-commit <full-sha>/.test(
 				drive,
 			),
 		"uncertain protection is unprotected":
