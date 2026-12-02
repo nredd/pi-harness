@@ -401,22 +401,25 @@ export class UsageService {
 		}
 		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore, options.boundary);
 		const failed = () => errorSnapshot(provider, "error", now, "Usage request failed.");
-		const eligible = (candidate: UsageSnapshot | undefined): candidate is UsageSnapshot =>
-			candidate !== undefined &&
-			candidate.status === "available" &&
-			isFreshReading(candidate, this.transport.now()) &&
-			(this.readOrder.get(candidate) as number) >= refresh.order &&
-			(options.boundary
+		const eligibleOrder = (candidate: UsageSnapshot | undefined): number | undefined => {
+			if (candidate?.status !== "available") return undefined;
+			const order = this.readOrder.get(candidate);
+			if (order === undefined || order < refresh.order || !isFreshReading(candidate, this.transport.now()))
+				return undefined;
+			const eligible = options.boundary
 				? this.followsBoundary(candidate, options.boundary)
-				: options.notBefore === undefined || candidate.retrievedAt >= options.notBefore);
+				: options.notBefore === undefined || candidate.retrievedAt >= options.notBefore;
+			return eligible ? order : undefined;
+		};
 		const select = () => {
 			let fallback: UsageSnapshot | undefined;
+			let newestOrder = -Infinity;
 			const consider = (candidate: UsageSnapshot | undefined) => {
-				if (
-					eligible(candidate) &&
-					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
-				)
+				const order = eligibleOrder(candidate);
+				if (candidate && order !== undefined && order > newestOrder) {
 					fallback = candidate;
+					newestOrder = order;
+				}
 			};
 			for (let entry: UsageRead | undefined = refresh; entry; entry = entry.newer) consider(entry.snapshot);
 			consider(this.cache.get(provider));
@@ -448,10 +451,15 @@ export class UsageService {
 				options.signal?.aborted ? "Usage request was cancelled." : "Usage request timed out.",
 			);
 		}
+		// The timestamp floor constrains substitution, not this caller's own unsuperseded read.
 		if (!refresh.newer && snapshot === refresh.snapshot) return this.observed(snapshot);
 		const selected = select();
 		if (selected) return this.observed(selected);
-		if (snapshot.status === "available" && isFreshReading(snapshot, this.transport.now()) && !eligible(snapshot))
+		if (
+			snapshot.status === "available" &&
+			isFreshReading(snapshot, this.transport.now()) &&
+			eligibleOrder(snapshot) === undefined
+		)
 			return failed();
 		return this.observed(snapshot);
 	}
@@ -653,18 +661,19 @@ export class UsageService {
 		notBefore?: number,
 		boundary?: FailureBoundary,
 	): UsageRead {
+		// Sample injected clocks before inspecting or reserving read ownership.
+		const startedMono = this.monotonicNow();
 		const existing = this.inFlight.get(provider);
 		if (
 			existing &&
 			(boundary
 				? existing.order > (this.boundaries.get(boundary) as number)
 				: notBefore === undefined ||
-					followsFailure(existing.startedAt, this.monotonicNow() - existing.startedMono, notBefore, now))
+					followsFailure(existing.startedAt, startedMono - existing.startedMono, notBefore, now))
 		)
 			return existing;
 		const retired = () => errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		const order = ++this.nextReadOrder;
-		const startedMono = this.monotonicNow();
 		// Publish ownership before credential lookup or any other injected code can reenter.
 		let resolveFetch!: (outcome: FetchOutcome) => void;
 		let rejectFetch!: (error: unknown) => void;

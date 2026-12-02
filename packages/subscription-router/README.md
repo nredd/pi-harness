@@ -281,7 +281,8 @@ Limits:
   only reads initiated after that boundary, regardless of wall-clock steps (rollback, or back and forward
   around the failure). A read that started between the provider failure and its observation is not credited:
   that costs an extra read, never a false confirmation. Repeated confirmations of the same message share
-  its boundary; injected usage services without boundary support cannot confirm a read. Configured failure
+  its boundary; shared read ownership remains ordered even when injected clocks or collectors reenter.
+  Injected usage services without boundary support cannot confirm a read. Configured failure
   evidence remains available independently, including after a read error when fallback is enabled. Wall
   timestamps remain for display and provenance.
 - Direct `UsageService.get` callers that pass only `notBefore` keep the wall check: a cached or in-flight read

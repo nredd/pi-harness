@@ -61,6 +61,71 @@ async function overlappingRollback<T>(
 }
 
 describe("usage read ownership", () => {
+	it("reentrant monotonic clock preserves read ownership", async () => {
+		const pending: ((response: Response) => void)[] = [];
+		let nested: Promise<unknown> | undefined;
+		let fired = false;
+		const service = new UsageService({
+			now: () => T0,
+			monotonicNow: () => {
+				if (!fired) {
+					fired = true;
+					nested = service.get(ctx, "anthropic", { boundary: service.failureBoundary() });
+				}
+				return 0;
+			},
+			getAccessToken: async () => "synthetic",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const first = service.get(ctx, "anthropic");
+		await vi.waitFor(() => expect(pending.length).toBeGreaterThan(0));
+		pending[0]?.(body(10));
+		pending[1]?.(body(100));
+		await Promise.all([first, nested]);
+		expect(service.peek("anthropic")?.windows[0]?.usedPercent).toBe(10);
+	});
+
+	it.each([
+		{ point: "now", occurrence: 1 },
+		{ point: "monotonicNow", occurrence: 1 },
+		{ point: "monotonicNow", occurrence: 2 },
+		{ point: "getAccessToken", occurrence: 1 },
+		{ point: "fetch", occurrence: 1 },
+	] as const)("preserves ownership when injected $point call $occurrence reenters", async ({ point, occurrence }) => {
+		let fired = false;
+		let observed = 0;
+		let nested: Promise<unknown> | undefined;
+		let calls = 0;
+		const reenter = (name: string) => {
+			if (point === name && !fired && ++observed === occurrence) {
+				fired = true;
+				nested = service.get(ctx, "anthropic", { boundary: service.failureBoundary() });
+			}
+		};
+		const service = new UsageService({
+			now: () => {
+				reenter("now");
+				return T0;
+			},
+			monotonicNow: () => {
+				reenter("monotonicNow");
+				return 0;
+			},
+			getAccessToken: async () => {
+				reenter("getAccessToken");
+				return "synthetic";
+			},
+			fetch: async () => {
+				const used = ++calls === 1 ? 10 : 100;
+				reenter("fetch");
+				return body(used);
+			},
+		});
+		await service.get(ctx, "anthropic");
+		await nested;
+		expect(fired).toBe(true);
+		expect(service.peek("anthropic")?.windows[0]?.usedPercent).toBe(point === "fetch" ? 100 : 10);
+	});
 	it("returns its own unsuperseded fresh read below a timestamp floor", async () => {
 		const service = new UsageService({
 			now: () => T0,
