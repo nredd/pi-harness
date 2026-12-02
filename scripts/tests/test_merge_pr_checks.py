@@ -688,7 +688,7 @@ def test_shell_receipt_and_merge_boundary(tmp_path: Path, mode: str) -> None:
             header = f"Axis: Spec\n{WHOLE_BASES}Reviewed HEAD: {sha}\n"
         elif mode == "conflicting-receipt":
             header += f"Reviewed HEAD: {'0' * 40}\n"
-        report = header + "Checked:\n- Exact diff\nFindings:\nNone."
+        report = header + "Checked:\n- Exact diff -- git_diff -- ok\nFindings:\nNone."
         if mode in TEMPLATE_MODES:
             inline_none, no_spec = TEMPLATE_MODES[mode]
             report = reviewer_template_report(axis, sha, inline_none=inline_none, no_spec=no_spec)
@@ -734,7 +734,7 @@ def test_shell_receipt_and_merge_boundary(tmp_path: Path, mode: str) -> None:
                                 "type": "text",
                                 "text": f"Axis: {axis}\nMode: whole\nOriginal base: {'b' * 40}\n"
                                 f"Review base: {'b' * 40}\nReviewed HEAD: {'0' * 40}\n"
-                                "Checked:\n- Other HEAD\nFindings:\nNone.",
+                                "Checked:\n- Other HEAD -- git_diff -- ok\nFindings:\nNone.",
                             }
                         ],
                     }

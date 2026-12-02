@@ -257,11 +257,20 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   is only its unmeasured compatibility bootstrap. `scripts/merge_pr_checks.py` retains the read-only CI
   predicate. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
   exact final-report HEAD and axis, unresolved-revision errors, receipt posting and
-  `--match-head-commit`. Each reviewer's **final assistant report** must begin with these literal
-  lines (use `Axis: Spec` for the other axis), then its normal `Checked:` and `Findings:` sections (`Findings:` alone on its line, then findings or `None.`; the inline `Findings: None.` refuses). `packages/preset/agents/code-reviewer.md` ships this exact skeleton and a test feeds it through `merge-pr.sh`:
+  `--match-head-commit`. Each reviewer's **final assistant report** is validated by the same
+  `validateReport` as `packages/preset/skills/code-review/evidence.mjs reconcile`: the full 3-SHA
+  skeleton in order (`Axis`, `Mode: whole`, `Original base`, `Review base`, `Reviewed HEAD`), then strict
+  `Checked:` entries and `Findings:` alone on its line (findings or `None.`; the inline `Findings: None.`
+  refuses). The legacy 2-line header refuses. All three ids are 40 or 64 lowercase hex of one width (the
+  argv SHA too), `Original base` equals `Review base`, and Standards and Spec must carry the same
+  `Original base`. Set `MERGE_PR_ORIGINAL_BASE` to the recorded original base to require equality with it.
+  The posted receipt names both bases. `packages/preset/agents/code-reviewer.md` ships this exact skeleton and a test feeds it through `merge-pr.sh`:
   ```text
   Axis: Standards
-  Reviewed HEAD: <full-40-character-reviewed-sha>
+  Mode: whole
+  Original base: <full-git-object-id>
+  Review base: <full-git-object-id>
+  Reviewed HEAD: <full-git-object-id>
   ```
   Missing, duplicate or conflicting declarations refuse. A SHA in an earlier request, tool call or
   incidental prose is not a receipt. Git diagnostic detection requires explicit boolean `isError`
