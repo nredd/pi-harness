@@ -42,6 +42,9 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
 
 CACHE_MISS_EXIT_CODE = 3
+OWNED_MARKER = "nredd"
+OWNED_NPM_SCOPE = f"@{OWNED_MARKER}/"
+OWNED_NPM_PREFIX = f"npm:{OWNED_NPM_SCOPE}"
 UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
     "git:github.com/nredd/pi-subagents": "npm:@nredd/pi-subagents",
@@ -135,6 +138,21 @@ def source_identity(source: str) -> str:
     return source[:at] if at > colon else source
 
 
+def is_owned_source(source: str) -> bool:
+    """Return whether `source` is an owned package, in any spelling.
+
+    Ownership is fail-closed: any source mentioning the owner marker, case-insensitively (any
+    scheme, `.git` suffix, host/owner case or npm scope), is owned.
+
+    Parameters:
+        source (str): package source string.
+
+    Returns:
+        bool: `True` when `source` mentions the owner marker.
+    """
+    return OWNED_MARKER in source.lower()
+
+
 def entry_source(entry: object) -> str | None:
     """Extract the package source string from a settings `packages` entry.
 
@@ -174,7 +192,7 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
     owned_sources = [
         source.removeprefix("npm:")
         for entry in snapshot.stack.sources
-        if (source := source_string(entry)).startswith("npm:@nredd/")
+        if (source := source_string(entry)).startswith(OWNED_NPM_PREFIX)
     ]
     owned_evidence = {item.package for item in snapshot.gates.owned_packages}
     if len(owned_sources) != len(owned_evidence) or set(owned_sources) != owned_evidence:

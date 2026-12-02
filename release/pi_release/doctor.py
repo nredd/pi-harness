@@ -21,10 +21,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pi_release.stack_cli import (
-    RETIRED_SOURCE_IDENTITIES,
+    OWNED_NPM_SCOPE,
     UNEXPECTED_ERROR_MESSAGE,
     StackCliError,
     entry_source,
+    is_owned_source,
     load_cached_stack,
     source_identity,
 )
@@ -47,9 +48,9 @@ VALID_POLICY_KEYS = frozenset({"version", "kind", "by", "switchMargin", "stickin
 VALID_PROVIDER_KEYS = frozenset(
     {"label", "quotaGroup", "evidence", "fallbackOnReadError", "failure", "windows", "collector"}
 )
-ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
-ROUTER_PACKAGE = "@nredd/pi-subscription-router"
-OWNED_NPM_PREFIX = "npm:@nredd/"
+ROUTER_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subscription-router"
+ROUTER_PREFIX = f"npm:{ROUTER_PACKAGE}@"
+IDENTITY_DISPLAY_LIMIT = 80
 SETTINGS_KEYS = "settings-keys"
 OWNED_INTEGRITY = "owned-integrity"
 ROUTER_STARTUP = "router-startup"
@@ -169,15 +170,11 @@ def _verify_owned_entries(
         int: count of selected packages whose lockfile entry lacked an `integrity` string.
 
     Raises:
-        _Finding: evidence is missing, package is uninstalled, or version/integrity differs.
+        _Finding: package is uninstalled, or version/integrity differs.
     """
     unavailable = 0
     for package_id in selected_ids:
-        expected_integrity = evidence.get(package_id)
-        _require(
-            expected_integrity is not None,
-            f"selected owned package '{package_id}' has no snapshot evidence",
-        )
+        expected_integrity = evidence[package_id]
         name, version = package_id.rsplit("@", 1)
         installed = lock_entries.get(f"node_modules/{name}")
         if not isinstance(installed, dict):
@@ -194,27 +191,28 @@ def _verify_owned_entries(
 def _owned_package_ids(packages: list[Any]) -> list[str]:
     """Select every owned package entry as an exact `@nredd/<pkg>@<version>` id.
 
+    Ownership is fail-closed (`is_owned_source`): every spelling that mentions the owner marker
+    must be an exact-version npm pin; the failure names the identity as written (capped, escaped).
+
     Parameters:
         packages (list[Any]): raw `packages` array from `settings.json`.
 
     Returns:
-        list[str]: exact ids of owned `npm:@nredd/*` entries (a range yields an id without
-            snapshot evidence, which later fails).
+        list[str]: exact ids of owned npm entries (a range yields an id without snapshot
+            evidence, which later fails).
 
     Raises:
-        _Finding: an owned entry (npm or retired git identity) has no exact version pin.
+        _Finding: an owned entry is not an exact-version npm pin.
     """
     ids: list[str] = []
     for entry in packages:
         source = entry_source(entry)
-        if source is None:
-            continue
-        identity = source_identity(source)
-        if not (identity.startswith(OWNED_NPM_PREFIX) or identity in RETIRED_SOURCE_IDENTITIES):
+        if source is None or not is_owned_source(source):
             continue
         match = NPM_PIN.fullmatch(source)
-        if match is None or not match.group(1).startswith("@nredd/"):
-            raise _Finding(f"owned package '{identity}' is not pinned to an exact snapshot version")
+        if match is None or not match.group(1).startswith(OWNED_NPM_SCOPE):
+            identity = ascii(source_identity(source)[:IDENTITY_DISPLAY_LIMIT])
+            raise _Finding(f"owned package {identity} is not pinned to an exact snapshot version")
         ids.append(f"{match.group(1)}@{match.group(2)}")
     return ids
 
@@ -245,6 +243,12 @@ def check_owned_integrity(
         if not selected_ids:
             return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
 
+        evidence = {item["package"]: item["integrity"] for item in stack_summary["owned_packages"]}
+        for package_id in selected_ids:
+            _require(
+                package_id in evidence, f"selected owned package '{package_id}' has no snapshot evidence"
+            )
+
         lock_path = agent_dir / "npm" / "node_modules" / ".package-lock.json"
         if not lock_path.is_file():
             return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
@@ -252,7 +256,6 @@ def check_owned_integrity(
         lock_entries = lock_doc.get("packages")
         if not isinstance(lock_entries, dict):
             raise _Finding("npm hidden lockfile has no `packages` object")
-        evidence = {item["package"]: item["integrity"] for item in stack_summary["owned_packages"]}
         unavailable = _verify_owned_entries(selected_ids, lock_entries, evidence)
     except _Finding as exc:
         return CheckResult(OWNED_INTEGRITY, "fail", str(exc))

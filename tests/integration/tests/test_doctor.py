@@ -522,17 +522,23 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     assert check_model_tiers(agent, {}, other).verified == 1
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        "npm:@nredd/pi-preset",
-        {"source": "npm:@nredd/pi-preset"},
-        "git:github.com/nredd/pi-subagents@v0.1.0",
-        {"source": "git:github.com/nredd/rpiv-todo", "skills": []},
-    ],
-)
+OWNED_SPELLINGS: list[Any] = [
+    "npm:@nredd/pi-preset",
+    {"source": "npm:@nredd/pi-preset"},
+    "git:github.com/nredd/pi-subagents@v0.1.0",
+    {"source": "git:github.com/nredd/rpiv-todo", "skills": []},
+    "git:github.com/nredd/pi-subagents.git@v0.1.0",
+    "https://github.com/nredd/pi-subagents@v0.1.0",
+    "git:github.com/NREDD/rpiv-todo@v1",
+    "git:github.com/nredd/pi-subscription-router@v1.0.0",
+    "npm:@NREDD/pi-preset@1.0.0",
+    {"source": "https://github.com/Nredd/x.git", "extensions": []},
+]
+
+
+@pytest.mark.parametrize("extra", OWNED_SPELLINGS)
 def test_strict_fails_owned_entry_without_snapshot_pin(tmp_path: Path, extra: Any) -> None:
-    """An unversioned or retired owned entry fails, even next to a verified pinned one."""
+    """Any spelling mentioning `nredd` is owned and must be a snapshot-backed npm pin."""
     agent, pin_path, schema, env = _strict_agent(tmp_path)
     write_json(
         agent / "settings.json",
@@ -540,10 +546,47 @@ def test_strict_fails_owned_entry_without_snapshot_pin(tmp_path: Path, extra: An
     )
     kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
     for strict in (False, True):
-        result = {item.name: item for item in run_doctor(agent, strict=strict, **kwargs)}["owned-integrity"]
+        results = {item.name: item for item in run_doctor(agent, strict=strict, **kwargs)}
+        result = results["owned-integrity"]
         assert result.status == "fail"
         assert "not pinned to an exact snapshot version" in result.reason
-        assert "pi-" in result.reason or "rpiv-todo" in result.reason
+
+
+def test_owned_entry_identity_in_failure_is_capped_and_escaped(tmp_path: Path) -> None:
+    """The failure names the identity as written, capped and escaped, never more."""
+    long_name = "npm:@nredd/" + "x" * 500 + "\n-injected"
+    result = check_owned_integrity(tmp_path, {"packages": [long_name]}, {"owned_packages": []})
+    assert result.status == "fail"
+    assert len(result.reason) < 200
+    assert "\n" not in result.reason
+    assert "-injected" not in result.reason
+
+
+def test_non_owned_lookalike_is_ignored(tmp_path: Path) -> None:
+    """Entries that do not mention `nredd` are never owned, next to a verified owned package."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@acme/x", "npm:@acme/y@1.0.0"]},
+    )
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results)["owned-integrity"] == "pass"
+
+
+def test_missing_lockfile_still_checks_snapshot_evidence(tmp_path: Path) -> None:
+    """An owned id absent from the snapshot fails even without an npm lockfile; present ids only warn."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    _no_lockfile(agent)
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+    assert _statuses(run_doctor(agent, **kwargs))["owned-integrity"] == "warn"
+
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@nredd/pi-unknown@1.0.0"]},
+    )
+    result = {item.name: item for item in run_doctor(agent, **kwargs)}["owned-integrity"]
+    assert result.status == "fail"
+    assert "no snapshot evidence" in result.reason
 
 
 def test_owned_integrity_only_retired_entries_is_not_reported_as_unselected(tmp_path: Path) -> None:
