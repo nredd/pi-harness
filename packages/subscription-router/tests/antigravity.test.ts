@@ -479,11 +479,7 @@ describe("antigravity balanced routing", () => {
 			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
 			expect(tracker.active()).toEqual([]);
 			if (source === "confirmed") expect(usage.peek(GEMINI.provider)).toBeUndefined();
-			else
-				expect(usage.peek(GEMINI.provider)).toMatchObject({
-					status: "stale",
-					message: expect.stringContaining("diverged"),
-				});
+			else expect(usage.peek(GEMINI.provider)?.status).toBe(source === "stale" ? "stale" : "available");
 			expect(usage.needsRevalidation(GEMINI.provider)).toBe(source !== "confirmed");
 			const before = reads;
 			const revalidated = await usage.get(ctx, GEMINI.provider);

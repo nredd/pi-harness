@@ -93,6 +93,24 @@ it("lifts a confirmed mark once its anchor diverges, and a rollback cannot reviv
 	});
 });
 
+it("retains an unrelated fresh no-reset block when another reset diverges", async () => {
+	let wall = T0;
+	const usage = new UsageService({
+		fetch: async () =>
+			Response.json({
+				five_hour: { utilization: 20, resets_at: new Date(RESET).toISOString() },
+				seven_day: { utilization: 100, resets_at: null },
+			}),
+		now: () => wall,
+		monotonicNow: () => 0,
+		getAccessToken: async () => "synthetic",
+	});
+	await usage.get(ctx, SONNET.provider);
+	wall += MINUTE;
+	expect(usage.needsRevalidation(SONNET.provider)).toBe(true);
+	expect(usage.decisionFor(SONNET)).toMatchObject({ block: true, window: "seven_day" });
+});
+
 it("revalidates a diverged cached reading on the next read instead of reusing it", async () => {
 	const { clocks, usage, snapshot, suspend } = await setup();
 	expect(await usage.get(ctx, SONNET.provider)).toBe(snapshot);

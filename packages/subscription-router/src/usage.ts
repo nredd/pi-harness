@@ -463,9 +463,7 @@ export class UsageService {
 		const now = this.transport.now();
 		if (!((cached[READING_FRESHNESS] as ResetDeadline)(now) > now))
 			return this.withStale(cached, provider, now, "Cached usage data is stale.");
-		return this.diverged(cached, now)
-			? this.withStale(cached, provider, now, "Cached reset diverged from elapsed time; the next read revalidates it.")
-			: cached;
+		return cached;
 	}
 
 	/** Whether `provider`'s cached reading holds a diverged reset anchor, so admission must read it again. */

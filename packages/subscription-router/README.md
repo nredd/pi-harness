@@ -270,15 +270,16 @@ cached usage already shows its window exhausted, or when it has no credentials. 
 usage fails open, except stale data whose known reset is still ahead. Each fresh read anchors
 accepted reset timestamps to monotonic time. Cached reads (including after failed refreshes)
 and confirmed blocks advertise the remaining wait in the current wall clock without rewriting
-the provider timestamp. A wall-clock step forward within 200 ms can shorten that wait; stepping
-back cannot extend or revive it.
+the provider timestamp. A forward wall-clock step can shorten that wait while the elapsed-time
+difference remains within 200 ms plus 0.1% of elapsed time; stepping back cannot extend or revive it.
 
 An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
 time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
 unverified reset is not evidence, so every admission path fails open on it until a new read
 revalidates it: cached eligibility ignores that window, a confirmed block lifts (a later rollback
-cannot revive it), and confirmation records nothing. `get` and `peek` stop serving the reading as
-available, and the `router:rpc:admit` RPC reads the provider again before deciding, even without
+cannot revive it), and confirmation records nothing. `get` stops reusing the reading, while `peek`
+retains its independent freshness status so unrelated fresh no-reset windows still block. The
+`router:rpc:admit` RPC reads the provider again before deciding, even without
 `refresh`, so a still-exhausted window blocks again on a fresh anchor
 ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 
@@ -296,7 +297,9 @@ Limits:
   and `process.hrtime()` are not verified suspend-inclusive on macOS. Known resets detect this through
   divergence (above) and fail open; route-path admission without the RPC revalidates only through the
   background warm-up or a confirmed failure. A suspend shorter than the drift allowance (0.1% of
-  elapsed time) goes unnoticed and can block that long past real expiry.
+  elapsed time) goes unnoticed and can block that long past real expiry. A wall rollback followed by
+  an equal unobserved suspend also cancels in the net comparison, so a known reset can remain blocked
+  past real expiry; no suspend-inclusive elapsed clock or resume event is verified here.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
