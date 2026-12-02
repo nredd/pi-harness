@@ -203,6 +203,7 @@ const ZERO_UNCOVERED_FILES = [
 	"src/platform/macos/helper-path.mjs",
 	"src/platform/macos/helper.ts",
 	"src/platform/macos/permissions.ts",
+	"src/platform/reply-lost.ts",
 	"src/platform/windows/backend.ts",
 	"src/platform/windows/helper.ts",
 	"src/root-selection.ts",

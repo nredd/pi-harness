@@ -5,6 +5,7 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { replyLost } from "../reply-lost.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
@@ -21,15 +22,6 @@ interface Pending<T> {
 	reject(error: Error): void;
 	timer: NodeJS.Timeout;
 	child: ChildProcessWithoutNullStreams;
-}
-
-/**
- * A request already written whose reply will never be read: aborted or orphaned by a helper exit. The helper may have
- * executed it, or part of it, so callers must treat its effect as unknown, never replay it. The original error stays
- * reachable as `cause`.
- */
-function replyLost(error: Error): Error & { code: string } {
-	return Object.assign(new Error(error.message, { cause: error }), { code: "reply_lost" });
 }
 
 function throwIfAborted(signal?: AbortSignal): void {
@@ -235,10 +227,7 @@ export class WindowsHelperClient {
 			// is unknown: `reply_lost`. `act_ui` then stops that step as `unknown` and advises against replaying it;
 			// that is guidance to the caller, not enforcement.
 			const timer = setTimeout(
-				() =>
-					fail(
-						Object.assign(new Error(`Helper command '${cmd}' timed out after ${timeoutMs}ms.`), { code: "reply_lost" }),
-					),
+				() => fail(replyLost(new Error(`Helper command '${cmd}' timed out after ${timeoutMs}ms.`))),
 				timeoutMs,
 			);
 			this.pending.set(id, {

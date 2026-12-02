@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPlatformArchitecture } from "../architecture.ts";
+import { replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -133,15 +134,6 @@ async function runProcess(
 
 const RESTART_HINT = "Restart Pi to use the installed helper.";
 const SESSION_CLOSED_MESSAGE = "Linux helper closed because the Pi session ended.";
-
-/**
- * A request already written whose reply will never be read: timed out, aborted or orphaned by a helper exit.
- * The helper may have executed it, or part of it, so callers must treat its effect as unknown, never replay it.
- */
-function replyLost(error: unknown): Error & { code: string } {
-	const message = error instanceof Error ? error.message : String(error);
-	return Object.assign(new Error(message, { cause: error }), { code: "reply_lost" });
-}
 
 /** The `cause.code` of a reply lost to the client's own deadline, as opposed to an abort or a helper exit. */
 const DEADLINE_EXCEEDED = "deadline_exceeded";

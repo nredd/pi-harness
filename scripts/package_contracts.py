@@ -780,6 +780,7 @@ COMPUTER_USE_CONTRACT = PackageContract(
         "src/platform/macos/helper-path.mjs",
         "src/platform/macos/helper.ts",
         "src/platform/macos/permissions.ts",
+        "src/platform/reply-lost.ts",
         "src/platform/types.ts",
         "src/platform/windows/backend.ts",
         "src/platform/windows/helper.ts",

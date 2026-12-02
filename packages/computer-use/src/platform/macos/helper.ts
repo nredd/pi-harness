@@ -7,6 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { toBoolean, toFiniteNumber, toOptionalString } from "../coerce.ts";
+import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 import { MACOS_HELPER_BUILD_PATTERN, macosHelperBuild } from "./helper-build.mjs";
 import { resolveMacosHelperAppPath } from "./helper-path.mjs";
@@ -161,15 +162,6 @@ export class HelperTransportError extends Error {
 		this.name = "HelperTransportError";
 		this.code = code;
 	}
-}
-
-/**
- * A command line already written whose reply will never be read: timed out, aborted or orphaned by a disconnect.
- * The helper may have executed it, so callers must treat its effect as unknown, never replay it. The original error
- * stays reachable as `cause` (`helper_timeout`, `helper_disconnected`).
- */
-function replyLost(error: Error): HelperTransportError {
-	return Object.assign(new HelperTransportError(error.message, "reply_lost"), { cause: error });
 }
 
 export class HelperCommandError extends Error {
@@ -505,8 +497,15 @@ export class MacosHelperClient {
 			let connected = false;
 			// Whether the command line itself, not the build probe, was written; only then is delivery unknown.
 			let written = false;
+			// A write that failed outright proves the command was not delivered.
+			let writeFailed = false;
 			// `diagnostics` is read-only and `probeResident` retries it on `helper_timeout`: it never reads as lost.
-			const lostAfterWrite = (error: Error): Error => (written && cmd !== "diagnostics" ? replyLost(error) : error);
+			const delivers = cmd !== "diagnostics";
+			// The original error stays reachable as `cause` (`helper_timeout`, `helper_disconnected`, `helper_malformed`).
+			const lostAfterWrite = (error: Error): Error =>
+				written && delivers && !writeFailed
+					? replyLost(error, (message) => new HelperTransportError(message, REPLY_LOST))
+					: error;
 			// First outcome wins: the `close` that follows a reply, timeout, abort or error must not settle again.
 			// Socket listeners die with the socket; the timer and the abort listener are released here.
 			const settle = (finish: () => void) => {
@@ -538,7 +537,9 @@ export class MacosHelperClient {
 			const sendCommand = () => {
 				const line = `${JSON.stringify({ id, cmd, ...args, keyboardDeadlineUptimeMs })}\n`;
 				written = true;
-				socket.write(line);
+				socket.write(line, (error) => {
+					if (error) writeFailed = true;
+				});
 			};
 			const onConnect = (managedAtConnect: boolean) => {
 				connected = true;
@@ -590,14 +591,15 @@ export class MacosHelperClient {
 								),
 							);
 					} catch (error) {
-						reject(error);
+						// Only `parseReply`'s transport errors can throw here.
+						reject(lostAfterWrite(error as Error));
 					}
 				});
 			};
 			const onError = (error: NodeJS.ErrnoException) =>
 				settle(() => {
 					const absent = !connected && NO_LISTENER_CODES.has(error.code);
-					reject(new HelperTransportError(error.message, absent ? "helper_not_listening" : undefined));
+					reject(lostAfterWrite(new HelperTransportError(error.message, absent ? "helper_not_listening" : undefined)));
 				});
 			// The helper crashed or dropped the socket before a full reply line: fail now, not at the timeout.
 			const onDisconnect = () =>

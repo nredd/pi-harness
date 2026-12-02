@@ -401,7 +401,7 @@ describe("Windows helper client", () => {
 		await assert.rejects(client.command("diagnostics"), (error) => error.code === "ERR_STREAM_DESTROYED");
 	});
 
-	test("#725: a child exiting with a command in flight rejects at once with helper_disconnected", async () => {
+	test("#725: a child exiting with a command in flight rejects at once as reply_lost caused by helper_disconnected", async () => {
 		install();
 		const engine = envelope("Windows", { crash: silent() });
 		const { client, children } = await windows({ helper: (list) => realisticChild(list, { engine }) });

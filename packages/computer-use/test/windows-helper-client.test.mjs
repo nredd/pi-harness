@@ -181,7 +181,7 @@ describe("Windows helper abort before the write (#1379)", () => {
 });
 
 describe("Windows helper client disconnects (#725)", () => {
-	test("a helper that exits mid-command rejects at once with helper_disconnected", async () => {
+	test("a helper that exits mid-command rejects at once as reply_lost caused by helper_disconnected", async () => {
 		const { client } = await clientFor({ crash: drop() });
 		const timeoutMs = 30_000;
 		const started = Date.now();
