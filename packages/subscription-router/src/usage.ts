@@ -401,19 +401,19 @@ export class UsageService {
 		}
 		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore, options.boundary);
 		const failed = () => errorSnapshot(provider, "error", now, "Usage request failed.");
-		const snapshot = await waitForCaller(refresh.read, options.signal, failed, () => {
-			// The one outer deadline owns fallback selection. Inner waits must not
-			// race it with separate timers or extend it for each newer owner.
+		const eligible = (candidate: UsageSnapshot | undefined): candidate is UsageSnapshot =>
+			candidate !== undefined &&
+			candidate.status === "available" &&
+			isFreshReading(candidate, this.transport.now()) &&
+			(this.readOrder.get(candidate) as number) >= refresh.order &&
+			(options.boundary
+				? this.followsBoundary(candidate, options.boundary)
+				: options.notBefore === undefined || candidate.retrievedAt >= options.notBefore);
+		const select = () => {
 			let fallback: UsageSnapshot | undefined;
 			const consider = (candidate: UsageSnapshot | undefined) => {
 				if (
-					candidate &&
-					isFreshReading(candidate, this.transport.now()) &&
-					// `refresh` follows the caller's boundary, so every read initiated since does too.
-					(options.boundary !== undefined ||
-						refresh.startedAt >= (options.notBefore ?? refresh.startedAt) ||
-						candidate.retrievedAt >= (options.notBefore as number)) &&
-					(this.readOrder.get(candidate) as number) >= refresh.order &&
+					eligible(candidate) &&
 					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
 				)
 					fallback = candidate;
@@ -421,7 +421,8 @@ export class UsageService {
 			for (let entry: UsageRead | undefined = refresh; entry; entry = entry.newer) consider(entry.snapshot);
 			consider(this.cache.get(provider));
 			return fallback;
-		});
+		};
+		const snapshot = await waitForCaller(refresh.read, options.signal, failed, select);
 		if (!options.signal?.aborted && collector.signal.aborted) {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
@@ -447,6 +448,10 @@ export class UsageService {
 				options.signal?.aborted ? "Usage request was cancelled." : "Usage request timed out.",
 			);
 		}
+		const selected = select();
+		if (selected) return this.observed(selected);
+		if (snapshot.status === "available" && isFreshReading(snapshot, this.transport.now()) && !eligible(snapshot))
+			return failed();
 		return this.observed(snapshot);
 	}
 
@@ -675,9 +680,7 @@ export class UsageService {
 					const freshEnough = (snapshot: UsageSnapshot | undefined): snapshot is UsageSnapshot =>
 						snapshot !== undefined &&
 						isFreshReading(snapshot, this.transport.now()) &&
-						(this.readOrder.get(snapshot) as number) >= order &&
-						// This read follows `boundary`, so every read initiated since does too.
-						(boundary !== undefined || now >= (notBefore ?? now) || snapshot.retrievedAt >= (notBefore as number));
+						(this.readOrder.get(snapshot) as number) >= order;
 					if (freshEnough(latest)) return latest;
 					// This caller can use its exact live result, but must not overwrite
 					// the newer owner's cache or clear the newer failure's backoff.

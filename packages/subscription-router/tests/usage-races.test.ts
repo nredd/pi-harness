@@ -17,7 +17,111 @@ const failureAt = (failedAt: number, boundary: FailureBoundary): FailureContext 
 	boundary,
 });
 
+async function overlappingRollback<T>(
+	confirm: (service: UsageService, failedAt: number) => Promise<T>,
+	assertFirst: (result: T) => void,
+	assertRest: (results: T[]) => void,
+): Promise<void> {
+	vi.useFakeTimers();
+	let wall = T0;
+	let elapsed = 0;
+	const pending: ((response: Response) => void)[] = [];
+	try {
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "synthetic",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const first = confirm(service, T0 - 120_000);
+		await vi.advanceTimersByTimeAsync(0);
+		wall = T0 - 60_000;
+		elapsed = 1_000;
+		const second = confirm(service, wall);
+		await vi.advanceTimersByTimeAsync(0);
+		wall += 2_000;
+		elapsed += 2_000;
+		const third = confirm(service, wall);
+		await vi.advanceTimersByTimeAsync(0);
+		expect(pending).toHaveLength(3);
+		pending[0]?.(body(100));
+		await vi.advanceTimersByTimeAsync(1_000);
+		wall += 1_000;
+		elapsed += 1_000;
+		pending[1]?.(body(10));
+		await vi.advanceTimersByTimeAsync(19_000);
+		wall += 19_000;
+		elapsed += 19_000;
+		assertFirst(await first);
+		pending[2]?.(body(20));
+		assertRest(await Promise.all([second, third]));
+	} finally {
+		vi.useRealTimers();
+	}
+}
+
 describe("usage read ownership", () => {
+	it("returns an error when both superseded and successor reads fail", async () => {
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => T0,
+			getAccessToken: async () => "synthetic",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const first = service.get(ctx, "anthropic");
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		const second = service.get(ctx, "anthropic", { boundary: service.failureBoundary() });
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		pending[1]?.(new Response(null, { status: 500 }));
+		await second;
+		pending[0]?.(new Response(null, { status: 500 }));
+		expect((await first).status).toBe("error");
+	});
+	it("a bounded joiner keeps its own eligible read when a successor fails", async () => {
+		const wall = T0;
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => 0,
+			getAccessToken: async () => "synthetic",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const boundary = service.failureBoundary();
+		const first = service.get(ctx, "anthropic", { fresh: true, notBefore: T0 + 1000 });
+		const joined = service.get(ctx, "anthropic", { fresh: true, boundary });
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		const successor = service.get(ctx, "anthropic", { fresh: true, boundary: service.failureBoundary() });
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		pending[0]?.(body(100));
+		pending[1]?.(new Response(null, { status: 500 }));
+		expect((await joined).windows[0]?.usedPercent).toBe(100);
+		await Promise.all([first, successor]);
+	});
+
+	it("a timestamp-only timeout rejects a successor below its explicit floor", async () => {
+		vi.useFakeTimers();
+		try {
+			let wall = T0;
+			const pending: ((response: Response) => void)[] = [];
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => 0,
+				getAccessToken: async () => "synthetic",
+				fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+			});
+			const first = service.get(ctx, "anthropic", { fresh: true, notBefore: T0 });
+			await vi.advanceTimersByTimeAsync(0);
+			wall -= 60_000;
+			const successor = service.get(ctx, "anthropic", { fresh: true, boundary: service.failureBoundary() });
+			await vi.advanceTimersByTimeAsync(0);
+			pending[1]?.(body(100));
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect((await first).status).not.toBe("available");
+			await successor;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it("a cache read before a post-rollback failure boundary is not reused", async () => {
 		let wall = T0;
 		let calls = 0;
@@ -194,84 +298,19 @@ describe("usage read ownership", () => {
 	});
 
 	it("rollback between overlapping confirmations with failure boundaries", async () => {
-		vi.useFakeTimers();
-		let wall = T0;
-		let elapsed = 0;
-		const pending: ((response: Response) => void)[] = [];
-		try {
-			const service = new UsageService({
-				now: () => wall,
-				monotonicNow: () => elapsed,
-				getAccessToken: async () => "synthetic",
-				fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
-			});
-			const confirm = (failedAt: number) =>
-				readEvidence(reader(service)).decide(failureAt(failedAt, service.failureBoundary()));
-			const first = confirm(T0 - 120_000);
-			await vi.advanceTimersByTimeAsync(0);
-			wall = T0 - 60_000;
-			elapsed = 1_000;
-			const second = confirm(wall);
-			await vi.advanceTimersByTimeAsync(0);
-			wall += 2_000;
-			elapsed += 2_000;
-			const third = confirm(wall);
-			await vi.advanceTimersByTimeAsync(0);
-			expect(pending).toHaveLength(3);
-			pending[0]?.(body(100));
-			await vi.advanceTimersByTimeAsync(1_000);
-			wall += 1_000;
-			elapsed += 1_000;
-			pending[1]?.(body(10));
-			await vi.advanceTimersByTimeAsync(19_000);
-			wall += 19_000;
-			elapsed += 19_000;
-			// R1's 100% must not confirm: R2 was initiated later and completed with room.
-			expect(await first).toEqual({ kind: "clear" });
-			pending[2]?.(body(20));
-			expect(await Promise.all([second, third])).toEqual([{ kind: "clear" }, { kind: "clear" }]);
-		} finally {
-			vi.useRealTimers();
-		}
+		await overlappingRollback(
+			(service, failedAt) => readEvidence(reader(service)).decide(failureAt(failedAt, service.failureBoundary())),
+			(result) => expect(result).toEqual({ kind: "clear" }),
+			(results) => expect(results).toEqual([{ kind: "clear" }, { kind: "clear" }]),
+		);
 	});
 
 	it("rollback between overlapping confirmations", async () => {
-		vi.useFakeTimers();
-		let wall = T0;
-		let elapsed = 0;
-		const pending: ((response: Response) => void)[] = [];
-		try {
-			const service = new UsageService({
-				now: () => wall,
-				monotonicNow: () => elapsed,
-				getAccessToken: async () => "synthetic",
-				fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
-			});
-			const first = service.get(ctx, "anthropic", { fresh: true, notBefore: T0 - 120_000 });
-			await vi.advanceTimersByTimeAsync(0);
-			wall = T0 - 60_000;
-			elapsed = 1_000;
-			const second = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
-			await vi.advanceTimersByTimeAsync(0);
-			wall += 2_000;
-			elapsed += 2_000;
-			const third = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
-			await vi.advanceTimersByTimeAsync(0);
-			expect(pending).toHaveLength(3);
-			pending[0]?.(body(100));
-			await vi.advanceTimersByTimeAsync(1_000);
-			wall += 1_000;
-			elapsed += 1_000;
-			pending[1]?.(body(10));
-			await vi.advanceTimersByTimeAsync(19_000);
-			wall += 19_000;
-			elapsed += 19_000;
-			expect((await first).windows[0]?.usedPercent).toBe(10);
-			pending[2]?.(body(20));
-			await Promise.all([second, third]);
-		} finally {
-			vi.useRealTimers();
-		}
+		await overlappingRollback(
+			(service, notBefore) => service.get(ctx, "anthropic", { fresh: true, notBefore }),
+			(result) => expect(result.windows[0]?.usedPercent).toBe(10),
+			() => {},
+		);
 	});
 	it("pre-failure cache is not timeout evidence", async () => {
 		vi.useFakeTimers();

@@ -280,10 +280,13 @@ Limits:
   in-flight sharing, timeout fallback, post-invalidation substitution and final read acceptance then credit
   only reads initiated after that boundary, regardless of wall-clock steps (rollback, or back and forward
   around the failure). A read that started between the provider failure and its observation is not credited:
-  that costs an extra read, never a false confirmation. Wall timestamps remain for display and provenance.
+  that costs an extra read, never a false confirmation. Repeated confirmations of the same message share
+  its boundary; injected usage services without boundary support cannot confirm failures. Wall timestamps
+  remain for display and provenance.
 - Direct `UsageService.get` callers that pass only `notBefore` keep the wall check: a cached or in-flight read
   counts only if the wall clock advanced at least as far as the monotonic clock since it began (200 ms slack).
   That catches a net single-direction rollback but not opposing wall steps or a rollback within the slack.
+  Timeout and superseded-read fallback check each candidate against the caller's own explicit floor.
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
