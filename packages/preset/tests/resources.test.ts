@@ -741,6 +741,13 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+test("valid corrective evidence can authorize a fix but never admission", () => {
+	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	assert.ok(admission.includes("Incomplete or invalid round evidence blocks both patching and admission"));
+	assert.ok(admission.includes("A valid corrective round blocks admission only"));
+	assert.ok(!admission.includes("stale, corrective-only"));
+});
+
 test("parent critic runs before findings are adjudicated or admission is tested", () => {
 	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
 	const critic = admission.indexOf("Run or reuse the parent critic regardless of findings in valid axis reports");
