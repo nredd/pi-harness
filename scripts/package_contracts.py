@@ -523,6 +523,8 @@ CONTRACTS = (
             "src/titles/aliases.ts",
             "src/titles/index.ts",
             "src/titles/logic.ts",
+            "src/watchdog/index.ts",
+            "src/watchdog/state.ts",
         ),
         required=(
             "LICENSE",
@@ -607,7 +609,7 @@ CONTRACTS = (
 PRESET_CONTRACT = PackageContract(
     name="@nredd/pi-preset",
     directory="preset",
-    resource_directories=("agents", "licenses", "settings", "skills", "themes"),
+    resource_directories=("agents", "licenses", "prompts", "settings", "skills", "themes"),
     packed_files=(
         "CHANGELOG.md",
         "LICENSE",
@@ -619,9 +621,11 @@ PRESET_CONTRACT = PackageContract(
         "agents/critic.md",
         "agents/debugger.md",
         "agents/general-purpose.md",
+        "agents/orchestrator.md",
         "agents/principal-investigator.md",
         "agents/researcher.md",
         "agents/verifier.md",
+        "prompts/orchestrator.md",
         "src/index.ts",
         "src/footer-cache.ts",
         "src/footer-quota.ts",
@@ -630,6 +634,7 @@ PRESET_CONTRACT = PackageContract(
         "licenses/MIT-enkia-tokyo-night-vscode-theme.txt",
         "settings/personal-defaults.json",
         "skills/code-review/SKILL.md",
+        "skills/code-review/evidence.mjs",
         "skills/coding-like-redd/SKILL.md",
         "skills/get-it-merged/SKILL.md",
         "skills/ship-issue/SKILL.md",
@@ -643,6 +648,9 @@ PRESET_CONTRACT = PackageContract(
         "README.md",
         "package.json",
         "agents/code-reviewer.md",
+        "agents/orchestrator.md",
+        "prompts/orchestrator.md",
+        "skills/code-review/evidence.mjs",
         "skills/ship-issue/sweep_guard.py",
         "src/index.ts",
         "licenses/Apache-2.0-tokyonight.nvim.txt",
@@ -654,10 +662,12 @@ PRESET_CONTRACT = PackageContract(
     allowed=(
         re.compile(r"^(LICENSE|NOTICE\.md|README\.md|CHANGELOG\.md|package\.json)$"),
         re.compile(r"^agents/[a-z-]+\.md$"),
+        re.compile(r"^prompts/[a-z-]+\.md$"),
         re.compile(r"^src/[a-z-]+\.ts$"),
         re.compile(r"^licenses/[A-Za-z0-9.-]+\.txt$"),
         re.compile(r"^settings/[a-z-]+\.json$"),
         re.compile(r"^skills/[a-z-]+/SKILL\.md$"),
+        re.compile(r"^skills/code-review/evidence\.mjs$"),
         re.compile(r"^skills/ship-issue/sweep_guard\.py$"),
         re.compile(r"^themes/[a-z-]+\.json$"),
     ),
@@ -695,8 +705,9 @@ COMPUTER_USE_CONTRACT = PackageContract(
         "native/linux/bridge-rs/src/tests.rs",
         "native/linux/bridge-rs/src/wayland.rs",
         "native/linux/bridge-rs/src/x11.rs",
+        "native/linux/bridge-rs/src/x11/release_journal.rs",
     ),
-    # macOS ships prebuilts; Linux ships only the locked Rust source (`Cargo.toml`, `Cargo.lock`, `src/*.rs`,
+    # macOS ships prebuilts; Linux ships only the locked Rust source (`Cargo.toml`, `Cargo.lock`, `src/`,
     # no `target/` or `tests/`) that `setup-helper.mjs` builds on opt-in. No `prebuilt/linux` or
     # `prebuilt/windows` pattern exists and no Windows crate or doc is packed. The
     # `src/platform` pattern is source the TypeScript backends reference. `scenario_computer_use`
@@ -711,7 +722,9 @@ COMPUTER_USE_CONTRACT = PackageContract(
         re.compile(
             r"^native/macos/(?:bridge|activity_glow|agent_cursor|agent_cursor_motion|helper_entry)\.swift$"
         ),
-        re.compile(r"^native/linux/bridge-rs/(?:Cargo\.(?:toml|lock)|src/[a-z0-9_]+\.rs)$"),
+        re.compile(
+            r"^native/linux/bridge-rs/(?:Cargo\.(?:toml|lock)|src/(?:[a-z0-9_]+|x11/release_journal)\.rs)$"
+        ),
         re.compile(r"^prebuilt/macos/(?:arm64|x64)/bridge$"),
     ),
     exposes_tools=frozenset(
@@ -748,6 +761,7 @@ COMPUTER_USE_CONTRACT = PackageContract(
         "native/linux/bridge-rs/src/tests.rs",
         "native/linux/bridge-rs/src/wayland.rs",
         "native/linux/bridge-rs/src/x11.rs",
+        "native/linux/bridge-rs/src/x11/release_journal.rs",
         "native/macos/activity_glow.swift",
         "native/macos/agent_cursor.swift",
         "native/macos/agent_cursor_motion.swift",

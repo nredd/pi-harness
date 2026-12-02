@@ -894,6 +894,36 @@ describe("Linux helper client", () => {
 		assert.equal(setups.length, 1);
 	});
 
+	test.each([false, true])(
+		"rejects a helper without release-journal before physical input, respawn=%s",
+		async (respawn) => {
+			install();
+			const fresh = linuxEngine({ look: ok("fresh") });
+			const stale = linuxEngine({
+				diagnostics: ok({
+					protocolVersion: 11,
+					architectureVersion: 1,
+					invariants: REQUIRED_INVARIANTS,
+					features: ["snapshot-deadline"],
+				}),
+				act: ok({ outcome: "worked" }),
+			});
+			const { client, children } = await linux({
+				setup: { exitCode: 1 },
+				helper: (list) => realisticChild(list, { engine: respawn && list.length === 0 ? fresh : stale }),
+			});
+			if (respawn) {
+				await client.command("look");
+				children[0].exit(0);
+			}
+			await assert.rejects(client.command("act", {}), /release-journal/);
+			assert.deepEqual(
+				stale.requests.map(({ cmd }) => cmd),
+				["diagnostics"],
+			);
+		},
+	);
+
 	test("a checked helper that vanishes is reinstalled; concurrent installs share the setup", async () => {
 		const engine = linuxEngine({ look: ok(1) });
 		const { client, spawn } = await linux({ setup: installing, helper: (list) => realisticChild(list, { engine }) });

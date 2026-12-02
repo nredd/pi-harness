@@ -22,12 +22,16 @@ import {
 import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
-	"code-reviewer": { required: [...READS, ...GIT_READS, ...GH_CONTEXT], forbidden: [...MUTATIONS, ...WEB, GH_DIFF] },
+	"code-reviewer": {
+		required: ["read"],
+		forbidden: [...GIT_READS, ...GH_CONTEXT, GH_DIFF, "grep", "find", ...MUTATIONS, ...WEB],
+	},
 	architect: { required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB], forbidden: MUTATIONS },
 	critic: {
 		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "py_test", "cargo_test"],
 		forbidden: [...MUTATIONS, GH_DIFF],
 	},
+	orchestrator: { required: [...READS, "ls"], forbidden: [...GIT_READS, ...MUTATIONS, ...WEB] },
 	"principal-investigator": {
 		required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB, "py_test", "cargo_test"],
 		forbidden: MUTATIONS,

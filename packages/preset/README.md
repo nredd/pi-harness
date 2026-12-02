@@ -37,7 +37,7 @@ preset version containing that entry. Do not apply the new filter to published `
 
 **If pi-subagents is installed**, also set `"packageAgents": false` in `subagents.json` when
 agents remain locally managed. Its package-agent discovery is separate from Pi's four resource
-filters and otherwise still discovers this package's eight agents. This disables *all* packaged
+filters and otherwise still discovers this package's nine agents. This disables *all* packaged
 agents, not local/global/project agents. If you need other packaged agents, use pi-subagents'
 `packageAgents` allowlist naming only those packages, excluding `pi-preset`. Do not claim that
 `skills: []` or `extensions` alone filters agents. Local agent precedence is not an exclusion.
@@ -214,9 +214,10 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
 ## Contents
 
 - `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
-  `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
+  `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
-- `skills/`: `code-review`, `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
+- `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
+- `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python/Rust conventions of the
   author) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
@@ -249,7 +250,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
 
 - Skills `codebase-design` (agent `architect`) and `diagnosing-bugs` (agent `debugger`), from
   `mattpocock/skills` (MIT) at the pinned revision. The package never ships them
-- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `code-reviewer`, `critic`,
+- Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
   `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `principal-investigator` and `researcher`
 - `code-review` mentions `/setup-matt-pocock-skills` and `docs/agents/issue-tracker.md`, both
@@ -297,12 +298,10 @@ tokens, bound their output and never retry or poll, so the shared REST rate limi
 | --- | --- | --- |
 | `researcher`, `architect`, `principal-investigator` | all eight | yes |
 | `critic` | all but `gh_pr_diff` | yes |
-| `code-reviewer` | all but `gh_pr_diff` | no |
+| `code-reviewer` | none | no |
 
-`critic` and `code-reviewer` get `gh_*` for issue, PR, checks and run context, and `code-reviewer` gets no web.
-The pinned evidence bundle remains the source for the diff under review. That rule is enforced by their
-prompts only: `gh_pr_diff` is withheld as a nudge, but `gh_api` (e.g. `repos/O/R/pulls/N/files`, `compare/...`)
-and `gh_pr_view {files: true}` can still return a live diff, and no path blocking exists. `verifier`, `debugger`
+`code-reviewer` stays bundle-only by design: it is isolated with only `read`, so live GitHub data cannot escape the pinned evidence binding. The owner can reverse this choice.
+`critic` gets `gh_*` for issue, PR, checks and run context. The pinned evidence bundle remains the source for the diff under review. For `critic` this rule is enforced by prompt only: `gh_pr_diff` is withheld as a nudge, but `gh_api` (e.g. `repos/O/R/pulls/N/files`, `compare/...`) and `gh_pr_view {files: true}` can still return a live diff, and no path blocking exists. `verifier`, `debugger`
 and `general-purpose` are unchanged. Whether a parent loadout defers them follows the deployment's deferred-tools policy; a subagent's
 `tools:` list names them directly.
 
@@ -320,7 +319,7 @@ Agents carry no `model:`; skills name tiers only. Bind tiers in your own `subage
 dispatch. The same tier rules apply: a parked tier waits, never substitutes. The binding itself is
 profile config, not preset content.
 
-`tests/resources.test.ts` parses `agents/` and `skills/` (frontmatter, fenced YAML/JSON, `key: value`
+`tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a
 `model` column) and fails on any non-tier value under a model-like key (`model`, `models`,
 `subagentModel`, `model_id`, `agentModels`, ...), comments in data fences included. Only pi's

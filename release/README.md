@@ -58,3 +58,37 @@ succeeds; failures discard staging output. Its version-1 contract is:
 Consumers own checkout/ref acquisition, installing selected tarballs and atomic activation or
 rollback. Resolve paths relative to the manifest, not package source layout. Activation integration
 is a separate consumer follow-up; this command does not read or write settings or active state.
+
+## Stack cache and doctor
+
+Additional product CLIs absorb harness logic previously duplicated in downstream dotfiles:
+
+- `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
+  `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
+  snapshots using `pi_release.promotion` and `pi_release.release`
+- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+  read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
+  cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
+  treated as owned and must be an exact semver npm pin (no range, tag or wildcard), otherwise
+  `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
+  installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
+  `@nredd/pi-subscription-router` startup ordering and profile config,
+  `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`
+  reference a tier, the selected npm or local subagents package manifest must be strict UTF-8 JSON
+  and resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
+  release line at revision 10 or later. Relative local paths resolve against the agent directory,
+  including names containing colons. Agent frontmatter alone does not trigger `tier-runtime`, and
+  malformed `modelTiers` are reported by `model-tiers` independently. By default a check without its input
+  (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
+  `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
+  key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a
+  zero-verification result (no schema, pin, npm lockfile, owned selection, integrity evidence,
+  `subagents.json` or tier) is a `fail`. `tier-runtime` must verify a runtime when an effective
+  agent model references a tier; otherwise its skip is legal. Embedded NUL paths and
+  oversized JSON integers fail the affected check instead of producing the unexpected-error exit.
+  `router-startup` stays conditional. An explicit
+  `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
+  `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
+  download, attestation or validation exception text (only the error class); unexpected errors
+  print one fixed message and exit `1`. Doctor results do list unknown settings keys, model
+  tier, router profile and package names taken from the local configuration being checked.

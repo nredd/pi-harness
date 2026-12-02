@@ -1,0 +1,880 @@
+"""Read-only harness health checks for an installed Pi agent directory.
+
+Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
+verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
+`@nredd/pi-subscription-router` config and startup-order checks) without touching credentials,
+network resources, or dotfiles-specific state. This doctor is POSIX-only.
+
+References:
+- https://github.com/nredd/pi-harness/issues/1505
+- https://github.com/nredd/pi-harness/issues/1519
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+
+from pi_release.stack_cli import (
+    NPM_SCHEME,
+    OWNED_NPM_SCOPE,
+    UNEXPECTED_ERROR_MESSAGE,
+    StackCliError,
+    entry_source,
+    is_owned_source,
+    load_cached_snapshot,
+    source_identity,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping, Sequence
+
+    from pi_release.promotion import OwnedPackageEvidence
+
+Status = Literal["pass", "warn", "fail", "skip"]
+
+NPM_PIN = re.compile(rf"^{re.escape(NPM_SCHEME)}((?:@[^/@\s]+/)?[^/@\s]+)@(\S*)$")
+_NUMERIC = r"0|[1-9][0-9]*"
+_PRERELEASE_ID = rf"(?:{_NUMERIC}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
+EXACT_VERSION = re.compile(
+    rf"^(?:{_NUMERIC})\.(?:{_NUMERIC})\.(?:{_NUMERIC})"
+    rf"(?:-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
+    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$",
+    re.ASCII,
+)
+TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+PROVIDER_ID = re.compile(r"^[^\s/]+$")
+MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
+FRONTMATTER_MODEL = re.compile(r"""^model:\s*["']?(@[^\s"']*)["']?\s*$""", re.MULTILINE)
+VALID_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
+VALID_STRATEGIES = frozenset({"ordered", "balanced"})
+VALID_EXHAUSTION_POLICIES = frozenset({"wait", "fail"})
+VALID_POLICY_KINDS = frozenset({"strict-priority", "remaining-balanced", "lexicographic"})
+VALID_POLICY_KEYS = frozenset({"version", "kind", "by", "switchMargin", "stickiness"})
+VALID_PROVIDER_KEYS = frozenset(
+    {"label", "quotaGroup", "evidence", "fallbackOnReadError", "failure", "windows", "collector"}
+)
+ROUTER_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subscription-router"
+ROUTER_PREFIX = f"{NPM_SCHEME}{ROUTER_PACKAGE}@"
+IDENTITY_DISPLAY_LIMIT = 80
+SETTINGS_KEYS = "settings-keys"
+OWNED_INTEGRITY = "owned-integrity"
+ROUTER_STARTUP = "router-startup"
+MODEL_TIERS = "model-tiers"
+STRICT_REQUIRED_CHECKS = frozenset({SETTINGS_KEYS, OWNED_INTEGRITY, MODEL_TIERS})
+INVALID_ROUTER_CONFIG = "routed model tier is unavailable: invalid router config"
+
+# Tiers first shipped in @nredd/pi-subagents 0.22.0-nredd.10.
+TIER_RUNTIME_FLOOR = 10
+TIER_RUNTIME_LINE = "0.22.0-nredd"
+TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0-9]*)$", re.ASCII)
+TIER_RUNTIME = "tier-runtime"
+SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
+MANIFEST_MAX_BYTES = 1024 * 1024
+PACKAGE_SOURCE_SCHEME = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
+    re.IGNORECASE,
+)
+
+
+class _Finding(Exception):
+    """Internal fail-closed check failure converted into a `CheckResult`."""
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Outcome of one read-only harness doctor check."""
+
+    name: str
+    status: Status
+    reason: str
+    verified: int = 0
+
+
+def _require(condition: bool, reason: str) -> None:
+    """Raise `_Finding(reason)` when `condition` is false.
+
+    Parameters:
+        condition (bool): invariant to enforce.
+        reason (str): diagnostic message when violated.
+
+    Raises:
+        _Finding: `condition` is false.
+    """
+    if not condition:
+        raise _Finding(reason)
+
+
+def _read_json_object(path: Path, label: str) -> dict[str, Any]:
+    """Read a JSON object from `path`, raising `_Finding` on I/O, syntax or type errors.
+
+    Parameters:
+        path (Path): JSON file to read.
+        label (str): human-readable label for diagnostics.
+
+    Returns:
+        dict[str, Any]: parsed JSON object.
+
+    Raises:
+        _Finding: the file cannot be read or decoded, is invalid JSON, or is not a JSON object.
+    """
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise _Finding(f"cannot read {label}") from exc
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _Finding(f"cannot read {label}: {exc}") from exc
+    _require(isinstance(parsed, dict), f"{label} must be a JSON object")
+    return parsed
+
+
+def npm_root(agent_dir: Path) -> Path:
+    """Return the agent directory's npm `node_modules` install root."""
+    return agent_dir / "npm" / "node_modules"
+
+
+def _label(name: str) -> str:
+    """Return a package identity safe to print: capped to `IDENTITY_DISPLAY_LIMIT` and ASCII-escaped."""
+    return ascii(name[:IDENTITY_DISPLAY_LIMIT])
+
+
+def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
+    """Return whether `@nredd/pi-subscription-router` is both configured and installed.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+
+    Returns:
+        bool: `True` when registered in `packages` and present under `npm/node_modules`.
+    """
+    packages = settings.get("packages")
+    if not isinstance(packages, list):
+        return False
+    registered = any(
+        (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
+    )
+    manifest = npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
+    return registered and manifest.is_file()
+
+
+def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -> CheckResult:
+    """Verify every top-level key in `settings` is declared by the Pi settings JSON schema.
+
+    Parameters:
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        schema_path (Path | None): path to `schemas/settings.schema.json`.
+
+    Returns:
+        CheckResult: `skip`, `pass`, or `fail`; `verified` counts the settings keys checked.
+    """
+    if schema_path is None:
+        return CheckResult(SETTINGS_KEYS, "skip", "no settings schema supplied")
+    try:
+        schema = _read_json_object(schema_path, "settings schema")
+        properties = schema.get("properties")
+        if not isinstance(properties, dict) or not properties:
+            raise _Finding("settings schema has no properties")
+        unknown = sorted(set(settings) - set(properties))
+        _require(not unknown, f"unknown settings keys: {', '.join(unknown)}")
+    except _Finding as exc:
+        return CheckResult(SETTINGS_KEYS, "fail", str(exc))
+    return CheckResult(SETTINGS_KEYS, "pass", "all settings keys match schema", len(settings))
+
+
+class _OwnedPin(NamedTuple):
+    """An exact owned npm pin: package name and version."""
+
+    name: str
+    version: str
+
+    @property
+    def id(self) -> str:
+        """Return the `name@version` id used by snapshot evidence."""
+        return f"{self.name}@{self.version}"
+
+
+def _verify_owned_entries(
+    selected: list[_OwnedPin],
+    lock_entries: Mapping[str, Any],
+    evidence: Mapping[str, str],
+) -> int:
+    """Validate installed lockfile entries against snapshot integrity evidence.
+
+    Parameters:
+        selected (list[_OwnedPin]): selected exact owned pins.
+        lock_entries (Mapping[str, Any]): `packages` map from `.package-lock.json`.
+        evidence (Mapping[str, str]): `package -> sha512-...` map from the snapshot.
+
+    Returns:
+        int: count of selected packages whose lockfile entry lacked an `integrity` string.
+
+    Raises:
+        _Finding: package is uninstalled, or version/integrity differs.
+    """
+    unavailable = 0
+    for name, version in selected:
+        expected_integrity = evidence[f"{name}@{version}"]
+        installed = lock_entries.get(f"node_modules/{name}")
+        if not isinstance(installed, dict):
+            raise _Finding(f"owned npm package {_label(name)} is not installed")
+        _require(installed.get("version") == version, f"owned npm version differs for {_label(name)}")
+        actual_integrity = installed.get("integrity")
+        if not isinstance(actual_integrity, str):
+            unavailable += 1
+        else:
+            _require(
+                actual_integrity == expected_integrity, f"owned npm integrity differs for {_label(name)}"
+            )
+    return unavailable
+
+
+def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
+    """Select every owned package entry as an exact `(name, version)` pin.
+
+    Ownership is fail-closed (`is_owned_source`): every spelling that mentions the owner marker
+    must be an exact-version npm pin; the failure names the identity as written (capped, escaped).
+
+    Parameters:
+        packages (list[Any]): raw `packages` array from `settings.json`.
+
+    Returns:
+        list[_OwnedPin]: exact pins of owned npm entries.
+
+    Raises:
+        _Finding: an owned entry is not an exact-version npm pin.
+    """
+    pins: list[_OwnedPin] = []
+    for entry in packages:
+        source = entry_source(entry)
+        if source is None or not is_owned_source(source):
+            continue
+        match = NPM_PIN.fullmatch(source)
+        if (
+            match is None
+            or not match.group(1).startswith(OWNED_NPM_SCOPE)
+            or EXACT_VERSION.fullmatch(match.group(2)) is None
+        ):
+            raise _Finding(
+                f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
+            )
+        pins.append(_OwnedPin(match.group(1), match.group(2)))
+    return pins
+
+
+def check_owned_integrity(
+    agent_dir: Path,
+    settings: Mapping[str, Any],
+    owned_evidence: Sequence[OwnedPackageEvidence] | None,
+) -> CheckResult:
+    """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
+
+    The exact-pin shape of every owned `packages` entry needs no snapshot and is checked
+    (fail closed) even when `owned_evidence` is `None`; only the evidence comparison is skipped.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        owned_evidence (Sequence[OwnedPackageEvidence] | None): snapshot evidence, or `None` when no
+            verified snapshot was supplied.
+
+    Returns:
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts packages whose installed
+            integrity matched the snapshot.
+    """
+    try:
+        packages = settings.get("packages", [])
+        if not isinstance(packages, list):
+            raise _Finding("`packages` must be an array")
+        selected = _owned_package_pins(packages)
+        if owned_evidence is None:
+            return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
+        if not selected:
+            return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
+
+        evidence = {item.package: item.integrity for item in owned_evidence}
+        for pin in selected:
+            _require(
+                pin.id in evidence,
+                f"selected owned package {_label(pin.id)} has no snapshot evidence",
+            )
+
+        lock_path = npm_root(agent_dir) / ".package-lock.json"
+        if not lock_path.is_file():
+            return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
+        lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
+        lock_entries = lock_doc.get("packages")
+        if not isinstance(lock_entries, dict):
+            raise _Finding("npm hidden lockfile has no `packages` object")
+        unavailable = _verify_owned_entries(selected, lock_entries, evidence)
+    except _Finding as exc:
+        return CheckResult(OWNED_INTEGRITY, "fail", str(exc))
+
+    if unavailable > 0:
+        return CheckResult(
+            OWNED_INTEGRITY,
+            "warn",
+            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages",
+            len(selected) - unavailable,
+        )
+    return CheckResult(
+        OWNED_INTEGRITY,
+        "pass",
+        f"verified integrity of {len(selected)} owned packages",
+        len(selected),
+    )
+
+
+def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckResult:
+    """Verify router startup defaults have the router installed and ordered ahead of physical models.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+
+    Returns:
+        CheckResult: `skip`, `pass`, or `fail`.
+    """
+    if settings.get("defaultProvider") != "router":
+        return CheckResult(ROUTER_STARTUP, "skip", "defaultProvider is not `router`")
+    try:
+        default_model = settings.get("defaultModel")
+        _require(isinstance(default_model, str) and bool(default_model), "`defaultModel` must be nonempty")
+        _require(
+            _router_installed(agent_dir, settings),
+            f"startup model `router/{default_model}` needs `{ROUTER_PACKAGE}` registered and installed",
+        )
+        profiles = _load_valid_router_profiles(agent_dir)
+        _require(
+            default_model in profiles,
+            f"startup model `router/{default_model}` references unknown profile '{default_model}'",
+        )
+        if "enabledModels" not in settings:
+            return CheckResult(ROUTER_STARTUP, "pass", "router installed for startup default")
+        models = settings["enabledModels"]
+        _require(
+            isinstance(models, list) and all(isinstance(item, str) for item in models),
+            "`enabledModels` must be a list of strings",
+        )
+        startup = f"router/{default_model}"
+        _require(startup in models, f"`{startup}` must be present in `enabledModels`")
+        first_physical = next((idx for idx, ref in enumerate(models) if not ref.startswith("router/")), -1)
+        _require(
+            first_physical == -1
+            or not any(ref.startswith("router/") and idx > first_physical for idx, ref in enumerate(models)),
+            "all `router/*` entries must precede the first physical model in `enabledModels`",
+        )
+    except _Finding as exc:
+        return CheckResult(ROUTER_STARTUP, "fail", str(exc))
+    return CheckResult(ROUTER_STARTUP, "pass", f"`{startup}` is enabled and ordered ahead of physical models")
+
+
+def _valid_chain(chain: object) -> bool:
+    """Validate a router profile's `chain` array.
+
+    Parameters:
+        chain (object): raw `chain` field value.
+
+    Returns:
+        bool: `True` when `chain` is a non-empty list of unique non-router model entries.
+    """
+    if not isinstance(chain, list) or not chain:
+        return False
+    seen_models: set[str] = set()
+    for entry in chain:
+        if not isinstance(entry, dict):
+            return False
+        model = entry.get("model")
+        thinking = entry.get("thinking")
+        if (
+            not isinstance(model, str)
+            or not MODEL_REF.fullmatch(model)
+            or model.startswith("router/")
+            or model in seen_models
+            or (thinking is not None and thinking not in VALID_THINKING_LEVELS)
+        ):
+            return False
+        seen_models.add(model)
+    return True
+
+
+def _valid_policy(policy: object) -> bool:
+    """Validate a router profile's `policy` v1 object.
+
+    Parameters:
+        policy (object): raw `policy` field value.
+
+    Returns:
+        bool: `True` when `policy` is a valid v1 policy object.
+    """
+    if not isinstance(policy, dict) or not (policy.keys() <= VALID_POLICY_KEYS):
+        return False
+    version = policy.get("version")
+    return type(version) is int and version == 1 and policy.get("kind") in VALID_POLICY_KINDS
+
+
+def _valid_providers(providers: object) -> bool:
+    """Validate the optional top-level `providers` mapping in `subscription-router.json`.
+
+    Parameters:
+        providers (object): raw `providers` field value.
+
+    Returns:
+        bool: `True` when `providers` maps valid provider IDs to objects with known keys.
+    """
+    if not isinstance(providers, dict):
+        return False
+    return all(
+        PROVIDER_ID.fullmatch(provider_id) is not None
+        and isinstance(entry, dict)
+        and entry.keys() <= VALID_PROVIDER_KEYS
+        for provider_id, entry in providers.items()
+    )
+
+
+def _valid_router_profile(profile_id: str, profile: object) -> bool:
+    """Validate one `subscription-router.json` profile entry.
+
+    Parameters:
+        profile_id (str): profile key.
+        profile (object): raw profile value.
+
+    Returns:
+        bool: `True` when the profile satisfies the router schema.
+    """
+    if not TIER_ID.fullmatch(profile_id) or not isinstance(profile, dict):
+        return False
+    name = profile.get("name")
+    strategy = profile.get("strategy")
+    policy = profile.get("policy")
+    policy_by_caller = profile.get("policyByCaller")
+    exhaustion_policy = profile.get("exhaustionPolicy")
+    max_wait = profile.get("maxWaitMinutes")
+    if policy is not None and (
+        strategy is not None or policy_by_caller is not None or not _valid_policy(policy)
+    ):
+        return False
+    return (
+        (name is None or isinstance(name, str))
+        and _valid_chain(profile.get("chain"))
+        and (strategy is None or strategy in VALID_STRATEGIES)
+        and (exhaustion_policy is None or exhaustion_policy in VALID_EXHAUSTION_POLICIES)
+        and (
+            max_wait is None
+            or (isinstance(max_wait, (int, float)) and not isinstance(max_wait, bool) and max_wait > 0)
+        )
+    )
+
+
+def _load_valid_router_profiles(agent_dir: Path) -> dict[str, Any]:
+    """Read and validate every profile and optional `providers` section in `subscription-router.json`.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+
+    Returns:
+        dict[str, Any]: validated `profiles` mapping.
+
+    Raises:
+        _Finding: the file is missing, unreadable, or contains any invalid profile or provider config.
+    """
+    cfg = _read_json_object(agent_dir / "subscription-router.json", "subscription-router.json")
+    providers = cfg.get("providers")
+    if providers is not None:
+        _require(_valid_providers(providers), INVALID_ROUTER_CONFIG)
+    profiles = cfg.get("profiles")
+    if not isinstance(profiles, dict) or not all(
+        _valid_router_profile(profile_id, profile) for profile_id, profile in profiles.items()
+    ):
+        raise _Finding(INVALID_ROUTER_CONFIG)
+    return profiles
+
+
+def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[str]:
+    """Collect `@tier` names referenced by `agentModels` and agent markdown frontmatter.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        agent_models (Mapping[str, Any]): `agentModels` mapping from `subagents.json`.
+
+    Returns:
+        set[str]: referenced `@tier` strings.
+
+    Raises:
+        _Finding: an agent markdown file cannot be read or decoded as UTF-8.
+    """
+    requested = {value for value in agent_models.values() if isinstance(value, str) and value.startswith("@")}
+    agents_dir = agent_dir / "agents"
+    if agents_dir.is_dir():
+        for md_path in sorted(agents_dir.glob("*.md")):
+            try:
+                content = md_path.read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError) as exc:
+                raise _Finding(f"cannot read agent file '{md_path.name}'") from exc
+            normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
+            header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
+            match = FRONTMATTER_MODEL.search(header)
+            if match is not None:
+                requested.add(match.group(1))
+    return requested
+
+
+def _validate_tiers(
+    agent_dir: Path,
+    settings: Mapping[str, Any],
+    tiers: Mapping[str, Any],
+    requested: set[str],
+) -> bool:
+    """Validate all requested and declared model tiers, returning whether static tiers exist.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        tiers (Mapping[str, Any]): `modelTiers` mapping.
+        requested (set[str]): `@tier` references collected from `agentModels` and `agents/*.md`.
+
+    Returns:
+        bool: `True` when at least one non-routed static tier is configured.
+
+    Raises:
+        _Finding: any requested tier is unmapped or any tier binding/router profile is invalid.
+    """
+    for ref in sorted(requested):
+        _require(ref[1:] in tiers, f"model tier '{ref}' is unmapped")
+
+    has_static = False
+    router_profiles: dict[str, Any] | None = None
+    for tier, members in tiers.items():
+        _require(
+            TIER_ID.fullmatch(tier) is not None
+            and isinstance(members, list)
+            and bool(members)
+            and all(isinstance(ref, str) and MODEL_REF.fullmatch(ref) is not None for ref in members),
+            f"model tier binding '{tier}' is invalid",
+        )
+        if not any(ref.startswith("router/") for ref in members):
+            has_static = True
+            continue
+        _require(len(members) == 1, f"model tier '{tier}' cannot mix router and static members")
+        _require(
+            _router_installed(agent_dir, settings), "routed model tier is unavailable: router not installed"
+        )
+        if router_profiles is None:
+            router_profiles = _load_valid_router_profiles(agent_dir)
+        profile_name = members[0].removeprefix("router/")
+        _require(
+            profile_name in router_profiles,
+            f"routed model tier '{tier}' references unknown profile '{profile_name}'",
+        )
+    return has_static
+
+
+def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read and validate the base and effective subagents configuration.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        overlay_path (Path | None): optional overlay file.
+
+    Returns:
+        tuple[dict[str, Any], dict[str, Any]]: base and effective configurations.
+
+    Raises:
+        _Finding: an explicit overlay is not a regular file or configuration is invalid.
+    """
+    if overlay_path is not None and not overlay_path.is_file():
+        raise _Finding("explicit overlay is missing or not a regular file")
+    path = agent_dir / "subagents.json"
+    base = _read_json_object(path, "subagents.json") if path.is_file() else {}
+    effective = base
+    if overlay_path is not None:
+        overlay = _read_json_object(overlay_path, "subagents overlay")
+        subagents = overlay.get("subagents", {})
+        _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
+        effective = base | subagents
+    _require(
+        isinstance(effective.get("agentModels", {}), dict),
+        "`modelTiers` and `agentModels` must be objects",
+    )
+    return base, effective
+
+
+def check_model_tiers(
+    agent_dir: Path,
+    settings: Mapping[str, Any],
+    overlay_path: Path | None = None,
+) -> CheckResult:
+    """Validate `subagents.json` model-tier bindings and any referenced router profiles.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+
+    Returns:
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by
+            `subagents.json` itself that were validated. Overlay tiers never count, and it is `0`
+            when `subagents.json` is missing.
+    """
+    subagents_path = agent_dir / "subagents.json"
+    has_subagents = subagents_path.is_file()
+    has_overlay = overlay_path is not None
+    try:
+        base, effective = _effective_subagents(agent_dir, overlay_path)
+        file_tiers = base.get("modelTiers", {})
+        tiers = effective.get("modelTiers", {})
+        models = effective.get("agentModels", {})
+        _require(isinstance(tiers, dict), "`modelTiers` and `agentModels` must be objects")
+        requested = _requested_tiers(agent_dir, models)
+        if not has_subagents and not has_overlay and not requested:
+            return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
+        has_static = _validate_tiers(agent_dir, settings, tiers, requested)
+    except _Finding as exc:
+        return CheckResult(MODEL_TIERS, "fail", str(exc))
+    # Only tiers the file itself defines and that survived the overlay merge unchanged count.
+    own_tiers = file_tiers if isinstance(file_tiers, dict) else {}
+    verified = sum(1 for name, binding in own_tiers.items() if tiers.get(name) == binding)
+
+    if has_static:
+        return CheckResult(
+            MODEL_TIERS,
+            "warn",
+            "static tier credential availability requires a Pi dispatch; doctor never runs resolvers",
+            verified,
+        )
+    return CheckResult(MODEL_TIERS, "pass", "all configured model tiers are valid", verified)
+
+
+def _reject_json_constant(value: str) -> None:
+    """Reject nonstandard JSON numeric constants in package manifests.
+
+    Raises:
+        ValueError: always, because `value` is a nonstandard constant.
+    """
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _read_package_manifest(path: Path) -> dict[str, Any]:
+    """Read a bounded regular package manifest without blocking on FIFOs.
+
+    Parameters:
+        path (Path): package manifest path, including a possible symlink.
+
+    Returns:
+        dict[str, Any]: parsed manifest object.
+
+    Raises:
+        _Finding: the manifest is unavailable, nonregular, oversized or invalid.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "subagents package manifest unavailable")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read(MANIFEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        _require(len(content) <= MANIFEST_MAX_BYTES, "subagents package manifest unavailable")
+        parsed = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
+        _require(isinstance(parsed, dict), "subagents package manifest unavailable")
+        return parsed
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _Finding("subagents package manifest unavailable") from exc
+
+
+def check_tier_runtime(
+    agent_dir: Path, settings: Mapping[str, Any], overlay_path: Path | None = None
+) -> CheckResult:
+    """Check the installed subagents release when effective agent models reference tiers.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+
+    Returns:
+        CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
+    """
+    try:
+        _, effective = _effective_subagents(agent_dir, overlay_path)
+        models = effective.get("agentModels", {})
+        if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
+            return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
+        packages = settings.get("packages", [])
+        _require(isinstance(packages, list), "`packages` must be an array")
+        for entry in packages:
+            source = entry_source(entry)
+            if source is None:
+                continue
+            pin = NPM_PIN.fullmatch(source)
+            if source == f"{NPM_SCHEME}{SUBAGENTS_PACKAGE}" or (
+                pin is not None and pin.group(1) == SUBAGENTS_PACKAGE
+            ):
+                manifest = _read_package_manifest(npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json")
+                _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
+            elif not PACKAGE_SOURCE_SCHEME.match(source):
+                try:
+                    path = Path(source).expanduser()
+                    if not path.is_absolute():
+                        path = agent_dir / path
+                    manifest = _read_package_manifest(path / "package.json")
+                except (_Finding, RuntimeError, ValueError, OSError):
+                    continue
+                if manifest.get("name") != SUBAGENTS_PACKAGE:
+                    continue
+            else:
+                continue
+            version = manifest.get("version")
+            match = TIER_RUNTIME_VERSION.fullmatch(version) if isinstance(version, str) else None
+            # Python int() refuses digit strings over its conversion limit; compare lengths first.
+            _require(
+                match is not None
+                and (
+                    len(match.group(1)) > len(str(TIER_RUNTIME_FLOOR))
+                    or int(match.group(1)) >= TIER_RUNTIME_FLOOR
+                ),
+                f"tier runtime requires `{TIER_RUNTIME_LINE}.{TIER_RUNTIME_FLOOR}` "
+                "or later in that release line",
+            )
+            return CheckResult(TIER_RUNTIME, "pass", "subagents runtime supports tiers", 1)
+        raise _Finding("subagents package is not registered or its package.json is unavailable")
+    except _Finding as exc:
+        return CheckResult(TIER_RUNTIME, "fail", str(exc))
+
+
+def run_doctor(
+    agent_dir: Path,
+    *,
+    pin_path: Path | None = None,
+    schema_path: Path | None = None,
+    overlay_path: Path | None = None,
+    env: Mapping[str, str] | None = None,
+    strict: bool = False,
+) -> list[CheckResult]:
+    """Run all read-only harness checks against `agent_dir`.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory containing `settings.json`.
+        pin_path (Path | None): optional stack pin file for owned-package integrity verification.
+        schema_path (Path | None): optional `settings.schema.json` for settings key validation.
+        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay section.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
+            item. A required check that skipped, or passed/warned having verified nothing (no
+            schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
+            `tier-runtime` is required only when effective agent models reference a tier;
+            a skip remains legal.
+            Nothing else is guaranteed: `router-startup` stays conditional.
+
+    Returns:
+        list[CheckResult]: ordered check outcomes.
+    """
+    try:
+        settings = _read_json_object(agent_dir / "settings.json", "settings.json")
+    except _Finding as exc:
+        return [CheckResult("settings", "fail", str(exc))]
+
+    results: list[CheckResult] = []
+    owned_evidence: Sequence[OwnedPackageEvidence] | None = None
+    if pin_path is not None:
+        try:
+            owned_evidence = load_cached_snapshot(pin_path, env).gates.owned_packages
+        except StackCliError as exc:
+            results.append(CheckResult("stack-pin", "fail", str(exc)))
+
+    results.extend(
+        [
+            check_settings_keys(settings, schema_path),
+            check_owned_integrity(agent_dir, settings, owned_evidence),
+            check_router_startup(agent_dir, settings),
+            check_model_tiers(agent_dir, settings, overlay_path),
+            check_tier_runtime(agent_dir, settings, overlay_path),
+        ]
+    )
+    if strict:
+        required = STRICT_REQUIRED_CHECKS
+        if any(result.name == TIER_RUNTIME and result.status != "skip" for result in results):
+            required = required | {TIER_RUNTIME}
+        results = [
+            CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
+            if result.name in required and result.status != "fail" and result.verified == 0
+            else result
+            for result in results
+        ]
+    return results
+
+
+def _default_agent_dir(env: Mapping[str, str]) -> Path:
+    """Resolve the default Pi agent directory from `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+
+    Parameters:
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        Path: resolved agent directory path.
+    """
+    configured = env.get("PI_CODING_AGENT_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent").resolve()
+
+
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Run the `pi-doctor` CLI.
+
+    Parameters:
+        argv (Sequence[str] | None): CLI arguments, or `None` for `sys.argv[1:]`.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        int: `0` when no check fails, `1` when any check reports `fail`.
+    """
+    parser = argparse.ArgumentParser(
+        prog="pi-doctor",
+        description="Run read-only Pi harness health checks.",
+    )
+    parser.add_argument(
+        "--agent-dir", type=Path, help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
+    )
+    parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
+    parser.add_argument("--overlay", type=Path, help="Optional local overlay JSON with a `subagents` section")
+    parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
+        "owned package, subagents.json or tier); require tier-runtime for agent model tiers",
+    )
+    args = parser.parse_args(argv)
+
+    values = os.environ if env is None else env
+    agent_dir = args.agent_dir.resolve() if args.agent_dir is not None else _default_agent_dir(values)
+    try:
+        results = run_doctor(
+            agent_dir,
+            pin_path=args.pin,
+            schema_path=args.schema,
+            overlay_path=args.overlay,
+            env=values,
+            strict=args.strict,
+        )
+    except Exception:
+        sys.stderr.write(f"pi-doctor: {UNEXPECTED_ERROR_MESSAGE}\n")
+        return 1
+    ok = all(result.status != "fail" for result in results)
+    if args.as_json:
+        sys.stdout.write(
+            json.dumps({"ok": ok, "checks": [asdict(result) for result in results]}, indent=2) + "\n"
+        )
+    else:
+        lines = [f"{result.status.upper():4s}  {result.name}: {result.reason}" for result in results]
+        sys.stdout.write("\n".join(lines) + "\n")
+    return 0 if ok else 1

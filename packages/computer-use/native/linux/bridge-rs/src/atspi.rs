@@ -1423,7 +1423,8 @@ fn contradicts_readable_role(role_name: &str) -> bool {
 /// an unreadable or non-UTF-8 `exe` link, a relative target, or a shared bus proxy.
 /// A ` (deleted)` link suffix is ambiguous (a replaced binary, or a file literally named so),
 /// so the identity drops it and the literal basename stays a block-only alias.
-/// An interpreter also reports the script aliases of its `cmdline` ([`hosted_aliases`]).
+/// An interpreter reports script aliases from its `cmdline` ([`hosted_aliases`]), even
+/// when the suffix could be part of a literal filename.
 pub fn process_executable(proc_root: &Path, pid: u64) -> Option<Executable> {
     if pid == 0 {
         return None;
@@ -4155,7 +4156,6 @@ mod tests {
             (24, "/usr/bin/python3"),
             (25, "/usr/bin/python3"),
             (26, "/usr/bin/python3"),
-            (27, "/usr/bin/node (deleted)"),
         ]);
         let proc = fixture.0.as_path();
         let cmdline = |pid: u64| proc.join(pid.to_string()).join("cmdline");
@@ -4173,7 +4173,6 @@ mod tests {
         let mut long = b"python3\0tool.py\0".to_vec();
         long.resize(MAX_CMDLINE_BYTES * 2, b'x');
         std::fs::write(cmdline(26), &long).unwrap();
-        std::fs::write(cmdline(27), b"node\0main.js\0").unwrap();
 
         let aliases =
             |pid| process_executable(proc, pid).map(|executable| executable.script_aliases);
@@ -4184,11 +4183,121 @@ mod tests {
             assert_eq!(aliases(pid), Some(Vec::new()), "pid {pid}");
         }
         assert_eq!(aliases(26), Some(vec!["tool.py".into(), "tool".into()]));
-        let node = process_executable(proc, 27).unwrap();
-        assert_eq!(node.name, "node");
+    }
+
+    #[test]
+    fn unverifiable_deleted_suffix_keeps_interpreter_arguments() {
+        let fixture = ProcFixture::new(&[(31, "/nonexistent/python3 (deleted)")]);
+        std::fs::write(fixture.0.join("31/cmdline"), b"python3\0tool.py\0").unwrap();
+        let executable = process_executable(&fixture.0, 31).unwrap();
+        assert_eq!(executable.name, "python3");
         assert_eq!(
-            node.block_aliases(),
-            vec!["node (deleted)", "main.js", "main"]
+            executable.block_aliases(),
+            ["python3 (deleted)", "tool.py", "tool"]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    struct RunningProcess(std::process::Child);
+
+    #[cfg(target_os = "linux")]
+    impl Drop for RunningProcess {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn spawn_copied_sleep(path: &Path) -> RunningProcess {
+        std::fs::copy("/bin/sleep", path).unwrap();
+        // Another test thread forking while the copy was open for writing leaks that write fd into
+        // its child until it execs, so exec of the fresh copy can fail ETXTBSY (rust-lang/rust#114554).
+        // The fd closes on that exec, so retry the spawn briefly.
+        let spawn_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let child = loop {
+            match std::process::Command::new(path).arg("60").spawn() {
+                Ok(child) => break child,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < spawn_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("spawning {}: {error}", path.display()),
+            }
+        };
+        let mut child = RunningProcess(child);
+        // On Linux, posix_spawn/vfork wakes the parent during begin_new_exec() once /proc/<pid>/exe
+        // is set, before create_elf_tables() populates /proc/<pid>/cmdline. Wait until cmdline is
+        // non-empty so procfs tests observe the post-execve process rather than that window.
+        let cmdline_path = Path::new("/proc")
+            .join(child.0.id().to_string())
+            .join("cmdline");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::fs::read(&cmdline_path).unwrap().is_empty() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "timed out waiting for {} to populate",
+                cmdline_path.display()
+            );
+            assert!(
+                child.0.try_wait().unwrap().is_none(),
+                "copied sleep exited before {} populated",
+                cmdline_path.display()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        child
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_literal_deleted_filename_keeps_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let child = spawn_copied_sleep(&fixture.0.join("python3 (deleted)"));
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.name, "python3");
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_unlinked_hard_linked_interpreter_keeps_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let path = fixture.0.join("python3");
+        let child = spawn_copied_sleep(&path);
+        std::fs::hard_link(&path, fixture.0.join("python3 (deleted)")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn procfs_unlinked_interpreter_keeps_script_aliases() {
+        let fixture = ProcFixture::new(&[]);
+        let path = fixture.0.join("python3");
+        let child = spawn_copied_sleep(&path);
+        std::fs::remove_file(path).unwrap();
+        let executable = process_executable(Path::new("/proc"), child.0.id().into()).unwrap();
+        assert_eq!(executable.name, "python3");
+        assert_eq!(executable.block_aliases(), ["python3 (deleted)", "60"]);
+    }
+
+    #[test]
+    fn literal_deleted_suffix_keeps_interpreter_arguments() {
+        let fixture = ProcFixture::new(&[]);
+        let target = fixture.0.join("ruby3.1 (deleted)");
+        std::fs::write(&target, b"executable").unwrap();
+        std::fs::create_dir(fixture.0.join("32")).unwrap();
+        std::os::unix::fs::symlink(&target, fixture.0.join("32/exe")).unwrap();
+        std::fs::write(fixture.0.join("32/cmdline"), b"ruby3.1\0tool.rb\0").unwrap();
+        let executable = process_executable(&fixture.0, 32).unwrap();
+        assert_eq!(executable.name, "ruby3.1");
+        assert_eq!(
+            executable.block_aliases(),
+            ["ruby3.1 (deleted)", "tool.rb", "tool"]
         );
     }
 }

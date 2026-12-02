@@ -5,17 +5,7 @@ import { toolCall } from "@nredd/pi-test-lib/faux";
 import { makeGitFixture } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
-import {
-	agentStack,
-	ask,
-	closeAgentStack,
-	GH_CONTEXT,
-	GIT_READS,
-	listTools,
-	READS,
-	report,
-	unavailable,
-} from "./agents-support.ts";
+import { agentStack, ask, closeAgentStack, listTools, report, unavailable } from "./agents-support.ts";
 import { isolateStackHome } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
@@ -48,31 +38,30 @@ afterAll(async () => {
 	}
 });
 
-it("reviewer exposes exactly its reads, the gh context reads and the refusal helper", async () => {
+it("reviewer exposes only read under isolated portable-evidence mode", async () => {
 	const answer = await ask(h, "code-reviewer", [listTools]);
 	expect(answer.startsWith("TOOLS "), answer).toBe(true);
-	expect(answer.slice(6).trim().split(",").sort()).toEqual(
-		[...READS, ...GIT_READS, ...GH_CONTEXT, "SubagentWorkflow"].sort(),
-	);
+	expect(answer.slice(6).trim().split(",").sort()).toEqual(["read"]);
 });
 
-it("reviewer executes each permitted read", async () => {
+it("reviewer executes read and rejects git/search tools", async () => {
 	// Shared TS equivalent of tests/integration/harness/git_fixture.py, with a real bare remote.
 	const { repo } = fixture;
-	const calls: { name: string; args: Parameters<typeof toolCall>[1]; expected: string }[] = [
-		{ name: "git_diff", args: { cwd: repo }, expected: "+two" },
-		{ name: "git_show", args: { cwd: repo, rev: "HEAD" }, expected: "Initial" },
-		{ name: "git_log", args: { cwd: repo }, expected: "Initial" },
-		{ name: "git_status", args: { cwd: repo }, expected: "main" },
-		{ name: "read", args: { path: join(repo, "a.txt") }, expected: "one" },
-		{ name: "grep", args: { pattern: "two", path: join(repo, "a.txt") }, expected: "two" },
-		{ name: "find", args: { pattern: "a.txt", path: repo }, expected: "a.txt" },
+	const readAnswer = await ask(h, "code-reviewer", [toolCall("read", { path: join(repo, "a.txt") }), report]);
+	expect(readAnswer.startsWith("REPORT\n"), readAnswer).toBe(true);
+	expect(readAnswer, "read").toContain("one");
+	expect(readAnswer).not.toMatch(unavailable());
+	const blocked: { name: string; args: Parameters<typeof toolCall>[1] }[] = [
+		{ name: "git_diff", args: { cwd: repo } },
+		{ name: "git_show", args: { cwd: repo, rev: "HEAD" } },
+		{ name: "git_log", args: { cwd: repo } },
+		{ name: "git_status", args: { cwd: repo } },
+		{ name: "grep", args: { pattern: "two", path: join(repo, "a.txt") } },
+		{ name: "find", args: { pattern: "a.txt", path: repo } },
 	];
-	for (const entry of calls) {
+	for (const entry of blocked) {
 		const answer = await ask(h, "code-reviewer", [toolCall(entry.name, entry.args), report]);
-		expect(answer.startsWith("REPORT\n"), answer).toBe(true);
-		expect(answer, entry.name).toContain(entry.expected);
-		expect(answer).not.toMatch(unavailable());
+		expect(answer, entry.name).toMatch(unavailable(entry.name));
 	}
 });
 
