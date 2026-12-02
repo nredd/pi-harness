@@ -747,9 +747,9 @@ test("review handback and PR body distinguish pending axes from receipts", () =>
 	const review = section(ship, "7. Review round -- exact final HEAD");
 	const body = section(ship, "8. Open the PR");
 	const validReview = (text: string) =>
-		text.includes("dispatch was skipped") &&
-		text.includes("without reconcilable native transcript handles") &&
-		text.includes("mark each unreconciled axis `PENDING`") &&
+		text.includes("each axis without a currently accepted receipt is `PENDING`") &&
+		text.includes("both axes are `PENDING`") &&
+		text.includes("critic status is independent of axis status") &&
 		text.includes("never present inline reports as receipts") &&
 		text.includes("hand back the pinned round and prerequisites for root dispatch") &&
 		text.includes("authorize no review fixes until the whole round reconciles");
@@ -757,15 +757,26 @@ test("review handback and PR body distinguish pending axes from receipts", () =>
 		text.includes("For each axis") &&
 		text.includes("reconciled receipt") &&
 		text.includes("axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok") &&
-		text.includes("`PENDING` per step 7") &&
+		text.includes("`PENDING` per step 7 regardless of critic status") &&
+		text.includes("both axes are `PENDING` after paired invalidation") &&
 		text.includes("`Parent critic: PENDING`");
 	assert.ok(validReview(review));
 	assert.ok(validBody(body));
-	assert.ok(!validReview(review.replace("dispatch was skipped", "dispatch always happened")));
+	assert.ok(!validReview(review.replace("both axes are `PENDING`", "only the failed axis is `PENDING`")));
 	assert.ok(
 		!validReview(review.replace("never present inline reports as receipts", "present inline reports as receipts")),
 	);
-	assert.ok(!validBody(body.replace("`PENDING` per step 7", "only a receipt")));
+	assert.ok(
+		!validBody(
+			body.replace(
+				"`PENDING` per step 7 regardless of critic status",
+				"`PENDING` per step 7 only if the critic is also pending",
+			),
+		),
+	);
+	assert.ok(
+		!validBody(body.replace("both axes are `PENDING` after paired invalidation", "only the failed axis is pending")),
+	);
 	assert.ok(!validBody(body.replace("pagesRead/totalRequired, reconcile ok", "report text")));
 });
 
@@ -811,14 +822,13 @@ test("selected round is validated before critic and admission requirements follo
 	};
 	assert.ok(validOrder(policy));
 	assert.ok(!validOrder(policy.replace("selected mode, original base, review base and exact HEAD", "whole-PR range")));
-});
-
-test("parent critic runs before findings are adjudicated or admission is tested", () => {
-	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
-	const critic = admission.indexOf("Run or reuse the parent critic regardless of findings in valid axis reports");
-	const adjudicate = admission.indexOf("adjudicate all three reports together");
-	const admissionReceipts = admission.indexOf("all admission receipts are present");
-	assert.ok(critic >= 0 && critic < adjudicate && adjudicate < admissionReceipts);
+	assert.ok(
+		!validOrder(
+			policy
+				.replace("adjudicate all three reports together", "all admission receipts are present")
+				.replace("all admission receipts are present, both axes", "adjudicate all three reports together, both axes"),
+		),
+	);
 });
 
 test("get-it-merged gates admission on the parent critic; negative controls", () => {
