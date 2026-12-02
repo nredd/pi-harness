@@ -1923,6 +1923,11 @@ func mappedExecutableId(
 	return "\(dev):\(vst.vst_ino)"
 }
 
+/// Keep a denied grant separate from capture readiness without probing ScreenCaptureKit on denial.
+func screenRecordingReadiness(preflight: Bool, probe: () -> Bool) -> (granted: Bool, capturable: Bool) {
+	(preflight, preflight && probe())
+}
+
 final class Bridge {
 	private let protocolVersion = 8
 	private let executableId: String?
@@ -2468,22 +2473,19 @@ final class Bridge {
 		} else {
 			screenRecordingPreflight = true
 		}
-		let capturable = screenRecordingCapturable()
+		let readiness = screenRecordingReadiness(preflight: screenRecordingPreflight, probe: screenRecordingCapturable)
 		let result: [String: Any] = [
 			"accessibility": accessibility,
-			// The live probe is authoritative; the preflight boolean is kept
-			// for diagnostics (a true/false split identifies a stale cache or
-			// a grant belonging to a different responsible process).
-			"screenRecording": capturable,
+			"screenRecording": readiness.granted,
 			"screenRecordingPreflight": screenRecordingPreflight,
-			"screenRecordingCapturable": capturable,
+			"screenRecordingCapturable": readiness.capturable,
 			"source": permissionSource(),
 		]
 		// A successful TCC grant is process-stable in practice. Cache only the
 		// positive result so missing grants are always rechecked after the user
 		// enables them, while fresh agent processes avoid repeating a multi-second
 		// ScreenCaptureKit probe against the same long-lived helper daemon.
-		if accessibility && capturable {
+		if accessibility && readiness.capturable {
 			permissionCacheLock.lock()
 			grantedPermissionStatus = result
 			permissionCacheLock.unlock()

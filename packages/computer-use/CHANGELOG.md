@@ -10,6 +10,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
+- Keep headless tests from launching the macOS helper, and skip ScreenCaptureKit after a denied Screen Recording preflight (#1532).
 - Require the Linux helper's `release-journal` capability before physical input, including after respawn; rebuild or replace an older protocol-11 helper that lacks it (#1256).
 - On Linux X11, persist owed releases before pressing a key or button and persist delivery-unknown before posting its release. Refuse foreign or unreadable journals, keep exit status 3, and require manual recovery on restart instead of clearing debt while an old press might still be queued (#1256).
 - On Linux X11, probe the release journal directory for writability once per action instead of per unit, drop a probe from pointer motions (they owe no release and change no record) and intern the target-recheck atoms once per XTEST connection, so a typed character costs two journal publishes instead of about nine fsyncs and a SIGTERM mid-type no longer waits behind probes; opening the journal lock now removes `.probe-*` and `.stage-*` files another pid left behind. `focusWindow` keeps opening an XTEST connection and the journal lock, and the README says so (#1256).
