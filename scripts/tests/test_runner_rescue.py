@@ -109,10 +109,10 @@ def test_stranded_runs_need_a_late_queued_job_on_an_eligible_pool(
 
 
 @pytest.mark.parametrize(("windows", "picked"), [("completed", [1]), ("in_progress", [])])
-def test_native_helper_run_is_rescued_only_once_its_other_jobs_are_unstarted(
+def test_pool_run_is_rescued_only_once_its_windows_sibling_is_unstarted(
     windows: str, picked: list[int]
 ) -> None:
-    """A stranded pool `build` restarts the whole run, but never beside a started Windows job."""
+    """A stranded pool cell restarts the run, but never beside a started Windows job."""
     jobs = [
         job("completed", ["ubuntu-24.04"], LATE),
         job(windows, ["windows-2025"], LATE),
