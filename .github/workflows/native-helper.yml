@@ -18,6 +18,31 @@ permissions:
   contents: read
 
 jobs:
+  linux-live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - name: Install isolated X11 desktop dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb xfwm4 xfce4-appfinder xfce4-terminal at-spi2-core dbus-x11 libgtk-3-bin
+      - run: npm ci --ignore-scripts
+      - name: Build and install Linux helper
+        working-directory: packages/computer-use
+        run: |
+          npm run build:linux
+          node scripts/setup-helper.mjs --platform linux
+      - name: Run live Linux X11 scenario
+        working-directory: packages/computer-use
+        run: npm run test:linux-live
+
   build:
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: xcode-27
