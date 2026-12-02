@@ -6,15 +6,14 @@
  * at `<agentDir>/enterprise.local.json`; it is never read from a project.
  */
 
-import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { resolveAgentDir } from "./home-paths.ts";
 
 const MANIFEST_VERSION = 1;
 const MANIFEST_NAME = "enterprise.local.json";
-// Open without following a symlink and judge the opened file, matching `pi_release.enterprise_local`.
-// O_NONBLOCK keeps a FIFO from stalling the open. Windows lacks both constants; `undefined | x` is `x`.
-const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+// O_NONBLOCK keeps a FIFO from stalling the open; Windows lacks it, and `undefined | x` is `x`.
+const BASE_OPEN_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK;
 // Fatal like Python's strict decode, and BOM-preserving so a BOM reaches JSON.parse and is refused.
 const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
@@ -68,9 +67,20 @@ export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalMa
 	}
 }
 
+/**
+ * Open without following a symlink, matching `pi_release.enterprise_local`. Where `O_NOFOLLOW` is
+ * unavailable (Windows) the guarantee is not silently dropped: a symlink is refused by an explicit
+ * `lstat` first. `noFollow` is an explicit argument (not a default, which `undefined` would trigger) so that fallback is testable on any platform.
+ */
+export function openManifest(path: string, noFollow: number | undefined): number {
+	if (noFollow === undefined && lstatSync(path).isSymbolicLink()) refuse("must be a regular file, not a symlink");
+	// `x | undefined` is `x`: the unavailable flag adds nothing once the lstat above has refused links.
+	return openSync(path, BASE_OPEN_FLAGS | (noFollow as number));
+}
+
 /** Open once without following a symlink, judge the opened file, and decode it strictly. */
 function readManifestText(path: string): string {
-	const fd = openSync(path, OPEN_FLAGS);
+	const fd = openManifest(path, constants.O_NOFOLLOW);
 	try {
 		const info = fstatSync(fd);
 		if (!info.isFile()) refuse("must be a regular file");
@@ -95,12 +105,11 @@ function parseManifest(text: string): EnterpriseLocalManifest {
 	}
 	if (!isObject(raw)) return refuse("expected a JSON object");
 	if (raw.version !== MANIFEST_VERSION) return refuse(`unsupported manifest version (expected ${MANIFEST_VERSION})`);
-	for (const section of ["settings", "models", "subagents"] as const) {
-		if (raw[section] !== undefined && !isObject(raw[section])) refuse(`section "${section}" must be an object`);
-	}
+	// Same order as the Python model's fields: version, settings, models (then its providers), subagents.
 	const models = raw.models as Record<string, unknown> | undefined;
-	if (models?.providers !== undefined && !isObject(models.providers)) {
-		refuse('section "models.providers" must be an object');
+	for (const section of ["settings", "models", "models.providers", "subagents"] as const) {
+		const value = section === "models.providers" ? models?.providers : raw[section];
+		if (value !== undefined && !isObject(value)) refuse(`section "${section}" must be an object`);
 	}
 	return raw as unknown as EnterpriseLocalManifest;
 }

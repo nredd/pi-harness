@@ -1,292 +1,293 @@
 {
-  "cases": [
-    {
-      "name": "absent",
-      "file": null,
-      "kind": "absent",
-      "mode": null,
-      "verdict": "absent",
-      "aliases": {},
-      "reason": null
-    },
-    {
-      "name": "symlink",
-      "file": "valid_full.json",
-      "kind": "symlink",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "must be a regular file, not a symlink"
-    },
-    {
-      "name": "directory",
-      "file": null,
-      "kind": "directory",
-      "mode": "0700",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "must be a regular file"
-    },
-    {
-      "name": "mode_0644",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0644",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "permissions must not grant group or other access"
-    },
-    {
-      "name": "mode_0640",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0640",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "permissions must not grant group or other access"
-    },
-    {
-      "name": "mode_0604",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0604",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "permissions must not grant group or other access"
-    },
-    {
-      "name": "mode_0400",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0400",
-      "verdict": "valid",
-      "aliases": {
-        "fast": [
-          "example-provider/example-model"
-        ]
-      },
-      "reason": null
-    },
-    {
-      "name": "mode_0600",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "valid",
-      "aliases": {
-        "fast": [
-          "example-provider/example-model"
-        ]
-      },
-      "reason": null
-    },
-    {
-      "name": "valid_minimal",
-      "file": "valid_minimal.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "valid",
-      "aliases": {},
-      "reason": null
-    },
-    {
-      "name": "valid_full",
-      "file": "valid_full.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "valid",
-      "aliases": {
-        "fast": [
-          "example-provider/example-model"
-        ]
-      },
-      "reason": null
-    },
-    {
-      "name": "valid_unknown_keys",
-      "file": "valid_unknown_keys.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "valid",
-      "aliases": {
-        "fast": [
-          "example-provider/example-model"
-        ]
-      },
-      "reason": null
-    },
-    {
-      "name": "valid_version_float",
-      "file": "valid_version_float.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "valid",
-      "aliases": {},
-      "reason": null
-    },
-    {
-      "name": "not_json",
-      "file": "not_json.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "not valid JSON"
-    },
-    {
-      "name": "nan_value",
-      "file": "nan_value.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "not valid JSON"
-    },
-    {
-      "name": "root_array",
-      "file": "root_array.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "expected a JSON object"
-    },
-    {
-      "name": "root_null",
-      "file": "root_null.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "expected a JSON object"
-    },
-    {
-      "name": "version_0",
-      "file": "version_0.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "unsupported manifest version (expected 1)"
-    },
-    {
-      "name": "version_2",
-      "file": "version_2.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "unsupported manifest version (expected 1)"
-    },
-    {
-      "name": "version_missing",
-      "file": "version_missing.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "unsupported manifest version (expected 1)"
-    },
-    {
-      "name": "version_string",
-      "file": "version_string.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "unsupported manifest version (expected 1)"
-    },
-    {
-      "name": "version_true",
-      "file": "version_true.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "unsupported manifest version (expected 1)"
-    },
-    {
-      "name": "settings_array",
-      "file": "settings_array.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"settings\" must be an object"
-    },
-    {
-      "name": "settings_null",
-      "file": "settings_null.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"settings\" must be an object"
-    },
-    {
-      "name": "models_array",
-      "file": "models_array.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"models\" must be an object"
-    },
-    {
-      "name": "subagents_string",
-      "file": "subagents_string.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"subagents\" must be an object"
-    },
-    {
-      "name": "providers_array",
-      "file": "providers_array.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"models.providers\" must be an object"
-    },
-    {
-      "name": "providers_null",
-      "file": "providers_null.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "section \"models.providers\" must be an object"
-    },
-    {
-      "name": "non_utf8",
-      "file": null,
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "cannot be read",
-      "bytes_hex": "7b2276657273696f6e223a312c2273657474696e6773223a7b2278223a22e9227d2c227375626167656e7473223a7b226d6f64656c416c6961736573223a7b2266617374223a5b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d7d7d7d0a"
-    },
-    {
-      "name": "bom",
-      "file": null,
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "not valid JSON",
-      "bytes_hex": "efbbbf7b202276657273696f6e223a20312c20227375626167656e7473223a207b20226d6f64656c416c6961736573223a207b202266617374223a205b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d207d207d207d0a"
-    },
-    {
-      "name": "not_json_near_secret",
-      "file": "not_json_near_secret.json",
-      "kind": "file",
-      "mode": "0600",
-      "verdict": "invalid",
-      "aliases": {},
-      "reason": "not valid JSON"
-    }
-  ]
+	"cases": [
+		{
+			"name": "absent",
+			"file": null,
+			"kind": "absent",
+			"mode": null,
+			"verdict": "absent",
+			"aliases": {},
+			"reason": null
+		},
+		{
+			"name": "symlink",
+			"file": "valid_full.json",
+			"kind": "symlink",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "must be a regular file, not a symlink"
+		},
+		{
+			"name": "directory",
+			"file": null,
+			"kind": "directory",
+			"mode": "0700",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "must be a regular file"
+		},
+		{
+			"name": "mode_0644",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0644",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "permissions must not grant group or other access"
+		},
+		{
+			"name": "mode_0640",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0640",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "permissions must not grant group or other access"
+		},
+		{
+			"name": "mode_0604",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0604",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "permissions must not grant group or other access"
+		},
+		{
+			"name": "mode_0400",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0400",
+			"verdict": "valid",
+			"aliases": {
+				"fast": ["example-provider/example-model"]
+			},
+			"reason": null
+		},
+		{
+			"name": "mode_0600",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "valid",
+			"aliases": {
+				"fast": ["example-provider/example-model"]
+			},
+			"reason": null
+		},
+		{
+			"name": "valid_minimal",
+			"file": "valid_minimal.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "valid",
+			"aliases": {},
+			"reason": null
+		},
+		{
+			"name": "valid_full",
+			"file": "valid_full.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "valid",
+			"aliases": {
+				"fast": ["example-provider/example-model"]
+			},
+			"reason": null
+		},
+		{
+			"name": "valid_unknown_keys",
+			"file": "valid_unknown_keys.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "valid",
+			"aliases": {
+				"fast": ["example-provider/example-model"]
+			},
+			"reason": null
+		},
+		{
+			"name": "valid_version_float",
+			"file": "valid_version_float.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "valid",
+			"aliases": {},
+			"reason": null
+		},
+		{
+			"name": "not_json",
+			"file": "not_json.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "not valid JSON"
+		},
+		{
+			"name": "nan_value",
+			"file": "nan_value.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "not valid JSON"
+		},
+		{
+			"name": "root_array",
+			"file": "root_array.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "expected a JSON object"
+		},
+		{
+			"name": "root_null",
+			"file": "root_null.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "expected a JSON object"
+		},
+		{
+			"name": "version_0",
+			"file": "version_0.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "unsupported manifest version (expected 1)"
+		},
+		{
+			"name": "version_2",
+			"file": "version_2.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "unsupported manifest version (expected 1)"
+		},
+		{
+			"name": "version_missing",
+			"file": "version_missing.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "unsupported manifest version (expected 1)"
+		},
+		{
+			"name": "version_string",
+			"file": "version_string.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "unsupported manifest version (expected 1)"
+		},
+		{
+			"name": "version_true",
+			"file": "version_true.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "unsupported manifest version (expected 1)"
+		},
+		{
+			"name": "settings_array",
+			"file": "settings_array.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"settings\" must be an object"
+		},
+		{
+			"name": "settings_null",
+			"file": "settings_null.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"settings\" must be an object"
+		},
+		{
+			"name": "models_array",
+			"file": "models_array.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"models\" must be an object"
+		},
+		{
+			"name": "subagents_string",
+			"file": "subagents_string.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"subagents\" must be an object"
+		},
+		{
+			"name": "providers_array",
+			"file": "providers_array.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"models.providers\" must be an object"
+		},
+		{
+			"name": "providers_null",
+			"file": "providers_null.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"models.providers\" must be an object"
+		},
+		{
+			"name": "non_utf8",
+			"file": null,
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "cannot be read",
+			"bytes_hex": "7b2276657273696f6e223a312c2273657474696e6773223a7b2278223a22e9227d2c227375626167656e7473223a7b226d6f64656c416c6961736573223a7b2266617374223a5b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d7d7d7d0a"
+		},
+		{
+			"name": "bom",
+			"file": null,
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "not valid JSON",
+			"bytes_hex": "efbbbf7b202276657273696f6e223a20312c20227375626167656e7473223a207b20226d6f64656c416c6961736573223a207b202266617374223a205b226578616d706c652d70726f76696465722f6578616d706c652d6d6f64656c225d207d207d207d0a"
+		},
+		{
+			"name": "not_json_near_secret",
+			"file": "not_json_near_secret.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "not valid JSON"
+		},
+		{
+			"name": "two_errors",
+			"file": "two_errors.json",
+			"kind": "file",
+			"mode": "0600",
+			"verdict": "invalid",
+			"aliases": {},
+			"reason": "section \"models.providers\" must be an object"
+		}
+	]
 }

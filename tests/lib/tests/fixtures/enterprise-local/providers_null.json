@@ -1,1 +1,5 @@
-{ "version": 1, "models": { "providers": null }, "subagents": { "modelAliases": { "fast": ["example-provider/example-model"] } } }
+{
+	"version": 1,
+	"models": { "providers": null },
+	"subagents": { "modelAliases": { "fast": ["example-provider/example-model"] } }
+}

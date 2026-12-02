@@ -129,6 +129,9 @@ def _reject_constant(_name: str) -> NoReturn:
 def _read(path: Path) -> str | None:
     """Read a regular, owner-only file without following a symlink; one `lstat`, one open.
 
+    Every refusal is raised outside any `except` block, so no parser or OS exception stays attached
+    as `__context__` for a traceback or `logging.exception` to render.
+
     Parameters:
         path (Path): manifest path.
 
@@ -138,28 +141,37 @@ def _read(path: Path) -> str | None:
     Raises:
         EnterpriseLocalError: not a regular file, group/other accessible, or unreadable.
     """
+    reason: str | None = None
+    text: str | None = None
+    fd = -1
     try:
         if stat.S_ISLNK(path.lstat().st_mode):
-            _refuse(_SYMLINK)
-        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            reason = _SYMLINK
+        else:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except FileNotFoundError:
         return None
     except OSError:
-        _refuse(_UNREADABLE)
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            _refuse(_NOT_REGULAR)
-        if stat.S_IMODE(info.st_mode) & 0o077:
-            _refuse(_PERMISSIONS)
-        with os.fdopen(fd, "rb") as handle:
-            fd = -1
-            return handle.read().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
-        _refuse(_UNREADABLE)
-    finally:
-        if fd >= 0:
-            os.close(fd)
+        reason = _UNREADABLE
+    if reason is None:
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                reason = _NOT_REGULAR
+            elif stat.S_IMODE(info.st_mode) & 0o077:
+                reason = _PERMISSIONS
+            else:
+                with os.fdopen(fd, "rb") as handle:
+                    fd = -1
+                    text = handle.read().decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            reason = _UNREADABLE
+        finally:
+            if fd >= 0:
+                os.close(fd)
+    if reason is not None:
+        _refuse(reason)
+    return text
 
 
 def _reason(error: ValidationError) -> str:
@@ -198,12 +210,16 @@ def _parse(text: str) -> Manifest:
     Raises:
         EnterpriseLocalError: any rule fails.
     """
+    reason: str
     try:
         return Manifest.model_validate(json.loads(text, parse_constant=_reject_constant))
     except ValidationError as error:
-        _refuse(_reason(error))
+        reason = _reason(error)
     except (ValueError, UnicodeError, RecursionError):
-        _refuse(_NOT_JSON)
+        reason = _NOT_JSON
+    # Raised after the handler: the pydantic error would otherwise stay attached as `__context__`,
+    # and its rendering quotes the input (providers carry command-backed credentials).
+    _refuse(reason)
 
 
 def validate(path: Path) -> Manifest:

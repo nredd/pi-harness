@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +56,12 @@ def test_corpus(case: dict[str, Any], tmp_path: Path) -> None:
             load(tmp_path)
         assert raised.value.reason == case["reason"]
         assert str(raised.value) == f"EnterpriseLocalError: {case['reason']}"
+        assert raised.value.__context__ is None
+        assert raised.value.__cause__ is None
+        rendered = "".join(traceback.format_exception(raised.value))
         for secret in ("example-credential-command", "example.invalid", "example-provider"):
             assert secret not in str(raised.value)
+            assert secret not in rendered
         return
     manifest = load(tmp_path)
     if case["verdict"] == "absent":
@@ -175,3 +180,29 @@ def test_unreadable_paths_are_typed_errors(tmp_path: Path, monkeypatch: pytest.M
         patch.setattr(os, "fdopen", lambda fd, mode: Broken(real(fd, mode)))
         with pytest.raises(EnterpriseLocalError, match="cannot be read"):
             validate(manifest)
+
+
+SECRET = "real-credential-command"
+
+
+@pytest.mark.parametrize(
+    "document",
+    [
+        pytest.param('{"version":1,"apiKey":"!%s","models":{"providers":[]}}', id="bad-section"),
+        pytest.param('{"version":2,"apiKey":"!%s"}', id="bad-version"),
+        pytest.param('["!%s"]', id="root-array"),
+        pytest.param('{"version":1,"apiKey":"!%s",}', id="bad-json"),
+        pytest.param('{"version":1,"apiKey":"!%s","n":NaN}', id="nan"),
+        pytest.param('{"version":1,"apiKey":"!%s","\\ud800":1}', id="lone-surrogate-key"),
+    ],
+)
+def test_refusal_never_renders_credentials(tmp_path: Path, document: str) -> None:
+    """A normal traceback or `logging.exception` of a refusal never prints manifest text.
+
+    The pydantic and JSON errors quote their input, so none may stay attached as `__context__`.
+    """
+    with pytest.raises(EnterpriseLocalError) as raised:
+        validate(write(tmp_path / "m.json", (document % SECRET).encode()))
+    assert raised.value.__context__ is None
+    assert raised.value.__cause__ is None
+    assert SECRET not in "".join(traceback.format_exception(raised.value))
