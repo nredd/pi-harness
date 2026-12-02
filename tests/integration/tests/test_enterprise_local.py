@@ -106,10 +106,7 @@ def write(path: Path, data: bytes) -> Path:
     [
         pytest.param(b"\xff\xfe{}", "cannot be read", id="non-utf8"),
         pytest.param(b"[" * 200_000, "not valid JSON", id="unclosed-nesting"),
-        # Documented limits: Python's parser refuses what `JSON.parse` accepts.
-        pytest.param(
-            b'{"version":1,"x":' + b"[" * 50_000 + b"]" * 50_000 + b"}", "not valid JSON", id="deep"
-        ),
+        # Integer conversion limits can reject inputs accepted by `JSON.parse`.
         pytest.param(b'{"version":1,"x":' + b"9" * 5000 + b"}", "not valid JSON", id="huge-int"),
         # pydantic cannot encode a lone surrogate in an unknown key.
         pytest.param(b'{"version":1,"\\ud800":1}', "not valid JSON", id="lone-surrogate-key"),
@@ -120,6 +117,20 @@ def test_parser_limits_are_one_typed_error(tmp_path: Path, data: bytes, reason: 
     with pytest.raises(EnterpriseLocalError) as raised:
         validate(write(tmp_path / "m.json", data))
     assert raised.value.reason == reason
+
+
+def test_parser_recursion_error_is_typed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Map a parser recursion failure without assuming a runtime-specific nesting limit."""
+
+    def fail(*_args: object, **_kwargs: object) -> None:
+        raise RecursionError("sensitive input")
+
+    monkeypatch.setattr(enterprise_local.json, "loads", fail)
+    with pytest.raises(EnterpriseLocalError) as raised:
+        validate(write(tmp_path / "m.json", b'{"version":1}'))
+    assert raised.value.reason == "not valid JSON"
+    assert raised.value.__context__ is None
+    assert "sensitive input" not in "".join(traceback.format_exception(raised.value))
 
 
 def test_validate_refuses_an_absent_path(tmp_path: Path) -> None:

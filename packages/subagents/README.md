@@ -1068,7 +1068,7 @@ The one definition of the manifest; `release/pi_release/enterprise_local.py` (`l
 - The bytes are valid UTF-8 without a BOM (a Latin-1 `\xe9` or a BOM is refused, never replaced)
 - Unknown top-level keys are allowed
 
-A refused manifest is ignored whole. Diagnostics name a fixed reason only (no excerpt, no errno text) and never quote the file, because providers can carry command-backed credentials. The Python validator additionally refuses extreme nesting (tens of thousands of levels), integers over 4300 digits and a lone surrogate (`\ud800`) in an unknown key, which the TypeScript readers accept; none of those is a supported manifest, and the shared corpus cannot carry them because it requires every reader to agree on every case it holds.
+A refused manifest is ignored whole. Diagnostics name a fixed reason only (no excerpt, no errno text) and never quote the file, because providers can carry command-backed credentials. The Python validator maps parser recursion errors to a fixed refusal; nesting limits depend on the Python version. It also refuses integers over 4300 digits and a lone surrogate (`\ud800`) in an unknown key, which the TypeScript readers accept. These runtime-dependent cases are outside the shared corpus, which requires every reader to agree.
 
 ## Per-agent models
 
