@@ -53,7 +53,7 @@ describe("orchestrator watchdog state", () => {
 		state = recordDecision(recordDecision(state, "nudge"), "stall");
 		expect(decide(state)).toBe("quiet");
 		state = humanInput(state, eventId.input(2));
-		expect(state.stalled).toBe(false);
+		expect(state.stall).toBeUndefined();
 		expect(decide(state)).toBe("nudge");
 	});
 
@@ -149,10 +149,10 @@ describe("orchestrator watchdog state", () => {
 		}
 		expect(decide(state)).toBe("stall");
 		state = recordDecision(state, "stall");
-		expect(state.capStalled).toBe(true);
+		expect(state.stall).toBe("cap");
 		expect(decide(state)).toBe("quiet");
 		const changed = materialEvent(state, "w:1");
-		expect(changed.stalled).toBe(false);
+		expect(changed.stall).toBeUndefined();
 		expect(decide(changed)).toBe("nudge");
 		expect(decide(humanInput(state, eventId.input(1)))).toBe("nudge");
 		expect(decide(report(resume(state)))).toBe("nudge");
@@ -162,13 +162,24 @@ describe("orchestrator watchdog state", () => {
 		expect(waiting.actionables).toBe(0);
 	});
 
+	it("restarts the actionable count and nudge debt on an explicit resume of a live assignment", () => {
+		const report = (state: ReturnType<typeof startAssignment>) =>
+			reconcile(state, { assignment: "a", epoch: 0, result: "actionable" });
+		const answered = report(recordDecision(report(startAssignment("a")), "nudge"));
+		expect(answered.actionables).toBe(1);
+		const restarted = resume(answered);
+		expect(restarted.actionables).toBe(0);
+		expect(resume(restarted)).toBe(restarted);
+		expect(resume(recordDecision(report(startAssignment("a")), "nudge")).nudges).toBe(0);
+	});
+
 	it("keeps an ignored-nudge stall through later material events", () => {
 		let state = recordDecision(materialEvent(startAssignment("assignment"), "w:1"), "nudge");
 		expect(decide(state)).toBe("stall");
 		state = recordDecision(state, "stall");
-		expect(state.capStalled).toBe(false);
+		expect(state.stall).toBe("ignored");
 		const later = materialEvent(state, "w:2");
-		expect(later.stalled).toBe(true);
+		expect(later.stall).toBe("ignored");
 		expect(decide(later)).toBe("quiet");
 	});
 

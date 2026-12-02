@@ -110,7 +110,9 @@ stall that came from the cap. A nudge that is ignored
 produces one visible stall rather than repeated turns; later events stay quiet until an explicit resume
 or human input.
 `actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
-watchdog reads no structured queue state.
+watchdog reads no structured queue state. A live continuation from another handler (e.g. a todo reminder) at the same yield supersedes
+the nudge, which then waits for the next real yield. `/orchestrator-watchdog stop` is terminal for the
+assignment: there is no reversible pause, so start a new `/orchestrator` to re-arm.
 
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.

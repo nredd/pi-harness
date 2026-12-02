@@ -301,7 +301,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}
 			ctx.ui.notify(
-				`orchestrator watchdog: ${state.status}, epoch ${state.epoch}${state.stalled ? ", stalled" : ""}`,
+				`orchestrator watchdog: ${state.status}, epoch ${state.epoch}${state.stall ? ", stalled" : ""}`,
 				"info",
 			);
 		},

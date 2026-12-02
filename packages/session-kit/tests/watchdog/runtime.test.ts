@@ -25,9 +25,15 @@ describe("watchdog runtime", () => {
 	let clock: FakeClock;
 
 	async function start(
-		options: { template?: boolean; sessionName?: string; mode?: "rpc" | "tui" | "print"; useRealClock?: boolean } = {},
+		options: {
+			template?: boolean;
+			sessionName?: string;
+			mode?: "rpc" | "tui" | "print";
+			useRealClock?: boolean;
+			extra?: (pi: ExtensionAPI) => void;
+		} = {},
 	): Promise<Harness> {
-		const { template = true, sessionName, mode = "rpc", useRealClock = false } = options;
+		const { template = true, sessionName, mode = "rpc", useRealClock = false, extra } = options;
 		clock = new FakeClock();
 		notify = notifyMock();
 		const root = makeTestTempDir("watchdog-runtime-", (fn) => {
@@ -45,6 +51,7 @@ describe("watchdog runtime", () => {
 			noThemes: true,
 			noContextFiles: true,
 			extensionFactories: [
+				...(extra ? [extra] : []),
 				createSessionKit({
 					config: configFor("watchdog"),
 					agentDir,
@@ -436,6 +443,40 @@ describe("watchdog runtime", () => {
 		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
 		await advanceBy();
 		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3", "after event"]);
+	});
+
+	it("lets a live continuation from another handler supersede the nudge", async () => {
+		// Loaded before the kit, like a todo reminder: it continues the run at the first yield.
+		const reminder = (pi: ExtensionAPI): void => {
+			let sent = false;
+			pi.on("agent_before_settle", (settle) => {
+				if (sent) return;
+				sent = true;
+				return {
+					entries: [
+						...settle.entries,
+						{ type: "custom_message", customType: "test:reminder", content: "todo reminder", display: false },
+					],
+					continue: true,
+				};
+			});
+		};
+		const session = await start({ extra: reminder });
+		session.setResponses([
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield"),
+			fauxAssistantMessage("reminder handled"),
+			fauxAssistantMessage("nudged"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		// The continuation owns the first yield; the nudge arrives only at the next real one.
+		expect(spoken(session)).toEqual(["yield", "reminder handled", "nudged"]);
+		const kinds = session.sessionManager
+			.getEntries()
+			.filter((entry) => entry.type === "custom_message")
+			.map((entry) => entry.customType);
+		expect(kinds).toEqual(["test:reminder", "session-kit:orchestrator-watchdog"]);
 	});
 
 	it("does not nudge from a wake that fires while a turn is running", async () => {

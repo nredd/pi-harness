@@ -9,6 +9,8 @@ export interface Receipt {
 	result: Reconciliation;
 }
 
+export type Stall = "cap" | "ignored";
+
 export interface WatchdogState {
 	assignment: string;
 	status: WatchdogStatus;
@@ -22,9 +24,11 @@ export interface WatchdogState {
 	deferrals: number;
 	/** `actionable` receipts that answered a nudge with no material event, human input or wait receipt between. */
 	actionables: number;
-	stalled: boolean;
-	/** The stall came from `ACTIONABLE_CAP` (not an ignored nudge), so a material event clears it. */
-	capStalled: boolean;
+	/**
+	 * Why the watchdog is quiet after surfacing a stall: `ignored` (a nudge went unanswered, persists
+	 * through material events) or `cap` (`ACTIONABLE_CAP`, a material event clears it).
+	 */
+	stall?: Stall;
 }
 
 /** The only place material-event identities are spelled; duplicates are ignored by identity. */
@@ -45,8 +49,6 @@ export function startAssignment(assignment: string): WatchdogState {
 		nudges: 0,
 		deferrals: 0,
 		actionables: 0,
-		stalled: false,
-		capStalled: false,
 	};
 }
 
@@ -62,15 +64,14 @@ export function materialEvent(state: WatchdogState, id: string): WatchdogState {
 		deferrals: 0,
 		actionables: 0,
 		// A material event ends a cap stall but never an ignored-nudge stall.
-		stalled: state.capStalled ? false : state.stalled,
-		capStalled: false,
+		stall: state.stall === "cap" ? undefined : state.stall,
 	};
 }
 
 /** Human input is a material event that also gives a stalled assignment a fresh nudge budget. */
 export function humanInput(state: WatchdogState, id: string): WatchdogState {
 	const next = materialEvent(state, id);
-	return next === state ? state : { ...next, stalled: false, capStalled: false };
+	return next === state ? state : { ...next, stall: undefined };
 }
 
 /** A receipt applies only to exactly the assignment and epoch the root reconciled. */
@@ -81,7 +82,7 @@ export function reconcile(state: WatchdogState, receipt: Receipt): WatchdogState
 	// to a nudge counts toward the cap, so reconciling several dispatches in one turn never does.
 	const answered = state.nudges > 0 ? state.actionables + 1 : state.actionables;
 	const actionables = receipt.result === "actionable" ? answered : 0;
-	const cleared = { ...state, receipt, nudges: 0, actionables, stalled: false, capStalled: false };
+	const cleared = { ...state, receipt, nudges: 0, actionables, stall: undefined };
 	return receipt.result === "complete" ? { ...cleared, status: "stopped" } : cleared;
 }
 
@@ -91,12 +92,13 @@ export function suspend(state: WatchdogState): WatchdogState {
 }
 
 export function resume(state: WatchdogState): WatchdogState {
-	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
-	return { ...state, status: "active", stalled: false, capStalled: false, nudges: 0, deferrals: 0, actionables: 0 };
+	const clean = state.status === "active" && !state.stall && !state.nudges && !state.deferrals && !state.actionables;
+	if (state.status === "stopped" || clean) return state;
+	return { ...state, status: "active", stall: undefined, nudges: 0, deferrals: 0, actionables: 0 };
 }
 
 export function stop(state: WatchdogState): WatchdogState {
-	return { ...state, status: "stopped", stalled: false };
+	return { ...state, status: "stopped", stall: undefined };
 }
 
 /** Nudges the root may answer with `actionable` on an unchanged state; the next yield stalls instead. */
@@ -109,7 +111,7 @@ export type Decision = "quiet" | "nudge" | "stall";
  * Without a material event or an `actionable` self-report there is nothing to reconcile, so stay quiet.
  */
 export function decide(state: WatchdogState): Decision {
-	if (state.status !== "active" || state.stalled) return "quiet";
+	if (state.status !== "active" || state.stall) return "quiet";
 	if (state.receipt && state.receipt.result !== "actionable") return "quiet";
 	if (state.nudges > 0 || state.actionables >= ACTIONABLE_CAP) return "stall";
 	return state.receipt || state.epoch > 0 ? "nudge" : "quiet";
@@ -117,7 +119,7 @@ export function decide(state: WatchdogState): Decision {
 
 export function recordDecision(state: WatchdogState, decision: Decision): WatchdogState {
 	if (decision === "nudge") return { ...state, nudges: state.nudges + 1 };
-	if (decision === "stall") return { ...state, stalled: true, capStalled: state.nudges === 0 };
+	if (decision === "stall") return { ...state, stall: state.nudges === 0 ? "cap" : "ignored" };
 	return state;
 }
 
