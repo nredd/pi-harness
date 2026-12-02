@@ -8,7 +8,6 @@
 
 import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { errorMessage } from "./error-message.ts";
 import { resolveAgentDir } from "./home-paths.ts";
 
 const MANIFEST_VERSION = 1;
@@ -16,6 +15,30 @@ const MANIFEST_NAME = "enterprise.local.json";
 // Open without following a symlink and judge the opened file, matching `pi_release.enterprise_local`.
 // O_NONBLOCK keeps a FIFO from stalling the open. Windows lacks both constants; `undefined | x` is `x`.
 const OPEN_FLAGS = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
+// Fatal like Python's strict decode, and BOM-preserving so a BOM reaches JSON.parse and is refused.
+const DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/** `open(O_NOFOLLOW)` on a symlink: ELOOP on Linux and macOS, EMLINK on FreeBSD. */
+const SYMLINK_ERRNO: ReadonlySet<string> = new Set(["ELOOP", "EMLINK"]);
+
+/** A refusal with a fixed reason; the only text a diagnostic may carry, since providers hold credentials. */
+class Refusal extends Error {}
+
+function refuse(reason: string): never {
+	throw new Refusal(reason);
+}
+
+/** Map any failure to a fixed reason: never the errno text, the path or any parser excerpt. */
+function reasonOf(error: unknown): string {
+	if (error instanceof Refusal) return error.message;
+	return SYMLINK_ERRNO.has(String((error as NodeJS.ErrnoException).code))
+		? "must be a regular file, not a symlink"
+		: "cannot be read";
+}
+
+function isObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 export interface EnterpriseLocalManifest {
 	version: number;
@@ -30,58 +53,54 @@ export function enterpriseLocalPath(homeDir?: string): string {
 }
 
 /**
- * Read and minimally validate the machine-local manifest. It never exposes its
- * contents in diagnostics: providers can include command-backed credentials.
+ * Read and validate the machine-local manifest with the rules of `pi_release.enterprise_local`
+ * (documented in the README). A refusal warns with a fixed reason only: never manifest text, an
+ * errno message or an excerpt, because providers can include command-backed credentials.
  */
 export function readEnterpriseLocalManifest(homeDir?: string): EnterpriseLocalManifest | undefined {
 	const path = enterpriseLocalPath(homeDir);
 	try {
-		const fd = openSync(path, OPEN_FLAGS);
-		let text: string;
-		try {
-			const info = fstatSync(fd);
-			if (!info.isFile()) throw new Error("must be a regular file");
-			const mode = info.mode & 0o777;
-			if ((mode & 0o077) !== 0) {
-				console.warn(`[pi-subagents] Ignoring ${path}: permissions must not grant group or other access.`);
-				return undefined;
-			}
-			text = readFileSync(fd, "utf-8");
-		} finally {
-			closeSync(fd);
-		}
-		let raw: unknown;
-		try {
-			raw = JSON.parse(text);
-		} catch {
-			// V8's SyntaxError message quotes a slice of the input: never forward it.
-			throw new Error("not valid JSON");
-		}
-		if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-			throw new Error("expected a JSON object");
-		}
-		const manifest = raw as Record<string, unknown>;
-		if (manifest.version !== MANIFEST_VERSION) {
-			throw new Error(`unsupported manifest version (expected ${MANIFEST_VERSION})`);
-		}
-		for (const section of ["settings", "models", "subagents"] as const) {
-			const value = manifest[section];
-			if (value !== undefined && (!value || typeof value !== "object" || Array.isArray(value))) {
-				throw new Error(`section "${section}" must be an object`);
-			}
-		}
-		const models = manifest.models as Record<string, unknown> | undefined;
-		if (
-			models?.providers !== undefined &&
-			(!models.providers || typeof models.providers !== "object" || Array.isArray(models.providers))
-		) {
-			throw new Error('section "models.providers" must be an object');
-		}
-		return manifest as unknown as EnterpriseLocalManifest;
+		return parseManifest(readManifestText(path));
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-		const reason = errorMessage(error);
-		console.warn(`[pi-subagents] Ignoring invalid ${path}: ${reason}`);
+		console.warn(`[pi-subagents] Ignoring invalid ${path}: ${reasonOf(error)}`);
 		return undefined;
 	}
+}
+
+/** Open once without following a symlink, judge the opened file, and decode it strictly. */
+function readManifestText(path: string): string {
+	const fd = openSync(path, OPEN_FLAGS);
+	try {
+		const info = fstatSync(fd);
+		if (!info.isFile()) refuse("must be a regular file");
+		if ((info.mode & 0o077) !== 0) refuse("permissions must not grant group or other access");
+		try {
+			return DECODER.decode(readFileSync(fd));
+		} catch {
+			return refuse("cannot be read");
+		}
+	} finally {
+		closeSync(fd);
+	}
+}
+
+function parseManifest(text: string): EnterpriseLocalManifest {
+	let raw: unknown;
+	try {
+		raw = JSON.parse(text);
+	} catch {
+		// V8's SyntaxError message quotes a slice of the input: never forward it.
+		return refuse("not valid JSON");
+	}
+	if (!isObject(raw)) return refuse("expected a JSON object");
+	if (raw.version !== MANIFEST_VERSION) return refuse(`unsupported manifest version (expected ${MANIFEST_VERSION})`);
+	for (const section of ["settings", "models", "subagents"] as const) {
+		if (raw[section] !== undefined && !isObject(raw[section])) refuse(`section "${section}" must be an object`);
+	}
+	const models = raw.models as Record<string, unknown> | undefined;
+	if (models?.providers !== undefined && !isObject(models.providers)) {
+		refuse('section "models.providers" must be an object');
+	}
+	return raw as unknown as EnterpriseLocalManifest;
 }

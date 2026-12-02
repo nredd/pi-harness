@@ -22,7 +22,7 @@ providers, probes, goldens and historical baselines stay under `tests/integratio
 
 ## Enterprise manifest
 
-`pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. CLI and doctor wiring are separate (#1518).
+`pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. The TypeScript tests share one loader and layout helper, `@nredd/pi-test-lib/enterprise-corpus`. CLI and doctor wiring are separate (#1518).
 
 ## Development bundles
 

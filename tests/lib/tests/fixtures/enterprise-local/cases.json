@@ -6,7 +6,8 @@
       "kind": "absent",
       "mode": null,
       "verdict": "absent",
-      "aliases": {}
+      "aliases": {},
+      "reason": null
     },
     {
       "name": "symlink",
@@ -14,7 +15,8 @@
       "kind": "symlink",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "must be a regular file, not a symlink"
     },
     {
       "name": "directory",
@@ -22,7 +24,8 @@
       "kind": "directory",
       "mode": "0700",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "must be a regular file"
     },
     {
       "name": "mode_0644",
@@ -30,7 +33,8 @@
       "kind": "file",
       "mode": "0644",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "permissions must not grant group or other access"
     },
     {
       "name": "mode_0640",
@@ -38,7 +42,8 @@
       "kind": "file",
       "mode": "0640",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "permissions must not grant group or other access"
     },
     {
       "name": "mode_0604",
@@ -46,7 +51,8 @@
       "kind": "file",
       "mode": "0604",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "permissions must not grant group or other access"
     },
     {
       "name": "mode_0400",
@@ -58,7 +64,8 @@
         "fast": [
           "example-provider/example-model"
         ]
-      }
+      },
+      "reason": null
     },
     {
       "name": "mode_0600",
@@ -70,7 +77,8 @@
         "fast": [
           "example-provider/example-model"
         ]
-      }
+      },
+      "reason": null
     },
     {
       "name": "valid_minimal",
@@ -78,7 +86,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "valid",
-      "aliases": {}
+      "aliases": {},
+      "reason": null
     },
     {
       "name": "valid_full",
@@ -90,7 +99,8 @@
         "fast": [
           "example-provider/example-model"
         ]
-      }
+      },
+      "reason": null
     },
     {
       "name": "valid_unknown_keys",
@@ -102,7 +112,8 @@
         "fast": [
           "example-provider/example-model"
         ]
-      }
+      },
+      "reason": null
     },
     {
       "name": "valid_version_float",
@@ -110,7 +121,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "valid",
-      "aliases": {}
+      "aliases": {},
+      "reason": null
     },
     {
       "name": "not_json",
@@ -118,7 +130,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "not valid JSON"
     },
     {
       "name": "nan_value",
@@ -126,7 +139,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "not valid JSON"
     },
     {
       "name": "root_array",
@@ -134,7 +148,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "expected a JSON object"
     },
     {
       "name": "root_null",
@@ -142,7 +157,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "expected a JSON object"
     },
     {
       "name": "version_0",
@@ -150,7 +166,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "unsupported manifest version (expected 1)"
     },
     {
       "name": "version_2",
@@ -158,7 +175,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "unsupported manifest version (expected 1)"
     },
     {
       "name": "version_missing",
@@ -166,7 +184,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "unsupported manifest version (expected 1)"
     },
     {
       "name": "version_string",
@@ -174,7 +193,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "unsupported manifest version (expected 1)"
     },
     {
       "name": "version_true",
@@ -182,7 +202,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "unsupported manifest version (expected 1)"
     },
     {
       "name": "settings_array",
@@ -190,7 +211,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"settings\" must be an object"
     },
     {
       "name": "settings_null",
@@ -198,7 +220,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"settings\" must be an object"
     },
     {
       "name": "models_array",
@@ -206,7 +229,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"models\" must be an object"
     },
     {
       "name": "subagents_string",
@@ -214,7 +238,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"subagents\" must be an object"
     },
     {
       "name": "providers_array",
@@ -222,7 +247,8 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"models.providers\" must be an object"
     },
     {
       "name": "providers_null",
@@ -230,7 +256,35 @@
       "kind": "file",
       "mode": "0600",
       "verdict": "invalid",
-      "aliases": {}
+      "aliases": {},
+      "reason": "section \"models.providers\" must be an object"
+    },
+    {
+      "name": "non_utf8",
+      "file": "non_utf8.json",
+      "kind": "file",
+      "mode": "0600",
+      "verdict": "invalid",
+      "aliases": {},
+      "reason": "cannot be read"
+    },
+    {
+      "name": "bom",
+      "file": "bom.json",
+      "kind": "file",
+      "mode": "0600",
+      "verdict": "invalid",
+      "aliases": {},
+      "reason": "not valid JSON"
+    },
+    {
+      "name": "not_json_near_secret",
+      "file": "not_json_near_secret.json",
+      "kind": "file",
+      "mode": "0600",
+      "verdict": "invalid",
+      "aliases": {},
+      "reason": "not valid JSON"
     }
   ]
 }

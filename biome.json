@@ -75,6 +75,12 @@
       "assist": { "enabled": false }
     },
     {
+      "includes": ["tests/lib/tests/fixtures/enterprise-local/**"],
+      "formatter": { "enabled": false },
+      "linter": { "enabled": false },
+      "assist": { "enabled": false }
+    },
+    {
       "includes": ["**/package.json", "**/tsconfig*.json", "biome.json", "!**/fixtures/**"],
       "json": {
         "formatter": {

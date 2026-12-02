@@ -53,7 +53,8 @@ def test_corpus(case: dict[str, Any], tmp_path: Path) -> None:
     if case["verdict"] == "invalid":
         with pytest.raises(EnterpriseLocalError) as raised:
             load(tmp_path)
-        assert str(raised.value) == f"EnterpriseLocalError: {raised.value.reason}"
+        assert raised.value.reason == case["reason"]
+        assert str(raised.value) == f"EnterpriseLocalError: {case['reason']}"
         for secret in ("example-credential-command", "example.invalid", "example-provider"):
             assert secret not in str(raised.value)
         return
@@ -95,11 +96,31 @@ def write(path: Path, data: bytes) -> Path:
     return path
 
 
-def test_non_utf8_and_deep_nesting_are_invalid(tmp_path: Path) -> None:
-    """Undecodable bytes and recursion bombs are one typed error, not a crash."""
-    for data in (b"\xff\xfe{}", b"[" * 200_000):
-        with pytest.raises(EnterpriseLocalError):
-            validate(write(tmp_path / "m.json", data))
+@pytest.mark.parametrize(
+    ("data", "reason"),
+    [
+        pytest.param(b"\xff\xfe{}", "cannot be read", id="non-utf8"),
+        pytest.param(b"[" * 200_000, "not valid JSON", id="unclosed-nesting"),
+        # Documented limits: Python's parser refuses what `JSON.parse` accepts.
+        pytest.param(
+            b'{"version":1,"x":' + b"[" * 50_000 + b"]" * 50_000 + b"}", "not valid JSON", id="deep"
+        ),
+        pytest.param(b'{"version":1,"x":' + b"9" * 5000 + b"}", "not valid JSON", id="huge-int"),
+        # pydantic cannot encode a lone surrogate in an unknown key.
+        pytest.param(b'{"version":1,"\\ud800":1}', "not valid JSON", id="lone-surrogate-key"),
+    ],
+)
+def test_parser_limits_are_one_typed_error(tmp_path: Path, data: bytes, reason: str) -> None:
+    """Undecodable bytes, parser limits and surrogates never escape as another exception type."""
+    with pytest.raises(EnterpriseLocalError) as raised:
+        validate(write(tmp_path / "m.json", data))
+    assert raised.value.reason == reason
+
+
+def test_validate_refuses_an_absent_path(tmp_path: Path) -> None:
+    """`validate` has no absent verdict; only `load` returns `None`."""
+    with pytest.raises(EnterpriseLocalError, match="cannot be read"):
+        validate(tmp_path / "missing.json")
 
 
 def test_directory_and_fifo_are_not_regular(tmp_path: Path) -> None:
