@@ -276,14 +276,14 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- Completed successors of a qualifying read are ranked by initiation even across wall-clock rollback;
-  final confirmation still checks wall timestamps, so a successor can be rejected after rollback.
-- Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
-  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
-  net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
-  wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
-  a read from before the failure can be credited. A rollback within the slack can misorder likewise
-  ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
+- Router confirmations capture a process-local failure boundary when the failure is observed. Cache reuse,
+  in-flight sharing, timeout fallback, post-invalidation substitution and final read acceptance then credit
+  only reads initiated after that boundary, regardless of wall-clock steps (rollback, or back and forward
+  around the failure). A read that started between the provider failure and its observation is not credited:
+  that costs an extra read, never a false confirmation. Wall timestamps remain for display and provenance.
+- Direct `UsageService.get` callers that pass only `notBefore` keep the wall check: a cached or in-flight read
+  counts only if the wall clock advanced at least as far as the monotonic clock since it began (200 ms slack).
+  That catches a net single-direction rollback but not opposing wall steps or a rollback within the slack.
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`

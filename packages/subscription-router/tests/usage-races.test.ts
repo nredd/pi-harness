@@ -1,12 +1,240 @@
 /** Controlled completion order proves shared cache state follows read initiation, not network latency. */
 import { describe, expect, it, vi } from "vitest";
-import { UsageService } from "../src/usage.ts";
+import { type FailureContext, readEvidence, type UsageRead } from "../src/evidence.ts";
+import { type FailureBoundary, UsageService } from "../src/usage.ts";
 
 const T0 = 1_700_000_000_000;
 const ctx = {} as never;
 const body = (used: number) => new Response(JSON.stringify({ five_hour: { utilization: used } }));
+const reader = (service: UsageService): UsageRead => ({
+	get: (provider, options) => service.get(ctx, provider, options),
+	followsBoundary: (snapshot, boundary) => service.followsBoundary(snapshot, boundary),
+	decisionFor: (model, snapshot) => service.decisionFor(model, snapshot),
+});
+const failureAt = (failedAt: number, boundary: FailureBoundary): FailureContext => ({
+	model: { provider: "anthropic", id: "claude-sonnet-4-5" },
+	failedAt,
+	boundary,
+});
 
 describe("usage read ownership", () => {
+	it("a cache read before a post-rollback failure boundary is not reused", async () => {
+		let wall = T0;
+		let calls = 0;
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => 0,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(++calls === 1 ? 100 : 10),
+		});
+		await service.get(ctx, "anthropic");
+		wall -= 60_000;
+		const boundary = service.failureBoundary();
+		const result = await service.get(ctx, "anthropic", { fresh: true, notBefore: wall, boundary });
+		expect(calls).toBe(2);
+		expect(result.windows[0]?.usedPercent).toBe(10);
+		expect(await readEvidence(reader(service)).decide(failureAt(wall, boundary))).toEqual({ kind: "clear" });
+	});
+
+	it("opposing wall steps do not let an earlier cache read follow a failure boundary", async () => {
+		let wall = T0;
+		let elapsed = 0;
+		let calls = 0;
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(++calls === 1 ? 100 : 10),
+		});
+		await service.get(ctx, "anthropic");
+		wall = T0 - 59_000;
+		elapsed = 1_000;
+		const failedAt = wall;
+		const boundary = service.failureBoundary();
+		wall = T0 + 2_000;
+		elapsed = 2_000;
+		expect(await readEvidence(reader(service)).decide(failureAt(failedAt, boundary))).toEqual({ kind: "clear" });
+		expect(calls).toBe(2);
+		// The post-boundary read is reused by a later confirmation of the same failure.
+		expect(await readEvidence(reader(service)).decide(failureAt(failedAt, boundary))).toEqual({ kind: "clear" });
+		expect(calls).toBe(2);
+	});
+
+	it.each(["timeout", "failed successor"] as const)(
+		"a read initiated after a post-rollback boundary confirms despite wall order: %s",
+		async (ending) => {
+			vi.useFakeTimers();
+			let wall = T0;
+			const pending: ((response: Response) => void)[] = [];
+			try {
+				const service = new UsageService({
+					now: () => wall,
+					monotonicNow: () => 0,
+					getAccessToken: async () => "synthetic",
+					fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+				});
+				// The failure is stamped at T0, then the wall steps back before it is confirmed.
+				wall = T0 - 60_000;
+				const confirm = readEvidence(reader(service)).decide(failureAt(T0, service.failureBoundary()));
+				await vi.advanceTimersByTimeAsync(0);
+				wall += 1_000;
+				const successor = service.get(ctx, "anthropic", { fresh: true, notBefore: T0 - 1 });
+				await vi.advanceTimersByTimeAsync(0);
+				expect(pending).toHaveLength(2);
+				if (ending === "timeout") {
+					pending[1]?.(body(100));
+					await vi.advanceTimersByTimeAsync(20_000);
+				} else {
+					pending[0]?.(body(100));
+					await vi.advanceTimersByTimeAsync(0);
+					pending[1]?.(new Response("unavailable", { status: 503 }));
+				}
+				expect(await confirm).toMatchObject({ kind: "block" });
+				await successor;
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
+	it("only reads initiated after a known local boundary follow it", async () => {
+		const service = new UsageService({
+			now: () => T0,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(100),
+		});
+		const boundary = service.failureBoundary();
+		const snapshot = await service.get(ctx, "anthropic", { fresh: true, notBefore: T0, boundary });
+		expect(service.followsBoundary(snapshot, boundary)).toBe(true);
+		expect(service.followsBoundary(snapshot, service.failureBoundary())).toBe(false);
+		expect(service.followsBoundary({ ...snapshot }, boundary)).toBe(false);
+		const foreign = new UsageService({
+			now: () => T0,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(1),
+		});
+		const unknown = foreign.failureBoundary();
+		expect(service.followsBoundary(snapshot, unknown)).toBe(false);
+		expect(await service.get(ctx, "anthropic", { fresh: true, notBefore: T0, boundary: unknown })).toMatchObject({
+			status: "error",
+			message: "Unknown usage failure boundary.",
+		});
+	});
+
+	it("opposing wall steps do not let an earlier in-flight read follow a failure boundary", async () => {
+		let wall = T0;
+		let elapsed = 0;
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "synthetic",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const warm = service.get(ctx, "anthropic");
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		// Back 60 s, failure, forward 60 s: net wall advance equals elapsed time.
+		wall = T0 - 59_000;
+		elapsed = 1_000;
+		const failedAt = wall;
+		const boundary = service.failureBoundary();
+		wall = T0 + 2_000;
+		elapsed = 2_000;
+		const confirm = readEvidence(reader(service)).decide(failureAt(failedAt, boundary));
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		// A second confirmation of the same failure shares the post-boundary read.
+		const shared = service.get(ctx, "anthropic", { fresh: true, notBefore: failedAt, boundary });
+		await Promise.resolve();
+		expect(pending).toHaveLength(2);
+		pending[0]?.(body(100));
+		pending[1]?.(body(10));
+		// The superseded warm-up takes its newer owner's result, never the reverse.
+		expect((await warm).windows[0]?.usedPercent).toBe(10);
+		expect(await confirm).toEqual({ kind: "clear" });
+		expect((await shared).windows[0]?.usedPercent).toBe(10);
+	});
+
+	it("post-invalidation substitution uses initiation order, not wall order", async () => {
+		let wall = T0;
+		let calls = 0;
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => 0,
+			getAccessToken: async () => "synthetic",
+			fetch: () =>
+				++calls === 1 ? new Promise<Response>((resolve) => pending.push(resolve)) : Promise.resolve(body(100)),
+		});
+		const boundary = service.failureBoundary();
+		const confirm = readEvidence(reader(service)).decide(failureAt(T0, boundary));
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		service.invalidate("anthropic");
+		wall = T0 - 60_000;
+		const replacement = await service.get(ctx, "anthropic");
+		expect(replacement.retrievedAt).toBeLessThan(T0);
+		pending[0]?.(body(10));
+		const evidence = await confirm;
+		expect(evidence).toMatchObject({ kind: "block", decision: { block: true, window: "five_hour" } });
+	});
+
+	it("final evidence acceptance uses the boundary, not wall order", async () => {
+		let wall = T0;
+		const service = new UsageService({
+			now: () => wall,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(100),
+		});
+		const boundary = service.failureBoundary();
+		wall = T0 - 60_000;
+		expect(await readEvidence(reader(service)).decide(failureAt(T0, boundary))).toMatchObject({ kind: "block" });
+		const { followsBoundary: _ignored, ...unordered } = reader(service);
+		expect(await readEvidence(unordered).decide(failureAt(T0, service.failureBoundary()))).toEqual({
+			kind: "clear",
+		});
+	});
+
+	it("rollback between overlapping confirmations with failure boundaries", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		const pending: ((response: Response) => void)[] = [];
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+			});
+			const confirm = (failedAt: number) =>
+				readEvidence(reader(service)).decide(failureAt(failedAt, service.failureBoundary()));
+			const first = confirm(T0 - 120_000);
+			await vi.advanceTimersByTimeAsync(0);
+			wall = T0 - 60_000;
+			elapsed = 1_000;
+			const second = confirm(wall);
+			await vi.advanceTimersByTimeAsync(0);
+			wall += 2_000;
+			elapsed += 2_000;
+			const third = confirm(wall);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(pending).toHaveLength(3);
+			pending[0]?.(body(100));
+			await vi.advanceTimersByTimeAsync(1_000);
+			wall += 1_000;
+			elapsed += 1_000;
+			pending[1]?.(body(10));
+			await vi.advanceTimersByTimeAsync(19_000);
+			wall += 19_000;
+			elapsed += 19_000;
+			// R1's 100% must not confirm: R2 was initiated later and completed with room.
+			expect(await first).toEqual({ kind: "clear" });
+			pending[2]?.(body(20));
+			expect(await Promise.all([second, third])).toEqual([{ kind: "clear" }, { kind: "clear" }]);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("rollback between overlapping confirmations", async () => {
 		vi.useFakeTimers();
 		let wall = T0;

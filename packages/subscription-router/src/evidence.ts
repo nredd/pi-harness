@@ -20,7 +20,7 @@ import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { ProviderConfig } from "./config.ts";
 import { classify } from "./failure.ts";
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { NO_USAGE_SOURCE, type UsageDecision, type UsageSnapshot } from "./usage.ts";
+import { type FailureBoundary, NO_USAGE_SOURCE, type UsageDecision, type UsageSnapshot } from "./usage.ts";
 
 const MINUTE = 60_000;
 /** Longest inferred mark for a daily (calendar) window. */
@@ -34,6 +34,8 @@ const DEFAULT_REPEAT = { count: 2, withinMinutes: 10 } as const;
 export interface FailureContext {
 	model: ModelRef;
 	failedAt: number;
+	/** When present, reads are accepted by initiation order against it instead of by `failedAt`. */
+	boundary?: FailureBoundary;
 	signal?: AbortSignal;
 	message?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">;
 }
@@ -96,12 +98,18 @@ export function neverMarks({ message, failedAt }: FailureContext, settings?: Pro
 
 /** The read the `read` adapter needs: an exact snapshot plus the per-model decision on it. */
 export interface UsageRead {
-	get(provider: string, options: { fresh: true; notBefore: number; signal?: AbortSignal }): Promise<UsageSnapshot>;
+	get(
+		provider: string,
+		options: { fresh: true; notBefore: number; boundary?: FailureBoundary; signal?: AbortSignal },
+	): Promise<UsageSnapshot>;
+	/** Required to accept any read under a boundary; without it a bounded read never confirms. */
+	followsBoundary?(snapshot: UsageSnapshot, boundary: FailureBoundary): boolean;
 	decisionFor(model: ModelRef, snapshot: UsageSnapshot): UsageDecision;
 }
 
 /**
- * A fresh usage read taken at or after the failure. An available read is authoritative either
+ * A fresh usage read taken after the failure: initiated after its boundary when one was captured, else
+ * retrieved at or after `failedAt`. An available read is authoritative either
  * way. No usage source (no collector, or an API-key credential) abstains. Any other read, failed,
  * stale, older, credential-less or from a collector retired mid-read, clears, unless
  * `fallbackOnReadError` lets the next adapter decide.
@@ -109,10 +117,13 @@ export interface UsageRead {
 export function readEvidence(usage: UsageRead, fallbackOnReadError = false): ConfirmationEvidence {
 	return {
 		name: "read",
-		async decide({ model, failedAt, signal }) {
-			const snapshot = await usage.get(model.provider, { fresh: true, notBefore: failedAt, signal });
+		async decide({ model, failedAt, boundary, signal }) {
+			const snapshot = await usage.get(model.provider, { fresh: true, notBefore: failedAt, boundary, signal });
 			if (NO_USAGE_SOURCE in snapshot) return ABSTAIN;
-			if (snapshot.status !== "available" || snapshot.retrievedAt < failedAt) {
+			if (
+				snapshot.status !== "available" ||
+				(boundary ? usage.followsBoundary?.(snapshot, boundary) !== true : snapshot.retrievedAt < failedAt)
+			) {
 				return fallbackOnReadError ? ABSTAIN : CLEAR;
 			}
 			// Pass the decision object through: it carries the collector's lifetime signal.

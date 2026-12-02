@@ -124,7 +124,7 @@ export type RouterUsage = Pick<
 	UsageService,
 	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
 > &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors">>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "failureBoundary" | "followsBoundary">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -191,6 +191,7 @@ interface Confirmation {
 function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
 	const read: UsageRead = {
 		get: (provider, options) => usage.get(ctx, provider, options),
+		followsBoundary: (snapshot, boundary) => usage.followsBoundary?.(snapshot, boundary) === true,
 		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
 	};
 	return {
@@ -207,6 +208,7 @@ function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, hist
 			)({
 				model,
 				failedAt: notBefore,
+				boundary: usage.failureBoundary?.(),
 				signal,
 				message: failed,
 			});
