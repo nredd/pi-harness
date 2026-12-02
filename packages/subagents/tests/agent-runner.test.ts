@@ -1231,7 +1231,7 @@ describe("agent-runner session persistence", () => {
 		const claimPath = `${file}${WRITER_CLAIM_SUFFIX}`;
 		writeHolder(claimPath, process.ppid);
 		await expect(runAgent(ctx, "Explore", "carry on", { pi, resumeSessionFile: file })).rejects.toThrow(
-			`child session is in use (writer claim held by pid ${process.ppid}): ${file}`,
+			`child session is in use (writer claim held by pid ${process.ppid}; remove ${claimPath} once it has exited): ${file}`,
 		);
 		unlinkSync(claimPath);
 		await expect(
@@ -1260,7 +1260,7 @@ describe("agent-runner session persistence", () => {
 		// Another process took the transcript over while this one sat idle: no second writer.
 		writeHolder(claimPath, process.ppid);
 		await expect(resumeAgent(persisted as any, "continue", { type: "Explore" })).rejects.toThrow(
-			`child session is in use (writer claim held by pid ${process.ppid}): ${file}`,
+			`child session is in use (writer claim held by pid ${process.ppid}; remove ${claimPath} once it has exited): ${file}`,
 		);
 		expect(held).toEqual([true]);
 	});
@@ -1290,7 +1290,9 @@ describe("agent-runner session persistence", () => {
 		await parked.promise;
 		await expect(
 			runAgent(ctx, "Explore", "b", { pi, resumeSessionFile: file, verifyResumeFile: verify("second") }),
-		).rejects.toThrow(`child session is in use (writer claim held by pid ${process.pid} (this process)): ${file}`);
+		).rejects.toThrow(
+			`child session is in use (writer claim held by pid ${process.pid} (this process); remove ${file}.writer once it has exited): ${file}`,
+		);
 		gate.resolve();
 		await first;
 		expect(reached).toEqual(["first"]);

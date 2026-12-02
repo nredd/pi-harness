@@ -525,7 +525,7 @@ it.each([
 						: mode === "future"
 							? "may still be running in another process (last write 3600s in the future, possibly clock skew; retry in 3720 s)"
 							: mode === "held"
-								? `may still be running in another process (writer claim held by pid ${process.pid} (this process))`
+								? `may still be running in another process (writer claim held by pid ${process.pid} (this process); remove ${childFile}.writer once it has exited)`
 								: "only historical metadata is available",
 				);
 			}

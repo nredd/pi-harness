@@ -160,12 +160,13 @@ it("lets one of two processes racing runAgent reopen claim, open and write the t
 		outcomes.filter((outcome) => outcome === "verified"),
 		outcomes.join("\n"),
 	).toHaveLength(1);
-	expect(outcomes[reopeners.indexOf(loser)]).toBe(
-		`refused child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
-	);
+	expect([
+		`refused child session is in use (writer claim held by pid ${winner.child.pid}; remove ${file}.writer once it has exited): ${file}`,
+		`refused child session is in use (writer claim held by pid ${winner.child.pid}; remove ${file}.writer.takeover once it has exited): ${file}`,
+	]).toContain(outcomes[reopeners.indexOf(loser)]);
 	expect(await loser.finish()).toEqual({ code: 0, remaining: [] });
 	expect(heldClaimRefusal(file)).toBe(
-		`child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
+		`child session is in use (writer claim held by pid ${winner.child.pid}; remove ${file}.writer once it has exited): ${file}`,
 	);
 	expect(winner.hasBufferedOutput()).toBe(false);
 	expect(readFileSync(file)).toEqual(baseline);
