@@ -104,7 +104,9 @@ then `reconcile` with the returned `assignment` and `epoch` and one of `actionab
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
 receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
 clears the nudge debt (an `actionable` answer is nudged again at its next yield). `status` only echoes
-the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. Only
+the previous receipt; every nudge requires a fresh `reconcile`, even at the same epoch. If an active
+assignment's receipt is stale, re-read `status` and reconcile the current assignment and epoch in the same
+turn; a suspended assignment instead requires explicit resume. Only
 `actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
 and the third yield warns that the actionable retry limit was reached. Reconciling several dispatches in one
 turn does not count, and a material

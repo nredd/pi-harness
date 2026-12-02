@@ -44,7 +44,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
 	const prompt = (): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with action "status", then "reconcile" with the returned assignment and integer epoch. Send a fresh reconcile even if the epoch is unchanged: status only reads the previous receipt. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
+		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with action "status", then "reconcile" with the returned assignment and integer epoch. Status only reads the previous receipt; every nudge requires a fresh reconcile, even at the same epoch. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
 		const reason =
@@ -264,7 +264,13 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			if (!state || state.status === "stopped") throw new Error("No active orchestrator assignment");
 			if (params.action === "reconcile") {
 				const next = reconcile(state, params);
-				if (next === state) throw new Error("Stale checkpoint or suspended assignment; request explicit resume");
+				if (next === state) {
+					throw new Error(
+						state.status === "suspended"
+							? "Suspended assignment; request explicit resume"
+							: "Stale checkpoint; re-read status and reconcile the current assignment and epoch in the same turn",
+					);
+				}
 				state = next;
 				reschedule();
 			}
