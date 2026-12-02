@@ -3182,9 +3182,43 @@ mod tests {
             "reconnect must read the same root token"
         );
 
+        // Bare Xvfb has no window manager, so publish its active window property ourselves.
+        // Checked requests are round trips: mapping and activation are visible before input.
+        use x11rb::protocol::xproto::{CreateWindowAux, WindowClass};
+        use x11rb::wrapper::ConnectionExt as _;
+        let target = reconnected.generate_id().unwrap();
+        reconnected
+            .create_window(
+                0,
+                target,
+                root,
+                0,
+                0,
+                64,
+                64,
+                0,
+                WindowClass::INPUT_OUTPUT,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .unwrap()
+            .check()
+            .expect("create fixture window");
+        reconnected
+            .map_window(target)
+            .unwrap()
+            .check()
+            .expect("map fixture window");
+        let active = intern(&reconnected, "_NET_ACTIVE_WINDOW").unwrap();
+        reconnected
+            .change_property32(PropMode::REPLACE, root, active, AtomEnum::WINDOW, &[target])
+            .unwrap()
+            .check()
+            .expect("set fixture active window");
+
         let state = Arc::new(InputState::default());
         let journal = state.open_fresh_journal(&home).unwrap();
-        let sink = XtestSink::new(conn, root, root).unwrap();
+        let sink = XtestSink::new(conn, root, target).unwrap();
         let input = Input::with_state(sink, Arc::clone(&state));
         *input.journal.borrow_mut() = Some((journal, binding.clone()));
         let key = input
@@ -3193,8 +3227,8 @@ mod tests {
             .unwrap()
             .expect("Xvfb keymap must contain a");
         let mut held = Held::new(&input);
-        held.press_admitted(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key, || Ok(()))
-            .expect("journal and post real XTEST press");
+        held.press(KEY_PRESS_EVENT, KEY_RELEASE_EVENT, key)
+            .expect("admit, journal and post real XTEST press");
         assert_eq!(input.sink.is_down(false, key).unwrap(), Some(true));
         let path = home.join(".pi-computer-use-input/release-debt.json");
         assert!(path.is_file(), "press must persist a debt record");
@@ -3217,7 +3251,7 @@ mod tests {
         let retained = std::fs::read(&path).unwrap();
         let reconnect_state = Arc::new(InputState::default());
         *reconnect_state.journal_slot() = Some(journal);
-        let resumed = Input::open_journaled(root, Arc::clone(&reconnect_state), false)
+        let resumed = Input::open_journaled(target, Arc::clone(&reconnect_state), false)
             .expect("same live server and session must bind on reconnect");
         drop(resumed);
         let journal = reconnect_state
@@ -3241,7 +3275,7 @@ mod tests {
             "restart must retain debt"
         );
         let error = focus_window(
-            root,
+            target,
             PhysicalPolicy::Foreground,
             Instant::now() + Duration::from_secs(10),
         )
