@@ -1,0 +1,25 @@
+#!/bin/sh
+# Stand-in for gh: records argv, then behaves per FAKE_GH_MODE. Never touches the network.
+[ -n "$FAKE_GH_LOG" ] && printf '%s\n' "$*" >> "$FAKE_GH_LOG"
+if [ "$1" = "api" ] && [ "$5" = "rate_limit" ]; then
+  [ "$FAKE_GH_RL" = "fail" ] && { echo "boom" >&2; exit 1; }
+  [ "$FAKE_GH_RL" = "junk" ] && { echo "{}"; exit 0; }
+  now=$(date +%s)
+  printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":%d},"graphql":{"limit":5000,"remaining":4000,"reset":%d}}}\n' $((now + 600)) $((now + 3000))
+  exit 0
+fi
+case "${FAKE_GH_MODE:-ok}" in
+  ok) printf '{"argv":"%s","debug":"%s"}\n' "$*" "${GH_DEBUG:-unset}" ;;
+  big) i=0; while [ $i -lt 6000 ]; do printf 'line %d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' $i; i=$((i + 1)); done ;;
+  rate) echo "gh: API rate limit exceeded (HTTP 429)" >&2; exit 1 ;;
+  forbidden) echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1 ;;
+  notfound) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  auth) echo "To get started with GitHub CLI, please run: gh auth login" >&2; exit 4 ;;
+  token) printf 'leak ghp_%s and Bearer abcdefgh12345678 and %s\n' "0123456789abcdefghijklmnop" "$GH_TOKEN" ;;
+  tokenerr) printf 'bad creds %s ghp_%s\n' "$GH_TOKEN" "0123456789abcdefghijklmnop" >&2; exit 1 ;;
+  ctrl) printf 'boom \033[31mred\033[0m \000 %s\n' "$(printf 'z%.0s' $(seq 1 400))" >&2; exit 1 ;;
+  empty) exit 0 ;;
+  silent) exit 1 ;;
+  pending) printf '[{"name":"a","bucket":"pending"}]\n'; exit 8 ;;
+  failing) printf '[{"name":"a","bucket":"fail"}]\n'; exit 1 ;;
+esac

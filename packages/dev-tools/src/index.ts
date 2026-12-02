@@ -1,11 +1,12 @@
 /**
- * pi-dev-tools: typed tools for git, ssh, Python and Rust workflows.
+ * pi-dev-tools: typed tools for git, GitHub reads, ssh, Python and Rust workflows.
  *
  * Each area registers its own tools from a sibling module; this file only wires them up.
  */
 
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { type CargoToolOptions, registerCargoTools } from "./cargo/index.ts";
+import { type GhToolOptions, registerGhTools } from "./gh/index.ts";
 import { registerGitTools } from "./git/index.ts";
 import { type PyToolOptions, registerPyTools } from "./py/index.ts";
 import { type ResourceSnapshotOptions, registerResourceTools } from "./resource/index.ts";
@@ -16,6 +17,7 @@ export interface DevToolsOptions {
 	ssh?: SshToolOptions;
 	py?: PyToolOptions;
 	cargo?: CargoToolOptions;
+	gh?: GhToolOptions;
 	resource?: ResourceSnapshotOptions;
 }
 
@@ -23,6 +25,7 @@ export interface DevToolsOptions {
 export function createDevTools(options: DevToolsOptions = {}): ExtensionFactory {
 	return (pi: ExtensionAPI): void => {
 		registerGitTools(pi);
+		registerGhTools(pi, options.gh);
 		registerSshTools(pi, options.ssh);
 		registerPyTools(pi, options.py);
 		registerCargoTools(pi, options.cargo);

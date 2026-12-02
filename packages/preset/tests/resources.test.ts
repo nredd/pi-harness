@@ -109,6 +109,14 @@ test("principal-investigator is a read-only, unpinned judge with a fixed output 
 		"ext:pi-dev-tools/git_status",
 		"ext:pi-dev-tools/py_test",
 		"ext:pi-dev-tools/cargo_test",
+		"ext:pi-dev-tools/gh_issue_view",
+		"ext:pi-dev-tools/gh_issue_list",
+		"ext:pi-dev-tools/gh_pr_view",
+		"ext:pi-dev-tools/gh_pr_list",
+		"ext:pi-dev-tools/gh_pr_diff",
+		"ext:pi-dev-tools/gh_pr_checks",
+		"ext:pi-dev-tools/gh_run_view",
+		"ext:pi-dev-tools/gh_api",
 		"ext:pi-web-access",
 	]);
 	assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools", "pi-web-access"]);
@@ -157,6 +165,14 @@ test("agent extension selectors use short names, never the scoped form", () => {
 
 /** Public tool names granted by the installed dev-tools dependency, not arbitrary selector strings. */
 const DEV_TOOLS = new Set([
+	"gh_issue_view",
+	"gh_issue_list",
+	"gh_pr_view",
+	"gh_pr_list",
+	"gh_pr_diff",
+	"gh_pr_checks",
+	"gh_run_view",
+	"gh_api",
 	"git_diff",
 	"git_show",
 	"git_log",
@@ -210,6 +226,14 @@ test("architect preloads the vocabulary with read-only and web tool grants", () 
 		"ext:pi-dev-tools/git_diff",
 		"ext:pi-dev-tools/git_show",
 		"ext:pi-dev-tools/git_status",
+		"ext:pi-dev-tools/gh_issue_view",
+		"ext:pi-dev-tools/gh_issue_list",
+		"ext:pi-dev-tools/gh_pr_view",
+		"ext:pi-dev-tools/gh_pr_list",
+		"ext:pi-dev-tools/gh_pr_diff",
+		"ext:pi-dev-tools/gh_pr_checks",
+		"ext:pi-dev-tools/gh_run_view",
+		"ext:pi-dev-tools/gh_api",
 		"ext:pi-web-access/web_search",
 		"ext:pi-web-access/fetch_content",
 		"ext:pi-web-access/get_search_content",
@@ -884,4 +908,48 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 		missingCallerClauses(ship, mutate(review, "Always invoke the Spec sub-agent.", "skip the Spec sub-agent")),
 		["spec axis always invoked"],
 	);
+});
+
+const GH_TOOLS = [
+	"gh_issue_view",
+	"gh_issue_list",
+	"gh_pr_view",
+	"gh_pr_list",
+	"gh_pr_diff",
+	"gh_pr_checks",
+	"gh_run_view",
+	"gh_api",
+] as const;
+const ghGrants = (agent: string): string[] =>
+	csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools).filter((t) => t.startsWith("ext:pi-dev-tools/gh_"));
+const webGrants = (agent: string): string[] =>
+	csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools).filter((t) => t.startsWith("ext:pi-web-access"));
+
+test("read-only agents get the gh reads; only critic and code-reviewer lose web and the PR diff", () => {
+	const all = GH_TOOLS.map((t) => `ext:pi-dev-tools/${t}`);
+	const context = all.filter((t) => t !== "ext:pi-dev-tools/gh_pr_diff");
+	for (const agent of ["researcher", "architect", "principal-investigator"]) {
+		assert.deepEqual(ghGrants(agent), all, `${agent}: gh grants`);
+		assert.ok(webGrants(agent).length > 0, `${agent}: web grants`);
+		assert.ok(list(frontmatterOf(`agents/${agent}.md`).frontmatter.extensions).includes("pi-dev-tools"));
+	}
+	for (const agent of ["critic", "code-reviewer"]) {
+		assert.deepEqual(ghGrants(agent), context, `${agent}: gh grants`);
+		assert.deepEqual(webGrants(agent), [], `${agent}: no web`);
+		const body = frontmatterOf(`agents/${agent}.md`).body;
+		assert.ok(body.includes("pinned evidence bundle"), `${agent}: bundle stays the diff source`);
+	}
+});
+
+test("no other agent is pinned to gh tools, and only read gh names are ever granted", () => {
+	for (const agent of AGENTS) {
+		const tools = csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools);
+		for (const tool of tools.filter((t) => /\/gh_/.test(t))) {
+			assert.ok(
+				GH_TOOLS.some((name) => tool === `ext:pi-dev-tools/${name}`),
+				`${agent}: ${tool}`,
+			);
+		}
+		if (["verifier", "debugger", "general-purpose"].includes(agent)) assert.deepEqual(ghGrants(agent), [], agent);
+	}
 });
