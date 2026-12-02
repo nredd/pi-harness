@@ -282,6 +282,15 @@ describe("ensureMacosReady", () => {
 		);
 	});
 
+	test("a granted preflight does not imply capture readiness", async () => {
+		fakes.macos.command.mockResolvedValue(
+			reply({ screenRecording: true, screenRecordingPreflight: true, screenRecordingCapturable: false }),
+		);
+		const ctx = makeCtx(["Cancel"]);
+		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete/);
+		assert.match(ctx.prompts[0].prompt, /Screen Recording: missing/);
+	});
+
 	test("the prompt reports a failed capture probe and the caller-attribution warning", async () => {
 		fakes.macos.command.mockResolvedValue(
 			reply({ screenRecordingCapturable: false, source: { attribution: "caller", executablePath: "/x/bridge" } }),

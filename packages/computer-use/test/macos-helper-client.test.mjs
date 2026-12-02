@@ -119,6 +119,18 @@ test("headless launch guard fails before invoking LaunchServices", async () => {
 	assert.equal(spawn.calls.length, 0);
 });
 
+test("headless daemon startup propagates the launch refusal", async () => {
+	const fake = await fakeOn();
+	const spawn = createFakeSpawn({});
+	const { MacosHelperClient } = await load({ external: false, fake, spawn });
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
+	vi.stubEnv("PI_COMPUTER_USE_LIVE", undefined);
+	const client = new MacosHelperClient();
+	vi.spyOn(client, "probeResident").mockResolvedValue(false);
+	await assert.rejects(client.ensureDaemon(), /refusing to launch the production helper app from a test/);
+	assert.equal(spawn.calls.length, 0);
+});
+
 test("headless setup guard refuses installation after an absent resident", async () => {
 	const fake = await fakeOn();
 	const spawn = createFakeSpawn({});

@@ -2,7 +2,8 @@
 // the fixture, and round-trips the clipboard (restoring the original text).
 // Run: PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false   (needs Accessibility; sends no input events). The
 // test starts the installed executable directly as an owned child on a private socket, then stops that
-// exact child and removes its socket. It never restarts or shuts down the shared daemon.
+// exact child and removes its socket. It never restarts or shuts down the shared daemon. Direct launch
+// attributes TCC access to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import os from "node:os";

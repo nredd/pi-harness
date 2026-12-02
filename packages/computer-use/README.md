@@ -351,7 +351,7 @@ Vitest coverage thresholds; accounting enforces zero uncovered lines, functions,
 statements over the complete primary inventory on macOS and Linux instead (#645).
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
 `test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
-starts the helper executable as a directly owned child on a private socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon.
+starts the helper executable as a directly owned child on a private `cu-owned-*` socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon. Direct launch attributes permissions to the caller, so the launching terminal needs Accessibility and Screen Recording grants.
 `test/macos-helper-live.test.mjs` and the TCC-granted smoke are owner-only and NOT RUN in CI.
 
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
@@ -650,8 +650,8 @@ Non-pointer actions on the same tool:
 `test/act-outcomes.test.mjs`, `test/desktop-tools.test.mjs`, `test/unpaired-act.test.mjs` (stubbed backend: unpaired successor, delta refs, lock
 scope). `PI_COMPUTER_USE_LIVE=1 npm test -- test/macos-helper-live.test.mjs --coverage.enabled=false` drives the real helper against an `NSAlert` fixture
 (`windowElement`, `look`, `act`, `axWaitFor`, `desktopInput` parsing, `activateApp`, clipboard round trip with
-restore, ref epoch across a restart, look-scoped ref eviction). It restarts only its own helper instance, launched
-from the installed bundle on the isolated test home's socket.
+restore, ref epoch across a restart, look-scoped ref eviction). It restarts only its directly owned child on a
+private `cu-owned-*` socket, not the shared daemon.
 
 ### Real GUI validation
 
