@@ -50,7 +50,7 @@ After `0.12.0` is published, install the release with:
 pi install npm:@nredd/pi-session-kit@0.12.0
 ```
 
-This release exports compact v3 snapshots and still imports v1/v2. Update portable exporter
+This release exports and imports only the compact v3 snapshot format; the expanded v1/v2 formats are no longer read. Update portable exporter
 pins only after publication, using the published tarball's SHA-256; stack promotion and
 exporter deployment are separate from this release preparation.
 
@@ -780,7 +780,9 @@ Installation state, never synced:
   bytes. Tests inject final-document byte accounting at the exact limit and one byte over, while
   retaining real import validation and atomic publication.
 
-Snapshot version 3 (versions 1 and 2 are still imported, see Compatibility):
+Snapshot version 3, the only format. Manifest versions 1 and 2 (expanded `.json` shards) are no longer
+read or written: a viewer reports such a machine as an incomplete snapshot, an exporter treats its
+outbox as unreadable history (restore, or `--replace-harnesses`):
 
 ```
 machines/<UUID>/manifest.json
@@ -789,7 +791,7 @@ machines/<UUID>/<YYYY-MM>-<sha256>.json.gz
 
 Manifest exact keys:
 
-- `version`: `3` (`1`/`2` for legacy exports).
+- `version`: `3`.
 - `machineId`: persistent UUID v4, matching its directory.
 - `label`: installation label, maximum 1024 characters. Not a session name.
 - `exportedAt`: positive UTC Unix milliseconds. Monotonic per outbox: `max(now, bound + 1)` against
@@ -798,25 +800,28 @@ Manifest exact keys:
   instant from an earlier failed publication), so it can run ahead of a clock that is behind.
   `restore` preserves the backup's `exportedAt`; viewers holding a newer snapshot keep their copy
   until a later export passes it.
-- `lastGoodAt` (v2+): per harness in the snapshot (`pi`, `claude`, ...), when it was last read
+- `lastGoodAt`: per harness in the snapshot (`pi`, `claude`, ...), when it was last read
   cleanly: positive, at most `exportedAt`. Equal to `exportedAt` unless the harness failed and its
   previous contents were carried, when it stays at the previous mark (or the previous `exportedAt`
   for a snapshot with none), never later than `exportedAt` even if the previous snapshot's clock ran
-  ahead; absent when that is unknown.
+  ahead.
 - `shards`: unique file references, each exactly `{month, file, sha256, bytes}`. `file` MUST
-  equal `<month>-<sha256>.json.gz` (v1/v2: `.json`). No absolute paths, traversal or arbitrary filenames.
+  equal `<month>-<sha256>.json.gz`. No absolute paths, traversal or arbitrary filenames.
 
 v3 wire keys: `{v, m, t, s, p, d, e, q}`. `v` is `3`; `m`/`t` are machine/month. `s` is a sorted
 session identity table (32-byte hashes in canonical base64); `p` is a sorted table of
 `[provider, model]` pairs. Metadata rows in `d` are `[sessionIndex, startOffset, duration, child]`,
 where `child` is `0` or `1`. Event rows in `e` are
 `[sessionIndex, harnessIndex, entryId, offset, modelIndex, input, output, cacheRead, cacheWrite, cost]`.
-A shard holding lineage (an event with a numeric `origin`, or a retired row) is wire version 4 inside
-the v3 manifest: keys `{v, m, t, s, p, d, e, q, x}`, `v` is `4`, each event row gains an eleventh
-element, `origin` (a nonnegative integer for a legacy pi row, else `null`), and `x` lists retired rows
-as the ten event elements, then the successor's fingerprint in canonical base64 and the reason code
-`1` (`revised`), sorted like events. A shard without lineage stays version 3, byte-identical to older
-kits. Older kits reject a version 4 shard as invalid and keep their last-good machine snapshot until
+A shard holding lineage (an event with a numeric `origin`, a retired row or an occupancy record) is
+wire version 4 inside the v3 manifest: keys `{v, m, t, s, p, d, e, q, x}` plus `o` when occupants are
+recorded, `v` is `4`, each event row gains an eleventh element, `origin` (a nonnegative integer for a
+legacy pi row, else `null`), and `x` lists retired rows as the ten event elements, then the successor's
+fingerprint in canonical base64 and the reason code `1` (`revised`), sorted like events. `o` lists the
+occupancy record, rows `[sessionIndex, origin, fingerprint]` (the fingerprint in canonical base64),
+sorted by session, origin, then fingerprint; it is omitted when empty, and a version 4 shard without it
+(published before occupancy was recorded) is still valid but proves nothing about occupancy. A shard
+without lineage stays version 3, byte-identical to older kits. Older kits reject a version 4 shard as invalid and keep their last-good machine snapshot until
 they update. The manifest version is unchanged, and so are shard file names: the dotfiles
 `pi-usage-sync` helper (not in this repo) checks only the manifest version (1-3), the
 `<month>-<sha256>.json.gz` name, size and digest, never a shard body, so by reading it passes a
@@ -838,10 +843,10 @@ expanded JSON above 128 MiB, in addition to the 128 MiB regular-file bound. A ma
 also has a cumulative 128 MiB decompressed-JSON budget: each shard is charged before another is
 accumulated, including when reading a producer's previous generation. They accept equivalent
 gzip streams from other zlib builds without recompression. The expanded cache still uses
-`{version, machineId, month, events, sessions, quota}` and strict validation below; v3 cached machines
-also retain a `wire` array of base64 producer bytes, authenticated against the manifest and checked
-against the expanded projection on every read, so cache validation is compression-version independent;
-v1 shards have no `quota` and use canonical uncompressed `JSON.stringify` bytes. This local viewer
+`{version, machineId, month, events, sessions, quota}` (plus `retired` and `occupancy` for lineage) and
+strict validation below; cached machines also retain a `wire` array of base64 producer bytes,
+authenticated against the manifest and checked against the expanded projection on every read, so cache
+validation is compression-version independent. This local viewer
 cache stores both the expanded projection and base64 wire bytes, so it is larger than the published
 gzip files; its separate assembled 128 MiB bound and last-good replacement rule still apply.
 
@@ -881,15 +886,20 @@ harness's history may live only in frozen files); those refusals are coded `reco
 I/O reading the active snapshot surfaces uncoded. Then a frozen file is removed only when the active
 manifest does not reference it, it is a regular `.json.gz` file whose bytes match the SHA-256 in its
 name and decode as this machine's shard of its month, and the active snapshot already holds every
-row of it: each event by identity and every value but lineage metadata (a corrected call is not
-covered; a frozen row without `origin` is covered by the same row published with one, and the
-reverse), or a frozen counted row the active snapshot has since retired (held there as a recorded
-replacement), each frozen retired row by an identical active retired row, each session
+row of it: each event by identity and every value but lineage metadata (a frozen row without `origin`
+is covered by the same row published with one, and the reverse), or a frozen counted row the active
+snapshot has since retired (held there as a recorded replacement), or, for an identified call (one with
+an `entryId`), the active snapshot's row of the same recorded identity (harness, session and entry) with
+other counters: the corrected successor under the export's own correction rule, so a generation holding
+only the pre-correction form of a streaming call is covered
+([#1318](https://github.com/nredd/pi-harness/issues/1318)). A frozen legacy row (no `entryId`) is covered
+only by itself or a recorded retirement, never by inference from its counters: when equivalence cannot
+be proven from recorded data the file stays frozen. Each frozen retired row by an identical active retired row, each session
 within the merged active session's span and child marker, and each quota reading by an at least as
 fresh reading of the same window that resets no earlier (the reading `mergeQuota` would pick
 anyway). Everything else stays frozen and is listed in `kept` with a reason: `active`, `missing`,
-`legacy` (a v1/v2 `.json` shard, never compared), `unreadable` (including a symlink, never
-followed) or `not covered`. Every candidate stays in `recoveryFiles` until its unlink succeeds (or
+`unreadable` (including a symlink, never followed, and a leftover of a retired format such as an expanded
+`.json` shard, which is never compared) or `not covered`. Every candidate stays in `recoveryFiles` until its unlink succeeds (or
 finds it already absent); the set shrinks once, after the unlinks, and `recoveryPending` clears once
 it is empty. So a crash or a failed bookkeeping write (warned as `recovery set not updated: removed
 files stay listed as missing (harmless)`) leaves only stale names of absent files, which exports
@@ -937,24 +947,36 @@ row has no entry identity, so a corrected counter or timestamp is a new fingerpr
 cannot tell a correction from a lost call plus a new one and can silently drop published history, so
 it is not used. Instead each legacy row carries its `origin`: its position among its transcript's
 counted calls, which an append-only transcript keeps across a correction. A position two scanned
-transcripts of one session share is published as `null`, never guessed. On export a sealed row with
-an origin is retired only when all of these hold, else it stays counted:
+transcripts of one session share is published as `null`, never guessed.
+
+The occupancy record (`occupancy`, wire key `o`) is what makes that provable: at every publication each
+shard records, for the month of the row, every legacy row the scan observed at a `(session, origin)`
+position as `(session, origin, fingerprint)`, counted or not. That includes copies a cross-session
+fingerprint dedup discarded before the snapshot was built (e.g. when an identified copy of the call sits in
+another session), which are otherwise invisible to a later export. The previous generation alone then
+proves who ever occupied a position, with no inference from the current scan. The record is only ever
+added to: sealed months gain it in delta shards, and the active month, which is rebuilt from the scan,
+keeps what its previous generation recorded. A snapshot published before the record existed has none,
+so it is evidence unavailable: nothing retires on it until the rows are observed again by an export
+with this kit, and no migration rewrites old shards. First export after the upgrade therefore adds one
+delta shard per sealed month holding legacy rows. Cost: retirement needs that history, so it is rarer
+than before while evidence is missing or a position was ever contested, and the correction then
+over-counts as before lineage. On export a sealed row with an origin is retired only when all of these
+hold, else it stays counted:
 
 - the scan no longer holds the row's fingerprint
 - the scan still holds another row from a month sealed by the previous manifest or from its active UTC
-  month, under that session (a fork copy in another session does not count) and at its published origin.
-  Rows in future months of that manifest cannot anchor, even after a rollover. A different published
-  row at the lost origin, or any counted legacy row in the previous snapshot of that session with an unknown
-  origin, makes occupancy ambiguous and prevents retirement regardless of the anchor. The anchor must also be
-  the sole published occupant of its own origin. Occupancy is proven only from rows the exporter holds: a
-  cross-session fingerprint dedup discards rows before the snapshot is built, and a previous run's discards
-  were never published. So while any other legacy pi session exists on the machine (published, scanned, or
-  discarded by dedup in this run), it may be hiding an occupant and nothing retires. Cost: retirement is rare
-  on machines with several legacy sessions; the correction then over-counts, as before lineage. Without proof both copies stay
-  counted: an over-count as before lineage, never a deletion. Append-only transcript positions remain an
-  assumption, not proof against every possible replacement transcript
-- the scan holds a legacy row at that origin of that session, in the same UTC month, under the same
-  provider and model
+  month, under that session (a fork copy in another session does not count) and at its published origin
+  (the anchor). Rows in future months of that manifest cannot anchor, even after a rollover
+- the previous publication's persisted occupancy proves the positions: the anchor is the sole live
+  occupant of its own origin and the lost row the sole live occupant of its own, each with its own
+  occupancy record, and no position of that session records a second live occupant. Any published legacy
+  row of the session with an unknown origin vetoes it too. A retired row was superseded at its position,
+  so it no longer counts as an occupant. Without proof both copies stay counted: an over-count as before
+  lineage, never a deletion. Append-only transcript positions remain an assumption, not proof against
+  every possible replacement transcript
+- the scan holds exactly one legacy row at that origin of that session, counting rows cross-session
+  dedup discards in this scan, in the same UTC month, under the same provider and model
 - that successor is not published at all yet (counted or retired)
 - one-to-one: no other lost row names that same successor. A contested successor retires none of
   them; they stay counted, and validation rejects two retired rows naming one successor
@@ -1115,9 +1137,10 @@ readings are never summed. An expired reading is kept only when nothing live exi
 as `reset, no newer reading`; it never beats a live one however fresh its clock. `loadCombined`
 returns the merged `quota`, evaluated at its `now` argument.
 
-Compatibility: import accepts v1, v2 and v3 machines side by side, validated with each manifest's
-own version. A v1 event loads as `harness: "pi"`. Producers migrate on their next export;
-`exportedAt` ordering and atomic last-good imports are unchanged. Update viewers before producers:
+Compatibility: only v3 manifests are read. A machine still publishing v1 or v2 (expanded `.json`
+shards) imports as an incomplete snapshot and keeps the viewer's last-good copy until it exports again
+with this kit, and an outbox holding only such a manifest needs `--replace-harnesses` once. There is no
+migration. `exportedAt` ordering and atomic last-good imports are unchanged. Update viewers before producers:
 older kits cannot read v3 manifests, nor version 4 lineage shards (only producers with legacy
 rows publish them). Every producer writing to one outbox must be upgraded together, before any
 producer with legacy rows publishes version 4: an older v3-only exporter treats the manifest as
@@ -1228,7 +1251,7 @@ the published snapshots. To drop a harness on purpose, export without it using
   Missing, unreadable, malformed, non-file or over-64-KiB captures silently contribute no quota;
   invalid/absent windows are unknown, not zero. They never fail a transcript scan or replace its
   history. Partial captures do not retain a previous sibling; expired readings follow the reset
-  display policy above, not old usage as current. Snapshot v1/v2/v3 import compatibility follows the migration rules above.
+  display policy above, not old usage as current. Only snapshot v3 is imported; see Compatibility above.
   Source reader integration is #963; capture producer nredd/dotfiles#144 is merged. The reader must
   still be published and the producer configured before an installed exporter/viewer can consume
   captures. Merging capture alone never enabled this reader. This change does not publish, activate

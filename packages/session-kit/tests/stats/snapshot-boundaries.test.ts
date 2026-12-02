@@ -1,12 +1,14 @@
+import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { link, unlink } from "node:fs/promises";
 import { join } from "node:path";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { opaqueId } from "../../src/stats/load.ts";
 import {
 	atomicJson,
 	decodeShard,
+	encodeShard,
 	exportStats,
 	importStats,
 	type MachineSnapshot,
@@ -55,21 +57,18 @@ function seed(inputs: number[]): void {
 	sessionFile(join(producer, "sessions", "fixture.jsonl"), { startMs: NOW, lines });
 }
 
-/** Publish altered canonical bytes with the matching digest, so schema validation is the rejecting boundary. */
-function publishShard(snapshotDir: string, manifest: Manifest, shard: Shard): void {
-	const text = JSON.stringify({ ...shard, version: 2 });
-	const sha256 = opaqueId(text);
-	const file = `${shard.month}-${sha256}.json`;
-	writeFileSync(join(snapshotDir, file), text);
+/** Publish altered shard bytes with the matching digest, so schema validation is the rejecting boundary. */
+function publishBytes(snapshotDir: string, manifest: Manifest, month: string, bytes: Buffer): void {
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const file = `${month}-${sha256}.json.gz`;
+	writeFileSync(join(snapshotDir, file), bytes);
 	writeFileSync(
 		join(snapshotDir, "manifest.json"),
-		JSON.stringify({
-			...manifest,
-			version: 2,
-			shards: [{ month: shard.month, file, sha256, bytes: Buffer.byteLength(text) }],
-		}),
+		JSON.stringify({ ...manifest, shards: [{ month, file, sha256, bytes: bytes.length }] }),
 	);
 }
+const publishShard = (snapshotDir: string, manifest: Manifest, shard: Shard): void =>
+	publishBytes(snapshotDir, manifest, shard.month, encodeShard(shard));
 
 describe("snapshot bounded publication and session schemas", () => {
 	it("rejects structurally complete invalid session metadata and retains the last-good machine transaction", async () => {
@@ -94,6 +93,8 @@ describe("snapshot bounded publication and session schemas", () => {
 		]) {
 			const malformed = { ...good, sessions };
 			expect(() => validateShard(malformed, manifest, good.month)).toThrow("Invalid snapshot session");
+			// A non-boolean marker has no wire form: the encoder normalizes it, so only the schema rejects it.
+			if (sessions.some((s) => typeof s.child !== "boolean")) continue;
 			publishShard(exported.snapshotDir, manifest, malformed as Shard);
 			expect(await importStats(viewer, repo)).toMatchObject({
 				imported: 0,
@@ -192,19 +193,9 @@ describe("snapshot transaction and publication failures", () => {
 	});
 
 	it("rejects a digest-matching shard that is not in canonical JSON form", async () => {
-		const { exported, manifest, shard } = await published();
-		const text = JSON.stringify({ ...shard, version: 2 }, null, 1);
-		const sha256 = opaqueId(text);
-		const file = `${shard.month}-${sha256}.json`;
-		writeFileSync(join(exported.snapshotDir, file), text);
-		writeFileSync(
-			join(exported.snapshotDir, "manifest.json"),
-			JSON.stringify({
-				...manifest,
-				version: 2,
-				shards: [{ month: shard.month, file, sha256, bytes: Buffer.byteLength(text) }],
-			}),
-		);
+		const { exported, manifest, shard, shardPath } = await published();
+		const wire = JSON.parse(gunzipSync(readFileSync(shardPath)).toString("utf8"));
+		publishBytes(exported.snapshotDir, manifest, shard.month, gzipSync(JSON.stringify(wire, null, 1)));
 		expect(await importStats(viewer, repo)).toMatchObject(incomplete(exported.machineId));
 	});
 
@@ -223,10 +214,6 @@ describe("snapshot transaction and publication failures", () => {
 		const { manifest, shard } = await published();
 		const snapshot = (shards: Shard[]): MachineSnapshot => ({ manifest, shards });
 		expect(() => validateSnapshot(snapshot([shard]))).not.toThrow();
-		const sessionOnly = { ...shard, events: [] };
-		expect(() =>
-			validateSnapshot({ manifest: { ...manifest, version: 2 }, shards: [sessionOnly, sessionOnly] }),
-		).toThrow("Duplicate session metadata");
 		const eventOnly = { ...shard, sessions: [] };
 		expect(() => validateSnapshot(snapshot([shard, eventOnly]))).toThrow("Duplicate event identity");
 		expect(() => validateSnapshot(snapshot([eventOnly]))).toThrow("Missing session metadata");

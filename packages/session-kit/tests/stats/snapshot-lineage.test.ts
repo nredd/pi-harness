@@ -97,6 +97,40 @@ function forget(file: string): void {
 	rmSync(join(agent, "sessions", file));
 	rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
 }
+/** One transcript of identified entries (entry ids kept), so dedup drops a legacy copy of the same call. */
+function identified(file: string, id: string, rows: readonly Row[]): void {
+	const path = join(agent, "sessions", file);
+	mkdirSync(dirname(path), { recursive: true });
+	const header = JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-05T11:00:00.000Z", cwd: "/x" });
+	const lines = rows.map(({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }) =>
+		assistantLine({ ms, provider: "physical", model, input, output, cost }),
+	);
+	writeFileSync(path, `${[header, ...lines].join("\n")}\n`);
+}
+/**
+ * Publish, then forget, a second transcript of session `a` whose `rows` an identified copy in session `c`
+ * makes dedup drop: only the occupancy record remembers them.
+ */
+async function hiddenOccupant(file: string, rows: readonly Row[]): Promise<void> {
+	identified("c.jsonl", "c", rows);
+	transcript(file, "a", rows);
+	await exportStats(agent, out);
+	rmSync(join(agent, "sessions", "c.jsonl"));
+	forget(file);
+}
+/** Rewrite every published shard as a kit before occupancy records published it: no `occupancy`. */
+function stripOccupancy(): void {
+	const { dir, manifest } = outbox();
+	manifest.shards = manifest.shards.map((ref) => {
+		const shard = decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month);
+		const { occupancy: _, ...rest } = shard;
+		const bytes = encodeShard(rest);
+		const sha256 = createHash("sha256").update(bytes).digest("hex");
+		writeFileSync(join(dir, `${ref.month}-${sha256}.json.gz`), bytes);
+		return { month: ref.month, file: `${ref.month}-${sha256}.json.gz`, sha256, bytes: bytes.length };
+	});
+	writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+}
 /** Rewrite `month`'s published shards as a pre-lineage kit published them: version 3 rows, no origins. */
 function stripLineage(month = "2026-10"): void {
 	const { dir, manifest } = outbox();
@@ -312,30 +346,76 @@ describe("row lineage", () => {
 		expect((await viewed()).filter((row) => row.ms === sealed.ms).map((row) => row.output)).toEqual([10, 11]);
 	});
 
-	// Occupancy evidence, by source. Positions of the lost row, the anchor and the successor are proven sole
-	// occupants only from rows the exporter holds. Rows a cross-session fingerprint dedup discarded before the
-	// snapshot is built (and rows a previous run discarded) are invisible, so any other legacy session on the
-	// machine, published or scanned, may hide an occupant and vetoes retirement. Table of sources:
-	// - published counted row of another session, still scanned
-	// - published counted row of another session, no longer scanned
-	// - unpublished candidate: another session first seen in the correcting scan
-	// - dedup-discarded: another session already holds the corrected call, so dedup drops one copy
-	// (retired rows of another session always accompany its counted rows, so they add no source of their own)
+	// Occupancy evidence, by source. A retirement needs the previous generation to record the anchor and the lost
+	// row as sole live occupants of their positions, and no position of the session to record a second one:
+	// - published counted row of another session: its own positions, no conflict (retires)
+	// - recorded occupant a cross-session dedup discarded, even after it left the scan (vetoes)
+	// - recorded occupant at another position of the same session (vetoes the session)
+	// - published row whose generation never recorded occupancy (vetoes: no proof)
+	// - unpublished candidate: a second row at the successor's position, in the correcting scan (vetoes)
+	// - retired rows: superseded occupants, so a later revision retires again (retires; see the ten-deep chain)
 	it.each([
-		{ name: "published and scanned", early: true, forgotten: false, late: false, copy: false },
-		{ name: "published, no longer scanned", early: true, forgotten: true, late: false, copy: false },
-		{ name: "unpublished candidate", early: false, forgotten: false, late: true, copy: false },
-		{ name: "dedup-discarded copy", early: false, forgotten: false, late: true, copy: true },
-	])("keeps a revised row counted beside another legacy session: $name", async ({ early, forgotten, late, copy }) => {
-		const other = { ms: utc("2026-10-06"), input: 500 };
-		if (early) transcript("c.jsonl", "c", [other]);
+		{
+			name: "another session's copy of a published row",
+			setup: () => transcript("c.jsonl", "c", october().slice(0, 1)),
+			retires: true,
+		},
+		{
+			name: "a dedup-discarded occupant at the lost position, gone from the scan",
+			setup: () =>
+				hiddenOccupant(
+					"b.jsonl",
+					october().map((r, i) => (i === 2 ? { ...r, input: 777 } : r)),
+				),
+			retires: false,
+		},
+		{
+			name: "a dedup-discarded occupant at another position of the session",
+			setup: () =>
+				hiddenOccupant(
+					"b.jsonl",
+					october().map((r, i) => (i === 4 ? { ...r, input: 777 } : r)),
+				),
+			retires: false,
+		},
+		{ name: "no recorded occupancy", setup: () => stripOccupancy(), retires: false },
+	])("$name", async ({ setup, retires }) => {
 		await seal();
-		if (forgotten) forget("c.jsonl");
-		const corrected = october(1);
-		if (late) transcript("c.jsonl", "c", copy ? [corrected[2] as Row] : [other]);
-		transcript("a.jsonl", "a", corrected);
+		await setup();
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(retired().length).toBe(retires ? 1 : 0);
+	});
+
+	it("refuses a successor position a second scanned row shares", async () => {
+		await seal();
+		transcript(
+			"b.jsonl",
+			"a",
+			october()
+				.map((r) => ({ ...r, input: (r.input ?? 0) + 500 }))
+				.slice(0, 3),
+		);
+		transcript("a.jsonl", "a", october(1));
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
+	});
+
+	it("refuses a lost position hidden by an identified copy in another session", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [sealed, anchor]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		// Dedup drops a's legacy copy of the call: only c's identified row is scanned, so a:0 looks empty.
+		identified("c.jsonl", "c", [hidden]);
+		transcript("a.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
 	});
 
 	it("refuses a lost position whose prior occupant was discarded by cross-session dedup", async () => {
@@ -350,6 +430,32 @@ describe("row lineage", () => {
 		transcript("b.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, anchor]);
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
+	});
+
+	it("records every observed row once per position, and carries a previous active month's occupants forward", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		clock("2026-11-02");
+		identified("c.jsonl", "c", [hidden]);
+		// Two transcripts of one session repeat the same rows: each position records its row once.
+		transcript("a.jsonl", "a", [hidden, anchor]);
+		transcript("b.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		const november = (): string[] => shards("2026-11").flatMap((s) => (s.occupancy ?? []).map((o) => `${o.origin}`));
+		expect(november().sort()).toEqual(["0", "1"]);
+		// The hidden call leaves the scan, but November is rebuilt with its record kept.
+		rmSync(join(agent, "sessions", "b.jsonl"));
+		rmSync(join(agent, "sessions", "c.jsonl"));
+		transcript("a.jsonl", "a", [anchor]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(november().sort()).toEqual(["0", "0", "1"]);
+		// With no November row at all, the record still has a shard of its own.
+		transcript("a.jsonl", "a", [sealed]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(shards("2026-11").flatMap((s) => [s.events.length, s.occupancy?.length])).toEqual([0, 3]);
 	});
 
 	it("refuses a conflicting active anchor", async () => {
@@ -553,7 +659,8 @@ describe("row lineage", () => {
 		stripLineage();
 		const before = outbox().manifest.shards;
 		await exportStats(agent, out);
-		expect(outbox().manifest.shards).toEqual(before);
+		// Rows are unchanged; the export only records their occupancy in one more delta shard.
+		expect(outbox().manifest.shards.slice(0, before.length)).toEqual(before);
 		expect(counted().map((e) => e.origin)).toEqual([undefined, undefined]);
 	});
 
@@ -578,6 +685,33 @@ describe("row lineage", () => {
 					.sort(),
 			).toEqual([2, 3, 4]);
 		}
+	});
+
+	it("carries rows published without an occupancy record through a regenerated month", async () => {
+		const write = (output: number) =>
+			writeFileSync(
+				join(agent, "sessions", "identified.jsonl"),
+				`${[
+					JSON.stringify({ type: "session", version: 3, id: "i", timestamp: "2026-10-07T11:00:00.000Z", cwd: "/x" }),
+					JSON.stringify({
+						...JSON.parse(
+							assistantLine({ ms: utc("2026-10-07"), provider: "physical", model: "fixture", input: 3, output }),
+						),
+						id: "entry-1",
+					}),
+				].join("\n")}\n`,
+			);
+		mkdirSync(join(agent, "sessions"), { recursive: true });
+		write(1);
+		await seal();
+		stripOccupancy();
+		// The legacy rows leave the scan, so only the regeneration's carry shard still holds them.
+		forget("a.jsonl");
+		write(2);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().filter((e) => typeof e.origin === "number")).toHaveLength(5);
+		expect(shards().flatMap((s) => s.occupancy ?? [])).toEqual([]);
 	});
 
 	it("carries retired rows through a month an identified correction regenerates", async () => {
@@ -653,6 +787,55 @@ describe("lineage validation", () => {
 		expect(decodeShard(encodeShard(shard), manifest, "2026-10")).toEqual(shard);
 	});
 
+	it("round-trips an occupancy record, alone or beside retired rows", () => {
+		const occupancy = [
+			{ sessionId: SESSION, origin: 1, id: old.id },
+			{ sessionId: SESSION, origin: 0, id: live.id },
+		];
+		for (const shard of [
+			{ ...lineageShard([], []), occupancy },
+			{ ...lineageShard([live], [retire(old, live.id)]), occupancy },
+		]) {
+			expect(validateShard(shard, manifest, "2026-10")).toBe(shard);
+			const decoded = decodeShard(encodeShard(shard), manifest, "2026-10");
+			expect(decoded.occupancy).toEqual([occupancy[1], occupancy[0]]);
+		}
+	});
+
+	it.each([
+		["a malformed session", { sessionId: "nope", origin: 0, id: old.id }],
+		["a negative origin", { sessionId: SESSION, origin: -1, id: old.id }],
+		["a malformed row id", { sessionId: SESSION, origin: 0, id: "nope" }],
+		["an extra field", { sessionId: SESSION, origin: 0, id: old.id, extra: 1 }],
+	])("rejects an occupant with %s", (_, occupant) => {
+		const shard = { ...lineageShard([live]), occupancy: [occupant] } as unknown as Shard;
+		expect(() => validateShard(shard, manifest, "2026-10")).toThrow();
+	});
+
+	it("rejects a repeated occupant and occupancy outside a lineage shard", () => {
+		const occupant = { sessionId: SESSION, origin: 0, id: old.id };
+		expect(() =>
+			validateShard({ ...lineageShard([live]), occupancy: [occupant, occupant] }, manifest, "2026-10"),
+		).toThrow("Invalid occupant");
+		expect(() =>
+			validateShard({ ...lineageShard([]), version: 3, occupancy: [occupant] }, manifest, "2026-10"),
+		).toThrow("Unexpected snapshot fields");
+	});
+
+	it.each([
+		["an occupant row of the wrong length", (o: unknown[][]) => [[...(o[0] as unknown[]), 0]], "Invalid compact row"],
+		[
+			"a non-count origin",
+			(o: unknown[][]) => [[(o[0] as unknown[])[0], "0", (o[0] as unknown[])[2]]],
+			"Invalid occupant",
+		],
+	])("rejects a wire shard with %s", (_, tamper, message) => {
+		const bytes = encodeShard({ ...lineageShard([live]), occupancy: [{ sessionId: SESSION, origin: 0, id: old.id }] });
+		const wire = JSON.parse(gunzipSync(bytes).toString("utf8")) as { o: unknown[][] };
+		wire.o = tamper(wire.o) as unknown[][];
+		expect(() => decodeShard(gzipSync(JSON.stringify(wire)), manifest, "2026-10")).toThrow(message);
+	});
+
 	it.each([
 		[
 			"an origin on an identified row",
@@ -677,10 +860,7 @@ describe("lineage validation", () => {
 		expect(() => validateShard(lineageShard(events, retiredRows), manifest, "2026-10")).toThrow(message);
 	});
 
-	it("rejects lineage outside a v3 manifest", () => {
-		expect(() => validateShard(lineageShard([live]), { ...manifest, version: 2 }, "2026-10")).toThrow(
-			"Unexpected snapshot fields",
-		);
+	it("rejects a lineage shard whose retired table is missing", () => {
 		expect(() =>
 			validateShard({ ...lineageShard([live]), retired: undefined } as unknown as Shard, manifest, "2026-10"),
 		).toThrow("Invalid shard header");

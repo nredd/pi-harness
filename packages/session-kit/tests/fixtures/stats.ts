@@ -1,4 +1,5 @@
 /** Fixed history fixtures and terminal oracles ported from the live stats scenarios. */
+import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { visibleWidth } from "@earendil-works/pi-tui";
@@ -6,7 +7,7 @@ import { STATUS } from "@nredd/pi-test-lib/terminal";
 import { expect } from "vitest";
 import type { QuotaObservation } from "../../src/stats/harness/common.ts";
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
-import { eventId, type Manifest, type SnapshotEvent } from "../../src/stats/snapshot.ts";
+import { encodeShard, eventId, type Manifest, type SnapshotEvent } from "../../src/stats/snapshot.ts";
 import { configFor } from "./session.ts";
 import type { TerminalFixture } from "./terminal.ts";
 
@@ -221,7 +222,7 @@ export interface RemoteEvent {
 }
 
 /**
- * Write a v2 snapshot of a machine that is not the viewer under `repo`, as an exporter would, ready for
+ * Write a snapshot of a machine that is not the viewer under `repo`, as an exporter would, ready for
  * `importStats`. Events are unique, so none collapses into another.
  */
 export function publishMachine(
@@ -237,7 +238,7 @@ export function publishMachine(
 	const list: SnapshotEvent[] = events.map((e, i) => {
 		const bare = {
 			harness: e.harness,
-			entryId: opaqueId(`remote-${i}`),
+			entryId: opaqueId(`remote-${i}`).slice(0, 24),
 			sessionId: session,
 			ms: now - e.days * 24 * HOUR,
 			provider: e.provider,
@@ -250,26 +251,26 @@ export function publishMachine(
 		};
 		return { id: eventId(bare), ...bare };
 	});
-	const text = JSON.stringify({
-		version: 2,
+	const bytes = encodeShard({
+		version: 3,
 		machineId,
 		month,
 		events: list.filter((e) => new Date(e.ms).toISOString().startsWith(month)),
 		sessions: [{ id: session, startMs: Date.parse(`${month}-01T01:00:00Z`), endMs: now, child: false }],
 		quota: quota.filter((q) => new Date(q.observedAt).toISOString().startsWith(month)),
 	});
-	const sha256 = opaqueId(text);
-	const file = `${month}-${sha256}.json`;
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const file = `${month}-${sha256}.json.gz`;
 	const base = join(repo, "machines", machineId);
 	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), text);
+	writeFileSync(join(base, file), bytes);
 	const manifest: Manifest = {
-		version: 2,
+		version: 3,
 		machineId,
 		label: "fixture",
 		exportedAt: now,
 		lastGoodAt,
-		shards: [{ month, file, sha256, bytes: Buffer.byteLength(text) }],
+		shards: [{ month, file, sha256, bytes: bytes.length }],
 	};
 	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
 }

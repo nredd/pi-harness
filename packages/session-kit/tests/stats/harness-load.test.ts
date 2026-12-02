@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -5,6 +6,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { freshnessLines } from "../../src/stats/freshness.ts";
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
 import {
+	encodeShard,
 	eventId,
 	importStats,
 	loadCombined,
@@ -46,13 +48,13 @@ function files(root: string): Record<string, [string, number]> {
 	return out;
 }
 
-/** A remote machine's v2 snapshot: one event per harness in `events`, and the given `lastGoodAt`. */
+/** A remote machine's snapshot: one event per harness in `events`, and the given `lastGoodAt`. */
 function publishRemote(events: Harness[], lastGoodAt: Manifest["lastGoodAt"], exportedAt: number): void {
 	const sessions = [{ id: opaqueId("s"), startMs: OCT, endMs: OCT, child: false }];
 	const list: SnapshotEvent[] = events.map((harness, i) => {
 		const e = {
 			harness,
-			entryId: opaqueId(`e${i}`),
+			entryId: opaqueId(`e${i}`).slice(0, 24),
 			sessionId: opaqueId("s"),
 			ms: OCT + i,
 			provider: "p",
@@ -65,19 +67,19 @@ function publishRemote(events: Harness[], lastGoodAt: Manifest["lastGoodAt"], ex
 		};
 		return { id: eventId(e), ...e };
 	});
-	const text = JSON.stringify({ version: 2, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] });
-	const sha256 = opaqueId(text);
-	const file = `2026-10-${sha256}.json`;
+	const bytes = encodeShard({ version: 3, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] });
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const file = `2026-10-${sha256}.json.gz`;
 	const base = join(repo, "machines", REMOTE);
 	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), text);
+	writeFileSync(join(base, file), bytes);
 	const manifest: Manifest = {
-		version: 2,
+		version: 3,
 		machineId: REMOTE,
 		label: "remote",
 		exportedAt,
 		lastGoodAt,
-		shards: [{ month: "2026-10", file, sha256, bytes: Buffer.byteLength(text) }],
+		shards: [{ month: "2026-10", file, sha256, bytes: bytes.length }],
 	};
 	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
 }

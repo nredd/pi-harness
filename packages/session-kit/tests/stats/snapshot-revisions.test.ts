@@ -715,7 +715,7 @@ it.each(["EACCES", "ENOENT"])(
 			lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
 		});
 		const first = await exportStats(agent, out);
-		const orphan = `2025-01-${"a".repeat(64)}.json`;
+		const orphan = `2025-01-${"a".repeat(64)}.json.gz`;
 		writeFileSync(join(first.snapshotDir, orphan), "{}");
 		const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 		vi.mocked(unlink).mockImplementation(async (path) => {
@@ -735,7 +735,7 @@ it("continues pruning other entries and reports errno counts without raw error d
 		lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
 	});
 	const first = await exportStats(agent, out);
-	const orphans = ["a", "b", "c", "d"].map((id) => `2025-01-${id.repeat(64)}.json`);
+	const orphans = ["a", "b", "c", "d"].map((id) => `2025-01-${id.repeat(64)}.json.gz`);
 	for (const name of orphans) writeFileSync(join(first.snapshotDir, name), "{}");
 	const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
 	vi.mocked(unlink).mockImplementation(async (path) => {
@@ -1323,24 +1323,24 @@ it("preserves equal-timestamp call order and totals across compaction", async ()
 	expect(after).toEqual(before);
 });
 
-it("publishes a matching pre-lineage shard unchanged at the machine expansion limit", async () => {
+it("keeps a matching pre-lineage shard and records its occupancy in one added delta", async () => {
 	const path = join(agent, "sessions", "legacy.jsonl");
 	const id = createHash("sha256").update(`session:${path}`).digest("hex");
 	const row = event(8, id);
 	const { before, snapshotDir } = await sealedFixture([{ events: [row], sessions: [{ ...session(1), id }] }]);
 	const { id: _, ...legacy } = JSON.parse(assistantLine({ ...row }));
 	sessionFile(path, { startMs: row.ms, lines: [JSON.stringify(legacy)] });
-	const [ref] = before.shards as [Manifest["shards"][number]];
-	const expanded = gunzipSync(readFileSync(join(snapshotDir, ref.file))).toString("utf8");
-	const measure = Buffer.byteLength;
-	const padding = 128 * 1024 * 1024 - measure(expanded);
-	// Model an outbox that fits exactly before an origin slot and retirement table are added.
-	vi.spyOn(Buffer, "byteLength").mockImplementation(
-		(value, encoding) =>
-			measure(value, encoding) + (typeof value === "string" && /^\{"v":[34],/.test(value) ? padding : 0),
-	);
 	await exportStats(agent, out);
-	expect(manifest(snapshotDir).shards).toEqual(before.shards);
+	const [kept, delta, ...rest] = manifest(snapshotDir).shards;
+	expect(kept).toEqual(before.shards[0]);
+	expect(rest).toEqual([]);
+	const published = decodeShard(
+		readFileSync(join(snapshotDir, delta?.file as string)),
+		manifest(snapshotDir),
+		"2026-10",
+	);
+	expect(published.events).toEqual([]);
+	expect(published.occupancy).toEqual([{ sessionId: id, origin: 0, id: row.id }]);
 	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
 });
 

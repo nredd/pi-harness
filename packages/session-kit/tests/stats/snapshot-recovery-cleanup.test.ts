@@ -188,7 +188,7 @@ describe("cleanRecovery", () => {
 		expect(await importStats(join(root, "viewer"), out)).toMatchObject({ imported: 1, problems: [] });
 	});
 
-	it("keeps a frozen generation holding a call the active snapshot corrected", async () => {
+	it("removes a frozen generation holding a call the active snapshot corrected", async () => {
 		const path = join(agent, "sessions", "active.jsonl");
 		const seed = (input: number) => {
 			const row = JSON.parse(assistantLine({ ms: Date.now(), provider: "physical", model: "fixture", input }));
@@ -201,13 +201,9 @@ describe("cleanRecovery", () => {
 		writeFileSync(join(snapshotDir, "manifest.json"), "corrupt");
 		seed(8);
 		await exportStats(agent, out);
-		const state = readFileSync(outboxStatePath(agent, snapshotDir));
-		expect(await cleanRecovery(agent, out)).toMatchObject({
-			removed: [],
-			kept: [{ file: original, reason: "not covered" }],
-		});
-		expect(readdirSync(snapshotDir)).toContain(original);
-		expect(readFileSync(outboxStatePath(agent, snapshotDir))).toEqual(state);
+		// Same recorded identity (harness, session, entry), other counters: the export's own correction rule.
+		expect(await cleanRecovery(agent, out)).toMatchObject({ removed: [original], kept: [] });
+		expect(readdirSync(snapshotDir)).not.toContain(original);
 	});
 
 	it.each([
@@ -223,6 +219,32 @@ describe("cleanRecovery", () => {
 			true,
 		],
 		["a cost the active event lacks", () => shard({ events: [event(1, { cost: 0.5 })], sessions: [session()] }), false],
+		// #1318: an identified call the active snapshot holds under the same recorded identity, other counters.
+		[
+			"an identified call the active snapshot corrected",
+			() => shard({ events: [event(1, { output: 5 })], sessions: [session()] }),
+			true,
+		],
+		[
+			"a corrected call of another session",
+			() => shard({ events: [event(1, { output: 5, sessionId: hex("other") })] }),
+			false,
+		],
+		[
+			"a corrected call of another harness",
+			() => shard({ events: [event(1, { output: 5, harness: "codex" })] }),
+			false,
+		],
+		[
+			"an uncorrected call under another entry",
+			() => shard({ events: [event(9, { entryId: hex("x").slice(0, 24) })] }),
+			false,
+		],
+		[
+			"a legacy call with other counters and no recorded retirement",
+			() => shard({ events: [event(1, { entryId: null, output: 5 })], sessions: [session()] }),
+			false,
+		],
 		["an event the active snapshot lacks", () => shard({ events: [event(3)], sessions: [session()] }), false],
 		["an unknown session", () => shard({ sessions: [session({ id: hex("other") })] }), false],
 		["an earlier session start", () => shard({ sessions: [session({ startMs: at("2026-10-10", 0) })] }), false],
@@ -298,7 +320,7 @@ describe("cleanRecovery", () => {
 		expect(result.kept).toEqual(covered ? [] : [{ file, reason: "not covered" }]);
 	});
 
-	it("keeps active, missing, legacy and unreadable frozen files with their reasons", async () => {
+	it("keeps active, missing and unreadable frozen files with their reasons, a retired-format file included", async () => {
 		publish([activeShard()]);
 		const active = manifestOf().shards[0]?.file as string;
 		const redundant = write(shard({ events: [event(2)], sessions: [session()] })).file;
@@ -314,7 +336,7 @@ describe("cleanRecovery", () => {
 		expect(result.kept).toEqual([
 			{ file: active, reason: "active" },
 			{ file: missing, reason: "missing" },
-			{ file: legacy, reason: "legacy" },
+			{ file: legacy, reason: "unreadable" },
 			{ file: corrupt, reason: "unreadable" },
 		]);
 		expect(stateOf()).toMatchObject({ recoveryPending: true, recoveryFiles: [active, missing, legacy, corrupt] });

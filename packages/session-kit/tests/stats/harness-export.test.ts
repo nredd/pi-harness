@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -6,6 +7,7 @@ import { isExpired, mergeQuota, type QuotaObservation } from "../../src/stats/ha
 import { type Harness, opaqueId } from "../../src/stats/load.ts";
 import {
 	decodeShard,
+	encodeShard,
 	eventId,
 	exportStats,
 	importStats,
@@ -20,7 +22,6 @@ import {
 	staleHarnesses,
 	validateManifest,
 	validateShard,
-	validateSnapshot,
 } from "../../src/stats/snapshot.ts";
 import { assistantLine, call, outboxStatePath, sessionFile, utcAt } from "../fixtures/stats/fixtures.ts";
 import { CANARY, claudeRow } from "../fixtures/stats/harness/fixtures.ts";
@@ -69,7 +70,7 @@ const quota = (extra: Partial<QuotaObservation> = {}): QuotaObservation => ({
 function event(harness: Harness, entry: string | null, extra: Partial<SnapshotEvent> = {}): SnapshotEvent {
 	const e = {
 		harness,
-		entryId: entry === null ? null : opaqueId(entry),
+		entryId: entry === null ? null : opaqueId(entry).slice(0, 24),
 		sessionId: opaqueId("s"),
 		ms: OCT,
 		provider: "p",
@@ -84,67 +85,52 @@ function event(harness: Harness, entry: string | null, extra: Partial<SnapshotEv
 	return { id: eventId(e), ...e };
 }
 
-/** A manifest plus one October shard, published for `version` (1 or 2) under `repo`. */
+/** A manifest plus one October shard in the current format, published for `machineId` under `repo`. */
 function publish(
 	machineId: string,
-	version: 1 | 2,
 	events: SnapshotEvent[],
 	q: QuotaObservation[] = [],
 	sessions = [{ id: opaqueId("s"), startMs: OCT, endMs: OCT, child: false }],
 ): Manifest {
-	const shard: Record<string, unknown> = { version, machineId, month: "2026-10", events, sessions };
-	if (version === 2) shard.quota = q;
-	const text = JSON.stringify(shard);
-	const sha256 = opaqueId(text);
-	const file = `2026-10-${sha256}.json`;
+	const shard: Shard = { version: 3, machineId, month: "2026-10", events, sessions, quota: q };
+	const bytes = encodeShard(shard);
+	const sha256 = createHash("sha256").update(bytes).digest("hex");
+	const file = `2026-10-${sha256}.json.gz`;
 	const base = join(repo, "machines", machineId);
 	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), text);
+	writeFileSync(join(base, file), bytes);
 	const manifest: Manifest = {
-		version,
+		version: 3,
 		machineId,
 		label: "fixture",
 		exportedAt: OCT,
-		...(version === 2 ? { lastGoodAt: {} } : {}),
-		shards: [{ month: "2026-10", file, sha256, bytes: Buffer.byteLength(text) }],
+		lastGoodAt: {},
+		shards: [{ month: "2026-10", file, sha256, bytes: bytes.length }],
 	};
 	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
 	return manifest;
 }
 
-/** What a v1 exporter wrote: no `harness`, numeric cost, the original fingerprint. */
-function v1Event(entry: string | null, extra: Partial<SnapshotEvent> = {}): SnapshotEvent {
-	const { harness: _harness, id: _id, ...bare } = event("pi", entry, { cost: 0, ...extra });
-	return { id: eventId(bare, 1), ...bare };
-}
-
 describe("event fingerprint", () => {
-	it("includes the harness in v2, so equal rows from two tools never collide", () => {
-		for (const entry of [opaqueId("e"), null]) {
-			const base = event("pi", entry === null ? null : "e");
+	it("includes the harness, so equal rows from two tools never collide", () => {
+		for (const entry of ["e", null]) {
+			const base = event("pi", entry);
 			expect(eventId({ ...base, harness: "codex" })).not.toBe(eventId(base));
-			// v1 had no harness: its formula is unchanged, and ignores the field
-			expect(eventId(base, 1)).toBe(eventId({ ...base, harness: "codex" }, 1));
-			expect(eventId(base, 1)).not.toBe(eventId(base, 2));
 		}
-		const { harness: _h, ...bare } = event("pi", "e");
-		expect(eventId(bare)).toBe(eventId({ ...bare, harness: "pi" }));
 	});
 });
 
-describe("snapshot v2 schema", () => {
+describe("snapshot schema", () => {
 	const manifest2: Manifest = {
-		version: 2,
+		version: 3,
 		machineId: NEW_MACHINE,
 		label: "m",
 		exportedAt: OCT,
 		lastGoodAt: {},
 		shards: [],
 	};
-	const { lastGoodAt: _none, ...rest } = manifest2;
-	const manifest1: Manifest = { ...rest, version: 1 };
 	const shard = (events: SnapshotEvent[], q: QuotaObservation[] = []): Shard => ({
-		version: 2,
+		version: 3,
 		machineId: NEW_MACHINE,
 		month: "2026-10",
 		events,
@@ -162,7 +148,7 @@ describe("snapshot v2 schema", () => {
 		expect(() => validateManifest({ ...manifest2, version: 99 })).toThrow();
 	});
 
-	it("rejects bad v2 events and quota", () => {
+	it("rejects bad events and quota", () => {
 		const good = event("claude", "a");
 		const bad: unknown[] = [
 			{ ...shard([good]), quota: undefined },
@@ -170,7 +156,7 @@ describe("snapshot v2 schema", () => {
 			{ ...shard([good]), quota: null },
 			{ ...shard([good]), quota: {} },
 			{ ...shard([{ ...good, harness: "gemini" as Harness }]) },
-			{ ...shard([{ ...good, harness: undefined }]) },
+			{ ...shard([{ ...good, harness: undefined as unknown as Harness }]) },
 			{ ...shard([{ ...good, cost: -1 }]) },
 			{ ...shard([{ ...good, cost: "0" as unknown as number }]) },
 			{ ...shard([good], [{ ...quota(), harness: "nope" as Harness }]) },
@@ -183,30 +169,24 @@ describe("snapshot v2 schema", () => {
 			{ ...shard([good], [{ ...quota(), planType: 5 as unknown as string }]) },
 			{ ...shard([good], [{ ...quota(), account: CANARY } as QuotaObservation]) },
 			{ ...shard([good]), version: 1 },
+			{ ...shard([good]), version: 2 },
 		];
 		for (const s of bad) expect(() => validateShard(s, manifest2, "2026-10")).toThrow();
 	});
 
-	it("keeps v1 shards exact: no harness, no quota, no null cost", () => {
-		const v1 = { ...shard([v1Event("a")]), version: 1, quota: undefined };
-		delete v1.quota;
-		expect(validateShard(v1, manifest1, "2026-10")).toBe(v1);
-		for (const bad of [
-			{ ...v1, quota: [] },
-			{ ...v1, events: [{ ...v1Event("a"), harness: "pi" }] },
-			{ ...v1, events: [{ ...v1Event("a"), cost: null }] },
-			// a v1 event carrying a v2 fingerprint
-			{ ...v1, events: [{ ...v1Event("a"), id: event("pi", "a").id }] },
-			{ ...v1, version: 2 },
-		])
-			expect(() => validateShard(bad, manifest1, "2026-10")).toThrow();
+	it("rejects the retired expanded formats: manifest versions 1 and 2 and their shards", () => {
+		for (const version of [1, 2]) {
+			expect(() => validateManifest({ ...manifest2, version })).toThrow("Invalid or unsupported manifest");
+			expect(() => validateShard({ ...shard([event("pi", "a")]), version }, manifest2, "2026-10")).toThrow();
+		}
+		// An expanded shard file name no longer names a shard of the manifest.
+		const ref = { month: "2026-10", file: `2026-10-${"a".repeat(64)}.json`, sha256: "a".repeat(64), bytes: 1 };
+		expect(() => validateManifest({ ...manifest2, shards: [ref] })).toThrow("Invalid shard reference");
 	});
 
-	it("rejects a snapshot that reports one quota window twice", () => {
-		const a = shard([], [quota()]);
-		const b = { ...shard([], [quota({ observedAt: utcAt("2026-10-02") })]), sessions: [] };
-		expect(() => validateSnapshot({ manifest: manifest2, shards: [a, b] })).toThrow("Duplicate quota window");
-		expect(() => validateSnapshot({ manifest: manifest2, shards: [a] })).not.toThrow();
+	it("rejects one quota window twice within a shard", () => {
+		const twice = shard([], [quota(), quota({ observedAt: utcAt("2026-10-02") })]);
+		expect(() => validateShard(twice, manifest2, "2026-10")).toThrow("Duplicate quota window");
 	});
 });
 
@@ -254,8 +234,8 @@ describe("quota merge", () => {
 
 	it("is applied across imported machines, with the observer kept", async () => {
 		const later = OCT + 60_000;
-		publish(OLD_MACHINE, 2, [], [quota({ usedPercent: 10, observedAt: OCT })]);
-		publish(NEW_MACHINE, 2, [], [quota({ usedPercent: 70, observedAt: later, harness: "claude" })]);
+		publish(OLD_MACHINE, [], [quota({ usedPercent: 10, observedAt: OCT })]);
+		publish(NEW_MACHINE, [], [quota({ usedPercent: 70, observedAt: later, harness: "claude" })]);
 		await importStats(viewer, repo);
 		const combined = await loadCombined(viewer, undefined, OCT);
 		expect(combined.quota).toEqual([quota({ usedPercent: 70, observedAt: later, harness: "claude" })]);
@@ -263,8 +243,8 @@ describe("quota merge", () => {
 
 	it("keeps two accounts' imported readings apart", async () => {
 		const [a, b] = [opaqueId("a"), opaqueId("b")];
-		publish(OLD_MACHINE, 2, [], [quota({ usedPercent: 10, account: a })]);
-		publish(NEW_MACHINE, 2, [], [quota({ usedPercent: 70, account: b, observedAt: OCT + 1 })]);
+		publish(OLD_MACHINE, [], [quota({ usedPercent: 10, account: a })]);
+		publish(NEW_MACHINE, [], [quota({ usedPercent: 70, account: b, observedAt: OCT + 1 })]);
 		await importStats(viewer, repo);
 		const combined = await loadCombined(viewer, undefined, OCT);
 		expect(combined.quota.map((q) => q.account).sort()).toEqual([a, b].sort());
@@ -283,48 +263,25 @@ describe("quota merge", () => {
 	});
 });
 
-describe("mixed-version machines", () => {
-	it("imports v1 and v2 machines together; v1 events are pi, copies count once", async () => {
-		publish(OLD_MACHINE, 1, [v1Event("shared"), v1Event("old-only", { input: 3 })]);
-		publish(NEW_MACHINE, 2, [event("pi", "shared", { cost: 0 }), event("codex", "shared", { input: 10 })]);
+describe("imported machines", () => {
+	it("imports machines together; copies count once", async () => {
+		publish(OLD_MACHINE, [event("pi", "shared"), event("pi", "old-only", { input: 3 })]);
+		publish(NEW_MACHINE, [event("pi", "shared"), event("codex", "shared", { input: 10 })]);
 		expect(await importStats(viewer, repo)).toMatchObject({ imported: 2, problems: [] });
 		const global = await readGlobal(viewer);
-		expect(
-			Object.values(global.machines)
-				.map((m) => m.manifest.version)
-				.sort(),
-		).toEqual([1, 2]);
 		expect(global.problems).toEqual([]);
 		const { calls, coverage } = await loadCombined(viewer);
 		expect(coverage.incomplete).toBe(false);
 		// the pi row seen by both exporters collapses; the codex row with the same entry ID is its own event
-		expect(calls.map((c) => [c.harness, c.entryId === opaqueId("shared"), c.input]).sort()).toEqual([
+		expect(calls.map((c) => [c.harness, c.entryId === opaqueId("shared").slice(0, 24), c.input]).sort()).toEqual([
 			["codex", true, 10],
 			["pi", false, 3],
 			["pi", true, 10],
 		]);
 	});
 
-	it("re-exporting a machine as v2 replaces its v1 snapshot", async () => {
-		publish(OLD_MACHINE, 1, [v1Event("a")]);
-		await importStats(viewer, repo);
-		publish(OLD_MACHINE, 2, [event("claude", "a")]);
-		const manifest = JSON.parse(readFileSync(join(repo, "machines", OLD_MACHINE, "manifest.json"), "utf8"));
-		writeFileSync(
-			join(repo, "machines", OLD_MACHINE, "manifest.json"),
-			JSON.stringify({ ...manifest, exportedAt: OCT + 1 }),
-		);
-		expect(await importStats(viewer, repo)).toMatchObject({ imported: 1, problems: [] });
-		const { calls } = await loadCombined(viewer);
-		expect(calls.map((c) => [c.harness, c.cost])).toEqual([["claude", null]]);
-		const events = Object.values((await readGlobal(viewer)).machines).flatMap((m) =>
-			m.shards.flatMap((shard) => shard.events),
-		);
-		expect(events.map((e) => [e.harness, e.cost])).toEqual([["claude", null]]);
-	});
-
 	it("labels every imported harness and keeps a null cost null", async () => {
-		publish(OLD_MACHINE, 2, [event("pi", "p", { cost: 1 }), event("claude", "c"), event("opencode", "o", { cost: 3 })]);
+		publish(OLD_MACHINE, [event("pi", "p", { cost: 1 }), event("claude", "c"), event("opencode", "o", { cost: 3 })]);
 		await importStats(viewer, repo);
 		const combined = await loadCombined(viewer);
 		expect(combined.calls.map((c) => [c.harness, c.cost]).sort()).toEqual([
@@ -333,17 +290,6 @@ describe("mixed-version machines", () => {
 			["pi", 1],
 		]);
 		expect(combined.sessions).toHaveLength(1);
-	});
-
-	it("keeps a v1 global cache readable and rewrites it as v3", async () => {
-		publish(OLD_MACHINE, 1, [v1Event("a")]);
-		await importStats(viewer, repo);
-		const path = join(viewer, "pi-session-kit", "stats-global.json");
-		const doc = JSON.parse(readFileSync(path, "utf8"));
-		writeFileSync(path, JSON.stringify({ ...doc, version: 1 }));
-		expect(Object.keys((await readGlobal(viewer)).machines)).toEqual([OLD_MACHINE]);
-		await importStats(viewer, repo);
-		expect(JSON.parse(readFileSync(path, "utf8")).version).toBe(3);
 	});
 
 	it("sums null cost as zero in model totals", async () => {
@@ -790,24 +736,10 @@ describe("exportStats with harnesses", () => {
 			},
 		);
 
-		it("reads a pi-era (v1) previous snapshot as holding no other harness", async () => {
-			seedPi();
-			const roots = seedHarnessHome(home);
-			publish((await machineIdentity(agent)).machineId, 1, [v1Event("legacy")]);
-			const result = await exportStats(agent, repo, undefined, {
-				harnesses: ["pi", "opencode"],
-				roots,
-				home,
-				loadSqlite: busyDb(roots),
-			});
-			expect(result.harnesses?.opencode?.failed).toBe("kept");
-			expect(published(result.snapshotDir).flatMap((sh) => sh.events.map((e) => e.harness))).toEqual(["pi"]);
-		});
-
 		it("carries an event that has no entry identity", async () => {
 			seedPi();
 			const roots = seedHarnessHome(home);
-			publish((await machineIdentity(agent)).machineId, 2, [event("opencode", null)]);
+			publish((await machineIdentity(agent)).machineId, [event("opencode", null)]);
 			const result = await exportStats(agent, repo, undefined, {
 				harnesses: ["pi", "opencode"],
 				roots,
@@ -823,7 +755,7 @@ describe("exportStats with harnesses", () => {
 			seedPi();
 			const roots = seedHarnessHome(home);
 			// every shard is valid and digest-correct, but an event has no session metadata
-			publish((await machineIdentity(agent)).machineId, 2, [event("opencode", "orphan")], [], []);
+			publish((await machineIdentity(agent)).machineId, [event("opencode", "orphan")], [], []);
 			const opts = { harnesses: ["pi", "opencode"] as Harness[], roots, home, loadSqlite: busyDb(roots) };
 			// a readable manifest over inconsistent history is kept until replacement is explicit
 			await expect(exportStats(agent, repo, undefined, opts)).rejects.toThrow(
@@ -994,7 +926,7 @@ describe("exportStats with harnesses", () => {
 			seedPi();
 			const roots = seedHarnessHome(home);
 			const id = (await machineIdentity(agent)).machineId;
-			publish(id, 2, [event("opencode", "carried", { cost: 1 })]);
+			publish(id, [event("opencode", "carried", { cost: 1 })]);
 			const result = await exportStats(agent, repo, undefined, {
 				harnesses: ["pi", "opencode"],
 				roots,
@@ -1002,24 +934,13 @@ describe("exportStats with harnesses", () => {
 				loadSqlite: busyDb(roots),
 			});
 			expect(result.harnesses?.opencode?.failed).toBe("kept");
-			expect(manifestOf(result.snapshotDir).lastGoodAt?.opencode).toBe(OCT);
-			// a pi-era (v1) snapshot has no marks at all: carried data is as old as its export
-			publish(id, 1, [v1Event("legacy")]);
-			rmSync(statePath(), { force: true });
-			const v1 = await exportStats(agent, repo, undefined, {
-				harnesses: ["pi", "opencode"],
-				roots,
-				home,
-				loadSqlite: busyDb(roots),
-			});
-			expect(v1.harnesses?.opencode?.failed).toBe("kept");
-			expect(manifestOf(v1.snapshotDir).lastGoodAt?.opencode).toBe(OCT);
+			expect(manifestOf(result.snapshotDir).lastGoodAt.opencode).toBe(OCT);
 		});
 
 		it("never records a carried mark after its own export, even if the previous snapshot's clock ran ahead", async () => {
 			seedPi();
 			const roots = seedHarnessHome(home);
-			const base = publish((await machineIdentity(agent)).machineId, 2, []);
+			const base = publish((await machineIdentity(agent)).machineId, []);
 			const ahead = Date.now() + 10 * STALE_AFTER_MS;
 			writeFileSync(
 				join(repo, "machines", base.machineId, "manifest.json"),
@@ -1037,7 +958,7 @@ describe("exportStats with harnesses", () => {
 			const result = await exportStats(agent, repo, undefined, options);
 			const m = manifestOf(result.snapshotDir);
 			expect(m.exportedAt).toBe(ahead + 1);
-			expect(m.lastGoodAt?.opencode).toBe(ahead);
+			expect(m.lastGoodAt.opencode).toBe(ahead);
 			expect(result.warnings?.[0]).toMatch(/^clock is behind the last published export/);
 			expect(() => validateManifest(m)).not.toThrow();
 		});
@@ -1045,7 +966,7 @@ describe("exportStats with harnesses", () => {
 		it("flags a harness more than two days behind its snapshot as stale on import", async () => {
 			const exportedAt = OCT + 10 * STALE_AFTER_MS;
 			const manifest = (lastGoodAt: Manifest["lastGoodAt"]): Manifest => ({
-				version: 2,
+				version: 3,
 				machineId: OLD_MACHINE,
 				label: "m",
 				exportedAt,
@@ -1056,9 +977,8 @@ describe("exportStats with harnesses", () => {
 			expect(staleHarnesses(manifest({ codex: exportedAt - STALE_AFTER_MS - 1 }))).toEqual([
 				{ machineId: OLD_MACHINE, harness: "codex", lastGoodAt: exportedAt - STALE_AFTER_MS - 1 },
 			]);
-			expect(staleHarnesses({ ...manifest({}), version: 1, lastGoodAt: undefined })).toEqual([]);
 
-			const base = publish(OLD_MACHINE, 2, [], []);
+			const base = publish(OLD_MACHINE, [], []);
 			const stale = exportedAt - 3 * STALE_AFTER_MS;
 			writeFileSync(
 				join(repo, "machines", OLD_MACHINE, "manifest.json"),
@@ -1070,7 +990,7 @@ describe("exportStats with harnesses", () => {
 
 		it("rejects a manifest with malformed freshness", () => {
 			const good: Manifest = {
-				version: 2,
+				version: 3,
 				machineId: OLD_MACHINE,
 				label: "m",
 				exportedAt: OCT,
@@ -1080,9 +1000,6 @@ describe("exportStats with harnesses", () => {
 			expect(validateManifest({ ...good, lastGoodAt: { pi: OCT } })).toBeTruthy();
 			for (const lastGoodAt of [undefined, null, [], { vim: OCT }, { pi: 0 }, { pi: OCT + 1 }, { pi: "x" }])
 				expect(() => validateManifest({ ...good, lastGoodAt })).toThrow();
-			const { lastGoodAt: _x, ...v1 } = good;
-			expect(validateManifest({ ...v1, version: 1 })).toBeTruthy();
-			expect(() => validateManifest({ ...v1, version: 1, lastGoodAt: {} })).toThrow();
 			expect(() => validateManifest(null)).toThrow();
 		});
 
@@ -1121,16 +1038,13 @@ describe("exportStats with harnesses", () => {
 			await exportStats(agent, repo, undefined, { harnesses: ["pi", "claude", "opencode"], roots: absent, home });
 		});
 
-		it("derives quota-only and pi-era sets too, and assumes pi when the snapshot cannot be read", async () => {
+		it("derives quota-only sets too, and assumes pi when the snapshot cannot be read", async () => {
 			seedPi();
 			const roots = seedHarnessHome(home);
 			const id = (await machineIdentity(agent)).machineId;
 			const run = (harnesses: Harness[]) => exportStats(agent, repo, undefined, { harnesses, roots, home });
-			publish(id, 2, [], [quota({ harness: "codex" })]);
+			publish(id, [], [quota({ harness: "codex" })]);
 			await expect(run(["pi"])).rejects.toThrow(/missing: codex/);
-			rmSync(statePath(), { force: true });
-			publish(id, 1, []);
-			await expect(run(["codex"])).rejects.toThrow(/missing: pi/);
 			rmSync(statePath(), { force: true });
 			writeFileSync(join(repo, "machines", id, "manifest.json"), "{");
 			await expect(run(["codex"])).rejects.toThrow(/missing: pi/);

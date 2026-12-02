@@ -224,25 +224,6 @@ describe("flatten", () => {
 	});
 });
 
-describe("flatten discards", () => {
-	/** A pi assistant entry from before entry IDs existed, so only its tuple and position identify it. */
-	const legacy = (input: number): string => {
-		const row = JSON.parse(assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input }));
-		delete row.id;
-		return JSON.stringify(row);
-	};
-
-	it("names the sessions whose legacy rows a cross-session dedup dropped, and only those", () => {
-		const first = parseSession(legacy(1));
-		const copy = parseSession(legacy(1));
-		const other = parseSession(legacy(2));
-		const result = flatten({ "/a": { ...first, startMs: 1 }, "/b": { ...copy, startMs: 2 }, "/c": other });
-		expect(result.calls.map((c) => c.input).sort()).toEqual([1, 2]);
-		expect(result.discardedSessions).toEqual([opaqueId("legacy-session:/b")]);
-		expect(flatten({ "/c": other }).discardedSessions).toEqual([]);
-	});
-});
-
 describe("flatten names", () => {
 	it("retains raw provider/model names for dedup; only the view sanitizes", () => {
 		const file = parseSession(
@@ -392,7 +373,7 @@ describe("loadUsage", () => {
 			diagnostics: [],
 			errors: 0,
 			badLines: 0,
-			discardedSessions: [],
+			observed: [],
 		});
 		sessionFile(join(root, "a.jsonl"), { startMs: at("2026-10-01"), lines: [opus("2026-10-01", 1, 1)] });
 		writeFileSync(join(dir, "file"), "");
