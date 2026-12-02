@@ -910,34 +910,35 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 	);
 });
 
-const GH_TOOLS = [
-	"gh_issue_view",
-	"gh_issue_list",
-	"gh_pr_view",
-	"gh_pr_list",
-	"gh_pr_diff",
-	"gh_pr_checks",
-	"gh_run_view",
-	"gh_api",
-] as const;
+const GH_TOOLS = [...DEV_TOOLS].filter((tool) => tool.startsWith("gh_"));
 const ghGrants = (agent: string): string[] =>
 	csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools).filter((t) => t.startsWith("ext:pi-dev-tools/gh_"));
 const webGrants = (agent: string): string[] =>
 	csv(frontmatterOf(`agents/${agent}.md`).frontmatter.tools).filter((t) => t.startsWith("ext:pi-web-access"));
 
-test("read-only agents get the gh reads; only critic and code-reviewer lose web and the PR diff", () => {
+test("read-only agents get the gh reads; critic and code-reviewer lose gh_pr_diff, code-reviewer loses web", () => {
 	const all = GH_TOOLS.map((t) => `ext:pi-dev-tools/${t}`);
+	assert.equal(all.length, 8);
 	const context = all.filter((t) => t !== "ext:pi-dev-tools/gh_pr_diff");
+	const extensionsOf = (agent: string) => list(frontmatterOf(`agents/${agent}.md`).frontmatter.extensions);
 	for (const agent of ["researcher", "architect", "principal-investigator"]) {
 		assert.deepEqual(ghGrants(agent), all, `${agent}: gh grants`);
 		assert.ok(webGrants(agent).length > 0, `${agent}: web grants`);
-		assert.ok(list(frontmatterOf(`agents/${agent}.md`).frontmatter.extensions).includes("pi-dev-tools"));
+		assert.deepEqual(extensionsOf(agent).sort(), ["pi-dev-tools", "pi-web-access"].sort());
 	}
+	assert.deepEqual(ghGrants("critic"), context);
+	assert.deepEqual(webGrants("critic"), [
+		"ext:pi-web-access/web_search",
+		"ext:pi-web-access/fetch_content",
+		"ext:pi-web-access/get_search_content",
+		"ext:pi-web-access/source_check",
+	]);
+	assert.deepEqual(extensionsOf("critic"), ["pi-dev-tools", "pi-web-access"]);
+	assert.deepEqual(ghGrants("code-reviewer"), context);
+	assert.deepEqual(webGrants("code-reviewer"), []);
+	assert.deepEqual(extensionsOf("code-reviewer"), ["pi-dev-tools"]);
 	for (const agent of ["critic", "code-reviewer"]) {
-		assert.deepEqual(ghGrants(agent), context, `${agent}: gh grants`);
-		assert.deepEqual(webGrants(agent), [], `${agent}: no web`);
-		const body = frontmatterOf(`agents/${agent}.md`).body;
-		assert.ok(body.includes("pinned evidence bundle"), `${agent}: bundle stays the diff source`);
+		assert.ok(frontmatterOf(`agents/${agent}.md`).body.includes("pinned evidence bundle"), `${agent}: bundle`);
 	}
 });
 

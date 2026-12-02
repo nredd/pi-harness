@@ -15,11 +15,20 @@ case "${FAKE_GH_MODE:-ok}" in
   forbidden) echo "gh: Resource not accessible (HTTP 403)" >&2; exit 1 ;;
   notfound) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
   auth) echo "To get started with GitHub CLI, please run: gh auth login" >&2; exit 4 ;;
-  token) printf 'leak ghp_%s and Bearer abcdefgh12345678 and %s\n' "0123456789abcdefghijklmnop" "$GH_TOKEN" ;;
+  token)
+    # Token-bearing output well past the 50 KiB cap, with a copy in the part that spills.
+    leak=$(printf 'leak ghp_%s and Bearer abcdefgh12345678 and %s' "0123456789abcdefghijklmnop" "$GH_TOKEN")
+    echo "$leak"
+    i=0; while [ $i -lt 1500 ]; do printf 'filler %d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' $i; i=$((i + 1)); done
+    echo "$leak" ;;
   tokenerr) printf 'bad creds %s ghp_%s\n' "$GH_TOKEN" "0123456789abcdefghijklmnop" >&2; exit 1 ;;
   ctrl) printf 'boom \033[31mred\033[0m \000 %s\n' "$(printf 'z%.0s' $(seq 1 400))" >&2; exit 1 ;;
   empty) exit 0 ;;
   silent) exit 1 ;;
+  checks-notfound) echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  checks-none) echo "no checks reported on the 'x' branch" >&2; exit 1 ;;
+  checks-auth) echo "To get started with GitHub CLI, please run: gh auth login" >&2; exit 1 ;;
+  checks-garbage) echo "not json"; exit 1 ;;
   pending) printf '[{"name":"a","bucket":"pending"}]\n'; exit 8 ;;
   failing) printf '[{"name":"a","bucket":"fail"}]\n'; exit 1 ;;
 esac

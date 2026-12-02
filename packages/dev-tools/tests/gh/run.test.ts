@@ -12,7 +12,9 @@ import {
 	formatRateLimit,
 	GH_ENV,
 	gh,
+	ghFailure,
 	ghState,
+	isChecksResult,
 	redactTokens,
 	stderrExcerpt,
 } from "../../src/gh/run.ts";
@@ -143,7 +145,31 @@ describe("diagnostics", () => {
 		expect(ghState(result("HTTP 403: Forbidden"))).toBe("forbidden");
 		expect(ghState(result("HTTP 404: Not Found"))).toBe("not found");
 		expect(ghState(result("run gh auth login"))).toBe("not authenticated");
-		expect(ghState(result("weird", 3))).toBe("exit 3");
+		expect(ghState(result("weird", 3))).toBe("failed (exit 3)");
+	});
+
+	it("accepts only pending, or failing checks that carry the check JSON", () => {
+		const ok = { ...result("", 1), stdout: '[{"name":"a"}]' };
+		expect(isChecksResult({ ...result("", 8), stdout: "" })).toBe(true);
+		expect(isChecksResult(ok)).toBe(true);
+		expect(isChecksResult({ ...ok, stdout: "{}" })).toBe(false);
+		expect(isChecksResult({ ...ok, stdout: "" })).toBe(false);
+		expect(isChecksResult({ ...ok, stderr: "HTTP 404" })).toBe(false);
+		expect(isChecksResult({ ...ok, exitCode: 2 })).toBe(false);
+		expect(isChecksResult({ ...ok, exitCode: null })).toBe(false);
+	});
+
+	it("names a missing binary and formats failures with their state", () => {
+		expect(ghFailure(result("", null, "ENOENT"), "gh x")).toEqual({
+			message: "gh x: gh not installed",
+			state: "gh not installed",
+		});
+		expect(ghFailure({ ...result("", null), timedOut: true }, "gh x")?.state).toBeUndefined();
+		expect(ghFailure(result("", 0), "gh x")).toBeUndefined();
+		expect(ghFailure(result("weird", 3), "gh x")).toEqual({
+			message: 'gh x: failed (exit 3)\nstderr: "weird"',
+			state: "failed (exit 3)",
+		});
 	});
 
 	it("runs the gh on PATH by default", async () => {

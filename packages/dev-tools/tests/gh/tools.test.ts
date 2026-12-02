@@ -173,6 +173,12 @@ describe("output", () => {
 		const text = mock.text(r);
 		expect(text).not.toMatch(/ghp_|LITERALTOKEN12345|abcdefgh12345678/);
 		expect(text).toContain("<redacted>");
+		const { fullOutputPath, truncated } = r.structuredContent as { fullOutputPath?: string; truncated: boolean };
+		expect(truncated).toBe(true);
+		const spill = readFileSync(fullOutputPath as string, "utf8");
+		// Both copies of the leak (head and tail) are in the spill, so redaction happened before bounding.
+		expect(spill.match(/<redacted>/g)?.length).toBeGreaterThanOrEqual(6);
+		expect(spill).not.toMatch(/ghp_|LITERALTOKEN12345|abcdefgh12345678/);
 	});
 
 	it("treats pending and failing checks as results", async () => {
@@ -223,6 +229,20 @@ describe("failures", () => {
 		expect(mock.text(t)).not.toMatch(/ghp_|LITERALTOKEN12345/);
 	});
 
+	it.each([
+		["checks-notfound", /^gh pr checks: not found\nstderr: "gh: Not Found \(HTTP 404\)"$/],
+		["checks-auth", /^gh pr checks: not authenticated/],
+		["checks-none", /^gh pr checks: failed \(exit 1\)\nstderr: "no checks reported/],
+		["checks-garbage", /^gh pr checks: failed \(exit 1\)$/],
+		["forbidden", /^gh pr checks: forbidden\nstderr: .*\nrate limit: core 0\/5000/],
+		["rate", /^gh pr checks: rate limited\nstderr: .*\nrate limit: core 0\/5000/],
+	])("surfaces a generic gh error from gh_pr_checks (%s) instead of a result", async (mode, pattern) => {
+		use(mode);
+		const r = await mock.call("gh_pr_checks", { number: 1 }, work);
+		expect(r.isError).toBe(true);
+		expect(mock.text(r)).toMatch(pattern);
+	});
+
 	it("says so when the rate-limit reset cannot be read", async () => {
 		use("rate");
 		process.env.FAKE_GH_RL = "fail";
@@ -238,7 +258,7 @@ describe("failures", () => {
 	it("reports a silent failure by exit code and empty output as such", async () => {
 		use("silent");
 		const r = await mock.call("gh_issue_view", { number: 1 }, work);
-		expect(mock.text(r)).toBe("gh issue view: exit 1");
+		expect(mock.text(r)).toBe("gh issue view: failed (exit 1)");
 		use("empty");
 		const e = await mock.call("gh_issue_list", {}, work);
 		expect(e.isError).toBe(false);
@@ -250,6 +270,6 @@ describe("failures", () => {
 		registerGhTools(host.pi, { ghBin: join(work, "no-such-gh") });
 		const r = await host.call("gh_issue_view", { number: 1 }, work);
 		expect(r.isError).toBe(true);
-		expect(host.text(r)).toMatch(/^gh issue view: could not start gh/);
+		expect(host.text(r)).toBe("gh issue view: gh not installed");
 	});
 });

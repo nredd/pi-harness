@@ -106,6 +106,7 @@
           "name": "pi-web-access",
           "requiredBy": [
             "agents/architect.md",
+            "agents/critic.md",
             "agents/principal-investigator.md",
             "agents/researcher.md"
           ],

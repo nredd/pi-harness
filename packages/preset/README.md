@@ -250,7 +250,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
 - Skills `codebase-design` (agent `architect`) and `diagnosing-bugs` (agent `debugger`), from
   `mattpocock/skills` (MIT) at the pinned revision. The package never ships them
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `code-reviewer`, `critic`,
-  `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`,
+  `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `principal-investigator` and `researcher`
 - `code-review` mentions `/setup-matt-pocock-skills` and `docs/agents/issue-tracker.md`, both
   optional repo-local context
@@ -296,12 +296,14 @@ tokens, bound their output and never retry or poll, so the shared REST rate limi
 | Agent | `gh_*` | `pi-web-access` |
 | --- | --- | --- |
 | `researcher`, `architect`, `principal-investigator` | all eight | yes |
-| `critic`, `code-reviewer` | all but `gh_pr_diff` | no |
+| `critic` | all but `gh_pr_diff` | yes |
+| `code-reviewer` | all but `gh_pr_diff` | no |
 
-`critic` and `code-reviewer` get `gh_*` for issue, PR, checks and run context only, and no web: the
-pinned evidence bundle remains the source for the diff under review, and their prompts say so. `gh_pr_diff` is
-withheld from them so a live PR view cannot stand in for the bundle. `verifier`, `debugger` and `general-purpose`
-are unchanged. Whether a parent loadout defers them follows the deployment's deferred-tools policy; a subagent's
+`critic` and `code-reviewer` get `gh_*` for issue, PR, checks and run context, and `code-reviewer` gets no web.
+The pinned evidence bundle remains the source for the diff under review. That rule is enforced by their
+prompts only: `gh_pr_diff` is withheld as a nudge, but `gh_api` (e.g. `repos/O/R/pulls/N/files`, `compare/...`)
+and `gh_pr_view {files: true}` can still return a live diff, and no path blocking exists. `verifier`, `debugger`
+and `general-purpose` are unchanged. Whether a parent loadout defers them follows the deployment's deferred-tools policy; a subagent's
 `tools:` list names them directly.
 
 A same-named agent in `~/.pi/agent/agents` or a trusted project shadows the packaged one, so a deployment with

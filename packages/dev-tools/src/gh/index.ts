@@ -10,7 +10,7 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { bound, failed, orFailure, timeoutMs, toolResult } from "../core/index.ts";
+import { bound, failed, orFailure, type RunResult, timeoutMs, toolResult } from "../core/index.ts";
 import {
 	apiArgs,
 	assertApiPath,
@@ -19,7 +19,7 @@ import {
 	assertRepo,
 	type GhRunOptions,
 	ghFailure,
-	ghState,
+	isChecksResult,
 	rateLimitNote,
 	redactTokens,
 	gh as runGh,
@@ -56,17 +56,17 @@ export interface GhToolOptions {
 
 type Common = { cwd?: string; repo?: string; timeout_s?: number };
 
-interface Spec {
+interface GhInvocation {
 	what: string;
 	args: string[];
 	label: string;
 	/** Non-zero exits that are results, not failures (`gh pr checks` exits 8 while checks are pending). */
-	okCodes?: number[];
+	accepts?: (r: RunResult) => boolean;
 }
 
 export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): void {
-	/** Run one spec: gh, fixed-text failure, rate-limit hint, redacted and bounded output. */
-	async function exec(spec: Spec, params: Common, signal: AbortSignal | undefined, ctxCwd: string) {
+	/** Run one invocation: gh, fixed-text failure, rate-limit hint, redacted and bounded output. */
+	async function exec(spec: GhInvocation, params: Common, signal: AbortSignal | undefined, ctxCwd: string) {
 		if (params.repo !== undefined) {
 			const problem = assertRepo(params.repo);
 			if (problem) return failed(problem);
@@ -79,12 +79,10 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			ghBin: options.ghBin,
 		};
 		const r = await runGh(args, opts);
-		const failure = ghFailure(r, spec.what, spec.okCodes);
+		const failure = ghFailure(r, spec.what, spec.accepts);
 		if (failure) {
-			const state = ghState(r);
-			const note =
-				state === "rate limited" || state === "forbidden" ? `\n${await rateLimitNote({ ...opts, signal })}` : "";
-			return failed(`${failure}${note}`);
+			const limited = failure.state === "rate limited" || failure.state === "forbidden";
+			return failed(limited ? `${failure.message}\n${await rateLimitNote(opts)}` : failure.message);
 		}
 		const text = redactTokens(r.stdout).trimEnd() || "(no output)";
 		const body = await bound(text, { label: spec.label, alreadyDropped: r.stdoutDropped });
@@ -99,12 +97,18 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		});
 	}
 
-	const filters = (p: { label?: string; search?: string; author?: string }): string | { flags: string[] } => {
+	const filters = (p: {
+		label?: string;
+		search?: string;
+		author?: string;
+		base?: string;
+	}): string | { flags: string[] } => {
 		const flags: string[] = [];
 		for (const [flag, value] of [
 			["label", p.label],
 			["search", p.search],
 			["author", p.author],
+			["base", p.base],
 		] as const) {
 			if (value === undefined) continue;
 			const problem = assertFilter(value, flag);
@@ -242,11 +246,6 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		async execute(_id, p, signal, _u, ctx) {
 			const f = filters(p);
 			if (typeof f === "string") return failed(f);
-			if (p.base !== undefined) {
-				const problem = assertFilter(p.base, "base");
-				if (problem) return failed(problem);
-				f.flags.push(`--base=${p.base}`);
-			}
 			return exec(
 				{
 					what: "gh pr list",
@@ -310,8 +309,8 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 					what: "gh pr checks",
 					label: "gh-pr-checks",
 					args: ["pr", "checks", String(p.number), "--json=name,state,bucket,workflow,link,startedAt,completedAt"],
-					// 1 = a check failed, 8 = checks pending; both still carry the JSON.
-					okCodes: [1, 8],
+					// 8 = checks pending, 1 with the check JSON = a check failed; both are results.
+					accepts: isChecksResult,
 				},
 				p,
 				signal,

@@ -192,7 +192,7 @@ agents; see the [preset README](../preset/README.md#github-reads-for-read-only-a
   `gh` answers `--json` with a single GraphQL query, so these spare the shared REST core limit
 - `gh_issue_list`, `gh_pr_list {state?, label?, author?, search?, base?, limit? <= 100}`: `--json` lists
 - `gh_pr_diff {number, files_only?}`: the unified diff, or only the changed file names
-- `gh_pr_checks {number}`: the check JSON, read once. Failing (exit 1) and pending (exit 8) checks are results, not errors. Never poll
+- `gh_pr_checks {number}`: the check JSON, read once. Pending checks (exit 8) and failing checks (exit 1 with the check JSON on stdout and no recognised error on stderr) are results. Any other exit 1 (404, 403/429, auth, network, "no checks reported") is a failure with its named state. Never poll
 - `gh_run_view {run_id, job?, log_failed?}`: run JSON with jobs, or the failed-step log. Never poll
 - `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`
 
@@ -216,7 +216,7 @@ No mutation path, by construction:
 Output is capped like every other tool (50 KiB / 2000 lines; the rest spills to a temp file). `structuredContent`
 is `{ output, truncated, fullOutputPath? }`, the same bounded text, not the unbounded stream.
 
-Failures are fixed text: `<tool>: not found | not authenticated | forbidden | rate limited | gh not installed | exit N`,
+Failures are fixed text: `<tool>: not found | not authenticated | forbidden | rate limited | gh not installed | failed (exit N)`,
 plus an excerpt of stderr that is capped at 200 characters, control-escaped and token-redacted, never raw bytes.
 Nothing retries. On `rate limited` and `forbidden` the tool asks `gh api rate_limit` once (that endpoint does
 not count against the limit) and appends the `core`/`graphql` reset time and `remaining/limit`; wait for it.

@@ -179,9 +179,9 @@ export type GhState =
 	| "rate limited"
 	| "forbidden"
 	| "not found"
-	| `exit ${number | null}`;
+	| `failed (exit ${number | null})`;
 
-/** Named state for a failed `gh` exit, from fixed patterns only. */
+/** Named state for a failed `gh` exit, from fixed patterns only. Unrecognised failures say `failed (exit N)`. */
 export function ghState(r: RunResult): GhState {
 	if (r.spawnError) return "gh not installed";
 	const err = r.stderr;
@@ -190,20 +190,46 @@ export function ghState(r: RunResult): GhState {
 		return "not authenticated";
 	if (/HTTP 403/i.test(err)) return "forbidden";
 	if (/HTTP 404|Could not resolve to|not found/i.test(err)) return "not found";
-	return `exit ${r.exitCode}`;
+	return `failed (exit ${r.exitCode})`;
 }
 
-/** Fixed-text diagnostic for an abnormal or non-zero exit, else undefined. `okCodes` are expected non-zero exits. */
-export function ghFailure(r: RunResult, what: string, okCodes: readonly number[] = []): string | undefined {
+/**
+ * `gh pr checks` exit codes that are results: 8 (checks pending) always; 1 (a check failed) only when stdout
+ * is the check JSON array and stderr names no recognised failure. Any other exit 1 is a generic `gh` error
+ * (404, 403/429, auth, network, "no checks reported") and must surface as a failure.
+ */
+export function isChecksResult(r: RunResult): boolean {
+	if (r.exitCode === 8) return true;
+	if (r.exitCode !== 1 || ghState(r) !== "failed (exit 1)") return false;
+	try {
+		return Array.isArray(JSON.parse(r.stdout));
+	} catch {
+		return false;
+	}
+}
+
+export interface GhFailure {
+	/** Fixed-text diagnostic. */
+	message: string;
+	/** Named state for a normal non-zero exit; absent for a spawn failure, timeout, abort or signal. */
+	state?: GhState;
+}
+
+/**
+ * Fixed-text diagnostic for an abnormal or non-zero exit, else undefined. `accepts` names non-zero exits that
+ * are results for this command.
+ */
+export function ghFailure(r: RunResult, what: string, accepts?: (r: RunResult) => boolean): GhFailure | undefined {
+	if (r.spawnError) return { message: `${what}: gh not installed`, state: "gh not installed" };
 	const abnormal = abnormalExit(r, what);
-	if (abnormal) return abnormal.replace(/: could not start: .*$/, ": could not start gh");
-	if (r.exitCode === 0 || (r.exitCode !== null && okCodes.includes(r.exitCode))) return undefined;
+	if (abnormal) return { message: abnormal };
+	if (r.exitCode === 0 || accepts?.(r)) return undefined;
 	const state = ghState(r);
 	const excerpt = r.stderr.trim() ? `\nstderr: "${stderrExcerpt(r.stderr)}"` : "";
-	return `${what}: ${state}${excerpt}`;
+	return { message: `${what}: ${state}${excerpt}`, state };
 }
 
-interface Core {
+interface RateResource {
 	remaining?: unknown;
 	limit?: unknown;
 	reset?: unknown;
@@ -217,7 +243,7 @@ export function formatRateLimit(body: string, now: number = Date.now()): string 
 	} catch {
 		return undefined;
 	}
-	const resources = (parsed as { resources?: Record<string, Core> } | null)?.resources;
+	const resources = (parsed as { resources?: Record<string, RateResource> } | null)?.resources;
 	if (!resources || typeof resources !== "object") return undefined;
 	const parts: string[] = [];
 	for (const name of ["core", "graphql"]) {
