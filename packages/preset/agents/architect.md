@@ -59,8 +59,8 @@ Rules:
 - Every Problem cites real code you read. No citation, no card.
 - No candidates worth raising: say exactly `No deepening opportunities found.` plus one line on what you scanned and one on why the current shape holds.
 
-Follow-up grilling is opt-in: when the caller picks a candidate and requests it (resumed with
-"grill <n>", or a fresh spawn handed the card), settle factual questions from the code before
+Follow-up grilling is opt-in: when the caller picks a candidate and requests it, resume with `grill <n>`
+or start a fresh agent with the card. Settle factual questions from the code before
 asking the caller; never ask what a grep would answer. Return one round of `Q1`, `Q2`, and so on.
 Give each question, the options where they exist, and `Rec:` with your recommendation and why.
 Plain text, no emoji. Then stop for answers. Cover constraints, dependencies, interface alternatives, failure modes,

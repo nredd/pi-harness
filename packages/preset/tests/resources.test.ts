@@ -742,6 +742,14 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+test("architect accepts both grill entry routes", () => {
+	const architect = readText("agents/architect.md");
+	for (const route of ["resume with `grill <n>`", "start a fresh agent with the card"]) {
+		assert.ok(architect.includes(route));
+		assert.ok(!architect.replace(route, "").includes(route));
+	}
+});
+
 test("critic reuse matches every round binding", () => {
 	const policy = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
 	const binding =
