@@ -299,8 +299,9 @@ Limits:
   divergence (above); confirmed blocks stay closed pending RPC revalidation. The synchronous route
   path cannot read the network and may remain blocked until RPC revalidation or an explicit router reset. A suspend shorter than the drift allowance (0.1% of
   elapsed time) goes unnoticed and can block that long past real expiry. A wall rollback followed by
-  an equal unobserved suspend also cancels in the net comparison, so a known reset can remain blocked
-  past real expiry; no suspend-inclusive elapsed clock or resume event is verified here.
+  an equal unobserved suspend also cancels in the net comparison, making both clock readings identical
+  to a shorter ordinary interval. A 30-minute reset can therefore remain blocked after 35 real minutes;
+  no suspend-inclusive elapsed clock or resume event is verified here.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for

@@ -116,6 +116,18 @@ it("retains an unrelated fresh no-reset block when another reset diverges", asyn
 	expect(usage.decisionFor(SONNET)).toMatchObject({ block: true, window: "seven_day" });
 });
 
+it("documents the indistinguishable cancelling rollback and suspend", async () => {
+	const { clocks, usage, tracker, router, env } = await setup();
+	expect(await router.confirm(SONNET as never, env, undefined, T0)).toBe(true);
+	// 35 minutes real time: 25 awake minutes, a ten-minute rollback, then ten minutes asleep.
+	// There is no router observation between the rollback and suspend.
+	clocks.wall += 25 * MINUTE;
+	clocks.elapsed += 25 * MINUTE;
+	// Both clocks look identical to an ordinary 25-minute interval, so expiry cannot be established.
+	expect(usage.needsRevalidation(SONNET.provider)).toBe(false);
+	expect(tracker.blocking(SONNET)).toMatchObject({ until: RESET });
+});
+
 it("revalidates a diverged cached reading on the next read instead of reusing it", async () => {
 	const { clocks, usage, snapshot, suspend } = await setup();
 	expect(await usage.get(ctx, SONNET.provider)).toBe(snapshot);
