@@ -519,8 +519,10 @@ def test_packed_helper_runtime_accepts_the_expected_identity(
         "assert request == {'id': 'runtime-build-identity', 'cmd': 'diagnostics'}, request\n"
         "assert sys.argv[1:] == [], sys.argv\n"
         "assert os.path.dirname(sys.argv[0]) == os.environ['HOME'] == os.getcwd(), os.environ\n"
-        "extra = set(os.environ) - {'HOME', 'PATH', 'TMPDIR', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}\n"
-        "assert not extra, extra\n" + reply(RUNTIME_BUILD)
+        "allowed = {'HOME', 'CFFIXED_USER_HOME', 'PATH', 'TMPDIR', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}\n"
+        "extra = set(os.environ) - allowed\n"
+        "assert not extra, extra\n"
+        "assert os.environ['CFFIXED_USER_HOME'] == os.environ['HOME'], os.environ\n" + reply(RUNTIME_BUILD)
     )
     monkeypatch.setenv("GH_TOKEN", "leak")
     tarball = runtime_tarball(tmp_path, body)
@@ -789,3 +791,77 @@ def test_native_host_launches_directly_and_rosetta_probe_passes(
     tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
     assert pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD).startswith("arm64 runtime")
     pc.require_rosetta()
+
+
+def test_packed_helper_runtime_names_a_group_that_could_not_be_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A refused group kill is not reported as an unexecutable helper: the helper may still run.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        monkeypatch (pytest.MonkeyPatch): Make `run_own_group` raise as it does for a live member.
+
+    Returns:
+        None: `ContractError` names the live-group risk.
+    """
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise PermissionError("live member")
+
+    monkeypatch.setattr(pc, "run_own_group", refuse)
+    tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
+    with pytest.raises(pc.ContractError, match="could not be killed; it may still be running: live member"):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[])
+
+
+@pytest.mark.parametrize(
+    ("machine", "platform", "probe", "expected"),
+    [
+        ("x86_64", "darwin", (sys.executable, "-c", "print(1)"), "arm64"),
+        ("x86_64", "darwin", (sys.executable, "-c", "print(0)"), "x86_64"),
+        ("x86_64", "darwin", (sys.executable, "-c", "import sys; sys.exit(1)"), "x86_64"),
+        ("x86_64", "darwin", ("/nonexistent/sysctl",), "x86_64"),
+        ("arm64", "darwin", ("/nonexistent/sysctl",), "arm64"),
+        ("x86_64", "linux", (sys.executable, "-c", "print(1)"), "x86_64"),
+    ],
+    ids=["translated", "intel-0", "intel-absent", "no-sysctl", "native-arm64", "not-macos"],
+)
+def test_host_machine_sees_through_rosetta(
+    monkeypatch: pytest.MonkeyPatch, machine: str, platform: str, probe: tuple[str, ...], expected: str
+) -> None:
+    """An `x86_64` Python on Apple silicon counts as `arm64`; Intel, Linux and native hosts are unchanged.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Substitute `platform.machine()`, the platform and the sysctl probe.
+        machine (str): What Python reports.
+        platform (str): `host_platform()` of the host.
+        probe (tuple[str, ...]): Stand-in for `sysctl -n hw.optional.arm64`.
+        expected (str): Hardware architecture reported.
+
+    Returns:
+        None: `host_machine()` equals `expected`.
+    """
+    monkeypatch.setattr(pc, "platform_machine", lambda: machine)
+    monkeypatch.setattr(pc, "host_platform", lambda: platform)
+    monkeypatch.setattr(pc, "ARM64_CAPABLE_PROBE", probe)
+    assert pc.host_machine() == expected
+
+
+def test_host_machine_survives_a_hung_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A probe that times out leaves the reported architecture alone.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Substitute a timing-out `subprocess.run`.
+
+    Returns:
+        None: The answer stays `x86_64`.
+    """
+
+    def hang(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired("sysctl", 10)
+
+    monkeypatch.setattr(pc, "platform_machine", lambda: "x86_64")
+    monkeypatch.setattr(pc, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(pc.subprocess, "run", hang)
+    assert pc.host_machine() == "x86_64"

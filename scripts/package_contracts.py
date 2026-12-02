@@ -54,7 +54,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from platform import machine as host_machine
+from platform import machine as platform_machine
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self, TypedDict, get_args
 from urllib.parse import urlsplit
@@ -4419,6 +4419,37 @@ MACOS_HELPER_PROBE_TIMEOUT = 30.0
 MACOS_HELPER_REPORTED_ARCH: Mapping[MACHO_ARCH, str] = {"arm64": "arm64", "x64": "x86_64"}
 
 
+# `hw.optional.arm64` is `1` on Apple silicon whatever architecture the caller runs as, and absent on Intel.
+ARM64_CAPABLE_PROBE: Sequence[str] = ("/usr/sbin/sysctl", "-n", "hw.optional.arm64")
+
+
+def host_machine() -> str:
+    """Return the host's hardware architecture as `platform.machine()` names it (a seam for tests).
+
+    An `x86_64` Python on Apple silicon runs under Rosetta and reports `x86_64`, although the host runs
+    `arm64` helpers natively, so on macOS an `x86_64` answer is checked against `ARM64_CAPABLE_PROBE`. A
+    probe that fails, times out or answers anything but `1` leaves the answer unchanged (an Intel Mac).
+
+    Returns:
+        str: `arm64` on Apple silicon even under translation, otherwise `platform.machine()`.
+    """
+    machine = platform_machine()
+    if host_platform() != "darwin" or machine.lower() not in ("x86_64", "amd64"):
+        return machine
+    try:
+        done = subprocess.run(
+            list(ARM64_CAPABLE_PROBE),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return machine
+    return "arm64" if done.returncode == 0 and done.stdout.strip() == "1" else machine
+
+
 # Universal system binary that Rosetta can run; `arch -x86_64` of it fails when Rosetta 2 is not installed.
 ROSETTA_PROBE: Sequence[str] = ("/usr/bin/arch", "-x86_64", "/usr/bin/true")
 
@@ -4432,7 +4463,7 @@ def macos_helper_launcher(arch: MACHO_ARCH, machine: str, platform: str) -> list
 
     Parameters:
         arch (MACHO_ARCH): `arm64` or `x64`.
-        machine (str): `platform.machine()` of the host.
+        machine (str): `host_machine()` of the host.
         platform (str): `host_platform()` of the host (`sys.platform`); only `darwin` runs macOS helpers.
 
     Returns:
@@ -4527,8 +4558,8 @@ def check_macos_helper_runtime(
     never binds the daemon socket, never touches the installed `pi-computer-use.app` and never acts on the
     desktop: it answers one read-only `diagnostics` request, then exits with status 0 on stdin EOF. It runs
     as the leader of its own session, so on a timeout its whole process group is killed. `HOME` and
-    `TMPDIR` point into the temporary directory and the environment is only those two plus
-    `PATH=/usr/bin:/bin`. No answer, a timeout, a nonzero or signalled exit, a helper that cannot execute
+    `TMPDIR` and `CFFIXED_USER_HOME` point into the temporary directory and the environment is only those
+    plus `PATH=/usr/bin:/bin`. No answer, a timeout, a nonzero or signalled exit, a helper that cannot execute
     here (an `x64` helper on Apple silicon without Rosetta 2 included), or another identity fails closed.
 
     Parameters:
@@ -4542,8 +4573,8 @@ def check_macos_helper_runtime(
         str: Human-readable summary recorded as evidence.
 
     Raises:
-        ContractError: If the helper cannot run, does not answer in time, exits abnormally or reports
-            another build.
+        ContractError: If the helper cannot run, does not answer in time (a refused group kill is named
+            separately, since the helper may still be alive), exits abnormally or reports another build.
     """
     name = macos_helper_path(arch)
     if launcher is None:
@@ -4560,13 +4591,23 @@ def check_macos_helper_runtime(
         try:
             done = run_own_group(
                 [*launcher, str(binary)],
-                env={"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin"},
+                env={
+                    "HOME": str(home),
+                    # Foundation prefers this over `HOME` and falls back to the password database.
+                    "CFFIXED_USER_HOME": str(home),
+                    "TMPDIR": str(home),
+                    "PATH": "/usr/bin:/bin",
+                },
                 cwd=home,
                 timeout=timeout,
                 stdin_text=request,
             )
         except subprocess.TimeoutExpired as e:
             raise ContractError(f"{name} did not answer `diagnostics` within {timeout}s") from e
+        except PermissionError as e:
+            raise ContractError(
+                f"{name} timed out and its process group could not be killed; it may still be running: {e}"
+            ) from e
         except OSError as e:
             raise ContractError(f"{name} cannot be executed here: {e}") from e
     if not done.stdout:
