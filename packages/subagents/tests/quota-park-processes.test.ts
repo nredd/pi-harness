@@ -26,10 +26,11 @@ class ParkProcess {
 	readonly child: ChildProcessWithoutNullStreams;
 	private readonly lines: string[] = [];
 	private stderr = "";
+	private failure: Error | undefined;
 	private closed = false;
 	private waiting: (() => void) | undefined;
 
-	constructor(name: string, root: string, storePath: string, verdict: "silent" | "admit") {
+	constructor(name: string, root: string, storePath: string, verdict: "silent" | "admit", cwd = root) {
 		this.name = name;
 		const home = join(root, `home-${name}`);
 		const temp = join(root, `tmp-${name}`);
@@ -46,7 +47,13 @@ class ParkProcess {
 			PI_OFFLINE: "1",
 			PI_NO_LOCAL_LLM: "1",
 		};
-		this.child = spawn(process.execPath, [CHILD, storePath, String(START), verdict], { cwd: root, env });
+		this.child = spawn(process.execPath, [CHILD, storePath, String(START), verdict], { cwd, env });
+		const fail = (error: Error): void => {
+			this.failure ??= error;
+			this.waiting?.();
+		};
+		this.child.on("error", fail);
+		this.child.stdin.on("error", fail);
 		createInterface({ input: this.child.stdout }).on("line", (line) => {
 			this.lines.push(line);
 			this.waiting?.();
@@ -66,6 +73,7 @@ class ParkProcess {
 	/** The next line the child writes; fails with its stderr once it has exited with nothing left to read. */
 	async next(): Promise<string> {
 		while (this.lines.length === 0) {
+			if (this.failure) throw new Error(`${this.name}: ${this.failure.message}: ${this.stderr}`);
 			if (this.closed) {
 				throw new Error(`${this.name} exited ${this.child.exitCode ?? this.child.signalCode}: ${this.stderr}`);
 			}
@@ -144,6 +152,21 @@ function savedPark(): { root: string; storePath: string; read: () => ScheduledSu
 	};
 	return { root, storePath, read };
 }
+
+it("reports a failed child spawn to the protocol reader", async () => {
+	const { root, storePath } = savedPark();
+	const child = new ParkProcess("missing", root, storePath, "silent", join(root, "missing"));
+	await expect(child.next()).rejects.toThrow(/missing.*ENOENT/);
+});
+
+it("reports stdin errors to a pending protocol reader", async () => {
+	const { root, storePath } = savedPark();
+	const child = new ParkProcess("stdin-child", root, storePath, "silent");
+	expect(await child.next()).toBe(`ready ${child.child.pid}`);
+	const next = child.next();
+	child.child.stdin.emit("error", new Error("synthetic stdin error"));
+	await expect(next).rejects.toThrow(/stdin-child.*synthetic stdin error/);
+});
 
 it("revalidates a park after its process is SIGKILLed inside the refresh window", { timeout: 60_000 }, async () => {
 	const { root, storePath, read } = savedPark();
