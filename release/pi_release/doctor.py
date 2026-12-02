@@ -47,7 +47,12 @@ VALID_PROVIDER_KEYS = frozenset(
 )
 ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
 ROUTER_PACKAGE = "@nredd/pi-subscription-router"
-STRICT_REQUIRED_CHECKS = frozenset({"settings-keys", "owned-integrity", "model-tiers"})
+SETTINGS_KEYS = "settings-keys"
+OWNED_INTEGRITY = "owned-integrity"
+ROUTER_STARTUP = "router-startup"
+MODEL_TIERS = "model-tiers"
+STRICT_REQUIRED_CHECKS = frozenset({SETTINGS_KEYS, OWNED_INTEGRITY, MODEL_TIERS})
+INVALID_ROUTER_CONFIG = "routed model tier is unavailable: invalid router config"
 
 
 class _Finding(Exception):
@@ -132,7 +137,7 @@ def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -
         CheckResult: `skip`, `pass`, or `fail`; `verified` counts the settings keys checked.
     """
     if schema_path is None:
-        return CheckResult("settings-keys", "skip", "no settings schema supplied")
+        return CheckResult(SETTINGS_KEYS, "skip", "no settings schema supplied")
     try:
         schema = _read_json_object(schema_path, "settings schema")
         properties = schema.get("properties")
@@ -141,8 +146,8 @@ def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -
         unknown = sorted(set(settings) - set(properties))
         _require(not unknown, f"unknown settings keys: {', '.join(unknown)}")
     except _Finding as exc:
-        return CheckResult("settings-keys", "fail", str(exc))
-    return CheckResult("settings-keys", "pass", "all settings keys match schema", len(settings))
+        return CheckResult(SETTINGS_KEYS, "fail", str(exc))
+    return CheckResult(SETTINGS_KEYS, "pass", "all settings keys match schema", len(settings))
 
 
 def _verify_owned_entries(
@@ -200,7 +205,7 @@ def check_owned_integrity(
             integrity matched the snapshot.
     """
     if stack_summary is None:
-        return CheckResult("owned-integrity", "skip", "no verified stack snapshot supplied")
+        return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
     try:
         packages = settings.get("packages")
         if not isinstance(packages, list):
@@ -213,11 +218,11 @@ def check_owned_integrity(
             and match.group(1).startswith("@nredd/")
         ]
         if not selected_ids:
-            return CheckResult("owned-integrity", "warn", "no owned npm packages selected")
+            return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
 
         lock_path = agent_dir / "npm" / "node_modules" / ".package-lock.json"
         if not lock_path.is_file():
-            return CheckResult("owned-integrity", "warn", "installed integrity unavailable (no npm lockfile)")
+            return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
         lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
         lock_entries = lock_doc.get("packages")
         if not isinstance(lock_entries, dict):
@@ -225,17 +230,17 @@ def check_owned_integrity(
         evidence = {item["package"]: item["integrity"] for item in stack_summary["owned_packages"]}
         unavailable = _verify_owned_entries(selected_ids, lock_entries, evidence)
     except _Finding as exc:
-        return CheckResult("owned-integrity", "fail", str(exc))
+        return CheckResult(OWNED_INTEGRITY, "fail", str(exc))
 
     if unavailable > 0:
         return CheckResult(
-            "owned-integrity",
+            OWNED_INTEGRITY,
             "warn",
             f"installed integrity unavailable for {unavailable} of {len(selected_ids)} owned packages",
             len(selected_ids) - unavailable,
         )
     return CheckResult(
-        "owned-integrity",
+        OWNED_INTEGRITY,
         "pass",
         f"verified integrity of {len(selected_ids)} owned packages",
         len(selected_ids),
@@ -253,7 +258,7 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
         CheckResult: `skip`, `pass`, or `fail`.
     """
     if settings.get("defaultProvider") != "router":
-        return CheckResult("router-startup", "skip", "defaultProvider is not `router`")
+        return CheckResult(ROUTER_STARTUP, "skip", "defaultProvider is not `router`")
     try:
         default_model = settings.get("defaultModel")
         _require(isinstance(default_model, str) and bool(default_model), "`defaultModel` must be nonempty")
@@ -267,7 +272,7 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
             f"startup model `router/{default_model}` references unknown profile '{default_model}'",
         )
         if "enabledModels" not in settings:
-            return CheckResult("router-startup", "pass", "router installed for startup default")
+            return CheckResult(ROUTER_STARTUP, "pass", "router installed for startup default")
         models = settings["enabledModels"]
         _require(
             isinstance(models, list) and all(isinstance(item, str) for item in models),
@@ -282,10 +287,8 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
             "all `router/*` entries must precede the first physical model in `enabledModels`",
         )
     except _Finding as exc:
-        return CheckResult("router-startup", "fail", str(exc))
-    return CheckResult(
-        "router-startup", "pass", f"`{startup}` is enabled and ordered ahead of physical models"
-    )
+        return CheckResult(ROUTER_STARTUP, "fail", str(exc))
+    return CheckResult(ROUTER_STARTUP, "pass", f"`{startup}` is enabled and ordered ahead of physical models")
 
 
 def _valid_chain(chain: object) -> bool:
@@ -400,12 +403,12 @@ def _load_valid_router_profiles(agent_dir: Path) -> dict[str, Any]:
     cfg = _read_json_object(agent_dir / "subscription-router.json", "subscription-router.json")
     providers = cfg.get("providers")
     if providers is not None:
-        _require(_valid_providers(providers), "routed model tier is unavailable: invalid router config")
+        _require(_valid_providers(providers), INVALID_ROUTER_CONFIG)
     profiles = cfg.get("profiles")
     if not isinstance(profiles, dict) or not all(
         _valid_router_profile(profile_id, profile) for profile_id, profile in profiles.items()
     ):
-        raise _Finding("routed model tier is unavailable: invalid router config")
+        raise _Finding(INVALID_ROUTER_CONFIG)
     return profiles
 
 
@@ -429,7 +432,7 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
             try:
                 content = md_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                raise _Finding(f"cannot read agent file '{md_path.name}': {exc}") from exc
+                raise _Finding(f"cannot read agent file '{md_path.name}'") from exc
             normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
             header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
             match = FRONTMATTER_MODEL.search(header)
@@ -508,9 +511,10 @@ def check_model_tiers(
     has_subagents = subagents_path.is_file()
     has_overlay = overlay_path is not None and overlay_path.is_file()
     if overlay_path is not None and not has_overlay:
-        return CheckResult("model-tiers", "fail", "explicit overlay is missing or not a regular file")
+        return CheckResult(MODEL_TIERS, "fail", "explicit overlay is missing or not a regular file")
     try:
-        effective = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
+        base = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
+        effective = base
         if has_overlay and overlay_path is not None:
             overlay_doc = _read_json_object(overlay_path, "subagents overlay")
             subagents_overlay = overlay_doc.get("subagents", {})
@@ -524,20 +528,21 @@ def check_model_tiers(
         )
         requested = _requested_tiers(agent_dir, models)
         if not has_subagents and not has_overlay and not requested:
-            return CheckResult("model-tiers", "skip", "no `subagents.json` present")
+            return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
         has_static = _validate_tiers(agent_dir, settings, tiers, requested)
     except _Finding as exc:
-        return CheckResult("model-tiers", "fail", str(exc))
-    verified = len(tiers) if has_subagents else 0
+        return CheckResult(MODEL_TIERS, "fail", str(exc))
+    # Only the file's own tiers count; an overlay that adds or replaces `modelTiers` verifies nothing.
+    verified = len(tiers) if has_subagents and tiers is base.get("modelTiers") else 0
 
     if has_static:
         return CheckResult(
-            "model-tiers",
+            MODEL_TIERS,
             "warn",
             "static tier credential availability requires a Pi dispatch; doctor never runs resolvers",
             verified,
         )
-    return CheckResult("model-tiers", "pass", "all configured model tiers are valid", verified)
+    return CheckResult(MODEL_TIERS, "pass", "all configured model tiers are valid", verified)
 
 
 def run_doctor(
@@ -635,7 +640,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser.add_argument(
         "--strict",
         action="store_true",
-        help="Fail when a required check is skipped (no --schema, --pin or subagents.json)",
+        help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
+        "owned package, subagents.json or tier)",
     )
     args = parser.parse_args(argv)
 

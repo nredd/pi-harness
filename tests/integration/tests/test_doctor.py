@@ -489,6 +489,25 @@ def test_strict_turns_skipped_required_checks_into_failures(
     assert broken["stack-pin"] == broken["owned-integrity"] == "fail"
 
 
+def test_strict_overlay_tiers_never_make_model_tiers_verified(tmp_path: Path) -> None:
+    """An overlay tier cannot satisfy `--strict` over an empty `subagents.json`."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "subagents.json", {})
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    kwargs: dict[str, Any] = {
+        "pin_path": pin_path,
+        "schema_path": schema,
+        "overlay_path": overlay,
+        "env": env,
+    }
+    assert _statuses(run_doctor(agent, **kwargs))["model-tiers"] == "warn"
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
+
+    # An overlay that replaces the file's own tiers leaves nothing of the file verified either.
+    write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
+
+
 def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -> None:
     """With schema, pin, lockfile and tiers all present, strict passes and reports verified counts."""
     agent, pin_path, schema, env = _strict_agent(tmp_path)
@@ -629,3 +648,12 @@ def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
     (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
     (result,) = run_doctor(agent)
     assert (result.name, result.status, result.reason) == ("settings", "fail", "cannot read settings.json")
+
+
+def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
+    """A non-UTF-8 agent file fails with its file name only, never the offending bytes."""
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
+    result = check_model_tiers(tmp_path, {})
+    assert result.status == "fail"
+    assert result.reason == "cannot read agent file 'bad.md'"

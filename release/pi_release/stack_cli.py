@@ -302,6 +302,16 @@ def _store_cached(contents: bytes, pin: StackPin, env: Mapping[str, str] | None)
     return target
 
 
+def _network_defaults(
+    fetch: Callable[[str], bytes] | None, verify: Callable[[Path, str, str, str], None] | None
+) -> dict[str, Any]:
+    """Return `fetch`/`verify` keyword arguments with the real implementations as defaults."""
+    return {
+        "fetch": fetch_bytes if fetch is None else fetch,
+        "verify": verify_public_attestation if verify is None else verify,
+    }
+
+
 def sync_stack(
     pin_path: Path,
     env: Mapping[str, str] | None = None,
@@ -334,8 +344,7 @@ def sync_stack(
     contents, verified_pin = _download_and_verify(
         pin.source_sha,
         pin.snapshot_sha256,
-        fetch=fetch_bytes if fetch is None else fetch,
-        verify=verify_public_attestation if verify is None else verify,
+        **_network_defaults(fetch, verify),
     )
     _store_cached(contents, verified_pin, env)
     return "fetched"
@@ -370,8 +379,7 @@ def record_pin(
     contents, pin = _download_and_verify(
         source_sha,
         None,
-        fetch=fetch_bytes if fetch is None else fetch,
-        verify=verify_public_attestation if verify is None else verify,
+        **_network_defaults(fetch, verify),
     )
     _store_cached(contents, pin, env)
     try:
