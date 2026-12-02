@@ -22,7 +22,6 @@ import re
 import stat
 import sys
 import tarfile
-import zlib
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import asdict, dataclass
@@ -166,7 +165,16 @@ def _label(name: str) -> str:
 
 
 def _bundle_path(root: Path, path: Path) -> Path:
-    """Resolve a bundle member and reject links or traversal escaping its real root."""
+    """Resolve a bundle member and reject escapes.
+
+    Parameters:
+        root (Path): bundle root.
+        path (Path): member path.
+    Returns:
+        Path: resolved contained member.
+    Raises:
+        _Finding: the root or member is unavailable or escapes the root.
+    """
     try:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
         resolved = path.resolve(strict=True)
@@ -178,7 +186,15 @@ def _bundle_path(root: Path, path: Path) -> Path:
 
 @contextmanager
 def _bundle_root(root: Path) -> Iterator[int]:
-    """Hold a real bundle directory open while its members are inspected."""
+    """Hold a real bundle directory open while its members are inspected.
+
+    Parameters:
+        root (Path): bundle root.
+    Returns:
+        Iterator[int]: held directory descriptor.
+    Raises:
+        _Finding: the root cannot be opened.
+    """
     try:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
         fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -191,7 +207,18 @@ def _bundle_root(root: Path) -> Iterator[int]:
 
 
 def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None) -> bytes:
-    """Read a regular bundle member by walking no-follow directory descriptors."""
+    """Read a regular bundle member using no-follow directory descriptors.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): member path.
+        limit (int | None): optional maximum byte count.
+    Returns:
+        bytes: member contents.
+    Raises:
+        _Finding: the member is invalid, unavailable, or exceeds the limit.
+    """
     _bundle_path(root, path)
     try:
         parts = path.relative_to(root).parts
@@ -225,13 +252,29 @@ class _DevPackage:
     version: str
 
 
-_DEV_PACKAGE_CACHE: ContextVar[dict[tuple[Path, str], _DevPackage | _Finding | None] | None] = ContextVar(
+@dataclass(frozen=True)
+class _DevFailure:
+    """A cached failure reason without an exception traceback."""
+
+    reason: str
+
+
+_DEV_PACKAGE_CACHE: ContextVar[dict[tuple[Path, str], _DevPackage | _DevFailure | None] | None] = ContextVar(
     "dev_package_cache", default=None
 )
 
 
 def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
-    """Reuse a package validation only within the current doctor run."""
+    """Reuse a package validation only within the current doctor run.
+
+    Parameters:
+        agent_dir (Path): agent directory for relative paths.
+        source (str): configured package source.
+    Returns:
+        _DevPackage | None: validated package, or None for a non-bundle source.
+    Raises:
+        _Finding: bundle validation fails.
+    """
     cache = _DEV_PACKAGE_CACHE.get()
     key = (agent_dir, source)
     if cache is None:
@@ -240,15 +283,24 @@ def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
         try:
             cache[key] = _load_dev_package(agent_dir, source)
         except _Finding as exc:
-            cache[key] = exc
+            cache[key] = _DevFailure(str(exc))
     result = cache[key]
-    if isinstance(result, _Finding):
-        raise result
+    if isinstance(result, _DevFailure):
+        raise _Finding(result.reason)
     return result
 
 
 def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
-    """Validate an unattested bundle package path against its manifest and lockfile."""
+    """Validate an unattested bundle package path against its manifest and lockfile.
+
+    Parameters:
+        agent_dir (Path): agent directory for relative paths.
+        source (str): configured package source.
+    Returns:
+        _DevPackage | None: validated package, or None for a non-bundle source.
+    Raises:
+        _Finding: bundle validation fails.
+    """
     if PACKAGE_SOURCE_SCHEME.match(source):
         return None
     try:
@@ -267,10 +319,42 @@ def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
         return _inspect_dev_package(root, root_fd, path, name)
 
 
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate object keys while decoding package JSON.
+
+    Parameters:
+        pairs (list[tuple[str, Any]]): object members in input order.
+    Returns:
+        dict[str, Any]: decoded object.
+    Raises:
+        ValueError: an object key is repeated.
+    """
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
 def _bundle_json(root: Path, root_fd: int, path: Path) -> dict[str, Any]:
-    """Read a bounded JSON object from an already held bundle directory."""
+    """Read a bounded JSON object from an already held bundle directory.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): member path.
+    Returns:
+        dict[str, Any]: decoded object.
+    Raises:
+        _Finding: the member or its JSON is invalid.
+    """
     try:
-        value = json.loads(_bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES))
+        value = json.loads(
+            _bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_unique_json_pairs,
+        )
     except (ValueError, UnicodeDecodeError, RecursionError) as exc:
         raise _Finding("dev bundle JSON invalid") from exc
     _require(isinstance(value, dict), "dev bundle JSON invalid")
@@ -278,7 +362,18 @@ def _bundle_json(root: Path, root_fd: int, path: Path) -> dict[str, Any]:
 
 
 def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _DevPackage:
-    """Validate a selected package using its held bundle directory."""
+    """Validate a selected package using its held bundle directory.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): selected package directory.
+        name (str): expected package name.
+    Returns:
+        _DevPackage: validated unattested package identity.
+    Raises:
+        _Finding: package, lock, or archive validation fails.
+    """
     package = _bundle_json(root, root_fd, path / "package.json")
     bundle = _bundle_json(root, root_fd, root / "manifest.json")
     lock = _bundle_json(root, root_fd, root / "package-lock.json")
@@ -308,8 +403,17 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             members = []
             for count, member in enumerate(archive, start=1):
                 _require(count <= DEV_ARCHIVE_MEMBER_LIMIT, "dev archive member count exceeded")
+                _require(
+                    0 <= member.offset_data <= len(decoded)
+                    and 0 <= member.size <= len(decoded) - member.offset_data,
+                    "dev archive member exceeds decoded input",
+                )
                 if member.name == "package/package.json":
                     members.append(member)
+            _require(
+                decoded[archive.offset : archive.offset + 1024] == bytes(1024),
+                "dev archive terminator invalid",
+            )
             _require(
                 len(members) == 1 and members[0].isfile() and members[0].size <= MANIFEST_MAX_BYTES,
                 "dev archive package manifest invalid",
@@ -317,20 +421,16 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             stream = archive.extractfile(members[0])
             if stream is None:
                 raise _Finding("dev archive package manifest invalid")
-            packed = json.load(stream)
+            packed = json.load(
+                stream, parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_pairs
+            )
         _require(
             isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
             f"dev archive identity differs for {_label(name)}",
         )
-    except (
-        OSError,
-        ValueError,
-        tarfile.TarError,
-        UnicodeDecodeError,
-        RecursionError,
-        EOFError,
-        zlib.error,
-    ) as exc:
+    except _Finding:
+        raise
+    except Exception as exc:
         raise _Finding(f"dev archive invalid for {_label(name)}") from exc
     return _DevPackage(name, version)
 
@@ -495,10 +595,12 @@ def check_owned_integrity(
         settings (Mapping[str, Any]): parsed `settings.json`.
         owned_evidence (Sequence[OwnedPackageEvidence] | None): snapshot evidence, or `None` when no
             verified snapshot was supplied.
+        dev_bundle (bool): opt in to validating unattested local bundle paths.
+        pin_supplied (bool): reject local paths when a promoted pin was supplied.
 
     Returns:
-        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts packages whose installed
-            integrity matched the snapshot.
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; dev paths warn without attestation and
+            `verified` counts packages whose installed integrity matched the snapshot.
     """
     try:
         packages = settings.get("packages", [])
@@ -552,6 +654,7 @@ def check_router_startup(
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
+        dev_bundle (bool): allow validated unattested local bundle paths.
 
     Returns:
         CheckResult: `skip`, `pass`, or `fail`.
@@ -835,6 +938,7 @@ def check_model_tiers(
         settings (Mapping[str, Any]): parsed `settings.json`.
         overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
             `enterprise.local.json` shape); loaded through the shared validator.
+        dev_bundle (bool): allow validated unattested local bundle paths.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by

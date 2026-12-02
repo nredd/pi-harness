@@ -194,27 +194,29 @@ def toolchain(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Toolchain:
     return tools
 
 
-def test_doctor_cli_consumes_producer_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
+def test_doctor_cli_consumes_producer_bundle(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Run the CLI against the actual output of the bundle producer."""
     output = tmp_path / "bundle"
     bundle = build_bundle(toolchain.root, output)
+    monkeypatch.undo()
     name = "@nredd/pi-preset"
     (output / "package.json").write_text(
         json.dumps({"private": True, "dependencies": {name: f"file:{bundle.packages[name].tarball}"}})
     )
     npm = shutil.which("npm")
     assert npm is not None
-    subprocess.run(
+    subprocess.check_output(
         [npm, "install", "--offline", "--ignore-scripts", "--no-audit", "--no-fund"],
         cwd=output,
-        check=True,
-        capture_output=True,
         text=True,
+        stderr=subprocess.STDOUT,
     )
     agent = tmp_path / "agent"
     agent.mkdir()
     (agent / "settings.json").write_text(json.dumps({"packages": [str(output / "node_modules" / name)]}))
-    result = subprocess.run(
+    result = subprocess.check_output(
         [
             sys.executable,
             "-c",
@@ -224,11 +226,10 @@ def test_doctor_cli_consumes_producer_bundle(toolchain: Toolchain, tmp_path: Pat
             "--dev-bundle",
             "--json",
         ],
-        capture_output=True,
         text=True,
-        check=True,
+        stderr=subprocess.STDOUT,
     )
-    rows = {row["name"]: row["status"] for row in json.loads(result.stdout)["checks"]}
+    rows = {row["name"]: row["status"] for row in json.loads(result)["checks"]}
     assert rows["owned-integrity"] == "warn"
 
 

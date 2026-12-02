@@ -997,6 +997,142 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
+@pytest.fixture
+def valid_doctor_bundle(tmp_path: Path) -> tuple[Path, Path, str]:
+    """Create a valid bundle selection for input validation tests."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    write_json(tmp_path / "settings.json", {"packages": [str(package)]})
+    return root, package, name
+
+
+@pytest.mark.parametrize(
+    "case", ["overflow", "suffix", "truncated", "trailer", "deflate", "nested", "nan", "huge"]
+)
+def test_dev_archive_invalid_inputs_preserve_doctor_rows(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """Invalid archive data produces a failure row without suppressing the other checks."""
+    root, _package, name = valid_doctor_bundle
+    content = b'{"name":"@nredd/pi-preset","version":"1.0.0"}'
+    if case == "nan":
+        content = b'{"name":"@nredd/pi-preset","version":"1.0.0","value":NaN}'
+    if case == "nested":
+        content = (
+            b'{"name":"@nredd/pi-preset","version":"1.0.0","x":' + b"[" * 50000 + b"0" + b"]" * 50000 + b"}"
+        )
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as out:
+        member = tarfile.TarInfo("package/package.json")
+        member.size = len(content)
+        out.addfile(member, io.BytesIO(content))
+    raw = bytearray(buf.getvalue())
+    offset = 512 + ((len(content) + 511) // 512) * 512
+    if case == "suffix":
+        raw[offset : offset + 512] = b"x" * 512
+    if case in {"huge", "overflow"}:
+        member = tarfile.TarInfo("large")
+        member.size = (1 << 62) if case == "overflow" else len(raw) * 2
+        raw[offset : offset + 512] = member.tobuf(format=tarfile.GNU_FORMAT)
+    compressed = bytearray(gzip.compress(bytes(raw)))
+    if case == "truncated":
+        del compressed[40:]
+    elif case == "trailer":
+        compressed[-8] ^= 255
+    elif case == "deflate":
+        compressed[10] |= 6
+    archive = root / "package.tgz"
+    archive.write_bytes(compressed)
+    write_json(
+        root / "manifest.json",
+        {
+            "packages": {
+                name: {"tarball": archive.name, "integrity": sri(bytes(compressed)), "extensions": []}
+            }
+        },
+    )
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["name"]: row["status"] for row in payload["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+def test_dev_archive_unexpected_exception_preserves_rows(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An archive reader error remains a structured doctor result."""
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        raise ArithmeticError("archive reader error")
+
+    monkeypatch.setattr(doctor.tarfile, "open", fail)
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert "memory-pins" in rows
+
+
+@pytest.mark.parametrize("location", ["installed", "archive"])
+@pytest.mark.parametrize("extra", [b'"bad":NaN', b'"bad":Infinity', b'"name":"other"'])
+def test_dev_bundle_rejects_non_strict_package_json(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, location: str, extra: bytes
+) -> None:
+    """Both package manifests reject nonstandard values and duplicate object keys."""
+    root, package, name = valid_doctor_bundle
+    data = b'{"name":"@nredd/pi-preset","version":"1.0.0",' + extra + b"}"
+    if location == "installed":
+        (package / "package.json").write_bytes(data)
+    else:
+        archive = root / "package.tgz"
+        with tarfile.open(archive, "w:gz") as output:
+            member = tarfile.TarInfo("package/package.json")
+            member.size = len(data)
+            output.addfile(member, io.BytesIO(data))
+        write_json(
+            root / "manifest.json",
+            {
+                "packages": {
+                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+                }
+            },
+        )
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
+def test_dev_package_cached_failure_is_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached failure stores its reason without retaining an exception traceback."""
+    calls: list[str] = []
+
+    def fail(agent: Path, source: str) -> Any:
+        calls.append(source)
+        raise doctor._Finding("invalid fixture")
+
+    monkeypatch.setattr(doctor, "_load_dev_package", fail)
+    cache: dict[Any, Any] = {}
+    token = doctor._DEV_PACKAGE_CACHE.set(cache)
+    try:
+        errors = []
+        for _ in range(2):
+            with pytest.raises(doctor._Finding) as result:
+                doctor._dev_package(tmp_path, "fixture")
+            errors.append(result.value)
+        assert calls == ["fixture"]
+        assert errors[0] is not errors[1]
+        assert all(not isinstance(value, BaseException) for value in cache.values())
+    finally:
+        doctor._DEV_PACKAGE_CACHE.reset(token)
+
+
 def test_dev_bundle_is_validated_once_per_doctor_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """One run reuses its dev package validation for startup and routed tiers."""
     root = tmp_path / "bundle"
