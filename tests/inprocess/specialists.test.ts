@@ -20,9 +20,10 @@ import {
 import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
 
 const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
-	"code-reviewer": { required: [...READS, ...GIT_READS], forbidden: [...MUTATIONS, ...WEB] },
+	"code-reviewer": { required: ["read"], forbidden: [...GIT_READS, "grep", "find", ...MUTATIONS, ...WEB] },
 	architect: { required: [...READS, ...GIT_READS, ...WEB], forbidden: MUTATIONS },
 	critic: { required: [...READS, ...GIT_READS, "py_test", "cargo_test"], forbidden: [...MUTATIONS, ...WEB] },
+	orchestrator: { required: [...READS, "ls"], forbidden: [...GIT_READS, ...MUTATIONS, ...WEB] },
 	"principal-investigator": {
 		required: [...READS, ...GIT_READS, ...WEB, "py_test", "cargo_test"],
 		forbidden: MUTATIONS,

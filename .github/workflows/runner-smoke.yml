@@ -13,6 +13,9 @@ jobs:
     runs-on: [self-hosted, pi-linux]
     timeout-minutes: 10
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Identify the runner
         run: |
           uname -a
@@ -24,21 +27,7 @@ jobs:
       - name: Private networks unreachable
         env:
           SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}
-        run: |
-          fail=0
-          set -f
-          [ -z "$SMOKE_EXTRA_TARGETS" ] && echo "note: SMOKE_EXTRA_TARGETS is empty, only the neutral targets are probed"
-          for target in 10.0.0.1:80 172.16.0.1:80 192.168.0.1:80 192.168.255.254:22 100.64.0.1:22 100.100.100.100:22 169.254.169.254:80 $SMOKE_EXTRA_TARGETS; do
-            if ! [[ "$target" =~ ^[A-Za-z0-9._-]+:[0-9]+$ ]]; then
-              echo "::error::malformed target (want host:port): $target"; fail=1; continue
-            fi
-            if timeout 5 bash -c "exec 3<>/dev/tcp/${target%:*}/${target#*:}" 2>/dev/null; then
-              echo "::error::reachable: $target"; fail=1
-            else
-              echo "blocked: $target"
-            fi
-          done
-          exit $fail
+        run: python3 scripts/ci_runner_smoke.py
 
   pi-macos:
     name: smoke (pi-macos)

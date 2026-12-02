@@ -276,7 +276,7 @@ faux `Agent` call). The package-native check and stock contract cover the import
 real `todo` tool through stock Pi; its two declared runtime dependencies are installed from the registry and
 its full lockfile closure is verified.
 
-`@nredd/pi-computer-use` ships prebuilt helpers for macOS only. For Linux, `files` lists the locked crate source (`native/linux/bridge-rs`: `Cargo.toml`, `Cargo.lock`, `src/*.rs`) and `docs/content/docs/how-to-guides/linux.mdx`, built on opt-in by `setup-helper.mjs`; no `prebuilt/linux` ships, and no `prebuilt/windows` or Windows crate. It declares the two source-controlled per-architecture macOS helper payloads: `prebuilt/macos/arm64/bridge` and `prebuilt/macos/x64/bridge`. The committed macOS payloads remain historical development fixtures, not release inputs. For new releases, `publish.yml` selects `macos-15` and the release descriptor compiles both architectures from the exact tagged Swift sources in a disposable package copy. It deletes both imported payloads before invoking `build-native.mjs --platform darwin --arch all --no-sign`, refuses missing outputs, and requires the pack-once tarball's native bytes to equal those compiler outputs. The stock contract then checks those same bytes. This is source-to-binary trust through an attested workflow, NOT a bit-reproducibility claim. Its stock contract proves packing, auditing, standalone install, extension loading, and the platform-aware model-visible tool surface (exactly 13 on darwin, 11 elsewhere: `desktop_screenshot`/`desktop_input` register on darwin only) and that each packed `prebuilt/macos/{arm64,x64}/bridge` is a Mach-O of the right arch with mode 0755, while recording the `postinstall` (`setup-helper.mjs`, helper app install and codesign; the stock install uses `--ignore-scripts`) and native desktop behavior as `NOT RUN`: CI cannot supply an interactive desktop or Accessibility/Screen Recording TCC grants. `npm run check` runs the fork's portable suite, including macOS Swift pure checks and the packed-payload check; `npm run build:native` remains a separately invoked macOS build gate, and the live helper script remains opt-in.
+`@nredd/pi-computer-use` ships prebuilt helpers for macOS only. For Linux, `files` lists the locked crate source (`native/linux/bridge-rs`: `Cargo.toml`, `Cargo.lock`, `src/*.rs`) and `docs/content/docs/how-to-guides/linux.mdx`, built on opt-in by `setup-helper.mjs`; no `prebuilt/linux` ships, and no `prebuilt/windows` or Windows crate. It declares the two source-controlled per-architecture macOS helper payloads: `prebuilt/macos/arm64/bridge` and `prebuilt/macos/x64/bridge`. The committed macOS payloads remain historical development fixtures, not release inputs. For new releases, `publish.yml` selects `xcode-27` (hosted macOS arm64) for `@nredd/pi-computer-use@` tags and the release descriptor compiles both architectures from the exact tagged Swift sources in a disposable package copy. It deletes both imported payloads before invoking `build-native.mjs --platform darwin --arch all --no-sign`, refuses missing outputs, and requires the pack-once tarball's native bytes to equal those compiler outputs. The stock contract then checks those same bytes. This is source-to-binary trust through an attested workflow, NOT a bit-reproducibility claim. Its stock contract proves packing, auditing, standalone install, extension loading, and the platform-aware model-visible tool surface (exactly 13 on darwin, 11 elsewhere: `desktop_screenshot`/`desktop_input` register on darwin only) and that each packed `prebuilt/macos/{arm64,x64}/bridge` is a Mach-O of the right arch with mode 0755, while recording the `postinstall` (`setup-helper.mjs`, helper app install and codesign; the stock install uses `--ignore-scripts`) and native desktop behavior as `NOT RUN`: CI cannot supply an interactive desktop or Accessibility/Screen Recording TCC grants. `npm run check` runs the fork's portable suite, including macOS Swift pure checks and the packed-payload check; `npm run build:native` remains a separately invoked macOS build gate, and the live helper script remains opt-in.
 
 Computer-use `0.6.0` was synced from upstream main `67e9e2f77643f84605b738a3198048a88e92190e`
 and published in the batch above. Local builds/signing
@@ -302,8 +302,8 @@ or more segments. Requirements check both the source workspace and packed tarbal
 3. Push only that tag: `git push origin '@nredd/<pkg>@<v>'`.
 4. Watch the `Publish` workflow. It runs `verify -> attest -> publish -> release`, serially per tag with no
    cancellation. Never publish locally or rebuild an accepted tarball.
-5. Promote the reviewed stack snapshot, then bump the dotfiles pin in a reviewed PR only after pi-harness CI's `stack` job is green for the candidate package set in `release/stacks/personal.json` and matching core Gitlink release. Promotion verifies each owned npm source's registry integrity, signature and SLSA provenance; an owner-bootstrapped package without provenance cannot be promoted.
-   Follow the dotfiles activation runbook; npm publication alone is not a promotion gate.
+5. Promote the reviewed stack snapshot only after pi-harness CI's `stack` job is green for the candidate package set in `release/stacks/personal.json` and matching core Gitlink release. Promotion verifies each owned npm source's registry integrity, signature and SLSA provenance; an owner-bootstrapped package without provenance cannot be promoted.
+   Adoption is the consumer (the consumer of a promoted stack, e.g. the machine owner's own setup) pinning the promoted `stack/<sha>`; activation is the consumer's own step. npm publication alone is not a promotion gate.
 
 `verify` refuses unknown packages, tag/version skew, tags not at the checkout commit, commits outside
 `origin/main`, and versions already present on npm. It installs with `npm ci --ignore-scripts`, runs
@@ -354,12 +354,29 @@ manual dispatch, without tags, attestation write access, npm publication, setup,
 job is skipped on `pull_request`, so a PR gets no hosted macOS staging run. A staging pass is compilation
 and packed Mach-O evidence only, not TCC/AX/HID acceptance. Its `native-check` also requires each packed
 helper to contain exactly one distinct compiled build identity, equal to the one `helper-build.mjs` computes from the
-packed `package.json` and Swift sources. It scans the binary bytes for that string literal without running,
-installing or contacting any helper, and does NOT verify the identity the helper reports at runtime: a helper
-embedding the expected literal can report another identity or fail to answer `diagnostics`. Fat binaries are rejected by the earlier
+packed `package.json` and Swift sources, by scanning the binary bytes for that string literal. It then runs each
+packed helper in isolation and requires its `diagnostics` reply to report that same `buildIdentity` and its own
+`arch`: the binary is extracted to a private temporary directory and started in stdio mode (no `serve`) as the
+leader of its own session (the whole group is killed on a timeout), with `HOME`, `TMPDIR` and `CFFIXED_USER_HOME` (which Foundation prefers
+over `HOME`) in that directory, `PATH=/usr/bin:/bin` and nothing else, so it never binds the daemon socket, touches the installed
+`pi-computer-use.app` or acts on the desktop. It answers one read-only request and must exit 0 on stdin EOF.
+No answer within 30 s, an error reply, another identity or arch, a nonzero or signalled exit, or a helper the
+host cannot execute fails closed.
+Supported host: macOS only, detected by hardware (`sysctl hw.optional.arm64`), so an `x86_64` Python under Rosetta on
+Apple silicon still counts as arm64. `arm64` runs on an Apple silicon host; `x64` runs on an Intel host or, on Apple
+silicon, through `/usr/bin/arch -x86_64`, which needs Rosetta 2 (a missing Rosetta fails with a named error and
+the `softwareupdate --install-rosetta` fix). An `arm64` helper on an Intel host, or any non-macOS host, fails
+instead of skipping. Both checks run only where the helpers are compiled: `native-helper.yml`'s `build` job
+(`runs-on` `pi-macos` with an `xcode-27` fallback; the `pi-macos` pool is decommissioned, so it runs on hosted
+`xcode-27`, macOS arm64, until #1533 retargets the workflow) and the release `verify` job for
+`@nredd/pi-computer-use` tags (`publish.yml`, `runs-on: xcode-27`, hosted macOS arm64). `verify` refuses a non-macOS host
+before compiling (`build_native_workspace`) and other packages pack no macOS helper, so it never passes without
+running them. Rosetta 2 on those images is NOT verified: no run on them has happened yet, so an absent Rosetta
+shows up as the named failure.
+Fat binaries are rejected by the earlier
 thin Mach-O check. Re-signing or repacking a binary with the same literal proves nothing about provenance.
-The release `verify` stage does not run the comparison yet. Compilation and the packed-literal check are
-staging evidence; live desktop acceptance was NOT RUN for this pipeline change. Run-specific evidence
+The release `verify` stage runs the same Mach-O, packed-literal and runtime checks. Compilation and these
+checks are staging evidence; live desktop acceptance was NOT RUN for this pipeline change. Run-specific evidence
 belongs in the PR receipt.
 
 Only after both cryptographic verification and source/subject binding pass can `release` create the
