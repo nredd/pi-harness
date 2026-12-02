@@ -1,5 +1,5 @@
 /** Cached schedule interpretation only. This module never redeems grants or changes admission. */
-import type { UsageSnapshot, UsageWindow } from "./usage.ts";
+import { isFreshReading, type UsageSnapshot, type UsageWindow } from "./usage.ts";
 
 /** Official interactive handoff, not a shell command or a programmatic redemption API. */
 export const CODEX_RESET_HELP = "https://help.openai.com/en/articles/20001498-how-resets-work-in-codex";
@@ -56,7 +56,8 @@ export function formatResets(
 			lines.push(`${provider}: unknown (not checked); last checked: unknown`);
 			continue;
 		}
-		const state = snapshot.status === "available" ? (snapshot.expiresAt > now ? "fresh" : "stale") : snapshot.status;
+		const state =
+			snapshot.status === "available" ? (isFreshReading(snapshot, now) ? "fresh" : "stale") : snapshot.status;
 		lines.push(`${provider}: ${state}; last checked: ${instant(snapshot.retrievedAt, timeZone)}`);
 		if (snapshot.message) lines.push(`  ${snapshot.message}`);
 		if (snapshot.windows.length === 0) lines.push("  No scheduled windows reported; capacity unknown.");
