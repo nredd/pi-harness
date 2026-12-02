@@ -20,6 +20,20 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+## Stack settings contract
+
+`pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
+its identity, sources, pins and owned packages, `settings` contains the stack settings,
+`disabled_extensions` maps excluded sources to their reasons, and `declarations` contains the
+ordered `packages` entries, including `extensions: []` for disabled sources. `package_agents`
+is `false` when the stack's filtered sources require the installer's default policy; it is
+omitted when that policy makes no change. The consumer owns the final `packageAgents` value and
+may instead use an explicit allowlist naming only the preset, such as `["pi-preset"]`.
+`show` reports the snapshot policy, not the consumer's effective configuration.
+
+`pi-stack` does not write `settings.json` or `subagents.json`. An installer offering
+`--packages-only` likewise leaves both files to the consumer; the full installer manages them.
+
 ## Development bundles
 
 From an initialized checkout with `make install-owned` completed:

@@ -14,8 +14,9 @@ from typing import Any
 
 import pytest
 from pi_release import stack_cli
-from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF
+from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF, stack_bytes
 from pi_release.release import FetchError
+from pi_release.stack import Stack
 from pi_release.stack_cli import (
     CACHE_MISS_EXIT_CODE,
     CacheMissError,
@@ -23,6 +24,8 @@ from pi_release.stack_cli import (
     StackPin,
     cache_dir,
     entry_source,
+    is_owned_source,
+    load_cached_snapshot,
     load_cached_stack,
     main,
     parse_cached_snapshot,
@@ -79,6 +82,15 @@ def test_parse_cached_snapshot_checks_digest_schema_and_owned_coverage() -> None
     """`parse_cached_snapshot` returns consumer summary and rejects digest/schema/owned mismatches."""
     raw, pin = make_snapshot_bytes()
     summary = parse_cached_snapshot(raw, pin)
+    assert summary["settings"] == {"quietStartup": "header"}
+    assert summary["disabled_extensions"] == {}
+    assert summary["declarations"] == [
+        "npm:@nredd/pi-subagents@0.22.0-nredd.10",
+        {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]},
+        {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []},
+        "git:github.com/example/other@v1.0.0",
+    ]
+    assert summary["package_agents"] is False
     assert summary["source_sha"] == SOURCE_SHA
     assert summary["snapshot_sha256"] == pin.snapshot_sha256
     assert summary["core"]["tag"] == "v1.0.0-nredd.1"
@@ -118,6 +130,9 @@ def test_load_cached_stack_miss_corrupt_and_io_error(tmp_path: Path, monkeypatch
 
     cache_file.write_bytes(raw)
     assert load_cached_stack(pin_path, env)["source_sha"] == SOURCE_SHA
+    assert load_cached_snapshot(pin_path, env).source_sha == SOURCE_SHA
+    assert is_owned_source("npm:@nredd/pi-preset@1.0.0")
+    assert not is_owned_source("npm:example@1.0.0")
 
     original_read_bytes = Path.read_bytes
 
@@ -345,6 +360,31 @@ def _snapshot_with(mutate: Any) -> tuple[bytes, StackPin]:
     mutate(document)
     mutated = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
     return mutated, pin.model_copy(update={"snapshot_sha256": hashlib.sha256(mutated).hexdigest()})
+
+
+def test_show_disabled_and_unfiltered_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The cached CLI reports disabled declarations and omits an absent agent policy."""
+    raw, pin = make_snapshot_bytes()
+    document = json.loads(raw)
+    document["stack"]["sources"] = [
+        "npm:@nredd/pi-subagents@0.22.0-nredd.10",
+        "npm:@nredd/pi-preset@1.0.0",
+        "npm:@nredd/pi-todo@1.0.0",
+        "git:github.com/example/other@v1.0.0",
+    ]
+    document["stack"]["disabled_extensions"] = {"npm:@nredd/pi-todo@1.0.0": "disabled for test"}
+    document["stack_sha256"] = stack_bytes(Stack.model_validate(document["stack"])).sha256
+    raw = json.dumps(document).encode()
+    pin = pin.model_copy(update={"snapshot_sha256": hashlib.sha256(raw).hexdigest()})
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    assert main(["show", "--pin", str(pin_path)], {"PI_STACK_CACHE": str(cache)}) == 0
+    shown = json.loads(capsys.readouterr().out)
+    assert shown["disabled_extensions"] == {"npm:@nredd/pi-todo@1.0.0": "disabled for test"}
+    assert shown["declarations"][2] == {"source": "npm:@nredd/pi-todo@1.0.0", "extensions": []}
+    assert "package_agents" not in shown
 
 
 def _poison_schema(document: dict[str, Any]) -> None:
