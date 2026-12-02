@@ -134,6 +134,39 @@ describe("Linux helper exit owing releases (#1183)", () => {
 		await assert.rejects(client.command("act", {}), /Refusing physical input/);
 	});
 
+	test("a prior journal survives status 3 in the physical-input latch", async () => {
+		const { client, children } = await clientFor(() => ({ listRoots: ok([]) }));
+		const recovery =
+			"Refusing physical input: keycode 37. Stop all helpers, release it, verify it stays up, then remove only '/fixture/.pi-computer-use-input/release-debt.json'.";
+		await client.command("listRoots");
+		await exitWith(children, 3, `linux-bridge: unresolved release journal: ${recovery}\n`);
+		await assert.rejects(client.command("act", {}), { code: "input_unsafe", message: recovery });
+	});
+
+	test("reset preserves journal recovery reported after exit", async () => {
+		const { client, children, helper } = await clientFor(() => ({ listRoots: ok([]) }));
+		const recovery = "Refusing physical input: keycode 37. Remove only '/fixture/release-debt.json'.";
+		await client.command("listRoots");
+		const child = children.at(-1);
+		child.emit("exit", 3, null);
+		const disposal = client.dispose();
+		const successor = new helper.LinuxHelperClient({ predecessor: disposal });
+		child.stderr.write(`linux-bridge: unresolved release journal: ${recovery}\n`);
+		await new Promise((resolve) => setImmediate(resolve));
+		child.emit("close", 3, null);
+		assert.equal(await disposal, recovery);
+		await assert.rejects(successor.command("act", {}), { code: "input_unsafe", message: recovery });
+	});
+
+	test("disposal bounds the stderr drain if close never arrives", async () => {
+		const { client, children, helper } = await clientFor(() => ({ listRoots: ok([]) }));
+		await client.command("listRoots");
+		children.at(-1).emit("exit", 3, null);
+		const start = Date.now();
+		assert.match(await client.dispose(), /unknown keys or buttons/);
+		assert.ok(Date.now() - start >= helper.DISCARDED_EXIT_WAIT_MS - 50);
+	});
+
 	test("a helper discarded with SIGTERM still reports owed releases on its way out", async () => {
 		const { client, children } = await clientFor(() => ({ listRoots: ok([]) }));
 		await client.command("listRoots");
