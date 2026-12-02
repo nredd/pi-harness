@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import subprocess
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -79,7 +81,7 @@ def test_tier_runtime_npm_versions(tmp_path: Path, version: str | None, status: 
     if status == "fail":
         assert "0.22.0-nredd.10" in result.reason
     manifest.unlink()
-    assert {item.name: item.status for item in run_doctor(tmp_path)}["tier-runtime"] == "fail"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
 
 
 def test_tier_runtime_overlay_and_local_package(tmp_path: Path) -> None:
@@ -88,13 +90,9 @@ def test_tier_runtime_overlay_and_local_package(tmp_path: Path) -> None:
     write_json(local / "package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"})
     write_json(tmp_path / "settings.json", {"packages": ["npm:other@1.0.0", "./dev"]})
     overlay = write_json(tmp_path / "overlay.json", {"subagents": {"agentModels": {"worker": "@fast"}}})
-    assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
-        "tier-runtime"
-    ] == "pass"
+    assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "pass"
     write_json(local / "package.json", {"name": "other", "version": "0.22.0-nredd.10"})
-    assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
-        "tier-runtime"
-    ] == "fail"
+    assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "fail"
 
 
 def test_tier_runtime_accepts_unpinned_npm_entry(tmp_path: Path) -> None:
@@ -105,7 +103,7 @@ def test_tier_runtime_accepts_unpinned_npm_entry(tmp_path: Path) -> None:
         npm_root(tmp_path) / "@nredd/pi-subagents/package.json",
         {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"},
     )
-    assert {item.name: item.status for item in run_doctor(tmp_path)}["tier-runtime"] == "pass"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
 
 
 def test_tier_runtime_invalid_inputs_and_paths(tmp_path: Path) -> None:
@@ -113,16 +111,14 @@ def test_tier_runtime_invalid_inputs_and_paths(tmp_path: Path) -> None:
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
     for packages in ([123, "./missing"], [str(tmp_path / "missing")], "bad"):
         write_json(tmp_path / "settings.json", {"packages": packages})
-        assert {item.name: item.status for item in run_doctor(tmp_path)}["tier-runtime"] == "fail"
+        assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
     write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents@1.0.0"]})
     write_json(npm_root(tmp_path) / "@nredd/pi-subagents/package.json", {"name": "other"})
-    assert {item.name: item.status for item in run_doctor(tmp_path)}["tier-runtime"] == "fail"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
     write_json(tmp_path / "subagents.json", {"agentModels": []})
-    assert {item.name: item.status for item in run_doctor(tmp_path)}["tier-runtime"] == "fail"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
     overlay = write_json(tmp_path / "overlay.json", {"subagents": []})
-    assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
-        "tier-runtime"
-    ] == "fail"
+    assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "fail"
 
 
 def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path) -> None:
@@ -138,17 +134,85 @@ def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path)
                 "explicit overlay is missing or not a regular file",
             )
     overlay = write_json(tmp_path / "overlay.json", {"subagents": {}})
-    assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
-        "tier-runtime"
-    ] == "skip"
+    assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "skip"
 
 
 def test_tier_runtime_nul_source_and_strict(tmp_path: Path) -> None:
     """Malformed local sources fail as results, while strict permits an unused runtime."""
     write_json(tmp_path / "settings.json", {"packages": ["./a\u0000b"]})
-    assert {item.name: item.status for item in run_doctor(tmp_path, strict=True)}["tier-runtime"] == "skip"
+    assert _statuses(run_doctor(tmp_path, strict=True))["tier-runtime"] == "skip"
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
-    assert {item.name: item.status for item in run_doctor(tmp_path, strict=True)}["tier-runtime"] == "fail"
+    assert _statuses(run_doctor(tmp_path, strict=True))["tier-runtime"] == "fail"
+
+
+def test_tier_runtime_rejects_fifo_manifest(tmp_path: Path) -> None:
+    """A FIFO package manifest fails promptly instead of blocking the doctor."""
+    local = tmp_path / "dev"
+    local.mkdir()
+    os.mkfifo(local / "package.json")
+    write_json(tmp_path / "settings.json", {"packages": ["./dev"]})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    code = (
+        "from pathlib import Path; from pi_release.doctor import run_doctor; import sys; "
+        "print(next(x.status for x in run_doctor(Path(sys.argv[1])) if x.name == 'tier-runtime'))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)], capture_output=True, text=True, timeout=15, check=True
+    )
+    assert result.stdout.strip() == "fail"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    (local / "package.json").unlink()
+    os.mkfifo(tmp_path / "fifo")
+    (local / "package.json").symlink_to(tmp_path / "fifo")
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents@1.0.0"]})
+    npm_manifest = npm_root(tmp_path) / "@nredd/pi-subagents/package.json"
+    npm_manifest.parent.mkdir(parents=True)
+    os.mkfifo(npm_manifest)
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
+def test_bad_package_manifests_fail(tmp_path: Path) -> None:
+    """Non-object, invalid and oversized package manifests cannot satisfy a tier."""
+    write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents@1.0.0"]})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    manifest = npm_root(tmp_path) / "@nredd/pi-subagents/package.json"
+    manifest.parent.mkdir(parents=True)
+    for data in ("[]", "{", " " * 1048577):
+        manifest.write_text(data, encoding="utf-8")
+        assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
+def test_strict_requires_referenced_runtime_verification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A referenced runtime cannot claim success without verification under strict mode."""
+    write_json(tmp_path / "settings.json", {"packages": []})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    monkeypatch.setattr(
+        doctor, "check_tier_runtime", lambda *_args: doctor.CheckResult("tier-runtime", "pass", "test", 0)
+    )
+    assert _statuses(run_doctor(tmp_path, strict=True))["tier-runtime"] == "fail"
+    write_json(tmp_path / "subagents.json", {"agentModels": {}})
+    monkeypatch.setattr(
+        doctor, "check_tier_runtime", lambda *_args: doctor.CheckResult("tier-runtime", "skip", "test", 0)
+    )
+    assert _statuses(run_doctor(tmp_path, strict=True))["tier-runtime"] == "skip"
+
+
+def test_frontmatter_tier_requires_runtime(tmp_path: Path) -> None:
+    """An agent frontmatter tier also requires a compatible subagents runtime."""
+    write_json(tmp_path / "settings.json", {"packages": []})
+    agents = tmp_path / "agents"
+    agents.mkdir()
+    (agents / "worker.md").write_text("---\nmodel: '@fast'\n---\n", encoding="utf-8")
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
+def test_bad_settings_path_returns_failure(tmp_path: Path) -> None:
+    """An embedded NUL in the agent path is reported as a settings failure."""
+    (result,) = run_doctor(tmp_path / "bad\u0000path")
+    assert (result.name, result.status) == ("settings", "fail")
 
 
 def test_check_settings_keys_branches(tmp_path: Path) -> None:
