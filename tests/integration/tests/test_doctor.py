@@ -1060,6 +1060,32 @@ def test_dev_bundle_archive_recursion_fails_as_row(
     )
 
 
+def test_dev_bundle_unavailable_root_and_invalid_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed root open and malformed metadata produce failure rows."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    settings = {"packages": [str(package)]}
+    original = os.open
+
+    def open_root(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        """Fail the bundle directory open, leaving other opens unchanged."""
+        if path == root.resolve():
+            raise OSError("unavailable")
+        return original(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor.os, "open", open_root)
+        assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    (root / "manifest.json").write_text("{")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
 def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A package manifest replaced after path validation cannot escape the bundle."""
     root = tmp_path / "bundle"
