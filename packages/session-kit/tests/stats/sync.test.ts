@@ -213,35 +213,21 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 	});
 
 	it("validates explicit sync arguments and rejects unsafe roots or --replace-harnesses", async () => {
-		expect(await parseSyncArgs([])).toEqual({ rawArgs: [], roots: {} });
+		expect(await parseSyncArgs([])).toEqual([]);
 		const claude = join(dir, "claude");
 		const codex = join(dir, "codex");
 		const opencode = join(dir, "opencode.db");
-		expect(
-			await parseSyncArgs([
-				"--harness",
-				"pi,claude,codex,opencode",
-				"--claude-dir",
-				claude,
-				"--codex-dir",
-				codex,
-				"--opencode-db",
-				opencode,
-			]),
-		).toEqual({
-			rawArgs: [
-				"--harness",
-				"pi,claude,codex,opencode",
-				"--claude-dir",
-				claude,
-				"--codex-dir",
-				codex,
-				"--opencode-db",
-				opencode,
-			],
-			harnesses: ["pi", "claude", "codex", "opencode"],
-			roots: { claude, codex, opencode },
-		});
+		const explicit = [
+			"--harness",
+			"pi,claude,codex,opencode",
+			"--claude-dir",
+			claude,
+			"--codex-dir",
+			codex,
+			"--opencode-db",
+			opencode,
+		];
+		expect(await parseSyncArgs(explicit)).toEqual(explicit);
 
 		const sym = join(dir, "sym-claude");
 		symlinkSync(dir, sym);

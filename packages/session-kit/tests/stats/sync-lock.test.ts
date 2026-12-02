@@ -177,11 +177,16 @@ describe("acquireLock and releaseLock", () => {
 		const heldA = await acquireLock(lockPath2, { pid: 101, bootId: async () => BOOT_A });
 		let lstatCalls = 0;
 		let swapped = false;
+		const renamedTo: string[] = [];
 		let heldB: Awaited<ReturnType<typeof acquireLock>> | undefined;
 		await expect(
 			acquireLock(lockPath2, {
 				pid: 303,
 				bootId: async () => BOOT_A,
+				rename: async (from, to) => {
+					renamedTo.push(to);
+					await rename(from, to);
+				},
 				lstat: async (path) => {
 					if (path === lockPath2) {
 						lstatCalls++;
@@ -202,6 +207,8 @@ describe("acquireLock and releaseLock", () => {
 		).rejects.toThrow(LOCKED_ERROR_MESSAGE);
 
 		expect(heldB).toBeDefined();
+		// The pre-rename re-check refused before moving the successor's lock aside at all.
+		expect(renamedTo.filter((to) => to.includes(".stale-"))).toEqual([]);
 		const survivor = JSON.parse(readFileSync(join(lockPath2, "owner.json"), "utf8"));
 		expect(survivor.pid).toBe(202);
 		await releaseLock(heldB as NonNullable<typeof heldB>);
@@ -214,11 +221,16 @@ describe("acquireLock and releaseLock", () => {
 		const mutexA = await acquireLock(mutexPath, { pid: 101, bootId: async () => BOOT_A });
 		let mutexLstats = 0;
 		let mutexB: Awaited<ReturnType<typeof acquireLock>> | undefined;
+		const renamedTo: string[] = [];
 
 		await expect(
 			acquireLock(lockPath, {
 				pid: 303,
 				bootId: async () => BOOT_A,
+				rename: async (from, to) => {
+					renamedTo.push(to);
+					await rename(from, to);
+				},
 				lstat: async (path) => {
 					if (path === mutexPath) {
 						mutexLstats++;
@@ -238,6 +250,7 @@ describe("acquireLock and releaseLock", () => {
 		).rejects.toThrow(LOCKED_ERROR_MESSAGE);
 
 		expect(mutexB).toBeDefined();
+		expect(renamedTo.filter((to) => to.includes(".dead-"))).toEqual([]);
 		const survivor = JSON.parse(readFileSync(join(mutexPath, "owner.json"), "utf8"));
 		expect(survivor.pid).toBe(202);
 		await releaseLock(mutexB as NonNullable<typeof mutexB>);

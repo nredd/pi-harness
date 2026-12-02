@@ -1,4 +1,8 @@
-/** Standalone data-only CLI. Bundles the parser; never imports Pi or the private extension entrypoint. */
+/**
+ * Standalone CLI (`dist/pi-stats-export.mjs`): offline `export`/`import`/`restore`/`clean-recovery`/`subagents`, plus
+ * `sync` and `schedule` for the usage Git transport. Bundles the parser; never imports Pi or the private extension
+ * entrypoint.
+ */
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
@@ -103,16 +107,18 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			console.log(cleared ? `latch cleared: ${cleared}` : "no latch");
 			return;
 		}
-		if ((subcommand === "run" || subcommand === "status") && rest.length === 0) {
+		if (subcommand === "status" && rest.length === 0) {
+			console.log(scheduleStatus(home));
+			return;
+		}
+		if (subcommand === "run" && rest.length === 0) {
 			let syncEntrypoint: string | undefined;
 			try {
 				if (process.argv[1]) syncEntrypoint = realpathSync(process.argv[1]);
 			} catch {
 				// Fall back to default installed artifact path when argv[1] is synthetic.
 			}
-			const scheduleOptions = { home, ...(syncEntrypoint ? { syncEntrypoint } : {}) };
-			if (subcommand === "status") console.log(scheduleStatus(scheduleOptions));
-			else process.exitCode = synchronizeSchedule(scheduleOptions);
+			process.exitCode = synchronizeSchedule({ home, ...(syncEntrypoint ? { syncEntrypoint } : {}) });
 			return;
 		}
 		throw new Error(USAGE);

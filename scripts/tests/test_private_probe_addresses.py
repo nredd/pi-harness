@@ -3,7 +3,8 @@
 Inverted guard: every RFC1918, CGNAT (100.64/10) and link-local IPv4 address (zero-padded octets and
 IPv4-mapped IPv6 forms included), tailnet-style hostname, ULA/link-local IPv6 address and `/Users/<user>` or
 `/home/<user>` path in tracked text is rejected unless it is an allowed neutral value. Fixture files that
-intentionally carry synthetic values list those exact values in `FIXTURE_VALUES`; no file is exempt wholesale.
+intentionally carry synthetic values list those exact values in `FIXTURE_VALUES` (production source only
+with a justification comment); no file is exempt wholesale.
 The test never names a real network or user and builds its own inputs from parts, so it cannot leak one.
 """
 
@@ -61,7 +62,8 @@ ALLOWED = frozenset(
 )
 
 # Exact synthetic values (normalized IPv4 text, or a home path name) that a fixture file may carry. Every
-# entry must still appear in its file, so a stale entry fails instead of lingering as a blind spot.
+# entry must still appear in its file, so a stale entry fails instead of lingering as a blind spot. An entry
+# for production source (not a fixture or test) is allowed only with a comment saying why it is public.
 FIXTURE_VALUES: dict[str, frozenset[str]] = {
     "tests/integration/tests/test_startup.py": frozenset({"x"}),
     "packages/computer-use/test/macos-helper-client.test.mjs": frozenset({"u"}),
@@ -70,6 +72,8 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
     "packages/plan-mode/tests/blocked-token-explainer-failure.test.ts": frozenset({"user"}),
     "packages/plan-mode/tests/blocked-token.test.ts": frozenset({"user"}),
     "packages/plan-mode/tests/child-policy.test.ts": frozenset({"u"}),
+    # Production source: the scheduled job's `PATH` lists the public Homebrew-on-Linux prefix (a fixed
+    # system account named linuxbrew), not a user's home directory.
     "packages/session-kit/src/stats/schedule.ts": frozenset({"linuxbrew"}),
     "packages/subagents/README.md": frozenset({"me"}),
     "packages/subagents/src/output-file.ts": frozenset({"user"}),

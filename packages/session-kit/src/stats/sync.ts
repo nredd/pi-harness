@@ -14,14 +14,28 @@ import {
 	hasErrnoCode,
 	lstatIfPresent,
 	releaseLock,
+	SYNC_ERROR_PREFIX,
 	type SyncLockOps,
+	UUID_RE,
 } from "./sync-lock.ts";
 
 /** The refusal codes an export can report (every code except `cleanRecovery`'s `recovery-` ones). */
 export type ExportRefusalCode = Exclude<RefusalCode, `recovery-${string}`>;
 
-/** Prefix of every line `sync` reports on stderr; the scheduler classifies only lines carrying it. */
-export const SYNC_ERROR_PREFIX = "pi-usage-sync: ";
+export { SYNC_ERROR_PREFIX };
+
+/** The classes of corroborated local Git failure, the one list `gitDiagnostic`, `GIT_FAILURE_RE` and the scheduler share. */
+export const GIT_ERROR_CLASSES = [
+	"git-index-locked",
+	"git-permission-denied",
+	"git-not-repository",
+	"git-error",
+] as const;
+export type GitErrorClass = (typeof GIT_ERROR_CLASSES)[number];
+const gitTag = (errorClass: GitErrorClass): string => `[${errorClass}]`;
+
+/** The harness-root variables a scheduled run records and an export must never inherit. */
+export const HARNESS_ROOT_ENV_KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "OPENCODE_DB"] as const;
 
 export type RefusalRetryPolicy = "never-until-changed" | "after-time";
 
@@ -50,8 +64,9 @@ export const failureMessage = (label: string, code: number | null, diagnostic = 
 	`${label} failed (${code}); state retained${diagnostic ? `; ${diagnostic}` : ""}`;
 
 /** A `failureMessage` for a Git command that carries a corroborated diagnostic class. */
-export const GIT_FAILURE_RE =
-	/^git [a-z-]+ failed \((?:\d+|null)\); state retained; [^\r\n]+ \[(git-index-locked|git-permission-denied|git-not-repository|git-error)\]$/;
+export const GIT_FAILURE_RE = new RegExp(
+	`^git [a-z-]+ failed \\((?:\\d+|null)\\); state retained; [^\\r\\n]+ \\[(${GIT_ERROR_CLASSES.join("|")})\\]$`,
+);
 
 /** Agent directory a sync runs against: `PI_USAGE_AGENT_DIR`, then `PI_CODING_AGENT_DIR`, then `<home>/.pi/agent`. */
 export const resolveSyncAgentDir = (env: NodeJS.ProcessEnv, home: string): string =>
@@ -72,16 +87,6 @@ export class RefusedExport extends Error {
 		this.code = code;
 		this.retry = refusalRetryPolicy(code);
 	}
-}
-
-export interface ParsedSyncArgs {
-	rawArgs: string[];
-	harnesses?: Harness[];
-	roots: {
-		claude?: string;
-		codex?: string;
-		opencode?: string;
-	};
 }
 
 export interface SyncOptions {
@@ -127,20 +132,13 @@ const isUnsetOrEmpty = (result: RunResult): boolean =>
 /** An exporter that rejected its arguments with its `usage:` text (as opposed to failing for another reason). */
 class ExportUsageError extends Error {}
 
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHARD_NAME_RE = /^\d{4}-(?:0[1-9]|1[0-2])-[a-f0-9]{64}\.json(?:\.gz)?$/;
 const DATA_PATH_RE = /^machines\/[0-9a-f-]{36}\/(?:manifest\.json|\d{4}-\d{2}-[a-f0-9]{64}\.json(?:\.gz)?)$/i;
 const USAGE_REFSPEC = "+refs/heads/pi-usage:refs/remotes/origin/pi-usage";
 const SCAN_REASONS = new Set(["invalid-record", "read-directory", "read-file", "write-cache", "cached-invalid-record"]);
 const BIDI_OR_LINE_RE = /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const SANITIZE_SCAN_RE = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const STRIPPED_EXPORTER_ENV = [
-	"CLAUDE_CONFIG_DIR",
-	"CODEX_HOME",
-	"XDG_DATA_HOME",
-	"OPENCODE_DB",
-	"PI_CODING_AGENT_SESSION_DIR",
-];
+const STRIPPED_EXPORTER_ENV = [...HARNESS_ROOT_ENV_KEYS, "PI_CODING_AGENT_SESSION_DIR"];
 const STRIPPED_GIT_ENV = [
 	"GIT_DIR",
 	"GIT_WORK_TREE",
@@ -270,8 +268,8 @@ export async function checkWriteTree(path: string, readDir: typeof readdir = rea
 	}
 }
 
-/** Accept only explicit exporter selection/root flags, never `--replace-harnesses` or inherited roots. */
-export async function parseSyncArgs(args: readonly string[]): Promise<ParsedSyncArgs> {
+/** Validate the explicit exporter selection/root flags (never `--replace-harnesses` or inherited roots) and return them. */
+export async function parseSyncArgs(args: readonly string[]): Promise<string[]> {
 	const flags = new Map<string, string>();
 	for (let index = 0; index < args.length; index += 2) {
 		const flag = args[index];
@@ -286,7 +284,6 @@ export async function parseSyncArgs(args: readonly string[]): Promise<ParsedSync
 	if (new Set(selected).size !== selected.length || selected.some((name) => !HARNESSES.includes(name as Harness))) {
 		throw new Error("Invalid usage harness selection; state retained");
 	}
-	const roots: ParsedSyncArgs["roots"] = {};
 	for (const [flag, name] of ROOT_FLAGS) {
 		const path = flags.get(flag);
 		if (path === undefined) continue;
@@ -300,15 +297,8 @@ export async function parseSyncArgs(args: readonly string[]): Promise<ParsedSync
 			throw new Error("Cannot inspect usage root; state retained");
 		}
 		if (info?.isSymbolicLink()) throw new Error("Unsafe usage root; state retained");
-		if (name === "claude") roots.claude = path;
-		else if (name === "codex") roots.codex = path;
-		else roots.opencode = path;
 	}
-	return {
-		rawArgs: [...args],
-		...(harnessValue !== undefined ? { harnesses: selected as Harness[] } : {}),
-		roots,
-	};
+	return [...args];
 }
 
 function parseReply(output: string, operation: string): Record<string, unknown> {
@@ -388,7 +378,7 @@ export async function gitDiagnostic(
 			try {
 				const info = await lstat(`${usageIndex}.lock`);
 				if (info.isFile() && !info.isSymbolicLink()) {
-					return "fatal: Unable to create '<redacted>/index.lock': File exists; inspect owner before manual recovery, never auto-remove [git-index-locked]";
+					return `fatal: Unable to create '<redacted>/index.lock': File exists; inspect owner before manual recovery, never auto-remove ${gitTag("git-index-locked")}`;
 				}
 			} catch {
 				// Disappearing or inaccessible lock is not evidence of an abandoned local lock.
@@ -404,7 +394,7 @@ export async function gitDiagnostic(
 				await access(dirname(usageIndex), constants.W_OK);
 			} catch (error) {
 				if (hasErrnoCode(error, errno)) {
-					return "Git cannot create its local index lock: filesystem permission denied (details redacted) [git-permission-denied]";
+					return `Git cannot create its local index lock: filesystem permission denied (details redacted) ${gitTag("git-permission-denied")}`;
 				}
 			}
 		}
@@ -416,9 +406,9 @@ export async function gitDiagnostic(
 			first,
 		)
 	) {
-		return "fatal: not a git repository (path redacted) [git-not-repository]";
+		return `fatal: not a git repository (path redacted) ${gitTag("git-not-repository")}`;
 	}
-	return "unrecognized Git diagnostic withheld [git-error]";
+	return `unrecognized Git diagnostic withheld ${gitTag("git-error")}`;
 }
 
 /** Synchronize allowlisted usage snapshots with a dedicated `pi-usage` Git checkout. */
@@ -559,7 +549,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		if (!Number.isFinite(networkLeft) || networkLeft <= 0 || networkLeft > SYNC_DEADLINE_MS) {
 			throw new Error("PI_USAGE_DEADLINE_MS must be in (0, 60000]");
 		}
-		const parsedArgs = await parseSyncArgs(options.args ?? []);
+		const exportArgs = await parseSyncArgs(options.args ?? []);
 		const source = resolve(
 			env.PI_USAGE_SOURCE_DIR || env.CHEZMOI_SOURCE_DIR || (await run("chezmoi", ["source-path"])).output.trim(),
 		);
@@ -607,11 +597,11 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 				agentDir,
 				"--output",
 				outbox,
-				...parsedArgs.rawArgs,
+				...exportArgs,
 			]);
 		} catch (error) {
 			// Only an external exporter can predate `--harness`/root flags; the bundled one keeps its real cause.
-			if (env.PI_USAGE_EXPORTER && parsedArgs.rawArgs.length && error instanceof ExportUsageError) {
+			if (env.PI_USAGE_EXPORTER && exportArgs.length && error instanceof ExportUsageError) {
 				throw new Error(
 					"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
 				);

@@ -581,17 +581,19 @@ describe("refusal latch self-clearing, status and reset", () => {
 		state: string;
 		agent: string;
 		spawnCount: () => number;
-		tick: (code: ExportRefusalCode | "") => number;
+		tick: (code: ExportRefusalCode | "", during?: () => void, syncEntrypoint?: string) => number;
 	} {
 		const home = join(dir, name);
 		const state = scheduleStateDirectory(home);
 		writeFileSync(join(state, "config.json"), JSON.stringify({ source: "/tmp/source" }), { mode: 0o600 });
 		let calls = 0;
-		const tick = (code: ExportRefusalCode | ""): number =>
+		const tick = (code: ExportRefusalCode | "", during?: () => void, syncEntrypoint?: string): number =>
 			synchronizeSchedule({
 				home,
+				...(syncEntrypoint ? { syncEntrypoint } : {}),
 				spawn: (() => {
 					calls++;
+					during?.();
 					return { status: code ? 1 : 0, stderr: code ? refusedLine(code) : "" };
 				}) as unknown as typeof import("node:child_process").spawnSync,
 			});
@@ -634,7 +636,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 				const { home, state, agent, spawnCount, tick } = setup(`latch-${code}-${index}`);
 				expect(tick(code)).toBe(1);
 				expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8")).data).toMatch(/^[0-9a-f]{64}$/);
-				expect(scheduleStatus({ home })).toBe(`latched: ${code}`);
+				expect(scheduleStatus(home)).toBe(`latched: ${code}`);
 				// Unchanged data: skipped without spawning.
 				expect(tick("")).toBe(1);
 				expect(tick("")).toBe(1);
@@ -642,7 +644,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 				expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "skipped" });
 				// Repairing the file changes the signature: the next tick retries and succeeds.
 				repair(agent);
-				expect(scheduleStatus({ home })).toBe("not latched");
+				expect(scheduleStatus(home)).toBe("not latched");
 				expect(tick("")).toBe(0);
 				expect(spawnCount()).toBe(2);
 			}
@@ -655,9 +657,9 @@ describe("refusal latch self-clearing, status and reset", () => {
 		mkdirSync(join(syncStateDir(agent), "outboxes"), { recursive: true });
 		writeFileSync(bookkeeping, '{"bad":true}');
 		expect(tick("export-state-invalid")).toBe(1);
-		expect(scheduleStatus({ home })).toBe("latched: export-state-invalid");
+		expect(scheduleStatus(home)).toBe("latched: export-state-invalid");
 		writeFileSync(bookkeeping, '{"fixed":1}');
-		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(scheduleStatus(home)).toBe("not latched");
 		expect(tick("")).toBe(0);
 
 		// history-unreadable repaired by chmod alone: contents, size and mtime are unchanged.
@@ -666,18 +668,64 @@ describe("refusal latch self-clearing, status and reset", () => {
 		writeFileSync(manifest, "{}");
 		chmodSync(manifest, 0o000);
 		expect(tick("history-unreadable")).toBe(1);
-		expect(scheduleStatus({ home })).toBe("latched: history-unreadable");
+		expect(scheduleStatus(home)).toBe("latched: history-unreadable");
 		expect(tick("")).toBe(1);
 		chmodSync(manifest, 0o600);
-		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(scheduleStatus(home)).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(4);
+	});
+
+	it("does not latch a refusal whose outbox changed while the sync ran", () => {
+		const { home, state, agent, spawnCount, tick } = setup();
+		const manifest = join(syncOutboxDir(agent), "machines/m/manifest.json");
+		// The owner repairs the outbox from inside the run, before the refused sync returns.
+		expect(
+			tick("history-unreadable", () => {
+				mkdirSync(join(syncOutboxDir(agent), "machines/m"), { recursive: true });
+				writeFileSync(manifest, "{}");
+			}),
+		).toBe(1);
+		const record = JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"));
+		expect(record).toMatchObject({ errorClass: "export-refused", refusal: "history-unreadable" });
+		expect(record.data).toBeUndefined();
+		expect(scheduleStatus(home)).toBe("not latched");
+		expect(resetSchedule(home)).toBeUndefined();
+		// The next tick re-evaluates (runs) instead of skipping, and now latches against the repaired data.
+		expect(tick("history-unreadable")).toBe(1);
+		expect(spawnCount()).toBe(2);
+		expect(scheduleStatus(home)).toBe("latched: history-unreadable");
+		expect(tick("")).toBe(1);
+		expect(spawnCount()).toBe(2);
+	});
+
+	it("ignores the transient export lock but not directory permissions", () => {
+		const { agent } = setup();
+		const machine = join(syncOutboxDir(agent), "machines/m");
+		mkdirSync(machine, { recursive: true });
+		const base = outboxSignature(agent);
+		mkdirSync(join(machine, ".export.lock"));
+		expect(outboxSignature(agent)).toBe(base);
+		rmSync(join(machine, ".export.lock"), { recursive: true });
+		expect(outboxSignature(agent)).toBe(base);
+		chmodSync(machine, 0o750);
+		expect(outboxSignature(agent)).not.toBe(base);
+	});
+
+	it("reports the latch of the entrypoint the scheduled job used, whatever copy runs status", () => {
+		const { home, tick } = setup();
+		expect(tick("manifest-missing", undefined, join(dir, "installed/pi-stats-export.mjs"))).toBe(1);
+		// Status takes no entrypoint: it reads the one recorded with the latch.
+		expect(scheduleStatus(home)).toBe("latched: manifest-missing");
+		// A tick with another entrypoint is a different job: the latch does not apply to it.
+		expect(tick("", undefined, join(dir, "other/pi-stats-export.mjs"))).toBe(0);
+		expect(scheduleStatus(home)).toBe("not latched");
 	});
 
 	it("never latches watermark-ahead", () => {
 		const { home, spawnCount, tick } = setup();
 		expect(tick("watermark-ahead")).toBe(1);
-		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(scheduleStatus(home)).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(2);
 	});
@@ -687,7 +735,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 		const outbox = syncOutboxDir(agent);
 		mkdirSync(join(outbox, "machines/m"), { recursive: true });
 		writeFileSync(join(outbox, "machines/m/manifest.json"), "{}");
-		writeFileSync(join(outbox, "machines/m/.export.lock"), "");
+		writeFileSync(join(outbox, "machines/m/scratch.tmp"), "");
 		const base = outboxSignature(agent);
 		expect(base).toMatch(/^[0-9a-f]{64}$/);
 		expect(outboxSignature(agent)).toBe(base);
@@ -701,10 +749,10 @@ describe("refusal latch self-clearing, status and reset", () => {
 			};
 		// An entry that vanishes between readdir and lstat is skipped as absent: no throw, and unlike any other
 		// failure it adds nothing to the hash.
-		const vanished = outboxSignature(agent, failing(".export.lock", "ENOENT"));
+		const vanished = outboxSignature(agent, failing("scratch.tmp", "ENOENT"));
 		expect(vanished).toMatch(/^[0-9a-f]{64}$/);
 		expect(vanished).not.toBe(base);
-		expect(outboxSignature(agent, failing(".export.lock", "EACCES"))).not.toBe(vanished);
+		expect(outboxSignature(agent, failing("scratch.tmp", "EACCES"))).not.toBe(vanished);
 		// Any other stat failure never throws and changes the signature.
 		const denied = outboxSignature(agent, failing("manifest.json", "EACCES"));
 		expect(denied).toMatch(/^[0-9a-f]{64}$/);
@@ -732,25 +780,23 @@ describe("refusal latch self-clearing, status and reset", () => {
 		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "success" });
 
 		expect(tick("harness-set-unknown")).toBe(1);
-		expect(scheduleStatus({ home })).toBe("latched: harness-set-unknown");
+		expect(scheduleStatus(home)).toBe("latched: harness-set-unknown");
 		expect(resetSchedule(home)).toBe("harness-set-unknown");
-		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(scheduleStatus(home)).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(3);
 	});
 
 	it("lets scheduler errors reach the caller instead of reporting `not latched`", () => {
 		// No scheduler configuration, a corrupt one, and an unsafe state directory all fail every `schedule run` tick.
-		expect(() => scheduleStatus({ home: join(dir, "no-config-home") })).toThrow(
-			"Missing usage scheduler configuration",
-		);
+		expect(() => scheduleStatus(join(dir, "no-config-home"))).toThrow("Missing usage scheduler configuration");
 		const { home, state } = setup("corrupt-home");
 		writeFileSync(join(state, "config.json"), "{broken", { mode: 0o600 });
-		expect(() => scheduleStatus({ home })).toThrow();
+		expect(() => scheduleStatus(home)).toThrow();
 		const unsafe = join(dir, "unsafe-home");
 		mkdirSync(unsafe, { recursive: true });
 		symlinkSync(dir, join(unsafe, ".local"));
-		expect(() => scheduleStatus({ home: unsafe })).toThrow("Unsafe usage scheduler state");
+		expect(() => scheduleStatus(unsafe)).toThrow("Unsafe usage scheduler state");
 	});
 
 	it("exposes `schedule status` and `schedule reset` through the CLI", async () => {

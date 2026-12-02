@@ -3,10 +3,14 @@ import type { Stats } from "node:fs";
 import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 
+/** Prefix of every line `sync` reports on stderr; the scheduler classifies only lines carrying it. */
+export const SYNC_ERROR_PREFIX = "pi-usage-sync: ";
+
 /** Fixed scheduler protocol: no owner record, path or arbitrary stderr in the error. */
 export const LOCKED_ERROR_MESSAGE = "Sync locked; inspect owner before manual recovery [sync-locked]";
 
-const BOOT_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** A canonical UUID: kernel boot ids and machine ids. */
+export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 const NONCE_RE = /^[0-9a-f]{16}$/;
 const OWNER_KEYS = new Set(["pid", "startedAt", "nonce", "boot"]);
@@ -60,7 +64,7 @@ export async function readBootId(
 ): Promise<string> {
 	try {
 		const raw = (await read("/proc/sys/kernel/random/boot_id", "utf8")).trim();
-		return BOOT_ID_RE.test(raw) ? raw : "";
+		return UUID_RE.test(raw) ? raw : "";
 	} catch {
 		return "";
 	}
@@ -103,7 +107,7 @@ export function parseOwnerRecord(value: unknown, requireNonce = false): OwnerRec
 		if (typeof nonce !== "string" || !NONCE_RE.test(nonce)) return undefined;
 	}
 	if (boot !== undefined) {
-		if (typeof boot !== "string" || !BOOT_ID_RE.test(boot)) return undefined;
+		if (typeof boot !== "string" || !UUID_RE.test(boot)) return undefined;
 	}
 	return {
 		pid,
@@ -207,7 +211,7 @@ async function ownedBy(dir: string, held: HeldLock, ops: SyncLockOps): Promise<b
 
 async function restoreAside(aside: string, target: string, ops: SyncLockOps): Promise<void> {
 	await ops.rename(aside, target).catch(() => {
-		ops.stderr(`pi-usage-sync: could not restore lock ${target}; left at ${aside}\n`);
+		ops.stderr(`${SYNC_ERROR_PREFIX}could not restore lock ${target}; left at ${aside}\n`);
 	});
 }
 
@@ -231,89 +235,95 @@ export async function releaseLock(held: HeldLock, opsOverrides: Partial<SyncLock
 	}
 }
 
+/** A fresh owner record for this process. */
+function newOwner(ops: SyncLockOps, boot: string): OwnerRecord {
+	return { pid: ops.pid, startedAt: ops.now(), nonce: ops.randomHex(8), ...(boot ? { boot } : {}) };
+}
+
+/** The handle for a lock that `owner` just created at `path`. */
+function heldLock(path: string, owner: OwnerRecord): HeldLock {
+	return { path, pid: owner.pid, startedAt: owner.startedAt, nonce: owner.nonce as string };
+}
+
+type MoveAside = { kind: "reclaimed"; reason: string; aside: string } | { kind: "unreadable" } | { kind: "alive" };
+
 /**
- * Take the reclaim mutex by atomic create. If its holder is provably dead, re-verify both inode
- * and `owner.json` immediately before tombstoning it to `<mutex>.dead-<nonce>` so a release-and-
- * reacquire by a live successor cannot be stolen; post-rename verification restores on mismatch.
+ * The one place a lock whose owner is provably dead is taken out of the way (used for both the lock and its
+ * reclaim mutex, so a race fix is made once). Re-verifies directory/file inode and raw `owner.json` bytes
+ * immediately before renaming `path` to `asideName(owner)`, then re-reads the moved `owner.json` and restores
+ * on any mismatch, closing the release-and-reacquire race against a live successor. `unreadable` means there
+ * was no readable owner record at all; `alive` means it may still be held (or changed under us).
  */
-async function takeReclaimMutex(mutex: string, ops: SyncLockOps): Promise<HeldLock | undefined> {
-	const boot = await ops.bootId();
-	const owner: OwnerRecord = {
-		pid: ops.pid,
-		startedAt: ops.now(),
-		nonce: ops.randomHex(8),
-		...(boot ? { boot } : {}),
-	};
-	const held: HeldLock = { path: mutex, pid: owner.pid, startedAt: owner.startedAt, nonce: owner.nonce as string };
-	if (await createLock(mutex, JSON.stringify(owner), ops)) return held;
-
-	const before = await snapshotOwner(mutex, ops);
-	if (!before) return undefined;
-	let dead: OwnerRecord | undefined;
+async function moveAsideIfDead(
+	path: string,
+	boot: string,
+	requireNonce: boolean,
+	asideName: (owner: OwnerRecord) => string,
+	ops: SyncLockOps,
+): Promise<MoveAside> {
+	const before = await snapshotOwner(path, ops);
+	if (!before) return { kind: "unreadable" };
+	let parsed: unknown;
 	try {
-		dead = parseOwnerRecord(JSON.parse(before.raw), true);
+		parsed = JSON.parse(before.raw);
 	} catch {
-		return undefined;
+		return { kind: "alive" };
 	}
-	if (!dead || !staleReason(dead, boot, ops.kill, true)) return undefined;
+	const reason = staleReason(parsed, boot, ops.kill, requireNonce);
+	if (!reason) return { kind: "alive" };
 
-	const verified = await snapshotOwner(mutex, ops);
-	if (!verified || !sameSnapshot(before, verified)) return undefined;
+	const verified = await snapshotOwner(path, ops);
+	if (!verified || !sameSnapshot(before, verified)) return { kind: "alive" };
 
-	const tombstone = `${mutex}.dead-${dead.nonce}`;
+	const aside = asideName(parseOwnerRecord(parsed, requireNonce) as OwnerRecord);
+	await ops.rename(path, aside);
 	try {
-		await ops.rename(mutex, tombstone);
-	} catch {
-		return undefined;
-	}
-	try {
-		if ((await ops.readFile(join(tombstone, "owner.json"), "utf8")) !== before.raw) {
-			await restoreAside(tombstone, mutex, ops);
-			return undefined;
+		if ((await ops.readFile(join(aside, "owner.json"), "utf8")) !== before.raw) {
+			await restoreAside(aside, path, ops);
+			return { kind: "alive" };
 		}
 	} catch {
-		await restoreAside(tombstone, mutex, ops);
-		return undefined;
+		await restoreAside(aside, path, ops);
+		return { kind: "alive" };
 	}
-	return (await createLock(mutex, JSON.stringify(owner), ops)) ? held : undefined;
+	return { kind: "reclaimed", reason, aside };
 }
 
 /**
- * Remove a lock whose owner is provably dead, mutually exclusive with other reclaimers. Re-verifies
- * directory/file inode and `owner.json` content immediately before renaming aside, and restores on
- * any post-rename mismatch, closing the release-and-reacquire race against a live successor.
+ * Take the reclaim mutex by atomic create, or by tombstoning it to `<mutex>.dead-<nonce>` when its holder is
+ * provably dead.
  */
+async function takeReclaimMutex(mutex: string, ops: SyncLockOps): Promise<HeldLock | undefined> {
+	const boot = await ops.bootId();
+	const owner = newOwner(ops, boot);
+	const held = heldLock(mutex, owner);
+	if (await createLock(mutex, JSON.stringify(owner), ops)) return held;
+	let moved: MoveAside;
+	try {
+		moved = await moveAsideIfDead(mutex, boot, true, (dead) => `${mutex}.dead-${dead.nonce}`, ops);
+	} catch {
+		return undefined;
+	}
+	if (moved.kind !== "reclaimed") return undefined;
+	return (await createLock(mutex, JSON.stringify(owner), ops)) ? held : undefined;
+}
+
+/** Remove a lock whose owner is provably dead, mutually exclusive with other reclaimers. */
 async function reclaimStale(path: string, ops: SyncLockOps): Promise<boolean> {
 	const held = await takeReclaimMutex(`${path}.reclaim`, ops);
 	if (!held) return false;
 	try {
-		const before = await snapshotOwner(path, ops);
-		if (!before) return !(await lstatIfPresent(path, ops.lstat));
-		let parsed: unknown;
-		try {
-			parsed = JSON.parse(before.raw);
-		} catch {
-			return false;
-		}
-		const reason = staleReason(parsed, await ops.bootId(), ops.kill);
-		if (!reason) return false;
-
-		const verified = await snapshotOwner(path, ops);
-		if (!verified || !sameSnapshot(before, verified)) return false;
-
-		const aside = `${path}.stale-${ops.pid}-${ops.randomHex(6)}`;
-		await ops.rename(path, aside);
-		try {
-			if ((await ops.readFile(join(aside, "owner.json"), "utf8")) !== before.raw) {
-				await restoreAside(aside, path, ops);
-				return false;
-			}
-		} catch {
-			await restoreAside(aside, path, ops);
-			return false;
-		}
-		await ops.rm(aside, { recursive: true, force: true });
-		ops.stderr(`pi-usage-sync: reclaimed stale lock ${path} (${reason})\n`);
+		const moved = await moveAsideIfDead(
+			path,
+			await ops.bootId(),
+			false,
+			() => `${path}.stale-${ops.pid}-${ops.randomHex(6)}`,
+			ops,
+		);
+		if (moved.kind === "unreadable") return !(await lstatIfPresent(path, ops.lstat));
+		if (moved.kind === "alive") return false;
+		await ops.rm(moved.aside, { recursive: true, force: true });
+		ops.stderr(`${SYNC_ERROR_PREFIX}reclaimed stale lock ${path} (${moved.reason})\n`);
 		return true;
 	} catch {
 		return false;
@@ -354,13 +364,7 @@ async function sweepLeftovers(path: string, ops: SyncLockOps): Promise<void> {
 export async function acquireLock(path: string, opsOverrides: Partial<SyncLockOps> = {}): Promise<HeldLock> {
 	const ops = defaultSyncLockOps(opsOverrides);
 	await ops.mkdir(dirname(path), { recursive: true });
-	const boot = await ops.bootId();
-	const owner: OwnerRecord = {
-		pid: ops.pid,
-		startedAt: ops.now(),
-		nonce: ops.randomHex(8),
-		...(boot ? { boot } : {}),
-	};
+	const owner = newOwner(ops, await ops.bootId());
 	const record = JSON.stringify(owner);
 	let reclaimed = false;
 	while (!(await createLock(path, record, ops))) {
