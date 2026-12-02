@@ -6,8 +6,8 @@ longest running cells to each live pool while it has free slots. Everything else
 pool's beat is missing, `0`, stale, garbled or from the future, stays on the hosted runner, which is also
 what an untrusted event always gets. The rescue workflow (`runner_rescue.py`) uses the same freshness
 rule to find pool cells stranded in a queue. CI also reads an unfinished-run census before admission:
-older classifiers reserve shared capacity before their cell jobs appear. Legacy macOS heartbeats are
-capped at one usable account, with no speculative queue. The remaining cells overflow immediately.
+older classifiers reserve shared capacity before their cell jobs appear. The remaining cells overflow
+immediately.
 GitHub read snapshots are not atomic leases; unseen jobs and API propagation remain a residual.
 
 A custom label alone is enough for `runs-on`: GitHub matches a runner that carries every listed label,
@@ -34,7 +34,6 @@ GH = "/usr/bin/gh"
 PAGE_SIZE = 100
 GH_TIMEOUT_S = 10
 CENSUS_TIMEOUT_S = 30
-NATIVE_HELPER_WORKFLOW = "native-helper.yml"
 ACTIVE_STATUSES = ("queued", "in_progress", "pending", "waiting", "requested")
 
 # A heartbeat is written every ~45 s; two minutes tolerates a missed write or two without routing long
@@ -65,16 +64,13 @@ class Pool:
     run_cap: int = 0
 
 
-# Legacy heartbeats count configured slots, not healthy accounts. Until working-account counts are
-# published, macOS is conservatively one usable slot and no queue allowance. Admission below shares
-# these slots across runs instead of allowing every classifier to spend the same heartbeat again.
+# Admission shares slots across runs instead of allowing every classifier to spend the same heartbeat.
 POOLS = {
     "pi-linux": Pool("pi-linux", "PI_LINUX_HEARTBEAT", 2),
-    "pi-macos": Pool("pi-macos", "PI_MACOS_HEARTBEAT", 1, run_cap=1),
 }
 
 # Matrix OS to the pool that can run it.
-OS_POOLS = {"ubuntu-24.04": "pi-linux", "macos-14": "pi-macos"}
+OS_POOLS = {"ubuntu-24.04": "pi-linux"}
 
 # A cell's identity: `(job, matrix os, variant)` where variant is the owned shard or the stack name, and
 # empty for `contracts`.
@@ -135,7 +131,7 @@ def cell_pool(name: str) -> str | None:
         suffix = f", {variant}" if variant else ""
         label = f"owned shard ({os_name}, {variant})" if kind == "owned" else f"{kind} ({os_name}{suffix})"
         if name == label and _routable(key):
-            return OS_POOLS[os_name]
+            return OS_POOLS.get(os_name)
     return None
 
 
@@ -221,7 +217,7 @@ def parse_heartbeats(items: Sequence[str]) -> dict[str, str]:
     """Parse repeated `POOL=VALUE` command-line items.
 
     Parameters:
-        items (Sequence[str]): e.g. `["pi-linux=1799999990:2", "pi-macos="]`; an empty value means unset.
+        items (Sequence[str]): e.g. `["pi-linux=1799999990:2"]`; an empty value means unset.
 
     Returns:
         dict[str, str]: Pool name -> raw heartbeat value.
@@ -248,9 +244,8 @@ def pool_capacity(heartbeats: Mapping[str, str], now: float, *, trusted: bool) -
         trusted (bool): False for forks or the kill switch.
 
     Returns:
-        dict[str, int]: Nonnegative slots available before cross-run admission. Legacy macOS beats
-            cannot prove that more than one account works; positive free counts are capped at one.
-            Busy pools overflow immediately to hosted, with no speculative queue allowance.
+        dict[str, int]: Nonnegative slots available before cross-run admission. Busy pools overflow
+            immediately to hosted, with no speculative queue allowance.
     """
     if not trusted:
         return {}
@@ -294,12 +289,8 @@ def admit_capacity(
     for run in runs:
         if run["id"] == run_id or (run.get("head_repository") or {}).get("full_name") != repo:
             continue
-        native_helper = run.get("workflow_file") == NATIVE_HELPER_WORKFLOW
-        planner = "route native helper" if native_helper else "classify changed paths"
+        planner = "classify changed paths"
         jobs = jobs_by_run[run["id"]]
-        if native_helper:
-            # The independent Windows job must not mask a macOS build that has not materialized.
-            jobs = [job for job in jobs if job.get("name") != "windows-helper"]
         unfinished = [job for job in jobs if job["status"] != "completed"]
         classified = any(job.get("name") == planner and job["status"] == "completed" for job in jobs)
         planning = (
@@ -310,8 +301,7 @@ def admit_capacity(
                 or (
                     not job.get("labels")
                     and (
-                        (native_helper and job.get("name") == "build")
-                        or job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
+                        job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
                     )
                 )
                 for job in unfinished
@@ -319,7 +309,7 @@ def admit_capacity(
         )
         # Cells without runner labels name the pools they target; a CI run with no cells yet could use any.
         named = {p for job in unfinished if not job.get("labels") and (p := cell_pool(job.get("name", "")))}
-        targeted = {"pi-macos"} if native_helper else named or set(used)
+        targeted = named or set(used)
         for pool, occupied_slots in used.items():
             # A run with no cells yet may materialise the pool's whole run-placeable room.
             reserve = _cap(POOLS[pool].slots, POOLS[pool].run_cap)
@@ -389,8 +379,7 @@ def live_capacity(capacity: Mapping[str, int], repo: str, run_id: int, attempt: 
         return {}
     deadline = time.monotonic() + CENSUS_TIMEOUT_S
     try:
-        workflows = ("ci.yml", NATIVE_HELPER_WORKFLOW) if capacity.get("pi-macos", 0) else ("ci.yml",)
-        runs = _active_runs(repo, workflows, deadline)
+        runs = _active_runs(repo, ("ci.yml",), deadline)
         jobs: dict[int, list[dict[str, Any]]] = {}
         for ident in runs:
             if time.monotonic() > deadline:
