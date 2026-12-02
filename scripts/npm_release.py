@@ -569,6 +569,25 @@ def check_built_payloads(workspace: Path, tarball: Path, descriptor: rd.ReleaseD
                 raise ReleaseError(f"Packed native payload differs from compiled output: '{name}'")
 
 
+def check_packed_macos_helpers(tarball: Path) -> None:
+    """Require each packed macOS helper to be a Mach-O that embeds, and at runtime reports, the packed build.
+
+    Needs a macOS host that can execute both architectures (see `pc.check_macos_helper_runtime`); any
+    other host raises instead of skipping, so a release can never pass without the helpers answering.
+
+    Parameters:
+        tarball (Path): Packed candidate.
+
+    Returns:
+        None: Both architectures passed the Mach-O, embedded-literal and runtime `diagnostics` checks.
+    """
+    build = pc.macos_helper_build(tarball)
+    for arch in ("arm64", "x64"):
+        LOGGER.info(pc.check_macos_helper(tarball, arch))
+        LOGGER.info(pc.check_macos_helper_build(tarball, arch, build))
+        LOGGER.info(pc.check_macos_helper_runtime(tarball, arch, build))
+
+
 def native_check(repo: Path, output: Path) -> None:
     """Build and pack computer-use in CI without a release tag or desktop actions.
 
@@ -593,11 +612,7 @@ def native_check(repo: Path, output: Path) -> None:
         artifact = pc.pack(descriptor.contract, output, sandbox, workspace)
         validate_native_tarball(artifact.path, descriptor)
         check_built_payloads(workspace, artifact.path, descriptor)
-        build = pc.macos_helper_build(artifact.path)
-        for arch in ("arm64", "x64"):
-            LOGGER.info(pc.check_macos_helper(artifact.path, arch))
-            LOGGER.info(pc.check_macos_helper_build(artifact.path, arch, build))
-            LOGGER.info(pc.check_macos_helper_runtime(artifact.path, arch, build))
+        check_packed_macos_helpers(artifact.path)
 
 
 def verify(repo: Path, target: Target, output: Path) -> Identity:
@@ -629,6 +644,10 @@ def verify(repo: Path, target: Target, output: Path) -> Identity:
             raise ReleaseError("Packed version differs from release tag")
         validate_native_tarball(artifact.path, descriptor)
         check_built_payloads(workspace, artifact.path, descriptor)
+        if descriptor.native_build_commands:
+            # Only native packages pack macOS helpers; `build_native_workspace` already required a
+            # macOS host for them, so this never runs (or silently passes) where no helper can execute.
+            check_packed_macos_helpers(artifact.path)
         supplied = {target.directory: artifact.path}
         stock = work / "stock"
         evidence: dict[str, str] = {}

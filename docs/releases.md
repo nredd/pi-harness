@@ -356,17 +356,25 @@ and packed Mach-O evidence only, not TCC/AX/HID acceptance. Its `native-check` a
 helper to contain exactly one distinct compiled build identity, equal to the one `helper-build.mjs` computes from the
 packed `package.json` and Swift sources, by scanning the binary bytes for that string literal. It then runs each
 packed helper in isolation and requires its `diagnostics` reply to report that same `buildIdentity` and its own
-`arch`: the binary is extracted to a private temporary directory and started in stdio mode (no `serve`), with a
-private `HOME`/`TMPDIR` and an otherwise empty environment, so it never binds the daemon socket, touches the
-installed `pi-computer-use.app` or acts on the desktop. It answers one read-only request and exits on stdin EOF.
-No answer within 30 s, an error reply, another identity or arch, or a helper the host cannot execute fails
-closed. `arm64` runs on an Apple silicon host, `x64` on an Intel host or, via `/usr/bin/arch -x86_64`, on an
-Apple silicon host with Rosetta; an `arm64` helper on an Intel host, or any non-macOS host, is a failure rather
-than a skip. Which runners satisfy that (e.g. Rosetta on the hosted and pool images) is not verified here.
+`arch`: the binary is extracted to a private temporary directory and started in stdio mode (no `serve`) as the
+leader of its own session (the whole group is killed on a timeout), with `HOME` and `TMPDIR` in that directory,
+`PATH=/usr/bin:/bin` and nothing else, so it never binds the daemon socket, touches the installed
+`pi-computer-use.app` or acts on the desktop. It answers one read-only request and must exit 0 on stdin EOF.
+No answer within 30 s, an error reply, another identity or arch, a nonzero or signalled exit, or a helper the
+host cannot execute fails closed.
+Supported host: macOS only. `arm64` runs on an Apple silicon host; `x64` runs on an Intel host or, on Apple
+silicon, through `/usr/bin/arch -x86_64`, which needs Rosetta 2 (a missing Rosetta fails with a named error and
+the `softwareupdate --install-rosetta` fix). An `arm64` helper on an Intel host, or any non-macOS host, fails
+instead of skipping. Both checks run only where the helpers are compiled: `native-helper.yml`'s `build` job
+(`pi-macos`, macOS arm64, or the hosted `xcode-27` fallback) and the release `verify` job for
+`@nredd/pi-computer-use` tags (`publish.yml`, hosted `xcode-27`, macOS arm64). `verify` refuses a non-macOS host
+before compiling (`build_native_workspace`) and other packages pack no macOS helper, so it never passes without
+running them. Rosetta 2 on those images is NOT verified: no run on them has happened yet, so an absent Rosetta
+shows up as the named failure.
 Fat binaries are rejected by the earlier
 thin Mach-O check. Re-signing or repacking a binary with the same literal proves nothing about provenance.
-The release `verify` stage runs neither comparison yet (#1399). Compilation and the packed-literal check are
-staging evidence; live desktop acceptance was NOT RUN for this pipeline change. Run-specific evidence
+The release `verify` stage runs the same Mach-O, packed-literal and runtime checks. Compilation and these
+checks are staging evidence; live desktop acceptance was NOT RUN for this pipeline change. Run-specific evidence
 belongs in the PR receipt.
 
 Only after both cryptographic verification and source/subject binding pass can `release` create the

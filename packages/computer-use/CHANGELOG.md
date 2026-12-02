@@ -7,10 +7,6 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
 - Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
 
-### Added
-
-- Release staging (`npm_release.py native-check`) runs each packed macOS helper in isolation (stdio mode, private `HOME`, no installed helper or desktop involved) and requires its `diagnostics` to report the build identity and architecture expected from the packed sources, failing closed on no answer, a timeout, another identity or a host that cannot execute the architecture (#1394).
-
 ### Fixed
 
 - Annotate read-only UI observation tools (`find_roots`, `observe_ui`, `search_ui`, `expand_ui`, `inspect_ui`, `read_text`, `wait_for`) with `readOnlyHint: true` and side-effectful or whole-display tools (`act_ui`, `desktop_input`, `desktop_screenshot`, `launch_browser`, `navigate_browser`, `evaluate_browser`) with `readOnlyHint: false` so Plan mode admits observation by default while keeping mutations and screenshots opt-in (#1476).
@@ -77,6 +73,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Added
 
+- Release staging (`npm_release.py native-check`) and release verification (`verify`) run each packed macOS helper in isolation (stdio mode, private `HOME`, no installed helper or desktop involved) and require its `diagnostics` to report the build identity and architecture expected from the packed sources, failing closed on no answer, a timeout, a nonzero exit, another identity or a host that cannot execute the architecture (`x64` on Apple silicon needs Rosetta 2, unverified on the CI images) (#1394).
 - Headless Swift tests cover root ranking and kinds, CG window-list candidates and owners (layer, size, popup and on-screen filters, the 128 cap), AX/CG pairing scores, confidence and one-to-one assignment, look rect scaling and clamping, OCR duplicate filtering and placement, and root identities and appeared/closed/focused snapshot deltas, from synthetic window lists, detached look trees and fabricated root snapshots. Delete four unreferenced `bridge.swift` helpers (#645).
 - Headless Swift tests drive macOS `act` and `actBatch` edge branches on the injected `ActWorld`: stale look ids, missing targets, keys, text, selection start and AX action names, a refound cached handle, a frameless ref, refused `AXValue`, `AXSelectedTextRange` and AX action writes with their single refind retry, ref paste focus evidence and sheet-count window changes. A twice-refused `setText` is pinned only to post nothing and leave the value under every policy. Test-only; the refused-`setText` fallback's focus steal and error code are tracked in #1365 (#645).
 - Headless Swift tests run a macOS `look` past ownership to a stored look on a root ref no process answers, with an injected window owner and in-memory capture: AX root and scope-ref resolution, downscaled JPEG and frame-sized image spaces, the scale factor, the truncated outline root, the look record and base-look ref transfer across eviction. `Bridge.lookRecord(for:)` is no longer `private`; runtime behavior is unchanged (#645).

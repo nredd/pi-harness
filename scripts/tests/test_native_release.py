@@ -8,9 +8,12 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import sys
 import tarfile
+import time
+from contextlib import suppress
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -540,7 +543,9 @@ def test_packed_helper_runtime_accepts_the_expected_identity(
         (reply(RUNTIME_BUILD, result=None, ok=True), "refused `diagnostics`"),
         (reply(RUNTIME_BUILD, result={"arch": "arm64"}), "reports build None"),
         ("print('not json', flush=True)", "gave 0 replies"),
-        ("sys.exit(0)", "gave 0 replies"),
+        ("sys.exit(0)", "exited 0 without answering"),
+        (reply(RUNTIME_BUILD) + "\nos._exit(3)", "answered but exited 3, expected 0"),
+        (reply(RUNTIME_BUILD) + "\nos.kill(os.getpid(), 9)", "answered but exited -9, expected 0"),
         ("print('boom', file=sys.stderr); sys.exit(3)", "exited 3 without answering: boom"),
     ],
     ids=[
@@ -553,6 +558,8 @@ def test_packed_helper_runtime_accepts_the_expected_identity(
         "no-build",
         "malformed",
         "silent",
+        "nonzero-after-reply",
+        "killed-after-reply",
         "crash",
     ],
 )
@@ -592,54 +599,54 @@ def test_packed_helper_runtime_refuses_a_stall_and_an_unrunnable_binary(tmp_path
 
 
 @pytest.mark.parametrize(
-    ("arch", "machine", "system", "expected"),
+    ("arch", "machine", "platform", "expected"),
     [
-        ("arm64", "arm64", "Darwin", []),
-        ("x64", "x86_64", "Darwin", []),
-        ("x64", "arm64", "Darwin", ["/usr/bin/arch", "-x86_64"]),
+        ("arm64", "arm64", "darwin", []),
+        ("x64", "x86_64", "darwin", []),
+        ("x64", "arm64", "darwin", ["/usr/bin/arch", "-x86_64"]),
     ],
 )
 def test_macos_helper_launcher_runs_what_the_host_can(
-    arch: pc.MACHO_ARCH, machine: str, system: str, expected: list[str]
+    arch: pc.MACHO_ARCH, machine: str, platform: str, expected: list[str]
 ) -> None:
     """Native and Rosetta pairings launch; nothing else does.
 
     Parameters:
         arch (pc.MACHO_ARCH): Packed architecture.
         machine (str): Host `platform.machine()`.
-        system (str): Host `platform.system()`.
+        platform (str): Host `sys.platform`.
         expected (list[str]): Argv prefix.
 
     Returns:
         None: The prefix matches.
     """
-    assert pc.macos_helper_launcher(arch, machine, system) == expected
+    assert pc.macos_helper_launcher(arch, machine, platform) == expected
 
 
 @pytest.mark.parametrize(
-    ("arch", "machine", "system"),
+    ("arch", "machine", "platform"),
     [
-        ("arm64", "x86_64", "Darwin"),
-        ("arm64", "arm64", "Linux"),
-        ("x64", "x86_64", "Linux"),
-        ("x64", "riscv", "Darwin"),
+        ("arm64", "x86_64", "darwin"),
+        ("arm64", "arm64", "linux"),
+        ("x64", "x86_64", "linux"),
+        ("x64", "riscv", "darwin"),
     ],
 )
 def test_macos_helper_launcher_refuses_what_the_host_cannot(
-    arch: pc.MACHO_ARCH, machine: str, system: str
+    arch: pc.MACHO_ARCH, machine: str, platform: str
 ) -> None:
     """An architecture the host cannot execute is an unproven helper, not a skip.
 
     Parameters:
         arch (pc.MACHO_ARCH): Packed architecture.
         machine (str): Host `platform.machine()`.
-        system (str): Host `platform.system()`.
+        platform (str): Host `sys.platform`.
 
     Returns:
         None: `ContractError` names the architecture and host.
     """
-    with pytest.raises(pc.ContractError, match=f"cannot run the {arch} macOS helper on {system}"):
-        pc.macos_helper_launcher(arch, machine, system)
+    with pytest.raises(pc.ContractError, match=f"cannot run the {arch} macOS helper on {platform}"):
+        pc.macos_helper_launcher(arch, machine, platform)
 
 
 def test_runtime_probe_uses_the_host_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -647,12 +654,12 @@ def test_runtime_probe_uses_the_host_launcher(tmp_path: Path, monkeypatch: pytes
 
     Parameters:
         tmp_path (Path): Tarball parent.
-        monkeypatch (pytest.MonkeyPatch): Pretend to be Linux.
+        monkeypatch (pytest.MonkeyPatch): Pretend to be Linux through the `host_platform` seam.
 
     Returns:
         None: The refusal precedes any execution.
     """
-    monkeypatch.setattr(pc.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(pc, "host_platform", lambda: "linux")
     tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
     with pytest.raises(pc.ContractError, match="needs a macOS host"):
         pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD)
@@ -691,3 +698,94 @@ def test_native_check_refuses_a_helper_reporting_another_build(
     with pytest.raises(pc.ContractError, match="arm64/bridge reports build 'other'"):
         nr.native_check(ROOT, tmp_path / "artifacts")
     assert seen == ["arm64"]
+
+
+def test_packed_helper_runtime_kills_the_whole_group_on_a_timeout(tmp_path: Path) -> None:
+    """A forked child of a stalled helper does not outlive the probe.
+
+    Parameters:
+        tmp_path (Path): Tarball and pid file parent.
+
+    Returns:
+        None: The forked `sleep` is gone after the timeout refusal.
+    """
+    pid_file = tmp_path / "child.pid"
+    body = (
+        "import subprocess, time\n"
+        f"open({str(pid_file)!r}, 'w').write(str(subprocess.Popen(['/bin/sleep', '600']).pid))\n"
+        "time.sleep(60)"
+    )
+    tarball = runtime_tarball(tmp_path, body)
+    with pytest.raises(pc.ContractError, match="did not answer"):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[], timeout=2)
+    child = int(pid_file.read_text())
+
+    try:
+        time.sleep(0.5)  # SIGKILL is asynchronous: let the kernel finish the group.
+        state = subprocess.run(
+            ["/bin/ps", "-o", "stat=", "-p", str(child)], capture_output=True, text=True, check=False
+        ).stdout.strip()
+        assert state == "" or state.startswith("Z"), f"the forked child survived the timeout: {state!r}"
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child, 9)
+
+
+@pytest.mark.parametrize("probe", [["/usr/bin/false"], ["/nonexistent/arch"]], ids=["exit", "missing"])
+def test_x64_on_apple_silicon_names_a_missing_rosetta(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, probe: list[str]
+) -> None:
+    """Without Rosetta 2 the `x64` probe fails with a named cause before executing the helper.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        monkeypatch (pytest.MonkeyPatch): Pose as Apple silicon with a failing Rosetta probe.
+        probe (list[str]): Failing probe command.
+
+    Returns:
+        None: `ContractError` names Rosetta 2 and the install command.
+    """
+    monkeypatch.setattr(pc, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(pc, "host_machine", lambda: "arm64")
+    monkeypatch.setattr(pc, "ROSETTA_PROBE", probe)
+    tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD, "x86_64"), "x64")
+    with pytest.raises(pc.ContractError, match=r"Rosetta 2 is not (installed|usable)"):
+        pc.check_macos_helper_runtime(tarball, "x64", RUNTIME_BUILD)
+
+
+def test_rosetta_probe_timeout_is_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A Rosetta probe that hangs is a refusal, not a stall.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Substitute a probe that sleeps and a short deadline.
+
+    Returns:
+        None: `ContractError` names Rosetta 2.
+    """
+
+    def hang(*_args: object, **_kwargs: object) -> object:
+        raise subprocess.TimeoutExpired("arch", 30)
+
+    monkeypatch.setattr(pc.subprocess, "run", hang)
+    with pytest.raises(pc.ContractError, match="Rosetta 2 is not usable"):
+        pc.require_rosetta()
+
+
+def test_native_host_launches_directly_and_rosetta_probe_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On a native pairing the default launcher is empty and needs no Rosetta; a passing probe is silent.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        monkeypatch (pytest.MonkeyPatch): Pose as an Apple silicon macOS host with a passing probe.
+
+    Returns:
+        None: The `arm64` helper runs with the host's default launcher.
+    """
+    monkeypatch.setattr(pc, "host_platform", lambda: "darwin")
+    monkeypatch.setattr(pc, "host_machine", lambda: "arm64")
+    monkeypatch.setattr(pc, "ROSETTA_PROBE", (sys.executable, "-c", "pass"))
+    tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
+    assert pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD).startswith("arm64 runtime")
+    pc.require_rosetta()

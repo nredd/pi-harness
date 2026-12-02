@@ -38,7 +38,6 @@ import hashlib
 import json
 import logging
 import os
-import platform
 import re
 import secrets
 import selectors
@@ -55,6 +54,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from platform import machine as host_machine
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self, TypedDict, get_args
 from urllib.parse import urlsplit
@@ -1953,7 +1953,7 @@ def run(
 
 
 def run_own_group(
-    argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float
+    argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float, stdin_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run `argv` as the leader of a new session; on timeout or interruption kill its whole group.
 
@@ -1973,6 +1973,8 @@ def run_own_group(
         env (dict[str, str]): Complete child environment.
         cwd (Path): Working directory.
         timeout (float): Seconds before the group is killed.
+        stdin_text (str | None): Text written to the child's stdin, which is then closed; `None` gives it
+            `/dev/null`.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -1987,14 +1989,14 @@ def run_own_group(
         argv,
         env=env,
         cwd=cwd,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     ) as process:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(stdin_text, timeout=timeout)
         except BaseException as e:
             if process.returncode is None:
                 process_group.kill_owned_group(process.pid, process_group.GROUP_LISTING_TIMEOUT_S)
@@ -4206,6 +4208,18 @@ def computer_use_expected_tools(platform: str) -> frozenset[str]:
     return tools if platform == "darwin" else tools - COMPUTER_USE_DESKTOP_TOOLS
 
 
+def macos_helper_path(arch: MACHO_ARCH) -> str:
+    """Return the package-relative path of the packed macOS helper for `arch`.
+
+    Parameters:
+        arch (MACHO_ARCH): `arm64` or `x64`.
+
+    Returns:
+        str: `prebuilt/macos/<arch>/bridge`.
+    """
+    return f"prebuilt/macos/{arch}/bridge"
+
+
 def check_macos_helper(tarball: Path, arch: MACHO_ARCH) -> str:
     """Require a packed `prebuilt/macos/<arch>/bridge` to be a thin 64-bit Mach-O of `arch`, mode 0755.
 
@@ -4221,7 +4235,7 @@ def check_macos_helper(tarball: Path, arch: MACHO_ARCH) -> str:
     Raises:
         ContractError: If the member is absent, not a Mach-O of that arch, or not mode 0755.
     """
-    name = f"prebuilt/macos/{arch}/bridge"
+    name = macos_helper_path(arch)
     with tarfile.open(tarball) as tar:
         try:
             member = tar.getmember(f"package/{name}")
@@ -4390,7 +4404,7 @@ def check_macos_helper_build(tarball: Path, arch: MACHO_ARCH, expected: str) -> 
     Raises:
         ContractError: If the binary holds no identity, several, or another one.
     """
-    name = f"prebuilt/macos/{arch}/bridge"
+    name = macos_helper_path(arch)
     found = sorted(
         {match.decode() for match in MACOS_HELPER_BUILD_LITERAL.findall(read_member(tarball, name))}
     )
@@ -4405,17 +4419,21 @@ MACOS_HELPER_PROBE_TIMEOUT = 30.0
 MACOS_HELPER_REPORTED_ARCH: Mapping[MACHO_ARCH, str] = {"arm64": "arm64", "x64": "x86_64"}
 
 
-def macos_helper_launcher(arch: MACHO_ARCH, machine: str, system: str) -> list[str]:
+# Universal system binary that Rosetta can run; `arch -x86_64` of it fails when Rosetta 2 is not installed.
+ROSETTA_PROBE: Sequence[str] = ("/usr/bin/arch", "-x86_64", "/usr/bin/true")
+
+
+def macos_helper_launcher(arch: MACHO_ARCH, machine: str, platform: str) -> list[str]:
     """Return the argv prefix that executes a packed `arch` helper on this host, or refuse.
 
     A helper of the host's own architecture runs directly. An `x64` helper on an Apple silicon macOS host
-    runs through `/usr/bin/arch -x86_64` (Rosetta, which fails the probe when it is not installed). Every
-    other pairing cannot execute the binary, which is an unproven helper, not a skipped check.
+    runs through `/usr/bin/arch -x86_64` (Rosetta 2). Every other pairing cannot execute the binary, which
+    is an unproven helper, not a skipped check.
 
     Parameters:
         arch (MACHO_ARCH): `arm64` or `x64`.
         machine (str): `platform.machine()` of the host.
-        system (str): `platform.system()` of the host.
+        platform (str): `host_platform()` of the host (`sys.platform`); only `darwin` runs macOS helpers.
 
     Returns:
         list[str]: Argv prefix, empty when the helper runs natively.
@@ -4424,13 +4442,38 @@ def macos_helper_launcher(arch: MACHO_ARCH, machine: str, system: str) -> list[s
         ContractError: If the host cannot execute that architecture.
     """
     native = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(machine.lower())
-    if system != "Darwin":
-        raise ContractError(f"cannot run the {arch} macOS helper on {system} {machine}: needs a macOS host")
+    if platform != "darwin":
+        raise ContractError(f"cannot run the {arch} macOS helper on {platform} {machine}: needs a macOS host")
     if native == arch:
         return []
     if native == "arm64" and arch == "x64":
         return ["/usr/bin/arch", "-x86_64"]
-    raise ContractError(f"cannot run the {arch} macOS helper on {system} {machine}")
+    raise ContractError(f"cannot run the {arch} macOS helper on {platform} {machine}")
+
+
+def require_rosetta() -> None:
+    """Require Rosetta 2, so an `x64` helper on Apple silicon fails with a named cause, not a bare exec error.
+
+    Raises:
+        ContractError: If `ROSETTA_PROBE` cannot run (Rosetta missing, or `/usr/bin/arch` absent).
+    """
+    try:
+        done = subprocess.run(
+            list(ROSETTA_PROBE),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ContractError(f"Rosetta 2 is not usable, so the x64 macOS helper cannot run here: {e}") from e
+    if done.returncode != 0:
+        raise ContractError(
+            "Rosetta 2 is not installed, so the x64 macOS helper cannot run on this Apple silicon host "
+            f"(`{' '.join(ROSETTA_PROBE)}` exited {done.returncode}); install it with "
+            "`softwareupdate --install-rosetta --agree-to-license`"
+        )
 
 
 def parse_macos_helper_diagnostics(name: str, arch: MACHO_ARCH, stdout: str, expected: str) -> str:
@@ -4482,26 +4525,31 @@ def check_macos_helper_runtime(
 
     The binary is extracted to a private temporary directory and started in stdio mode (no `serve`), so it
     never binds the daemon socket, never touches the installed `pi-computer-use.app` and never acts on the
-    desktop: it answers one read-only `diagnostics` request, then exits on stdin EOF. `HOME` and `TMPDIR`
-    point into the temporary directory and the environment is otherwise empty. No answer, a timeout, a
-    helper that cannot execute here, or another identity fails closed.
+    desktop: it answers one read-only `diagnostics` request, then exits with status 0 on stdin EOF. It runs
+    as the leader of its own session, so on a timeout its whole process group is killed. `HOME` and
+    `TMPDIR` point into the temporary directory and the environment is only those two plus
+    `PATH=/usr/bin:/bin`. No answer, a timeout, a nonzero or signalled exit, a helper that cannot execute
+    here (an `x64` helper on Apple silicon without Rosetta 2 included), or another identity fails closed.
 
     Parameters:
         tarball (Path): Packed tarball.
         arch (MACHO_ARCH): `arm64` or `x64`.
         expected (str): `macos_helper_build(tarball)`.
         launcher (Sequence[str] | None): Argv prefix override; the host's own by default.
-        timeout (float): Seconds the helper gets to answer.
+        timeout (float): Seconds the helper gets to answer and exit.
 
     Returns:
         str: Human-readable summary recorded as evidence.
 
     Raises:
-        ContractError: If the helper cannot run, does not answer in time or reports another build.
+        ContractError: If the helper cannot run, does not answer in time, exits abnormally or reports
+            another build.
     """
-    name = f"prebuilt/macos/{arch}/bridge"
+    name = macos_helper_path(arch)
     if launcher is None:
-        launcher = macos_helper_launcher(arch, platform.machine(), platform.system())
+        launcher = macos_helper_launcher(arch, host_machine(), host_platform())
+        if launcher:
+            require_rosetta()
     data = read_member(tarball, name)
     request = json.dumps({"id": MACOS_HELPER_PROBE_ID, "cmd": "diagnostics"}) + "\n"
     with tempfile.TemporaryDirectory(prefix="helper-runtime-") as temporary:
@@ -4509,25 +4557,22 @@ def check_macos_helper_runtime(
         binary = home / "bridge"
         binary.write_bytes(data)
         binary.chmod(0o700)
-        argv = [*launcher, str(binary)]
         try:
-            done = subprocess.run(
-                argv,
-                input=request,
+            done = run_own_group(
+                [*launcher, str(binary)],
                 env={"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin"},
                 cwd=home,
-                capture_output=True,
-                text=True,
                 timeout=timeout,
-                check=False,
+                stdin_text=request,
             )
         except subprocess.TimeoutExpired as e:
             raise ContractError(f"{name} did not answer `diagnostics` within {timeout}s") from e
         except OSError as e:
             raise ContractError(f"{name} cannot be executed here: {e}") from e
-    if done.returncode != 0 and not done.stdout:
+    if not done.stdout:
         raise ContractError(f"{name} exited {done.returncode} without answering: {done.stderr[-500:]}")
     reported = parse_macos_helper_diagnostics(name, arch, done.stdout, expected)
+    require(done.returncode == 0, f"{name} answered but exited {done.returncode}, expected 0 on stdin EOF")
     return f"{arch} runtime build {reported}"
 
 
