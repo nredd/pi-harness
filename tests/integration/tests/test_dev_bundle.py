@@ -6,6 +6,7 @@ References:
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import subprocess
@@ -85,7 +86,10 @@ class Toolchain:
         self.directory_manifest = False
         self.mapped = True
         self.fail = False
+        self.prebuilts = {arch: f"{arch} bridge".encode() for arch in ("arm64", "x64")}
+        self.shadow_app = False
         for directory, name in [
+            ("packages/computer-use", "@nredd/pi-computer-use"),
             ("packages/preset", "@nredd/pi-preset"),
             ("packages/unowned", "other-package"),
             ("forks/pi/packages/coding-agent", "@earendil-works/pi-coding-agent"),
@@ -132,6 +136,15 @@ class Toolchain:
                 else:
                     archive_file(archive, "package/package.json", json.dumps(data).encode())
                 archive_file(archive, "package/src/index.ts", b"export default () => {};")
+                if data["name"] == "@nredd/pi-computer-use":
+                    for arch, content in self.prebuilts.items():
+                        archive_file(archive, f"package/prebuilt/macos/{arch}/bridge", content)
+                    if self.shadow_app:
+                        archive_file(
+                            archive,
+                            "package/prebuilt/macos/universal/pi-computer-use.app/Contents/MacOS/bridge",
+                            b"release",
+                        )
                 if registry:
                     archive_file(archive, "package/dist/providers/data/models.json", b"{}")
             return json.dumps([{"filename": filename}])
@@ -159,10 +172,16 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
     assert bundle.core_sha == "abc"
     assert set(bundle.packages) == {
         "@nredd/pi-preset",
+        "@nredd/pi-computer-use",
         "@earendil-works/pi-coding-agent",
         "@earendil-works/pi-tui",
         "@earendil-works/pi-agent-core",
         "@earendil-works/pi-ai",
+    }
+    manifest = json.loads((output / "manifest.json").read_text())
+    assert manifest["packages"]["@nredd/pi-computer-use"]["prebuilt_sha256"] == {
+        f"prebuilt/macos/{arch}/bridge": hashlib.sha256(content).hexdigest()
+        for arch, content in toolchain.prebuilts.items()
     }
     assert (output / bundle.core_bin).is_file()
     assert bundle.packages["@nredd/pi-preset"].filter_mapping == {
@@ -174,6 +193,55 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
     runtime = json.loads((output / "core/package.json").read_text())
     assert len(runtime["overrides"]) == 4
     assert runtime["overrides"] == runtime["dependencies"]
+
+
+@pytest.mark.parametrize("arch", ["arm64", "x64"])
+def test_missing_computer_use_prebuilt_refuses_bundle(
+    toolchain: Toolchain, tmp_path: Path, arch: str
+) -> None:
+    """Refuse a bundle before postinstall could fetch a released helper."""
+    del toolchain.prebuilts[arch]
+    output = tmp_path / "bundle"
+    with pytest.raises(ValueError, match=rf"prebuilt/macos/{arch}/bridge"):
+        build_bundle(toolchain.root, output)
+    assert not output.exists()
+    assert not list(tmp_path.glob(".dev-bundle-*"))
+    assert not any(args[0] == "install" for _, args in toolchain.commands)
+
+
+def test_unreadable_computer_use_prebuilt(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable packed prebuilt fails rather than recording a hash."""
+    extract = tarfile.TarFile.extractfile
+
+    def extractfile(archive: tarfile.TarFile, member: Any) -> Any:
+        """Simulate an unreadable prebuilt without changing the manifest read."""
+        if isinstance(member, tarfile.TarInfo) and member.name.endswith("/arm64/bridge"):
+            return None
+        return extract(archive, member)
+
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", extractfile)
+    with pytest.raises(ValueError, match="prebuilt/macos/arm64/bridge"):
+        pack_package(toolchain.root / "packages/computer-use", tmp_path)
+
+
+def test_missing_computer_use_package_refuses_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
+    """A missing package cannot silently omit the helper provenance."""
+    (toolchain.root / "packages/computer-use/package.json").unlink()
+    output = tmp_path / "bundle"
+    with pytest.raises(ValueError, match="computer-use package"):
+        build_bundle(toolchain.root, output)
+    assert not output.exists()
+
+
+def test_shadow_app_refuses_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
+    """An app preferred by setup must not shadow the hashed built helpers."""
+    toolchain.shadow_app = True
+    output = tmp_path / "bundle"
+    with pytest.raises(ValueError, match="prebuilt app"):
+        build_bundle(toolchain.root, output)
+    assert not output.exists()
 
 
 @pytest.mark.parametrize(
@@ -194,6 +262,7 @@ def test_build_fails_closed(toolchain: Toolchain, tmp_path: Path, failure: str) 
         toolchain.dirty = " M tracked-file"
     if failure == "empty":
         (toolchain.root / "packages/preset/package.json").unlink()
+        (toolchain.root / "packages/computer-use/package.json").unlink()
     if failure == "cli":
         toolchain.cli = False
     if failure == "command":
