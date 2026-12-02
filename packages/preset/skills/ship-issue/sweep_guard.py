@@ -1033,6 +1033,7 @@ class Link(NamedTuple):
     kind: str
     where: Path
     target: Path
+    error: str = ""
 
 
 @dataclass
@@ -1186,9 +1187,13 @@ def gitdir_links(gitdir: Path, cwd: Path) -> list[Link]:
         links.extend(
             Link(ALTERNATES, location, target) for target in alternates(location)
         )
-    value = declared_worktree(cwd, gitdir)
-    if value:
-        links.append(Link(CORE_WORKTREE, gitdir, (gitdir / value).resolve()))
+    try:
+        value = declared_worktree(cwd, gitdir)
+    except SCAN_ERRORS as exc:
+        links.append(Link(CORE_WORKTREE, gitdir, gitdir, str(exc)))
+    else:
+        if value:
+            links.append(Link(CORE_WORKTREE, gitdir, (gitdir / value).resolve()))
     return links
 
 
@@ -1217,13 +1222,19 @@ def check_scanned(path: Path, admin: Path, common: Path, links: list[Link]) -> N
         "objects": identity_of(common / "objects"),
     }
     modules = identity_of(common / "modules")
+    errors = []
     for link in links:
+        if link.error:
+            errors.append(link.error)
+            continue
         names, message = LINK_RULES[link.kind]
         reached = lineage(link.target)
         hit = {name for name in names if anchors[name] in reached}
         own_module = hit == {"common"} and modules in reached
         if hit and not own_module:
             raise KeepError(f"{message} {str(link.where)!r}")
+    if errors:
+        raise KeepError(errors[0])
 
 
 def check_history(path: Path, admin: Path, oid_width: int) -> None:

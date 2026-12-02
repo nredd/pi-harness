@@ -269,6 +269,11 @@ def run(
             "module = runpy.run_path(source); main = module['main']; "
             "parse = module['parse_inventory']; "
             "globals_ = main.__globals__; "
+            "declared = globals_['declared_worktree']; "
+            "fail_gitdir = os.getenv('SWEEP_FAIL_GITDIR'); "
+            "globals_['declared_worktree'] = declared if fail_gitdir is None else "
+            "lambda cwd, gitdir: (_ for _ in ()).throw(globals_['KeepError']('forced git alternates error')) "
+            "if str(gitdir) == fail_gitdir else declared(cwd, gitdir); "
             "limit = 'MAX_TREE_ENTRIES'; "
             "globals_[limit] = int(os.getenv('SWEEP_ENTRY_LIMIT', globals_[limit])); "
             "byte_limit = 'MAX_CONTENT_BYTES'; "
@@ -2238,6 +2243,36 @@ def test_borrower_inside_scan_root_keeps_with_unproven_scope(wt: Worktrees, kind
     assert result["verdict"] == "keep"
     assert first_reason(result) == UNKNOWN_SCOPE
     assert reason in str(result["reasons"])
+    if kind in {"alternates-below-admin", "crlf-alternates"}:
+        location = wt.repo.parent / "ext/.git/objects/info/alternates"
+        assert result["reasons"] == [
+            UNKNOWN_SCOPE,
+            NOT_COLLECTED,
+            f"another checkout borrows objects via {str(location)!r}",
+        ]
+
+
+@pytest.mark.parametrize("kind", ["alternates-below-admin", "crlf-alternates"])
+def test_borrower_reason_survives_git_alternates_error(wt: Worktrees, kind: str) -> None:
+    borrow(wt, kind)
+    quiet(wt)
+    gitdir = wt.repo.parent / "ext/.git"
+    code, result = scanned(wt, wt.repo.parent, variables={"SWEEP_FAIL_GITDIR": str(gitdir)})
+    assert code == 0
+    assert result["reasons"] == [
+        UNKNOWN_SCOPE,
+        NOT_COLLECTED,
+        f"another checkout borrows objects via {str(gitdir / 'objects/info/alternates')!r}",
+    ]
+
+
+def test_git_error_without_borrower_still_keeps(wt: Worktrees) -> None:
+    ext = wt.repo.parent / "ext"
+    init(ext)
+    quiet(wt)
+    code, result = scanned(wt, wt.repo.parent, variables={"SWEEP_FAIL_GITDIR": str(ext / ".git")})
+    assert code == 0
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED, "forced git alternates error"]
 
 
 def test_scan_root_detector_only_sees_inside_its_roots(wt: Worktrees, tmp_path: Path) -> None:

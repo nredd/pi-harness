@@ -371,7 +371,8 @@ Limits:
 - What the walk detects: `objects/info/alternates` entries (relative paths resolve against the
   object directory; quoted entries keep), `gitdir:` files, `commondir` files (trailing whitespace
   including a carriage return is stripped, as Git does) and `core.worktree` as Git evaluates it for
-  the scanned repository (config includes and `includeIf` followed). Targets are compared by device
+  the scanned repository (config includes and `includeIf` followed). A detected borrower takes
+  precedence over a Git config read error; otherwise the error keeps. Targets are compared by device
   and inode of the target and its ancestors, so a differently cased or symlinked spelling of the
   target matches. Registered checkouts, including the main one, are walked too (an untracked clone
   nested inside one is a borrower candidate); only each one's own `.git` pointer, the repository's
