@@ -1404,6 +1404,57 @@ it.each([1, 2])("refuses a retired v%i manifest with a code, and replaces it onl
 	expect(manifest(first.snapshotDir).version).toBe(3);
 });
 
+it("refuses a retired manifest even when it carries no readable exportedAt", async () => {
+	const first = await exportStats(agent, out);
+	writeFileSync(join(first.snapshotDir, "manifest.json"), JSON.stringify({ version: 1 }));
+	await expect(exportStats(agent, out)).rejects.toMatchObject({ refusal: "manifest-retired-format" });
+});
+
+it("bounds a replacement of a retired manifest by the readable exportedAt it carries", async () => {
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: utc("2026-10-01"),
+		lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
+	});
+	const first = await exportStats(agent, out);
+	const ahead = Date.now() + 24 * 60 * 60 * 1000;
+	writeFileSync(
+		join(first.snapshotDir, "manifest.json"),
+		JSON.stringify({ ...manifest(first.snapshotDir), version: 2, exportedAt: ahead }),
+	);
+	rmSync(outboxStatePath(agent, first.snapshotDir).replace(/\.json$/, ".published.json"), { force: true });
+	await exportStats(agent, out, undefined, { replaceHarnesses: true });
+	expect(manifest(first.snapshotDir).exportedAt).toBeGreaterThan(ahead);
+});
+
+it("refuses with a code when a kept sealed shard no longer fits after the month delta", async () => {
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: utc("2026-09-10"),
+		lines: [assistantLine({ ms: utc("2026-09-10"), provider: "physical", model: "fixture", input: 7 })],
+	});
+	const september = { ...session(1), startMs: utc("2026-09-01"), endMs: utc("2026-09-01") };
+	const { before, snapshotDir } = await sealedFixture([
+		{ month: "2026-09", sessions: [september] },
+		{ sessions: [session(2)] },
+	]);
+	// A new September call gives the month a delta of its own.
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: utc("2026-09-10"),
+		lines: [7, 8].map((input) =>
+			assistantLine({ ms: utc("2026-09-10", input), provider: "physical", model: "fixture", input }),
+		),
+	});
+	const texts = before.shards.map((ref) => gunzipSync(readFileSync(join(snapshotDir, ref.file))).toString("utf8"));
+	const october = texts.at(-1);
+	const measure = Buffer.byteLength;
+	// Every kept shard fits exactly when read, but September's new delta, charged first, leaves no room for October's.
+	const padding = 128 * 1024 * 1024 - texts.reduce((sum, text) => sum + measure(text), 0);
+	vi.spyOn(Buffer, "byteLength").mockImplementation(
+		(value, encoding) => measure(value, encoding) + (value === october ? padding : 0),
+	);
+	await expect(exportStats(agent, out)).rejects.toMatchObject({ refusal: "history-over-budget" });
+	expect(manifest(snapshotDir)).toEqual(before);
+});
+
 it("compaction respects machine expansion budget", async () => {
 	const dense = session(100);
 	const events = Array.from({ length: 8000 }, (_, i) => event(i + 1, dense.id));

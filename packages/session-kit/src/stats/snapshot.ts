@@ -703,6 +703,21 @@ function expandWithinBudget(bytes: Buffer, remaining: number): { text: string; e
 	return { text, expandedBytes: chargeExpansion(Buffer.byteLength(text), remaining) };
 }
 
+/** `chargeExpansion` for a publication: a spent budget is a coded refusal, since retrying the scan never helps. */
+function chargePublication(expandedBytes: number, remaining: number): number {
+	try {
+		return chargeExpansion(expandedBytes, remaining);
+	} catch (error) {
+		throw new ExportRefusal(
+			"history-over-budget",
+			"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
+				"does not fit, and retrying it unchanged will not. Prune transcripts, or pass --replace-harnesses to " +
+				"publish the scan alone",
+			{ cause: error },
+		);
+	}
+}
+
 function chargeExpansion(expandedBytes: number, remaining: number): number {
 	if (expandedBytes > remaining) throw new OverBudget();
 	return expandedBytes;
@@ -1136,7 +1151,11 @@ async function loadPrevious(snapshotDir: string): Promise<Previous | Damaged> {
 			return { damaged: ["manifest.json"], manifestDenied: code };
 		if (readFailure(error)) throw error;
 		if (record(raw) && (raw.version === 1 || raw.version === 2))
-			return { damaged: ["manifest.json"], retiredVersion: raw.version };
+			return {
+				damaged: ["manifest.json"],
+				retiredVersion: raw.version,
+				...(positive(raw.exportedAt) ? { exportedAt: raw.exportedAt } : {}),
+			};
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
 	}
 	const shards: Shard[] = [];
@@ -1329,12 +1348,14 @@ interface PriorOccupancy {
  */
 function priorOccupancy(previous: readonly CompactShard[]): PriorOccupancy {
 	const retired = new Set(previous.flatMap((shard) => (shard.retired ?? []).map((e) => e.id)));
-	const occupants = new Map<string, Set<string>>();
+	const occupants = new Map<string, { sessionId: string; ids: Set<string> }>();
 	const recorded = new Set<string>();
 	const unknownOrigin = new Set<string>();
 	const occupy = (sessionId: string, origin: number, id: string): void => {
 		const key = positionKey(sessionId, origin);
-		occupants.set(key, (occupants.get(key) ?? new Set<string>()).add(id));
+		const position = occupants.get(key) ?? { sessionId, ids: new Set<string>() };
+		position.ids.add(id);
+		occupants.set(key, position);
 	};
 	for (const shard of previous) {
 		for (const e of shard.events) {
@@ -1348,15 +1369,14 @@ function priorOccupancy(previous: readonly CompactShard[]): PriorOccupancy {
 		}
 	}
 	// Callers name positions of published rows with an origin, which always occupy theirs.
-	const live = (key: string): string[] => [...(occupants.get(key) as Set<string>)].filter((id) => !retired.has(id));
+	const live = (position: { ids: Set<string> }): string[] => [...position.ids].filter((id) => !retired.has(id));
 	const conflicted = new Set<string>();
-	for (const key of occupants.keys())
-		if (live(key).length > 1) conflicted.add((JSON.parse(key) as [string, number])[0]);
+	for (const position of occupants.values()) if (live(position).length > 1) conflicted.add(position.sessionId);
 	return {
 		unknownOrigin,
 		conflicted,
 		sole: (sessionId, origin, id) => {
-			const ids = live(positionKey(sessionId, origin));
+			const ids = live(occupants.get(positionKey(sessionId, origin)) as { ids: Set<string> });
 			return ids.length === 1 && ids[0] === id && recorded.has(occupantKey({ sessionId, origin, id }));
 		},
 	};
@@ -2165,18 +2185,7 @@ async function publishStats(
 		validateShard(shard, snapshot.manifest, month);
 		// Charge the canonical text first: one oversized shard is the same machine-budget failure.
 		const text = compactJson(shard);
-		let expandedBytes: number;
-		try {
-			expandedBytes = chargeExpansion(Buffer.byteLength(text), remaining);
-		} catch (error) {
-			throw new ExportRefusal(
-				"history-over-budget",
-				"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
-					"does not fit, and retrying it unchanged will not. Prune transcripts, or pass --replace-harnesses to " +
-					"publish the scan alone",
-				{ cause: error },
-			);
-		}
+		const expandedBytes = chargePublication(Buffer.byteLength(text), remaining);
 		const bytes = gzipCanonical(text);
 		if (bytes.length > MAX_BYTES) throw new Error("Shard exceeds 128 MiB");
 		remaining -= expandedBytes;
@@ -2212,7 +2221,7 @@ async function publishStats(
 				publish(month, kept.shard);
 				continue;
 			}
-			remaining -= chargeExpansion(kept.expandedBytes, remaining);
+			remaining -= chargePublication(kept.expandedBytes, remaining);
 			snapshot.manifest.shards.push(kept.ref);
 			publishedShards.push(kept.shard);
 		}
@@ -2423,6 +2432,12 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 		const loaded = await loadPrevious(snapshotDir);
 		// An ordinary export refuses these too (`manifest-missing`, `history-unreadable`), and its override would
 		// drop the history: only restoring the files or read access helps.
+		if (loaded !== null && loaded !== "unreadable" && "damaged" in loaded && loaded.retiredVersion !== undefined)
+			throw refused(
+				"recovery-snapshot-unverified",
+				`the active manifest is retired snapshot format v${loaded.retiredVersion}, which this kit no longer reads ` +
+					"(an export refuses it with manifest-retired-format); only an export with --replace-harnesses replaces it",
+			);
 		if (loaded === null || (loaded !== "unreadable" && "damaged" in loaded))
 			throw refused(
 				"recovery-snapshot-unverified",
@@ -2645,7 +2660,12 @@ export async function readGlobal(dir: string): Promise<GlobalCache> {
 			!v.problems.every((p) => typeof p === "string")
 		)
 			throw new Error("Invalid global cache");
+		// A machine cached in a retired format is dropped alone and reported; it must not cost every other machine.
+		const retired = Object.entries(v.machines)
+			.filter(([, m]) => record(m) && record(m.manifest) && (m.manifest.version === 1 || m.manifest.version === 2))
+			.map(([id]) => id);
 		for (const [id, machine] of Object.entries(v.machines)) {
+			if (retired.includes(id)) continue;
 			exact(machine, ["manifest", "shards", "wire"]);
 			const m = validateManifest(machine.manifest);
 			if (m.machineId !== id || !Array.isArray(machine.shards) || machine.shards.length !== m.shards.length)
@@ -2666,7 +2686,13 @@ export async function readGlobal(dir: string): Promise<GlobalCache> {
 			}
 			validateSnapshot(machine as unknown as MachineSnapshot);
 		}
-		return v as unknown as GlobalCache;
+		return {
+			...(v as unknown as GlobalCache),
+			machines: Object.fromEntries(
+				Object.entries(v.machines).filter(([id]) => !retired.includes(id)),
+			) as GlobalCache["machines"],
+			problems: [...v.problems, ...retired.map((id) => `Incomplete snapshot ${id}`)],
+		};
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty;
 		return { ...empty, problems: ["Unreadable global cache"] };

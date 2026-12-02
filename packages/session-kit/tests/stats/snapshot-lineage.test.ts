@@ -55,12 +55,18 @@ function legacy({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }
 	return JSON.stringify(row);
 }
 /** One transcript with an explicit header id, so two files can share a session. */
-function transcript(file: string, id: string, rows: readonly Row[]): void {
+function writeSession(
+	file: string,
+	id: string,
+	lines: readonly string[],
+	timestamp = "2026-10-05T11:00:00.000Z",
+): void {
 	const path = join(agent, "sessions", file);
 	mkdirSync(dirname(path), { recursive: true });
-	const header = JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-05T11:00:00.000Z", cwd: "/x" });
-	writeFileSync(path, `${[header, ...rows.map(legacy)].join("\n")}\n`);
+	const header = JSON.stringify({ type: "session", version: 3, id, timestamp, cwd: "/x" });
+	writeFileSync(path, `${[header, ...lines].join("\n")}\n`);
 }
+const transcript = (file: string, id: string, rows: readonly Row[]): void => writeSession(file, id, rows.map(legacy));
 /** Five October calls; `revision` corrects the third call's output counter. */
 const october = (revision = 0): Row[] =>
 	Array.from({ length: 5 }, (_, i) => ({
@@ -97,16 +103,19 @@ function forget(file: string): void {
 	rmSync(join(agent, "sessions", file));
 	rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
 }
-/** One transcript of identified entries (entry ids kept), so dedup drops a legacy copy of the same call. */
-function identified(file: string, id: string, rows: readonly Row[]): void {
-	const path = join(agent, "sessions", file);
-	mkdirSync(dirname(path), { recursive: true });
-	const header = JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-05T11:00:00.000Z", cwd: "/x" });
-	const lines = rows.map(({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }) =>
-		assistantLine({ ms, provider: "physical", model, input, output, cost }),
+/** One identified assistant entry (entry id kept), so dedup drops a legacy copy of the same call. */
+const identifiedLine = ({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }: Row): string =>
+	assistantLine({ ms, provider: "physical", model, input, output, cost });
+const identified = (file: string, id: string, rows: readonly Row[]): void =>
+	writeSession(file, id, rows.map(identifiedLine));
+/** The October identified session the regeneration tests correct: one call with entry id `entry-1`. */
+const writeIdentified = (output: number): void =>
+	writeSession(
+		"identified.jsonl",
+		"i",
+		[JSON.stringify({ ...JSON.parse(identifiedLine({ ms: utc("2026-10-07"), input: 3, output })), id: "entry-1" })],
+		"2026-10-07T11:00:00.000Z",
 	);
-	writeFileSync(path, `${[header, ...lines].join("\n")}\n`);
-}
 /**
  * Publish, then forget, a second transcript of session `a` whose `rows` an identified copy in session `c`
  * makes dedup drop: only the occupancy record remembers them.
@@ -118,11 +127,11 @@ async function hiddenOccupant(file: string, rows: readonly Row[]): Promise<void>
 	rmSync(join(agent, "sessions", "c.jsonl"));
 	forget(file);
 }
-/** Rewrite the published shards of `months` (all by default) through `rewrite`, in place. */
-function rewriteShards(rewrite: (shard: Shard) => Shard, months?: string): void {
+/** Rewrite the published shards of `month` (all by default) through `rewrite`, in place. */
+function rewriteShards(rewrite: (shard: Shard) => Shard, month?: string): void {
 	const { dir, manifest } = outbox();
 	manifest.shards = manifest.shards.map((ref) =>
-		months !== undefined && ref.month !== months
+		month !== undefined && ref.month !== month
 			? ref
 			: writeShard(dir, rewrite(decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month))),
 	);
@@ -689,26 +698,12 @@ describe("row lineage", () => {
 	});
 
 	it("carries rows published without an occupancy record through a regenerated month", async () => {
-		const write = (output: number) =>
-			writeFileSync(
-				join(agent, "sessions", "identified.jsonl"),
-				`${[
-					JSON.stringify({ type: "session", version: 3, id: "i", timestamp: "2026-10-07T11:00:00.000Z", cwd: "/x" }),
-					JSON.stringify({
-						...JSON.parse(
-							assistantLine({ ms: utc("2026-10-07"), provider: "physical", model: "fixture", input: 3, output }),
-						),
-						id: "entry-1",
-					}),
-				].join("\n")}\n`,
-			);
-		mkdirSync(join(agent, "sessions"), { recursive: true });
-		write(1);
+		writeIdentified(1);
 		await seal();
 		stripOccupancy();
 		// The legacy rows leave the scan, so only the regeneration's carry shard still holds them.
 		forget("a.jsonl");
-		write(2);
+		writeIdentified(2);
 		await exportStats(agent, out);
 		expect(retired()).toEqual([]);
 		expect(counted().filter((e) => typeof e.origin === "number")).toHaveLength(5);
@@ -716,23 +711,12 @@ describe("row lineage", () => {
 	});
 
 	it("carries retired rows through a month an identified correction regenerates", async () => {
-		const identified = (output: number) =>
-			assistantLine({ ms: utc("2026-10-07"), provider: "physical", model: "fixture", input: 3, output });
-		const write = (output: number) =>
-			writeFileSync(
-				join(agent, "sessions", "identified.jsonl"),
-				`${[
-					JSON.stringify({ type: "session", version: 3, id: "i", timestamp: "2026-10-07T11:00:00.000Z", cwd: "/x" }),
-					JSON.stringify({ ...JSON.parse(identified(output)), id: "entry-1" }),
-				].join("\n")}\n`,
-			);
-		mkdirSync(join(agent, "sessions"), { recursive: true });
-		write(1);
+		writeIdentified(1);
 		await seal();
 		transcript("a.jsonl", "a", october(1));
 		await exportStats(agent, out);
 		// Correct the identified call and the legacy call again in one export: October is regenerated.
-		write(2);
+		writeIdentified(2);
 		transcript("a.jsonl", "a", october(2));
 		await exportStats(agent, out);
 		expect(

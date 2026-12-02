@@ -263,6 +263,23 @@ describe("imported machines", () => {
 		]);
 	});
 
+	it("drops only a cached machine in a retired format, with an incomplete-snapshot problem", async () => {
+		const third = "33333333-3333-4333-8333-333333333333";
+		const retiredId = "44444444-4444-4444-8444-444444444444";
+		for (const id of [OLD_MACHINE, NEW_MACHINE, third]) publish(id, [event("pi", `e-${id}`)]);
+		expect(await importStats(viewer, repo)).toMatchObject({ imported: 3, problems: [] });
+		const path = join(viewer, "pi-session-kit", "stats-global.json");
+		const doc = JSON.parse(readFileSync(path, "utf8"));
+		doc.machines[retiredId] = {
+			...doc.machines[third],
+			manifest: { ...doc.machines[third].manifest, version: 2, machineId: retiredId },
+		};
+		writeFileSync(path, JSON.stringify(doc));
+		const global = await readGlobal(viewer);
+		expect(Object.keys(global.machines).sort()).toEqual([OLD_MACHINE, NEW_MACHINE, third].sort());
+		expect(global.problems).toEqual([`Incomplete snapshot ${retiredId}`]);
+	});
+
 	it("labels every imported harness and keeps a null cost null", async () => {
 		publish(OLD_MACHINE, [event("pi", "p", { cost: 1 }), event("claude", "c"), event("opencode", "o", { cost: 3 })]);
 		await importStats(viewer, repo);

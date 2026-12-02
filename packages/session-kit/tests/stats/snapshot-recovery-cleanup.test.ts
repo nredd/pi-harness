@@ -656,7 +656,9 @@ describe("cleanRecovery", () => {
 		[
 			"a retired v2 manifest",
 			() => publish([], { version: 2 }),
-			missingOrDamaged,
+			"Recovery cleanup refused: the active manifest is retired snapshot format v2, which this kit no longer reads " +
+				"(an export refuses it with manifest-retired-format); only an export with --replace-harnesses replaces it; " +
+				"nothing was removed",
 			"recovery-snapshot-unverified",
 			"manifest-retired-format",
 		],

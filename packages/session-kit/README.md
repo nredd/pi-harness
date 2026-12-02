@@ -595,7 +595,8 @@ owner or a later export changing the outbox does. Its codes: `recovery-outbox-mi
 directory for this machine under `--output`), `recovery-snapshot-unverified` (the active manifest is missing or
 denied (`EACCES`/`EPERM`), or a shard it references is missing or corrupt: an ordinary export refuses
 those too and `--replace-harnesses` would drop the history, so restore the manifest, the referenced
-shards or read access, then retry; or the manifest is corrupt, not v3 or not this machine's: export first), `recovery-set-unrecorded`
+shards or read access, then retry; or the manifest is corrupt or not this machine's: export first; or it is a retired v1/v2 manifest, which an
+export refuses with `manifest-retired-format` and only `--replace-harnesses` replaces), `recovery-set-unrecorded`
 (the outbox has no bookkeeping of its own with a recorded recovery set) and `recovery-harness-lost`
 (a lost harness's history may live only in frozen files); its `export-state-invalid` is the same
 bookkeeping check as an export's. An uncoded cleanup failure (lock contention, `EIO` or any other
@@ -783,8 +784,9 @@ Installation state, never synced:
   retaining real import validation and atomic publication.
 
 Snapshot version 3, the only format. Manifest versions 1 and 2 (expanded `.json` shards) are no longer
-read or written: a viewer reports such a machine as an incomplete snapshot, an exporter treats its
-outbox as unreadable history (restore, or `--replace-harnesses`):
+read or written: a viewer reports such a machine as an incomplete snapshot (dropping only that machine
+from its cache), and an exporter refuses an outbox holding one with `manifest-retired-format`; only
+`--replace-harnesses` publishes, and it drops that history:
 
 ```
 machines/<UUID>/manifest.json
