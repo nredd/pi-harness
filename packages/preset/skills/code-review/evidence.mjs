@@ -279,6 +279,53 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 		audience,
 		content: text(bytes),
 	}));
+	let requiredCounts;
+	if (options.version === 4) {
+		const countPages = (content) => {
+			let count = 0;
+			for (let pos = 0; pos < content.length || count === 0; count++)
+				pos = content.length ? nextPageEnd(content, pos) : 1;
+			return count;
+		};
+		requiredCounts = Object.fromEntries(
+			axes.map((axis) => [
+				axis,
+				decoded
+					.filter((entry) => entry.audience.includes(axis))
+					.reduce((sum, entry) => sum + countPages(entry.content), 0),
+			]),
+		);
+		if (axes.some((axis) => requiredCounts[axis] > options.maxPages)) {
+			const details = decoded
+				.map((entry) => `${entry.kind} ${entry.origin}: ${countPages(entry.content)} pages`)
+				.join("\n");
+			const paths = JSON.parse(decoded.find((entry) => entry.kind === "inventory").content).map((entry) => entry.path);
+			const pathDetails = paths
+				.map((path) => {
+					const patch = text(
+						git(
+							root,
+							"diff",
+							...diffFlags,
+							"--no-color",
+							"--full-index",
+							"--binary",
+							"--no-renames",
+							`-U${options.contextLines}`,
+							mergeBase,
+							head,
+							"--",
+							path,
+						),
+					);
+					return `${JSON.stringify(path)}: ${countPages(patch)} pages`;
+				})
+				.join("\n");
+			fail(
+				`page cap ${options.maxPages} exceeded: ${JSON.stringify(requiredCounts)}\n${details}\nPer-path context:\n${pathDetails}\nSuggested splits by path group: ${paths.join(", ")}`,
+			);
+		}
+	}
 	const directory = mkdtempSync(join(tasks, bundlePrefix));
 	try {
 		return writeBundle(
@@ -291,7 +338,9 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 				mode: prior ? "corrective" : "whole",
 				mergeBase,
 				head,
-				...(options.version === 4 ? { contextLines: options.contextLines } : {}),
+				...(options.version === 4
+					? { contextLines: options.contextLines, maxPages: options.maxPages, required: requiredCounts }
+					: {}),
 			},
 			decoded,
 		);
@@ -428,7 +477,12 @@ function verify(directory, expected, version = formatVersion) {
 	const manifest = JSON.parse(raw);
 	if (
 		manifest.version !== version ||
-		(version === 4 && (!Number.isSafeInteger(manifest.contextLines) || manifest.contextLines < 0)) ||
+		(version === 4 &&
+			(!Number.isSafeInteger(manifest.contextLines) ||
+				manifest.contextLines < 0 ||
+				!Number.isSafeInteger(manifest.maxPages) ||
+				manifest.maxPages < 1 ||
+				manifest.maxPages > 96)) ||
 		!manifest.index ||
 		!Array.isArray(manifest.optional) ||
 		manifest.optional.length ||
@@ -501,6 +555,13 @@ function verify(directory, expected, version = formatVersion) {
 			if (JSON.stringify(lists[axis]) !== JSON.stringify(expectedPages)) fail(`incomplete ${type} pages: ${axis}`);
 		}
 	}
+	if (
+		version === 4 &&
+		axes.some(
+			(axis) => manifest.required?.[axis] !== required[axis].length || required[axis].length > manifest.maxPages,
+		)
+	)
+		fail("invalid required page counts");
 	const pageContents = new Map();
 	for (const entry of entries) {
 		if (!entry.pages.length) fail("missing pages");
@@ -816,23 +877,28 @@ function main(argv) {
 	const [command, ...args] = argv;
 	let version = formatVersion;
 	let contextLines = 40;
+	let maxPages = 48;
 	const snapshots = [];
 	if (args[0] === "--version") {
 		args.shift();
 		version = Number(args.shift());
 		if (version !== 4) fail("unsupported evidence version");
 	}
-	while (command === "prepare" && ["--context-lines", "--snapshot"].includes(args[0])) {
+	while (command === "prepare" && ["--context-lines", "--snapshot", "--max-pages"].includes(args[0])) {
 		const option = args.shift();
 		const value = args.shift();
 		if (!value) fail(`missing value for ${option}`);
 		if (option === "--snapshot") snapshots.push(value);
+		else if (option === "--max-pages") maxPages = Number(value);
 		else contextLines = Number(value);
 	}
 	if (
+		!Number.isSafeInteger(maxPages) ||
+		maxPages < 1 ||
+		maxPages > 96 ||
 		!Number.isSafeInteger(contextLines) ||
 		contextLines < 0 ||
-		(version !== 4 && (snapshots.length || contextLines !== 40))
+		(version !== 4 && (snapshots.length || contextLines !== 40 || maxPages !== 48))
 	)
 		fail("invalid v4 options");
 	const pr = command === "prepare" && args[0] === "--pr";
@@ -842,7 +908,7 @@ function main(argv) {
 	if (command === "prepare" && args.length >= 3 && (!corrective || prior)) {
 		console.log(
 			JSON.stringify(
-				prepare(args[0], args[1], args[2], args.slice(3), pr, prior, { version, contextLines, snapshots }),
+				prepare(args[0], args[1], args[2], args.slice(3), pr, prior, { version, contextLines, maxPages, snapshots }),
 			),
 		);
 	} else if (command === "verify" && args.length === 2) {

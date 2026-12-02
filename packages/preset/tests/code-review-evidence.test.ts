@@ -433,6 +433,19 @@ for (const mutation of [
 	});
 }
 
+test("v4 refuses over-cap artifacts before creating a bundle", () => {
+	const { root, repo, git, run, anchor, tasks } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const source = join(root, "large.txt");
+	writeFileSync(source, "x".repeat(30000));
+	const result = run("prepare", "--version", "4", "--max-pages", "3", "--pr", repo, base, anchor, `rules=${source}`);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /rules.*3 pages/s);
+	assert.match(result.stderr, /split.*code/i);
+	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
+});
+
 test("v4 records change-scaled evidence without implicit snapshots", () => {
 	const { repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "before\n", "base");
