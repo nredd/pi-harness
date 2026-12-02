@@ -453,7 +453,7 @@
       "status": "measured",
       "goal": "excluded",
       "goal_reason": "Headless x64 tests do not prove live desktop behavior or Windows ARM64 coverage (#696).",
-      "note": "Hosted main runs 45204703192 and 45210838089 (unchanged crate sources) agree on 2899/311 uncovered lines/functions (uncovered regions 4659 and 4656; uncapped). Mapped totals (5181 lines, 619 functions) come from main run 45009970545 at the sources they hash. Source tests inside src count; regions are not branches.",
+      "note": "Hosted main runs 45204703192 and 45210838089 (unchanged crate sources) agree on 2899/311 uncovered lines/functions (uncovered regions 4659 and 4656; uncapped). Mapped totals (5181 lines, 619 functions) come from main run 45009970545 at the sources they hash, except `guard.rs` and `lib.rs`, refreshed from PR run 46789447287 (#1386). Source tests inside src count; regions are not branches.",
       "signals": {
         "primary": {
           "report": "coverage/native-windows/lcov.info",

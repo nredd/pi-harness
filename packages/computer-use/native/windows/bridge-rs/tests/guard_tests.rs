@@ -1,9 +1,10 @@
 //! The production decision seam, with failures injected only at UIA boundaries.
 //!
-//! `coordinate_fallback` in `src/main.rs` composes `validate_live_target` (inside
-//! `live_ref_target`) with `deliver_path`; the live-target cases below call exactly those two.
-//! The HWND-bound snapshot read and the centre-point arithmetic stay in `main.rs` and are not
-//! covered here.
+//! `coordinate_fallback` in `src/main.rs` calls `live_ref_target` (-> `validate_live_target`),
+//! `validate_path` (revalidation inside the mutation), `deliver_path` (which calls `validate_path`)
+//! and `observe_after_delivery`. The live-target cases below cover `validate_live_target` and
+//! `deliver_path`; `coordinate_fallback`'s own pre/re-validation sequence, the HWND snapshot read
+//! and the centre-point arithmetic stay in `main.rs` and are not covered here.
 use std::cell::Cell;
 use windows_bridge::guard::{
     deliver_path, observe_after_delivery, validate_live_target, Bounds, LiveTarget,
@@ -300,7 +301,10 @@ fn reused_automation_id_does_not_replace_runtime_identity() {
     assert_eq!(result.unwrap_err().code, ErrorCode::StaleRef);
     let empty: Result<(), _> = deliver_to_target(
         &[],
-        live(42, CONTROL),
+        LiveTarget {
+            runtime_id: vec![],
+            bounds: CONTROL,
+        },
         |_, _| Ok(true),
         || panic!("empty expected identity delivered input"),
     );
