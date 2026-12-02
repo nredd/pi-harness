@@ -741,6 +741,14 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+test("parent critic runs before findings are adjudicated or admission is tested", () => {
+	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	const critic = admission.indexOf("Run or reuse the parent critic regardless of findings in valid axis reports");
+	const adjudicate = admission.indexOf("adjudicate all three reports together");
+	const admissionReceipts = admission.indexOf("all admission receipts are present");
+	assert.ok(critic >= 0 && critic < adjudicate && adjudicate < admissionReceipts);
+});
+
 test("get-it-merged gates admission on the parent critic; negative controls", () => {
 	const merge = readText("skills/get-it-merged/SKILL.md");
 	assert.deepEqual(missingCriticGate(merge), []);
