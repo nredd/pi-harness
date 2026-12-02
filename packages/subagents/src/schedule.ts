@@ -420,13 +420,15 @@ export class SubagentScheduler {
 				};
 				const arming = job.quotaParked
 					? this.quotaArming(parkTiming, target)
-					: { delay: target - this.clock.now(), revalidate: undefined, timing: undefined };
+					: { delay: target - this.clock.now(), timing: undefined };
 				if (arming.delay > 0) {
 					if (arming.timing)
 						this.parkBudgets.set(job.id, { schedule: job.schedule, timing: arming.timing, armedAt: this.stamp() });
 					this.intervals.set(
 						job.id,
-						this.armRelative(arming.delay, () => fire(arming.revalidate)),
+						this.armRelative(arming.delay, () =>
+							fire(arming.timing?.kind === "revalidate" ? arming.timing : undefined),
+						),
 					);
 				} else {
 					// Past timestamp (never a quota park, which always arms) — disable, mark error, never fire
@@ -456,15 +458,12 @@ export class SubagentScheduler {
 	 * counts against elapsed time, from `timing` or else from the persisted timestamp. A spent live
 	 * wait stays unfloored (`floored: false`); only a restart restore keeps the persisted target.
 	 */
-	private quotaArming(
-		timing: ParkTiming | undefined,
-		target: number,
-	): { delay: number; revalidate?: Revalidation; timing?: ParkTiming } {
-		if (timing?.kind === "revalidate") return { delay: PARKED_RESUME_DELAY_MS, revalidate: timing, timing };
+	private quotaArming(timing: ParkTiming | undefined, target: number): { delay: number; timing?: ParkTiming } {
+		if (timing?.kind === "revalidate") return { delay: PARKED_RESUME_DELAY_MS, timing };
 		const delay = timing?.kind === "wait" ? timing.waitMs : target - this.clock.now();
 		if (delay > 0) return { delay, timing };
 		const spent: Revalidation = { kind: "revalidate", floored: false };
-		return { delay: PARKED_RESUME_DELAY_MS, revalidate: spent, timing: spent };
+		return { delay: PARKED_RESUME_DELAY_MS, timing: spent };
 	}
 
 	/** Disable a fired one-shot (repeating jobs keep their schedule) unless another process re-parked or edited it meanwhile. */
