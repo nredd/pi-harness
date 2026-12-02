@@ -49,6 +49,11 @@ succeeds; failures discard staging output. Its version-1 contract is:
   `pi.extensions` entries read from the actual tarball), and `filter_mapping` (legacy selector
   -> current extension path). Every extension must be a packed regular file or a directory
   with a packed `index.ts`; absent, unsafe and malformed entries fail closed
+- `prebuilt_sha256`: package-relative paths to SHA-256 hashes of the packed computer-use
+  macOS arm64 and x64 bridge files. Both must be regular files in the tarball; missing helpers
+  or prebuilt apps that would shadow them fail the bundle before postinstall can fetch a release
+  helper. Other packages have an empty mapping. On non-macOS hosts the bridge build is a no-op,
+  so the bundle requires existing prebuilts
 - The preset maps `extensions/expanded-footer.ts` -> `src/index.ts`. Consumers map only explicit
   extension selectors through this table; retain empty arrays and all other resource filters.
   Never replace a filtered source with an unrestricted package string
