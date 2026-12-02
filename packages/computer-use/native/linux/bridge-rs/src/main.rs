@@ -402,7 +402,13 @@ async fn handle_request_with(
         );
     };
     let result = match request.cmd.as_str() {
-        "diagnostics" => Ok(diagnostics().await),
+        "diagnostics" => {
+            if request.args.get("metadataOnly").and_then(Value::as_bool) == Some(true) {
+                Ok(diagnostics_metadata())
+            } else {
+                Ok(diagnostics().await)
+            }
+        }
         "listRoots" | "listWindows" => list_roots(state, &request.args).await,
         "look" | "screenshot" => {
             look_with(state, &request.args, &connect, x11::capture_window).await
@@ -476,6 +482,7 @@ async fn diagnostics() -> Value {
 /// [`diagnostics`] with the X11 availability probe `x11_probe`, run off the request workers;
 /// a probe that did not finish reports X11 unavailable.
 async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> Value {
+    let mut metadata = diagnostics_metadata();
     let accessibility = AtspiClient::available().await;
     let session = SessionKind::detect();
     let x11_available = off_worker(move || Ok(x11_probe())).await.unwrap_or(false);
@@ -488,24 +495,7 @@ async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> 
     } else {
         portal_diagnostics(None)
     };
-    json!({
-        "protocolVersion": PROTOCOL_VERSION,
-        "architectureVersion": 1,
-        "invariants": [
-            "state-scoped-observations",
-            "bounded-observation-history",
-            "multi-root-forest",
-            "progressive-disclosure",
-            "atomic-physical-input",
-            "concurrent-requests",
-            "transactional-batching"
-        ],
-        // Protocol 11 clients also require these Linux-only markers: `snapshot-deadline` for the
-        // AT-SPI snapshot deadline (#1349) and `release-journal` for the X11 release journal (#1256).
-        "features": ["snapshot-deadline", "release-journal"],
-        "pid": std::process::id(),
-        "os": std::env::consts::OS,
-        "arch": std::env::consts::ARCH,
+    let details = json!({
         "backend": if x11_available { "at-spi2+x11" } else { "at-spi2" },
         "sessionType": session.as_str(),
         "x11": x11_available,
@@ -524,6 +514,33 @@ async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> 
             "coordinates": x11_available,
             "forceFocus": x11_available
         }
+    });
+    if let (Some(metadata), Some(details)) = (metadata.as_object_mut(), details.as_object()) {
+        metadata.extend(details.clone());
+    }
+    metadata
+}
+
+/// Static compatibility information that does not contact desktop services.
+fn diagnostics_metadata() -> Value {
+    json!({
+        "protocolVersion": PROTOCOL_VERSION,
+        "architectureVersion": 1,
+        "invariants": [
+            "state-scoped-observations",
+            "bounded-observation-history",
+            "multi-root-forest",
+            "progressive-disclosure",
+            "atomic-physical-input",
+            "concurrent-requests",
+            "transactional-batching"
+        ],
+        // Protocol 11 clients also require these Linux-only markers: `snapshot-deadline` for the
+        // AT-SPI snapshot deadline (#1349) and `release-journal` for the X11 release journal (#1256).
+        "features": ["snapshot-deadline", "release-journal"],
+        "pid": std::process::id(),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH
     })
 }
 
@@ -2085,6 +2102,41 @@ mod tests {
             }
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn metadata_diagnostics_return_static_compatibility_without_desktop_probes() {
+        let state = Arc::new(Mutex::new(HelperState::default()));
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            id: "metadata".into(),
+            cmd: "diagnostics".into(),
+            args: json!({"metadataOnly": true}),
+            deadline_ms: Some(u64::MAX),
+            budget_ms: Some(u32::MAX),
+            deadline_mono_ms: None,
+        };
+        let response = tokio::time::timeout(
+            Duration::from_secs(1),
+            handle_request_with(
+                &state,
+                &request,
+                Some(far()),
+                &InputState::default(),
+                async || panic!("metadata must not connect to AT-SPI"),
+                physical_act,
+            ),
+        )
+        .await
+        .unwrap();
+        let metadata = response.result.unwrap();
+        assert_eq!(metadata["protocolVersion"], PROTOCOL_VERSION);
+        assert_eq!(metadata["architectureVersion"], 1);
+        assert_eq!(
+            metadata["features"],
+            json!(["snapshot-deadline", "release-journal"])
+        );
+        assert!(metadata.get("accessibility").is_none());
     }
 
     #[tokio::test]
