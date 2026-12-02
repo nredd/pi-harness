@@ -116,6 +116,7 @@ import { resolveAgentDir } from "./home-paths.ts";
 import {
 	cwdParam,
 	isolationParam,
+	requiredToolsParam,
 	resolveAgentInvocationConfig,
 	resolveCwdParam,
 	resolveTurnCap,
@@ -181,6 +182,7 @@ import {
 import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planningNow } from "./plan-mode-children.ts";
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
 import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
+import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import { savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
 import { SubagentScheduler } from "./schedule.ts";
@@ -1685,10 +1687,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				// agent, so its frontmatter is what governs — `output_transcript: false`
 				// must keep holding, since record.outputFile is the sole gate every
 				// downstream consumer keys off and a resume must not re-open it.
-				const resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
-					outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
-					maxTurns: resumeTurnLimit(record),
-				});
+				let resumedRecord: AgentRecord | undefined;
+				try {
+					resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
+						outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
+						maxTurns: resumeTurnLimit(record),
+					});
+				} catch (err) {
+					// A refusal (e.g. a definition naming an unknown built-in) is a notification, like the tombstone branch.
+					ctx.ui.notify(couldNotResume(target, { reason: "spawn-failed", message: errorMessage(err) }), "warning");
+					return { action: "handled" };
+				}
 				ctx.ui.notify(
 					resumedRecord ? `Resuming ${target}` : `Could not resume ${target} — it is still running.`,
 					resumedRecord ? "info" : "warning",
@@ -2580,6 +2589,7 @@ Terse command-style prompts produce shallow, generic work.
 			),
 			...isolationParam(isWorktreeIsolationEnabled()),
 			...cwdParam,
+			...requiredToolsParam,
 			...scheduleParam,
 		}),
 
@@ -2674,6 +2684,17 @@ Terse command-style prompts produce shallow, generic work.
 				worktreeAllowed: isWorktreeIsolationEnabled(),
 				defaultRunInBackground: getBackgroundByDefault(),
 			});
+			const requiredTools = normalizeRequiredTools(params.required_tools);
+			if (!params.resume) {
+				const staticToolRefusal = validateStaticChildTools({
+					type: subagentType,
+					agentConfig: customConfig,
+					fallbackConfig: getConfig(subagentType),
+					isolated: resolvedConfig.isolated,
+					requiredTools,
+				});
+				if (staticToolRefusal !== undefined) return errorResult(staticToolRefusal);
+			}
 
 			// A live resume keeps its record's selection, ignoring new model inputs.
 			const selection = params.resume
@@ -2836,6 +2857,9 @@ Terse command-style prompts produce shallow, generic work.
 				if (cwd !== undefined) {
 					return textResult("Cannot combine `schedule` with `cwd` — scheduled jobs run in the session cwd.");
 				}
+				if (requiredTools !== undefined) {
+					return textResult("Cannot combine `schedule` with `required_tools`.");
+				}
 				if (!scheduler.isActive()) {
 					return textResult(
 						"Scheduler is not active in this session yet. Try again after the session has fully started.",
@@ -2880,7 +2904,39 @@ Terse command-style prompts produce shallow, generic work.
 				if (!existing) {
 					// Evicted by the retention sweep, but a persisted conversation is
 					// still on disk: reopen it, as `@handle` does.
-					const entry = manager.tombstoneById(latest);
+					let entry = manager.tombstoneById(latest);
+					if (!entry) {
+						const note = manager.getEvictedNote(latest);
+						// Retry validation on explicit reopen for a saved transcript that was
+						// refused at startup (e.g. a mispointed link since repaired) without
+						// requiring a restart (#1424).
+						if (
+							note?.fromSavedSession &&
+							note.sessionFile &&
+							note.reopenRefusal &&
+							!note.nameTaken &&
+							!note.tombstoneBoundSession &&
+							note.handle !== undefined &&
+							note.completedAt !== undefined
+						) {
+							const { handle, completedAt } = note;
+							const checked = savedSessionChecker(ctx)(note, note.sessionFile);
+							if ("refusal" in checked) {
+								note.reopenRefusal = checked.refusal;
+								note.possiblyRunning = checked.recent;
+							} else {
+								note.reopenRefusal = undefined;
+								note.possiblyRunning = undefined;
+								manager.rememberTombstone({
+									...note,
+									handle,
+									completedAt,
+									sessionFile: checked.file,
+								});
+								entry = manager.tombstoneById(latest);
+							}
+						}
+					}
 					if (!entry) {
 						// Evicted with no session file left to reopen: `rememberAgents` off, or the tombstone was dropped.
 						const note = manager.getEvictedNote(latest);
@@ -2905,6 +2961,7 @@ Terse command-style prompts produce shallow, generic work.
 					}
 					const reopened = await reopenEvicted(ctx, entry, params.prompt, {
 						maxTurns: resolveTurnCap(params.max_turns, getAgentConfig(entry.type)?.maxTurns),
+						requiredTools,
 					});
 					if (!reopened.ok) return errorResult(`${continued}${couldNotResume(`agent "${latest}"`, reopened.failure)}`);
 					// No `.output` line: like every non-tool spawn it writes none, and
@@ -2944,6 +3001,17 @@ Terse command-style prompts produce shallow, generic work.
 							`Use steer_subagent to send it a message mid-run, or get_subagent_result to wait for it.`,
 					);
 				}
+				// First of three resume checks, each answering a different caller before the next layer can
+				// act: this one returns the refusal as the tool result with nothing touched, `startBackgroundResume`
+				// guards record mutation for the `@handle` and mention callers, and `resumeAgent` is the last-resort
+				// check for every other `manager.resume` caller (nested, RPC).
+				const resumeToolRefusal = validateResumeTools({
+					type: existing.type,
+					agentConfig: getAgentConfig(existing.type),
+					session: existing.session,
+					requiredTools,
+				});
+				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
 
 				if (runInBackground) {
 					const id = existing.id;
@@ -2952,6 +3020,7 @@ Terse command-style prompts produce shallow, generic work.
 						outputTranscript,
 						maxTurns: resumeMaxTurns,
 						toolCallId,
+						requiredTools,
 					});
 					if (!record) {
 						return errorResult(`Failed to resume agent "${params.resume}".`);
@@ -2995,6 +3064,7 @@ Terse command-style prompts produce shallow, generic work.
 				try {
 					record = await manager.resume(existing.id, params.prompt, signal, {
 						maxTurns: resumeMaxTurns,
+						requiredTools,
 						onTurnEnd: resumeCallbacks.onTurnEnd,
 						onTextDelta: resumeCallbacks.onTextDelta,
 						onModelCall: resumeCallbacks.onModelCall,
@@ -3067,7 +3137,12 @@ Terse command-style prompts produce shallow, generic work.
 				// A parked job is a scheduled job, which has no `cwd` to carry.
 				const plan = parkPlan(quotaBlock, clock.now());
 				const canPark =
-					runInBackground && !inheritContext && cwd === undefined && isSchedulingEnabled() && scheduler.isActive();
+					runInBackground &&
+					!inheritContext &&
+					cwd === undefined &&
+					requiredTools === undefined &&
+					isSchedulingEnabled() &&
+					scheduler.isActive();
 				if (!plan || !canPark) {
 					throw new Error(
 						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
@@ -3124,6 +3199,7 @@ Terse command-style prompts produce shallow, generic work.
 					model,
 					maxTurns: resolvedConfig.maxTurns,
 					isolated,
+					requiredTools,
 					inheritContext,
 					thinkingLevel: thinking,
 					isBackground: true,
@@ -3281,6 +3357,7 @@ Terse command-style prompts produce shallow, generic work.
 							model,
 							maxTurns: resolvedConfig.maxTurns,
 							isolated,
+							requiredTools,
 							inheritContext,
 							thinkingLevel: thinking,
 							isolation,

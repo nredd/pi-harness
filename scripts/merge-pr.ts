@@ -14,6 +14,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { validateReport } from "../packages/preset/skills/code-review/evidence.mjs";
 
 interface Item {
 	type: string;
@@ -53,8 +54,20 @@ export function gitEvidence(message: Message): void {
 		throw new Error("Failed Git result has an unresolved revision or missing diagnostic");
 }
 
+/** The one Git object id rule (SHA-1 or SHA-256 hex); every id in a receipt must also share a width. */
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const sameWidth = (ids: string[]): boolean =>
+	ids.every((id) => OBJECT_ID.test(id)) && ids.every((id) => id.length === (ids[0] as string).length);
+
+/** A validated axis receipt: the posted line plus the bases its header bound. */
+export interface Receipt {
+	line: string;
+	base: string;
+	reviewBase: string;
+}
+
 /** Parse one regular-file transcript and bind its final nonempty assistant report to axis/HEAD. */
-export function receipt(root: string, task: string, axis: string, sha: string): string {
+export function receipt(root: string, task: string, axis: string, sha: string): Receipt {
 	const paths = readdirSync(root)
 		.map((session) => join(root, session, "tasks", `${task}.output`))
 		.filter((path) => {
@@ -91,17 +104,22 @@ export function receipt(root: string, task: string, axis: string, sha: string): 
 			.trim();
 		final = text || final;
 	}
-	const header = /^Axis: (Standards|Spec)\nReviewed HEAD: ([0-9a-f]{40})\n/.exec(final);
-	if (
-		!header ||
-		header[1] !== axis ||
-		header[2] !== sha ||
-		final.split(/^Axis:/m).length !== 2 ||
-		final.split(/^Reviewed HEAD:/m).length !== 2 ||
-		!/^Checked:\n- .+/m.test(final) ||
-		!/^Findings:\n.+/m.test(final)
-	)
-		throw new Error(`transcript: final report must declare Axis: ${axis} and Reviewed HEAD: ${sha}`);
+	// Shared with `evidence.mjs reconcile`: skeleton, header order, duplicate headers, Checked/Findings entries.
+	const headers = final
+		.replace(/\r\n/g, "\n")
+		.split("\n")
+		.filter((line) => line.trim());
+	const field = (index: number, name: string): string =>
+		headers[index]?.startsWith(`${name}: `) ? (headers[index] as string).slice(name.length + 2) : "";
+	const base = field(2, "Original base");
+	const reviewBase = field(3, "Review base");
+	if (!sameWidth([base, reviewBase, sha]) || base !== reviewBase)
+		throw new Error(`transcript: final report must bind equal whole-mode bases of the same width as ${sha}`);
+	try {
+		validateReport(axis, { mode: "whole", base, reviewBase, head: sha }, final);
+	} catch (error) {
+		throw new Error(`transcript: final report must declare Axis: ${axis} and Reviewed HEAD: ${sha}: ${error}`);
+	}
 	const split = final.indexOf("Findings:");
 	const checked = final
 		.slice(0, split)
@@ -112,7 +130,8 @@ export function receipt(root: string, task: string, axis: string, sha: string): 
 		.trim()
 		.replace(/\s+/g, " ")}`;
 	if (!reads.size) throw new Error(`transcript ${task}: no model, verdict or reads`);
-	return `\`${[...models].join(", ")}\`, transcript \`${task.slice(0, 8)}\`): ${verdict} Read: ${[...reads].join(", ")}`;
+	const line = `\`${[...models].join(", ")}\`, transcript \`${task.slice(0, 8)}\`): ${verdict} Read: ${[...reads].join(", ")}`;
+	return { line, base, reviewBase };
 }
 
 /** Literal argv, never a shell. A CLI failure refuses subsequent mutations. */
@@ -157,21 +176,25 @@ export function merge(argv: string[], env: NodeJS.ProcessEnv): void {
 	];
 	// Match the shell's ${6:-default}: empty and absent both select the harness.
 	const repo = repository || "nredd/pi-harness";
-	if (!/^[0-9a-f]{40}$/.test(sha)) throw new Error("Expected full reviewed HEAD SHA");
+	if (!OBJECT_ID.test(sha)) throw new Error("Expected full reviewed HEAD SHA");
 	if (std === spec) throw new Error("Standards and Spec require distinct transcript IDs");
 	if (!/^[a-zA-Z0-9-]+$/.test(std) || !/^[a-zA-Z0-9-]+$/.test(spec)) throw new Error("Invalid transcript ID");
 	const root = env.MERGE_PR_TRANSCRIPT_ROOT ?? "";
 	if (!isAbsolute(root) || !statSync(root).isDirectory()) throw new Error(`Invalid transcript root: ${root}`);
 	const gh = executable(env.MERGE_PR_GH ?? "");
 	const python = executable(env.MERGE_PR_PYTHON ?? "");
-	const stdLine = receipt(root, std, "Standards", sha);
-	const specLine = receipt(root, spec, "Spec", sha);
+	const stdReceipt = receipt(root, std, "Standards", sha);
+	const specReceipt = receipt(root, spec, "Spec", sha);
+	const recorded = env.MERGE_PR_ORIGINAL_BASE ?? "";
+	if (recorded && !sameWidth([recorded, sha])) throw new Error("Invalid MERGE_PR_ORIGINAL_BASE");
+	if (stdReceipt.base !== specReceipt.base || (recorded && stdReceipt.base !== recorded))
+		throw new Error(`Standards and Spec must bind the same original base${recorded ? ` as ${recorded}` : ""}`);
 	const head = command(gh, ["pr", "view", pr, "--repo", repo, "--json", "headRefOid", "-q", ".headRefOid"]).trim();
 	if (head !== sha) throw new Error(`PR head ${head} != reviewed ${sha}`);
 	if (repo === "nredd/pi-harness")
 		command(python, [join(dirname(fileURLToPath(import.meta.url)), "merge_pr_checks.py"), pr, sha, repo, "--gh", gh]);
 	else otherChecks(gh, pr, repo, sha);
-	let body = `Review receipt, final HEAD \`${sha}\`:\n\n- Standards (\`code-reviewer\`, ${stdLine}\n- Spec (\`code-reviewer\`, ${specLine}\n`;
+	let body = `Review receipt, final HEAD \`${sha}\`, original base \`${stdReceipt.base}\`, review base \`${stdReceipt.reviewBase}\`:\n\n- Standards (\`code-reviewer\`, ${stdReceipt.line}\n- Spec (\`code-reviewer\`, ${specReceipt.line}\n`;
 	if (history) body += `\n${readFileSync(history, "utf8")}`;
 	console.log(body.trimEnd());
 	const directory = mkdtempSync(join(tmpdir(), "merge-pr-"));
