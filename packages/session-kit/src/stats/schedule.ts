@@ -72,7 +72,7 @@ export interface InstallScheduleOptions {
 	nodeExecutable?: string;
 	nodeCandidates?: string[];
 	jobRunning?: (target: string) => boolean;
-	retryDelay?: () => void;
+	retryDelay?: (milliseconds: number) => void;
 }
 
 export interface SynchronizeOptions {
@@ -272,11 +272,7 @@ export function stableNodePath(executable: string, candidates: string[], home = 
 		"/run/current-system/sw/bin",
 		...(home ? [join(home, ".local/bin")] : []),
 	];
-	if (
-		stable.some((dir) => executable === join(dir, "node")) ||
-		/^\/opt\/homebrew\/opt\/[^/]+\/bin\/node$/.test(executable)
-	)
-		return executable;
+	if (stable.some((dir) => executable === join(dir, "node"))) return executable;
 	for (const candidate of candidates) {
 		try {
 			if (!candidate.startsWith("/") || candidate === executable) continue;
@@ -320,8 +316,8 @@ export function installSchedule({
 		"/run/current-system/sw/bin/node",
 	],
 	jobRunning = launchdJobRunning,
-	retryDelay = () => {
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+	retryDelay = (milliseconds) => {
+		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 	},
 }: InstallScheduleOptions): boolean {
 	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
@@ -387,14 +383,15 @@ export function installSchedule({
 		if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
 		if (!stopped) return false;
 		writeAtomic(plist, text);
-		for (let attempt = 0; attempt < 3; attempt++) {
+		for (let attempt = 0; attempt < 5; attempt++) {
 			if (run("launchctl", ["bootstrap", domain, plist])) return true;
-			if (attempt < 2) retryDelay();
+			if (attempt < 4) retryDelay(200 * 2 ** attempt);
 		}
 		throw new Error(UNLOADED_JOB_ERROR);
 	}
 
 	if (platform === "linux") {
+		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		const directory = join(home, ".config/systemd/user");
 		mkdirSync(directory, { recursive: true });
 		writeAtomic(
@@ -421,7 +418,6 @@ OnUnitActiveSec=15min
 WantedBy=timers.target
 `,
 		);
-		if (!run("systemctl", ["--user", "show-environment"])) return false;
 		if (!run("systemctl", ["--user", "daemon-reload"])) return false;
 		return run("systemctl", ["--user", "enable", "--now", "pi-usage-sync.timer"]);
 	}

@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, syml
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { main, run, scheduleErrorMessage } from "../../src/stats/cli.ts";
+import { hasScheduleDefinition, main, run, SCHEDULER_UNAVAILABLE, scheduleErrorMessage } from "../../src/stats/cli.ts";
 import {
 	classifySyncStderr,
 	DEFERRED_JOB_ERROR,
@@ -154,6 +154,19 @@ describe("schedule config, export args, quoting and stderr classification", () =
 });
 
 describe("installSchedule and transportWarning", () => {
+	it("recognizes existing definitions on either platform", () => {
+		const home = join(dir, "definitions");
+		expect(hasScheduleDefinition(home, "linux")).toBe(false);
+		expect(hasScheduleDefinition(home, "darwin")).toBe(false);
+		const unit = join(home, ".config/systemd/user/pi-usage-sync.timer");
+		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+		mkdirSync(join(unit, ".."), { recursive: true });
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(unit, "");
+		writeFileSync(plist, "");
+		expect(hasScheduleDefinition(home, "linux")).toBe(true);
+		expect(hasScheduleDefinition(home, "darwin")).toBe(true);
+	});
 	it("selects stable executable aliases and refuses version-pinned binaries", () => {
 		const versioned = join(dir, "Cellar/node/1/bin/node");
 		mkdirSync(join(versioned, ".."), { recursive: true });
@@ -217,19 +230,21 @@ describe("installSchedule and transportWarning", () => {
 		expect(calls).toEqual(["print", "print", "enable"]);
 		expect(() => installSchedule({ ...base, run: (_cmd, args) => args[0] !== "enable" })).toThrow(MIGRATION_ERROR);
 		let attempts = 0;
-		let delays = 0;
+		const delays: number[] = [];
 		const retry = {
 			...base,
 			jobRunning: () => false,
-			retryDelay: () => {
-				delays++;
+			retryDelay: (ms: number) => {
+				delays.push(ms);
 			},
-			run: (_cmd: string, args: string[]) => args[0] !== "bootstrap" || ++attempts === 3,
+			run: (_cmd: string, args: string[]) => args[0] !== "bootstrap" || ++attempts === 5,
 		};
 		expect(installSchedule(retry)).toBe(true);
-		expect([attempts, delays]).toEqual([3, 2]);
+		expect(attempts).toBe(5);
+		expect(delays).toEqual([200, 400, 800, 1600]);
 		writeFileSync(plist, "old wrapper");
 		attempts = 0;
+		vi.spyOn(Atomics, "wait").mockReturnValue("timed-out");
 		expect(() =>
 			installSchedule({ ...retry, retryDelay: undefined, run: (_cmd, args) => args[0] !== "bootstrap" }),
 		).toThrow(UNLOADED_JOB_ERROR);
@@ -335,7 +350,7 @@ describe("installSchedule and transportWarning", () => {
 			};
 			if (scenario === "retry") {
 				expect(() => installSchedule(options)).toThrow(UNLOADED_JOB_ERROR);
-				expect(attempts).toBe(3);
+				expect(attempts).toBe(5);
 			} else if (scenario === "enable-fails") expect(() => installSchedule(options)).toThrow(MIGRATION_ERROR);
 			else {
 				expect(installSchedule(options)).toBe(true);
@@ -358,7 +373,7 @@ describe("installSchedule and transportWarning", () => {
 	it("propagates errors reading a systemd unit", () => {
 		const home = join(dir, "bad-unit");
 		mkdirSync(join(home, ".config/systemd/user/pi-usage-sync.service"), { recursive: true });
-		expect(() => installSchedule({ home, platform: "linux", source: "/tmp/source" })).toThrow();
+		expect(() => installSchedule({ home, platform: "linux", source: "/tmp/source", run: () => true })).toThrow();
 	});
 
 	it("installs macOS LaunchAgent and preserves roots and harnesses on reinstall", () => {
@@ -707,6 +722,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		delete process.argv[1];
 		await expect(main(dir, () => true)).rejects.toThrow();
 
+		expect(scheduleErrorMessage(SCHEDULER_UNAVAILABLE)).toBe(SCHEDULER_UNAVAILABLE);
 		expect(scheduleErrorMessage(MIGRATION_ERROR)).toBe(MIGRATION_ERROR);
 		expect(scheduleErrorMessage(DEFERRED_JOB_ERROR)).toBe(DEFERRED_JOB_ERROR);
 		expect(scheduleErrorMessage(UNLOADED_JOB_ERROR)).toBe(UNLOADED_JOB_ERROR);
@@ -722,6 +738,12 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		});
 		delete process.env.PI_USAGE_SOURCE_DIR;
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
+		const freshHome = join(dir, "no-manager");
+		process.argv = ["node", process.execPath, "schedule", "install"];
+		await main(freshHome, () => false);
+		expect(error).toHaveBeenCalledWith(SCHEDULER_UNAVAILABLE);
+		expect(hasScheduleDefinition(freshHome, process.platform)).toBe(false);
+		expect(hasScheduleDefinition(freshHome, "unsupported")).toBe(false);
 		const exporter = join(dir, "exporter-link.mjs");
 		symlinkSync(process.execPath, exporter);
 		process.argv = ["node", exporter, "schedule", "install", "--harness", "pi", "--node", join(dir, "fixture/node")];

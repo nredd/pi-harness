@@ -3,9 +3,9 @@
  * `sync` and `schedule` for the usage Git transport. Bundles the parser; never imports Pi or the private extension
  * entrypoint.
  */
-import { realpathSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../agent-dir.ts";
 import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
@@ -15,6 +15,7 @@ import {
 	MIGRATION_ERROR,
 	readScheduleConfiguration,
 	resetSchedule,
+	SCHEDULE_LABEL,
 	scheduleStateDirectory,
 	scheduleStatus,
 	synchronizeSchedule,
@@ -25,6 +26,18 @@ import {
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
 import { SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
+
+export const SCHEDULER_UNAVAILABLE = "scheduler unavailable; run pi-stats-export sync manually";
+
+/** Check the pre-install definitions before an unavailable manager can change them. */
+export function hasScheduleDefinition(home: string, platform: string): boolean {
+	if (platform === "darwin") return existsSync(join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`));
+	if (platform === "linux")
+		return ["pi-usage-sync.service", "pi-usage-sync.timer"].some((name) =>
+			existsSync(join(home, ".config/systemd/user", name)),
+		);
+	return false;
+}
 
 const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
@@ -107,6 +120,7 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 				console.error("WARNING: exporter path may be version-pinned; reinstall the schedule after upgrading it.");
 			}
 			const nodeOverride = flags.get("--node") ?? process.env.PI_STATS_NODE;
+			const existing = hasScheduleDefinition(home, process.platform);
 			if (
 				!installSchedule({
 					home,
@@ -117,7 +131,9 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
 				})
 			) {
-				throw new Error(MIGRATION_ERROR);
+				if (existing) throw new Error(MIGRATION_ERROR);
+				console.error(SCHEDULER_UNAVAILABLE);
+				return;
 			}
 			const warning = transportWarning(source);
 			if (warning) console.error(warning);
@@ -232,7 +248,13 @@ const oneLine = (text: string): string =>
 	});
 /** Only expose fixed scheduler diagnostics, never arbitrary paths. */
 export function scheduleErrorMessage(message: string): string {
-	return [DEFERRED_JOB_ERROR, UNLOADED_JOB_ERROR, VERSIONED_NODE_ERROR, MIGRATION_ERROR].includes(message)
+	return [
+		DEFERRED_JOB_ERROR,
+		UNLOADED_JOB_ERROR,
+		VERSIONED_NODE_ERROR,
+		MIGRATION_ERROR,
+		SCHEDULER_UNAVAILABLE,
+	].includes(message)
 		? message
 		: "pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.";
 }

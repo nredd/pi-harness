@@ -680,8 +680,9 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   between that check and bootout and be terminated. The next tick retries, but an interrupted export can leave
   `.export.lock` behind: no operation reclaims it by age, so stop writers, verify none is running and remove
   the lock as described above. Refusal latches retain their normal `schedule status`/`reset` behavior.
-  Install enables the job before bootstrapping and retries bootstrap three times; if all attempts fail the job
-  is unloaded and install reports that it must be rerun. Failed manager operations return a nonzero exit.
+  Install enables the job before bootstrapping and retries bootstrap five times over about three seconds; if all attempts fail the job
+  is unloaded and install reports that it must be rerun. An unavailable manager on a fresh install warns and exits zero;
+  failure to migrate an existing job returns nonzero.
   A script path inside a versioned manager directory warns that reinstall may be needed after an upgrade.
   `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
