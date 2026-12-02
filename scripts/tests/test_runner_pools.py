@@ -151,15 +151,8 @@ def test_the_tables_name_real_pools_and_cells() -> None:
     """A typo in a table must not silently leave a cell hosted forever."""
     assert set(runner_pools.OS_POOLS.values()) <= set(runner_pools.POOLS)
     shards = {(os_name, s.name) for os_name, group in ci_paths.OWNED_SHARDS.items() for s in group}
-    for job, os_name, variant in runner_pools.CELL_SECONDS:
-        assert os_name in runner_pools.OS_POOLS
-        assert job in {"owned", "contracts", "stack"}
-        if job == "owned":
-            assert (os_name, variant) in shards
-        elif job == "stack":
-            assert variant in ci_paths.STACKS[os_name]
-        else:
-            assert variant == ""
+    assert set(runner_pools.CELL_SECONDS) == {("owned", "ubuntu-24.04", "ts")}
+    assert {(os_name, variant) for _, os_name, variant in runner_pools.CELL_SECONDS} <= shards
 
 
 TABLE = {
