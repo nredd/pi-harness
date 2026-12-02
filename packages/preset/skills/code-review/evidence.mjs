@@ -168,7 +168,31 @@ function headArtifacts(repo, mergeBase, head) {
 	return artifacts;
 }
 
-function prepare(repo, baseRef, anchor, sources, pr, priorRef) {
+function inventoryArtifact(repo, mergeBase, head) {
+	const names = decoder.decode(
+		git(repo, "diff", ...diffFlags, "--no-renames", "--name-only", "-z", mergeBase, head, "--"),
+	);
+	const paths = names.split("\0").filter(Boolean);
+	const inventory = paths.map((path) => {
+		const object = (revision) => {
+			const entry = decoder.decode(git(repo, "ls-tree", "-z", "-l", revision, "--", path));
+			if (!entry || entry.startsWith("040000 tree ")) return null;
+			if (entry.startsWith("160000 commit ")) fail(`submodule change requires explicit evidence: ${path}`);
+			const match = /^(100(?:644|755)) blob ([0-9a-f]+)\s+(\d+)\t/.exec(entry);
+			if (!match) fail(`unsupported changed object: ${path}`);
+			return { mode: match[1], blob: match[2], size: Number(match[3]) };
+		};
+		const before = object(mergeBase);
+		const after = object(head);
+		const patch = text(
+			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", "--unified=3", mergeBase, head, "--", path),
+		);
+		return { path, before, after, hunks: (patch.match(/^@@ /gm) ?? []).length };
+	});
+	return ["inventory", `${mergeBase}..${head}`, Buffer.from(`${JSON.stringify(inventory, null, 2)}\n`), axes];
+}
+
+function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 	const tasks = nativeTasks(anchor);
 	const resolvedRepo = realpathSync(repo);
 	const root = realpathSync(git(resolvedRepo, "rev-parse", "--show-toplevel").toString().trim());
@@ -194,7 +218,40 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef) {
 	if (/^GIT binary patch$|^Binary files .* differ$/m.test(text(diff))) {
 		fail("binary change requires explicit evidence");
 	}
-	artifacts.push(...headArtifacts(root, mergeBase, head));
+	if (options.version === 4) {
+		artifacts[0].push(["Standards", "Spec"]);
+		const context = git(
+			root,
+			"diff",
+			...diffFlags,
+			"--no-color",
+			"--full-index",
+			"--binary",
+			"--find-renames",
+			`-U${options.contextLines}`,
+			mergeBase,
+			head,
+			"--",
+		);
+		artifacts.push(["context", `${mergeBase}..${head}`, context, ["critic"]]);
+		artifacts.push(inventoryArtifact(root, mergeBase, head));
+		for (const snapshot of options.snapshots) {
+			const colon = snapshot.indexOf(":");
+			const selection = colon < 0 ? "" : snapshot.slice(0, colon);
+			const path = colon < 0 ? snapshot : snapshot.slice(colon + 1);
+			const audience = !selection ? axes : selection === "optional" ? [] : selection.split(",");
+			if (
+				!path ||
+				isAbsolute(path) ||
+				path.split("/").includes("..") ||
+				!audience.every((axis, i) => axes.includes(axis) && audience.indexOf(axis) === i)
+			)
+				fail("invalid snapshot");
+			const entry = decoder.decode(git(root, "ls-tree", "-z", head, "--", path));
+			if (!/^100(644|755) blob /.test(entry)) fail(`unsupported snapshot: ${path}`);
+			artifacts.push(["head-file", path, git(root, "show", `${head}:${path}`), audience]);
+		}
+	} else artifacts.push(...headArtifacts(root, mergeBase, head));
 	for (const source of sources) {
 		const separator = source.indexOf("=");
 		if (separator < 1 || !isAbsolute(source.slice(separator + 1))) fail("source must be LABEL=/absolute/path");
@@ -211,7 +268,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef) {
 				fail("invalid source audience");
 			}
 		}
-		if (["diff", "commits", "head-file"].includes(kind)) fail("reserved source label");
+		if (["diff", "commits", "head-file", "context", "inventory"].includes(kind)) fail("reserved source label");
 		artifacts.push([kind, path, readFileSync(path), audience]);
 	}
 	// Validate before creating anything, including oversized and non-UTF-8 inputs.
@@ -226,7 +283,16 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef) {
 	try {
 		return writeBundle(
 			directory,
-			{ version: formatVersion, repo: root, base, reviewBase, mode: prior ? "corrective" : "whole", mergeBase, head },
+			{
+				version: options.version ?? formatVersion,
+				repo: root,
+				base,
+				reviewBase,
+				mode: prior ? "corrective" : "whole",
+				mergeBase,
+				head,
+				...(options.version === 4 ? { contextLines: options.contextLines } : {}),
+			},
 			decoded,
 		);
 	} catch (error) {
@@ -353,7 +419,7 @@ function writeBundle(directory, metadata, artifacts) {
 	return receipt;
 }
 
-function verify(directory, expected) {
+function verify(directory, expected, version = formatVersion) {
 	const resolvedDir = resolve(directory);
 	if (!/^[0-9a-f]{64}$/.test(expected || "")) fail("expected manifest SHA-256 required");
 	const raw = readFileSync(join(resolvedDir, "manifest.json"));
@@ -361,7 +427,8 @@ function verify(directory, expected) {
 	if (hash(raw) !== expected) fail("manifest hash mismatch");
 	const manifest = JSON.parse(raw);
 	if (
-		manifest.version !== formatVersion ||
+		manifest.version !== version ||
+		(version === 4 && (!Number.isSafeInteger(manifest.contextLines) || manifest.contextLines < 0)) ||
 		!manifest.index ||
 		!Array.isArray(manifest.optional) ||
 		manifest.optional.length ||
@@ -413,10 +480,13 @@ function verify(directory, expected) {
 		) {
 			fail("invalid artifact audience");
 		}
-		if (
-			["diff", "commits", "head-file"].includes(entry.kind) &&
-			JSON.stringify(entry.audience) !== JSON.stringify(axes)
-		) {
+		const fixedAudience =
+			version === 4
+				? { diff: ["Standards", "Spec"], commits: axes, context: ["critic"], inventory: axes }[entry.kind]
+				: ["diff", "commits", "head-file"].includes(entry.kind)
+					? axes
+					: undefined;
+		if (fixedAudience && JSON.stringify(entry.audience) !== JSON.stringify(fixedAudience)) {
 			fail("shared artifact missing audience");
 		}
 	}
@@ -482,8 +552,47 @@ function verify(directory, expected) {
 			fail(`invalid ${kind} range evidence`);
 		}
 	}
+	if (version === 4) {
+		const expectedExtra = [
+			[
+				"context",
+				`${manifest.mergeBase}..${manifest.head}`,
+				git(
+					manifest.repo,
+					"diff",
+					...diffFlags,
+					"--no-color",
+					"--full-index",
+					"--binary",
+					"--find-renames",
+					`-U${manifest.contextLines}`,
+					manifest.mergeBase,
+					manifest.head,
+					"--",
+				),
+			],
+			inventoryArtifact(manifest.repo, manifest.mergeBase, manifest.head),
+		];
+		for (const [kind, origin, bytes] of expectedExtra) {
+			const matches = entries.filter((entry) => entry.kind === kind);
+			if (
+				matches.length !== 1 ||
+				matches[0].origin !== origin ||
+				matches[0].bytes !== bytes.length ||
+				matches[0].sha256 !== hash(bytes)
+			)
+				fail(`invalid ${kind} range evidence`);
+		}
+	}
 	const snapshots = entries.filter((entry) => entry.kind === "head-file");
-	const expectedSnapshots = headArtifacts(manifest.repo, manifest.mergeBase, manifest.head);
+	const expectedSnapshots =
+		version === 4
+			? snapshots.map((entry) => [
+					"head-file",
+					entry.origin,
+					git(manifest.repo, "show", `${manifest.head}:${entry.origin}`),
+				])
+			: headArtifacts(manifest.repo, manifest.mergeBase, manifest.head);
 	if (snapshots.length !== expectedSnapshots.length) fail("invalid head-file inventory");
 	for (const [, origin, bytes] of expectedSnapshots) {
 		const matches = snapshots.filter((entry) => entry.origin === origin);
@@ -607,10 +716,10 @@ function validateReport(axis, manifest, report, templateMode = "bundle-v3") {
 	if (!validFindings) fail(`${axis} report has malformed Findings: entries`);
 }
 
-function reconcile(directory, expected, axis, transcriptPath, templateMode = "bundle-v3") {
+function reconcile(directory, expected, axis, transcriptPath, templateMode = "bundle-v3", version = formatVersion) {
 	if (!axes.includes(axis)) fail(`invalid axis: ${axis}`);
 	if (!templateModes.includes(templateMode)) fail(`unsupported template mode: ${templateMode}`);
-	const { manifest, required, pageContents } = verify(directory, expected);
+	const { manifest, required, pageContents } = verify(directory, expected, version);
 	const resolvedDir = realpathSync(resolve(directory));
 	const pages = new Map(
 		required[axis].map((name) => [join(resolvedDir, name), { name, content: pageContents.get(name) }]),
@@ -705,14 +814,39 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 
 function main(argv) {
 	const [command, ...args] = argv;
+	let version = formatVersion;
+	let contextLines = 40;
+	const snapshots = [];
+	if (args[0] === "--version") {
+		args.shift();
+		version = Number(args.shift());
+		if (version !== 4) fail("unsupported evidence version");
+	}
+	while (command === "prepare" && ["--context-lines", "--snapshot"].includes(args[0])) {
+		const option = args.shift();
+		const value = args.shift();
+		if (!value) fail(`missing value for ${option}`);
+		if (option === "--snapshot") snapshots.push(value);
+		else contextLines = Number(value);
+	}
+	if (
+		!Number.isSafeInteger(contextLines) ||
+		contextLines < 0 ||
+		(version !== 4 && (snapshots.length || contextLines !== 40))
+	)
+		fail("invalid v4 options");
 	const pr = command === "prepare" && args[0] === "--pr";
 	const corrective = command === "prepare" && args[0] === "--corrective";
 	if (pr || corrective) args.shift();
 	const prior = corrective ? args.shift() : null;
 	if (command === "prepare" && args.length >= 3 && (!corrective || prior)) {
-		console.log(JSON.stringify(prepare(args[0], args[1], args[2], args.slice(3), pr, prior)));
+		console.log(
+			JSON.stringify(
+				prepare(args[0], args[1], args[2], args.slice(3), pr, prior, { version, contextLines, snapshots }),
+			),
+		);
 	} else if (command === "verify" && args.length === 2) {
-		verify(args[0], args[1]);
+		verify(args[0], args[1], version);
 		console.log("verified");
 	} else if (command === "reconcile") {
 		let templateMode = "bundle-v3";
@@ -723,7 +857,7 @@ function main(argv) {
 		if (args.length !== 4) {
 			fail("usage: evidence.mjs reconcile [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
 		}
-		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode)));
+		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode, version)));
 	} else if (command === "cleanup" && args.length === 3) {
 		cleanup(args[0], args[1], args[2]);
 	} else {

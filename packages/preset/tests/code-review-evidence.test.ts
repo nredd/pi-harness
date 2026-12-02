@@ -433,6 +433,22 @@ for (const mutation of [
 	});
 }
 
+test("v4 records change-scaled evidence without implicit snapshots", () => {
+	const { repo, git, run, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const result = run("prepare", "--version", "4", "--pr", repo, base, anchor);
+	assert.equal(result.status, 0, result.stderr);
+	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
+	const { entries } = readManifest(receipt);
+	assert.deepEqual(
+		entries.map((entry) => entry.kind),
+		["diff", "commits", "context", "inventory"],
+	);
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
 test("legacy v2 evidence without review-round metadata is rejected", () => {
 	const { repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "base\n", "base");
