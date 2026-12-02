@@ -527,16 +527,16 @@ def test_macos_jobs_expand_only_outside_pull_requests() -> None:
     assert shard_entries("macos-14", Trigger(event="push"))
 
 
-def test_other_pool_routed_macos_jobs_skip_prs() -> None:
-    """Keep optional pool work off PRs without skipping the Windows helper or Linux smoke."""
+def test_hosted_macos_helper_skips_prs() -> None:
+    """Keep hosted macOS off PRs without skipping the Windows helper or Linux smoke."""
     workflows = ROOT / ".github/workflows"
     helper = yaml.safe_load((workflows / "native-helper.yml").read_text())["jobs"]
     smoke = yaml.safe_load((workflows / "runner-smoke.yml").read_text())["jobs"]
     pr_guard = "github.event_name != 'pull_request'"
-    assert helper["route"]["if"] == "${{ " + pr_guard + " && !vars.PI_POOLS_DISABLED }}"
-    assert helper["build"]["if"] == "${{ !cancelled() && " + pr_guard + " }}"
+    assert helper["build"]["if"] == "${{ " + pr_guard + " }}"
+    assert helper["build"]["runs-on"] == "xcode-27"
     assert "if" not in helper["windows-helper"]
-    assert set(smoke) == {"pi-macos", "pi-linux"}
+    assert set(smoke) == {"pi-linux"}
     report = next(step for step in jobs()["classify"]["steps"] if step.get("name") == "Report classification")
     assert report["run"] == "python3 scripts/ci_classify.py report"
 
@@ -907,7 +907,6 @@ def test_workflow_classify_preserves_pool_admission_inputs(
         "GITHUB_RUN_ATTEMPT": "3",
         "GITHUB_REPOSITORY": "fixture/runner",
         "PI_LINUX_HEARTBEAT": f"{int(time.time())}:2",
-        "PI_MACOS_HEARTBEAT": f"{int(time.time())}:1",
         "UNTRUSTED": "true" if disable == "UNTRUSTED" else "",
         "PI_POOLS_DISABLED": "true" if disable == "PI_POOLS_DISABLED" else "",
     }.items():
@@ -922,7 +921,7 @@ def test_workflow_classify_preserves_pool_admission_inputs(
     monkeypatch.setattr(ci_paths, "changed_paths", lambda *_: ("scripts/ci_paths.py",))
     monkeypatch.setattr(ci_paths, "live_capacity", live_capacity)
     assert ci_classify.classify() == 0
-    assert calls == [({} if disable else {"pi-linux": 2, "pi-macos": 1}, "fixture/runner", 42, 3)]
+    assert calls == [({} if disable else {"pi-linux": 2}, "fixture/runner", 42, 3)]
     plan = json.loads(next(line[5:] for line in output.read_text().splitlines() if line.startswith("plan=")))
     shards = {entry["shard"]: entry["runner"] for entry in plan["owned (ubuntu-24.04)"]["shards"]}
     assert shards["ts"] == ("ubuntu-24.04" if disable else "pi-linux")
@@ -1939,7 +1938,7 @@ def test_runner_smoke_is_dispatch_only() -> None:
     """No pool smoke job is queued by a pull request."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/runner-smoke.yml").read_text())
     assert set(workflow[True]) == {"workflow_dispatch"}
-    assert set(workflow["jobs"]) == {"pi-linux", "pi-macos"}
+    assert set(workflow["jobs"]) == {"pi-linux"}
     for path in WORKFLOW.parent.glob("*.yml"):
         workflow = yaml.safe_load(path.read_text())
         assert "wsl2" not in yaml.safe_dump(workflow["jobs"]).lower(), path.name

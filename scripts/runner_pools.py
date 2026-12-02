@@ -76,32 +76,11 @@ OS_POOLS = {"ubuntu-24.04": "pi-linux"}
 # empty for `contracts`.
 CellKey = tuple[str, str, str]
 
-# Seconds a cell runs on a hosted runner (the clean `main` run 41914882314, #463; the macOS `check-ts`
-# shards from run 42799667706, #660). Only a routable cell (`_routable`: listed, at least `MIN_HEAVY_S`
-# long, not hosted-only) is ever sent to a pool: a self-hosted job pays ~25 s to clone and boot a VM, so
-# short jobs lose. Listing is not proof: besides `owned shard (macos-14, ts)` and `owned shard (ubuntu-24.04,
-# ts)`, the pool-image behaviour of listed cells is unverified, and `native-helper.yml` is routed (outside
-# this table) without a pool-image pass. A failure there fails that required check; only a stranded queue is
-# moved to hosted by `runner_rescue.py`.
+# Hosted durations for cells eligible for the Linux pool, in seconds.
 CELL_SECONDS: dict[CellKey, int] = {
-    # Known macOS work, ranked by expected completion time so the longest admitted cell starts locally
-    # while shorter peers execute hosted. The `scripts` shard took 1420 s on hosted run 44119846540
-    # (run 44008954118 measured 1141 s for the gate before the split). No pool-image pass yet.
-    ("owned", "macos-14", "scripts"): 1420,
-    ("owned", "macos-14", "subagents"): 680,
-    ("owned", "macos-14", "computer-use"): 360,
-    ("owned", "macos-14", "ts"): 480,
-    ("stack", "macos-14", "local"): 711,
-    ("owned", "macos-14", "python"): 462,
-    ("contracts", "macos-14", ""): 331,
     ("owned", "ubuntu-24.04", "ts"): 428,
 }
 MIN_HEAVY_S = 240
-# `make install-owned` needs authenticated core provenance verification for the current pin.
-# Record the timing without moving the scripts shard or its existing GH_TOKEN step to the pool.
-# TODO(redd): make provenance verification work without a token, then drop this denylist.
-HOSTED_ONLY_CELLS: frozenset[CellKey] = frozenset({("owned", "macos-14", "scripts")})
-
 
 DRAINING = "drain"
 
@@ -113,7 +92,7 @@ BEAT = re.compile(r"(?P<epoch>[0-9]+)(?::(?P<free>-?[0-9]+|drain))?", re.ASCII)
 
 def _routable(key: CellKey) -> bool:
     """Return whether a cell may ever go to a pool: listed, long enough and not hosted-only."""
-    return key not in HOSTED_ONLY_CELLS and CELL_SECONDS.get(key, 0) >= MIN_HEAVY_S
+    return CELL_SECONDS.get(key, 0) >= MIN_HEAVY_S
 
 
 def cell_pool(name: str) -> str | None:
@@ -300,16 +279,23 @@ def admit_capacity(
                 job.get("name") == planner
                 or (
                     not job.get("labels")
-                    and (
-                        job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
-                    )
+                    and (job.get("name", "").startswith(("owned shard (", "stack (", "contracts (")))
                 )
                 for job in unfinished
             )
         )
         # Cells without runner labels name the pools they target; a CI run with no cells yet could use any.
         named = {p for job in unfinished if not job.get("labels") and (p := cell_pool(job.get("name", "")))}
-        targeted = named or set(used)
+        # A materialized hosted macOS cell cannot consume Linux capacity. Preserve the conservative
+        # fallback for an absent or unknown cell, and for any still-unlabeled non-macOS cell.
+        unlabeled_cells = [
+            job.get("name", "")
+            for job in unfinished
+            if not job.get("labels")
+            and job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
+        ]
+        hosted_macos_only = bool(unlabeled_cells) and all("(macos-14" in name for name in unlabeled_cells)
+        targeted = named or (set() if hosted_macos_only else set(used))
         for pool, occupied_slots in used.items():
             # A run with no cells yet may materialise the pool's whole run-placeable room.
             reserve = _cap(POOLS[pool].slots, POOLS[pool].run_cap)

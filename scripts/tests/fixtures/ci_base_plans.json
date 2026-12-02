@@ -1538,8 +1538,7 @@
         "event": "pull_request",
         "path": "packages/dev-tools/package.json",
         "capacity": {
-          "pi-linux": 2,
-          "pi-macos": 2
+          "pi-linux": 2
         }
       },
       "plan": {
@@ -1631,8 +1630,7 @@
         "event": "push",
         "path": ".github/workflows/ci.yml",
         "capacity": {
-          "pi-linux": 10,
-          "pi-macos": 10
+          "pi-linux": 10
         }
       },
       "plan": {
@@ -1643,7 +1641,6 @@
           "guest": "",
           "reason": "",
           "run": true,
-          "runner": "pi-macos",
           "scenarios": true,
           "shards": [],
           "skipped_gates": ""
@@ -1672,7 +1669,7 @@
               "gates": "check-ts",
               "guest": "macos",
               "os": "macos-14",
-              "runner": "pi-macos",
+              "runner": "xcode-27",
               "shard": "subagents",
               "skipped_gates": "",
               "workspaces": "packages/subagents"
@@ -1681,7 +1678,7 @@
               "gates": "check-ts",
               "guest": "macos",
               "os": "macos-14",
-              "runner": "pi-macos",
+              "runner": "xcode-27",
               "shard": "computer-use",
               "skipped_gates": "",
               "workspaces": "packages/computer-use"
@@ -1690,7 +1687,7 @@
               "gates": "check-ts",
               "guest": "macos",
               "os": "macos-14",
-              "runner": "pi-macos",
+              "runner": "xcode-27",
               "shard": "ts",
               "skipped_gates": "",
               "workspaces": "packages/dev-tools packages/plan-mode packages/preset packages/resource-sampler packages/session-kit packages/subscription-router packages/todo tests/inprocess tests/lib"
@@ -1708,7 +1705,7 @@
               "gates": "check-integration",
               "guest": "macos",
               "os": "macos-14",
-              "runner": "pi-macos",
+              "runner": "xcode-27",
               "shard": "python",
               "skipped_gates": "",
               "workspaces": ""
@@ -1771,7 +1768,6 @@
           "guest": "",
           "reason": "",
           "run": true,
-          "runner": "pi-macos",
           "scenarios": true,
           "shards": [],
           "skipped_gates": ""
@@ -1805,8 +1801,7 @@
         "event": "pull_request",
         "path": "docs/guide.md",
         "capacity": {
-          "pi-linux": 10,
-          "pi-macos": 10
+          "pi-linux": 10
         }
       },
       "plan": {

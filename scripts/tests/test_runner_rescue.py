@@ -22,7 +22,7 @@ import runner_rescue
 NOW = 1_800_000_000.0
 FRESH = str(int(NOW) - 30)
 REPO = "o/r"
-STALE = {"pi-linux": "0", "pi-macos": ""}
+STALE = {"pi-linux": "0"}
 LATE = runner_rescue.MIN_QUEUED_S + 60
 
 
@@ -83,28 +83,28 @@ def run(
 @pytest.mark.parametrize(
     ("jobs", "beats", "picked"),
     [
-        ([job("queued", ["pi-macos"], LATE)], STALE, [1]),
+        ([job("queued", ["pi-linux"], LATE)], STALE, [1]),
         ([job("queued", ["self-hosted", "pi-linux"], LATE)], STALE, [1]),
-        ([job("queued", ["pi-macos"], LATE)], {"pi-macos": FRESH}, []),
-        ([job("queued", ["pi-macos"], LATE)], {"pi-macos": f"{FRESH}:2"}, []),
-        ([job("queued", ["pi-macos"], LATE)], {"pi-macos": f"{FRESH}:-3"}, []),
+        ([job("queued", ["pi-linux"], LATE)], {"pi-linux": FRESH}, []),
+        ([job("queued", ["pi-linux"], LATE)], {"pi-linux": f"{FRESH}:2"}, []),
+        ([job("queued", ["pi-linux"], LATE)], {"pi-linux": f"{FRESH}:-3"}, []),
         # A draining pool beats but starts nothing: its queued job is stranded despite the fresh beat.
-        ([job("queued", ["pi-macos"], LATE)], {"pi-macos": f"{FRESH}:drain"}, [1]),
-        ([job("queued", ["pi-macos"], 10)], STALE, []),
-        ([job("queued", ["pi-macos"], 300)], STALE, []),
-        ([job("queued", ["pi-macos"], 301)], STALE, [1]),
+        ([job("queued", ["pi-linux"], LATE)], {"pi-linux": f"{FRESH}:drain"}, [1]),
+        ([job("queued", ["pi-linux"], 10)], STALE, []),
+        ([job("queued", ["pi-linux"], 300)], STALE, []),
+        ([job("queued", ["pi-linux"], 301)], STALE, [1]),
         ([job("queued", ["pi-linux"], 600)], {"pi-linux": FRESH}, []),
         ([job("queued", ["pi-linux"], 601)], {"pi-linux": FRESH}, [1]),
-        ([job("queued", ["pi-macos"], 900)], {"pi-macos": FRESH}, [1]),
-        ([job("in_progress", ["pi-macos"], LATE)], STALE, []),
+        ([job("queued", ["pi-linux"], 900)], {"pi-linux": FRESH}, [1]),
+        ([job("in_progress", ["pi-linux"], LATE)], STALE, []),
         ([job("queued", ["ubuntu-24.04"], LATE)], STALE, []),
-        ([job("queued", ["pi-macos"], LATE), job("completed", ["xcode-27"], LATE)], STALE, [1]),
+        ([job("queued", ["pi-linux"], LATE), job("completed", ["ubuntu-24.04"], LATE)], STALE, [1]),
     ],
 )
 def test_stranded_runs_need_a_late_queued_job_on_an_eligible_pool(
     jobs: list[dict[str, Any]], beats: dict[str, str], picked: list[int]
 ) -> None:
-    """Dead pools use the five-minute window; live macOS pools use ten minutes."""
+    """Dead pools use the five-minute window; live pools use ten minutes."""
     assert runner_rescue.stranded_runs([run(1)], {1: jobs}, beats, NOW, REPO) == picked
 
 
@@ -116,7 +116,7 @@ def test_native_helper_run_is_rescued_only_once_its_other_jobs_are_unstarted(
     jobs = [
         job("completed", ["ubuntu-24.04"], LATE),
         job(windows, ["windows-2025"], LATE),
-        job("queued", ["pi-macos"], LATE),
+        job("queued", ["pi-linux"], LATE),
     ]
     assert runner_rescue.stranded_runs([run(1)], {1: jobs}, STALE, NOW, REPO) == picked
 
@@ -124,30 +124,30 @@ def test_native_helper_run_is_rescued_only_once_its_other_jobs_are_unstarted(
 @pytest.mark.parametrize(("age", "picked"), [(599, []), (600, []), (601, [1])])
 def test_live_macos_queue_age_threshold(age: int, picked: list[int]) -> None:
     """Live macOS queues spill to hosted only after ten minutes."""
-    jobs = [job("queued", ["pi-macos"], age)]
-    assert runner_rescue.stranded_runs([run(1)], {1: jobs}, {"pi-macos": FRESH}, NOW, REPO) == picked
+    jobs = [job("queued", ["pi-linux"], age)]
+    assert runner_rescue.stranded_runs([run(1)], {1: jobs}, {"pi-linux": FRESH}, NOW, REPO) == picked
 
 
 @pytest.mark.parametrize("status", ["in_progress", "waiting", "queued"])
 def test_rescue_preserves_running_but_can_replan_unstarted_siblings(status: str) -> None:
     """Pending dependencies do not prevent rescuing a run; running siblings do."""
-    jobs = [job("queued", ["pi-macos"], 900), job(status, ["ubuntu-24.04"], 900)]
+    jobs = [job("queued", ["pi-linux"], 900), job(status, ["ubuntu-24.04"], 900)]
     expected = [] if status == "in_progress" else [1]
     assert runner_rescue.stranded_runs([run(1)], {1: jobs}, STALE, NOW, REPO) == expected
 
 
 def test_started_job_and_incomplete_page_cannot_be_rescued() -> None:
     """A queued status with a start time, or a potentially truncated page, fails closed."""
-    started = job("queued", ["pi-macos"], 900) | {"runner_id": 7}
+    started = job("queued", ["pi-linux"], 900) | {"runner_id": 7}
     assert runner_rescue.stranded_runs([run(1)], {1: [started]}, STALE, NOW, REPO) == []
-    jobs = [job("queued", ["pi-macos"], 900)] * runner_rescue.PAGE_SIZE
+    jobs = [job("queued", ["pi-linux"], 900)] * runner_rescue.PAGE_SIZE
     assert runner_rescue.stranded_runs([run(1)], {1: jobs}, STALE, NOW, REPO) == []
 
 
 def test_pre_cancel_snapshot_refuses_a_newly_started_sibling(monkeypatch: pytest.MonkeyPatch) -> None:
     """A tick's queued snapshot cannot authorize cancellation after a sibling starts."""
     calls = 0
-    base_api = api([run(1)], [job("queued", ["pi-macos"], 900)])
+    base_api = api([run(1)], [job("queued", ["pi-linux"], 900)])
 
     def changing(*args: str, method: str = "GET") -> Any:
         """Start the cell between selection and the pre-cancel snapshot."""
@@ -155,7 +155,7 @@ def test_pre_cancel_snapshot_refuses_a_newly_started_sibling(monkeypatch: pytest
         if "/jobs?" in args[0]:
             calls += 1
             if calls > 1:
-                return {"jobs": [job("in_progress", ["pi-macos"], 900)]}
+                return {"jobs": [job("in_progress", ["pi-linux"], 900)]}
         return base_api(*args, method=method)
 
     monkeypatch.setattr(runner_rescue, "gh_api", changing)
@@ -293,10 +293,10 @@ def test_main_dry_run_reports_and_changes_nothing(monkeypatch: pytest.MonkeyPatc
     """`--dry-run` must not cancel or rerun anything."""
     seen: list[str] = []
     monkeypatch.setattr(
-        runner_rescue, "gh_api", api([run(1, 5000)], [job("queued", ["pi-macos"], 4000)], seen)
+        runner_rescue, "gh_api", api([run(1, 5000)], [job("queued", ["pi-linux"], 4000)], seen)
     )
     monkeypatch.setattr(runner_rescue.time, "time", lambda: NOW)
-    assert runner_rescue.main(["--repo", REPO, "--dry-run", "--pool-heartbeat", "pi-macos=0"]) == 0
+    assert runner_rescue.main(["--repo", REPO, "--dry-run", "--pool-heartbeat", "pi-linux=0"]) == 0
     assert not [c for c in seen if c.startswith("POST")]
 
 

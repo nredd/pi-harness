@@ -574,22 +574,16 @@ queued too long on a pool back to hosted. Policy, bounds and residuals live in t
 in [`ci.yml`](.github/workflows/ci.yml) and the header of [`runner-rescue.yml`](.github/workflows/runner-rescue.yml);
 there is no hard queue-time guarantee.
 
-The macOS `native-helper.yml` build can use `pi-macos` through shared admission, with `xcode-27`
-as the hosted fallback (only on attempt 1). It has not passed on the pool image; a started failure fails its
-check. Cron rescue reads every repo run: a stranded pool `build` is rescued only once all unfinished jobs of
-its run are unstarted (e.g. `windows-helper` finished), and the whole run is then cancelled and re-run.
+The self-hosted macOS pool is decommissioned. macOS CI and the native helper run on
+GitHub-hosted `xcode-27` on main pushes and manual dispatch only; PRs skip macOS.
+The installer stays hosted for its read-only token; publish stays hosted for OIDC and attestation.
 If `windows-helper` cannot bootstrap the pinned Python interpreter through `uv` (including when
 an earlier step fails and skips bootstrap), it attempts to upload only `build.txt` with
 `staging=BOOTSTRAP_FAILED`, `executable=NOT_BUILT`, and `fixture=NOT_REACHED`.
-The macOS `scripts` shard stays hosted (`HOSTED_ONLY_CELLS`), DEPARTING from the original issue scope, because
-core provenance verification in `make install-owned` needs `GH_TOKEN` and the pool has none. Follow-up: make
-that verification work without a token, then drop the denylist. The installer stays hosted for its read-only
-token; publish stays hosted for OIDC and attestation.
 
 | Label | Host | Isolation |
 | --- | --- | --- |
 | `pi-linux` | Linux VM host | One linked-clone VM per job, destroyed after the job. Per-VM PVE firewall drops every private net, so no LAN, no tailnet. 8 vCPU, 10 GiB, 50 min cap |
-| `pi-macos` | macOS arm64 host | One job at a time as the unprivileged hidden `ci` user. All `ci` processes killed and its home and `/tmp` files wiped before and after every job, runner restored from a root-owned golden copy. pf rules block `ci` from every private net. 50 min cap |
 
 
 All register repo-scoped with single-use JIT configs: a runner takes one job and its registration dies with it. No org or user level runners, no runner groups to misconfigure, nothing persistent to steal. The PAT that mints configs (`Administration: write`, `Actions: read`, this repo only) lives root-only (SYSTEM and Administrators on Windows) on the host, never inside a VM or the `ci` account.
@@ -608,12 +602,11 @@ All register repo-scoped with single-use JIT configs: a runner takes one job and
 - Fork PR: never reaches a runner unless the owner approves the run (see above). Even then it gets a throwaway VM / wiped user with public internet only
 - Same-repo PR or push: owner-authored, trusted like hosted, but still ephemeral
 - Compromised dependency in a job: can burn that one VM or the `ci` account, cannot reach the LAN, tailnet, the PAT, the owner's home or any credential, and leaves nothing for the next job
-- RESIDUAL on `pi-macos`: `ci` shares a kernel with the laptop, so a local privilege-escalation exploit would break out; loopback services stay reachable; DNS (port 53) to the resolvers stays open. A VM would be better but there is no disk for a macOS+Xcode image. Keep macOS patched
 - RESIDUAL on `pi-linux`: `runner` has passwordless sudo inside the throwaway VM (apt installs); link-local IPv6 is not dropped
 
 ### Smoke
 
-`runner-smoke.yml` is `workflow_dispatch` only. Each pool must show: runner name and arch, public internet reachable, and non-identifying private, shared-address and link-local targets blocked. These probes do not prove every address is blocked. Host-specific extra targets go in the repository variable `SMOKE_EXTRA_TARGETS` (space-separated `host:port`, appended to the neutral targets in both loops; the job prints a note when it is empty and fails on any entry that is not `host:port`) and the home directory to probe in `SMOKE_OWNER_HOME` (the macOS home probe is skipped with a note when unset and fails when the path is not a directory). Set both privately, never in the repository. `scripts/tests/test_private_probe_addresses.py` enforces this across every tracked file except `forks/`, lockfiles and generated build output (`dist/` and `*.map`). Any RFC1918, CGNAT (`100.64/10`) or link-local address, tailnet-style hostname (`*.ts.net`, `*.tailscale.net`) or ULA/link-local IPv6 address (also zero-padded octets and IPv4-mapped IPv6 forms), and any path rooted at a `Users` or `home` directory whose next segment is not `<user>`, `$USER` or `runner`, fails unless it is one of the neutral probe targets allowlisted in that test. Fixture files that carry synthetic values (e.g. made-up home names or private-range test addresses) are scanned too: their exact values are listed per file in `FIXTURE_VALUES`, and a stale entry fails the test.
+`runner-smoke.yml` is `workflow_dispatch` only. The Linux pool must show: runner name and arch, public internet reachable, and non-identifying private, shared-address and link-local targets blocked. These probes do not prove every address is blocked. Host-specific extra targets go in the repository variable `SMOKE_EXTRA_TARGETS` (space-separated `host:port`, appended to the neutral targets in the loop; the job prints a note when it is empty and fails on any entry that is not `host:port`). Set it privately, never in the repository. `scripts/tests/test_private_probe_addresses.py` enforces this across every tracked file except `forks/`, lockfiles and generated build output (`dist/` and `*.map`). Any RFC1918, CGNAT (`100.64/10`) or link-local address, tailnet-style hostname (`*.ts.net`, `*.tailscale.net`) or ULA/link-local IPv6 address (also zero-padded octets and IPv4-mapped IPv6 forms), and any path rooted at a `Users` or `home` directory whose next segment is not `<user>`, `$USER` or `runner`, fails unless it is one of the neutral probe targets allowlisted in that test. Fixture files that carry synthetic values (e.g. made-up home names or private-range test addresses) are scanned too: their exact values are listed per file in `FIXTURE_VALUES`, and a stale entry fails the test.
 
 ### Throttled synthetic PTY experiment
 
@@ -675,6 +668,5 @@ uv run --locked pytest scenarios/bench/test_throttled_pty.py --stack stacks/loca
 
 ### Remaining
 
-- `pi-macos` availability: a sleeping laptop leaves its jobs queued forever. `caffeinate -s` keeps it awake on AC; the rescue moves an idle-queued cell to hosted after five minutes on a stale pool, but not while a sibling job of the run is already running (it never cancels a started job)
 - Quiet benchmark runner (`bench`): `pi-linux` is a shared host, so it does NOT yet meet the [bench admission policy](.github/workflows/ci.yml)
 - Alerting: the daemon only logs to journald; nothing pages when it is down
