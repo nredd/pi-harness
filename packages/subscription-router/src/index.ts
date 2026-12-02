@@ -600,7 +600,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				reads.map(async (provider) => {
 					const revalidate = tracker.needsRevalidation(provider);
 					const snapshot = await usage.get(ctx, provider, { revalidate });
-					if (revalidate && usage.needsRevalidation?.(provider) === false) tracker.revalidate(snapshot);
+					if (revalidate && usage.peek(provider) === snapshot && usage.needsRevalidation?.(provider) === false)
+						tracker.revalidate(snapshot);
 				}),
 			);
 			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));

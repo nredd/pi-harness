@@ -872,6 +872,27 @@ describe("router usage RPC", () => {
 		expect(h.tracker.blocking(model)).toBeUndefined();
 	});
 
+	it("retains a diverged mark when the new reading is not the routing cache", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		h.fetch.mockImplementation(
+			async () =>
+				new Response(
+					JSON.stringify({
+						five_hour: { utilization: 100, resets_at: new Date(T0 + 10 * MINUTE).toISOString() },
+					}),
+				),
+		);
+		const model = { provider: "anthropic", id: "sonnet" };
+		await h.usage.get({} as never, model.provider);
+		h.tracker.record(model, h.usage.decisionFor(model));
+		h.setWall(T0 + MINUTE);
+		vi.setSystemTime(T0 + MINUTE);
+		vi.spyOn(h.usage, "peek").mockReturnValue(undefined);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		expect(h.tracker.blocking(model)).toBeDefined();
+	});
+
 	it("runs the admission RPC only after session context exists", async () => {
 		const profile: Profile = {
 			id: "default",
