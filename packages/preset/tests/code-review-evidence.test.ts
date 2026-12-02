@@ -516,15 +516,20 @@ test.each([
 	{ origin: "link", mode: "100755" },
 	{ origin: "regular", mode: "100755" },
 	{ origin: "executable", mode: "100644" },
+	{ origin: "dir/", mode: "100755" },
+	{ origin: "executable", mode: "100755", blob: "0".repeat(40) },
 ])("v4 binds snapshot mode and type for $origin", (replacement) => {
 	const { repo, git, run, anchor } = fixture();
 	commitFile(repo, git, "code", "base\n", "base");
 	writeFileSync(join(repo, "code"), "target");
 	writeFileSync(join(repo, "executable"), "target");
 	writeFileSync(join(repo, "regular"), "target");
+	mkdirSync(join(repo, "dir"));
+	writeFileSync(join(repo, "dir", "child"), "target");
+	chmodSync(join(repo, "dir", "child"), 0o755);
 	chmodSync(join(repo, "executable"), 0o755);
 	symlinkSync("target", join(repo, "link"));
-	git("add", "code", "executable", "regular", "link");
+	git("add", "code", "executable", "regular", "link", "dir");
 	git("commit", "-qm", "change");
 	// Review only code: other paths are unchanged from the review base.
 	const cleanBase = git("rev-parse", "HEAD");
@@ -665,6 +670,54 @@ test("v4 preserves ancestry, HEAD, and manifest hash guards", () => {
 	commitFile(repo, git, "other", "moved\n", "moved");
 	assert.match(run("verify", "--version", "4", receipt.directory, receipt.sha256).stderr, /HEAD moved/);
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
+test("v4 rejects duplicate snapshots and directory paths before bundle creation", () => {
+	const { repo, git, run, anchor, tasks } = fixture();
+	mkdirSync(join(repo, "dir"));
+	writeFileSync(join(repo, "dir", "child"), "child\n");
+	const base = commitFile(repo, git, "code", "base\n", "base");
+	commitFile(repo, git, "code", "changed\n", "change");
+	const duplicate = run(
+		"prepare",
+		"--version",
+		"4",
+		"--snapshot",
+		"Spec:code",
+		"--snapshot",
+		"critic:code",
+		repo,
+		base,
+		anchor,
+	);
+	assert.match(duplicate.stderr, /duplicate snapshot/);
+	for (const path of ["dir", "dir/"])
+		assert.match(
+			run("prepare", "--version", "4", "--snapshot", path, repo, base, anchor).stderr,
+			/unsupported snapshot/,
+		);
+	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
+});
+
+test("v4 cap diagnostics group changed paths and show group and path page counts", () => {
+	const { repo, git, run, anchor, tasks } = fixture();
+	for (const dir of ["packages/alpha", "packages/beta", "scripts"]) mkdirSync(join(repo, dir), { recursive: true });
+	for (const path of ["packages/alpha/a", "packages/alpha/b", "packages/beta/c", "scripts/d"])
+		writeFileSync(join(repo, path), "base\n");
+	git("add", ".");
+	git("commit", "-qm", "base");
+	const base = git("rev-parse", "HEAD");
+	for (const path of ["packages/alpha/a", "packages/alpha/b", "packages/beta/c", "scripts/d"])
+		writeFileSync(join(repo, path), "changed\n");
+	git("add", ".");
+	git("commit", "-qm", "change");
+	const result = run("prepare", "--version", "4", "--max-pages", "1", repo, base, anchor);
+	assert.match(result.stderr, /packages\/alpha: 2 pages/);
+	assert.match(result.stderr, /packages\/beta: 1 pages/);
+	assert.match(result.stderr, /scripts: 1 pages/);
+	assert.match(result.stderr, /packages\/alpha\/a.*1 pages/);
+	assert.match(result.stderr, /Suggested splits by path group: packages\/alpha, packages\/beta, scripts/);
+	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
 });
 
 test("v4 refuses over-cap artifacts before creating a bundle", () => {

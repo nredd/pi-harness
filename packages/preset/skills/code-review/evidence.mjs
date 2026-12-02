@@ -123,6 +123,30 @@ function cleanup(anchor, directory, receipt) {
 
 const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
 
+function contextDiff(repo, base, head, lines, path) {
+	return git(
+		repo,
+		"diff",
+		...diffFlags,
+		"--no-color",
+		"--full-index",
+		"--binary",
+		"--find-renames",
+		`-U${lines}`,
+		base,
+		head,
+		"--",
+		...(path === undefined ? [] : [path]),
+	);
+}
+
+function snapshotObject(repo, head, path, error) {
+	const record = decoder.decode(git(repo, "ls-tree", "-z", head, "--", path));
+	const match = /^(100(?:644|755)) blob ([0-9a-f]{40}|[0-9a-f]{64})\t([^\0]+)\0$/.exec(record);
+	if (!match || match[3] !== path) fail(`${error}: ${path}`);
+	return { mode: match[1], blob: match[2], bytes: git(repo, "cat-file", "blob", match[2]) };
+}
+
 function rangeArtifacts(repo, reviewBase, mergeBase, head) {
 	return [
 		[
@@ -220,21 +244,10 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 	}
 	if (options.version === 4) {
 		artifacts[0].push(["Standards", "Spec"]);
-		const context = git(
-			root,
-			"diff",
-			...diffFlags,
-			"--no-color",
-			"--full-index",
-			"--binary",
-			"--find-renames",
-			`-U${options.contextLines}`,
-			mergeBase,
-			head,
-			"--",
-		);
+		const context = contextDiff(root, mergeBase, head, options.contextLines);
 		artifacts.push(["context", `${mergeBase}..${head}`, context, ["critic"]]);
 		artifacts.push(inventoryArtifact(root, mergeBase, head));
+		const snapshotPaths = new Set();
 		for (const snapshot of options.snapshots) {
 			const colon = snapshot.indexOf(":");
 			const selection = colon < 0 ? "" : snapshot.slice(0, colon);
@@ -247,9 +260,10 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 				!audience.every((axis, i) => axes.includes(axis) && audience.indexOf(axis) === i)
 			)
 				fail("invalid snapshot");
-			const entry = decoder.decode(git(root, "ls-tree", "-z", head, "--", path));
-			if (!/^100(644|755) blob /.test(entry)) fail(`unsupported snapshot: ${path}`);
-			artifacts.push(["head-file", path, git(root, "show", `${head}:${path}`), audience, entry.slice(0, 6)]);
+			if (snapshotPaths.has(path)) fail(`duplicate snapshot: ${path}`);
+			snapshotPaths.add(path);
+			const object = snapshotObject(root, head, path, "unsupported snapshot");
+			artifacts.push(["head-file", path, object.bytes, audience, object.mode, object.blob]);
 		}
 	} else artifacts.push(...headArtifacts(root, mergeBase, head));
 	for (const source of sources) {
@@ -272,12 +286,12 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 		artifacts.push([kind, path, readFileSync(path), audience]);
 	}
 	// Validate before creating anything, including oversized and non-UTF-8 inputs.
-	const decoded = artifacts.map(([kind, origin, bytes, audience = axes, mode]) => ({
+	const decoded = artifacts.map(([kind, origin, bytes, audience = axes, mode, blob]) => ({
 		kind,
 		origin,
 		bytes,
 		audience,
-		...(mode === undefined ? {} : { mode }),
+		...(mode === undefined ? {} : { mode, blob }),
 		content: text(bytes),
 	}));
 	let requiredCounts;
@@ -301,29 +315,23 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 				.map((entry) => `${entry.kind} ${entry.origin}: ${countPages(entry.content)} pages`)
 				.join("\n");
 			const paths = JSON.parse(decoded.find((entry) => entry.kind === "inventory").content).map((entry) => entry.path);
-			const pathDetails = paths
-				.map((path) => {
-					const patch = text(
-						git(
-							root,
-							"diff",
-							...diffFlags,
-							"--no-color",
-							"--full-index",
-							"--binary",
-							"--no-renames",
-							`-U${options.contextLines}`,
-							mergeBase,
-							head,
-							"--",
-							path,
-						),
-					);
-					return `${JSON.stringify(path)}: ${countPages(patch)} pages`;
-				})
+			const groups = new Map();
+			for (const path of paths) {
+				const parts = path.split("/");
+				const group = parts[0] === "packages" && parts.length > 2 ? parts.slice(0, 2).join("/") : parts[0];
+				const pages = countPages(text(contextDiff(root, mergeBase, head, options.contextLines, path)));
+				const entries = groups.get(group) ?? [];
+				entries.push({ path, pages });
+				groups.set(group, entries);
+			}
+			const groupDetails = [...groups]
+				.map(
+					([group, entries]) =>
+						`${group}: ${entries.reduce((sum, entry) => sum + entry.pages, 0)} pages (sum of per-path estimates)\n${entries.map(({ path, pages }) => `  ${JSON.stringify(path)}: ${pages} pages`).join("\n")}`,
+				)
 				.join("\n");
 			fail(
-				`page cap ${options.maxPages} exceeded: ${JSON.stringify(requiredCounts)}\n${details}\nPer-path context:\n${pathDetails}\nSuggested splits by path group: ${paths.join(", ")}`,
+				`page cap ${options.maxPages} exceeded: ${JSON.stringify(requiredCounts)}\n${details}\nPer-group and per-path context:\n${groupDetails}\nSuggested splits by path group: ${[...groups.keys()].join(", ")}`,
 			);
 		}
 	}
@@ -408,7 +416,7 @@ function writeBundle(directory, metadata, artifacts) {
 			kind: artifact.kind,
 			origin: artifact.origin,
 			audience: artifact.audience,
-			...(artifact.mode === undefined ? {} : { mode: artifact.mode }),
+			...(artifact.mode === undefined ? {} : { mode: artifact.mode, blob: artifact.blob }),
 			bytes: artifact.bytes.length,
 			sha256: hash(artifact.bytes),
 			pages,
@@ -620,19 +628,7 @@ function verify(directory, expected, version = formatVersion) {
 			[
 				"context",
 				`${manifest.mergeBase}..${manifest.head}`,
-				git(
-					manifest.repo,
-					"diff",
-					...diffFlags,
-					"--no-color",
-					"--full-index",
-					"--binary",
-					"--find-renames",
-					`-U${manifest.contextLines}`,
-					manifest.mergeBase,
-					manifest.head,
-					"--",
-				),
+				contextDiff(manifest.repo, manifest.mergeBase, manifest.head, manifest.contextLines),
 			],
 			inventoryArtifact(manifest.repo, manifest.mergeBase, manifest.head),
 		];
@@ -648,21 +644,13 @@ function verify(directory, expected, version = formatVersion) {
 		}
 	}
 	const snapshots = entries.filter((entry) => entry.kind === "head-file");
-	if (version === 4) {
-		for (const snapshot of snapshots) {
-			const object = decoder.decode(git(manifest.repo, "ls-tree", "-z", manifest.head, "--", snapshot.origin));
-			if (!/^100(644|755) blob /.test(object) || snapshot.mode !== object.slice(0, 6)) {
-				fail(`invalid head-file mode: ${snapshot.origin}`);
-			}
-		}
-	}
 	const expectedSnapshots =
 		version === 4
-			? snapshots.map((entry) => [
-					"head-file",
-					entry.origin,
-					git(manifest.repo, "show", `${manifest.head}:${entry.origin}`),
-				])
+			? snapshots.map((entry) => {
+					const object = snapshotObject(manifest.repo, manifest.head, entry.origin, "invalid head-file mode");
+					if (entry.mode !== object.mode || entry.blob !== object.blob) fail(`invalid head-file mode: ${entry.origin}`);
+					return ["head-file", entry.origin, object.bytes];
+				})
 			: headArtifacts(manifest.repo, manifest.mergeBase, manifest.head);
 	if (snapshots.length !== expectedSnapshots.length) fail("invalid head-file inventory");
 	for (const [, origin, bytes] of expectedSnapshots) {
@@ -938,7 +926,7 @@ function main(argv) {
 		cleanup(args[0], args[1], args[2]);
 	} else {
 		fail(
-			"usage: evidence.mjs prepare [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify DIRECTORY MANIFEST_SHA256 | reconcile [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
+			"usage: evidence.mjs prepare [--version 4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
 		);
 	}
 }
