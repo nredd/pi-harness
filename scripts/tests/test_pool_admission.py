@@ -75,21 +75,14 @@ def fake_api(
         list[str]: Paths read, in order.
     """
     runs, jobs = census(1)
-    native_runs, native_jobs = census(2)
-    native_runs = native_runs[1:]
-    native_jobs = {2: [{"name": "route native helper", "status": "in_progress", "labels": []}]}
     calls: list[str] = []
 
     def read(path: str) -> dict[str, Any]:
         calls.append(path)
         if "/attempts/" in path:
             return {"total_count": 100 if full == "previous" else 1, "jobs": previous or []}
-        if "/runs/2/jobs?" in path:
-            return {"total_count": 100 if full == "native-jobs" else 1, "jobs": native_jobs[2]}
         if "/jobs?" in path:
             return {"total_count": 100 if full == "jobs" else 1, "jobs": jobs[1]}
-        if "/workflows/native-helper.yml/" in path:
-            return {"total_count": 100 if full == "native-runs" else 1, "workflow_runs": native_runs}
         return {"total_count": 100 if full == "runs" else 1, "workflow_runs": runs}
 
     monkeypatch.setattr(runner_pools, "gh_read", read)
@@ -244,11 +237,20 @@ def test_a_newer_run_that_finished_classify_reserves_before_an_older_rerun() -> 
     assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 1, REPO) == {"pi-linux": 1}
 
 
-def test_unlabeled_macos_cells_do_not_reserve_linux_capacity() -> None:
-    """An older run whose only pending cells target hosted macOS leaves Linux capacity free."""
+@pytest.mark.parametrize(
+    ("names", "remaining"),
+    [
+        (["owned shard (macos-14, ts)"], 2),
+        (["contracts (macos-14)", "stack (macos-14, local)"], 2),
+        (["owned shard (macos-14, ts)", "owned shard (ubuntu-24.04, ts)"], 0),
+        (["owned shard (unknown, ts)"], 0),
+    ],
+)
+def test_unlabeled_cells_reserve_only_relevant_capacity(names: list[str], remaining: int) -> None:
+    """Hosted-only cells leave Linux free; mixed and unknown targets still fail closed."""
     runs, jobs = census(2)
-    jobs[1] = [{"name": "owned shard (macos-14, ts)", "status": "queued", "labels": []}]
-    assert runner_pools.admit_capacity({"pi-linux": 2}, runs, jobs, 2, REPO) == {"pi-linux": 2}
+    jobs[1] = [{"name": name, "status": "queued", "labels": []} for name in names]
+    assert runner_pools.admit_capacity({"pi-linux": 2}, runs, jobs, 2, REPO) == {"pi-linux": remaining}
 
 
 def test_own_hosted_siblings_do_not_block_a_live_pool_rescue() -> None:

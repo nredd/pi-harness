@@ -54,7 +54,7 @@ class Pool:
         queue_depth (int): Cells beyond its free slots a run may queue on the pool. Zero (every pool today)
             keeps it strict: a busy pool overflows to hosted immediately.
         run_cap (int): Most cells one run may take, 0 for no cap. The rest of the run's heavy cells stay on
-            the hosted runner, so both pools work on the same run.
+            the hosted runner, so the pool and hosted runners work on the same run.
     """
 
     label: str
@@ -91,7 +91,7 @@ BEAT = re.compile(r"(?P<epoch>[0-9]+)(?::(?P<free>-?[0-9]+|drain))?", re.ASCII)
 
 
 def _routable(key: CellKey) -> bool:
-    """Return whether a cell may ever go to a pool: listed, long enough and not hosted-only."""
+    """Return whether a cell may ever go to a pool: listed and long enough."""
     return CELL_SECONDS.get(key, 0) >= MIN_HEAVY_S
 
 
@@ -99,7 +99,7 @@ def cell_pool(name: str) -> str | None:
     """Return the pool a CI job can run on, from its check name.
 
     Parameters:
-        name (str): A job name such as `owned shard (macos-14, ts)` or `contracts (macos-14)`.
+        name (str): A job name such as `owned shard (ubuntu-24.04, ts)`.
 
     Returns:
         str | None: The pool for a listed cell at least `MIN_HEAVY_S` long, else None (never migrate an
