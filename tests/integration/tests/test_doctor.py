@@ -94,6 +94,17 @@ def test_tier_runtime_overlay_and_local_package(tmp_path: Path) -> None:
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "fail"
 
 
+@pytest.mark.parametrize("source", ["dev/subagents", "./dev/subagents", "../outside", "absolute"])
+def test_tier_runtime_relative_and_absolute_paths(tmp_path: Path, source: str) -> None:
+    """Bare and explicit relative paths and absolute local package paths resolve."""
+    agent = tmp_path / "agent"
+    package = tmp_path / "outside" if source == "../outside" else agent / "dev/subagents"
+    write_json(package / "package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"})
+    write_json(agent / "settings.json", {"packages": [str(package) if source == "absolute" else source]})
+    write_json(agent / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    assert _statuses(run_doctor(agent))["tier-runtime"] == "pass"
+
+
 def test_tier_runtime_accepts_unpinned_npm_entry(tmp_path: Path) -> None:
     """Runtime detection uses the installed manifest even for an unpinned npm entry."""
     write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents"]})
@@ -182,6 +193,24 @@ def test_bad_package_manifests_fail(tmp_path: Path) -> None:
         assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
 
 
+@pytest.mark.parametrize("encoding", ["nan", "infinity", "utf16", "bom"])
+def test_manifest_requires_strict_utf8_json(tmp_path: Path, encoding: str) -> None:
+    """JSON constants, UTF-16 and a UTF-8 BOM cannot pass package manifest parsing."""
+    write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents@1.0.0"]})
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    manifest = npm_root(tmp_path) / "@nredd/pi-subagents/package.json"
+    manifest.parent.mkdir(parents=True)
+    doc = '{"name":"@nredd/pi-subagents","version":"0.22.0-nredd.10","extra":NaN}'
+    data = {
+        "nan": doc.encode(),
+        "infinity": doc.replace("NaN", "Infinity").encode(),
+        "utf16": doc.replace("NaN", "1").encode("utf-16"),
+        "bom": b"\xef\xbb\xbf" + doc.replace("NaN", "1").encode(),
+    }[encoding]
+    manifest.write_bytes(data)
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
 def test_symlinked_manifest_and_directory_fd_cleanup(tmp_path: Path) -> None:
     """Regular symlink targets pass; a directory manifest cannot leak descriptors."""
     local = tmp_path / "dev"
@@ -242,13 +271,13 @@ def test_strict_requires_referenced_runtime_verification(
     assert _statuses(run_doctor(tmp_path, strict=True))["tier-runtime"] == "skip"
 
 
-def test_frontmatter_tier_requires_runtime(tmp_path: Path) -> None:
-    """An agent frontmatter tier also requires a compatible subagents runtime."""
+def test_frontmatter_only_tier_skips_runtime(tmp_path: Path) -> None:
+    """Only effective agentModels trigger the runtime check."""
     write_json(tmp_path / "settings.json", {"packages": []})
     agents = tmp_path / "agents"
     agents.mkdir()
     (agents / "worker.md").write_text("---\nmodel: '@fast'\n---\n", encoding="utf-8")
-    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "skip"
 
 
 def test_bad_settings_path_returns_failure(tmp_path: Path) -> None:

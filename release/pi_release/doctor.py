@@ -78,6 +78,7 @@ TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
 MANIFEST_MAX_BYTES = 1024 * 1024
+PACKAGE_SOURCE_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
 
 
 class _Finding(Exception):
@@ -648,6 +649,15 @@ def check_model_tiers(
     return CheckResult(MODEL_TIERS, "pass", "all configured model tiers are valid", verified)
 
 
+def _reject_json_constant(value: str) -> None:
+    """Reject nonstandard JSON numeric constants in package manifests.
+
+    Raises:
+        ValueError: always, because `value` is a nonstandard constant.
+    """
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
 def _read_package_manifest(path: Path) -> dict[str, Any]:
     """Read a bounded regular package manifest without blocking on FIFOs.
 
@@ -669,7 +679,7 @@ def _read_package_manifest(path: Path) -> dict[str, Any]:
         finally:
             os.close(fd)
         _require(len(content) <= MANIFEST_MAX_BYTES, "subagents package manifest unavailable")
-        parsed = json.loads(content)
+        parsed = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
         _require(isinstance(parsed, dict), "subagents package manifest unavailable")
         return parsed
     except (OSError, ValueError, RecursionError) as exc:
@@ -679,7 +689,7 @@ def _read_package_manifest(path: Path) -> dict[str, Any]:
 def check_tier_runtime(
     agent_dir: Path, settings: Mapping[str, Any], overlay_path: Path | None = None
 ) -> CheckResult:
-    """Check the installed subagents release when agent models or frontmatter reference tiers.
+    """Check the installed subagents release when effective agent models reference tiers.
 
     Parameters:
         agent_dir (Path): Pi agent directory.
@@ -692,7 +702,7 @@ def check_tier_runtime(
     try:
         _, effective = _effective_subagents(agent_dir, overlay_path)
         models = effective.get("agentModels", {})
-        if not _requested_tiers(agent_dir, models):
+        if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
             return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
         packages = settings.get("packages", [])
         _require(isinstance(packages, list), "`packages` must be an array")
@@ -706,7 +716,7 @@ def check_tier_runtime(
             ):
                 manifest = _read_package_manifest(npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json")
                 _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
-            elif source.startswith(("/", "./", "../", "~/")):
+            elif not PACKAGE_SOURCE_SCHEME.match(source):
                 path = Path(source).expanduser()
                 if not path.is_absolute():
                     path = agent_dir / path
@@ -756,7 +766,7 @@ def run_doctor(
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
-            `tier-runtime` is required only when agent models or agent frontmatter reference a tier;
+            `tier-runtime` is required only when effective agent models reference a tier;
             a skip remains legal.
             Nothing else is guaranteed: `router-startup` stays conditional.
 
@@ -838,7 +848,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "--strict",
         action="store_true",
         help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
-        "owned package, subagents.json or tier); require tier-runtime for agent model or frontmatter tiers",
+        "owned package, subagents.json or tier); require tier-runtime for agent model tiers",
     )
     args = parser.parse_args(argv)
 
