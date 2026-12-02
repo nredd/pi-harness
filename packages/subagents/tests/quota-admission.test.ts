@@ -760,10 +760,7 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 			fake.advance(1);
 			await vi.advanceTimersByTimeAsync(0);
 			expect(requests).toEqual([expect.objectContaining({ refresh: true })]);
-			// The wall clock never moved, so the saved target (1m ahead) is still a floor for the revalidation.
-			expect(manager.spawn).not.toHaveBeenCalled();
-			fake.advance(60_000);
-			await vi.advanceTimersByTimeAsync(0);
+			// A spent live wait has no wall floor: the admit starts it even though the wall target is 1m ahead.
 			expect(manager.spawn).toHaveBeenCalledTimes(1);
 			local.stop();
 		});
@@ -904,6 +901,106 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
 		expect(manager.spawn).toHaveBeenCalledTimes(1);
 		expect(scheduled.filter((e) => e.type === "error")).toEqual([]);
+	});
+
+	it("does not let a wall rollback stretch a live park re-enabled after its wait was spent", async () => {
+		const bus = start(() => ({ ok: true }));
+		const job = scheduler.addJob(
+			{
+				name: "spent",
+				description: "spent",
+				schedule: new Date(Date.now() + 5 * 60_000).toISOString(),
+				subagent_type: "general-purpose",
+				prompt: "go",
+				quotaParked: true,
+			},
+			{ kind: "wait", waitMs: 5 * 60_000 },
+		);
+		await vi.advanceTimersByTimeAsync(60_000);
+		scheduler.updateJob(job.id, { enabled: false });
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		vi.setSystemTime(Date.now() - 6 * 3_600_000);
+		scheduler.updateJob(job.id, { enabled: true });
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a live park's remaining wait across a same-process re-bind, whatever the wall clock does", async () => {
+		start(() => ({ ok: true }));
+		scheduler.addJob(
+			{
+				name: "rebound",
+				description: "rebound",
+				schedule: new Date(Date.now() + 10 * 60_000).toISOString(),
+				subagent_type: "general-purpose",
+				prompt: "go",
+				quotaParked: true,
+			},
+			{ kind: "wait", waitMs: 10 * 60_000 },
+		);
+		await vi.advanceTimersByTimeAsync(2 * 60_000);
+		scheduler.stop();
+		vi.setSystemTime(Date.now() - 6 * 3_600_000);
+		const bus = start(() => ({ ok: true }));
+		await vi.advanceTimersByTimeAsync(8 * 60_000 - 1);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(1);
+		expect(bus.requests).toEqual([expect.not.objectContaining({ refresh: true })]);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("re-admits without a wall floor when a live park's wait ran out across a same-process re-bind", async () => {
+		start(() => ({ ok: true }));
+		scheduler.addJob(
+			{
+				name: "rebound-spent",
+				description: "rebound-spent",
+				schedule: new Date(Date.now() + 5 * 60_000).toISOString(),
+				subagent_type: "general-purpose",
+				prompt: "go",
+				quotaParked: true,
+			},
+			{ kind: "wait", waitMs: 5 * 60_000 },
+		);
+		await vi.advanceTimersByTimeAsync(60_000);
+		scheduler.stop();
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		vi.setSystemTime(Date.now() - 6 * 3_600_000);
+		const bus = start(() => ({ ok: true }));
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("leaves a restored park enabled and idle when the scheduler stops inside the refresh window", async () => {
+		savedPark("p", 3_600_000);
+		start(() => "silent");
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + 1);
+		scheduler.stop();
+		expect(store.get("p")).toMatchObject({ enabled: true, quotaParked: true });
+		expect(store.get("p")?.lastStatus).toBeUndefined();
+		expect(store.get("p")?.runOwner).toBeUndefined();
+		// The next session arms it again and still waits for the saved target.
+		const bus = start(() => ({ ok: true }));
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
+
+	it("keeps an edited restored park armed, and a disabled one disabled, when they change inside the refresh window", async () => {
+		savedPark("edit", 3_600_000);
+		savedPark("off", 3_600_000);
+		start(() => "silent");
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + 1);
+		scheduler.updateJob("edit", { description: "renamed" });
+		scheduler.updateJob("off", { enabled: false });
+		expect(store.get("edit")).toMatchObject({ enabled: true, quotaParked: true });
+		expect(store.get("off")?.enabled).toBe(false);
+		expect(store.get("off")?.lastStatus).toBeUndefined();
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + ADMIT_REFRESH_TIMEOUT_MS);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		expect(store.get("edit")?.enabled).toBe(true);
 	});
 
 	it("keeps a saved future tier park waiting for its target after restart, revalidating with refresh: true", async () => {

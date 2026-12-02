@@ -78,14 +78,14 @@ are referenced or unreferenced. The default clock does not add or remove `unref(
 must be deferred, not invoked synchronously by `setTimeout` / `setInterval`.
 
 The clock controls relative schedule parsing, ISO validation, one-shot/interval dispatch, quota
-re-parking, the Agent admission timeout, manager retention and lifecycle timestamps, model-call
+re-parking, the admission timeouts (Agent dispatch and scheduled re-admission, including the 25s `refresh` wait), manager retention and lifecycle timestamps, model-call
 activity/stall ages, UI repaint tickers and the 200ms idle completion hold, and cron dispatch. Croner still owns cron
 validation and next-run calculation; the scheduler arms each tick with the clock so every fire claims the tick it was armed for.
 `SubagentScheduler` also accepts `{ clock }` directly, and `CompletionOutbox` accepts it as its third
 constructor argument. Static `detectSchedule(s, now?)` and `parseRelativeTime(s, now?)` accept epoch
 milliseconds; omitted `now` uses `Date.now()`.
 
-This is not a whole-extension virtual clock: scheduled re-admission's RPC timeout, group-join
+This is not a whole-extension virtual clock: group-join
 holds, workflow execution timers, child-shutdown watchdogs, detached-spool filenames, core scrollbar
 auto-hide and schedule-store lock retries retain native time. Queued result waits use the manager's
 start gate when present; legacy queued resumes retain the clock-driven fallback.
@@ -193,7 +193,10 @@ With a subscription router installed (e.g. [pi-subscription-router](https://gith
 
 - Admitted, or no router answers within 100ms: a fresh dispatch starts as usual (admission fails open for fresh dispatches only; the restart revalidation of a saved park below deliberately does not, and waits up to 25s for a `refresh: true` reply)
 - Refused, background, reset known with positive wait, `wait` not `false`, scheduling on: the dispatch is parked as a one-shot scheduled job a minute after the reset, persisted like any schedule. Its live timer counts the router's relative `waitMs` (falling back to `resetAt - now` for older routers, plus the minute) against elapsed time, using the clock's `monotonicNow()` when it has one, so a wall-clock rollback while the session stays open cannot extend the wait. Editing, or disabling and re-enabling, a live park carries the wait it has left; a new schedule is the owner's new target. When it fires it asks again and re-parks at the new reset while still blocked; if the refusal can no longer park (`wait: false`, no reset, or a reset already past) the job is not started and ends with `lastStatus: "error"` and an error event. Only an explicit admission, or no router answering, starts it
-- Restart: a saved park's wall-clock timestamp is not trusted to shorten OR lengthen the wait. 10s after the session starts (router warm-up) each saved park asks with `refresh: true`. A fresh refusal re-parks from the router's `waitMs`. Anything else (admit, router error, garbage, silence) cannot prove fresh quota evidence (inferred blocks are memory-only and a failed provider read fails open), so while the saved target is still ahead the job waits for that target instead of starting, re-arming for the time left. This covers every restored park, including one whose model no longer resolves (it is never asked, so it waits for the saved target). A saved target already past starts on admission. A park re-enabled or edited after its target or carried wait expired is re-admitted after the same 10s with `refresh: true`, never errored and never started unasked. Limit: with no fresh refusal, a wall clock set back across the restart delays the start by that amount at most, never starts it early
+- Restart: a saved park's wall-clock timestamp is never trusted to shorten OR lengthen the wait. 10s after the session starts (router warm-up) each saved park, whether or not its model still resolves, asks with `refresh: true`. A fresh refusal re-parks from the router's `waitMs`
+- Restart, anything else (admit, router error, garbage, silence, or a model-less park that is never asked): no proof of fresh quota (inferred blocks are memory-only, a failed provider read fails open), so while the saved target is still ahead the job waits for it, re-arming for the time left. A target already past starts on admission. Limit: with no fresh refusal, a wall clock set back across a genuine restart (a new process or extension instance, e.g. `/reload`) delays the start by that amount, never starts it early
+- Same process (live wait, session re-bind, edit, disable/enable): the remaining wait is kept against elapsed time and a rollback cannot extend it. A wait that ran out is re-admitted after 10s with `refresh: true`, never errored and never started unasked; there an admit starts the job with no wall-clock floor
+- A restart revalidation is cancellable: stopping the scheduler (session switch, quit) or editing the job inside the 25s refresh window leaves it enabled and idle for the next session, and a disable stays disabled
 - Refused otherwise (foreground, `inherit_context`, scheduling off, unknown/past reset, or `wait: false`): the call fails with the reset time and no agent starts
 
 Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child.

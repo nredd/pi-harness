@@ -301,7 +301,7 @@ describe("scheduler branches", () => {
 		f.reply({ success: true, data: { ok: false, resetAt: f.clock.now() + 3_600_000 } });
 		await flush();
 		expect(f.store.get(job.id)).toBeUndefined();
-		expect(f.events.map((e) => e.type)).toEqual(["added", "updated", "removed"]);
+		expect(f.events.map((e) => e.type)).toEqual(["added", "removed"]);
 		expect(f.clock.pending).toBe(0);
 		expect(f.spawn).not.toHaveBeenCalled();
 	});
