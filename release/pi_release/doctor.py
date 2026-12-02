@@ -1,12 +1,13 @@
 """Read-only harness health checks for an installed Pi agent directory.
 
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
-verified promoted stack snapshot, `@nredd/pi-subagents` model-tier validation, and
+verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
 `@nredd/pi-subscription-router` config and startup-order checks) without touching credentials,
-network resources, or dotfiles-specific state.
+network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1505
+- https://github.com/nredd/pi-harness/issues/1519
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import json
 import os
 import re
+import stat
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -69,6 +71,18 @@ MODEL_TIERS = "model-tiers"
 STRICT_REQUIRED_CHECKS = frozenset({SETTINGS_KEYS, OWNED_INTEGRITY, MODEL_TIERS})
 INVALID_ROUTER_CONFIG = "routed model tier is unavailable: invalid router config"
 
+# Tiers first shipped in @nredd/pi-subagents 0.22.0-nredd.10.
+TIER_RUNTIME_FLOOR = 10
+TIER_RUNTIME_LINE = "0.22.0-nredd"
+TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0-9]*)$", re.ASCII)
+TIER_RUNTIME = "tier-runtime"
+SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
+MANIFEST_MAX_BYTES = 1024 * 1024
+PACKAGE_SOURCE_SCHEME = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
+    re.IGNORECASE,
+)
+
 
 class _Finding(Exception):
     """Internal fail-closed check failure converted into a `CheckResult`."""
@@ -115,7 +129,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except UnicodeDecodeError as exc:
         raise _Finding(f"cannot read {label}") from exc
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise _Finding(f"cannot read {label}: {exc}") from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
     return parsed
@@ -562,6 +576,36 @@ def _validate_tiers(
     return has_static
 
 
+def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Read and validate the base and effective subagents configuration.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        overlay_path (Path | None): optional overlay file.
+
+    Returns:
+        tuple[dict[str, Any], dict[str, Any]]: base and effective configurations.
+
+    Raises:
+        _Finding: an explicit overlay is not a regular file or configuration is invalid.
+    """
+    if overlay_path is not None and not overlay_path.is_file():
+        raise _Finding("explicit overlay is missing or not a regular file")
+    path = agent_dir / "subagents.json"
+    base = _read_json_object(path, "subagents.json") if path.is_file() else {}
+    effective = base
+    if overlay_path is not None:
+        overlay = _read_json_object(overlay_path, "subagents overlay")
+        subagents = overlay.get("subagents", {})
+        _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
+        effective = base | subagents
+    _require(
+        isinstance(effective.get("agentModels", {}), dict),
+        "`modelTiers` and `agentModels` must be objects",
+    )
+    return base, effective
+
+
 def check_model_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
@@ -581,24 +625,13 @@ def check_model_tiers(
     """
     subagents_path = agent_dir / "subagents.json"
     has_subagents = subagents_path.is_file()
-    has_overlay = overlay_path is not None and overlay_path.is_file()
-    if overlay_path is not None and not has_overlay:
-        return CheckResult(MODEL_TIERS, "fail", "explicit overlay is missing or not a regular file")
+    has_overlay = overlay_path is not None
     try:
-        base = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
+        base, effective = _effective_subagents(agent_dir, overlay_path)
         file_tiers = base.get("modelTiers", {})
-        effective = base
-        if has_overlay and overlay_path is not None:
-            overlay_doc = _read_json_object(overlay_path, "subagents overlay")
-            subagents_overlay = overlay_doc.get("subagents", {})
-            _require(isinstance(subagents_overlay, dict), "overlay `subagents` section must be an object")
-            effective = effective | subagents_overlay
         tiers = effective.get("modelTiers", {})
         models = effective.get("agentModels", {})
-        _require(
-            isinstance(tiers, dict) and isinstance(models, dict),
-            "`modelTiers` and `agentModels` must be objects",
-        )
+        _require(isinstance(tiers, dict), "`modelTiers` and `agentModels` must be objects")
         requested = _requested_tiers(agent_dir, models)
         if not has_subagents and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
@@ -617,6 +650,103 @@ def check_model_tiers(
             verified,
         )
     return CheckResult(MODEL_TIERS, "pass", "all configured model tiers are valid", verified)
+
+
+def _reject_json_constant(value: str) -> None:
+    """Reject nonstandard JSON numeric constants in package manifests.
+
+    Raises:
+        ValueError: always, because `value` is a nonstandard constant.
+    """
+    raise ValueError(f"invalid JSON constant: {value}")
+
+
+def _read_package_manifest(path: Path) -> dict[str, Any]:
+    """Read a bounded regular package manifest without blocking on FIFOs.
+
+    Parameters:
+        path (Path): package manifest path, including a possible symlink.
+
+    Returns:
+        dict[str, Any]: parsed manifest object.
+
+    Raises:
+        _Finding: the manifest is unavailable, nonregular, oversized or invalid.
+    """
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "subagents package manifest unavailable")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read(MANIFEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        _require(len(content) <= MANIFEST_MAX_BYTES, "subagents package manifest unavailable")
+        parsed = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
+        _require(isinstance(parsed, dict), "subagents package manifest unavailable")
+        return parsed
+    except (OSError, ValueError, RecursionError) as exc:
+        raise _Finding("subagents package manifest unavailable") from exc
+
+
+def check_tier_runtime(
+    agent_dir: Path, settings: Mapping[str, Any], overlay_path: Path | None = None
+) -> CheckResult:
+    """Check the installed subagents release when effective agent models reference tiers.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+
+    Returns:
+        CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
+    """
+    try:
+        _, effective = _effective_subagents(agent_dir, overlay_path)
+        models = effective.get("agentModels", {})
+        if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
+            return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
+        packages = settings.get("packages", [])
+        _require(isinstance(packages, list), "`packages` must be an array")
+        for entry in packages:
+            source = entry_source(entry)
+            if source is None:
+                continue
+            pin = NPM_PIN.fullmatch(source)
+            if source == f"{NPM_SCHEME}{SUBAGENTS_PACKAGE}" or (
+                pin is not None and pin.group(1) == SUBAGENTS_PACKAGE
+            ):
+                manifest = _read_package_manifest(npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json")
+                _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
+            elif not PACKAGE_SOURCE_SCHEME.match(source):
+                try:
+                    path = Path(source).expanduser()
+                    if not path.is_absolute():
+                        path = agent_dir / path
+                    manifest = _read_package_manifest(path / "package.json")
+                except (_Finding, RuntimeError, ValueError, OSError):
+                    continue
+                if manifest.get("name") != SUBAGENTS_PACKAGE:
+                    continue
+            else:
+                continue
+            version = manifest.get("version")
+            match = TIER_RUNTIME_VERSION.fullmatch(version) if isinstance(version, str) else None
+            # Python int() refuses digit strings over its conversion limit; compare lengths first.
+            _require(
+                match is not None
+                and (
+                    len(match.group(1)) > len(str(TIER_RUNTIME_FLOOR))
+                    or int(match.group(1)) >= TIER_RUNTIME_FLOOR
+                ),
+                f"tier runtime requires `{TIER_RUNTIME_LINE}.{TIER_RUNTIME_FLOOR}` "
+                "or later in that release line",
+            )
+            return CheckResult(TIER_RUNTIME, "pass", "subagents runtime supports tiers", 1)
+        raise _Finding("subagents package is not registered or its package.json is unavailable")
+    except _Finding as exc:
+        return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
 def run_doctor(
@@ -639,6 +769,8 @@ def run_doctor(
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
+            `tier-runtime` is required only when effective agent models reference a tier;
+            a skip remains legal.
             Nothing else is guaranteed: `router-startup` stays conditional.
 
     Returns:
@@ -663,12 +795,16 @@ def run_doctor(
             check_owned_integrity(agent_dir, settings, owned_evidence),
             check_router_startup(agent_dir, settings),
             check_model_tiers(agent_dir, settings, overlay_path),
+            check_tier_runtime(agent_dir, settings, overlay_path),
         ]
     )
     if strict:
+        required = STRICT_REQUIRED_CHECKS
+        if any(result.name == TIER_RUNTIME and result.status != "skip" for result in results):
+            required = required | {TIER_RUNTIME}
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
-            if result.name in STRICT_REQUIRED_CHECKS and result.status != "fail" and result.verified == 0
+            if result.name in required and result.status != "fail" and result.verified == 0
             else result
             for result in results
         ]
@@ -715,7 +851,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "--strict",
         action="store_true",
         help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
-        "owned package, subagents.json or tier)",
+        "owned package, subagents.json or tier); require tier-runtime for agent model tiers",
     )
     args = parser.parse_args(argv)
 
