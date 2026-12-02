@@ -1,6 +1,13 @@
 //! The production decision seam, with failures injected only at UIA boundaries.
+//!
+//! `coordinate_fallback` in `src/main.rs` composes `validate_live_target` (inside
+//! `live_ref_target`) with `deliver_path`; the live-target cases below call exactly those two.
+//! The HWND-bound snapshot read and the centre-point arithmetic stay in `main.rs` and are not
+//! covered here.
 use std::cell::Cell;
-use windows_bridge::guard::{deliver_to_live_target, observe_after_delivery, Bounds, LiveTarget};
+use windows_bridge::guard::{
+    deliver_path, observe_after_delivery, validate_live_target, Bounds, LiveTarget,
+};
 use windows_bridge::{ErrorCode, ProtocolError};
 
 #[test]
@@ -218,82 +225,86 @@ fn unavailable() -> ProtocolError {
     ProtocolError::new("UIA target vanished", ErrorCode::StaleRef)
 }
 
-#[test]
-fn unavailable_snapshot_delivers_no_input() {
-    let deliveries = Cell::new(0);
-    let result = deliver_to_live_target(
-        &[42],
+/// Centre of `bounds`, rounded like `coordinate_fallback`'s start point.
+fn centre(bounds: Bounds) -> (f64, f64) {
+    (
+        (bounds.x + bounds.width / 2.0).round(),
+        (bounds.y + bounds.height / 2.0).round(),
+    )
+}
+
+/// Admit `target` as production does, then deliver its centre once through `deliver_path`.
+fn deliver_to_target<T>(
+    expected: &[i32],
+    target: LiveTarget,
+    hit: impl FnMut(f64, f64) -> Result<bool, ProtocolError>,
+    mutate: impl FnOnce() -> Result<T, ProtocolError>,
+) -> Result<T, ProtocolError> {
+    validate_live_target(expected, WINDOW, &target)?;
+    deliver_path(
         WINDOW,
-        || Err(unavailable()),
-        |_, _| Ok(true),
-        |_, _| {
-            deliveries.set(deliveries.get() + 1);
-            Ok(())
-        },
-    );
-    assert!(result.is_err());
-    assert_eq!(deliveries.get(), 0);
+        Some(target.bounds),
+        &[centre(target.bounds)],
+        hit,
+        mutate,
+    )
+}
+
+fn live(runtime_id: i32, bounds: Bounds) -> LiveTarget {
+    LiveTarget {
+        runtime_id: vec![runtime_id],
+        bounds,
+    }
 }
 
 #[test]
 fn failed_hit_test_delivers_no_input() {
     let deliveries = Cell::new(0);
-    let result = deliver_to_live_target(
+    let result = deliver_to_target(
         &[42],
-        WINDOW,
-        || {
-            Ok(LiveTarget {
-                runtime_id: vec![42],
-                bounds: CONTROL,
-            })
-        },
+        live(42, CONTROL),
         |_, _| Err(unavailable()),
-        |_, _| {
+        || {
             deliveries.set(deliveries.get() + 1);
             Ok(())
         },
     );
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code, ErrorCode::StaleRef);
     assert_eq!(deliveries.get(), 0);
 }
 
 #[test]
 fn occluded_target_delivers_no_input() {
     let deliveries = Cell::new(0);
-    let result = deliver_to_live_target(
+    let result = deliver_to_target(
         &[42],
-        WINDOW,
-        || {
-            Ok(LiveTarget {
-                runtime_id: vec![42],
-                bounds: CONTROL,
-            })
-        },
+        live(42, CONTROL),
         |_, _| Ok(false),
-        |_, _| {
+        || {
             deliveries.set(deliveries.get() + 1);
             Ok(())
         },
     );
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code, ErrorCode::OccludedTarget);
     assert_eq!(deliveries.get(), 0);
 }
 
 #[test]
 fn reused_automation_id_does_not_replace_runtime_identity() {
-    let result: Result<(), _> = deliver_to_live_target(
+    let result: Result<(), _> = deliver_to_target(
         &[42],
-        WINDOW,
-        || {
-            Ok(LiveTarget {
-                runtime_id: vec![99],
-                bounds: CONTROL,
-            })
-        },
+        live(99, CONTROL),
         |_, _| Ok(true),
-        |_, _| panic!("stale identity delivered input"),
+        || panic!("stale identity delivered input"),
     );
-    assert!(result.is_err());
+    assert_eq!(result.unwrap_err().code, ErrorCode::StaleRef);
+    let empty: Result<(), _> = deliver_to_target(
+        &[],
+        live(42, CONTROL),
+        |_, _| Ok(true),
+        || panic!("empty expected identity delivered input"),
+    );
+    assert_eq!(empty.unwrap_err().code, ErrorCode::StaleRef);
 }
 
 #[test]
@@ -316,61 +327,67 @@ fn invalid_or_outside_bounds_deliver_no_input() {
             ..CONTROL
         },
     ] {
-        let result: Result<(), _> = deliver_to_live_target(
+        let result: Result<(), _> = deliver_to_target(
             &[42],
-            WINDOW,
-            || {
-                Ok(LiveTarget {
-                    runtime_id: vec![42],
-                    bounds,
-                })
-            },
+            live(42, bounds),
             |_, _| Ok(true),
-            |_, _| panic!("invalid geometry delivered input"),
+            || panic!("invalid geometry delivered input"),
         );
-        assert!(result.is_err());
+        assert_eq!(result.unwrap_err().code, ErrorCode::CoordinateBlocked);
     }
 }
 
 #[test]
 fn layout_shift_uses_current_negative_origin_bounds_once() {
-    let point = deliver_to_live_target(
+    let deliveries = Cell::new(0);
+    let point = deliver_to_target(
         &[42],
-        WINDOW,
-        || {
-            Ok(LiveTarget {
-                runtime_id: vec![42],
-                bounds: CONTROL,
-            })
-        },
+        live(42, CONTROL),
         |x, y| {
             assert_eq!((x, y), (-850.0, 90.0));
             Ok(true)
         },
-        |x, y| Ok((x, y)),
+        || {
+            deliveries.set(deliveries.get() + 1);
+            Ok(centre(CONTROL))
+        },
     )
     .unwrap();
     assert_eq!(point, (-850.0, 90.0));
+    assert_eq!(deliveries.get(), 1);
+}
+
+#[test]
+fn point_from_stale_bounds_is_refused_against_the_current_target() {
+    let moved = Bounds {
+        x: -500.0,
+        ..CONTROL
+    };
+    let result: Result<(), _> = deliver_path(
+        WINDOW,
+        Some(moved),
+        &[centre(CONTROL)],
+        |_, _| Ok(true),
+        || panic!("stale point delivered input"),
+    );
+    assert_eq!(result.unwrap_err().code, ErrorCode::CoordinateBlocked);
 }
 
 #[test]
 fn uncertain_delivery_is_never_replayed() {
     let deliveries = Cell::new(0);
-    let result: Result<(), _> = deliver_to_live_target(
+    let result: Result<(), _> = deliver_to_target(
         &[42],
-        WINDOW,
-        || {
-            Ok(LiveTarget {
-                runtime_id: vec![42],
-                bounds: CONTROL,
-            })
-        },
+        live(42, CONTROL),
         |_, _| Ok(true),
-        |_, _| {
+        || {
             deliveries.set(deliveries.get() + 1);
-            Err(unavailable())
+            Err(ProtocolError::uncertain(
+                "partial OS input",
+                ErrorCode::InternalError,
+            ))
         },
     );
-    assert!(result.is_err());
+    assert!(result.unwrap_err().outcome_uncertain());
     assert_eq!(deliveries.get(), 1);
 }
