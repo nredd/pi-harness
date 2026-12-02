@@ -217,6 +217,7 @@ function inventoryArtifact(repo, mergeBase, head) {
 }
 
 function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
+	options = { version: formatVersion, contextLines: 40, maxPages: 48, snapshots: [], ...options };
 	const tasks = nativeTasks(anchor);
 	const resolvedRepo = realpathSync(repo);
 	const root = realpathSync(git(resolvedRepo, "rev-parse", "--show-toplevel").toString().trim());
@@ -282,7 +283,11 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 				fail("invalid source audience");
 			}
 		}
-		if (["diff", "commits", "head-file", "context", "inventory"].includes(kind)) fail("reserved source label");
+		if (
+			["diff", "commits", "head-file", "context", "inventory"].includes(kind) ||
+			Object.hasOwn(Object.prototype, kind)
+		)
+			fail("reserved source label");
 		artifacts.push([kind, path, readFileSync(path), audience]);
 	}
 	// Validate before creating anything, including oversized and non-UTF-8 inputs.
@@ -296,12 +301,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 	}));
 	let requiredCounts;
 	if (options.version === 4) {
-		const countPages = (content) => {
-			let count = 0;
-			for (let pos = 0; pos < content.length || count === 0; count++)
-				pos = content.length ? nextPageEnd(content, pos) : 1;
-			return count;
-		};
+		const countPages = (content) => [...splitPages(content)].length;
 		requiredCounts = Object.fromEntries(
 			axes.map((axis) => [
 				axis,
@@ -340,7 +340,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 		return writeBundle(
 			directory,
 			{
-				version: options.version ?? formatVersion,
+				version: options.version,
 				repo: root,
 				base,
 				reviewBase,
@@ -394,6 +394,14 @@ function nextPageEnd(content, start) {
 	return end;
 }
 
+function* splitPages(content) {
+	for (let pos = 0; pos < content.length || (pos === 0 && !content.length); ) {
+		const end = content.length ? nextPageEnd(content, pos) : 0;
+		yield content.slice(pos, end);
+		pos = end || 1;
+	}
+}
+
 function writeBundle(directory, metadata, artifacts) {
 	const ownership = Buffer.from(randomBytes(32).toString("hex"));
 	writeFileSync(join(directory, "ownership.json"), ownership, { mode: 0o400, flag: "wx" });
@@ -402,10 +410,7 @@ function writeBundle(directory, metadata, artifacts) {
 		const pages = [];
 		// JSON string encoding preserves exact content, even long lines and control characters.
 		// Pack each page up to the encoded reader line limit instead of fixed worst-case chunks.
-		for (let pos = 0; pos < artifact.content.length || (pos === 0 && !artifact.content.length); ) {
-			const end = artifact.content.length ? nextPageEnd(artifact.content, pos) : 0;
-			const part = artifact.content.slice(pos, end);
-			pos = end || 1;
+		for (const part of splitPages(artifact.content)) {
 			const body = Buffer.from(`${JSON.stringify(part)}\n`);
 			const name = `page-${String(entries.length).padStart(6, "0")}-${String(pages.length).padStart(6, "0")}.json`;
 			checkReadable(body, "page");
@@ -546,7 +551,12 @@ function verify(directory, expected, version = formatVersion) {
 		}
 		const fixedAudience =
 			version === 4
-				? { diff: ["Standards", "Spec"], commits: axes, context: ["critic"], inventory: axes }[entry.kind]
+				? new Map([
+						["diff", ["Standards", "Spec"]],
+						["commits", axes],
+						["context", ["critic"]],
+						["inventory", axes],
+					]).get(entry.kind)
 				: ["diff", "commits", "head-file"].includes(entry.kind)
 					? axes
 					: undefined;
@@ -919,7 +929,7 @@ function main(argv) {
 			templateMode = args.shift() ?? "";
 		}
 		if (args.length !== 4) {
-			fail("usage: evidence.mjs reconcile [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
+			fail("usage: evidence.mjs reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
 		}
 		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode, version)));
 	} else if (command === "cleanup" && args.length === 3) {

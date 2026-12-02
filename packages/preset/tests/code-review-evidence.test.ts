@@ -672,6 +672,60 @@ test("v4 preserves ancestry, HEAD, and manifest hash guards", () => {
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
+test("v4 rejects prototype source labels and safely verifies rehashed prototype names", () => {
+	const { root, repo, git, run, anchor, tasks } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const source = join(root, "rules");
+	writeFileSync(source, "rules\n");
+	for (const name of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+		assert.match(
+			run("prepare", "--version", "4", repo, base, anchor, `${name}=${source}`).stderr,
+			/reserved source label/,
+		);
+	}
+	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
+	const receipt = JSON.parse(
+		run("prepare", "--version", "4", repo, base, anchor, `Standards:rules=${source}`).stdout,
+	) as PrepareReceipt;
+	const manifest = JSON.parse(readFileSync(receipt.manifest, "utf8")) as ManifestData;
+	const indexPath = join(receipt.directory, manifest.index.name);
+	const lines = readFileSync(indexPath, "utf8").trimEnd().split("\n");
+	const idx = lines.findIndex((line) => line.includes('"kind":"rules"'));
+	assert.ok(idx > 0);
+	lines[idx] = lines[idx]?.replace('"kind":"rules"', '"kind":"constructor"') ?? "";
+	const index = Buffer.from(`${lines.join("\n")}\n`);
+	chmodSync(receipt.directory, 0o700);
+	chmodSync(indexPath, 0o600);
+	writeFileSync(indexPath, index);
+	manifest.index = { ...manifest.index, bytes: index.length, sha256: digest(index) };
+	const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+	chmodSync(receipt.manifest, 0o600);
+	writeFileSync(receipt.manifest, bytes);
+	assert.equal(run("verify", "--version", "4", receipt.directory, digest(bytes)).status, 0);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
+test("programmatic v4 defaults and encoded page counts match written pages", () => {
+	const { root, repo, git, run, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "base\n", "base");
+	commitFile(repo, git, "code", "changed\n", "change");
+	const empty = join(root, "empty");
+	const encoded = join(root, "encoded");
+	writeFileSync(empty, "");
+	writeFileSync(encoded, '\\"\\\\😀'.repeat(5000));
+	const receipt = withEnv({ PI_SESSION_ID: rootSession }, () =>
+		prepare(repo, base, anchor, [`empty=${empty}`, `encoded=${encoded}`], false, null, { version: 4 }),
+	);
+	const manifest = readManifest(receipt);
+	const counts = (JSON.parse(readFileSync(receipt.manifest, "utf8")) as { required: Record<string, number> }).required;
+	for (const axis of ["Standards", "Spec", "critic"] as const)
+		assert.equal(counts[axis], manifest.required[axis].length);
+	assert.equal(manifest.entries.find((entry) => entry.kind === "empty")?.pages.length, 1);
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
 test("v4 rejects duplicate snapshots and directory paths before bundle creation", () => {
 	const { repo, git, run, anchor, tasks } = fixture();
 	mkdirSync(join(repo, "dir"));
@@ -1712,7 +1766,10 @@ exec "${realGit}" "$@"
 	dispatch(false, ["unknown"]);
 	assert.match(run("unknown").stderr, /usage: evidence\.mjs/);
 	// Reconcile CLI usage errors
-	assert.throws(() => main(["reconcile", "--template", "bundle-v3", "only-one"]), /usage: evidence\.mjs reconcile/);
+	assert.throws(
+		() => main(["reconcile", "--template", "bundle-v3", "only-one"]),
+		/usage: evidence\.mjs reconcile \[--version 4\]/,
+	);
 	assert.throws(() => main(["reconcile", "--template"]), /usage: evidence\.mjs reconcile/);
 	// Direct validateReport with default templateMode
 	validateReport(
