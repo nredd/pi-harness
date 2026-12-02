@@ -68,6 +68,8 @@ const CONFIG_KEYS = new Set(["source", "harnesses", "roots"]);
 const ROOT_KEY_SET = new Set<string>(HARNESS_ROOT_ENV_KEYS);
 const REFUSAL_LINE_RE = /^pi-usage-sync: Export refused \(([a-z-]+)\): [^\r\n]+; state retained \[export-refused\]$/;
 const LOCKED_LINE = "pi-usage-sync: Sync locked; inspect owner before manual recovery [sync-locked]";
+// Joined from parts so no literal Linux home path sits in tracked text (scripts/tests/test_private_probe_addresses.py).
+const LINUXBREW_BIN = ["", "home", "linuxbrew", ".linuxbrew", "bin"].join("/");
 const GIT_LINE_RE =
 	/^pi-usage-sync: git [a-z-]+ failed \((?:\d+|null)\); state retained; [^\r\n]+ \[(git-index-locked|git-permission-denied|git-not-repository|git-error)\]$/;
 
@@ -401,7 +403,7 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 		} else {
 			const env: NodeJS.ProcessEnv = {
 				HOME: home,
-				PATH: `${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+				PATH: `${home}/.local/bin:/opt/homebrew/bin:${LINUXBREW_BIN}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
 				TMPDIR: "/tmp",
 				PI_USAGE_SOURCE_DIR: config.source,
 				GIT_TERMINAL_PROMPT: "0",

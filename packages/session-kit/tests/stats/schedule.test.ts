@@ -106,7 +106,7 @@ describe("schedule config, export args, quoting and stderr classification", () =
 	});
 
 	it("quotes systemd unit arguments and classifies structured sync stderr lines", () => {
-		expect(unitQuote('/home/u/a"b\\c%d$e')).toBe('"/home/u/a\\"b\\\\c%%d$$e"');
+		expect(unitQuote('/srv/u/a"b\\c%d$e')).toBe('"/srv/u/a\\"b\\\\c%%d$$e"');
 		expect(
 			classifySyncStderr(
 				"noise\npi-usage-sync: Export refused (watermark-ahead): fixed; state retained [export-refused]\n",
