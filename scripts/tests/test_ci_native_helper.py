@@ -13,8 +13,9 @@ import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_lint_test_helpers import require_native_tools
+
 import ci_native_helper
-import native_lint
 
 SCRIPT = Path(__file__).resolve().parents[1] / "ci_native_helper.py"
 WORKFLOW = SCRIPT.parents[1] / ".github/workflows/native-helper.yml"
@@ -185,6 +186,7 @@ def test_bootstrap_failure_script_writes_receipt_without_uv(
         tmp_path (Path): Disposable workspace with no build outputs.
         runner (tuple[Path, Path]): Missing executable and normal staging directory.
     """
+    pwsh = require_native_tools(WORKFLOW.parents[2] / ".native-lint", ("pwsh",))["pwsh"]
     workflow = yaml.safe_load(WORKFLOW.read_text())
     job = workflow["jobs"]["windows-helper"]
     fallback = next(
@@ -192,7 +194,6 @@ def test_bootstrap_failure_script_writes_receipt_without_uv(
     )
     script = tmp_path / "fallback.ps1"
     script.write_text("$ErrorActionPreference = 'Stop'\n" + fallback, encoding="utf-8")
-    pwsh = native_lint.binaries(WORKFLOW.parents[2] / ".native-lint")["pwsh"]
     subprocess.check_output(
         [str(pwsh), "-NoProfile", "-NonInteractive", "-File", str(script)],
         cwd=tmp_path,

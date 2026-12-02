@@ -35,6 +35,7 @@ private final class ActFixture {
     var frameReadable = true
     /// Scripted `setAttribute` results, consumed first: a failure is returned without writing.
     var writeStatuses: [AXError] = []
+    var applyTimedOutValue = false
     /// Scripted sheet counts, consumed per read: `nil` is a failed read. Falls back to 0 once empty.
     var sheetCounts: [Int?] = []
     var value = "before"
@@ -97,7 +98,12 @@ private final class ActFixture {
                 self.onAttributeWrite(attribute as String)
                 if let status = self.writeStatuses.first {
                     self.writeStatuses.removeFirst()
-                    if status != .success { return status }
+                    if status != .success {
+                        if self.applyTimedOutValue && status == .cannotComplete && attribute as String == kAXValueAttribute {
+                            self.value = raw as? String ?? ""
+                        }
+                        return status
+                    }
                 }
                 switch attribute as String {
                 case kAXValueAttribute: self.value = raw as? String ?? ""
@@ -394,20 +400,30 @@ private func runActRefEdgeAssertions() throws {
     expect(unsupported.trace == ["begin:1234", "cursor:8", "click:1234:0:1:pid", "finish"], "the fallback click lands on the frame center: \(unsupported.trace)")
 
     let rewritten = ActFixture()
-    rewritten.writeStatuses = [.cannotComplete]
+    rewritten.writeStatuses = [.invalidUIElement]
     let set = try rewritten.act("setText", policy: "ax_only", params: ["text": "new"])
     expect(set["outcome"] as? String == "worked" && (set["performed"] as? [String: Any])?["refound"] as? Bool == true, "a refused AXValue write is retried once on the refound handle: \(set)")
     expect(rewritten.trace == ["begin:1234", "set:AXValue", "refind:ref:1234:8", "set:AXValue", "finish"], "the retry writes the refound handle once: \(rewritten.trace)")
+
+    for statuses: [AXError] in [[.cannotComplete], [.invalidUIElement, .cannotComplete], [.failure]] {
+        let uncertain = ActFixture()
+        uncertain.writeStatuses = statuses
+        uncertain.applyTimedOutValue = true
+        let result = try uncertain.act("setText", policy: "default", params: ["text": "new"])
+        expect(result["outcome"] as? String == "unknown" && (result["evidence"] as? [String: Any])?["deliveryUnknown"] as? Bool == true, "ambiguous AXValue write is unknown: \(result)")
+        expect(uncertain.trace.filter { $0 == "set:AXValue" }.count == statuses.count && !uncertain.trace.contains("lock") && !uncertain.trace.contains("activate") && !uncertain.trace.contains("hit"), "ambiguous write is never repeated or followed by input: \(uncertain.trace)")
+        if statuses.last == .cannotComplete { expect(uncertain.value == "new", "the timed-out write applied") }
+    }
 
     // Both writes refused: `didnt` with the AX refusal in every mode, and the exact trace proves nothing is posted and
     // no lock, activation, raise or hit test runs (#1365).
     for policy in ["default", "ax_only", "background"] {
         let refused = ActFixture()
-        refused.writeStatuses = [.cannotComplete, .cannotComplete]
+        refused.writeStatuses = [.invalidUIElement, .invalidUIElement]
         let result = try refused.act("setText", policy: policy, params: ["text": "new"])
         let error = result["error"] as? [String: String]
         let performed = result["performed"] as? [String: Any]
-        expect(result["outcome"] as? String == "didnt" && error?["code"] == "ax_write_failed" && error?["message"] == "The element refused AXValue (AXError -25204)", "\(policy) twice-refused AXValue write is didnt with the AX refusal: \(result)")
+        expect(result["outcome"] as? String == "didnt" && error?["code"] == "ax_write_failed" && error?["message"] == "The element refused AXValue (AXError \(AXError.invalidUIElement.rawValue))", "\(policy) twice-refused AXValue write is didnt with the AX refusal: \(result)")
         expect(performed?["delivery"] as? String == "ax" && performed?["grounding"] as? String == "description" && result["evidence"] == nil, "\(policy) twice-refused AXValue write reports AX delivery and no evidence: \(result)")
         expect(refused.trace == ["begin:1234", "set:AXValue", "refind:ref:1234:8", "set:AXValue", "finish"] && refused.value == "before", "\(policy) twice-refused AXValue write posts nothing, steals no focus and leaves the value: \(refused.trace)")
     }
@@ -856,10 +872,10 @@ private func runPIDAdmissionAssertions() throws {
     if observations != ["owner:42"] { failures.append("unresolved CG owner did not stop before capture: \(observations)") }
     for pid in [nil, NSNull(), 1234] as [Any?] {
         observations = []
-        try check("omitted, null or matching owner", code: "fixture_capture", message: "capture fixture") {
+        try check("omitted, null or matching owner", code: "root_not_found", message: "Root is not available through Accessibility") {
             try look(pid: pid, readText: "never")
         }
-        if observations != ["owner:42", "capture:42"] { failures.append("look did not resolve ownership before capture: \(observations)") }
+        if observations != ["owner:42"] { failures.append("look captured without an AX root: \(observations)") }
     }
     expect(failures.isEmpty, failures.joined(separator: "\n"))
 }

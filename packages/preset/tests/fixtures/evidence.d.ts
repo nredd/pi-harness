@@ -54,6 +54,7 @@ declare module "*/skills/code-review/evidence.mjs" {
 		sources: string[],
 		pr: boolean,
 		priorRef: string | null,
+		options?: { version?: number; contextLines?: number; maxPages?: number; snapshots?: string[] },
 	): PrepareReceipt;
 	export function verify(directory: string, expected: string): VerifyResult;
 	export function reconcile(

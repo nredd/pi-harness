@@ -367,10 +367,19 @@ function presetFiles(dir = ""): string[] {
 }
 
 test("all preset source files reject the retired contract path", () => {
-	const forbidden = ["contracts", "shipping"].join("/");
-	const containsRetiredPath = (text: string) => text.includes(forbidden);
+	const retiredDirectory = ["~", ".agents", "contracts", ""].join("/");
+	const retiredShipping = ["contracts", "shipping"].join("/");
+	const retiredAgentDirectory = [".agents", "contracts"].join("/");
+	const containsRetiredPath = (text: string) =>
+		text.includes(retiredDirectory) || text.includes(retiredShipping) || text.includes(retiredAgentDirectory);
 	for (const rel of presetFiles()) assert.ok(!containsRetiredPath(readText(rel)), rel);
-	assert.ok(containsRetiredPath(`prefix ${forbidden}.md suffix`));
+	for (const example of [
+		`${retiredDirectory}any.md`,
+		retiredShipping,
+		["$HOME", ".agents", "contracts"].join("/"),
+		[".agents", "contracts", "shipping"].join("/"),
+	])
+		assert.ok(containsRetiredPath(example), example);
 	assert.ok(!containsRetiredPath("shipping-contract"));
 });
 
@@ -419,6 +428,9 @@ const missingDriveClauses = (policy: string): string[] => {
 		"native monitor": drive.includes("Start `monitor_start` (discover via `search_tools` if deferred)"),
 		"next PR loop": drive.includes("return to step 3 for the next unblocked PR"),
 		"whole list": drive.includes("every requested PR is merged"),
+		"continue ready lanes": drive.includes(
+			"otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked",
+		),
 		"no parent handoff": !/hand(?:s)? (?:the|it to the) parent/i.test(drive),
 		"parent driver": /PARENT driver[^\n]*never hands the merge to "the parent": it IS the parent/.test(policy),
 		"worker has no merge authority": /DELEGATED worker[^\n]*no merge authority/.test(policy),
@@ -703,6 +715,11 @@ test("get-it-merged parent drives the whole list; negative controls", () => {
 		["Start `monitor_start` (discover via `search_tools` if deferred)", "Start `monitor_start`", ["native monitor"]],
 		["return to step 3 for the next unblocked PR", "stop", ["next PR loop"]],
 		["every requested PR is merged", "one PR is merged", ["whole list"]],
+		[
+			"otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked",
+			"yield unfinished whenever one PR is blocked",
+			["continue ready lanes"],
+		],
 		[drive, `${drive}\n- Hand the parent the PR URL and stop.`, ["no parent handoff"]],
 		["it IS the parent", "it waits", ["parent driver"]],
 		["no merge authority", "merge authority", ["worker has no merge authority"]],
@@ -908,13 +925,46 @@ test("code-review binds both axes to one immutable whole-PR range", () => {
 	assert.equal(review.match(promptBinding)?.length, 2, "both axis prompts carry the immutable range");
 });
 
+test("shipping policy pins role ownership, no-wake waits and artifact hygiene", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const merge = readText("skills/get-it-merged/SKILL.md");
+	const readme = readText("README.md");
+	assert.ok(ship.includes("worker records only PROPOSED dispositions"));
+	assert.ok(ship.includes("parent records final dispositions"));
+	for (const policy of [ship, merge]) {
+		assert.ok(policy.includes("no-wake lanes from heartbeat polling"));
+		assert.ok(policy.includes("continuation: none armed"));
+		assert.ok(policy.includes("verified disposable artifacts by exact path"));
+		assert.ok(policy.includes("fresh review receipts for every new HEAD"));
+	}
+	assert.ok(readme.includes("verified disposable artifacts by exact path"));
+	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
+	for (const policy of [ship, merge, readme]) {
+		const hardened =
+			"git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree>";
+		assert.ok(policy.includes(`${hardened} ls-files --others -z`));
+		assert.ok(policy.includes(`${hardened} diff-index --cached --name-only -z HEAD --`));
+		assert.ok(policy.includes("Tracked worktree content is not verified by these commands"));
+		assert.ok(policy.includes("treat handback evidence as incomplete, not clean"));
+		assert.ok(policy.includes("has the owning worker remove remaining verified task-created content"));
+		assert.ok(policy.includes("a worker removes only its own artifacts), then rechecks"));
+	}
+	const guardClauses = (policy: string) =>
+		policy.includes("A `keep` verdict never authorizes deletion") &&
+		policy.includes("not remove worktrees or branches through the guard");
+	assert.ok(guardClauses(merge));
+	assert.ok(!guardClauses(mutate(merge, "A `keep` verdict never authorizes deletion", "")));
+	assert.ok(!guardClauses(mutate(merge, "not remove worktrees or branches through the guard", "")));
+});
+
 test("single-issue parents retain terminal ownership", () => {
 	const ship = readText("skills/ship-issue/SKILL.md");
 	const retainsOwner = (policy: string) => {
 		const handoff = section(policy, "9. Handoff and cleanup");
 		return (
 			/Parent completion: continue until this PR is `MERGED`/.test(handoff) &&
-			/genuine external blocker has a named owner and an armed continuation monitor/.test(handoff)
+			/remove owner-decision and other no-wake lanes from heartbeat polling/.test(handoff) &&
+			handoff.includes("continuation: none armed")
 		);
 	};
 	assert.ok(retainsOwner(ship));
