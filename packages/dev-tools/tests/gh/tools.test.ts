@@ -1,4 +1,4 @@
-import { readFileSync, rmSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
@@ -263,6 +263,43 @@ describe("failures", () => {
 		const e = await mock.call("gh_issue_list", {}, work);
 		expect(e.isError).toBe(false);
 		expect(mock.text(e)).toBe("(no output)");
+	});
+
+	it("adds the reset to a 403 only when a resource is exhausted", async () => {
+		use("forbidden");
+		const spent = mock.text(await mock.call("gh_issue_view", { number: 1 }, work));
+		expect(spent).toContain("wait for the reset, do not retry");
+		for (const rl of ["plenty", "fail", "junk"]) {
+			process.env.FAKE_GH_RL = rl;
+			const text = mock.text(await mock.call("gh_issue_view", { number: 1 }, work));
+			expect(text, rl).toBe('gh issue view: forbidden\nstderr: "gh: Resource not accessible (HTTP 403)"');
+		}
+	});
+
+	it("does not call a bad cwd or a permission error a missing gh", async () => {
+		const missingCwd = await mock.call("gh_issue_view", { number: 1, cwd: join(work, "no-such-dir") }, work);
+		expect(missingCwd.isError).toBe(true);
+		expect(mock.text(missingCwd)).toMatch(/^gh issue view: could not start: .*ENOENT/);
+		expect(mock.text(missingCwd)).not.toContain("not installed");
+		const noExec = join(work, "not-executable");
+		writeFileSync(noExec, "#!/bin/sh\n", { mode: 0o644 });
+		const host = createToolHost();
+		registerGhTools(host.pi, { ghBin: noExec });
+		const denied = await host.call("gh_issue_view", { number: 1 }, work);
+		expect(host.text(denied)).toMatch(/^gh issue view: could not start: .*EACCES/);
+	});
+
+	it("shares one list builder: merged is a PR state only", async () => {
+		use("ok");
+		await mock.call("gh_pr_list", { state: "merged" }, work);
+		expect(argv()[0]).toContain("--state=merged");
+		await expect(mock.call("gh_issue_list", { state: "merged" }, work)).rejects.toThrow(/schema/);
+		const names = ["gh_issue_list", "gh_pr_list"].map((n) => mock.tools.get(n)?.promptSnippet);
+		expect(names).toEqual(["List GitHub issues (read-only `gh`)", "List GitHub PRs (read-only `gh`)"]);
+	});
+
+	it("keeps the reviewer-workflow rule out of the tool descriptions", () => {
+		for (const name of TOOLS) expect(mock.tools.get(name)?.description, name).not.toMatch(/evidence bundle/i);
 	});
 
 	it("reports a missing gh binary", async () => {

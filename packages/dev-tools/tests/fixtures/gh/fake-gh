@@ -5,6 +5,10 @@ if [ "$1" = "api" ] && [ "$5" = "rate_limit" ]; then
   [ "$FAKE_GH_RL" = "fail" ] && { echo "boom" >&2; exit 1; }
   [ "$FAKE_GH_RL" = "junk" ] && { echo "{}"; exit 0; }
   now=$(date +%s)
+  if [ "$FAKE_GH_RL" = "plenty" ]; then
+    printf '{"resources":{"core":{"limit":5000,"remaining":4000,"reset":%d}}}\n' $((now + 600))
+    exit 0
+  fi
   printf '{"resources":{"core":{"limit":5000,"remaining":0,"reset":%d},"graphql":{"limit":5000,"remaining":4000,"reset":%d}}}\n' $((now + 600)) $((now + 3000))
   exit 0
 fi

@@ -15,6 +15,7 @@ import {
 	ghFailure,
 	ghState,
 	isChecksResult,
+	recognisedFailure,
 	redactTokens,
 	stderrExcerpt,
 } from "../../src/gh/run.ts";
@@ -139,7 +140,6 @@ describe("validation", () => {
 
 describe("diagnostics", () => {
 	it("names states from fixed patterns", () => {
-		expect(ghState(result("", null, "ENOENT"))).toBe("gh not installed");
 		expect(ghState(result("API rate limit exceeded"))).toBe("rate limited");
 		expect(ghState(result("HTTP 429"))).toBe("rate limited");
 		expect(ghState(result("HTTP 403: Forbidden"))).toBe("forbidden");
@@ -157,12 +157,22 @@ describe("diagnostics", () => {
 		expect(isChecksResult({ ...ok, stderr: "HTTP 404" })).toBe(false);
 		expect(isChecksResult({ ...ok, exitCode: 2 })).toBe(false);
 		expect(isChecksResult({ ...ok, exitCode: null })).toBe(false);
+		expect(recognisedFailure(ok)).toBe(false);
+		expect(recognisedFailure(result("HTTP 403"))).toBe(true);
 	});
 
 	it("names a missing binary and formats failures with their state", () => {
-		expect(ghFailure(result("", null, "ENOENT"), "gh x")).toEqual({
-			message: "gh x: gh not installed",
-			state: "gh not installed",
+		const missing = result("", null, "spawn gh ENOENT");
+		const notInstalled = { message: "gh x: gh not installed", state: "gh not installed" };
+		expect(ghFailure(missing, "gh x")).toEqual(notInstalled);
+		expect(ghFailure(missing, "gh x", { cwd: import.meta.dirname })).toEqual(notInstalled);
+		expect(ghFailure(result("", null, "spawn /x/gh ENOENT"), "gh x", { bin: "/x/gh" })).toEqual(notInstalled);
+		// A missing cwd, a different binary and a permission error are not "gh not installed".
+		const missingCwd = ghFailure(missing, "gh x", { cwd: join(import.meta.dirname, "no-such-dir") });
+		expect(missingCwd).toEqual({ message: "gh x: could not start: spawn gh ENOENT" });
+		expect(ghFailure(result("", null, "spawn /x/other ENOENT"), "gh x", { bin: "/x/gh" })?.state).toBeUndefined();
+		expect(ghFailure(result("", null, "spawn gh EACCES"), "gh x")).toEqual({
+			message: "gh x: could not start: spawn gh EACCES",
 		});
 		expect(ghFailure({ ...result("", null), timedOut: true }, "gh x")?.state).toBeUndefined();
 		expect(ghFailure(result("", 0), "gh x")).toBeUndefined();

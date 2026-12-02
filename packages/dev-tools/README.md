@@ -218,9 +218,12 @@ is `{ output, truncated, fullOutputPath? }`, the same bounded text, not the unbo
 
 Failures are fixed text: `<tool>: not found | not authenticated | forbidden | rate limited | gh not installed | failed (exit N)`,
 plus an excerpt of stderr that is capped at 200 characters, control-escaped and token-redacted, never raw bytes.
-Nothing retries. On `rate limited` and `forbidden` the tool asks `gh api rate_limit` once (that endpoint does
-not count against the limit) and appends the `core`/`graphql` reset time and `remaining/limit`; wait for it.
-The reset hint costs one extra `gh` call and only on those two states. SDK callers can inject the binary with
+`gh not installed` means an ENOENT that names the `gh` binary with a working directory that exists; a missing
+`cwd` or an EACCES is `<tool>: could not start: <escaped spawn error>`. Nothing retries. On `rate limited` the tool asks
+`gh api rate_limit` once (that endpoint does not count against the limit) and appends the `core`/`graphql` reset
+time and `remaining/limit`; wait for it. On `forbidden` (a 403 can be permissions, SAML or scope) it asks the same
+once but appends the note only when a resource shows `remaining` 0. The hint costs one extra `gh` call, only on
+those two states. SDK callers can inject the binary with
 `createDevTools({ gh: { ghBin } })`.
 
 ## ssh

@@ -41,9 +41,13 @@ const Timeout = Type.Optional(
 );
 const Num = (what: string) => Type.Integer({ minimum: 1, description: what });
 const Limit = Type.Optional(Type.Integer({ minimum: 1, maximum: MAX_LIMIT, description: `Default ${DEFAULT_LIMIT}.` }));
-const State = Type.Optional(
-	Type.Union([Type.Literal("open"), Type.Literal("closed"), Type.Literal("all")], { description: "Default open." }),
-);
+const State = (...extra: string[]) =>
+	Type.Optional(
+		Type.Union(
+			["open", "closed", ...extra, "all"].map((v) => Type.Literal(v)),
+			{ description: "Default open." },
+		),
+	);
 
 const Output = orFailure(
 	Type.Object({ output: Type.String(), truncated: Type.Boolean(), fullOutputPath: Type.Optional(Type.String()) }),
@@ -79,10 +83,14 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			ghBin: options.ghBin,
 		};
 		const r = await runGh(args, opts);
-		const failure = ghFailure(r, spec.what, spec.accepts);
+		const failure = ghFailure(r, spec.what, { accepts: spec.accepts, bin: options.ghBin, cwd: opts.cwd });
 		if (failure) {
-			const limited = failure.state === "rate limited" || failure.state === "forbidden";
-			return failed(limited ? `${failure.message}\n${await rateLimitNote(opts)}` : failure.message);
+			// A 403 may be permissions or SAML, not the limit: add the reset only when a resource is exhausted.
+			const note =
+				failure.state === "rate limited" || failure.state === "forbidden"
+					? await rateLimitNote(opts, failure.state === "forbidden")
+					: undefined;
+			return failed(note ? `${failure.message}\n${note}` : failure.message);
 		}
 		const text = redactTokens(r.stdout).trimEnd() || "(no output)";
 		const body = await bound(text, { label: spec.label, alreadyDropped: r.stdoutDropped });
@@ -118,6 +126,59 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		return { flags };
 	};
 
+	interface ListParams extends Common {
+		state?: string;
+		label?: string;
+		author?: string;
+		search?: string;
+		base?: string;
+		limit?: number;
+	}
+
+	/** `gh issue list` and `gh pr list`: one builder, they differ in fields, states and the `base` filter. */
+	function registerList(kind: {
+		noun: "issue" | "pr";
+		fields: string;
+		description: string;
+		states: string[];
+		base: boolean;
+	}) {
+		const what = `gh ${kind.noun} list`;
+		pi.registerTool({
+			name: `gh_${kind.noun}_list`,
+			label: what,
+			description: kind.description,
+			promptSnippet: `List GitHub ${kind.noun === "pr" ? "PRs" : "issues"} (read-only \`gh\`)`,
+			annotations: READ_ONLY,
+			parameters: Type.Object({
+				state: State(...kind.states),
+				label: Type.Optional(Type.String()),
+				author: Type.Optional(Type.String()),
+				search: Type.Optional(Type.String({ description: "GitHub search syntax." })),
+				...(kind.base ? { base: Type.Optional(Type.String({ description: "Base branch." })) } : {}),
+				limit: Limit,
+				cwd: Cwd,
+				repo: Repo,
+				timeout_s: Timeout,
+			}),
+			outputSchema: Output,
+			async execute(_id, params, signal, _u, ctx) {
+				const p = params as ListParams;
+				const f = filters(p);
+				if (typeof f === "string") return failed(f);
+				const args = [
+					kind.noun,
+					"list",
+					`--json=${kind.fields}`,
+					`--state=${p.state ?? "open"}`,
+					`--limit=${p.limit ?? DEFAULT_LIMIT}`,
+					...f.flags,
+				];
+				return exec({ what, label: what.replace(/ /g, "-"), args }, p, signal, ctx.cwd);
+			},
+		});
+	}
+
 	const ISSUE_FIELDS = "number,title,state,body,labels,author,assignees,milestone,createdAt,updatedAt,closedAt,url";
 	pi.registerTool({
 		name: "gh_issue_view",
@@ -147,53 +208,13 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 			),
 	});
 
-	pi.registerTool({
-		name: "gh_issue_list",
-		label: "gh issue list",
-		description: `GitHub issues as JSON (number, title, state, labels, author, updatedAt, url). Max ${MAX_LIMIT}. Read-only.`,
-		promptSnippet: "List GitHub issues (read-only `gh`)",
-		annotations: READ_ONLY,
-		parameters: Type.Object({
-			state: State,
-			label: Type.Optional(Type.String()),
-			author: Type.Optional(Type.String()),
-			search: Type.Optional(Type.String({ description: "GitHub search syntax." })),
-			limit: Limit,
-			cwd: Cwd,
-			repo: Repo,
-			timeout_s: Timeout,
-		}),
-		outputSchema: Output,
-		async execute(_id, p, signal, _u, ctx) {
-			const f = filters(p);
-			if (typeof f === "string") return failed(f);
-			return exec(
-				{
-					what: "gh issue list",
-					label: "gh-issue-list",
-					args: [
-						"issue",
-						"list",
-						"--json=number,title,state,labels,author,updatedAt,url",
-						`--state=${p.state ?? "open"}`,
-						`--limit=${p.limit ?? DEFAULT_LIMIT}`,
-						...f.flags,
-					],
-				},
-				p,
-				signal,
-				ctx.cwd,
-			);
-		},
-	});
-
 	const PR_FIELDS =
 		"number,title,state,body,labels,author,assignees,baseRefName,headRefName,headRefOid,isDraft,mergeable,reviewDecision,createdAt,updatedAt,mergedAt,url";
 	pi.registerTool({
 		name: "gh_pr_view",
 		label: "gh pr view",
 		description:
-			"One pull request as JSON: title, state, body, base/head, review decision. Optional `comments`, `reviews`, `files` add those fields. Read-only; use the pinned evidence bundle, not this, for the diff under review.",
+			"One pull request as JSON: title, state, body, base/head, review decision. Optional `comments`, `reviews`, `files` add those fields. Read-only.",
 		promptSnippet: "Read a GitHub PR, comments, reviews, files (read-only `gh`)",
 		annotations: READ_ONLY,
 		parameters: Type.Object({
@@ -221,56 +242,26 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		},
 	});
 
-	pi.registerTool({
-		name: "gh_pr_list",
-		label: "gh pr list",
+	registerList({
+		noun: "issue",
+		fields: "number,title,state,labels,author,updatedAt,url",
+		description: `GitHub issues as JSON (number, title, state, labels, author, updatedAt, url). Max ${MAX_LIMIT}. Read-only.`,
+		states: [],
+		base: false,
+	});
+	registerList({
+		noun: "pr",
+		fields: "number,title,state,isDraft,headRefName,baseRefName,author,labels,updatedAt,url",
 		description: `GitHub pull requests as JSON (number, title, state, isDraft, head/base, author, updatedAt, url). Max ${MAX_LIMIT}. Read-only.`,
-		promptSnippet: "List GitHub PRs (read-only `gh`)",
-		annotations: READ_ONLY,
-		parameters: Type.Object({
-			state: Type.Optional(
-				Type.Union([Type.Literal("open"), Type.Literal("closed"), Type.Literal("merged"), Type.Literal("all")], {
-					description: "Default open.",
-				}),
-			),
-			label: Type.Optional(Type.String()),
-			author: Type.Optional(Type.String()),
-			search: Type.Optional(Type.String({ description: "GitHub search syntax." })),
-			base: Type.Optional(Type.String({ description: "Base branch." })),
-			limit: Limit,
-			cwd: Cwd,
-			repo: Repo,
-			timeout_s: Timeout,
-		}),
-		outputSchema: Output,
-		async execute(_id, p, signal, _u, ctx) {
-			const f = filters(p);
-			if (typeof f === "string") return failed(f);
-			return exec(
-				{
-					what: "gh pr list",
-					label: "gh-pr-list",
-					args: [
-						"pr",
-						"list",
-						"--json=number,title,state,isDraft,headRefName,baseRefName,author,labels,updatedAt,url",
-						`--state=${p.state ?? "open"}`,
-						`--limit=${p.limit ?? DEFAULT_LIMIT}`,
-						...f.flags,
-					],
-				},
-				p,
-				signal,
-				ctx.cwd,
-			);
-		},
+		states: ["merged"],
+		base: true,
 	});
 
 	pi.registerTool({
 		name: "gh_pr_diff",
 		label: "gh pr diff",
 		description:
-			"A pull request's unified diff, or with `files_only` just the changed file names. Capped; the full text spills to a temp file. Reviewers keep the pinned evidence bundle as the source for the diff under review.",
+			"A pull request's unified diff, or with `files_only` just the changed file names. Capped; the full text spills to a temp file.",
 		promptSnippet: "Show a GitHub PR diff or changed files (read-only `gh`)",
 		annotations: READ_ONLY,
 		parameters: Type.Object({

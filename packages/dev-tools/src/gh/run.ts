@@ -7,6 +7,7 @@
  * spawns. Anything else is refused without running `gh`.
  */
 
+import { existsSync } from "node:fs";
 import { abnormalExit, type RunResult, run } from "../core/index.ts";
 
 /** Fixed `<group> <subcommand>` pairs a tool may run. Everything else is refused. */
@@ -181,16 +182,28 @@ export type GhState =
 	| "not found"
 	| `failed (exit ${number | null})`;
 
+/** A state recognised from `gh`'s stderr, as opposed to the generic `failed (exit N)`. */
+type NamedState = Exclude<GhState, `failed (exit ${number | null})` | "gh not installed">;
+
+const STATE_PATTERNS: readonly (readonly [NamedState, RegExp])[] = [
+	["rate limited", /rate limit|HTTP 429|abuse detection/i],
+	["not authenticated", /HTTP 401|gh auth login|not logged in|authentication required|bad credentials/i],
+	["forbidden", /HTTP 403/i],
+	["not found", /HTTP 404|Could not resolve to|not found/i],
+];
+
+function namedState(r: RunResult): NamedState | undefined {
+	return STATE_PATTERNS.find(([, pattern]) => pattern.test(r.stderr))?.[0];
+}
+
+/** Whether `gh`'s stderr names a failure we recognise (rate limit, auth, 403, 404). */
+export function recognisedFailure(r: RunResult): boolean {
+	return namedState(r) !== undefined;
+}
+
 /** Named state for a failed `gh` exit, from fixed patterns only. Unrecognised failures say `failed (exit N)`. */
 export function ghState(r: RunResult): GhState {
-	if (r.spawnError) return "gh not installed";
-	const err = r.stderr;
-	if (/rate limit|HTTP 429|abuse detection/i.test(err)) return "rate limited";
-	if (/HTTP 401|gh auth login|not logged in|authentication required|bad credentials/i.test(err))
-		return "not authenticated";
-	if (/HTTP 403/i.test(err)) return "forbidden";
-	if (/HTTP 404|Could not resolve to|not found/i.test(err)) return "not found";
-	return `failed (exit ${r.exitCode})`;
+	return namedState(r) ?? `failed (exit ${r.exitCode})`;
 }
 
 /**
@@ -200,7 +213,7 @@ export function ghState(r: RunResult): GhState {
  */
 export function isChecksResult(r: RunResult): boolean {
 	if (r.exitCode === 8) return true;
-	if (r.exitCode !== 1 || ghState(r) !== "failed (exit 1)") return false;
+	if (r.exitCode !== 1 || recognisedFailure(r)) return false;
 	try {
 		return Array.isArray(JSON.parse(r.stdout));
 	} catch {
@@ -211,19 +224,37 @@ export function isChecksResult(r: RunResult): boolean {
 export interface GhFailure {
 	/** Fixed-text diagnostic. */
 	message: string;
-	/** Named state for a normal non-zero exit; absent for a spawn failure, timeout, abort or signal. */
+	/** Named state; absent for a timeout, abort, signal or a spawn failure other than a missing `gh`. */
 	state?: GhState;
 }
 
+export interface GhFailureOptions {
+	/** Non-zero exits that are results for this command. */
+	accepts?: (r: RunResult) => boolean;
+	/** The binary that was spawned. Default `gh`. */
+	bin?: string;
+	/** The working directory it was spawned in. */
+	cwd?: string;
+}
+
 /**
- * Fixed-text diagnostic for an abnormal or non-zero exit, else undefined. `accepts` names non-zero exits that
- * are results for this command.
+ * The one spawn-error mapping. Only an ENOENT that names the binary, with a working directory that exists,
+ * means `gh` is missing; a bad `cwd` also reports ENOENT, and EACCES is a permission problem.
  */
-export function ghFailure(r: RunResult, what: string, accepts?: (r: RunResult) => boolean): GhFailure | undefined {
-	if (r.spawnError) return { message: `${what}: gh not installed`, state: "gh not installed" };
+function spawnFailure(error: string, what: string, bin: string, cwd: string | undefined): GhFailure {
+	// Node says `spawn <bin> ENOENT`, Bun `ENOENT: no such file or directory, posix_spawn '<bin>'`.
+	if (error.includes("ENOENT") && error.includes(bin) && (cwd === undefined || existsSync(cwd))) {
+		return { message: `${what}: gh not installed`, state: "gh not installed" };
+	}
+	return { message: `${what}: could not start: ${stderrExcerpt(error)}` };
+}
+
+/** Fixed-text diagnostic for an abnormal or non-zero exit, else undefined. */
+export function ghFailure(r: RunResult, what: string, opts: GhFailureOptions = {}): GhFailure | undefined {
+	if (r.spawnError) return spawnFailure(r.spawnError, what, opts.bin ?? "gh", opts.cwd);
 	const abnormal = abnormalExit(r, what);
 	if (abnormal) return { message: abnormal };
-	if (r.exitCode === 0 || accepts?.(r)) return undefined;
+	if (r.exitCode === 0 || opts.accepts?.(r)) return undefined;
 	const state = ghState(r);
 	const excerpt = r.stderr.trim() ? `\nstderr: "${stderrExcerpt(r.stderr)}"` : "";
 	return { message: `${what}: ${state}${excerpt}`, state };
@@ -235,8 +266,15 @@ interface RateResource {
 	reset?: unknown;
 }
 
-/** One line per resource (`core`, `graphql`) from a `gh api rate_limit` body, or undefined if unreadable. */
-export function formatRateLimit(body: string, now: number = Date.now()): string | undefined {
+interface RateLine {
+	name: string;
+	remaining: number;
+	limit: number;
+	reset: number;
+}
+
+/** The `core` and `graphql` resources of a `gh api rate_limit` body, or undefined if unreadable. */
+function rateLines(body: string): RateLine[] | undefined {
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(body);
@@ -245,19 +283,34 @@ export function formatRateLimit(body: string, now: number = Date.now()): string 
 	}
 	const resources = (parsed as { resources?: Record<string, RateResource> } | null)?.resources;
 	if (!resources || typeof resources !== "object") return undefined;
-	const parts: string[] = [];
+	const lines: RateLine[] = [];
 	for (const name of ["core", "graphql"]) {
 		const r = resources[name];
 		if (!r || typeof r.remaining !== "number" || typeof r.limit !== "number" || typeof r.reset !== "number") continue;
-		const minutes = Math.max(0, Math.ceil((r.reset * 1000 - now) / 60_000));
-		parts.push(`${name} ${r.remaining}/${r.limit} resets ${new Date(r.reset * 1000).toISOString()} (in ${minutes}m)`);
+		lines.push({ name, remaining: r.remaining, limit: r.limit, reset: r.reset });
 	}
-	return parts.length > 0 ? `rate limit: ${parts.join("; ")}; wait for the reset, do not retry` : undefined;
+	return lines.length > 0 ? lines : undefined;
 }
 
-/** For a rate-limit or forbidden state, ask `gh api rate_limit` (not counted against the limit) once; never retries the call. */
-export async function rateLimitNote(opts: GhRunOptions): Promise<string> {
+/** One line per resource (`core`, `graphql`) from a `gh api rate_limit` body, or undefined if unreadable. */
+export function formatRateLimit(body: string, now: number = Date.now()): string | undefined {
+	const lines = rateLines(body);
+	if (!lines) return undefined;
+	const parts = lines.map((r) => {
+		const minutes = Math.max(0, Math.ceil((r.reset * 1000 - now) / 60_000));
+		return `${r.name} ${r.remaining}/${r.limit} resets ${new Date(r.reset * 1000).toISOString()} (in ${minutes}m)`;
+	});
+	return `rate limit: ${parts.join("; ")}; wait for the reset, do not retry`;
+}
+
+/**
+ * Ask `gh api rate_limit` (not counted against the limit) once; never retries the call. With
+ * `onlyIfExhausted` (a 403 that may be a permission error) the note is returned only when a resource is at 0.
+ */
+export async function rateLimitNote(opts: GhRunOptions, onlyIfExhausted: boolean): Promise<string | undefined> {
 	const r = await gh(apiArgs("rate_limit"), { ...opts, timeoutMs: 15_000, maxBytes: 64 * 1024 });
-	if (r.exitCode !== 0) return "rate limit: reset unknown (gh api rate_limit failed); do not retry";
+	if (r.exitCode !== 0)
+		return onlyIfExhausted ? undefined : "rate limit: reset unknown (gh api rate_limit failed); do not retry";
+	if (onlyIfExhausted && !rateLines(r.stdout)?.some((line) => line.remaining === 0)) return undefined;
 	return formatRateLimit(r.stdout) ?? "rate limit: reset unknown; do not retry";
 }
