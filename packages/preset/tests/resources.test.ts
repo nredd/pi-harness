@@ -479,6 +479,15 @@ test("orchestrator is an isolated read-only coordinator with a matching prompt a
 	const expanded = promptBody.replaceAll("$ARGUMENTS", "SCOPE-MARKER");
 	assert.ok(expanded.includes("SCOPE-MARKER"));
 	assert.ok(expanded.includes(agentBody.trim()), "prompt must embed the agent body verbatim");
+	for (const phrase of [
+		"repo or user `AGENTS.md` shipping contract, if any",
+		"one tracker writer",
+		"serialize heavy gates",
+		"never merge past a blocker",
+		"escalate after two failed corrective batches",
+	]) {
+		assert.ok(agentBody.includes(phrase), `orchestrator fallback missing: ${phrase}`);
+	}
 	for (const phrase of ["Main session loop:", "1. **Reconcile before dispatch.**", "7. **Refill on every event.**"]) {
 		assert.ok(expanded.includes(phrase), `expanded prompt missing: ${phrase}`);
 	}
@@ -527,12 +536,16 @@ function monitorWaitViolations(text: string): string[] {
 		for (const pattern of patterns) {
 			for (const match of line.matchAll(pattern)) {
 				const prefix = line.slice(0, match.index);
-				if (/\b(?:never|do not|don't|must not)(?:\s+\w+){0,3}\s*`?$/i.test(prefix)) continue;
+				const negation = /^gh /i.test(match[0])
+					? /\b(?:never|do not|don't|must not)(?:\s+use)?\s*`?$/i
+					: /\b(?:never|do not|don't|must not)\s+$/i;
+				if (negation.test(prefix)) continue;
 				if (/^gh run watch/i.test(match[0])) {
-					const sentence = prefix.split(/[.;]/).at(-1) ?? "";
 					const interval = /--interval[ =](\d+)/.exec(match[0]);
-					if (/\b(?:start|use)\s+`?monitor(?:_start)?\b/i.test(sentence) && interval && Number(interval[1]) >= 60)
-						continue;
+					const monitorArgument = /\bmonitor(?:_start)?`?\s+(?:for|around|running)\s+`?(?:timeout\s+\d+\s+)?$/i.test(
+						prefix,
+					);
+					if (monitorArgument && interval && Number(interval[1]) >= 60) continue;
 				}
 				violations.push(line);
 			}
@@ -556,6 +569,9 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 		"wait in the foreground",
 		"poll CI in the foreground",
 		"no watcher agent; use `gh pr checks --watch`",
+		"Use `monitor_start` if available, otherwise run `gh run watch <id> --interval 60 --exit-status`",
+		"If you cannot use monitor_start, run `gh run watch <id> --interval 60`",
+		"do not stop polling in the foreground",
 	]) {
 		assert.notDeepEqual(monitorWaitViolations(`${merge}\n${bad}`), [], bad);
 	}
