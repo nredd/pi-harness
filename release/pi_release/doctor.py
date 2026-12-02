@@ -280,7 +280,7 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
             f"dev archive identity differs for {_label(name)}",
         )
-    except (OSError, ValueError, tarfile.TarError, UnicodeDecodeError) as exc:
+    except (OSError, ValueError, tarfile.TarError, UnicodeDecodeError, RecursionError, EOFError) as exc:
         raise _Finding(f"dev archive invalid for {_label(name)}") from exc
     installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
     _require(

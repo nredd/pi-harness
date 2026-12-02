@@ -1016,6 +1016,49 @@ def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.Mo
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
+@pytest.mark.parametrize("case", ["recursion", "truncated"])
+def test_dev_bundle_archive_recursion_fails_as_row(
+    tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Recursive JSON and checksum-matching truncated gzip become failure rows."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    archive = root / "package.tgz"
+    depth = sys.getrecursionlimit() + 100
+    data = (
+        b'{"name":"@nredd/pi-preset","version":"1.0.0","deep":' + b"[" * depth + b"0" + b"]" * depth + b"}"
+        if case == "recursion"
+        else b'{"name":"@nredd/pi-preset","version":"1.0.0"}'
+    )
+    with tarfile.open(archive, "w:gz") as out:
+        member = tarfile.TarInfo("package/package.json")
+        member.size = len(data)
+        out.addfile(member, io.BytesIO(data))
+    if case == "truncated":
+        archive.write_bytes(archive.read_bytes()[:40])
+    write_json(
+        root / "manifest.json",
+        {
+            "packages": {
+                name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+            }
+        },
+    )
+    if case == "recursion":
+
+        def recursion_failure(*args: Any, **kwargs: Any) -> Any:
+            """Simulate a JSON decoder reaching its recursion limit."""
+            raise RecursionError("nested JSON")
+
+        monkeypatch.setattr(doctor.json, "load", recursion_failure)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
 def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A package manifest replaced after path validation cannot escape the bundle."""
     root = tmp_path / "bundle"
