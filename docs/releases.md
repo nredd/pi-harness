@@ -354,11 +354,18 @@ manual dispatch, without tags, attestation write access, npm publication, setup,
 job is skipped on `pull_request`, so a PR gets no hosted macOS staging run. A staging pass is compilation
 and packed Mach-O evidence only, not TCC/AX/HID acceptance. Its `native-check` also requires each packed
 helper to contain exactly one distinct compiled build identity, equal to the one `helper-build.mjs` computes from the
-packed `package.json` and Swift sources. It scans the binary bytes for that string literal without running,
-installing or contacting any helper, and does NOT verify the identity the helper reports at runtime: a helper
-embedding the expected literal can report another identity or fail to answer `diagnostics`. Fat binaries are rejected by the earlier
+packed `package.json` and Swift sources, by scanning the binary bytes for that string literal. It then runs each
+packed helper in isolation and requires its `diagnostics` reply to report that same `buildIdentity` and its own
+`arch`: the binary is extracted to a private temporary directory and started in stdio mode (no `serve`), with a
+private `HOME`/`TMPDIR` and an otherwise empty environment, so it never binds the daemon socket, touches the
+installed `pi-computer-use.app` or acts on the desktop. It answers one read-only request and exits on stdin EOF.
+No answer within 30 s, an error reply, another identity or arch, or a helper the host cannot execute fails
+closed. `arm64` runs on an Apple silicon host, `x64` on an Intel host or, via `/usr/bin/arch -x86_64`, on an
+Apple silicon host with Rosetta; an `arm64` helper on an Intel host, or any non-macOS host, is a failure rather
+than a skip. Which runners satisfy that (e.g. Rosetta on the hosted and pool images) is not verified here.
+Fat binaries are rejected by the earlier
 thin Mach-O check. Re-signing or repacking a binary with the same literal proves nothing about provenance.
-The release `verify` stage does not run the comparison yet. Compilation and the packed-literal check are
+The release `verify` stage runs neither comparison yet (#1399). Compilation and the packed-literal check are
 staging evidence; live desktop acceptance was NOT RUN for this pipeline change. Run-specific evidence
 belongs in the PR receipt.
 

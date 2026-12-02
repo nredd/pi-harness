@@ -207,6 +207,7 @@ def test_native_check_packs_compiled_helpers(tmp_path: Path, monkeypatch: pytest
         return "compiled"
 
     monkeypatch.setattr(nr, "command", compile_fixture)
+    monkeypatch.setattr(pc, "check_macos_helper_runtime", lambda _t, arch, build: f"{arch} runtime {build}")
     output = tmp_path / "artifacts"
     nr.native_check(ROOT, output)
     assert len(compiled) == 1
@@ -245,6 +246,7 @@ def test_native_check_refuses_a_stale_packed_helper(
     monkeypatch.setattr(pc, "pack", lambda *_: SimpleNamespace(path=tarball))
     monkeypatch.setattr(nr, "validate_native_tarball", lambda *_: None)
     monkeypatch.setattr(nr, "check_built_payloads", lambda *_: None)
+    monkeypatch.setattr(pc, "check_macos_helper_runtime", lambda _t, arch, build: f"{arch} runtime {build}")
     with pytest.raises(pc.ContractError, match=rf"{stale}/bridge contains build '0\.0\.1\+0{{64}}'"):
         nr.native_check(ROOT, tmp_path / "artifacts")
 
@@ -451,3 +453,241 @@ def test_packed_helper_build_accepts_the_expected_identity(tmp_path: Path) -> No
     data = helper("arm64", b"buildIdentity", build.encode(), build.encode())
     tarball = write_tarball(tmp_path / "cu.tgz", {"prebuilt/macos/arm64/bridge": data})
     assert pc.check_macos_helper_build(tarball, "arm64", build) == f"arm64 build {build}"
+
+
+def fake_bridge(body: str) -> bytes:
+    """Build an executable stand-in for a packed helper: a Python script run through the real probe.
+
+    Parameters:
+        body (str): Python source run after the request line was read from stdin as `request`.
+
+    Returns:
+        bytes: Script bytes with a shebang for the current interpreter.
+    """
+    prelude = "import json, os, sys\nrequest = json.loads(sys.stdin.readline())\n"
+    return f"#!{sys.executable}\n{prelude}{body}\n".encode()
+
+
+def reply(build: str, arch: str = "arm64", **extra: object) -> str:
+    """Python source printing one `diagnostics` reply, as the real stdio helper writes it.
+
+    Parameters:
+        build (str): Reported `buildIdentity`.
+        arch (str): Reported `arch`.
+        **extra (object): Extra top-level reply fields, overriding the defaults.
+
+    Returns:
+        str: Source to splice into `fake_bridge`.
+    """
+    payload = {"id": "runtime-build-identity", "ok": True, "result": {"buildIdentity": build, "arch": arch}}
+    return f"print(json.dumps({payload | extra!r}), flush=True)"
+
+
+RUNTIME_BUILD = "1.2.3+" + "a" * 64
+
+
+def runtime_tarball(tmp_path: Path, body: str, arch: str = "arm64") -> Path:
+    """Pack one fake helper at its architecture's path.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        body (str): `fake_bridge` body.
+        arch (str): Packed architecture directory.
+
+    Returns:
+        Path: Tarball.
+    """
+    return write_tarball(tmp_path / "rt.tgz", {f"prebuilt/macos/{arch}/bridge": fake_bridge(body)})
+
+
+def test_packed_helper_runtime_accepts_the_expected_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A helper answering `diagnostics` with the expected identity and arch passes, isolated.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        monkeypatch (pytest.MonkeyPatch): Plant a credential the probe must not pass on.
+
+    Returns:
+        None: The probe is the read-only `diagnostics` command, in stdio mode, with a private home.
+    """
+    body = (
+        "assert request == {'id': 'runtime-build-identity', 'cmd': 'diagnostics'}, request\n"
+        "assert sys.argv[1:] == [], sys.argv\n"
+        "assert os.path.dirname(sys.argv[0]) == os.environ['HOME'] == os.getcwd(), os.environ\n"
+        "extra = set(os.environ) - {'HOME', 'PATH', 'TMPDIR', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}\n"
+        "assert not extra, extra\n" + reply(RUNTIME_BUILD)
+    )
+    monkeypatch.setenv("GH_TOKEN", "leak")
+    tarball = runtime_tarball(tmp_path, body)
+    assert (
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[])
+        == f"arm64 runtime build {RUNTIME_BUILD}"
+    )
+    x64 = runtime_tarball(tmp_path, reply(RUNTIME_BUILD, "x86_64"), "x64")
+    assert pc.check_macos_helper_runtime(x64, "x64", RUNTIME_BUILD, launcher=[]).startswith("x64 runtime")
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (reply("0.0.1+" + "0" * 64), "reports build '0.0.1[+]0+', expected"),
+        (reply(RUNTIME_BUILD, arch="x86_64"), "reports arch 'x86_64', expected 'arm64'"),
+        (reply(RUNTIME_BUILD, id="other"), "gave 0 replies"),
+        (reply(RUNTIME_BUILD) + "\n" + reply(RUNTIME_BUILD), "gave 2 replies"),
+        (reply(RUNTIME_BUILD, ok=False), "refused `diagnostics`"),
+        (reply(RUNTIME_BUILD, result=None, ok=True), "refused `diagnostics`"),
+        (reply(RUNTIME_BUILD, result={"arch": "arm64"}), "reports build None"),
+        ("print('not json', flush=True)", "gave 0 replies"),
+        ("sys.exit(0)", "gave 0 replies"),
+        ("print('boom', file=sys.stderr); sys.exit(3)", "exited 3 without answering: boom"),
+    ],
+    ids=[
+        "other-build",
+        "other-arch",
+        "other-id",
+        "two-replies",
+        "error-reply",
+        "no-result",
+        "no-build",
+        "malformed",
+        "silent",
+        "crash",
+    ],
+)
+def test_packed_helper_runtime_refuses(tmp_path: Path, body: str, message: str) -> None:
+    """Any helper that does not report the expected identity fails closed.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        body (str): Fake helper behavior.
+        message (str): Expected refusal.
+
+    Returns:
+        None: Each refusal names the packed path.
+    """
+    tarball = runtime_tarball(tmp_path, body)
+    with pytest.raises(pc.ContractError, match=f"prebuilt/macos/arm64/bridge .*{message}"):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[])
+
+
+def test_packed_helper_runtime_refuses_a_stall_and_an_unrunnable_binary(tmp_path: Path) -> None:
+    """A helper that never answers times out, and bytes the host cannot execute refuse.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+
+    Returns:
+        None: Both raise `ContractError` instead of hanging or leaking `OSError`.
+    """
+    stall = runtime_tarball(tmp_path, "import time; time.sleep(60)")
+    with pytest.raises(pc.ContractError, match=r"did not answer `diagnostics` within 0[.]5s"):
+        pc.check_macos_helper_runtime(stall, "arm64", RUNTIME_BUILD, launcher=[], timeout=0.5)
+    garbage = write_tarball(tmp_path / "g.tgz", {"prebuilt/macos/arm64/bridge": helper("arm64", b"x")})
+    with pytest.raises(pc.ContractError, match="cannot be executed here"):
+        pc.check_macos_helper_runtime(garbage, "arm64", RUNTIME_BUILD, launcher=[])
+    with pytest.raises(pc.ContractError, match="has no 'prebuilt/macos/x64/bridge'"):
+        pc.check_macos_helper_runtime(stall, "x64", RUNTIME_BUILD, launcher=[])
+
+
+@pytest.mark.parametrize(
+    ("arch", "machine", "system", "expected"),
+    [
+        ("arm64", "arm64", "Darwin", []),
+        ("x64", "x86_64", "Darwin", []),
+        ("x64", "arm64", "Darwin", ["/usr/bin/arch", "-x86_64"]),
+    ],
+)
+def test_macos_helper_launcher_runs_what_the_host_can(
+    arch: pc.MACHO_ARCH, machine: str, system: str, expected: list[str]
+) -> None:
+    """Native and Rosetta pairings launch; nothing else does.
+
+    Parameters:
+        arch (pc.MACHO_ARCH): Packed architecture.
+        machine (str): Host `platform.machine()`.
+        system (str): Host `platform.system()`.
+        expected (list[str]): Argv prefix.
+
+    Returns:
+        None: The prefix matches.
+    """
+    assert pc.macos_helper_launcher(arch, machine, system) == expected
+
+
+@pytest.mark.parametrize(
+    ("arch", "machine", "system"),
+    [
+        ("arm64", "x86_64", "Darwin"),
+        ("arm64", "arm64", "Linux"),
+        ("x64", "x86_64", "Linux"),
+        ("x64", "riscv", "Darwin"),
+    ],
+)
+def test_macos_helper_launcher_refuses_what_the_host_cannot(
+    arch: pc.MACHO_ARCH, machine: str, system: str
+) -> None:
+    """An architecture the host cannot execute is an unproven helper, not a skip.
+
+    Parameters:
+        arch (pc.MACHO_ARCH): Packed architecture.
+        machine (str): Host `platform.machine()`.
+        system (str): Host `platform.system()`.
+
+    Returns:
+        None: `ContractError` names the architecture and host.
+    """
+    with pytest.raises(pc.ContractError, match=f"cannot run the {arch} macOS helper on {system}"):
+        pc.macos_helper_launcher(arch, machine, system)
+
+
+def test_runtime_probe_uses_the_host_launcher(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a launcher override the probe derives it from the host, refusing a non-macOS host.
+
+    Parameters:
+        tmp_path (Path): Tarball parent.
+        monkeypatch (pytest.MonkeyPatch): Pretend to be Linux.
+
+    Returns:
+        None: The refusal precedes any execution.
+    """
+    monkeypatch.setattr(pc.platform, "system", lambda: "Linux")
+    tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
+    with pytest.raises(pc.ContractError, match="needs a macOS host"):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD)
+
+
+def test_native_check_refuses_a_helper_reporting_another_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`native_check` fails when a helper that embeds the expected literal reports another identity.
+
+    Parameters:
+        tmp_path (Path): Fixture tarball and artifact parents.
+        monkeypatch (pytest.MonkeyPatch): Substitute staging and packing with the fixture tarball.
+
+    Returns:
+        None: The static check passes, the runtime check refuses.
+    """
+    build = node_helper_build(COMPUTER_USE)
+    members = {
+        f"prebuilt/macos/{arch}/bridge": helper(arch, b"diagnostics", build.encode())
+        for arch in ("arm64", "x64")
+    }
+    tarball = write_tarball(tmp_path / "lying.tgz", package_members(COMPUTER_USE) | members)
+    monkeypatch.setattr(nr, "build_native_workspace", lambda *_: COMPUTER_USE)
+    monkeypatch.setattr(pc, "pack", lambda *_: SimpleNamespace(path=tarball))
+    monkeypatch.setattr(nr, "validate_native_tarball", lambda *_: None)
+    monkeypatch.setattr(nr, "check_built_payloads", lambda *_: None)
+    seen: list[str] = []
+
+    def runtime(_tarball: Path, arch: pc.MACHO_ARCH, expected: str) -> str:
+        seen.append(arch)
+        assert expected == build
+        raise pc.ContractError(f"prebuilt/macos/{arch}/bridge reports build 'other'")
+
+    monkeypatch.setattr(pc, "check_macos_helper_runtime", runtime)
+    with pytest.raises(pc.ContractError, match="arm64/bridge reports build 'other'"):
+        nr.native_check(ROOT, tmp_path / "artifacts")
+    assert seen == ["arm64"]

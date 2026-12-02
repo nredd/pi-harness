@@ -7,6 +7,10 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
 - Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
 
+### Added
+
+- Release staging (`npm_release.py native-check`) runs each packed macOS helper in isolation (stdio mode, private `HOME`, no installed helper or desktop involved) and requires its `diagnostics` to report the build identity and architecture expected from the packed sources, failing closed on no answer, a timeout, another identity or a host that cannot execute the architecture (#1394).
+
 ### Fixed
 
 - Annotate read-only UI observation tools (`find_roots`, `observe_ui`, `search_ui`, `expand_ui`, `inspect_ui`, `read_text`, `wait_for`) with `readOnlyHint: true` and side-effectful or whole-display tools (`act_ui`, `desktop_input`, `desktop_screenshot`, `launch_browser`, `navigate_browser`, `evaluate_browser`) with `readOnlyHint: false` so Plan mode admits observation by default while keeping mutations and screenshots opt-in (#1476).

@@ -577,7 +577,8 @@ def native_check(repo: Path, output: Path) -> None:
         output (Path): New external artifact directory.
 
     Returns:
-        None: Both built payloads passed the packed Mach-O contract and embed the packed build identity.
+        None: Both built payloads passed the packed Mach-O contract, embed the packed build
+            identity and report it at runtime.
     """
     if output.exists() or output.is_relative_to(repo):
         raise ReleaseError(f"Artifact directory must be new and outside the checkout: '{output}'")
@@ -596,6 +597,7 @@ def native_check(repo: Path, output: Path) -> None:
         for arch in ("arm64", "x64"):
             LOGGER.info(pc.check_macos_helper(artifact.path, arch))
             LOGGER.info(pc.check_macos_helper_build(artifact.path, arch, build))
+            LOGGER.info(pc.check_macos_helper_runtime(artifact.path, arch, build))
 
 
 def verify(repo: Path, target: Target, output: Path) -> Identity:

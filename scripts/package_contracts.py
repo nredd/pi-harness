@@ -38,6 +38,7 @@ import hashlib
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import selectors
@@ -4396,6 +4397,138 @@ def check_macos_helper_build(tarball: Path, arch: MACHO_ARCH, expected: str) -> 
     require(len(found) == 1, f"{name} has {len(found)} build identities, expected exactly 1: {found}")
     require(found[0] == expected, f"{name} contains build '{found[0]}', expected '{expected}'")
     return f"{arch} build {found[0]}"
+
+
+MACOS_HELPER_PROBE_ID = "runtime-build-identity"
+MACOS_HELPER_PROBE_TIMEOUT = 30.0
+# `diagnostics.arch` as the Swift helper reports it for each packed architecture.
+MACOS_HELPER_REPORTED_ARCH: Mapping[MACHO_ARCH, str] = {"arm64": "arm64", "x64": "x86_64"}
+
+
+def macos_helper_launcher(arch: MACHO_ARCH, machine: str, system: str) -> list[str]:
+    """Return the argv prefix that executes a packed `arch` helper on this host, or refuse.
+
+    A helper of the host's own architecture runs directly. An `x64` helper on an Apple silicon macOS host
+    runs through `/usr/bin/arch -x86_64` (Rosetta, which fails the probe when it is not installed). Every
+    other pairing cannot execute the binary, which is an unproven helper, not a skipped check.
+
+    Parameters:
+        arch (MACHO_ARCH): `arm64` or `x64`.
+        machine (str): `platform.machine()` of the host.
+        system (str): `platform.system()` of the host.
+
+    Returns:
+        list[str]: Argv prefix, empty when the helper runs natively.
+
+    Raises:
+        ContractError: If the host cannot execute that architecture.
+    """
+    native = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(machine.lower())
+    if system != "Darwin":
+        raise ContractError(f"cannot run the {arch} macOS helper on {system} {machine}: needs a macOS host")
+    if native == arch:
+        return []
+    if native == "arm64" and arch == "x64":
+        return ["/usr/bin/arch", "-x86_64"]
+    raise ContractError(f"cannot run the {arch} macOS helper on {system} {machine}")
+
+
+def parse_macos_helper_diagnostics(name: str, arch: MACHO_ARCH, stdout: str, expected: str) -> str:
+    """Require a helper's `diagnostics` reply to carry the expected build identity.
+
+    Parameters:
+        name (str): Packed helper path, for messages.
+        arch (MACHO_ARCH): Architecture the helper was packed for.
+        stdout (str): Everything the helper wrote, one JSON reply per line.
+        expected (str): `macos_helper_build(tarball)`.
+
+    Returns:
+        str: The reported build identity.
+
+    Raises:
+        ContractError: If there is no reply to the probe, it is an error, malformed, from another
+            architecture, or reports a missing or different build identity.
+    """
+    replies: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        try:
+            reply = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(reply, dict) and reply.get("id") == MACOS_HELPER_PROBE_ID:
+            replies.append(reply)
+    require(len(replies) == 1, f"{name} gave {len(replies)} replies to `diagnostics`, expected 1")
+    reply = replies[0]
+    result = reply.get("result")
+    require(reply.get("ok") is True and isinstance(result, dict), f"{name} refused `diagnostics`: {reply}")
+    assert isinstance(result, dict)
+    reported = result.get("buildIdentity")
+    require(reported == expected, f"{name} reports build {reported!r}, expected '{expected}'")
+    require(
+        result.get("arch") == MACOS_HELPER_REPORTED_ARCH[arch],
+        f"{name} reports arch {result.get('arch')!r}, expected '{MACOS_HELPER_REPORTED_ARCH[arch]}'",
+    )
+    return expected
+
+
+def check_macos_helper_runtime(
+    tarball: Path,
+    arch: MACHO_ARCH,
+    expected: str,
+    launcher: Sequence[str] | None = None,
+    timeout: float = MACOS_HELPER_PROBE_TIMEOUT,
+) -> str:
+    """Run one packed helper in isolation and require its `diagnostics` to report the expected build.
+
+    The binary is extracted to a private temporary directory and started in stdio mode (no `serve`), so it
+    never binds the daemon socket, never touches the installed `pi-computer-use.app` and never acts on the
+    desktop: it answers one read-only `diagnostics` request, then exits on stdin EOF. `HOME` and `TMPDIR`
+    point into the temporary directory and the environment is otherwise empty. No answer, a timeout, a
+    helper that cannot execute here, or another identity fails closed.
+
+    Parameters:
+        tarball (Path): Packed tarball.
+        arch (MACHO_ARCH): `arm64` or `x64`.
+        expected (str): `macos_helper_build(tarball)`.
+        launcher (Sequence[str] | None): Argv prefix override; the host's own by default.
+        timeout (float): Seconds the helper gets to answer.
+
+    Returns:
+        str: Human-readable summary recorded as evidence.
+
+    Raises:
+        ContractError: If the helper cannot run, does not answer in time or reports another build.
+    """
+    name = f"prebuilt/macos/{arch}/bridge"
+    if launcher is None:
+        launcher = macos_helper_launcher(arch, platform.machine(), platform.system())
+    data = read_member(tarball, name)
+    request = json.dumps({"id": MACOS_HELPER_PROBE_ID, "cmd": "diagnostics"}) + "\n"
+    with tempfile.TemporaryDirectory(prefix="helper-runtime-") as temporary:
+        home = Path(temporary)
+        binary = home / "bridge"
+        binary.write_bytes(data)
+        binary.chmod(0o700)
+        argv = [*launcher, str(binary)]
+        try:
+            done = subprocess.run(
+                argv,
+                input=request,
+                env={"HOME": str(home), "TMPDIR": str(home), "PATH": "/usr/bin:/bin"},
+                cwd=home,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as e:
+            raise ContractError(f"{name} did not answer `diagnostics` within {timeout}s") from e
+        except OSError as e:
+            raise ContractError(f"{name} cannot be executed here: {e}") from e
+    if done.returncode != 0 and not done.stdout:
+        raise ContractError(f"{name} exited {done.returncode} without answering: {done.stderr[-500:]}")
+    reported = parse_macos_helper_diagnostics(name, arch, done.stdout, expected)
+    return f"{arch} runtime build {reported}"
 
 
 def scenario_computer_use(ctx: Context) -> ComputerUseEvidence:
