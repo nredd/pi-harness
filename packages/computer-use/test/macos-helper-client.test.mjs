@@ -38,7 +38,7 @@ let executable;
 
 beforeEach(({ onTestFinished }) => {
 	tmp = makeTestTempDir("mhc-", onTestFinished);
-	appPath = path.join(tmp, "pi-computer-use.app");
+	appPath = path.join(tmp, "fake-helper.app");
 	executable = path.join(appPath, "Contents", "MacOS", "bridge");
 });
 
@@ -65,6 +65,8 @@ function installExecutable() {
  */
 async function load({ external, fake, spawn }) {
 	vi.resetModules();
+	// Keep the guarded app and the explicit app identical even when no spawn mock opts into LIVE.
+	vi.stubEnv("PI_COMPUTER_USE_TEST_HOME", tmp);
 	vi.stubEnv("PI_COMPUTER_USE_HELPER_APP_PATH", appPath);
 	if (external) vi.stubEnv("PI_CU_SOCKET_PATH", fake.socketPath);
 	else vi.stubEnv("PI_CU_SOCKET_PATH", undefined);
@@ -89,7 +91,9 @@ async function load({ external, fake, spawn }) {
 			return { ...patched, default: patched };
 		});
 	}
-	return await import("../src/platform/macos/helper.ts");
+	const helper = await import("../src/platform/macos/helper.ts");
+	assert.equal(helper.HELPER_APP_EXECUTABLE_PATH, executable);
+	return helper;
 }
 
 async function fakeOn({ protocol = 8, ...options } = {}) {

@@ -134,7 +134,10 @@ async function rig(
 		throw new Error("Unexpected helper process launch");
 	});
 	vi.doMock("node:child_process", async (original) => ({ ...(await original<object>()), spawn }));
-	const { macosHelper, macosActivityGlow } = await import("../src/platform/macos/helper.ts");
+	const { macosHelper, macosActivityGlow, HELPER_APP_EXECUTABLE_PATH } = await import(
+		"../src/platform/macos/helper.ts"
+	);
+	assert.equal(HELPER_APP_EXECUTABLE_PATH, executable);
 	onTestFinished(() => macosActivityGlow.close());
 	return {
 		client: macosHelper,
