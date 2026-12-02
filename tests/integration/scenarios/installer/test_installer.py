@@ -416,6 +416,41 @@ def test_existing_config_needs_consent_and_survives(
     assert json.loads((backup / "settings.json").read_text())["packages"] == ["npm:pi-mine@1.0.0"]
 
 
+@pytest.mark.usefixtures("authenticated_promotion")
+def test_packages_only_installs_packages_for_a_caller_owned_core(
+    spec: str, stack_sha: str, uv_cache: Path, home: Path, tmp_path: Path
+) -> None:
+    """`--packages-only` writes no core, link or settings, refuses a mismatched `pi`, and reruns cleanly."""
+    owner = (tmp_path / "owner").resolve()
+    owner.mkdir()
+    full = run(command(spec, stack_sha), environment(owner, uv_cache))
+    assert full.returncode == 0, full.stdout
+    core_bin = str(owner / ".local" / "bin")
+    path = f"{core_bin}{os.pathsep}{os.environ['PATH']}"
+    seed_existing(home)
+    settings = (home / ".pi" / "agent" / "settings.json").read_bytes()
+    env = environment(home, uv_cache, path)
+    planned = run(command(spec, stack_sha, "--packages-only", "--plan"), env)
+    assert planned.returncode == 0, planned.stdout
+    assert "NOT touched" in planned.stdout
+    applied = run(command(spec, stack_sha, "--packages-only", "--yes"), env)
+    assert applied.returncode == 0, applied.stdout
+    agent = home / ".pi" / "agent"
+    assert (agent / "settings.json").read_bytes() == settings
+    assert not (agent / "subagents.json").exists()
+    assert not (home / ".local" / "bin" / "pi").exists()
+    assert not (home / ".local" / "share" / "pi-stack" / "core").exists()
+    assert (agent / "npm" / "package-lock.json").is_file()
+    assert json.loads((home / ".local" / "share" / "pi-stack" / "installed.json").read_text())["mode"] == (
+        "packages-only"
+    )
+    before = digest_tree(home)
+    again = run(command(spec, stack_sha, "--packages-only"), env)
+    assert again.returncode == 0, again.stdout
+    assert "Already installed" in again.stdout
+    assert digest_tree(home) == before
+
+
 def cleanup_group(process: subprocess.Popen[str], timeout: float = 60) -> None:
     """Quiesce an owned session, retaining its unreaped leader as the PGID anchor.
 

@@ -17,6 +17,7 @@ uvx --python 3.13 --exclude-newer 2026-10-23T00:00:00Z \
 - `<stack-sha>` is the promoted commit you install.
 - `<installer-sha>` must be an exact, published `main` commit containing the installer, never an unmerged PR or candidate SHA. Use the same SHA as `<stack-sha>` when that promotion contains `release/pi_release/install.py`: then one pin covers both, and the installer passed the same promotion gates. The hardened installer additionally requires an attested `dependency-graph.json` from that promotion. Historical evidence-only releases, including `stack/24889f7896be7157bf9077a41465a3b29620879f`, are unsupported: missing graphs fail verification, never fall back to registry-generated locks. No new-format promotion has been activated by this change.
 - Add `--plan` to verify and print the plan without changing anything. Add `--yes` to agree to overwrites without a prompt.
+- Add `--packages-only` when something else owns core and `settings.json` (see [Packages-only mode](#packages-only-mode)).
 
 Nothing is piped into a shell. `uv` fetches the pinned Git commit, so Git's object hashes bind the installer source to the SHA you typed. `uv` also initializes that commit's `forks/pi` submodule (the core source, unused by the installer) and caches the checkout, so the first run downloads more than it needs. `--python` and `--exclude-newer` fix the interpreter and resolve the installer's Python dependencies (pydantic) as of a fixed instant instead of the newest release.
 
@@ -30,6 +31,21 @@ Nothing is piped into a shell. `uv` fetches the pinned Git commit, so Git's obje
 - ALL packages are installed without npm lifecycle scripts. Disabled extensions (`disabled_extensions`, currently `@nredd/pi-computer-use`) also receive `extensions: []`, so they are never loaded and their native helper is never built or launched.
 
 `PI_CODING_AGENT_DIR` and `XDG_DATA_HOME` move the agent and installer directories as they move Pi's. `PI_CODING_AGENT_DIR` gets Pi's own tilde rule: a leading `~` or `~/` means your home directory, and nothing else is expanded (not `~user`, not `$VAR`). Pi also accepts a `file://` URL there; the installer refuses one (exit `2`, nothing changed) rather than reimplement Node's `fileURLToPath`, so set the plain path. `XDG_DATA_HOME` is used only when it is absolute. Empty or relative values (including `~/...`, which XDG does not expand) are ignored, as the XDG spec requires, falling back to `~/.local/share`. This is the only `XDG_*` variable the installer reads.
+
+## Packages-only mode
+
+`pi-stack-install <stack-sha> --packages-only` installs only the attested agent package trees, for a caller that owns core (e.g. Homebrew) and is the single writer of `settings.json`. It exists so such a caller still gets the hardened path instead of looping `pi install`.
+
+Skipped: `install_core`, the core prefix under `~/.local/share/pi-stack/core/<tag>/`, the `pi` link, and every read or write of `settings.json` and `subagents.json` (a corrupt one is not this mode's business). Homebrew is never consulted. `--bin-dir` together with `--packages-only` is a usage error (exit `2`). The `core` and link directories are neither created nor required to share a filesystem.
+
+Unchanged: platform admission, snapshot and `dependency-graph.json` attestation, layout anchoring, lock, journal and recovery, plan and consent (`--plan`, `--yes`, exit `4`), backups, staging `~/.pi/agent/npm` from the attested agent lock with lifecycle scripts off, the post-stage runtime audit, and `installed.json`. The core release assets are still verified, because they carry the Node.js engine requirement and the authenticated graph.
+
+- Core compatibility: `pi` is resolved from `PATH` with the same absolute-path rule as `node` and `npm`, and `pi --version` must equal the base version of `stack.core.tag` (`v1.3.0-nredd.13` -> `1.3.0`). A missing or different `pi` exits `2` with nothing changed. `pi --version` does not report the `-nredd.N` suffix, so exact fork identity stays the core owner's check (e.g. a Homebrew pin assertion).
+- `installed.json` records `"mode": "packages-only"` (full installs omit the key). Switching mode in either direction on the same stack is an `OVERWRITE` and needs consent.
+- Retire is by construction: `~/.pi/agent/npm` and `~/.pi/agent/git` are replaced by exactly the attested set, old trees backed up. A dropped stack package or a stale `~/.pi/agent/git/<host>/<owner>/<repo>` checkout is gone after the run; there are no name lists and no `npm uninstall`.
+- `~/.pi/agent/npm` is installer-owned in full: foreign files in it (e.g. a managed `.npmrc`) are NOT carried over. The plan says so on each replaced tree.
+- `--plan` states that `settings.json` and `subagents.json` are NOT touched and prints the `packages` declarations the caller must write, in snapshot order with filters, disabled extensions declared with `extensions: []` and noted.
+- Not covered: sources outside the snapshot (personal extras, overlay-only sources, dev-bundle paths) stay with the caller. Lifecycle scripts stay off, so on macOS the `@nredd/pi-computer-use` helper comes from its runtime setup (`node scripts/setup-helper.mjs --runtime`, [here](../packages/computer-use/README.md)), not npm postinstall.
 
 ## What you configure yourself
 
@@ -155,7 +171,7 @@ Children keep their own transport semantics. Python urllib prefers lowercase; cu
 
 ### Installer child scope
 
-The install path spawns `node_version` and `post_check` in `install.py`, `verify_attestation` in `release.py`, and native npm through `runtime_lock.py.run_npm`. Shared release infrastructure retains `fetch_release` and `gitlink_tag`; `runtime_lock.py.replay_source` is the CI-only source compatibility smoke check. Every subprocess call in all three modules uses `child_environment`, with no bypass exceptions. The AST inventory test enumerates all calls and requires the helper, including local `env` assignments.
+The install path spawns `node_version` and `run_pi_version` (the post-install check and the `--packages-only` core compatibility check) in `install.py`, `verify_attestation` in `release.py`, and native npm through `runtime_lock.py.run_npm`. Shared release infrastructure retains `fetch_release` and `gitlink_tag`; `runtime_lock.py.replay_source` is the CI-only source compatibility smoke check. Every subprocess call in all three modules uses `child_environment`, with no bypass exceptions. The AST inventory test enumerates all calls and requires the helper, including local `env` assignments.
 
 The runtime-location allowlist preserves explicit `SYSTEMROOT` for native Windows verification
 infrastructure: removing it causes Windows `GetAddrInfoW` DNS failure in `gh` before Sigstore can
@@ -172,7 +188,7 @@ Snapshot-v1 is still strict evidence-only data and retains its historical owned-
 
 TRUST: the owner-selected initial source locks and protected promotion workflow select the accepted bytes. Third-party publisher identity is not independently established at discovery. A compromised initial registry can influence that initial selection; freezing and attesting the result does not retroactively prove its upstream origin. A later hostile proxy with a trusted replacement CA cannot substitute different bytes without breaking standard npm SRI or the graph's GitHub attestation. This is not a package-code sandbox and does not stop installed code from later making its own network requests.
 
-Scope: dotfiles' existing `pi install` path is UNCHANGED and is NOT secured by this installer work. Existing strict snapshot-v1 consumers keep their documented legacy limits; no permissive decoder, schema-v1 upgrade fiction, or unsafe installer fallback is introduced.
+Scope: a caller's own `pi install` loop is NOT secured by this installer. A full run secures core and the agent package bytes. `--packages-only` secures the agent package bytes only; core, `settings.json`, `subagents.json` and sources outside the snapshot stay with the caller. Existing strict snapshot-v1 consumers keep their documented legacy limits; no permissive decoder, schema-v1 upgrade fiction, or unsafe installer fallback is introduced.
 
 ## Prerequisites and platforms
 
@@ -240,7 +256,9 @@ The table is the expected transition oracle for the table-driven state-matrix te
 
 Exit codes: `0` installed or already installed, `1` failed (state unchanged or restored, as reported), `2` malformed stack SHA or arguments (usage), unsupported platform, split filesystems, an existing entry of a refused kind, an installer-root creation failure (installed state unchanged) or missing prerequisite, `3` verification failed, `4` consent required or declined.
 
-To uninstall: remove `~/.local/bin/pi`, `~/.local/share/pi-stack`, `~/.pi/agent/npm`, and the `packages` key of `~/.pi/agent/settings.json`, or restore from `backups/`.
+After a packages-only install there is no link or core to remove: delete `~/.local/share/pi-stack`, `~/.pi/agent/npm` and `~/.pi/agent/git`, or restore from `backups/`.
+
+To uninstall a full install: remove `~/.local/bin/pi`, `~/.local/share/pi-stack`, `~/.pi/agent/npm`, and the `packages` key of `~/.pi/agent/settings.json`, or restore from `backups/`.
 
 ## Tracked follow-ups
 
