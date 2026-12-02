@@ -10,7 +10,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ### Fixed
 
-- Keep headless tests from launching the macOS helper, and skip ScreenCaptureKit after a denied Screen Recording preflight (#1532).
+- Keep headless tests from launching the macOS helper, skip ScreenCaptureKit after a denied Screen Recording preflight, and report the preflight grant as `screenRecording` in both permission replies (#1532).
 - On Linux, preserve nonblank `blocked_apps` JSON entries byte for byte, as on Windows, so an exact entry such as `tool.rb ` can match a script alias with trailing whitespace. Existing padded entries no longer match their trimmed form: session start and `/computer-use` warn about them, so remove the padding. This reverses the earlier suggestion that a literal `... (deleted)` executable name should not yield interpreter script aliases: the argv aliases are kept for it, since a false positive only blocks an extra app (the safe direction). The helper is unchanged: no protocol or required-feature change, no helper replacement needed. Adds regression tests for literal and genuinely deleted interpreter targets (#1449).
 - Require the Linux helper's `release-journal` capability before physical input, including after respawn; rebuild or replace an older protocol-11 helper that lacks it (#1256).
 - On Linux X11, persist owed releases before pressing a key or button and persist delivery-unknown before posting its release. Refuse foreign or unreadable journals, keep exit status 3, and require manual recovery on restart instead of clearing debt while an old press might still be queued (#1256).

@@ -18,6 +18,9 @@ func runPureAssertions() {
     let ready = screenRecordingReadiness(preflight: true) { captureProbes += 1; return true }
     check(ready.granted && ready.capturable && captureProbes == 2, "granted preflight can probe capture")
 
+    let registration = screenRecordingRegistrationFields(grant: true, capturable: false)
+    check(registration.screenRecording && !registration.screenRecordingCapturable, "registration keeps grant separate from capture readiness")
+
     // Modal classification
     check(!classifyModal(axModal: false, sheetCount: 0, role: "AXWindow", subrole: "AXDialog"), "AXModal=0 + AXDialog is nonmodal (Fusion sidebar)")
     check(classifyModal(axModal: true, sheetCount: 0, role: "AXWindow", subrole: "AXStandardWindow"), "AXModal=1 is modal")

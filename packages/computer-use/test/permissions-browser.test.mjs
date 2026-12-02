@@ -291,6 +291,17 @@ describe("ensureMacosReady", () => {
 		assert.match(ctx.prompts[0].prompt, /Screen Recording: missing/);
 	});
 
+	test("registration grant without capture readiness does not make setup ready", async () => {
+		fakes.macos.command.mockResolvedValue(reply({ screenRecording: true, screenRecordingCapturable: false }));
+		const ctx = makeCtx(["Recheck (restarts helper)", "Cancel"]);
+		await assert.rejects(ensureMacosReady(ctx, readyState), /setup is incomplete/);
+		assert.equal(
+			ctx.notices.some(([message]) => message === "pi-computer-use is ready."),
+			false,
+		);
+		assert.ok(fakes.macos.command.mock.calls.some(([command]) => command === "registerPermissions"));
+	});
+
 	test("the prompt reports a failed capture probe and the caller-attribution warning", async () => {
 		fakes.macos.command.mockResolvedValue(
 			reply({ screenRecordingCapturable: false, source: { attribution: "caller", executablePath: "/x/bridge" } }),
