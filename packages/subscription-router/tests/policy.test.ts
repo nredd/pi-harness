@@ -5,17 +5,20 @@ import {
 	compilePolicy,
 	evaluatePolicy,
 	metricScore,
+	remainingMetric as observedMetric,
 	type PolicyContext,
 	type PolicyMember,
 	type PolicyV1,
 	parsePolicy,
-	remainingMetric,
 } from "../src/policy.ts";
 import { STALE_GRACE_MS } from "../src/selection.ts";
-import type { UsageSnapshot, UsageWindow } from "../src/usage.ts";
+import { type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
 import { POLICY_CASES } from "./fixtures/policy-cases.ts";
 
 const NOW = 1_800_000_000_000;
+/** Observes freshness through the named wall adapter, as a caller boundary would for standalone snapshots. */
+const remainingMetric = (m: PolicyMember, selector: Parameters<typeof observedMetric>[1], now: number) =>
+	observedMetric({ ...m, fresh: m.snapshot ? wallFresh(m.snapshot, now) : false }, selector, now);
 const remaining: PolicyV1 = { version: 1, kind: "remaining-balanced", stickiness: "none" };
 function member(index: number, used = 50): PolicyMember {
 	return {
@@ -29,6 +32,7 @@ function member(index: number, used = 50): PolicyMember {
 			expiresAt: NOW + 300_000,
 			windows: [{ name: "weekly", scope: "provider", usedPercent: used, resetAt: NOW + 1000, durationMs: 1000 }],
 		},
+		fresh: true,
 	};
 }
 function profile(policy: PolicyV1): Profile {
@@ -286,6 +290,28 @@ it("positive margin promotes knowledge and retains unlimited/all-unknown incumbe
 	expect(evaluate(policy, [a, b], { reason: "user", previous: "p1/sonnet" }).chosen).toBe("p1/sonnet");
 	snapshot(a).credits = { available: true, unlimited: true };
 	expect(evaluate(policy, [a, b], { reason: "user", previous: "p1/sonnet" }).chosen).toBe("p1/sonnet");
+});
+
+it("scores every entry point from the caller's captured freshness, never from wall expiry", () => {
+	const unlimited = () => {
+		const m = member(0, 10);
+		snapshot(m).credits = { available: true, unlimited: true };
+		return m;
+	};
+	const expired = { ...unlimited(), fresh: true };
+	snapshot(expired).expiresAt = NOW - 1; // wall-expired, but the caller observed it fresh
+	// @ts-expect-error the observation is a required member field
+	const unobserved: PolicyMember = { ...unlimited(), fresh: undefined }; // wall-fresh, never observed
+	for (const [observed, expected] of [
+		[expired, "unlimited"],
+		[unobserved, "measured"],
+		[{ ...unlimited(), fresh: false }, "measured"],
+	] as const) {
+		const row = evaluate(remaining, [observed]).members[0];
+		expect(row?.legacyScore.kind).toBe(expected);
+		expect(row?.metric?.kind).toBe(expected);
+		expect(observedMetric(observed, "binding", NOW).kind).toBe(expected);
+	}
 });
 
 it("remaining trust, applicability, expiry and named selectors disclose rather than invent evidence", () => {

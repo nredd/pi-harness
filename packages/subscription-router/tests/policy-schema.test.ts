@@ -236,6 +236,7 @@ it("lets both providers compete in the shipped lexicographic example", () => {
 		ref,
 		index,
 		filters: [],
+		fresh: true,
 		snapshot: {
 			provider: ref.provider,
 			status: "available" as const,

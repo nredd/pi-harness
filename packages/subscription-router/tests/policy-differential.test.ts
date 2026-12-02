@@ -176,7 +176,7 @@ function input(random: Generator): Input {
 /** Independent copies isolate mutable tracker/cache/abort state and record dependency call ordering. */
 function pair(state: Input) {
 	const now = () => NOW;
-	const currentTracker = new ExhaustionTracker(now);
+	const currentTracker = new ExhaustionTracker(now, () => 0);
 	const oracleTracker = new LegacyTracker(now);
 	for (const mark of state.marks)
 		for (let index = 0; index < mark.repeats; index++) {
