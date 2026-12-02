@@ -102,7 +102,8 @@ then `reconcile` with the returned `assignment` and `epoch` and one of `actionab
 `external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
 receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
-clears the nudge debt (an `actionable` re-report is nudged again at its next yield). A nudge that is ignored
+clears the nudge debt (an `actionable` re-report is nudged again at its next yield, but the third consecutive
+`actionable` receipt with no material event, human input or wait receipt in between is a stall instead). A nudge that is ignored
 produces one visible stall rather than repeated turns; later events stay quiet until an explicit resume,
 except human input, which clears it.
 `actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
@@ -115,7 +116,7 @@ provider stop, resume, stop, complete, teardown) a single timer is pending exact
 still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
 never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
 the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
-until the next material event, human input, unpark or resume. A running turn is never interrupted; it is
+until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
 evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
 it unblocks. State is in-process only and is discarded on session switch, reload or
 shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use

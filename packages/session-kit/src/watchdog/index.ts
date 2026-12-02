@@ -39,6 +39,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let inputSeq = 0;
 	/** Whether the pending timer was created at the slow blocked cadence. */
 	let timerSlow = false;
+	/** Whether a quota park was in effect at the last schedule event. */
+	let wasParked = false;
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
 	const prompt = (): string =>
@@ -106,12 +108,13 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				reschedule();
 			}
 		};
-	/** An event that may unblock a deferred wake: grant a fresh re-check budget (callers `reschedule`). */
-	const unblocked = (): void => {
+	/** Grant a fresh bounded re-check budget; callers `reschedule` afterwards. */
+	const grantRecheckBudget = (): void => {
 		if (state) state = unblock(state);
 	};
 	const disarm = (): void => {
 		state = undefined;
+		wasParked = false;
 		pendingInvocation = undefined;
 		for (const off of detach) off();
 		detach = [];
@@ -135,8 +138,19 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				}),
 			);
 		}
-		// A quota park only defers wakes; this event may be its unpark, so grant a fresh re-check budget.
-		detach.push(pi.events.on("subagents:scheduled", scheduled(unblocked)));
+		// A quota park only defers wakes. The shared quota watcher updates the parked set after this
+		// listener runs, so observe it a microtask later; only a real unpark grants a fresh budget.
+		detach.push(
+			pi.events.on("subagents:scheduled", () => {
+				queueMicrotask(
+					scheduled(() => {
+						const parked = coordination(pi).quotaParked.size > 0;
+						if (wasParked && !parked) grantRecheckBudget();
+						wasParked = parked;
+					}),
+				);
+			}),
+		);
 		detach.push(
 			pi.events.on("session-kit:monitor:stopped", (raw) => {
 				const data = raw as { id?: unknown; sessionId?: unknown } | null;

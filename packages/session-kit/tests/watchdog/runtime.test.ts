@@ -69,13 +69,15 @@ describe("watchdog runtime", () => {
 
 	const advanceBy = (ms?: number) => advance(h, clock, ms);
 
-	afterEach(async () => {
+	async function teardown(): Promise<void> {
 		await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		h?.cleanup();
 		h = undefined;
 		cleanup?.();
 		cleanup = undefined;
-	});
+	}
+
+	afterEach(teardown);
 
 	it("arms only a real expanded template, including zero arguments", async () => {
 		const session = await start({ useRealClock: true });
@@ -105,7 +107,9 @@ describe("watchdog runtime", () => {
 			type: "added",
 			job: { id: "q0", quotaParked: true, enabled: true, lastStatus: "pending" },
 		});
+		await Promise.resolve();
 		events.emit("subagents:scheduled", { type: "removed", jobId: "q0" });
+		await Promise.resolve();
 		session.setResponses([
 			fauxAssistantMessage("error without assignment", { stopReason: "error", errorMessage: "boom" }),
 			fauxAssistantMessage("first"),
@@ -271,6 +275,7 @@ describe("watchdog runtime", () => {
 
 		// Unparking restores the wake without an explicit resume.
 		events.emit("subagents:scheduled", { type: "removed", jobId: "q1" });
+		await Promise.resolve(); // the unpark is observed a microtask after the event
 		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "human reply", "rechecked", "after unpark"]);
 	});
@@ -370,6 +375,43 @@ describe("watchdog runtime", () => {
 		events.emit("subagents:completed", { id: "w2", wakesParent: true, settleSeq: 2 });
 		await advanceBy();
 		expect(spoken(session)).toEqual(["waiting", "late"]);
+	});
+
+	it("keeps giving up on Plan mode while unrelated schedule updates keep arriving", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("waiting"),
+			fauxAssistantMessage("late"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		for (let i = 0; i < 5; i++) {
+			await advanceBy(30 * 60_000);
+			events.emit("subagents:scheduled", { type: "updated", job: { id: "cron", enabled: true, lastStatus: "ok" } });
+		}
+		expect(clock.pending).toBe(0);
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
+		await advanceBy(60_000);
+		expect(spoken(session)).toEqual(["waiting"]);
+	});
+
+	it("stalls a root that answers every nudge with actionable but never dispatches", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 1"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 2"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 3"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3"]);
+		expect(notify.mock.calls.filter(([m]) => m.includes("stalled"))).toHaveLength(1);
+		expect(clock.pending).toBe(0);
 	});
 
 	it("does not nudge from a wake that fires while a turn is running", async () => {
@@ -510,10 +552,7 @@ describe("watchdog runtime", () => {
 			expect(clock.pending).toBe(0);
 			await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			expect(clock.pending).toBe(0);
-			h?.cleanup();
-			h = undefined;
-			cleanup?.();
-			cleanup = undefined;
+			await teardown();
 		}
 	});
 

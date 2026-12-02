@@ -20,6 +20,8 @@ export interface WatchdogState {
 	nudges: number;
 	/** Blocked wake checks (Plan mode, parked quota) since the root was last unblocked; see `DEFER_LIMIT`. */
 	deferrals: number;
+	/** Consecutive `actionable` receipts with no material event, human input or wait receipt between. */
+	actionables: number;
 	stalled: boolean;
 }
 
@@ -33,7 +35,16 @@ export const eventId = {
 };
 
 export function startAssignment(assignment: string): WatchdogState {
-	return { assignment, status: "active", epoch: 0, events: [], nudges: 0, deferrals: 0, stalled: false };
+	return {
+		assignment,
+		status: "active",
+		epoch: 0,
+		events: [],
+		nudges: 0,
+		deferrals: 0,
+		actionables: 0,
+		stalled: false,
+	};
 }
 
 /** Duplicate notifications do not create another nudge budget. */
@@ -46,6 +57,7 @@ export function materialEvent(state: WatchdogState, id: string): WatchdogState {
 		receipt: undefined,
 		nudges: 0,
 		deferrals: 0,
+		actionables: 0,
 	};
 }
 
@@ -60,8 +72,10 @@ export function reconcile(state: WatchdogState, receipt: Receipt): WatchdogState
 	if (state.status !== "active" || receipt.assignment !== state.assignment || receipt.epoch !== state.epoch)
 		return state;
 	// A fresh receipt for the current epoch answers the outstanding nudge.
-	if (receipt.result === "complete") return { ...state, receipt, status: "stopped", nudges: 0, stalled: false };
-	return { ...state, receipt, nudges: 0, stalled: false };
+	const actionables = receipt.result === "actionable" ? state.actionables + 1 : 0;
+	if (receipt.result === "complete")
+		return { ...state, receipt, status: "stopped", nudges: 0, actionables, stalled: false };
+	return { ...state, receipt, nudges: 0, actionables, stalled: false };
 }
 
 /** Provider errors and aborts suspend automatic wakes until the owner explicitly resumes. */
@@ -71,12 +85,15 @@ export function suspend(state: WatchdogState): WatchdogState {
 
 export function resume(state: WatchdogState): WatchdogState {
 	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
-	return { ...state, status: "active", stalled: false, nudges: 0, deferrals: 0 };
+	return { ...state, status: "active", stalled: false, nudges: 0, deferrals: 0, actionables: 0 };
 }
 
 export function stop(state: WatchdogState): WatchdogState {
 	return { ...state, status: "stopped", stalled: false };
 }
+
+/** Consecutive `actionable` receipts without any other change before the root is flagged as stalled. */
+export const ACTIONABLE_CAP = 3;
 
 export type Decision = "quiet" | "nudge" | "stall";
 
@@ -87,7 +104,7 @@ export type Decision = "quiet" | "nudge" | "stall";
 export function decide(state: WatchdogState): Decision {
 	if (state.status !== "active" || state.stalled) return "quiet";
 	if (state.receipt && state.receipt.result !== "actionable") return "quiet";
-	if (state.nudges > 0) return "stall";
+	if (state.nudges > 0 || state.actionables >= ACTIONABLE_CAP) return "stall";
 	return state.receipt || state.epoch > 0 ? "nudge" : "quiet";
 }
 

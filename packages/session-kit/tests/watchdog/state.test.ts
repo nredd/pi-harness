@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	ACTIONABLE_CAP,
 	DEFER_LIMIT,
 	decide,
 	defer,
@@ -127,6 +128,31 @@ describe("orchestrator watchdog state", () => {
 		expect(shouldBeArmed(state)).toBe(true);
 		const stalled = defer(recordDecision(recordDecision(state, "nudge"), "stall"));
 		expect(resume(stalled).deferrals).toBe(0);
+	});
+
+	it("stalls a root that keeps reporting actionable with no material event in between", () => {
+		const report = (state: ReturnType<typeof startAssignment>) =>
+			reconcile(state, { assignment: "assignment", epoch: state.epoch, result: "actionable" });
+		let state = startAssignment("assignment");
+		for (let i = 1; i < ACTIONABLE_CAP; i++) {
+			state = report(state);
+			expect(decide(state)).toBe("nudge");
+			state = recordDecision(state, "nudge");
+		}
+		state = report(state);
+		expect(decide(state)).toBe("stall");
+		state = recordDecision(state, "stall");
+		expect(decide(state)).toBe("quiet");
+		// A material event resets the count but a surfaced stall stays quiet; human input and resume clear it.
+		expect(materialEvent(state, "w:1").actionables).toBe(0);
+		expect(decide(materialEvent(state, "w:1"))).toBe("quiet");
+		expect(decide(humanInput(state, eventId.input(1)))).toBe("nudge");
+		expect(decide(report(resume(state)))).toBe("nudge");
+		// A wait receipt in between resets the run of actionable reports.
+		let waiting = report(startAssignment("assignment"));
+		waiting = reconcile(waiting, { assignment: "assignment", epoch: 0, result: "owner_wait" });
+		for (let i = 1; i < ACTIONABLE_CAP; i++) waiting = report(waiting);
+		expect(decide(waiting)).toBe("nudge");
 	});
 
 	it("ignores empty events or quiet decisions", () => {
