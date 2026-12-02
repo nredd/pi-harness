@@ -6,6 +6,8 @@ References:
 
 from __future__ import annotations
 
+import contextlib
+import io
 import os
 import shutil
 import socket
@@ -14,6 +16,7 @@ import sys
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -55,11 +58,11 @@ def closed_target() -> Iterator[str]:
 
 
 def networks(neutral: list[str], extra: str) -> tuple[int, str, str]:
-    """Run the Python `networks` probe against loopback targets."""
-    cmd = [sys.executable, str(SCRIPT), "networks", "--connector", "tcp"]
-    for target in neutral:
-        cmd += ["--neutral-target", target]
-    return run(cmd, {"SMOKE_EXTRA_TARGETS": extra})
+    """Run the Python `networks` probe in-process against loopback targets, as `run` would report it."""
+    out = io.StringIO()
+    with mock.patch.dict(os.environ, {"SMOKE_EXTRA_TARGETS": extra}), contextlib.redirect_stdout(out):
+        status = ci_runner_smoke.main(["networks", "--connector", "tcp"], neutral=neutral)
+    return status, out.getvalue(), ""
 
 
 def oracle(neutral: list[str], extra: str) -> tuple[int, str, str]:
@@ -93,14 +96,14 @@ def test_tcp_parity_for_unresolvable_and_out_of_range_targets() -> None:
 
 def test_extra_targets_are_split_on_any_whitespace_without_globbing() -> None:
     """Probe each whitespace-separated entry and treat `*` as a malformed literal."""
-    seen: list[tuple[str, str]] = []
+    seen: list[tuple[str, int]] = []
 
-    def connect(host: str, port: str) -> bool:
-        seen.append((host, port))
+    def connect(target: ci_runner_smoke.Target) -> bool:
+        seen.append(tuple(target))
         return False
 
     assert ci_runner_smoke.probe_networks(["h1:1"], "h2:2\n h3:3\t*:4", connect) == 1
-    assert seen == [("h1", "1"), ("h2", "2"), ("h3", "3")]
+    assert seen == [("h1", 1), ("h2", 2), ("h3", 3)]
 
 
 def test_default_neutral_targets_are_probed_and_empty_extra_is_noted(
@@ -109,7 +112,9 @@ def test_default_neutral_targets_are_probed_and_empty_extra_is_noted(
     """Probe every neutral target once and print the note only when the extras are empty."""
     seen: list[str] = []
     status = ci_runner_smoke.probe_networks(
-        ci_runner_smoke.NEUTRAL_TARGETS, "", lambda host, port: seen.append(f"{host}:{port}") or False
+        ci_runner_smoke.NEUTRAL_TARGETS,
+        "",
+        lambda target: seen.append(f"{target.host}:{target.port}") or False,
     )
     out = capsys.readouterr().out
     assert status == 0
@@ -122,7 +127,7 @@ def test_one_reachable_target_fails_the_whole_probe_but_keeps_probing(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     """Report every target even after the first reachable one."""
-    status = ci_runner_smoke.probe_networks(["a:1", "b:2", "c:3"], "d:4", lambda host, _port: host == "b")
+    status = ci_runner_smoke.probe_networks(["a:1", "b:2", "c:3"], "d:4", lambda target: target.host == "b")
     assert status == 1
     assert capsys.readouterr().out.splitlines() == [
         "blocked: a:1",
@@ -130,6 +135,62 @@ def test_one_reachable_target_fails_the_whole_probe_but_keeps_probing(
         "blocked: c:3",
         "blocked: d:4",
     ]
+
+
+HOST9 = ci_runner_smoke.Target("h", 9)
+
+
+def parse(text: str) -> ci_runner_smoke.Target:
+    """Parse a target that must be well formed."""
+    target = ci_runner_smoke.parse_target(text)
+    assert target is not None
+    return target
+
+
+def test_connect_tcp_reaches_a_listener_without_any_coreutils() -> None:
+    """Report a loopback listener as reachable."""
+    with listener() as open_target:
+        assert ci_runner_smoke.connect_tcp(parse(open_target)) is True
+
+
+def test_connect_tcp_reads_a_refusing_port_as_blocked() -> None:
+    """A bound, non-listening socket refuses the connection."""
+    with closed_target() as closed:
+        assert ci_runner_smoke.connect_tcp(parse(closed)) is False
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        ci_runner_smoke.Target("127.0.0.1", 99999),
+        ci_runner_smoke.Target("no-such-host.invalid", 80),
+        ci_runner_smoke.Target("a" * 64 + ".invalid", 80),
+    ],
+    ids=["port-out-of-range", "unresolvable", "overlong-label"],
+)
+def test_connect_tcp_reads_unusable_targets_as_blocked(target: ci_runner_smoke.Target) -> None:
+    """An out-of-range port, an unresolvable name and an invalid hostname reach nothing."""
+    assert ci_runner_smoke.connect_tcp(target) is False
+
+
+def test_connect_tcp_reads_a_timeout_as_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A filtered target that never answers raises `TimeoutError`; bound it by the 5 second deadline."""
+    deadlines: list[float] = []
+
+    def filtered(_address: object, timeout: float) -> None:
+        deadlines.append(timeout)
+        raise TimeoutError
+
+    monkeypatch.setattr(ci_runner_smoke.socket, "create_connection", filtered)
+    assert ci_runner_smoke.connect_tcp(HOST9) is False
+    assert deadlines == [5]
+
+
+def test_parse_target_splits_once_and_rejects_malformed_text() -> None:
+    """Return `(host, port)` for `host:port` and None for everything else."""
+    assert ci_runner_smoke.parse_target("h.example:80") == ("h.example", 80)
+    for bad in ("nocolon", "a:b:1", ":80", "host:", "bad_target:x", "*:4"):
+        assert ci_runner_smoke.parse_target(bad) is None, bad
 
 
 def test_connect_nc_uses_exit_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,22 +202,22 @@ def test_connect_nc_uses_exit_status(monkeypatch: pytest.MonkeyPatch) -> None:
         return subprocess.CompletedProcess(cmd, 0 if len(calls) == 1 else 1)
 
     monkeypatch.setattr(ci_runner_smoke.subprocess, "run", fake)
-    assert ci_runner_smoke.connect_nc("h", "9") is True
-    assert ci_runner_smoke.connect_nc("h", "9") is False
+    assert ci_runner_smoke.connect_nc(HOST9) is True
+    assert ci_runner_smoke.connect_nc(HOST9) is False
     assert calls[0] == ["/usr/bin/nc", "-z", "-G", "3", "h", "9"]
 
 
 def test_missing_nc_reads_as_blocked_like_the_original_bash(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the original verdict when `nc` cannot run (`if nc ...; then` was false)."""
     monkeypatch.setattr(ci_runner_smoke, "NC", "/nonexistent/nc")
-    assert ci_runner_smoke.connect_nc("h", "9") is False
+    assert ci_runner_smoke.connect_nc(HOST9) is False
 
 
 def test_main_defaults_use_the_neutral_targets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without `--neutral-target`, the built-in list is what gets probed."""
+    """Without a `neutral` argument, the built-in list is what gets probed."""
     seen: list[str] = []
     monkeypatch.setitem(
-        ci_runner_smoke.CONNECTORS, "tcp", lambda host, port: seen.append(f"{host}:{port}") or False
+        ci_runner_smoke.CONNECTORS, "tcp", lambda target: seen.append(f"{target.host}:{target.port}") or False
     )
     monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "x:1")
     assert ci_runner_smoke.main(["networks", "--connector", "tcp"]) == 0

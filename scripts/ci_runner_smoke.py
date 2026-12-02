@@ -18,6 +18,7 @@ import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import NamedTuple
 
 # Neutral boundary addresses of each private range, the shared-address DNS address and cloud metadata.
 NEUTRAL_TARGETS = (
@@ -34,33 +35,54 @@ NC = "/usr/bin/nc"
 TCP_TIMEOUT_SECONDS = 5
 NC_TIMEOUT_SECONDS = 3
 
-Connector = Callable[[str, str], bool]
+
+class Target(NamedTuple):
+    """One parsed `host:port` probe target."""
+
+    host: str
+    port: int
 
 
-def connect_tcp(host: str, port: str) -> bool:
+Connector = Callable[[Target], bool]
+
+
+def parse_target(text: str) -> Target | None:
+    """Parse a `host:port` string once.
+
+    Parameters:
+        text (str): One whitespace-free target.
+
+    Returns:
+        Target | None: The target, or None when it is not `host:port`.
+    """
+    if not TARGET.fullmatch(text):
+        return None
+    host, _, port = text.rpartition(":")
+    return Target(host, int(port))
+
+
+def connect_tcp(target: Target) -> bool:
     """Open a TCP connection, as Bash's `/dev/tcp` did on Linux.
 
     Parameters:
-        host (str): Hostname or address.
-        port (str): Decimal port.
+        target (Target): Host and port to connect to.
 
     Returns:
         bool: True when the connection was accepted.
     """
     try:
-        socket.create_connection((host, int(port)), timeout=TCP_TIMEOUT_SECONDS).close()
+        socket.create_connection(target, timeout=TCP_TIMEOUT_SECONDS).close()
     except (OSError, OverflowError, UnicodeError):
         # Refused, filtered, unresolvable or an out-of-range port: nothing was reached.
         return False
     return True
 
 
-def connect_nc(host: str, port: str) -> bool:
+def connect_nc(target: Target) -> bool:
     """Probe with the macOS `nc`, whose connect timeout is a flag.
 
     Parameters:
-        host (str): Hostname or address.
-        port (str): Decimal port.
+        target (Target): Host and port to probe.
 
     Returns:
         bool: True when `nc` reported a connection. An `nc` that cannot run reads as `blocked`, as the
@@ -68,7 +90,7 @@ def connect_nc(host: str, port: str) -> bool:
     """
     try:
         result = subprocess.run(
-            [NC, "-z", "-G", str(NC_TIMEOUT_SECONDS), host, port],
+            [NC, "-z", "-G", str(NC_TIMEOUT_SECONDS), target.host, str(target.port)],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -97,12 +119,12 @@ def probe_networks(neutral: Sequence[str], extra: str, connect: Connector) -> in
     if not extra:
         sys.stdout.write("note: SMOKE_EXTRA_TARGETS is empty, only the neutral targets are probed\n")
     for target in (*neutral, *extra.split()):
-        if not TARGET.fullmatch(target):
+        parsed = parse_target(target)
+        if parsed is None:
             sys.stdout.write(f"::error::malformed target (want host:port): {target}\n")
             failed = True
             continue
-        host, _, port = target.rpartition(":")
-        if connect(host, port):
+        if connect(parsed):
             sys.stdout.write(f"::error::reachable: {target}\n")
             failed = True
         else:
@@ -134,11 +156,13 @@ def probe_home(home: str) -> int:
     return 1
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None, neutral: Sequence[str] = NEUTRAL_TARGETS) -> int:
     """Run one probe from the workflow's environment.
 
     Parameters:
         argv (Sequence[str] | None): Arguments; defaults to `sys.argv[1:]`.
+        neutral (Sequence[str]): Built-in targets. Only in-process callers (tests) can change it; the CLI
+            has no way to shrink the probed set.
 
     Returns:
         int: The probe's exit status.
@@ -147,12 +171,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     networks = commands.add_parser("networks", help="require private targets to be unreachable")
     networks.add_argument("--connector", choices=sorted(CONNECTORS), required=True)
-    networks.add_argument("--neutral-target", action="append", help="replace the built-in neutral targets")
     commands.add_parser("home", help="require the owner home to be unreadable")
     args = parser.parse_args(argv)
     if args.command == "home":
         return probe_home(os.environ.get("SMOKE_OWNER_HOME", ""))
-    neutral = tuple(args.neutral_target) if args.neutral_target else NEUTRAL_TARGETS
     return probe_networks(neutral, os.environ.get("SMOKE_EXTRA_TARGETS", ""), CONNECTORS[args.connector])
 
 

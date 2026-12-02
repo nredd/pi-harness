@@ -3,7 +3,9 @@
 [tool.ruff]
 line-length = 110
 target-version = "py313"
-# These scripts run on the hosted runner's system python3 (3.12), before any uv environment exists.
+# These scripts run on a system python3 before any uv environment exists: the hosted runner's (3.12), except
+# `ci_runner_smoke.py`, which runs on the self-hosted pools' python3 (version not verified here; py39 is a floor
+# chosen for stock macOS, not a measured fact).
 [tool.ruff.per-file-target-version]
 "ci_account_windows_coverage.py" = "py312"
 "ci_fork_check.py" = "py312"
