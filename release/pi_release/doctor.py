@@ -1190,9 +1190,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser.add_argument(
         "--agent-dir", type=Path, help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
     )
-    parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    source.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
-    parser.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument(
         "--overlay",
         type=Path,

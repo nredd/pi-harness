@@ -1108,6 +1108,13 @@ def test_dev_bundle_metadata_fifo_fails_without_blocking(tmp_path: Path, member:
     assert result.stdout.strip() == "fail"
 
 
+def test_dev_bundle_and_pin_are_mutually_exclusive(tmp_path: Path) -> None:
+    """The CLI rejects simultaneous dev and promoted snapshot options."""
+    with pytest.raises(SystemExit) as error:
+        main(["--agent-dir", str(tmp_path), "--pin", str(tmp_path / "pin"), "--dev-bundle"])
+    assert error.value.code == 2
+
+
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
     """An unresolvable tilde is reported as a check failure, not an unexpected exception."""
     settings = {"packages": ["~pi_doctor_nonexistent_nredd_user/node_modules/@nredd/pi-preset"]}
