@@ -1,11 +1,11 @@
 # pi-session-kit
 
-Session-scoped tools for goals, loops, process monitoring, diffs, offline usage statistics,
+Session-scoped tools for goals, loops, an orchestrator watchdog, process monitoring, diffs, offline usage statistics,
 auto-titles, path rules and a read-only resource dashboard. Each runtime owns its work; no daemon,
 cross-pane supervisor or persistent cron is installed. Closing Pi stops active work.
 
 - [Install and configure](#install-and-config)
-- [Goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
+- [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
 - [Titles and rules](#titles-and-rules), [unavailable tools](#unavailable-tools), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
@@ -71,7 +71,8 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
-  "unavailableToolHint": { "enabled": true }
+  "unavailableToolHint": { "enabled": true },
+  "watchdog": { "enabled": true }
 }
 ```
 
@@ -89,6 +90,42 @@ after matching/ingestion; native pipe events need not await them. Omitted option
 persistent cron is installed. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
+
+## Orchestrator watchdog
+
+A raw root `/orchestrator <scope>` arms a session-local watchdog, but only in `tui` or `rpc` mode and only
+when a prompt template named `orchestrator` exists. Print and JSON modes, child sessions and unknown commands
+are never armed. At a completed yield it asks the root to reconcile when something material changed since
+the last reconciliation, or when the root last reported `actionable`. The first yield after arming, with no
+material event and no receipt, stays quiet. The root calls `orchestrator_checkpoint({action: "status"})`,
+then `reconcile` with the returned `assignment` and `epoch` and one of `actionable`, `owner_wait`,
+`external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
+events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
+receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
+clears the nudge debt (an `actionable` answer is nudged again at its next yield). Only
+`actionable` receipts that answer a nudge count toward a cap: on an unchanged state at most 2 nudges are sent
+and the third yield stalls instead. Reconciling several dispatches in one turn does not count, and a material
+event, human input, a wait receipt or an explicit resume restarts the count; a material event also clears a
+stall that came from the cap. A nudge that is ignored
+produces one visible stall rather than repeated turns; later events stay quiet until an explicit resume
+or human input.
+`actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
+watchdog reads no structured queue state. A live continuation from another handler (e.g. a todo reminder) at the same yield supersedes
+the nudge, which then waits for the next real yield. `/orchestrator-watchdog stop` is terminal for the
+assignment: there is no reversible pause, so start a new `/orchestrator` to re-arm.
+
+Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
+watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
+One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
+provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a stall
+still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
+never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
+the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
+until the next material event, human input, an actual quota unpark (other schedule updates do not count) or resume. A running turn is never interrupted; it is
+evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
+it unblocks. State is in-process only and is discarded on session switch, reload or
+shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
+the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 
 ## Goal and loop
 
@@ -898,7 +935,8 @@ other counters: the corrected successor under the export's own correction rule, 
 only the pre-correction form of a streaming call is covered
 ([#1318](https://github.com/nredd/pi-harness/issues/1318)). A frozen legacy row (no `entryId`) is covered
 only by itself or a recorded retirement, never by inference from its counters: when equivalence cannot
-be proven from recorded data the file stays frozen. Each frozen retired row by an identical active retired row, each session
+be proven from recorded data the file stays frozen. Each frozen occupant must also appear in the active
+occupancy record: an event alone cannot preserve its position evidence. Each frozen retired row by an identical active retired row, each session
 within the merged active session's span and child marker, and each quota reading by an at least as
 fresh reading of the same window that resets no earlier (the reading `mergeQuota` would pick
 anyway). Everything else stays frozen and is listed in `kept` with a reason: `active`, `missing`,
@@ -966,7 +1004,9 @@ keeps what its previous generation recorded. A snapshot published before the rec
 so it is evidence unavailable: nothing retires on it until the rows are observed again by an export
 with this kit, and no migration rewrites old shards. First export after the upgrade therefore adds one
 delta shard per sealed month holding legacy rows. The record counts against the 128 MiB expanded machine budget like any shard; when a scan with it does not
-fit, the export is refused with `history-over-budget` rather than publishing less evidence. Cost: retirement needs that history, so it is rarer
+fit, the export is refused with `history-over-budget` rather than publishing less evidence. Archive old
+sessions outside the scan and explicitly replace history with `--replace-harnesses` to reduce a retained
+history, or archive sessions before retrying a replacement that itself exceeds the budget. Cost: retirement needs that history, so it is rarer
 than before while evidence is missing or a position was ever contested, and the correction then
 over-counts as before lineage. On export a sealed row with an origin is retired only when all of these
 hold, else it stays counted:
@@ -979,7 +1019,8 @@ hold, else it stays counted:
   occupant of its own origin and the lost row the sole live occupant of its own, each with its own
   occupancy record, and no position of that session records a second live occupant. Any published legacy
   row of the session with an unknown origin vetoes it too. A retired row was superseded at its position,
-  so it no longer counts as an occupant. Without proof both copies stay counted: an over-count as before
+  so it no longer counts as an occupant only at its uniquely recorded position in the same session. If the
+  retired fingerprint appears at multiple positions in that session, all remain live. Without proof both copies stay counted: an over-count as before
   lineage, never a deletion. Append-only transcript positions remain an assumption, not proof against
   every possible replacement transcript
 - the scan holds a legacy row at that origin of that session (one a position shared by two transcripts

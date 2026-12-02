@@ -104,38 +104,38 @@ make help                    # every target
   `toStrictEqual`, `objectContaining`, `arrayContaining`, `toHaveProperty` and `node:assert`'s
   `rejects`/`throws` validation objects are deliberately NOT banned: the first five compare a
   `RegExp` by equality and fail on a matching string (never vacuous), the last two match the regex.
-  A name or shorthand property in the expected value is followed into its initializer when its nearest
-  binding in scope is a plain `const` directly in the file, a block, a `switch` case block or an
-  unexported, non-ambient namespace block (#1302, #1315, #1334), e.g.
+  A name or shorthand property in the expected value is followed into its initializer under one
+  symbol-based rule (#1302, #1315, #1334, #1356): the `tsgo` checker resolves the use to its declaration
+  symbol, so scoping, shadowing, hoisting, namespace merging (dotted `N.M` and repeated blocks) and exported
+  members are the compiler's own. It is followed only when that symbol has exactly one declaration, in the
+  same file, which is a plain `const name = ...` statement with an initializer, e.g.
   `const re = /x/; expect(a).toMatchObject({ message: re })`, and a name reused per test
-  (`const expected = ...` in each) resolves per scope. A `let`/`const`/`using` statement and the names
-  it destructures bind exactly their scope, a `catch` binding its clause, and a `let`/`const`/`using`
-  `for` header its statement, a function or class expression name the expression, and a class, enum,
-  enum member or namespace declaration its statement's scope (as `tsc` scopes them, unexported and
-  non-ambient inside a namespace). A function declaration gets its statement's scope only in an ES
-  module (strict; not `.cjs`/`.cts`), since a sloppy block function is also hoisted to its function.
-  Every other binding (`var`, parameters, imports, exported namespace members, sloppy-mode function
-  declarations) counts as visible throughout its enclosing function or the file, a superset of its
-  real scope (exported namespace members are #1356), and any such
-  binding inside the chosen `const`'s scope that may be visible at the use blocks following, so
-  shadowing can only cause a miss. `let`/`var`/`using`, destructured names, exported namespace members
-  (visible in every merged block), helper calls, `new RegExp(...)`, imports and `arguments` (implicitly
-  bound by every ordinary function) are not followed. Bindings are classified once per file and indexed
-  by scope and name, and writes are sorted per name and binary searched, so many tests reusing one name
-  stay O(n log n). A `const` fixes the binding, not its contents, so it is not followed when its scope
-  holds a write target naming it under ANY binding (`expected.m = ...`, `expected[0] += ...`,
-  `++`/`--`, `delete`, a `for...in`/`for...of` target, the first argument of
-  `Object.assign`/`defineProperty`/`defineProperties`/`fromEntries`); a write outside that scope cannot
-  reach it, so one test writing its own `expected` no longer hides another's. Writes are not resolved
-  to a binding, so a write to a nearer shadowing binding inside the scope still blocks (#1356). Nor is a
-  use anywhere inside a `with` statement nested in the chosen `const`'s scope: the object may shadow the
-  name in the body, and the object expression itself is skipped too although it is evaluated first
-  (conservative, only a miss). Syntactic, so the temporal dead zone is not modeled: a `const` used in a
+  (`const expected = ...` in each) resolves per scope. `let`, `var`, `using`, a `for` header, destructured
+  names, parameters, imports, helper calls, `new RegExp(...)` and `arguments` (implicitly bound by every
+  ordinary function) are not followed. A `const` fixes the binding, not its contents, so it is also not
+  followed when any write target in the file resolves to its symbol, by identity and never by spelling:
+  an assignment, `++`/`--`, `delete`, a `for...in`/`for...of` target, a destructuring assignment target or
+  the first argument of `Object.assign`/`defineProperty`/`defineProperties`/`fromEntries`, through
+  parentheses, `as`, `satisfies`, `!` and `<T>x` assertions and through qualified access
+  (`N.M.expected.x = 1`, `N["expected"] = 1`, import aliases). A write through a computed key that cannot be
+  resolved (`N[key] = 1`) counts as a write to every export of that namespace and the namespaces nested in
+  it, and a write whose base is another expression (`(a || b).m = 1`) counts as a write to every name in
+  it. A write to a nearer shadowing binding is a write to that binding, so one test writing its own
+  `expected` neither hides another's nor an outer one. Unknown or ambiguous keeps the guard quiet: a name
+  the checker cannot resolve, a symbol with several declarations (also a redeclared `const`), any name
+  inside a `with` body (the checker does not bind it), and a whole file that holds a write inside a `with`
+  body, a direct `eval(...)`, `Function(...)` or `new Function(...)`, a string-named `declare module`, or in
+  sloppy code (not an ES module, or `.cjs`/`.cts`) a block-level function declaration (Annex B also
+  hoists it). A top-level `const`, or an exported const of a top-level namespace, in a script file is also left
+  alone when the scan has several script files, since they share one global scope. The temporal dead zone is not modeled: a `const` used in a
   different `switch` clause than its initializer may be uninitialized at runtime, and the guard still
   reports it. Mutation through aliases or calls is not tracked: this can still produce a finding for a
   value later overwritten; fix the test by naming the regex differently or asserting directly. Each
-  initializer is walked once per matcher call, so shared initializers stay linear.
-  The scan uses the `tsgo` parser on the same owned JS/TS test sources as the temp directory check,
+  initializer is walked once per matcher call, so shared initializers stay linear, and a file's write
+  targets are resolved once, only when it has a name to follow.
+  Exotic write forms beyond those tabled in `scripts/tests/check-test-matchers-symbols.test.ts` are out
+  of scope, and the guard errs toward reporting.
+  The scan uses the `tsgo` parser and checker on the same owned JS/TS test sources as the temp directory check,
   recognizes `.toMatchObject(...)` and `["toMatchObject"](...)` calls, follows object and array
   literals (spreads, parentheses, `as`, `satisfies`, conditional branches) inside the call, and
   fails on a syntax error. A regex spread into an object (`{ ...(/x/) }`) adds no keys and is not
@@ -225,8 +225,9 @@ make help                    # every target
 - `promote-stack.yml` attests a gated `main` commit as `stack/<sha>`:
   [stack promotion](#stack-promotion). Anyone installs one with a single `uvx` command:
   [install](docs/install.md)
-- Dotfiles selects pins and activates them with `chezmoi update --upgrade`; require
-  `pi-profile doctor` afterwards. Nothing here reads a machine's home, Brewfile or chezmoi source
+- Adoption is the consumer (the consumer of a promoted stack, e.g. the machine owner's own setup)
+  pinning the promoted `stack/<sha>`; activation is the consumer's own step, and the consumer is
+  responsible for verifying its own activation. Nothing here reads a machine's home, Brewfile or chezmoi source
 
 ### Required checks
 

@@ -1379,7 +1379,9 @@ it.each([
 	} else {
 		// A coded refusal, not a bare error: the owner learns that no retry of this scan fits.
 		await expect(exportStats(agent, out)).rejects.toMatchObject({
-			message: expect.stringContaining("Machine snapshot exceeds 128 MiB expanded"),
+			message: expect.stringContaining(
+				"Archive the oldest sessions outside the scanned directories, and pass --replace-harnesses to publish the reduced scan without retained history",
+			),
 			refusal: "history-over-budget",
 		});
 		expect(manifest(snapshotDir)).toEqual(before);
@@ -1397,7 +1399,7 @@ it("omits the replacement advice from an over-budget refusal that already replac
 	);
 	const refusal = await exportStats(agent, out, undefined, { replaceHarnesses: true }).catch((error: unknown) => error);
 	expect(refusal).toMatchObject({ refusal: "history-over-budget" });
-	expect((refusal as Error).message).toContain("Prune transcripts");
+	expect((refusal as Error).message).toContain("Archive the oldest sessions outside the scanned directories");
 	expect((refusal as Error).message).not.toContain("--replace-harnesses");
 });
 

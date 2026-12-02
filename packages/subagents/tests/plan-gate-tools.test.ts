@@ -22,6 +22,7 @@ import {
 	planSteerRefusal,
 } from "../src/plan-mode-children.ts";
 import { ADMIT_CHANNEL } from "../src/quota-admission.ts";
+import { createRosterTools } from "../src/roster-tools.ts";
 import { bootPi, ctx, flush, hermeticDir, textOf } from "./fixtures/boot-extension.ts";
 
 type ToolActivity = { type: "start" | "end"; toolName: string };
@@ -67,7 +68,7 @@ async function boot(planning: boolean, admit: { ok: boolean; resetAt?: number } 
 	shutdown = async () => {
 		await lifecycle.get("session_shutdown")?.({}, c);
 	};
-	return { run, plan };
+	return { run, plan, tools };
 }
 
 describe("while Plan is active", () => {
@@ -130,5 +131,43 @@ describe("tool activity tracking", () => {
 			{ toolUses: 1, activity: "reading…" },
 			{ toolUses: 2, activity: "thinking…" },
 		]);
+	});
+});
+
+describe("tool annotations", () => {
+	it("marks get_subagent_result and stop_subagent read-only while leaving spawning, steering, and list_agents unannotated", async () => {
+		const { tools } = await boot(false);
+		const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+		expect([...tools.keys()].sort()).toEqual([
+			"Agent",
+			"SubagentWorkflow",
+			"get_subagent_result",
+			"steer_subagent",
+			"stop_subagent",
+		]);
+		expect(tools.get("get_subagent_result").annotations).toEqual(readOnly);
+		expect(tools.get("stop_subagent").annotations).toEqual(readOnly);
+		for (const name of ["Agent", "SubagentWorkflow", "steer_subagent"]) {
+			expect(tools.get(name).annotations?.readOnlyHint, name).not.toBe(true);
+		}
+		const rosterTools = createRosterTools({
+			config: {
+				name: "viewer",
+				description: "viewer",
+				systemPrompt: "",
+				builtinToolNames: ["list_agents"],
+				allowedSubagents: "all",
+				extensions: false,
+				skills: false,
+				promptMode: "replace",
+			},
+			isolated: false,
+			runtime: undefined,
+			homeDir: undefined,
+			configCwd: process.cwd(),
+			projectTrusted: false,
+		});
+		expect(rosterTools.map((tool) => tool.name)).toEqual(["list_agents"]);
+		expect(rosterTools[0]?.annotations?.readOnlyHint).not.toBe(true);
 	});
 });

@@ -87,7 +87,7 @@ class Scenario {
 
 	constructor(readonly options: Options) {
 		this.clock = options.clock ?? new Clock();
-		this.tracker = new ExhaustionTracker(this.clock.now);
+		this.tracker = new ExhaustionTracker(this.clock.now, this.clock.now);
 		this.usage = options.usage ?? { percent: 0 };
 	}
 

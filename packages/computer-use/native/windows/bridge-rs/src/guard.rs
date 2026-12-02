@@ -198,37 +198,6 @@ pub struct LiveTarget {
     pub bounds: Bounds,
 }
 
-/// Resolve, validate and hit-test a live target before delivering input once.
-///
-/// An external dependency error is a refusal, not permission to replay against
-/// cached coordinates. The delivery callback is never retried, including when
-/// it returns an error whose mutating outcome may be uncertain.
-pub fn deliver_to_live_target<T>(
-    expected_runtime_id: &[i32],
-    window: Bounds,
-    snapshot: impl FnOnce() -> Result<LiveTarget, ProtocolError>,
-    hit_test: impl FnOnce(f64, f64) -> Result<bool, ProtocolError>,
-    deliver: impl FnOnce(f64, f64) -> Result<T, ProtocolError>,
-) -> Result<T, ProtocolError> {
-    let target = snapshot()?;
-    validate_live_target(expected_runtime_id, window, &target)?;
-    let x = (target.bounds.x + target.bounds.width / 2.0).round();
-    let y = (target.bounds.y + target.bounds.height / 2.0).round();
-    if !window.contains(x, y) || !target.bounds.contains(x, y) {
-        return Err(ProtocolError::new(
-            "Rounded target is outside its bounds",
-            ErrorCode::CoordinateBlocked,
-        ));
-    }
-    if !hit_test(x, y)? {
-        return Err(ProtocolError::new(
-            "Target is occluded",
-            ErrorCode::OccludedTarget,
-        ));
-    }
-    deliver(x, y)
-}
-
 /// Read-only identity/geometry admission, before any foreground or focus mutation.
 pub fn validate_live_target(
     expected_runtime_id: &[i32],

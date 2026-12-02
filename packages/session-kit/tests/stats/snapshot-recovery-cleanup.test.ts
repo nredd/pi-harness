@@ -159,6 +159,25 @@ const activeShard = (): Shard =>
 	});
 
 describe("cleanRecovery", () => {
+	it("keeps a frozen shard holding occupancy absent from the active snapshot", async () => {
+		const active = activeShard();
+		publish([active]);
+		const frozen: Shard = {
+			...active,
+			version: 4,
+			events: active.events.map((e) => ({ ...e, origin: null })),
+			retired: [],
+			occupancy: [{ sessionId: SESSION, origin: 0, id: hex("hidden-occupant") }],
+		};
+		const ref = write(frozen);
+		bookkeeping([ref.file]);
+		expect(await cleanRecovery(agent, out)).toMatchObject({
+			removed: [],
+			kept: [{ file: ref.file, reason: "not covered" }],
+		});
+		expect(existsSync(join(snapshotDir, ref.file))).toBe(true);
+	});
+
 	it("removes a generation frozen at an unreadable manifest once its successor covers it", async () => {
 		const path = join(agent, "sessions", "active.jsonl");
 		const first = assistantLine({ ms: at("2026-11-02", 1), provider: "physical", model: "fixture", input: 7 });

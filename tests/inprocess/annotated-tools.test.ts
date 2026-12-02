@@ -1,19 +1,58 @@
 /** Real annotations consumed by the real Plan policy, never a copied admission table. */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { git } from "@nredd/pi-test-lib/git";
 import type { Harness } from "@nredd/pi-test-lib/harness";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { createDevTools } from "../../packages/dev-tools/src/index.ts";
 import { runTools } from "../../packages/dev-tools/tests/fixtures/session.ts";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
-import { isolateStackHome, loadFork, startStack } from "./support.ts";
+import { createSubscriptionRouter, type RouterUsage } from "../../packages/subscription-router/src/index.ts";
+import { isolateStackHome, loadFactory, loadFork, loadThirdParty, startStack } from "./support.ts";
 
 const SSH = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
 const SCP = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
+
+const ROUTER_USAGE: RouterUsage = {
+	get: async () => ({
+		provider: "anthropic",
+		status: "available",
+		windows: [],
+		retrievedAt: 0,
+		expiresAt: Number.MAX_SAFE_INTEGER,
+	}),
+	peek: () => ({
+		provider: "anthropic",
+		status: "available",
+		windows: [],
+		retrievedAt: 0,
+		expiresAt: Number.MAX_SAFE_INTEGER,
+	}),
+	decisionFor: () => ({ block: false }),
+	observeResets: () => {},
+	format: () => "available",
+	formatForPrompt: () => "available",
+};
+
+const COMPUTER_USE_ENTRY = new URL("../../packages/computer-use/src/index.ts", import.meta.url);
+const COMPUTER_USE_PLATFORM = new URL("../../packages/computer-use/src/platform/index.ts", import.meta.url);
+
+/** Register all 13 computer-use tools (including darwin-only desktop tools) on every OS. */
+async function loadComputerUseAllTools(): Promise<ExtensionFactory> {
+	const computerUseExtension = await loadFactory(COMPUTER_USE_ENTRY);
+	return (pi) => {
+		const realPlatform = Object.getOwnPropertyDescriptor(process, "platform");
+		if (realPlatform) Object.defineProperty(process, "platform", { ...realPlatform, value: "darwin" });
+		try {
+			return computerUseExtension(pi);
+		} finally {
+			if (realPlatform) Object.defineProperty(process, "platform", realPlatform);
+		}
+	};
+}
 
 describe("Plan consumes stack annotations", () => {
 	let home: Awaited<ReturnType<typeof isolateStackHome>>;
@@ -102,16 +141,111 @@ describe("Plan consumes stack annotations", () => {
 		expect(existsSync(missing)).toBe(false);
 	});
 
-	// #443: stopping a child edits nothing and starts nothing, so default Plan
-	// must keep it callable. #450 gates Agent/SubagentWorkflow/steer_subagent in
-	// Plan; this fails if stop_subagent is ever gated along with them.
-	it("Plan admits stop_subagent by its readOnlyHint", async () => {
+	// #443, #1476: stopping a child or reading its status/result edits nothing
+	// and starts nothing, so default Plan must keep both callable without any
+	// `defaultPlanTools` override. Spawning and steering remain gated.
+	it("Plan admits stop_subagent and get_subagent_result by readOnlyHint while blocking Agent, SubagentWorkflow, and steer_subagent", async () => {
 		const h = await open([await loadFork("pi-subagents")]);
 		await h.session.prompt("/plan start");
-		const [stop] = await runTools(h, [{ name: "stop_subagent", args: { agent_id: "nope" } }]);
+		const [stop, result, spawn, workflow, steer] = await runTools(h, [
+			{ name: "stop_subagent", args: { agent_id: "nope" } },
+			{ name: "get_subagent_result", args: { agent_id: "nope" } },
+			{ name: "Agent", args: { subagent_type: "Explore", prompt: "hi", description: "test" } },
+			{ name: "SubagentWorkflow", args: { name: "test", code: "return 'ok';" } },
+			{ name: "steer_subagent", args: { agent_id: "nope", message: "hi" } },
+		]);
 		expect(stop.text).not.toContain("Plan mode blocks");
 		expect(stop.text.toLowerCase()).not.toContain("plan mode");
 		expect(stop.text).toBe('No agent or workflow "nope", so there is nothing to stop.\nNothing is running or queued.');
+		expect(result.text).not.toContain("Plan mode blocks");
+		expect(result.text.toLowerCase()).not.toContain("plan mode");
+		expect(result.text).toBe('Agent not found: "nope". It may have been cleaned up.');
+		for (const blocked of [spawn, workflow, steer]) {
+			expect(blocked.isError, blocked.name).toBe(true);
+			expect(blocked.text, blocked.name).toContain("Plan mode blocks");
+		}
+	});
+
+	it("Plan admits subscription_usage directly and when deferred via search_tools", async () => {
+		const router = () =>
+			createSubscriptionRouter({
+				config: {
+					ok: true,
+					profiles: [{ id: "test", name: "test", strategy: "ordered", chain: [{ provider: "anthropic", id: "test" }] }],
+				},
+				usage: ROUTER_USAGE,
+			});
+
+		// Direct exposure (no deferred engine).
+		const direct = await open([router()]);
+		await direct.session.prompt("/plan start");
+		const [directUsage] = await runTools(direct, [{ name: "subscription_usage", args: { provider: "anthropic" } }]);
+		expect(directUsage.isError, directUsage.text).toBe(false);
+		expect(directUsage.text).toContain("anthropic: available");
+
+		// Clean up first harness before starting the deferred session.
+		await direct.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+		direct.cleanup();
+		h = undefined;
+
+		// Deferred exposure: subscription_usage is promoted via search_tools, not in defaultPlanTools.
+		const deferredPath = join(home.root, "agent", "deferred-tools.json");
+		writeFileSync(deferredPath, JSON.stringify({ promotionLifetime: "session", alwaysActive: ["search_tools"] }));
+		try {
+			const deferred = await open([await loadThirdParty("deferred"), router()]);
+			await deferred.session.prompt("/plan start");
+			const [searched] = await runTools(deferred, [
+				{ name: "search_tools", args: { query: "subscription_usage quota windows", kind: "tool" } },
+			]);
+			expect(searched.isError, searched.text).toBe(false);
+			expect(searched.text).toContain("subscription_usage");
+			const [deferredUsage] = await runTools(deferred, [
+				{ name: "subscription_usage", args: { provider: "anthropic" } },
+			]);
+			expect(deferredUsage.isError, deferredUsage.text).toBe(false);
+			expect(deferredUsage.text).toContain("anthropic: available");
+		} finally {
+			rmSync(deferredPath, { force: true });
+		}
+	});
+
+	it("Plan admits read-only computer-use tools and blocks mutating, browser-control, and screenshot tools", async () => {
+		const { currentPlatformBackend } = (await import(/* @vite-ignore */ COMPUTER_USE_PLATFORM.href)) as {
+			currentPlatformBackend: { listRoots: (...args: unknown[]) => Promise<unknown[]> };
+		};
+		const listRootsSpy = vi.spyOn(currentPlatformBackend, "listRoots").mockResolvedValue([]);
+		try {
+			const h = await open([await loadComputerUseAllTools()]);
+			await h.session.prompt("/plan start");
+			const readOnlyResults = await runTools(h, [
+				{ name: "find_roots", args: {} },
+				{ name: "observe_ui", args: { root: "invalid" } },
+				{ name: "search_ui", args: { stateId: "missing", text: "ok" } },
+				{ name: "expand_ui", args: { stateId: "missing", ref: "@e1" } },
+				{ name: "inspect_ui", args: { stateId: "missing", ref: "@e1" } },
+				{ name: "read_text", args: { stateId: "missing", ref: "@e1" } },
+				{ name: "wait_for", args: { stateId: "missing", text: "ok" } },
+			]);
+			for (const result of readOnlyResults) {
+				expect(result.text, result.name).not.toContain("Plan mode blocks");
+				expect(result.text.toLowerCase(), result.name).not.toContain("plan mode");
+			}
+			const blockedResults = await runTools(h, [
+				{ name: "act_ui", args: { stateId: "missing", actions: [{ action: "press", ref: "@e1" }] } },
+				{ name: "desktop_input", args: { action: "click", x: 1, y: 1 } },
+				{ name: "desktop_screenshot", args: {} },
+				{ name: "launch_browser", args: {} },
+				{ name: "navigate_browser", args: { stateId: "missing", url: "https://example.com" } },
+				{ name: "evaluate_browser", args: { stateId: "missing", expression: "1 + 1" } },
+			]);
+			for (const result of blockedResults) {
+				expect(result.isError, result.name).toBe(true);
+				expect(result.text, result.name).toContain("Plan mode blocks");
+				expect(result.text, result.name).toContain("not selected by the Plan policy");
+			}
+		} finally {
+			listRootsSpy.mockRestore();
+		}
 	});
 
 	it("Plan admits only monitor_read", async () => {

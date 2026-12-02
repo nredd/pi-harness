@@ -388,6 +388,35 @@ describe("row lineage", () => {
 		expect(retired().length).toBe(retires ? 1 : 0);
 	});
 
+	it("preserves a retired fingerprint as a conflicting occupant of another session", async () => {
+		const a = october();
+		const b = a.map((row) => ({ ...row, input: (row.input ?? 0) + 1000 }));
+		transcript("a.jsonl", "a", a);
+		transcript("b.jsonl", "b", b);
+		await exportStats(agent, out);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		const retiredA = retired()[0];
+		const rowB = counted().find((row) => row.input === 1102);
+		if (!retiredA || !rowB) throw new Error("Fixture rows missing");
+		rewriteShards(
+			(shard) => ({
+				...shard,
+				occupancy: [...(shard.occupancy ?? []), { sessionId: rowB.sessionId, origin: 2, id: retiredA.id }],
+			}),
+			"2026-10",
+		);
+		transcript(
+			"b.jsonl",
+			"b",
+			b.map((row, i) => (i === 2 ? { ...row, output: 12 } : row)),
+		);
+		await exportStats(agent, out);
+		expect(retired()).toHaveLength(1);
+	});
+
 	it("keeps a revised row counted when a second transcript of its session shares the position", async () => {
 		await seal();
 		transcript(

@@ -106,6 +106,35 @@ describe("registration", () => {
 		assert.equal(pi.pi.registerTool.mock.calls.length, 13);
 		for (const tool of pi.tools.values()) assert.equal(tool.parameters.type, "object", `${tool.name} root schema`);
 	});
+
+	test("every registered tool declares explicit readOnlyHint annotations", () => {
+		setPlatform("darwin");
+		const pi = createRecordingPi();
+		extension(pi.pi);
+		const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+		const mutating = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+		const browserNav = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+		const screenshot = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+		const expected = {
+			find_roots: readOnly,
+			observe_ui: readOnly,
+			search_ui: readOnly,
+			expand_ui: readOnly,
+			inspect_ui: readOnly,
+			read_text: readOnly,
+			wait_for: readOnly,
+			act_ui: mutating,
+			launch_browser: browserNav,
+			navigate_browser: browserNav,
+			evaluate_browser: mutating,
+			desktop_screenshot: screenshot,
+			desktop_input: mutating,
+		};
+		assert.deepEqual([...pi.tools.keys()].sort(), Object.keys(expected).sort());
+		for (const [name, tool] of pi.tools) {
+			assert.deepEqual(tool.annotations, expected[name], `${name} annotations`);
+		}
+	});
 });
 
 describe("/computer-use", () => {
@@ -183,6 +212,12 @@ describe("/computer-use", () => {
 		assert.match(await run(), /^browser_use: disabled$/m);
 	});
 
+	test("Linux status warns about preserved blocklist padding", async () => {
+		setPlatform("linux");
+		writeUserConfig({ blocked_apps: ["keepassxc "] });
+		assert.match(await run(), /^blocked_apps warning: .*preserves whitespace.*remove unintended padding$/m);
+	});
+
 	test("rejected blocked_apps and an unreadable project file are reported", async () => {
 		writeUserConfig({ blocked_apps: "com.example.vault" });
 		writeProjectConfig("{ not json");
@@ -201,6 +236,22 @@ describe("/computer-use", () => {
 });
 
 describe("session_start", () => {
+	test.each([true, false])("warns about Linux padding with UI %s", async (hasUI) => {
+		setPlatform("linux");
+		writeUserConfig({ blocked_apps: ["keepassxc "] });
+		const pi = createRecordingPi();
+		extension(pi.pi);
+		const ctx = fakeCtx({ hasUI });
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		try {
+			await pi.handlers.get("session_start")[0]({ reason: "startup" }, ctx);
+			if (hasUI) assert.match(ctx.notes[0].message, /blocked_apps warning: .*preserves whitespace/);
+			else assert.match(stderr.mock.calls[0][0], /blocked_apps warning: .*preserves whitespace/);
+		} finally {
+			stderr.mockRestore();
+		}
+	});
+
 	test("headless of a UI-less session loads config and restores state without setup", async () => {
 		writeProjectConfig({ headless: true });
 		const pi = createRecordingPi();

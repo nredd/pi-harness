@@ -273,7 +273,12 @@ it("omits unused Codex balance text and stale diagnostic messages", async ({ onT
 			credits: { has_credits: true, unlimited: false, balance: "omit-codex-balance" },
 		}),
 	);
-	const usage = new UsageService({ fetch: source, now: () => now, getAccessToken: async () => "token" });
+	const usage = new UsageService({
+		fetch: source,
+		now: () => now,
+		monotonicNow: () => now - NOW,
+		getAccessToken: async () => "token",
+	});
 	const store = bindViewStore(root, usage, new ExhaustionTracker());
 	expect((await usage.get(ctx, "openai-codex")).credits?.balance).toBe("omit-codex-balance");
 	await store.flush();
@@ -324,6 +329,183 @@ it("unsubscribes from cache and tracker updates", async ({ onTestFinished }) => 
 	usage.invalidate(model.provider);
 	tracker.clear();
 	expect(listener).toHaveBeenCalledTimes(2);
+});
+
+it("preserves the last reading across a cold empty launch and clears it when the current publisher invalidates its last entry", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	const liveUsage = makeUsage();
+	const live = bindViewStore(root, liveUsage, new ExhaustionTracker(() => NOW));
+	onTestFinished(
+		registerCollector({
+			provider: model.provider,
+			kind: "custom",
+			read: async () => ({ windows: [{ name: "weekly", usedPercent: 40, scope: "provider" }] }),
+		}),
+	);
+	expect((await liveUsage.get(ctx, model.provider)).status).toBe("available");
+	await live.flush();
+	const prior = await readRouterQuota(root, NOW);
+	expect(prior).toEqual([{ label: "faux weekly", head: { kind: "gauge", percent: 40 } }]);
+
+	const coldUsage = makeUsage();
+	const coldTracker = new ExhaustionTracker(() => NOW);
+	const cold = bindViewStore(root, coldUsage, coldTracker);
+	await cold.schedule();
+	await cold.flush();
+	coldUsage.invalidate(model.provider);
+	coldTracker.clear();
+	await cold.schedule();
+	expect(await readRouterQuota(root, NOW)).toEqual(prior);
+
+	liveUsage.invalidate(model.provider);
+	await live.flush();
+	expect(await readFile(join(statePath(root), "view.json"), "utf8")).toBe("[]");
+	expect(await readRouterQuota(root, NOW)).toEqual([]);
+});
+
+it("replaces a nonempty prior view with a bounded projection when the current view exceeds the reader cap", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	const usage = makeUsage();
+	const tracker = new ExhaustionTracker(() => NOW);
+	const store = bindViewStore(root, usage, tracker);
+	const priorProvider = "prior";
+	const readingAndMark = "reading-and-mark";
+	const giantBoth = "giant-both";
+	const families = Array.from({ length: 4 }, (_, i) => String(i).padEnd(256, "界"));
+	const sizedWindows = (count: number, usedPercent: number) =>
+		Array.from({ length: count }, (_, i) => ({
+			name: `window-${i}`,
+			usedPercent,
+			scope: "model" as const,
+			families,
+		}));
+	onTestFinished(
+		registerCollector({
+			provider: priorProvider,
+			kind: "custom",
+			read: async () => ({ windows: [{ name: "weekly", usedPercent: 10, scope: "provider" }] }),
+		}),
+	);
+	for (let i = 0; i < 4; i++) {
+		onTestFinished(
+			registerCollector({
+				provider: `provider-${i}`,
+				kind: "custom",
+				read: async () => ({ windows: sizedWindows(70, 50) }),
+			}),
+		);
+	}
+	onTestFinished(
+		registerCollector({
+			provider: readingAndMark,
+			kind: "custom",
+			read: async () => ({ windows: sizedWindows(65, 80) }),
+		}),
+	);
+	onTestFinished(
+		registerCollector({
+			provider: giantBoth,
+			kind: "custom",
+			read: async () => ({ windows: sizedWindows(128, 90) }),
+		}),
+	);
+	onTestFinished(
+		registerCollector({
+			provider: model.provider,
+			kind: "custom",
+			read: async () => ({ windows: [{ name: "weekly", usedPercent: 65, scope: "provider" }] }),
+		}),
+	);
+
+	await usage.get(ctx, priorProvider);
+	tracker.mark({ ...model, provider: priorProvider }, decision);
+	await store.flush();
+	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["prior weekly", "prior daily"]);
+
+	usage.invalidate(priorProvider);
+	tracker.clear();
+	let totalBytes = 0;
+	for (let i = 0; i < 4; i++) {
+		const snapshot = await usage.get(ctx, `provider-${i}`);
+		const size = Buffer.byteLength(JSON.stringify(snapshot));
+		expect(size).toBeLessThan(MAX_VIEW_BYTES / 4);
+		totalBytes += size;
+	}
+	const midReading = await usage.get(ctx, readingAndMark);
+	const midSize = Buffer.byteLength(JSON.stringify(midReading));
+	expect(midSize).toBeLessThan(MAX_VIEW_BYTES / 4);
+	expect(totalBytes + midSize).toBeGreaterThan(MAX_VIEW_BYTES);
+	tracker.mark({ ...model, provider: readingAndMark }, decision);
+	await usage.get(ctx, giantBoth);
+	tracker.mark({ ...model, provider: giantBoth }, { ...decision, window: "x".repeat(MAX_VIEW_BYTES / 3) });
+	await usage.get(ctx, model.provider);
+	await store.flush();
+
+	const raw = await readFile(join(statePath(root), "view.json"), "utf8");
+	expect(Buffer.byteLength(raw)).toBeLessThanOrEqual(MAX_VIEW_BYTES);
+	const rows = await readRouterQuota(root, NOW);
+	expect(rows.map(({ label }) => label)).not.toContain("prior weekly");
+	expect(rows.map(({ label }) => label)).not.toContain("prior daily");
+	expect(rows.map(({ label }) => label)).toContain("reading-and-mark daily");
+	expect(rows.map(({ label }) => label)).not.toContain("reading-and-mark window-0");
+	expect(rows.map(({ label }) => label)).not.toContain("giant-both window-0");
+	expect(rows).toContainEqual({ label: "faux weekly", head: { kind: "gauge", percent: 65 } });
+
+	for (let i = 0; i < 4; i++) usage.invalidate(`provider-${i}`);
+	usage.invalidate(readingAndMark);
+	usage.invalidate(model.provider);
+	tracker.clear();
+	await store.flush();
+	expect(await readFile(join(statePath(root), "view.json"), "utf8")).toBe("[]");
+	expect(await readRouterQuota(root, NOW)).toEqual([]);
+});
+
+it("falls back to the provider ID when collector display metadata is broken without losing unrelated providers", async ({
+	onTestFinished,
+}) => {
+	const root = makeTestTempDir("router-quota-", onTestFinished);
+	const usage = makeUsage();
+	const store = bindViewStore(root, usage, new ExhaustionTracker(() => NOW));
+	const register = (provider: string, display: unknown, usedPercent: number) =>
+		onTestFinished(
+			registerCollector({
+				provider,
+				kind: "custom",
+				display: display as { full: string; compact: string },
+				read: async () => ({ windows: [{ name: "weekly", usedPercent, scope: "provider" }] }),
+			}),
+		);
+	register(
+		"throwing-display",
+		{
+			get full() {
+				throw new Error("broken display getter");
+			},
+			compact: "x",
+		},
+		10,
+	);
+	register("blank-display", { full: "   ", compact: "b" }, 20);
+	register("non-string-display", { full: 42, compact: "n" }, 30);
+	register("padded-display", { full: `${" ".repeat(300)}Trimmed  `, compact: "p" }, 40);
+	register("healthy", { full: "Healthy Provider", compact: "H" }, 50);
+
+	for (const provider of ["throwing-display", "blank-display", "non-string-display", "padded-display", "healthy"]) {
+		expect((await usage.get(ctx, provider)).status).toBe("available");
+	}
+	await store.flush();
+
+	expect(await readRouterQuota(root, NOW)).toEqual([
+		{ label: "throwing-display weekly", head: { kind: "gauge", percent: 10 } },
+		{ label: "blank-display weekly", head: { kind: "gauge", percent: 20 } },
+		{ label: "non-string-display weekly", head: { kind: "gauge", percent: 30 } },
+		{ label: "Trimmed weekly", head: { kind: "gauge", percent: 40 } },
+		{ label: "Healthy Provider weekly", head: { kind: "gauge", percent: 50 } },
+	]);
 });
 
 it("keeps the view byte limit at the 1 MiB the /stats reader enforces", () => {

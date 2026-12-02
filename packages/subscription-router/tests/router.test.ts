@@ -50,7 +50,10 @@ function harness(options: { live?: Record<string, UsageDecision>; unknown?: stri
 			return applies ? decision : { block: false };
 		},
 	};
-	const tracker = new ExhaustionTracker(() => clock.now);
+	const tracker = new ExhaustionTracker(
+		() => clock.now,
+		() => clock.now - T0,
+	);
 	const env: RouteEnv = {
 		resolve: (entry) => (options.unknown?.includes(entry.id) ? undefined : model(entry)),
 		refresh: async (model) => {

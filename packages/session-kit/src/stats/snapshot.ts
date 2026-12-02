@@ -714,8 +714,8 @@ function chargePublication(expandedBytes: number, remaining: number, replacing: 
 		throw new ExportRefusal(
 			"history-over-budget",
 			"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
-				"does not fit, and retrying it unchanged will not. Prune transcripts" +
-				(replacing ? "" : ", or pass --replace-harnesses to publish the scan alone"),
+				"does not fit, and retrying it unchanged will not. Archive the oldest sessions outside the scanned directories" +
+				(replacing ? "" : ", and pass --replace-harnesses to publish the reduced scan without retained history"),
 			{ cause: error },
 		);
 	}
@@ -1350,13 +1350,15 @@ interface PriorOccupancy {
  * row's own record, so a generation without occupancy records proves nothing.
  */
 function priorOccupancy(previous: readonly CompactShard[]): PriorOccupancy {
-	const retired = new Set(previous.flatMap((shard) => (shard.retired ?? []).map((e) => e.id)));
-	const occupants = new Map<string, { sessionId: string; ids: Set<string> }>();
+	const retired = new Set(
+		previous.flatMap((shard) => (shard.retired ?? []).map((e) => JSON.stringify([e.sessionId, e.id]))),
+	);
+	const occupants = new Map<string, { sessionId: string; origin: number; ids: Set<string> }>();
 	const recorded = new Set<string>();
 	const unknownOrigin = new Set<string>();
 	const occupy = (sessionId: string, origin: number, id: string): void => {
 		const key = positionKey(sessionId, origin);
-		const position = occupants.get(key) ?? { sessionId, ids: new Set<string>() };
+		const position = occupants.get(key) ?? { sessionId, origin, ids: new Set<string>() };
 		position.ids.add(id);
 		occupants.set(key, position);
 	};
@@ -1372,14 +1374,26 @@ function priorOccupancy(previous: readonly CompactShard[]): PriorOccupancy {
 		}
 	}
 	// Callers name positions of published rows with an origin, which always occupy theirs.
-	const live = (position: { ids: Set<string> }): string[] => [...position.ids].filter((id) => !retired.has(id));
+	const positionsByRow = new Map<string, number>();
+	for (const position of occupants.values())
+		for (const id of position.ids) {
+			const key = JSON.stringify([position.sessionId, id]);
+			positionsByRow.set(key, (positionsByRow.get(key) ?? 0) + 1);
+		}
+	const live = (position: { sessionId: string; origin: number; ids: Set<string> }): string[] =>
+		[...position.ids].filter((id) => {
+			const key = JSON.stringify([position.sessionId, id]);
+			return !retired.has(key) || positionsByRow.get(key) !== 1;
+		});
 	const conflicted = new Set<string>();
 	for (const position of occupants.values()) if (live(position).length > 1) conflicted.add(position.sessionId);
 	return {
 		unknownOrigin,
 		conflicted,
 		sole: (sessionId, origin, id) => {
-			const ids = live(occupants.get(positionKey(sessionId, origin)) as { ids: Set<string> });
+			const ids = live(
+				occupants.get(positionKey(sessionId, origin)) as { sessionId: string; origin: number; ids: Set<string> },
+			);
 			return ids.length === 1 && ids[0] === id && recorded.has(occupantKey({ sessionId, origin, id }));
 		},
 	};
@@ -2355,7 +2369,9 @@ function coveredBy(active: readonly CompactShard[]): (shard: CompactShard) => bo
 		active.flatMap((s) => s.sessions.map((x) => ({ path: x.id, startMs: x.startMs, endMs: x.endMs, child: x.child }))),
 	);
 	const quota = active.flatMap((s) => s.quota);
+	const occupants = new Set(active.flatMap((s) => (s.occupancy ?? []).map(occupantKey)));
 	return (shard) =>
+		(shard.occupancy ?? []).every((occupant) => occupants.has(occupantKey(occupant))) &&
 		shard.events.every(
 			(e) =>
 				(events.get(e.id) ?? retiredRows.get(e.id)) === row(e) ||
