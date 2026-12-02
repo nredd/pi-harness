@@ -106,6 +106,35 @@ describe("registration", () => {
 		assert.equal(pi.pi.registerTool.mock.calls.length, 13);
 		for (const tool of pi.tools.values()) assert.equal(tool.parameters.type, "object", `${tool.name} root schema`);
 	});
+
+	test("every registered tool declares explicit readOnlyHint annotations", () => {
+		setPlatform("darwin");
+		const pi = createRecordingPi();
+		extension(pi.pi);
+		const readOnly = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+		const mutating = { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true };
+		const browserNav = { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true };
+		const screenshot = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
+		const expected = {
+			find_roots: readOnly,
+			observe_ui: readOnly,
+			search_ui: readOnly,
+			expand_ui: readOnly,
+			inspect_ui: readOnly,
+			read_text: readOnly,
+			wait_for: readOnly,
+			act_ui: mutating,
+			launch_browser: browserNav,
+			navigate_browser: browserNav,
+			evaluate_browser: mutating,
+			desktop_screenshot: screenshot,
+			desktop_input: mutating,
+		};
+		assert.deepEqual([...pi.tools.keys()].sort(), Object.keys(expected).sort());
+		for (const [name, tool] of pi.tools) {
+			assert.deepEqual(tool.annotations, expected[name], `${name} annotations`);
+		}
+	});
 });
 
 describe("/computer-use", () => {

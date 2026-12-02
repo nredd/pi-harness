@@ -4211,7 +4211,23 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn spawn_copied_sleep(path: &Path) -> RunningProcess {
         std::fs::copy("/bin/sleep", path).unwrap();
-        let mut child = RunningProcess(std::process::Command::new(path).arg("60").spawn().unwrap());
+        // Another test thread forking while the copy was open for writing leaks that write fd into
+        // its child until it execs, so exec of the fresh copy can fail ETXTBSY (rust-lang/rust#114554).
+        // The fd closes on that exec, so retry the spawn briefly.
+        let spawn_deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let child = loop {
+            match std::process::Command::new(path).arg("60").spawn() {
+                Ok(child) => break child,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < spawn_deadline =>
+                {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                Err(error) => panic!("spawning {}: {error}", path.display()),
+            }
+        };
+        let mut child = RunningProcess(child);
         // On Linux, posix_spawn/vfork wakes the parent during begin_new_exec() once /proc/<pid>/exe
         // is set, before create_elf_tables() populates /proc/<pid>/cmdline. Wait until cmdline is
         // non-empty so procfs tests observe the post-execve process rather than that window.

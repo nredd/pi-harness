@@ -223,9 +223,13 @@ issue is named:
   clear)
 - The router atomically writes cached quota readings and active blocks to
   `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
-  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. An oversized
-  provider reading is dropped without dropping its active blocks that fit. Both provider rows
-  and the complete file have byte limits. Gemini appears when an `antigravity` collector supplies
+  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
+  capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
+  reading exceeds either budget, its active blocks are still kept if they fit, later rows that fit
+  are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
+  its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
+  preserves the prior file). Broken or blank collector display metadata falls back to the provider
+  ID without skipping unrelated providers. Gemini appears when an `antigravity` collector supplies
   usage.
 
   Limits:
@@ -437,7 +441,7 @@ fallback when absent). Older or third-party snapshots without durations still sc
 
 Surfaces:
 
-- `subscription_usage` tool: windows plus active blocks. Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
+- `subscription_usage` tool: windows plus active blocks. Declares `annotations.readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default (direct, deferred via `search_tools`, and in Plan-restricted subagents). Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
 - Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
 - `router:decision` entries go to the requesting session through `ctx.appendEntry` when core's `route` context carries one (core with request-owned routing), and are never written through a possibly disposed registrant. Older cores and raw `ModelRuntime` calls carry no requester identity: entries then go to the session that last registered the route and are dropped once that session is disposed
 - `router:decision` session entries: one per profile's first scored pick in a session and each later change of chosen model, not every route. This slows growth but is not a hard bound: entries are never pruned, flapping between models and every session restart still append (profile, reason, chosen model, each candidate's score, limiting window, stale flag and data age, ineligible entries). Sticky continuations and repeat picks of the same model are not persisted; status still lists the last five. Read them from the session file to prove why a model was picked

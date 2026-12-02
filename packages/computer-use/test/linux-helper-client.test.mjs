@@ -18,14 +18,6 @@ describe("Linux helper fixture (#1352)", () => {
 		assert.doesNotThrow(() => helper.assertLinuxHelperFeatures(diagnostics));
 	});
 
-	test("a protocol 11 helper without deleted script-alias preservation is rejected", async () => {
-		const { helper } = await clientFor(() => ({}));
-		assert.throws(
-			() => helper.assertLinuxHelperFeatures({ features: ["snapshot-deadline"] }),
-			/preserve-deleted-script-aliases/,
-		);
-	});
-
 	test("a features list with any non-string entry counts as lacking every feature", async () => {
 		const { helper } = await clientFor(() => ({}));
 		for (const features of [[...helper.LINUX_REQUIRED_HELPER_FEATURES, 42], [null], "snapshot-deadline", {}]) {

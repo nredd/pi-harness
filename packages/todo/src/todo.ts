@@ -16,6 +16,7 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { agentLookup } from "./agents.ts";
 import { loadConfig, validateGuidanceFields } from "./config.ts";
 import { keepLinks } from "./monitors.ts";
+import { isChildActivation } from "./plan/empty-reminder.ts";
 import { formatProgress, t } from "./state/i18n-bridge.ts";
 import { isTaskDetails } from "./state/replay.ts";
 import { selectTasksByStatus, selectVisibleTasks } from "./state/selectors.ts";
@@ -88,6 +89,7 @@ function clears(op: Op): boolean {
 
 export function registerTodoTool(pi: ExtensionAPI, options: { homeDir?: string } = {}): void {
 	const guidance = validateGuidanceFields(loadConfig(options.homeDir).guidance);
+	const childActivation = isChildActivation();
 	pi.registerTool({
 		name: TOOL_NAME,
 		label: TOOL_LABEL,
@@ -107,7 +109,9 @@ export function registerTodoTool(pi: ExtensionAPI, options: { homeDir?: string }
 				keepLinks(sid(ctx), (todo) => survivors.has(todo));
 			}
 			notifyPlanDeferral(ctx, before, result.state);
-			const toolResult = buildToolResult(result.action, params as TaskMutationParams, result.state, result.op);
+			const toolResult = buildToolResult(result.action, params as TaskMutationParams, result.state, result.op, {
+				childActivation,
+			});
 			// Persist the snapshot as a custom entry on the calling session's branch, however the
 			// tool was reached: a call made through another tool (`ctx.executeTool`, e.g. codemode)
 			// never lands as a standalone `toolResult`, so its `details` alone would not survive
