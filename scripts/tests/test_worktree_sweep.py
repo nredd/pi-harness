@@ -1191,7 +1191,7 @@ def test_known_owner_or_retained_empty_claim(wt: Worktrees) -> None:
     (wt.path / "retained-empty").mkdir()
     quiet(wt)
     assert git(wt.path, "status", "--porcelain", "--ignored") == b""
-    keep(wt, "recorded owner or retained claimed directory", "--hold", str(wt.path))
+    keep(wt, "recorded owner or retained task-created directory", "--hold", str(wt.path))
 
 
 def test_live_cwd(wt: Worktrees) -> None:
@@ -2408,7 +2408,7 @@ def test_unusable_scan_root_keeps_every_worktree_with_its_normal_verdict(wt: Wor
     assert code == 0
     by_path = {Path(str(result["worktree"])).name: reasons_of(result) for result in results}
     held = by_path["linked worktree"]
-    assert held[:2] == [UNKNOWN_SCOPE, "recorded owner or retained claimed directory"]
+    assert held[:2] == [UNKNOWN_SCOPE, "recorded owner or retained task-created directory"]
     assert len(held) == 3
     assert "unusable scan root" in held[2]
     assert "locked" in by_path["second"]
@@ -2473,7 +2473,7 @@ def test_scan_root_follows_a_hold_it_never_replaces_it(wt: Worktrees) -> None:
     code, (result,) = run(wt, "--hold", str(wt.path), "--scan-root", str(wt.repo))
     assert code == 0
     reasons = reasons_of(result)
-    assert reasons[:2] == [UNKNOWN_SCOPE, "recorded owner or retained claimed directory"]
+    assert reasons[:2] == [UNKNOWN_SCOPE, "recorded owner or retained task-created directory"]
     assert reasons[2:] == ["candidate is outside the declared scan root"]
 
 

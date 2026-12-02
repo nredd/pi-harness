@@ -62,14 +62,14 @@ Run `python3 -I -S <this-skill-dir>/sweep_guard.py <repo-path> <owner/repo>` fro
 candidates, using a trusted Python installation.
 Git 2.36+ is required to disable fsmonitor safely; older or unparseable versions mean keep.
 Use `<host>/<owner>/<repo>` off GitHub.com. Pass a repeatable `--hold <path>` for each worktree
-with a known active owner or retained claimed directory. The guard emits one JSON line per
+with a known active owner or retained task-created directory. The guard emits one JSON line per
 registered worktree with its path, verdict and reasons. It does not mutate anything.
 An optional, repeatable `--scan-root <dir>` adds keep reasons only for candidates reaching the
 walk check; earlier keeps remain unchanged. An unusable root adds a reason to every worktree's
 verdict. A
 clean walk proves nothing, the unknown-scope reason always stays, and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means
 the scan produced verdicts, not permission to delete; unreadable inventory or no matching worktree exits `1`.
-Report holds and claimed scratch, and keep the worktree. The keep-only guard authorizes no deletion; separately follow the `Workspace hygiene` rule in `/skill:shipping-contract` for verified task-created disposable artifacts. See the [preset README](../../README.md) for the local holds.
+Report holds and paths created, removed and retained, and keep the worktree. The keep-only guard authorizes no deletion; separately follow the `Workspace hygiene` rule in `/skill:shipping-contract` for verified task-created disposable artifacts. See the [preset README](../../README.md) for the local holds.
 
 ## 3. Read the repo's rules
 

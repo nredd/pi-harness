@@ -367,10 +367,19 @@ function presetFiles(dir = ""): string[] {
 }
 
 test("all preset source files reject the retired contract path", () => {
-	const forbidden = ["~", ".agents", "contracts", ""].join("/");
-	const containsRetiredPath = (text: string) => text.includes(forbidden);
+	const retiredDirectory = ["~", ".agents", "contracts", ""].join("/");
+	const retiredShipping = ["contracts", "shipping"].join("/");
+	const retiredAgentDirectory = [".agents", "contracts"].join("/");
+	const containsRetiredPath = (text: string) =>
+		text.includes(retiredDirectory) || text.includes(retiredShipping) || text.includes(retiredAgentDirectory);
 	for (const rel of presetFiles()) assert.ok(!containsRetiredPath(readText(rel)), rel);
-	assert.ok(containsRetiredPath(`prefix ${forbidden}any.md suffix`));
+	for (const example of [
+		`${retiredDirectory}any.md`,
+		retiredShipping,
+		["$HOME", ".agents", "contracts"].join("/"),
+		[".agents", "contracts", "shipping"].join("/"),
+	])
+		assert.ok(containsRetiredPath(example), example);
 	assert.ok(!containsRetiredPath("shipping-contract"));
 });
 
@@ -922,7 +931,12 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	}
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
 	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
-	assert.ok(merge.includes("guard remains keep-only") || merge.includes("keep-only"));
+	const guardClauses = (policy: string) =>
+		policy.includes("A `keep` verdict never authorizes deletion") &&
+		policy.includes("not remove worktrees or branches through the guard");
+	assert.ok(guardClauses(merge));
+	assert.ok(!guardClauses(mutate(merge, "A `keep` verdict never authorizes deletion", "")));
+	assert.ok(!guardClauses(mutate(merge, "not remove worktrees or branches through the guard", "")));
 });
 
 test("single-issue parents retain terminal ownership", () => {
