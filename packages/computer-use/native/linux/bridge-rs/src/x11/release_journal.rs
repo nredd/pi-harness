@@ -506,9 +506,8 @@ fn acquire_server_lock(name: &str, contended: &mut bool) -> Result<Option<OwnedF
     let Some(root) = runtime_root() else {
         return Ok(None);
     };
-    match statat(CWD, &root, AtFlags::SYMLINK_NOFOLLOW) {
-        Err(err) => return Err(format!("cannot stat '{}': {err}", root.display())),
-        Ok(_) => {}
+    if let Err(err) = statat(CWD, &root, AtFlags::SYMLINK_NOFOLLOW) {
+        return Err(format!("cannot stat '{}': {err}", root.display()));
     }
     let uid = geteuid().as_raw();
     let anchor = open_anchor_dir(&root, uid, true)?;
