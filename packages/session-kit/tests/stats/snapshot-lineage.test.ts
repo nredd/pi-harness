@@ -701,6 +701,30 @@ describe("row lineage", () => {
 		expect(counted()).toEqual(published);
 	});
 
+	it("backfills only after a previous export records the unique origin", async () => {
+		await seal();
+		stripLineage();
+		await exportStats(agent, out);
+		expect(counted().map((e) => e.origin)).toEqual([undefined, undefined, undefined, undefined, undefined]);
+		await exportStats(agent, out);
+		expect(counted().map((e) => e.origin)).toEqual([0, 1, 2, 3, 4]);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(retired()).toHaveLength(1);
+	});
+
+	it("does not backfill a changed row or an ambiguous scanned position", async () => {
+		await seal();
+		stripLineage();
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ms: utc("2026-10-06"), input: 777 }]);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(counted().find((event) => event.input === 100)?.origin).toBeNull();
+		expect(counted().find((event) => event.input === 102 && event.output === 10)?.origin).toBeNull();
+		expect(retired()).toEqual([]);
+	});
+
 	it("leaves rows published before lineage counted beside a correction", async () => {
 		await seal();
 		stripLineage();
