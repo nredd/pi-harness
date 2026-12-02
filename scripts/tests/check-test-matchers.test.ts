@@ -193,6 +193,7 @@ test("resolves a name reused across scopes to its nearest const (#1315)", async 
 		"{ list.map((re) => expect(x).toMatchObject({ m: re })); expect(y).toMatchObject({ m: re }); }",
 		"switch (k) { case 1: const cased = /c/; default: expect(x).toMatchObject({ m: cased }); }",
 		"switch (k) { default: const fallback = /f/; expect(x).toMatchObject({ m: fallback }); }",
+		// The checker does not bind names inside a `with` body, so a const used there is never followed.
 		"with ({}) { const inside = /w/; expect(x).toMatchObject({ m: inside }); }",
 	].join("\n");
 	expect(await scan(source)).toEqual([
@@ -202,7 +203,6 @@ test("resolves a name reused across scopes to its nearest const (#1315)", async 
 		"a.test.ts:8:12: bare /p/ in toMatchObject via `re` at 9:86",
 		"a.test.ts:10:36: bare /c/ in toMatchObject via `cased` at 10:79",
 		"a.test.ts:11:40: bare /f/ in toMatchObject via `fallback` at 11:74",
-		"a.test.ts:12:28: bare /w/ in toMatchObject via `inside` at 12:62",
 	]);
 });
 
@@ -231,7 +231,7 @@ test("does not follow a const past a nearer binding of the name it does not mode
 		"export {};\n{ function expected() {} expect(x).toMatchObject({ m: expected }); }",
 		"{ class expected {} expect(x).toMatchObject({ m: expected }); }",
 		"{ enum expected { A } expect(x).toMatchObject({ m: expected }); }",
-		"namespace O { namespace expected {} expect(x).toMatchObject({ m: expected }); }",
+		"namespace O { namespace expected { export const v = 1; } expect(x).toMatchObject({ m: expected }); }",
 		"enum E { expected = 1 }\nenum E { other = expect(x).toMatchObject({ m: expected }) }",
 		"namespace N { export enum E { expected = 1 } }\nnamespace N { export enum E { other = expect(x).toMatchObject({ m: expected }) } }",
 		"namespace N { export class expected {} }\nnamespace N { expect(x).toMatchObject({ m: expected }); }",
@@ -449,8 +449,12 @@ test("skips arguments across a function and the object of a with statement (#131
 		"{ const arguments = 'unused'; }",
 	].join("\n");
 	expect(await scan(sloppy, "a.test.cjs")).toEqual([]);
-	// The object is evaluated before it can shadow anything; skipping it anyway can only cause a miss.
-	expect(await scan("const re = /x/; with (expect(a).toMatchObject({ m: re })) {}", "a.test.cjs")).toEqual([]);
+	// The object is evaluated before it can shadow anything, so the checker resolves it normally.
+	expect(await scan("const re = /x/; with (expect(a).toMatchObject({ m: re })) {}", "a.test.cjs")).toEqual([
+		"a.test.cjs:1:12: bare /x/ in toMatchObject via `re` at 1:52",
+	]);
+	// The body is not bound at all, so a name used there is never followed.
+	expect(await scan("const re = /x/; with (o) { expect(a).toMatchObject({ m: re }); }", "a.test.cjs")).toEqual([]);
 });
 
 test("resolves many sibling tests reusing one name without rescanning every declaration (#1315)", async () => {

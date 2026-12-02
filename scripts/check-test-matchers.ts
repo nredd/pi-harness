@@ -7,42 +7,41 @@
  * `toEqual`, `toStrictEqual`, `objectContaining` and `arrayContaining` compare a `RegExp` by
  * equality instead, so a bare regex there fails against a string rather than passing vacuously.
  *
- * Syntactic, via the installed `tsgo` parser like `import_audit.ts`: the walk follows object and array
- * literals (and parentheses, `as`, `satisfies`, spreads and both conditional branches) inside each
- * argument, and stops at any other expression. A regex spread into an object (`{ ...(/x/) }`) adds no
+ * Parsed and bound by the installed `tsgo` (`typescript/unstable/async`) like `import_audit.ts`: the walk follows
+ * object and array literals (and parentheses, `as`, `satisfies`, spreads and both conditional branches) inside
+ * each argument, and stops at any other expression. A regex spread into an object (`{ ...(/x/) }`) adds no
  * keys, so it is not an expected value. Calls are recognized as `.toMatchObject(...)` or
  * `["toMatchObject"](...)`.
  *
- * A name (or shorthand property) is followed into its initializer only under ONE conservative rule (#1302,
- * #1315, #1334): the nearest binding in scope is a plain `const name = ...` statement directly in the file, a
- * block, a `switch` case block or a namespace block (unexported and not ambient), or an unambiguous exported
- * const in a namespace and its merged blocks, and no other binding of the name inside that scope could be
- * visible at the use. A `let`, `const` or `using` statement there binds exactly that scope, and so does a name
- * it destructures. A `catch` binding counts as visible in its clause and a `let`/`const`/`using` `for` header
- * (destructured or not) in its statement, a function or class expression name in the expression, and a class,
- * enum, enum member or namespace declaration in its statement's scope (as `tsc` scopes them; unexported and
- * not ambient inside a namespace block). A function declaration binds its statement's scope only in an ES
- * module (strict, not `.cjs`/`.cts`): a sloppy block function is also hoisted to its function (Annex B). Every
- * other binding (`var`, parameter, import, exported namespace member, sloppy function declaration) counts as
- * visible throughout its nearest enclosing function or the file, a superset of its real scope (exported members
- * are #1356), so a binding the resolver does not model precisely can only cause a miss, never a finding. A
- * reused name (`const expected` in each test) resolves per scope; `let`, `var`, `using`, destructured names and
- * free globals are not followed. `arguments` is never
- * followed: every ordinary function binds it implicitly. A `const` fixes the binding, not its contents: it is
- * not followed when its scope holds a write target naming it under any binding (assignment, `++`/`--`,
- * `delete`, a `for...in`/`for...of` target, the first argument of `Object.assign`, `defineProperty`,
- * `defineProperties` or `fromEntries`); a write outside that scope cannot reach it. Writes are not resolved to
- * a binding in general, so writes to other nearer shadowing bindings may still veto (#1356); writes resolved to a
- * shadowing parameter or lexical statement do not. Nor is a use
- * anywhere inside a `with` statement nested in the chosen scope: in its body the object may shadow the name,
- * and its object expression is skipped too although it is evaluated before that (conservative, only a miss).
- * Syntactic, so the temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
+ * A name (or shorthand property) is followed into its initializer under ONE symbol-based rule (#1302, #1315,
+ * #1334, #1356). The checker resolves the use to its declaration symbol, so scoping, shadowing, hoisting,
+ * namespace merging (dotted `N.M` and repeated blocks) and exported members are the compiler's, not ours. The
+ * name is followed only when that symbol has exactly one declaration, in the same file, which is a plain
+ * `const name = ...` statement (not `let`, `var`, `using`, a `for` header, a destructured name, a parameter,
+ * an import or anything ambient) with an initializer. A `const` fixes the binding, not its contents, so it is
+ * also not followed when ANY write target in the file resolves, by symbol identity and never by spelling, to
+ * it: an assignment, `++`/`--`, `delete`, a `for...in`/`for...of` target, a destructuring assignment target, or
+ * the first argument of `Object.assign`, `defineProperty`, `defineProperties` or `fromEntries`, through
+ * parentheses, `as`, `satisfies`, `!` and angle-bracket assertions, and through qualified access
+ * (`N.M.expected.x = 1`, `N["expected"] = 1`, which follows the namespace exports and import aliases). A write
+ * through a computed key that cannot be resolved (`N[key] = 1`) counts as a write to every export of that
+ * namespace and the namespaces nested in it. A write whose base is any other expression (`(a || b).m = 1`)
+ * counts as a write to every name inside it.
+ *
+ * Unknown or ambiguous means the guard stays: the checker finds no symbol, the symbol has several
+ * declarations, a use sits inside a `with` statement that does not also hold the declaration (the object may
+ * supply the name), `arguments` (every ordinary function binds it implicitly), and a whole file is left alone
+ * when it holds a write inside a `with` body, a direct `eval(...)` or `Function(...)`/`new Function(...)` call,
+ * a string-named `declare module` (it depends on modules the parse-only project cannot resolve), or, in sloppy
+ * code (not an ES module, or `.cjs`/`.cts`), a block-level function declaration (Annex B also hoists it to its
+ * function, which the checker does not model). A top-level `const` in a script file is also left alone when the
+ * project has several script files, since they share one global scope and the other files' writes are not
+ * scanned. The temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
  * initializer may be uninitialized at runtime, and the guard still reports it. A write through an alias or a
  * call is not tracked, so a regex later overwritten that way can still be reported. A regex reached through a
  * helper call, `new RegExp(...)` or another module is not seen. Each initializer is walked at most once per
  * matcher call and stored mode, so shared initializers (`const a2 = [a1, a1]`) cost linear work and a revisit
- * adds no finding. Writes are sorted per name and binary searched per use, so many tests each writing their
- * own `expected` cost O(n log n), not quadratic, except when scanning multiple resolved shadowed writes.
+ * adds no finding. Write targets are resolved once per file, and only when the file has a name to follow.
  *
  * CLI: `node scripts/check-test-matchers.ts` checks every owned JS/TS test source and exits 1 on findings.
  */
@@ -51,58 +50,42 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type {
-	ClassDeclaration,
-	EnumDeclaration,
+	CallExpression,
+	ElementAccessExpression,
 	Expression,
-	FunctionDeclaration,
 	Identifier,
-	ModuleDeclaration,
 	Node,
+	PropertyAccessExpression,
 	SourceFile,
 	VariableDeclaration,
-	VariableStatement,
 } from "typescript/unstable/ast";
-import { ModifierFlags, NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import { NodeFlags, SyntaxKind } from "typescript/unstable/ast";
 import {
-	isArrayBindingPattern,
 	isArrayLiteralExpression,
 	isArrowFunction,
 	isAsExpression,
 	isBinaryExpression,
-	isBindingElement,
 	isBlock,
 	isCallExpression,
 	isCaseBlock,
-	isCaseClause,
-	isCatchClause,
-	isClassDeclaration,
-	isClassExpression,
 	isClassStaticBlockDeclaration,
 	isConditionalExpression,
 	isConstructorDeclaration,
-	isDefaultClause,
 	isDeleteExpression,
 	isElementAccessExpression,
-	isEnumDeclaration,
-	isEnumMember,
 	isForInStatement,
 	isForOfStatement,
-	isForStatement,
 	isFunctionDeclaration,
 	isFunctionExpression,
 	isGetAccessorDeclaration,
 	isIdentifier,
-	isImportClause,
-	isImportEqualsDeclaration,
-	isImportSpecifier,
 	isMethodDeclaration,
 	isModuleBlock,
 	isModuleDeclaration,
-	isNamespaceImport,
+	isNewExpression,
 	isNonNullExpression,
-	isObjectBindingPattern,
+	isNoSubstitutionTemplateLiteral,
 	isObjectLiteralExpression,
-	isParameterDeclaration,
 	isParenthesizedExpression,
 	isPostfixUnaryExpression,
 	isPrefixUnaryExpression,
@@ -116,12 +99,14 @@ import {
 	isSpreadAssignment,
 	isSpreadElement,
 	isStringLiteral,
+	isTypeAssertion,
 	isVariableDeclaration,
 	isVariableDeclarationList,
 	isVariableStatement,
 	isWithStatement,
 } from "typescript/unstable/ast/is";
-import { API } from "typescript/unstable/async";
+import type { Checker, Project, Symbol as TsSymbol } from "typescript/unstable/async";
+import { API, SymbolFlags } from "typescript/unstable/async";
 import { listOwnedTestSources } from "./check-test-tempdirs.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -138,26 +123,14 @@ const PARSE_ONLY_OPTIONS = {
 	module: "esnext",
 };
 
-/** Declarations whose identifier `name` binds a value or namespace in some scope of the file. */
-const BINDS = [
-	isVariableDeclaration,
-	isParameterDeclaration,
-	isBindingElement,
-	isFunctionDeclaration,
-	isFunctionExpression,
-	isClassDeclaration,
-	isClassExpression,
-	isImportClause,
-	isImportSpecifier,
-	isNamespaceImport,
-	isImportEqualsDeclaration,
-	isEnumDeclaration,
-	isEnumMember,
-	isModuleDeclaration,
-];
+/**
+ * `Object` methods whose first argument counts as written. `fromEntries` never writes its argument; listing
+ * it only makes the rule more conservative, which can cause a miss and never a finding.
+ */
+const OBJECT_WRITERS = new Set(["assign", "defineProperty", "defineProperties", "fromEntries"]);
 
-/** Nodes that bound every `var`, parameter and function declaration inside them (sloppy block functions included). */
-const FUNCTIONS = [
+/** Nodes whose body holds the statements of a function or static block. */
+const BODIES = [
 	isFunctionDeclaration,
 	isFunctionExpression,
 	isArrowFunction,
@@ -165,293 +138,78 @@ const FUNCTIONS = [
 	isConstructorDeclaration,
 	isGetAccessorDeclaration,
 	isSetAccessorDeclaration,
+	isClassStaticBlockDeclaration,
 ];
 
-/** A `let`, `const` or `using` statement binding with the exact scope it binds in. */
-interface Lexical {
-	declaration: VariableDeclaration;
-	scope: Node;
-	constant: boolean;
+/** A file's syntactic facts: the write targets the checker must resolve and whether anything defeats resolution. */
+interface Scan {
+	targets: Expression[];
+	opaque: boolean;
+	/** Variable declarations whose name another variable statement in the same block declares again. */
+	redeclared: Set<Node>;
 }
 
-/** A statement that binds its name in the scope holding it. */
-type Declaring = VariableStatement | FunctionDeclaration | ClassDeclaration | EnumDeclaration | ModuleDeclaration;
-
-/**
- * The exact scope a lexical declaration statement binds in: the file, a block, a `switch` case block or a
- * namespace block. An exported (or ambient, hence implicitly exported) namespace member is also visible in every
- * merged block of that namespace, so it has no single scope here.
- */
-function statementScope(statement: Declaring): Node | undefined {
-	const parent = statement.parent;
-	const scope = isCaseClause(parent) || isDefaultClause(parent) ? parent.parent : parent;
-	if (isSourceFile(scope) || isBlock(scope) || isCaseBlock(scope)) return scope;
-	const local = (statement.modifierFlags & ModifierFlags.Export) === 0 && (statement.flags & NodeFlags.Ambient) === 0;
-	return local && isModuleBlock(scope) ? scope : undefined;
-}
-
-/** `binding` as a `let`, `const` or `using` statement with an exact scope, else undefined. */
-function lexical(binding: Node): Lexical | undefined {
-	if (!isVariableDeclaration(binding)) return undefined;
-	const list = binding.parent;
-	const statement = list.parent;
-	const kind = list.flags & NodeFlags.BlockScoped;
-	if (!isVariableDeclarationList(list) || kind === 0 || !isVariableStatement(statement)) return undefined;
-	const scope = statementScope(statement);
-	return scope && { declaration: binding, scope, constant: kind === NodeFlags.Const };
-}
-
-/**
- * A node containing every place a binding other than a followed lexical statement may be visible. Exact for a
- * `catch` binding (its clause), a `let`/`const`/`using` `for` header (its statement), a name destructured
- * from either or from a `let`/`const`/`using` statement (that statement's scope), a function or class expression
- * name (the expression), and a class, enum, enum member or namespace declaration (the scope of its statement, as
- * `tsc` block-scopes enums and namespaces; merged enum and namespace blocks share that scope). A function
- * declaration gets its statement's scope only in `strict` code: a sloppy block function is also hoisted to its
- * function (Annex B). Namespace `var` is limited to its namespace block, and `var` in a static block to that
- * block. Anything else gets its nearest enclosing function (starting above the binding, so a function's own
- * name counts outside it) or the file.
- */
-function visibleRegion(binding: Node, strict: boolean): Node {
-	if (isFunctionExpression(binding) || isClassExpression(binding)) return binding;
-	let declaration = isEnumMember(binding) ? binding.parent : binding;
-	if (
-		isClassDeclaration(declaration) ||
-		isEnumDeclaration(declaration) ||
-		isModuleDeclaration(declaration) ||
-		(strict && isFunctionDeclaration(declaration))
+/** Strip the wrappers that leave a value unchanged: parentheses, `as`, `satisfies`, `!` and `<T>x` assertions. */
+function unwrap(node: Expression): Expression {
+	while (
+		isParenthesizedExpression(node) ||
+		isAsExpression(node) ||
+		isSatisfiesExpression(node) ||
+		isNonNullExpression(node) ||
+		isTypeAssertion(node)
 	) {
-		const scope = statementScope(declaration);
-		if (scope !== undefined) return scope;
-	}
-	while (isBindingElement(declaration) || isObjectBindingPattern(declaration) || isArrayBindingPattern(declaration)) {
-		declaration = declaration.parent;
-	}
-	if (isVariableDeclaration(declaration)) {
-		const holder = declaration.parent;
-		if (isCatchClause(holder)) return holder;
-		if ((holder.flags & NodeFlags.BlockScoped) !== 0) {
-			const owner = holder.parent;
-			if (isForStatement(owner) || isForInStatement(owner) || isForOfStatement(owner)) return owner;
-			// The grammar only allows a block-scoped declaration list in a `for` header or a variable statement.
-			const scope = statementScope(owner as VariableStatement);
-			if (scope !== undefined) return scope;
-		}
-	}
-	let node = binding.parent;
-	while (!isSourceFile(node) && !isClassStaticBlockDeclaration(node) && !FUNCTIONS.some((bounds) => bounds(node))) {
-		if (
-			isVariableDeclaration(declaration) &&
-			isModuleBlock(node) &&
-			isModuleDeclaration(node.parent) &&
-			isIdentifier(node.parent.name)
-		)
-			break;
-		node = node.parent;
+		node = node.expression;
 	}
 	return node;
 }
 
-/** Whether `outer` spans `inner`. */
-function spans(outer: Node, inner: Node): boolean {
-	return inner.pos >= outer.pos && inner.end <= outer.end;
+/** Whether `declaration` is a function declaration that is not directly in a file, namespace or function body. */
+function inBlock(declaration: Node): boolean {
+	const parent = declaration.parent;
+	if (isSourceFile(parent) || isModuleBlock(parent)) return false;
+	return !(isBlock(parent) && BODIES.some((bounds) => bounds(parent.parent)));
 }
 
-/**
- * Whether one of `writes` (sorted by position) lies inside `scope`: binary search for the first write starting at
- * or after `scope`, which lies inside it if any does, since identifiers never overlap. Linear scans per use would
- * make many tests each writing their own `expected` quadratic.
- */
-function writtenInside(writes: readonly Node[], scope: Node, resolvedWrites: ReadonlyMap<Node, Node>): boolean {
-	let low = 0;
-	let high = writes.length;
-	while (low < high) {
-		const middle = (low + high) >>> 1;
-		if ((writes[middle] as Node).pos < scope.pos) low = middle + 1;
-		else high = middle;
-	}
-	for (let index = low; index < writes.length; index++) {
-		const write = writes[index] as Node;
-		if (!spans(scope, write)) break;
-		const resolved = resolvedWrites.get(write);
-		if (resolved === undefined || resolved === scope || !spans(scope, resolved)) return true;
-	}
-	return false;
-}
-
-/**
- * `Object` methods whose first argument counts as written. `fromEntries` never writes its argument; listing
- * it only makes the rule more conservative, which can cause a miss and never a finding.
- */
-const OBJECT_WRITERS = new Set(["assign", "defineProperty", "defineProperties", "fromEntries"]);
-
-/** A binding the resolver does not model exactly, with the region it may be visible in. */
-interface Loose {
-	binding: Node;
-	region: Node;
-}
-
-/**
- * Every binding the file holds, classified once: `let`/`const`/`using` statements by exact scope and name,
- * the rest by name with their over-approximated regions, and every identifier in a write target by name.
- */
-interface FileNames {
-	scoped: Map<Node, Map<string, Lexical[]>>;
-	loose: Map<string, Loose[]>;
-	written: Map<string, Node[]>;
-	resolvedWrites: Map<Node, Node>;
-	namespaceMembers: Map<Node, Map<string, Lexical[]>>;
-	namespaceAccesses: Map<string, Set<string>>;
-	propertyAccesses: Set<string>;
-}
-
-/** Append `value` to the list under `key` in `map`. */
-function append<K, V>(map: Map<K, V[]>, key: K, value: V): void {
-	const list = map.get(key);
-	if (list) list.push(value);
-	else map.set(key, [value]);
-}
-
-/** Collect the bindings and the syntactically written names of `file` in one walk. */
-function namesOf(file: SourceFile): FileNames {
-	const scoped = new Map<Node, Map<string, Lexical[]>>();
-	const loose = new Map<string, Loose[]>();
-	const written = new Map<string, Node[]>();
-	const namespaceMembers = new Map<Node, Map<string, Lexical[]>>();
-	const namespaceAccesses = new Map<string, Set<string>>();
-	const namespaceGroups = new Map<
-		string,
-		{ blocks: Node[]; members: Map<string, Lexical[]>; bindings: Map<string, Node[]> }
-	>();
-	const blockGroups = new Map<Node, string>();
-	const declarationGroups = new Map<Node, string>();
-	const namespaceScopes = new Map<Node, string>();
-	const propertyAccesses = new Set<string>();
+/** Collect the write targets of `file` in source order, and whether the file defeats symbol resolution. */
+function scanFile(file: SourceFile): Scan {
+	const targets: Expression[] = [];
 	// ES module code is strict. A `.cjs`/`.cts` file counts as a module to `tsgo` but runs as sloppy CommonJS.
 	const strict = file.externalModuleIndicator !== undefined && !/\.c[jt]s$/.test(file.fileName);
+	const redeclared = new Set<Node>();
+	let opaque = false;
 
-	/** Mark the base name of `target` (`a` in `(a.b[c]!) as T`), or every name inside a destructuring pattern. */
-	function write(target: Node): void {
-		let base = target;
-		while (
-			isParenthesizedExpression(base) ||
-			isAsExpression(base) ||
-			isSatisfiesExpression(base) ||
-			isNonNullExpression(base) ||
-			isPropertyAccessExpression(base) ||
-			isElementAccessExpression(base)
-		) {
-			base = base.expression;
+	/**
+	 * Mark variable declarations a sibling statement declares again (`const a = 1; const a = 2`). That is a
+	 * runtime SyntaxError, and the checker would resolve the name to the first declaration only.
+	 */
+	function redeclare(statements: readonly Node[]): void {
+		const byName = new Map<string, VariableDeclaration[]>();
+		for (const statement of statements) {
+			if (!isVariableStatement(statement)) continue;
+			for (const declaration of statement.declarationList.declarations) {
+				if (!isIdentifier(declaration.name)) continue;
+				const same = byName.get(declaration.name.text) ?? [];
+				same.push(declaration);
+				byName.set(declaration.name.text, same);
+				if (same.length > 1) for (const duplicate of same) redeclared.add(duplicate);
+			}
 		}
-		if (isIdentifier(base)) append(written, base.text, base);
-		else base.forEachChild(write);
 	}
 
-	/** Record `node`'s binding and writes, then recurse; named apart from the matcher walk's `visit` for LCOV. */
-	function scan(node: Node): void {
-		if (isModuleDeclaration(node) && isIdentifier(node.name)) {
-			const parent = node.parent;
-			const scope = statementScope(node);
-			if (scope !== undefined && !namespaceScopes.has(scope)) namespaceScopes.set(scope, `@${namespaceScopes.size}`);
-			const prefix = isModuleDeclaration(parent)
-				? declarationGroups.get(parent)
-				: scope !== undefined
-					? namespaceScopes.get(scope)
-					: blockGroups.get(parent);
-			if (prefix !== undefined) {
-				const key = `${prefix}/${node.name.text}`;
-				declarationGroups.set(node, key);
-				if (!namespaceGroups.has(key))
-					namespaceGroups.set(key, {
-						blocks: [],
-						members: new Map<string, Lexical[]>(),
-						bindings: new Map<string, Node[]>(),
-					});
-			}
-		}
-		if (isModuleBlock(node)) {
-			const key = declarationGroups.get(node.parent);
-			if (key !== undefined) {
-				blockGroups.set(node, key);
-				(namespaceGroups.get(key) as { blocks: Node[] }).blocks.push(node);
-			}
-		}
-		if (isPropertyAccessExpression(node)) propertyAccesses.add(node.name.text);
-		else if (isElementAccessExpression(node))
-			propertyAccesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
-		if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
-			let receiver = node.expression;
-			while (
-				isParenthesizedExpression(receiver) ||
-				isAsExpression(receiver) ||
-				isSatisfiesExpression(receiver) ||
-				isNonNullExpression(receiver)
-			)
-				receiver = receiver.expression;
-			if (isIdentifier(receiver)) {
-				const accesses = namespaceAccesses.get(receiver.text) ?? new Set<string>();
-				namespaceAccesses.set(receiver.text, accesses);
-				if (isPropertyAccessExpression(node)) accesses.add(node.name.text);
-				else accesses.add(isStringLiteral(node.argumentExpression) ? node.argumentExpression.text : "*");
-			}
-		}
-		const bound = BINDS.some((binds) => binds(node)) ? (node as Node & { name?: Node }).name : undefined;
-		if (bound !== undefined && isIdentifier(bound)) {
-			let statement: Node = node;
-			while (isBindingElement(statement) || isObjectBindingPattern(statement) || isArrayBindingPattern(statement)) {
-				statement = statement.parent;
-			}
-			if (isVariableDeclaration(statement) && isVariableDeclarationList(statement.parent))
-				statement = statement.parent.parent;
-			const key = isModuleBlock(statement.parent) ? blockGroups.get(statement.parent) : undefined;
-			const group = key === undefined ? undefined : namespaceGroups.get(key);
-			const exported =
-				((statement as Node & { modifierFlags: number }).modifierFlags & ModifierFlags.Export) !== 0 ||
-				(statement.flags & NodeFlags.Ambient) !== 0;
-			if (
-				(isVariableStatement(statement) ||
-					isFunctionDeclaration(statement) ||
-					isClassDeclaration(statement) ||
-					isEnumDeclaration(statement) ||
-					isModuleDeclaration(statement) ||
-					isImportEqualsDeclaration(statement)) &&
-				group &&
-				exported
-			)
-				append(group.bindings, bound.text, node);
-			const exact = lexical(node);
-			if (
-				isVariableDeclaration(node) &&
-				isVariableDeclarationList(node.parent) &&
-				isVariableStatement(node.parent.parent)
-			) {
-				const block = statement.parent;
-				if (group && exported) {
-					append(group.members, bound.text, {
-						declaration: node,
-						scope: block,
-						constant: (node.parent.flags & NodeFlags.BlockScoped) === NodeFlags.Const,
-					});
-				}
-			}
-			if (exact === undefined) append(loose, bound.text, { binding: node, region: visibleRegion(node, strict) });
-			else {
-				const byName = scoped.get(exact.scope) ?? new Map<string, Lexical[]>();
-				scoped.set(exact.scope, byName);
-				append(byName, bound.text, exact);
-			}
-		}
+	/** Record `node`'s write targets and opacity, then recurse; `inWith` is true inside a `with` statement. */
+	function scan(node: Node, inWith: boolean): void {
+		const before = targets.length;
 		if (isBinaryExpression(node)) {
 			const operator = node.operatorToken.kind;
-			if (operator >= SyntaxKind.FirstAssignment && operator <= SyntaxKind.LastAssignment) write(node.left);
+			if (operator >= SyntaxKind.FirstAssignment && operator <= SyntaxKind.LastAssignment) targets.push(node.left);
 		} else if (isPrefixUnaryExpression(node) || isPostfixUnaryExpression(node)) {
 			if (node.operator === SyntaxKind.PlusPlusToken || node.operator === SyntaxKind.MinusMinusToken) {
-				write(node.operand);
+				targets.push(node.operand as Expression);
 			}
 		} else if ((isForInStatement(node) || isForOfStatement(node)) && !isVariableDeclarationList(node.initializer)) {
-			write(node.initializer);
+			targets.push(node.initializer as Expression);
 		} else if (isDeleteExpression(node)) {
-			write(node.expression);
+			targets.push(node.expression);
 		} else if (
 			isCallExpression(node) &&
 			isPropertyAccessExpression(node.expression) &&
@@ -459,62 +217,165 @@ function namesOf(file: SourceFile): FileNames {
 			node.expression.expression.text === "Object" &&
 			OBJECT_WRITERS.has(node.expression.name.text)
 		) {
-			for (const target of node.arguments.slice(0, 1)) write(target);
+			targets.push(...node.arguments.slice(0, 1));
 		}
-		node.forEachChild(scan);
+		if (
+			((isCallExpression(node) || isNewExpression(node)) &&
+				isIdentifier(node.expression) &&
+				(node.expression.text === "eval" || node.expression.text === "Function")) ||
+			(isModuleDeclaration(node) && isStringLiteral(node.name)) ||
+			(inWith && targets.length > before) ||
+			(!strict && isFunctionDeclaration(node) && inBlock(node))
+		) {
+			opaque = true;
+		}
+		if (isSourceFile(node) || isBlock(node) || isModuleBlock(node)) redeclare(node.statements);
+		else if (isCaseBlock(node)) redeclare(node.clauses.flatMap((clause) => [...clause.statements]));
+		const within = inWith || isWithStatement(node);
+		node.forEachChild((child) => scan(child, within));
 	}
-	scan(file);
-	for (const group of namespaceGroups.values()) {
-		for (const block of group.blocks) namespaceMembers.set(block, group.members);
-		for (const [name, bindings] of group.bindings) {
-			const entries = loose.get(name) as Loose[];
-			const declarations = new Set(bindings);
-			loose.set(
-				name,
-				entries.filter(({ binding }) => !declarations.has(binding)),
-			);
-			for (const binding of bindings) {
-				for (const block of group.blocks) append(loose, name, { binding, region: block });
+	scan(file, false);
+	return { targets, opaque, redeclared };
+}
+
+/** Every identifier in `node`, itself included, in source order. */
+function identifiersIn(node: Node): Identifier[] {
+	const found: Identifier[] = [];
+	const collect = (child: Node): void => {
+		if (isIdentifier(child)) found.push(child);
+		child.forEachChild(collect);
+	};
+	collect(node);
+	return found;
+}
+
+/** A qualified access. */
+type Access = PropertyAccessExpression | ElementAccessExpression;
+
+/** The property name a qualified access reads or writes, or undefined for a computed key. */
+function keyOf(access: Access): string | undefined {
+	if (isPropertyAccessExpression(access)) return access.name.text;
+	const key = access.argumentExpression;
+	return isStringLiteral(key) || isNoSubstitutionTemplateLiteral(key) ? key.text : undefined;
+}
+
+/** What the file's write targets resolve to: written symbol ids, and namespaces written through a computed key. */
+interface Writes {
+	symbols: Set<number>;
+	containers: Set<number>;
+}
+
+/** Symbol resolution over the checker of the project that holds the files. */
+class Binder {
+	private readonly project: Project;
+	private readonly checker: Checker;
+
+	constructor(project: Project) {
+		this.project = project;
+		this.checker = project.checker;
+	}
+
+	/** The symbol an identifier resolves to; a shorthand property name resolves to the value it reads or writes. */
+	async symbolAt(identifier: Identifier): Promise<TsSymbol | undefined> {
+		const parent = identifier.parent;
+		if (isShorthandPropertyAssignment(parent) && parent.name === identifier) {
+			return await this.checker.getShorthandAssignmentValueSymbol(parent);
+		}
+		return await this.checker.getSymbolAtLocation(identifier);
+	}
+
+	/** The node a symbol's single declaration handle points at. */
+	async declarationOf(symbol: TsSymbol): Promise<Node> {
+		return (await (symbol.declarations[0] as { resolve(project: Project): Promise<Node | undefined> }).resolve(
+			this.project,
+		)) as Node;
+	}
+
+	/** `symbol` with an import alias followed to what it names. */
+	private async follow(symbol: TsSymbol): Promise<TsSymbol> {
+		return (symbol.flags & SymbolFlags.Alias) !== 0 ? await this.checker.getAliasedSymbol(symbol) : symbol;
+	}
+
+	/** Resolve every write target of `file`. */
+	async writes(targets: readonly Expression[]): Promise<Writes> {
+		const writes: Writes = { symbols: new Set(), containers: new Set() };
+		for (const target of targets) await this.mark(target, writes);
+		return writes;
+	}
+
+	/** Mark what writing to `target` can change, destructuring patterns included. */
+	private async mark(target: Expression, writes: Writes): Promise<void> {
+		const node = unwrap(target);
+		if (isObjectLiteralExpression(node)) {
+			for (const property of node.properties) {
+				if (isPropertyAssignment(property)) await this.mark(property.initializer, writes);
+				else if (isShorthandPropertyAssignment(property)) await this.markAll(property.name, writes);
+				else if (isSpreadAssignment(property)) await this.mark(property.expression, writes);
 			}
+		} else if (isArrayLiteralExpression(node)) {
+			for (const element of node.elements)
+				await this.mark(isSpreadElement(element) ? element.expression : element, writes);
+		} else if (isBinaryExpression(node)) {
+			// A default inside a pattern (`[a = 1] = []`) is an assignment the file scan visits itself.
+		} else if (isPropertyAccessExpression(node) || isElementAccessExpression(node)) {
+			await this.markChain(node, writes);
+		} else {
+			await this.markAll(node, writes);
 		}
 	}
-	const resolvedWrites = new Map<Node, Node>();
-	// Resolve only writes whose nearest lexical binding is unambiguous. Unknown shadowing and `with` stay
-	// conservative: their writes remain in the positional index and veto every enclosing candidate.
-	for (const [name, writes] of written) {
-		writes.sort((left, right) => left.pos - right.pos);
-		for (const write of writes) {
-			let dynamic = false;
-			for (let node: Node = write; !isSourceFile(node); node = node.parent) {
-				if (isWithStatement(node)) dynamic = true;
-				const parameters = (loose.get(name) ?? []).filter(({ binding, region }) => {
-					let declaration = binding;
-					while (
-						isBindingElement(declaration) ||
-						isObjectBindingPattern(declaration) ||
-						isArrayBindingPattern(declaration)
-					)
-						declaration = declaration.parent;
-					return region === node && isParameterDeclaration(declaration);
-				});
-				if (!dynamic && parameters.length > 0) {
-					resolvedWrites.set(write, node);
-					break;
-				}
-				if (scoped.get(node)?.has(name)) {
-					if (!dynamic) resolvedWrites.set(write, node);
-					break;
-				}
+
+	/** Mark every symbol an identifier inside `node` resolves to: the conservative answer for an unknown shape. */
+	private async markAll(node: Node, writes: Writes): Promise<void> {
+		for (const identifier of identifiersIn(node)) {
+			const symbol = await this.symbolAt(identifier);
+			if (symbol !== undefined) writes.symbols.add(symbol.id);
+		}
+	}
+
+	/**
+	 * Mark a qualified write (`N.M.expected.x = 1`): the base and every member on the way, following namespace
+	 * exports and aliases so that the same declaration is found however it is reached. A computed key on a
+	 * namespace marks the whole namespace instead.
+	 */
+	private async markChain(access: Access, writes: Writes): Promise<void> {
+		const links: Access[] = [];
+		let base: Expression = access;
+		while (isPropertyAccessExpression(base) || isElementAccessExpression(base)) {
+			links.push(base);
+			base = unwrap(base.expression);
+		}
+		if (!isIdentifier(base)) return await this.markAll(base, writes);
+		let symbol = await this.symbolAt(base);
+		symbol = symbol && (await this.follow(symbol));
+		for (const link of links.reverse()) {
+			if (symbol === undefined) return;
+			writes.symbols.add(symbol.id);
+			const key = keyOf(link);
+			if (key === undefined) {
+				writes.containers.add(symbol.id);
+				return;
 			}
+			const member: TsSymbol | undefined =
+				(symbol.flags & SymbolFlags.Module) !== 0
+					? await this.checker.getMemberInModuleExports(symbol, key)
+					: undefined;
+			symbol = member && (await this.follow(member));
 		}
+		if (symbol !== undefined) writes.symbols.add(symbol.id);
 	}
-	return { scoped, loose, written, resolvedWrites, namespaceMembers, namespaceAccesses, propertyAccesses };
 }
 
 /** Report every bare regex literal reachable through literals in the arguments of a `toMatchObject` call. */
-export function findVacuousMatchers(file: SourceFile, name: string): string[] {
+export async function findVacuousMatchers(
+	file: SourceFile,
+	name: string,
+	project: Project,
+	sharedGlobals: boolean,
+): Promise<string[]> {
 	const problems: string[] = [];
-	let names: FileNames | undefined;
+	const binder = new Binder(project);
+	const scan = scanFile(file);
+	let writes: Promise<Writes> | undefined;
 	/**
 	 * Declarations already walked for the current matcher call, by stored mode (index 1 = stored). A revisit
 	 * reaches the same regex locations again, so skipping it loses no finding, breaks cycles
@@ -528,90 +389,74 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 	}
 
 	/**
-	 * The initializer `use` resolves to. Walking out from `use`, the first scope holding a `let`, `const` or
-	 * `using` statement binding of the name decides: it is followed only when it is a `const` with an
-	 * initializer and no other binding of the name that may be visible at `use` lies inside that scope. The real
-	 * binding of `use` lies inside its own scope and may be visible there, so a nearer binding the walk does not
-	 * model is caught by that check. A `with` statement passed on the way (whose object could supply the name)
-	 * and a `const` whose scope holds a write into the name (under any binding: a write outside that scope
-	 * cannot reach it) are never followed, nor is `arguments` (implicitly bound by every ordinary function).
-	 * A lexical binding is visible at `use` exactly when its scope is an ancestor, so the only other lexical
-	 * bindings that matter are duplicates in the chosen scope: per use, the work is the walk to the root, the
-	 * name's loose bindings and a binary search of its writes, never every same-named `const` or write in the file.
+	 * The initializer `use` resolves to: the checker's symbol for it must have one declaration, a plain
+	 * `const` statement with an initializer in this file, that no `with` statement between could shadow and
+	 * no write target in the file resolves to (see the file header for what counts as a write and as opaque).
 	 */
-	function constInitializer(use: Identifier): { declaration: Node; initializer: Expression } | undefined {
-		names ??= namesOf(file);
-		if (use.text === "arguments") return undefined;
-		const writes = names.written.get(use.text) ?? [];
-		const loose = (names.loose.get(use.text) ?? []).filter(({ region }) => spans(region, use));
-		for (let node: Node = use; ; node = node.parent) {
-			if (isWithStatement(node)) return undefined;
-			const here = names.scoped.get(node)?.get(use.text);
-			if (here !== undefined) {
-				const { declaration, constant } = here[0] as Lexical;
-				const shadowed = here.length > 1 || loose.some(({ binding }) => spans(node, binding));
-				const mutated = writtenInside(writes, node, names.resolvedWrites);
-				if (!constant || declaration.initializer === undefined || shadowed || mutated) return undefined;
-				return { declaration, initializer: declaration.initializer };
-			}
-			const members = names.namespaceMembers.get(node)?.get(use.text);
-			if (members !== undefined) {
-				const member = members[0] as Lexical;
-				const others = names.loose.get(use.text) as Loose[];
-				const declaration = node.parent as ModuleDeclaration;
-				const namespace = (declaration.name as Identifier).text;
-				const accesses = names.namespaceAccesses.get(namespace);
-				if (
-					members.length !== 1 ||
-					!member.constant ||
-					member.declaration.initializer === undefined ||
-					others.some(({ binding, region }) => binding !== member.declaration && spans(region, use)) ||
-					writes.length > 0 ||
-					accesses?.has(use.text) ||
-					accesses?.has("*") ||
-					(!isSourceFile(declaration.parent) &&
-						(names.propertyAccesses.has(use.text) || names.propertyAccesses.has("*")))
-				)
-					return undefined;
-				return { declaration: member.declaration, initializer: member.declaration.initializer };
-			}
-			if (isSourceFile(node)) return undefined;
+	async function constInitializer(
+		use: Identifier,
+	): Promise<{ declaration: Node; initializer: Expression } | undefined> {
+		if (use.text === "arguments" || scan.opaque) return undefined;
+		const symbol = await binder.symbolAt(use);
+		if (symbol === undefined || symbol.declarations.length !== 1) return undefined;
+		const declaration = await binder.declarationOf(symbol);
+		if (!isVariableDeclaration(declaration) || declaration.getSourceFile() !== file) return undefined;
+		const list = declaration.parent;
+		const statement = list.parent;
+		if (
+			!isVariableDeclarationList(list) ||
+			(list.flags & NodeFlags.BlockScoped) !== NodeFlags.Const ||
+			!isVariableStatement(statement) ||
+			declaration.initializer === undefined ||
+			scan.redeclared.has(declaration) ||
+			(sharedGlobals && isSourceFile(statement.parent))
+		) {
+			return undefined;
 		}
+		writes ??= binder.writes(scan.targets);
+		const { symbols, containers } = await writes;
+		if (symbols.has(symbol.id)) return undefined;
+		if (isModuleBlock(statement.parent)) {
+			for (let parent = await symbol.getParent(); parent !== undefined; parent = await parent.getParent()) {
+				if (containers.has(parent.id)) return undefined;
+			}
+		}
+		return { declaration, initializer: declaration.initializer };
 	}
 
 	/**
 	 * Walk `node`; `stored` is false for an object spread operand, whose own regex contributes no keys.
 	 * `via` is the outermost name followed from the matcher argument, reported with the regex.
 	 */
-	function expected(node: Expression, stored = true, via?: Identifier): void {
+	async function expected(node: Expression, stored = true, via?: Identifier): Promise<void> {
 		if (isRegularExpressionLiteral(node)) {
 			if (!stored) return;
 			const route = via ? ` via \`${via.text}\` at ${at(via)}` : "";
 			problems.push(`${name}:${at(node)}: bare ${node.text} in ${MATCHER}${route} ${FIX}`);
 		} else if (isIdentifier(node)) {
-			const resolved = constInitializer(node);
+			const resolved = await constInitializer(node);
 			const seen = walked[Number(stored)] as Set<Node>;
 			if (resolved === undefined || seen.has(resolved.declaration)) return;
 			seen.add(resolved.declaration);
-			expected(resolved.initializer, stored, via ?? node);
+			await expected(resolved.initializer, stored, via ?? node);
 		} else if (
 			isParenthesizedExpression(node) ||
 			isAsExpression(node) ||
 			isSatisfiesExpression(node) ||
 			isSpreadElement(node)
 		) {
-			expected(node.expression, stored, via);
+			await expected(node.expression, stored, via);
 		} else if (isConditionalExpression(node)) {
-			expected(node.whenTrue, stored, via);
-			expected(node.whenFalse, stored, via);
+			await expected(node.whenTrue, stored, via);
+			await expected(node.whenFalse, stored, via);
 		} else if (isArrayLiteralExpression(node)) {
-			for (const element of node.elements) expected(element, true, via);
+			for (const element of node.elements) await expected(element, true, via);
 		} else if (isObjectLiteralExpression(node)) {
 			for (const property of node.properties) {
-				if (isPropertyAssignment(property)) expected(property.initializer, true, via);
+				if (isPropertyAssignment(property)) await expected(property.initializer, true, via);
 				// The grammar only allows an identifier as a shorthand property name.
-				else if (isShorthandPropertyAssignment(property)) expected(property.name as Identifier, true, via);
-				else if (isSpreadAssignment(property)) expected(property.expression, false, via);
+				else if (isShorthandPropertyAssignment(property)) await expected(property.name as Identifier, true, via);
+				else if (isSpreadAssignment(property)) await expected(property.expression, false, via);
 			}
 		}
 	}
@@ -626,15 +471,16 @@ export function findVacuousMatchers(file: SourceFile, name: string): string[] {
 		);
 	}
 
-	function visit(node: Node): void {
-		if (isCallExpression(node) && isMatcher(node.expression)) {
-			for (const seen of walked) seen.clear();
-			for (const argument of node.arguments) expected(argument);
-		}
-		node.forEachChild(visit);
+	const calls: CallExpression[] = [];
+	const collect = (node: Node): void => {
+		if (isCallExpression(node) && isMatcher(node.expression)) calls.push(node);
+		node.forEachChild(collect);
+	};
+	collect(file);
+	for (const call of calls) {
+		for (const seen of walked) seen.clear();
+		for (const argument of call.arguments) await expected(argument);
 	}
-
-	visit(file);
 	return problems;
 }
 
@@ -658,12 +504,19 @@ export async function checkFiles(cwd: string, files: readonly string[]): Promise
 		try {
 			const project = (await api.updateSnapshot({ openProject: configPath })).getProject(configPath);
 			if (project === undefined) throw new Error(`tsgo did not open the project '${configPath}'`);
-			const problems: string[] = [];
+			const loaded: SourceFile[] = [];
 			for (const name of files) {
-				const path = join(cwd, name);
-				const file = await project.program.getSourceFile(path);
+				const file = await project.program.getSourceFile(join(cwd, name));
 				if (file === undefined) throw new Error(`tsgo did not load '${name}'`);
-				problems.push(...findVacuousMatchers(file, name));
+				loaded.push(file);
+			}
+			// Script files share one global scope, so a top-level `const` in one can be written from another.
+			const sharedGlobals = loaded.filter((file) => file.externalModuleIndicator === undefined).length > 1;
+			const problems: string[] = [];
+			for (const [index, name] of files.entries()) {
+				const path = join(cwd, name);
+				const file = loaded[index] as SourceFile;
+				problems.push(...(await findVacuousMatchers(file, name, project, sharedGlobals)));
 				for (const issue of await project.program.getSyntacticDiagnostics(path)) {
 					const { line, character } = file.getLineAndCharacterOfPosition(issue.pos);
 					problems.push(`${name}:${line + 1}:${character + 1}: syntax error: ${issue.text}`);
