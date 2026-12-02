@@ -38,7 +38,7 @@ from pi_release.promotion import (
     snapshot_url,
 )
 from pi_release.release import FetchError, fetch_bytes, verify_public_attestation
-from pi_release.stack import source_string
+from pi_release.stack import package_agents_policy, package_declarations, source_string
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -211,7 +211,9 @@ def _verified_snapshot(contents: bytes, pin: StackPin) -> StackSnapshot:
 
 def _summarize(snapshot: StackSnapshot, snapshot_sha256: str) -> dict[str, Any]:
     """Return the consumer-ready JSON summary of a verified snapshot."""
-    pins = {source_identity(source_string(entry)): source_string(entry) for entry in snapshot.stack.sources}
+    sources = [source_string(entry) for entry in snapshot.stack.sources]
+    pins = {source_identity(source): source for source in sources}
+    policy = package_agents_policy(snapshot.stack)
     return {
         "source_sha": snapshot.source_sha,
         "snapshot_sha256": snapshot_sha256,
@@ -224,6 +226,10 @@ def _summarize(snapshot: StackSnapshot, snapshot_sha256: str) -> dict[str, Any]:
             for entry in snapshot.stack.sources
         ],
         "pins": pins,
+        "settings": snapshot.stack.settings,
+        "disabled_extensions": snapshot.stack.disabled_extensions,
+        "declarations": package_declarations(snapshot.stack, sources),
+        **({"package_agents": policy["packageAgents"]} if policy else {}),
         "owned_packages": [item.model_dump(mode="json") for item in snapshot.gates.owned_packages],
     }
 

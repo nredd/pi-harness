@@ -20,6 +20,20 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+## Stack settings contract
+
+`pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
+its identity, sources, pins and owned packages, `settings` contains the stack settings,
+`disabled_extensions` maps excluded sources to their reasons, and `declarations` contains the
+ordered `packages` entries, including `extensions: []` for disabled sources. `package_agents`
+is `false` when the stack's filtered sources require the installer's default policy; it is
+omitted when that policy makes no change. The consumer owns the final `packageAgents` value and
+may instead use an explicit allowlist naming only the preset, such as `["pi-preset"]`.
+`show` reports the snapshot policy, not the consumer's effective configuration.
+
+`pi-stack` and `pi-stack-install --packages-only` (#1514) never write `settings.json` or
+`subagents.json`; the full installer manages them.
+
 ## Enterprise manifest
 
 `pi_release.enterprise_local` (`load(agent_dir)`, `validate(path)`, one typed `EnterpriseLocalError` with a fixed reason and never manifest contents) is the reference validator for the machine-local `enterprise.local.json`. The format is documented once in [`packages/subagents/README.md`](../packages/subagents/README.md#enterpriselocaljson-format). The shared conformance corpus lives in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps case -> file kind -> mode bits -> verdict; contents that must not be committed raw, such as invalid UTF-8 or a BOM, are `bytes_hex` and written at test time) and is run by `tests/integration/tests/test_enterprise_local.py`, `packages/subagents/tests/enterprise-local-conformance.test.ts` and `packages/session-kit/tests/titles/enterprise-local-conformance.test.ts`. The TypeScript tests share one loader and layout helper, `@nredd/pi-test-lib/enterprise-corpus`. Both CLI surfaces use this validator.
