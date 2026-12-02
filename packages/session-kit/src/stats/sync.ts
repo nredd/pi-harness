@@ -137,9 +137,11 @@ const DATA_PATH_RE = /^machines\/[0-9a-f-]{36}\/(?:manifest\.json|\d{4}-\d{2}-[a
 const USAGE_REFSPEC = "+refs/heads/pi-usage:refs/remotes/origin/pi-usage";
 const SCAN_REASONS = new Set(["invalid-record", "read-directory", "read-file", "write-cache", "cached-invalid-record"]);
 const BIDI_OR_LINE_RE = /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
-const SANITIZE_SCAN_RE = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+// Includes U+2028/U+2029: JSON.parse turns an escaped separator back into a raw one.
+const SANITIZE_SCAN_RE = /[\u007f-\u009f\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/g;
 const STRIPPED_EXPORTER_ENV = [...HARNESS_ROOT_ENV_KEYS, "PI_CODING_AGENT_SESSION_DIR"];
-const STRIPPED_GIT_ENV = [
+/** Git variables that would redirect or re-identify a command run against another repository. */
+export const STRIPPED_GIT_ENV = [
 	"GIT_DIR",
 	"GIT_WORK_TREE",
 	"GIT_COMMON_DIR",

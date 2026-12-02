@@ -24,6 +24,7 @@ import {
 	refusalMessage,
 	refusalRetryPolicy,
 	resolveSyncAgentDir,
+	STRIPPED_GIT_ENV,
 	SYNC_ERROR_PREFIX,
 	SYNC_OUTPUT_LIMIT_BYTES,
 	syncOutboxDir,
@@ -340,7 +341,7 @@ WantedBy=timers.target
  */
 export function transportWarning(source: string, environment: NodeJS.ProcessEnv = process.env): string {
 	const env: NodeJS.ProcessEnv = { ...environment, ...gitConfigEnv };
-	for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE"]) delete env[key];
+	for (const key of STRIPPED_GIT_ENV) delete env[key];
 	const result = spawnSync("git", ["-C", source, "remote", "get-url", "origin"], {
 		encoding: "utf8",
 		timeout: 10_000,

@@ -374,5 +374,5 @@ export async function acquireLock(path: string, opsOverrides: Partial<SyncLockOp
 		reclaimed = true;
 	}
 	await sweepLeftovers(path, ops);
-	return { path, pid: owner.pid, startedAt: owner.startedAt, nonce: owner.nonce as string };
+	return heldLock(path, owner);
 }

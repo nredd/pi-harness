@@ -624,9 +624,10 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `schedule status` prints `latched: <refusal code>` or `not latched` for the entrypoint recorded in
   `last-run.json` (so it agrees with the scheduled job whichever copy of the script runs it), and fails like `schedule run`
   (fixed failure line, exit 1) when the configuration is missing or corrupt or the state directory is unsafe;
-  `schedule reset` removes
-  `last-run.json` only when it records a `never-until-changed` refusal (printing `latch cleared: <code>`, else
-  `no latch`) so the next tick retries.
+  `schedule reset` removes `last-run.json` only when it records a latched `never-until-changed` refusal, one
+  with its `data` baseline (printing `latch cleared: <code>`), so the next tick retries; a refusal recorded
+  but not latched (the outbox changed while the sync ran), a success or any other record prints `no latch` and
+  is kept.
 - Thin launchd/systemd invocation contract: `schedule install [--harness ...]` records
   `source`, selected `harnesses`, and any configured `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`

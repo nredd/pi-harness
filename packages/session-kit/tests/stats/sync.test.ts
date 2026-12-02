@@ -183,7 +183,7 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 	it("forwards at most 20 valid scan diagnostics and sanitizes controls", () => {
 		const lines: string[] = [];
 		const valid = (i: number) =>
-			`pi-stats-scan: ${JSON.stringify({ path: `/tmp/a\u202eb-${i}`, line: i, reason: "invalid-record" })}`;
+			`pi-stats-scan: ${JSON.stringify({ path: `/tmp/a\u202eb\u2028c\u2029d-${i}`, line: i, reason: "invalid-record" })}`;
 		const input = [
 			"unrelated stderr",
 			"pi-stats-scan: {broken",
@@ -195,7 +195,9 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 		].join("\n");
 		const count = forwardScanDiagnostics(input, (line) => lines.push(line));
 		expect(count).toBe(20);
-		expect(lines[0]).toContain("/tmp/a\\ufffdb-0".replace("\\ufffd", "\ufffd"));
+		expect(lines[0]).toContain("/tmp/a\ufffdb\ufffdc\ufffdd-0");
+		// One line per record: no raw line or paragraph separator survives the JSON round trip.
+		expect(lines.some((line) => /[\u2028\u2029]/.test(line))).toBe(false);
 
 		// Default stderr writer works when write callback is omitted.
 		const origWrite = process.stderr.write.bind(process.stderr);
