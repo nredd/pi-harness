@@ -742,17 +742,31 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
-test("restricted workers do not treat unreconciled axes as receipts", () => {
+test("review handback and PR body distinguish pending axes from receipts", () => {
 	const ship = readText("skills/ship-issue/SKILL.md");
-	for (const clause of [
-		"mark each unreconciled axis `PENDING`",
-		"never present inline reports as receipts",
-		"hand back the pinned round and prerequisites for root dispatch",
-		"authorize no review fixes until the whole round reconciles",
-	]) {
-		assert.ok(ship.includes(clause), clause);
-		assert.ok(!ship.replace(clause, "").includes(clause));
-	}
+	const review = section(ship, "7. Review round -- exact final HEAD");
+	const body = section(ship, "8. Open the PR");
+	const validReview = (text: string) =>
+		text.includes("dispatch was skipped") &&
+		text.includes("without reconcilable native transcript handles") &&
+		text.includes("mark each unreconciled axis `PENDING`") &&
+		text.includes("never present inline reports as receipts") &&
+		text.includes("hand back the pinned round and prerequisites for root dispatch") &&
+		text.includes("authorize no review fixes until the whole round reconciles");
+	const validBody = (text: string) =>
+		text.includes("For each axis") &&
+		text.includes("reconciled receipt") &&
+		text.includes("axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok") &&
+		text.includes("`PENDING` per step 7") &&
+		text.includes("`Parent critic: PENDING`");
+	assert.ok(validReview(review));
+	assert.ok(validBody(body));
+	assert.ok(!validReview(review.replace("dispatch was skipped", "dispatch always happened")));
+	assert.ok(
+		!validReview(review.replace("never present inline reports as receipts", "present inline reports as receipts")),
+	);
+	assert.ok(!validBody(body.replace("`PENDING` per step 7", "only a receipt")));
+	assert.ok(!validBody(body.replace("pagesRead/totalRequired, reconcile ok", "report text")));
 });
 
 test("architect accepts both grill entry routes", () => {

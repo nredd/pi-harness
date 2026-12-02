@@ -448,7 +448,7 @@ surrounding source and explicit evidence for binary or submodule changes; trunca
 evidence. `code-review` step 5 holds the retry rule: axis failures rerun both axes, while a
 critic-only reconciliation failure leaves valid axes intact when their bundle and HEAD still verify.
 `get-it-merged` treats a required merge queue as deferred admission and never admits on corrective
-receipts. The selected round reaches critic reconciliation and adjudication before whole-round and CI admission checks; critic reuse requires matching mode, both bases and HEAD. A worker without reconcilable axis transcripts marks those axes pending. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
+receipts. The selected round reaches critic reconciliation and adjudication before whole-round and CI admission checks; critic reuse requires matching mode, both bases and HEAD. When an axis was not dispatched or has no reconcilable transcript, a worker marks it pending separately from the critic in the review handback and PR body. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 
 Critic receipts retain the original SHA-bound
