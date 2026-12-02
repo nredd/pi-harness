@@ -154,7 +154,6 @@ output -- never manufacture `Checked:` evidence. A delegated worker's critic doe
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
-- Reconcile every axis and critic transcript deterministically via `evidence.mjs reconcile` before accepting any receipt; collect the current round's required reports before any fix
 - A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
 - Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew both whole axes and the parent critic on the final SHA for admission. A restricted worker leaves the parent critic explicitly PENDING
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
@@ -201,8 +200,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
-  owner. Leave the worktree and both branches in place. For the issue itself, read back its state
-  and close only with evidence per the `Tracker owner` rule in `/skill:shipping-contract`
+  owner. Leave the worktree and both branches in place. For the issue itself, the parent applies the `Tracker owner` rule in `/skill:shipping-contract`
 - Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (never foreground wait). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report

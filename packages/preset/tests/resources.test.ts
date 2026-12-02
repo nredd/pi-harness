@@ -254,7 +254,6 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Copy relevant source at the pinned commits",
 			"Labels `diff`, `commits`, `head-file`, `context` and `inventory` are reserved",
 			"tool-free, with a normal stop",
-			"**Critic bundles:**",
 			"never remove the transcript anchor or another caller's bundle. Report any cleanup failure.",
 			"only when each yields an identifiable transcript handle",
 			"record axis, mode, both bases, HEAD, manifest digest, identity and model",
@@ -284,10 +283,9 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
 			"Leave the worktree clean at that pushed HEAD before entering step 7",
-			"Reconcile every axis and critic transcript deterministically",
 			"return the PR URL, original base, final SHA",
 			"Never run `git worktree remove` or\n  `git branch -D` by hand",
-			"close only with evidence per the `Tracker owner` rule",
+			"the parent applies the `Tracker owner` rule",
 		],
 		"agents/architect.md": [
 			"no edit, write, shell or agent tools",
@@ -314,6 +312,14 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 		const body = readText(path);
 		for (const phrase of phrases) assert.ok(body.includes(phrase), `${path} missing ported policy: ${phrase}`);
 	}
+});
+
+test("shipping contract owns duplicated critic and tracker rules", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(!review.includes("**Critic bundles:**"));
+	assert.ok(!ship.includes("Reconcile every axis and critic transcript deterministically"));
+	assert.ok(!ship.includes("and close only with evidence"));
 });
 
 test("general-purpose delegates only to code-reviewer leaves", () => {
