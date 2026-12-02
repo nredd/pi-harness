@@ -467,6 +467,9 @@ export function eventId(event: Omit<SnapshotEvent, "id">, version: number = SNAP
 /** Session metadata including children when the loader provided it. */
 const sessionsOf = (loaded: Loaded): Session[] => loaded.sessionMetadata ?? loaded.sessions;
 
+/** The published form of a raw scanned session id: opaque unless it already is a hash. */
+const snapshotSessionId = (value: string): string => (HASH.test(value) ? value : opaqueId(`session:${value}`));
+
 /** The lineage position `[session, origin]` a legacy row names, shared by `makeSnapshot` and the retirement rule. */
 const positionKey = (sessionId: string, origin: number | null | undefined): string =>
 	JSON.stringify([sessionId, origin]);
@@ -491,7 +494,7 @@ export function makeSnapshot(
 		}
 		return s;
 	};
-	const sessionId = (value: string): string => (HASH.test(value) ? value : opaqueId(`session:${value}`));
+	const sessionId = snapshotSessionId;
 	// Lineage needs a position that names one row: one shared by two scanned rows (two transcripts with one
 	// session id) is published as `null`, never guessed.
 	const originKey = (c: Call): string => positionKey(sessionId(c.session), c.origin);
@@ -1293,7 +1296,9 @@ function lineageAnchors(
  * persisted transcript origin (`SnapshotEvent.origin`): a sealed row with one is revised only when all hold:
  * the scan no longer holds it; the scan still holds a previously sealed or active-month row of its session,
  * under that session and at its published origin. A conflicting or unknown prior origin prevents
- * retirement, regardless of anchor class. The scan holds
+ * retirement, regardless of anchor class, and the anchor must be the sole published occupant of its own
+ * position. Occupancy is proven only from rows the exporter holds: rows a cross-session fingerprint dedup
+ * discarded are invisible, so while any other legacy session exists nothing retires. The scan holds
  * exactly one legacy row at the lost row's origin of its session (`makeSnapshot` publishes `null` for a shared
  * one), in its month, under its provider and model, that is not published at all (counted or retired); and no
  * other lost row names that same successor (one-to-one: a contested successor retires nobody). Anything less
@@ -1304,6 +1309,7 @@ function lineageRetirements(
 	previous: readonly CompactShard[],
 	previousActiveMonth: string | undefined,
 	next: MachineSnapshot,
+	discardedSessions: readonly string[],
 ): Map<string, string> {
 	const scanned = new Map<string, SnapshotEvent>();
 	const at = new Map<string, SnapshotEvent>();
@@ -1314,6 +1320,15 @@ function lineageRetirements(
 		}
 	const published = new Set(previous.flatMap((shard) => [...shard.events, ...(shard.retired ?? [])].map((e) => e.id)));
 	const { anchored, positions, unknownOrigin } = lineageAnchors(previous, previousActiveMonth, scanned);
+	// Cross-session fingerprint dedup discards rows before the snapshot is built, and a previous run's discards
+	// were never published, so occupancy of a session's positions is provable only while no other legacy session
+	// exists to have hidden an occupant. Any other session, published, scanned or discarded by dedup in this
+	// run (`discardedSessions`), vetoes every retirement.
+	const legacySessions = new Set(discardedSessions.map(snapshotSessionId));
+	for (const e of scanned.values()) if (legacyPi(e)) legacySessions.add(e.sessionId);
+	for (const shard of previous)
+		for (const e of [...shard.events, ...(shard.retired ?? [])]) if (legacyPi(e)) legacySessions.add(e.sessionId);
+	if (legacySessions.size > 1) return new Map();
 	const successors = new Map<string, string>();
 	for (const shard of retirementCandidates)
 		for (const e of shard.events) {
@@ -1985,6 +2000,7 @@ async function publishStats(
 		previousShards,
 		previousGeneration ? monthOf(previousGeneration.manifest.exportedAt) : undefined,
 		snapshot,
+		loaded.discardedSessions ?? [],
 	);
 	const lineaged = previousShards.map((shard) => retireRows(shard, successors));
 	const lineagedShards = previousShards.map((shard, i) => lineaged[i] ?? shard);

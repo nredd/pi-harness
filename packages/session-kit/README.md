@@ -946,7 +946,11 @@ an origin is retired only when all of these hold, else it stays counted:
   Rows in future months of that manifest cannot anchor, even after a rollover. A different published
   row at the lost origin, or any counted legacy row in the previous snapshot of that session with an unknown
   origin, makes occupancy ambiguous and prevents retirement regardless of the anchor. The anchor must also be
-  the sole published occupant of its own origin. Without proof both copies stay
+  the sole published occupant of its own origin. Occupancy is proven only from rows the exporter holds: a
+  cross-session fingerprint dedup discards rows before the snapshot is built, and a previous run's discards
+  were never published. So while any other legacy pi session exists on the machine (published, scanned, or
+  discarded by dedup in this run), it may be hiding an occupant and nothing retires. Cost: retirement is rare
+  on machines with several legacy sessions; the correction then over-counts, as before lineage. Without proof both copies stay
   counted: an over-count as before lineage, never a deletion. Append-only transcript positions remain an
   assumption, not proof against every possible replacement transcript
 - the scan holds a legacy row at that origin of that session, in the same UTC month, under the same

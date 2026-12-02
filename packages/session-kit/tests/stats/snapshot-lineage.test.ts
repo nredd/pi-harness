@@ -312,6 +312,46 @@ describe("row lineage", () => {
 		expect((await viewed()).filter((row) => row.ms === sealed.ms).map((row) => row.output)).toEqual([10, 11]);
 	});
 
+	// Occupancy evidence, by source. Positions of the lost row, the anchor and the successor are proven sole
+	// occupants only from rows the exporter holds. Rows a cross-session fingerprint dedup discarded before the
+	// snapshot is built (and rows a previous run discarded) are invisible, so any other legacy session on the
+	// machine, published or scanned, may hide an occupant and vetoes retirement. Table of sources:
+	// - published counted row of another session, still scanned
+	// - published counted row of another session, no longer scanned
+	// - unpublished candidate: another session first seen in the correcting scan
+	// - dedup-discarded: another session already holds the corrected call, so dedup drops one copy
+	// (retired rows of another session always accompany its counted rows, so they add no source of their own)
+	it.each([
+		{ name: "published and scanned", early: true, forgotten: false, late: false, copy: false },
+		{ name: "published, no longer scanned", early: true, forgotten: true, late: false, copy: false },
+		{ name: "unpublished candidate", early: false, forgotten: false, late: true, copy: false },
+		{ name: "dedup-discarded copy", early: false, forgotten: false, late: true, copy: true },
+	])("keeps a revised row counted beside another legacy session: $name", async ({ early, forgotten, late, copy }) => {
+		const other = { ms: utc("2026-10-06"), input: 500 };
+		if (early) transcript("c.jsonl", "c", [other]);
+		await seal();
+		if (forgotten) forget("c.jsonl");
+		const corrected = october(1);
+		if (late) transcript("c.jsonl", "c", copy ? [corrected[2] as Row] : [other]);
+		transcript("a.jsonl", "a", corrected);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
+	it("refuses a lost position whose prior occupant was discarded by cross-session dedup", async () => {
+		const original = { ms: utc("2026-10-05"), input: 100 };
+		await seal([original]);
+		forget("a.jsonl");
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("0.jsonl", "c", [hidden]);
+		transcript("b.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
 	it("refuses a conflicting active anchor", async () => {
 		const original = [
 			{ ms: utc("2026-10-05"), input: 100 },

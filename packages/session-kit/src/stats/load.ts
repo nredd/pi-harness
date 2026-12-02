@@ -100,6 +100,11 @@ export interface Loaded {
 	errors: number;
 	/** Lines that are not a JSON object, across all files. All-NUL crash padding is skipped, not counted. */
 	badLines: number;
+	/**
+	 * Raw ids of sessions whose legacy rows (those with a transcript `origin`) a cross-session fingerprint dedup
+	 * discarded. The discarded rows are not in `calls`; the exporter treats each as a possible hidden occupant.
+	 */
+	discardedSessions?: string[];
 }
 
 interface CacheDoc {
@@ -537,7 +542,12 @@ export function flatten(files: Record<string, FileStats>): Omit<Loaded, "errors"
 			sessions.push({ path: session, startMs: file.startMs, endMs: file.endMs, child: file.child });
 	}
 	// Dedup can hide a second occurrence, but it cannot prove which one owns the published origin.
-	const calls = dedupCalls(candidates).map((call) => {
+	const deduped = dedupCalls(candidates);
+	const kept = new Set(deduped);
+	const discardedSessions = [
+		...new Set(candidates.filter((c) => c.origin !== undefined && !kept.has(c)).map((c) => c.session)),
+	];
+	const calls = deduped.map((call) => {
 		if (call.origin === undefined) return call;
 		const lengths = sessionLengths.get(call.session) as { shared: number };
 		if (call.origin >= lengths.shared && fingerprints.get(fingerprint(call))) return call;
@@ -551,5 +561,6 @@ export function flatten(files: Record<string, FileStats>): Omit<Loaded, "errors"
 		sessionMetadata: [...metadata.values()],
 		sessions: [...metadata.values()].filter((s) => !s.child && owners.has(s.path)),
 		badLines,
+		discardedSessions,
 	};
 }
