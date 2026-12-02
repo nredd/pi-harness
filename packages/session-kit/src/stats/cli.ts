@@ -3,24 +3,41 @@
  * `sync` and `schedule` for the usage Git transport. Bundles the parser; never imports Pi or the private extension
  * entrypoint.
  */
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../agent-dir.ts";
 import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
 import {
+	DEFERRED_JOB_ERROR,
 	installSchedule,
+	MIGRATION_ERROR,
 	readScheduleConfiguration,
 	resetSchedule,
+	SCHEDULE_LABEL,
 	scheduleStateDirectory,
 	scheduleStatus,
 	synchronizeSchedule,
 	transportWarning,
+	UNLOADED_JOB_ERROR,
+	VERSIONED_NODE_ERROR,
 } from "./schedule.ts";
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
 import { SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
+
+export const SCHEDULER_UNAVAILABLE = "scheduler unavailable; run pi-stats-export sync manually";
+
+/** Check the pre-install definitions before an unavailable manager can change them. */
+export function hasScheduleDefinition(home: string, platform: string): boolean {
+	if (platform === "darwin") return existsSync(join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`));
+	if (platform === "linux")
+		return ["pi-usage-sync.service", "pi-usage-sync.timer"].some((name) =>
+			existsSync(join(home, ".config/systemd/user", name)),
+		);
+	return false;
+}
 
 const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
@@ -28,7 +45,7 @@ const USAGE =
 	"restore --agent-dir DIR --input SRC --output OUT | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
-	"schedule install [--harness pi,claude,codex,opencode] | schedule run | schedule status | schedule reset\n" +
+	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -82,21 +99,41 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 		const [subcommand, ...rest] = args;
 		const home = homeDir ?? homedir();
 		if (subcommand === "install") {
-			if (rest.length && (rest.length !== 2 || rest[0] !== "--harness" || !rest[1])) {
-				throw new Error("Invalid install arguments");
+			const flags = new Map<string, string>();
+			for (let i = 0; i < rest.length; i += 2) {
+				const key = rest[i];
+				const value = rest[i + 1];
+				if (!key || !value || !["--harness", "--node"].includes(key) || flags.has(key))
+					throw new Error("Invalid install arguments");
+				flags.set(key, value);
 			}
 			const source =
 				process.env.CHEZMOI_SOURCE_DIR || readScheduleConfiguration(scheduleStateDirectory(home))?.source || "";
-			const harnessesArg = rest[1];
+			const harnessesArg = flags.get("--harness");
+			const entrypoint = resolve(process.argv[1] ?? "");
+			if (!statSync(entrypoint).isFile()) throw new Error("Invalid exporter entrypoint");
+			if (
+				/\/(?:Cellar|\.nvm|\.fnm|\.volta|\.asdf|\.nodenv|\.bun|\.nvs|\.nix-profile|nix\/store|mise\/installs|pnpm)\//.test(
+					entrypoint,
+				)
+			) {
+				console.error("WARNING: exporter path may be version-pinned; reinstall the schedule after upgrading it.");
+			}
+			const nodeOverride = flags.get("--node") ?? process.env.PI_STATS_NODE;
+			const existing = hasScheduleDefinition(home, process.platform);
 			if (
 				!installSchedule({
 					home,
 					source,
+					entrypoint,
+					...(nodeOverride !== undefined ? { nodeOverride } : {}),
 					run: installRun,
 					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
 				})
 			) {
-				console.error("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
+				if (existing) throw new Error(MIGRATION_ERROR);
+				console.error(SCHEDULER_UNAVAILABLE);
+				return;
 			}
 			const warning = transportWarning(source);
 			if (warning) console.error(warning);
@@ -209,6 +246,18 @@ const oneLine = (text: string): string =>
 		const named: Record<string, string> = { "\n": "\\n", "\r": "\\r", "\t": "\\t" };
 		return named[c] ?? `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`;
 	});
+/** Only expose fixed scheduler diagnostics, never arbitrary paths. */
+export function scheduleErrorMessage(message: string): string {
+	return [
+		DEFERRED_JOB_ERROR,
+		UNLOADED_JOB_ERROR,
+		VERSIONED_NODE_ERROR,
+		MIGRATION_ERROR,
+		SCHEDULER_UNAVAILABLE,
+	].includes(message)
+		? message
+		: "pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.";
+}
 /**
  * Run `main`, converting failures to one diagnostic and a nonzero process exit code. An export refusal
  * ends with one fixed `pi-stats-refusal: {"code":...}` line; no such line means the cause is unclassified.
@@ -224,7 +273,7 @@ export async function run(): Promise<void> {
 		if (command === "sync") {
 			console.error(`${SYNC_ERROR_PREFIX}${oneLine(message)}`);
 		} else if (command === "schedule" && message !== USAGE) {
-			console.error("pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.");
+			console.error(scheduleErrorMessage(message));
 		} else {
 			console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
 			if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);

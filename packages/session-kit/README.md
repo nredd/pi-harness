@@ -552,7 +552,7 @@ node ARTIFACT restore --agent-dir DIR --input SRC --output OUT
 node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
-node ARTIFACT schedule install [--harness pi,claude,codex,opencode]
+node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
@@ -672,11 +672,19 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`
   state dir), then installs a macOS LaunchAgent (`~/Library/LaunchAgents/io.github.nredd.pi-usage-sync.plist`,
   900s interval) or Linux systemd user unit (`TimeoutStartSec=600`) + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
-  15min interval) invoking `/bin/sh ~/.local/bin/pi-usage-schedule run`. External wrapper
-  repositories only need thin shell wrappers delegating to
-  `node "$HOME/.local/lib/pi-stats-export.mjs" sync "$@"` and
-  `node "$HOME/.local/lib/pi-stats-export.mjs" schedule "$@"` (setting `PATH` for non-interactive
-  service managers). `schedule run` strips the environment to an explicit minimal set (blanking
+  15min interval) invoking the resolved absolute Node and exporter paths with `schedule run` and a
+  service-safe `PATH`, without an external wrapper. Install chooses a stable Node alias matching the running
+  binary and refuses other Node paths without one. `--node /absolute/path` or `PI_STATS_NODE` explicitly
+  selects an executable Node path; this override is trusted to remain available. `PATH` is not searched.
+  Reinstall checks whether a changed LaunchAgent is running and defers when it is. A run can still start
+  between that check and bootout and be terminated. The next tick retries, but an interrupted export can leave
+  `.export.lock` behind: no operation reclaims it by age, so stop writers, verify none is running and remove
+  the lock as described above. Refusal latches retain their normal `schedule status`/`reset` behavior.
+  Install enables the job before bootstrapping and retries bootstrap five times over about three seconds; if all attempts fail the job
+  is unloaded and install reports that it must be rerun. An unavailable manager on a fresh install warns and exits zero;
+  failure to migrate an existing job returns nonzero.
+  A script path inside a versioned manager directory warns that reinstall may be needed after an upgrade.
+  `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.
 
@@ -1083,7 +1091,7 @@ proves who ever occupied a position, with no inference from the current scan. Th
 added to: sealed months gain it in delta shards, and the active month, which is rebuilt from the scan,
 keeps what its previous generation recorded. A snapshot published before the record existed has none,
 so it is evidence unavailable: nothing retires on it until the rows are observed again by an export
-with this kit, and no migration rewrites old shards. First export after the upgrade therefore adds one
+with this kit. The first export after the upgrade adds one
 delta shard per sealed month holding legacy rows. The record counts against the 128 MiB expanded machine budget like any shard; when a scan with it does not
 fit, the export is refused with `history-over-budget` rather than publishing less evidence. Archive old
 sessions outside the scan, then remove `<agent-dir>/pi-session-kit/stats-cache.json` so the next scan
@@ -1118,8 +1126,12 @@ naming its `successor` and `reason` (`revised`), and the successor is published 
 row survives every later export, lossless packing past 32 shards and month regeneration; a scanned row
 identical to a retired one is not counted again. A legacy row gets no origin when its fingerprint
 occurs more than once in its session or more than one transcript occupies its position, even if the
-scan deduplicates those calls. Legacy rows sealed earlier in version 3 shards have no origin to backfill
-from the published history. Revisions of those rows still append beside them. Lineage relies on
+scan deduplicates those calls. Legacy rows sealed before lineage gain an origin only after a previous
+export recorded the same row at its unique current scanned origin. The first export records occupancy
+without rewriting the row; a later export can backfill it. This proves continuity only since occupancy
+was recorded, never where the row occurred before recording. Backfill applies only to version 3 shards;
+version 4 rows with a null origin remain unknown, including rows in a shard rewritten by a partial backfill.
+Changed or ambiguous rows remain counted without an origin. Lineage relies on
 append-only transcripts: a
 rewritten transcript that puts a new call at a published call's origin, same month and model, retires
 the old row (kept in `retired`, so the double count turns into a recorded replacement, never a loss).

@@ -2,12 +2,17 @@
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-02
+
 ### Added
 
 - Render any provider's router quota views in the footer, including Gemini usage counts and inferred blocks, without changing legacy Anthropic or Codex rows. (#1178)
 - Qualify inferred and assumed quota spans, keep count reset times, label stale counts and pools, keep rows for failed views, rank blocked providers ahead of the footer's provider cap and fit fallback rows to the width without cutting a block's evidence. (#1178)
 - Rank blocked providers by lowest remaining quota under the footer's provider cap, bound quota labels, fit the `+N more` pointer to any width while keeping the hidden blocked count, report failed views unless a cached value is visible, budget legacy-selection rows that carry a block and reuse the effective quota state between renders. (#1178)
 - Show confirmed model blocks on legacy rows (v1 `blocks` and read marks; the pre-view footer ignored blocks), search every block for one that fits a narrow row and count dropped blocks as ` +K!`, report a failed view after each layout drops its cached value, tag colliding provider labels with a stable id hash, and keep the day on compact cross-day blocks. (#1178)
+- Add an optional `--scan-root` to the sweep guard that only adds keep reasons when a repository inside it links into the candidate or common store (alternates, `gitdir:` and `commondir` files, `core.worktree`, nested clones). A clean walk proves nothing: the unknown-scope reason always stays and the CLI stays keep-only until a sound closure mechanism lands. ([#1220](https://github.com/nredd/pi-harness/issues/1220))
+- Show the router's `antigravity` Gemini 5h and 7d quota in the footer once it has been read, whatever the current model. ([#1400](https://github.com/nredd/pi-harness/issues/1400))
+- Ship `shipping-contract` derived from dotfiles with original-base and axis retry references corrected, require fresh review receipts for auto-merge, and make issue filing parent-owned and `Closes` conditional. ([#1522](https://github.com/nredd/pi-harness/issues/1522))
 
 ### Changed
 
@@ -16,6 +21,18 @@
 - Restore the `architect` routing hint, cost-ranked survey cards, `shortcut:` decisions, large-repo scoping, grill format and survey length limit. Keep the preset's intentional `codebase-design` preload (the local definition had `skills: false`). ([#1025](https://github.com/nredd/pi-harness/issues/1025))
 - Document the cutover order for shared agents and skills: local copies shadow the widened selection until retired, so widen first and retire copies in the same activation. ([#1011](https://github.com/nredd/pi-harness/issues/1011))
 - Document that `general-purpose` no longer runs critics; the parent owns the final critic review. ([#1025](https://github.com/nredd/pi-harness/issues/1025))
+- Compare tracked worktree entries with their index blobs in the sweep guard by hashing raw bytes (symlinks by target) through unfollowed parent descriptors, without filters or the stat cache, after the earlier holds and stopping at the first keep. A same-size edit with a restored mtime now keeps on its content instead of a blanket `core.trustctime=false` hold; entries whose replacement or rewrite during the hash the guard's rechecks detect keep, though a same-content replacement between the path stat and the open can pass. The CLI stays keep-only; the scan is NOT atomic against concurrent writers, and any future deletion must separately exclude writers through removal. ([#1221](https://github.com/nredd/pi-harness/issues/1221))
+- Report local graph evidence for the already-fetched upstream when the sweep guard finds no PR: `no PR; live upstream not checked;` then whether the fetched ref contains `HEAD`, has commits outside it, or is unavailable. The guard reads only local config, refs and the local commit walk, runs no transport and still keeps. ([#1223](https://github.com/nredd/pi-harness/issues/1223))
+- Bound `check_content` in the sweep guard with `MAX_TREE_ENTRIES` (`100_000` entries), `MAX_CONTENT_BYTES` (512 MiB of tracked file and symlink-target bytes), and a 30-second scan deadline (`TIMEOUT`), keeping with `incomplete tracked content scan` on any entry or chunk overrun. ([#1388](https://github.com/nredd/pi-harness/issues/1388))
+- Absorb `skills/code-review/evidence.mjs`, add the `orchestrator` agent and prompt, update reviewer evidence contracts, enforce monitor-only CI waits, and pin the original-base rule across `get-it-merged`, `ship-issue`, and `code-review`; defer the orchestrator pilot/live-compaction experiments and Explore/verifier read-only tightening to [#1537](https://github.com/nredd/pi-harness/issues/1537). ([#1504](https://github.com/nredd/pi-harness/issues/1504))
+- Grant read-only `gh_*` and web tools to `researcher`, `architect`, `principal-investigator` and `critic` (except `gh_pr_diff`); keep `code-reviewer` isolated and bundle-only ([#1512](https://github.com/nredd/pi-harness/issues/1512)).
+
+
+### Fixed
+- Keep worktrees with ignored files. ([#1024](https://github.com/nredd/pi-harness/issues/1024))
+- Share the same worktree safety checks before creating an issue worktree, after merge, and before no-PR removal. Use the recorded merged PR head when the upstream is gone. Report retained ignored paths and preserve files hidden by index flags. ([#1050](https://github.com/nredd/pi-harness/issues/1050))
+- Keep worktrees with local refs, reflog-only commits, an in-progress `am`, rebase, merge, cherry-pick, revert or bisect, or unconfirmed clean filters. Verify the PR source branch, repository host and head before removal. Refuse `git worktree prune` while Git reports a prunable worktree, an admin `gitdir` is empty or missing, a `.git` file names another admin dir, or `git worktree prune --dry-run --verbose` prints anything. Fetch with `--no-auto-maintenance`. ([#1057](https://github.com/nredd/pi-harness/issues/1057))
+- Keep worktrees when `gh` returns a PR URL that does not verify the push remote host, when probing an in-progress operation marker fails with anything other than `ENOENT`, or when a prune dry run emits any output, including whitespace only. ([#1126](https://github.com/nredd/pi-harness/issues/1126))
 
 ## [0.5.0] - 2026-11-18
 
