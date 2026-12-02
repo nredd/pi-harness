@@ -62,9 +62,9 @@ Git 2.36+ is required to disable fsmonitor safely; older or unparseable versions
 Use `<host>/<owner>/<repo>` off GitHub.com. Pass a repeatable `--hold <path>` for each worktree
 with a known active owner or retained claimed directory. The guard emits one JSON line per
 registered worktree with its path, verdict and reasons. It does not mutate anything.
-An optional, repeatable `--scan-root <dir>` only adds keep reasons for borrowers found inside it,
-after every existing reason; a clean walk proves nothing, the unknown-scope reason always stays,
-and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means
+An optional, repeatable `--scan-root <dir>` adds keep reasons only for candidates reaching the
+walk check; earlier keeps remain unchanged. An unusable root adds a reason to every verdict. A
+clean walk proves nothing, the unknown-scope reason always stays, and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means
 the scan produced verdicts, not permission to delete; unreadable inventory or no matching worktree exits `1`.
 Report holds and claimed scratch, and keep the worktree. Do not delete even a single claimed
 scratch file. See the [preset README](../../README.md) for the local holds.

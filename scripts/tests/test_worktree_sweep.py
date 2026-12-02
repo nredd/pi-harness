@@ -2252,8 +2252,11 @@ def test_scan_root_detector_only_sees_inside_its_roots(wt: Worktrees, tmp_path: 
     assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
     # Widening the root to include it adds the borrower's keep reason.
     code, result = scanned(wt, tmp_path)
-    assert first_reason(result) == UNKNOWN_SCOPE
-    assert "gitdir file points into" in str(result["reasons"])
+    assert result["reasons"] == [
+        UNKNOWN_SCOPE,
+        NOT_COLLECTED,
+        f"another checkout's gitdir file points into the candidate or store: {str(outside / '.git')!r}",
+    ]
 
 
 def nest(wt: Worktrees, kind: str) -> list[Path]:
@@ -2342,8 +2345,8 @@ def test_scan_root_must_cover_repository_and_candidate(wt: Worktrees, covered: s
     root = wt.repo if covered == "repo" else wt.path
     code, result = scanned(wt, root)
     assert code == 0
-    assert first_reason(result) == UNKNOWN_SCOPE
-    assert "outside the declared scan root" in str(result["reasons"])
+    missing = "candidate" if covered == "repo" else "repository"
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED, f"{missing} is outside the declared scan root"]
     code, result = scanned(wt, wt.repo, wt.path)
     assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
 
@@ -2377,6 +2380,42 @@ def test_unusable_scan_root_keeps_every_worktree_with_its_normal_verdict(wt: Wor
     assert "unusable scan root" in by_path["second"][-1]
     assert "main or bare checkout" in by_path["repo"]
     assert "unusable scan root" in by_path["repo"][-1]
+
+
+def test_fixture_scope_reports_extra_without_status_placeholder(wt: Worktrees) -> None:
+    quiet(wt)
+    code, (result,) = run(wt, "--scan-root", str(wt.repo), borrower_gitdirs=())
+    assert code == 0
+    assert result["reasons"] == ["candidate is outside the declared scan root"]
+
+
+def test_clean_candidate_unusable_root_appends_after_status(wt: Worktrees) -> None:
+    quiet(wt)
+    root = wt.bin / "gh"
+    code, result = scanned(wt, root)
+    assert code == 0
+    assert result["reasons"] == [
+        UNKNOWN_SCOPE,
+        NOT_COLLECTED,
+        f"unusable scan root: scan root is not a directory: {str(root)!r}",
+    ]
+
+
+def test_locked_worktree_ignores_borrower_scan_reason(wt: Worktrees) -> None:
+    borrow(wt, "gitdir-file")
+    git(wt.repo, "worktree", "lock", str(wt.path))
+    quiet(wt)
+    _, (plain,) = run(wt)
+    _, (scanned_result,) = run(wt, "--scan-root", str(wt.repo.parent))
+    assert json.dumps(plain) == json.dumps(scanned_result)
+    assert plain["reasons"] == [UNKNOWN_SCOPE, "locked"]
+
+
+def test_clean_candidate_scan_error_appends_after_status(wt: Worktrees) -> None:
+    quiet(wt)
+    code, result = scanned(wt, wt.repo.parent, variables={"SWEEP_ENTRY_LIMIT": "3"})
+    assert code == 0
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED, "incomplete scan root scan"]
 
 
 def reasons_of(result: dict[str, object]) -> list[str]:

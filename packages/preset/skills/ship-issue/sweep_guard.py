@@ -1597,10 +1597,12 @@ def assess(
         raise Keeps(str(held), (str(extra),)) from extra
     if held is not None:
         raise held
+    if opts.borrower_gitdirs is None:
+        if extra is not None:
+            raise Keeps(STATUS_NOT_COLLECTED, (str(extra),)) from extra
+        raise KeepError(STATUS_NOT_COLLECTED)
     if extra is not None:
         raise extra
-    if opts.borrower_gitdirs is None:
-        raise KeepError(STATUS_NOT_COLLECTED)
     return reason
 
 
