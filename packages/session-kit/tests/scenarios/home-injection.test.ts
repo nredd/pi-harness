@@ -61,6 +61,7 @@ function homeWith(
 			diff: { enabled: false },
 			stats: { enabled: feature === "stats" },
 			mon: { enabled: false },
+			watchdog: { enabled: false },
 			...hintConfig,
 		}),
 	);

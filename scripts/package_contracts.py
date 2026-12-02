@@ -521,6 +521,8 @@ CONTRACTS = (
             "src/titles/aliases.ts",
             "src/titles/index.ts",
             "src/titles/logic.ts",
+            "src/watchdog/index.ts",
+            "src/watchdog/state.ts",
         ),
         required=(
             "LICENSE",
