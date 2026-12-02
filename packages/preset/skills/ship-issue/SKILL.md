@@ -118,7 +118,7 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 
 ## 7. Review round -- exact final HEAD
 
-After the gate, use `/skill:code-review` for the separate Standards and Spec axes. Run one dedicated
+Before dispatching the first review round, pin and record the original base against the intended target per the `Original base` rule in `/skill:code-review` step 1, and carry it into the PR receipts and handback. After the gate, use `/skill:code-review` for the separate Standards and Spec axes. Run one dedicated
 `critic` only when your actual allowed-subagent list permits it. A delegated worker restricted to
 `code-reviewer` opens the PR and returns the original axis reports and concrete handles with
 `Parent critic: PENDING`. Keep permissions unchanged. The parent must run its independent
@@ -160,7 +160,7 @@ Body, in order:
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
 - Exact-HEAD Standards and Spec receipts with `Checked:`/`Findings:`, plus the permitted critic's original SHA-bound invocation, tool-routing metadata, native output, and finding dispositions; otherwise `Parent critic: PENDING` with concrete review handles
-- The continuation record: PR URL, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
+- The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The `🤖 Generated with [Claude Code](https://claude.com/claude-code)` footer
 
 Never: `## Summary`, `## Test plan`, `## Root cause`, checkbox lists, or an invented body for a

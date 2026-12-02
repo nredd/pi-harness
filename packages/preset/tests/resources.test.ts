@@ -462,8 +462,10 @@ test("code-reviewer ships the portable-evidence 3-SHA receipt skeleton, includin
 
 test("critic ships the portable-evidence 3-SHA round binding", () => {
 	const critic = readText("agents/critic.md");
-	assert.ok(critic.includes("Mode: <mode>; Original base: <full SHA>; Review base: <full SHA>; HEAD: <full SHA>"));
 	assert.ok(critic.includes("portable-evidence read ledger"));
+	assert.ok(critic.includes("first non-empty line"));
+	assert.ok(critic.includes("manifest.json"));
+	assert.ok(critic.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 });
 
 test("orchestrator is an isolated read-only coordinator with a matching prompt and no dotfiles-local paths", () => {
@@ -471,8 +473,16 @@ test("orchestrator is an isolated read-only coordinator with a matching prompt a
 	assert.deepEqual(list(frontmatter.tools), ["read", "grep", "find", "ls"]);
 	assert.equal(frontmatter.isolated, true);
 	assert.equal(frontmatter.prompt_mode, "replace");
-	const prompt = readText("prompts/orchestrator.md");
-	assert.ok(prompt.includes("orchestrator"));
+	const { body: agentBody } = frontmatterOf("agents/orchestrator.md");
+	const { body: promptBody } = frontmatterOf("prompts/orchestrator.md");
+	// The main session only sees the expanded prompt, never the agent body: carry the loop verbatim (single source: the agent)
+	const expanded = promptBody.replaceAll("$ARGUMENTS", "SCOPE-MARKER");
+	assert.ok(expanded.includes("SCOPE-MARKER"));
+	assert.ok(expanded.includes(agentBody.trim()), "prompt must embed the agent body verbatim");
+	for (const phrase of ["Main session loop:", "1. **Reconcile before dispatch.**", "7. **Refill on every event.**"]) {
+		assert.ok(expanded.includes(phrase), `expanded prompt missing: ${phrase}`);
+	}
+	assert.ok(!promptBody.includes("Follow the packaged"), "prompt must not defer to an unreadable agent file");
 	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md", "skills/code-review/SKILL.md"]) {
 		const text = readText(rel);
 		assert.ok(!text.includes("~/.pi/agent/"), `${rel}: hardcoded ~/.pi/agent/ path`);
@@ -481,6 +491,28 @@ test("orchestrator is an isolated read-only coordinator with a matching prompt a
 	const reviewSkill = readText("skills/code-review/SKILL.md");
 	for (const cmd of ["evidence.mjs prepare", "evidence.mjs verify", "evidence.mjs reconcile", "evidence.mjs cleanup"]) {
 		assert.ok(reviewSkill.includes(cmd), `code-review skill missing ${cmd}`);
+	}
+});
+
+test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	for (const phrase of [
+		"export GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>",
+		"the merge-base recorded before its first shipping review round",
+		"never overwritten",
+		"Accept a caller-supplied base only if it equals the record",
+		"never recompute",
+	]) {
+		assert.ok(review.includes(phrase), `code-review missing: ${phrase}`);
+	}
+	assert.ok(!review.includes("run `git merge-base <pr-base> HEAD` once"), "pre-#230 base rule is back");
+	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
+		assert.match(
+			readText(rel),
+			/`Original base` rule in `(?:\/skill:)?code-review` step 1/,
+			`${rel}: original-base rule`,
+		);
 	}
 });
 

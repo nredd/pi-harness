@@ -23,7 +23,7 @@ One pass, before touching anything. Scope is the full requested set, not the fir
 
 - Open PRs: `gh pr list --json number,title,headRefName,baseRefName,autoMergeRequest,mergeStateStatus,mergeable`
 - Protection: list rulesets with `gh api repos/{owner}/{repo}/rulesets`, then read every applicable enforced ruleset detail and classic branch protection for the target base. Establish the effective required checks, merge method, strictness, enforcement and whether the merging caller can bypass each applicable protection. A list of names or readable required-status listing alone does not prove protection. A 403, plan-gated, unreadable or uncertain bypass response is UNKNOWN, never "protected"
-- Whole-PR review receipts: record the original full merge-base and current full HEAD for each candidate. Standards + Spec `code-reviewer` reports must cover that immutable `<base>...<head>` range; the dedicated critic receipt preserves its original invocation's full SHA (or a recorded short-ref -> full-SHA resolution) and tool-routing metadata
+- Whole-PR review receipts: record or reuse the original base per the `Original base` rule in `code-review` step 1 (never recompute it) and record each current full HEAD. Standards + Spec `code-reviewer` reports must cover that immutable `<base>...<head>` range; the dedicated critic receipt preserves its original invocation's full SHA (or a recorded short-ref -> full-SHA resolution) and tool-routing metadata
 - Functional dependencies and overlapping paths: `gh pr view`, commit ancestry, and diffs
 - Live CI: record concrete run IDs and states
 
@@ -53,6 +53,7 @@ the next owner and the exact command to resume. Workers still return handles, ne
 For the next unblocked PR in the order:
 
 - When a worker or permitted critic receipt is present, confirm it names `critic`, its identity/model, original SHA-bound invocation, and tool-routing metadata; accept only its native `No findings.` or structured finding output. Never synthesize `Checked:` evidence for the critic. A worker's `Parent critic: PENDING` is not a critic receipt
+- Verify the manifest's original base equals the recorded original base per that rule: a valid manifest digest cannot prove the caller chose the right base
 - Confirm its exact current HEAD has separate Standards + Spec reviews without model overrides; both axes name the preserved original full merge-base, current full HEAD, and whole-PR range
 - Confirm the Standards and Spec axes have `Checked:` evidence and every reviewer has a named identity/model
 - Confirm neither axis nor any present critic receipt has an unresolved blocking finding

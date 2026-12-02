@@ -15,8 +15,10 @@ let env: NodeJS.ProcessEnv;
 const argv = ["123", sha, "standards", "spec"];
 const calls = vi.mocked(execFileSync);
 const tool = (args: object = {}) => ({ type: "toolCall", name: "git_diff", arguments: args });
-const report = (axis: string, head = sha) =>
-	`Axis: ${axis}\nReviewed HEAD: ${head}\nChecked:\n- Exact diff\nFindings:\nNone.`;
+const base = "b".repeat(40);
+const header = (axis: string, head = sha, original = base, review = base) =>
+	`Axis: ${axis}\nMode: whole\nOriginal base: ${original}\nReview base: ${review}\nReviewed HEAD: ${head}\n`;
+const report = (axis: string, head = sha) => `${header(axis, head)}Checked:\n- Exact diff\nFindings:\nNone.`;
 function transcript(axis: string, content: object[] = [tool({ base: "main...HEAD" })], final = report(axis)): string {
 	const path = join(root, "session", "tasks", `${axis.toLowerCase()}.output`);
 	writeFileSync(
@@ -179,17 +181,30 @@ describe("transcripts", () => {
 		report("Spec", "b".repeat(40)),
 		`${report("Spec")}\nAxis: Spec`,
 		`${report("Spec")}\nReviewed HEAD: ${sha}`,
-		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked: no\nFindings:\nNone.`,
-		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings: None.`,
+		`${header("Spec")}Checked: no\nFindings:\nNone.`,
+		`${header("Spec")}Checked:\n- diff\nFindings: None.`,
+		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings:\nNone.`,
+		`${header("Spec", sha, base, "c".repeat(40))}Checked:\n- diff\nFindings:\nNone.`,
+		`${header("Spec", "a".repeat(41))}Checked:\n- diff\nFindings:\nNone.`,
+		`${header("Spec", sha, "B".repeat(40))}Checked:\n- diff\nFindings:\nNone.`,
 		`Axis: Spec\nMode: corrective\nOriginal base: ${"b".repeat(40)}\nReview base: ${"c".repeat(40)}\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings:\nNone.`,
 	])("refuses final report %j", (final) => {
 		transcript("Spec", [], final);
 		expect(() => receipt(root, "spec", "Spec", sha)).toThrow("final report");
 	});
 	it("accepts a whole-mode 3-SHA bundle report", () => {
-		const wholeReport = `Axis: Spec\nMode: whole\nOriginal base: ${"b".repeat(40)}\nReview base: ${"b".repeat(40)}\nReviewed HEAD: ${sha}\nChecked:\n- diff -- code:1 -- ok\nFindings:\nNone.`;
+		const wholeReport = `${header("Spec")}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`;
 		transcript("Spec", [tool({ path: "/bundle/page-000000-000000.json" })], wholeReport);
 		expect(receipt(root, "spec", "Spec", sha)).toContain("1 items checked; None.");
+	});
+	it("accepts 64-hex bases and HEAD when the HEAD matches", () => {
+		const wide = "c".repeat(64);
+		transcript(
+			"Spec",
+			[tool()],
+			`${header("Spec", wide, "d".repeat(64), "d".repeat(64))}Checked:\n- diff\nFindings:\nNone.`,
+		);
+		expect(receipt(root, "spec", "Spec", wide)).toContain("1 items checked; None.");
 	});
 	it("requires actual tool reads", () => {
 		transcript("Spec", [], report("Spec"));

@@ -53,6 +53,13 @@ export function gitEvidence(message: Message): void {
 		throw new Error("Failed Git result has an unresolved revision or missing diagnostic");
 }
 
+/** Git object id in either supported width (SHA-1 or SHA-256), shared by every receipt header field. */
+const OID = "[0-9a-f]{40}(?:[0-9a-f]{24})?";
+/** Full 3-SHA bundle header, as `evidence.mjs` validates: no legacy 2-line form. Groups: axis, base, review base, HEAD. */
+const RECEIPT_HEADER = new RegExp(
+	`^Axis: (Standards|Spec)\\nMode: whole\\nOriginal base: (${OID})\\nReview base: (${OID})\\nReviewed HEAD: (${OID})\\n`,
+);
+
 /** Parse one regular-file transcript and bind its final nonempty assistant report to axis/HEAD. */
 export function receipt(root: string, task: string, axis: string, sha: string): string {
 	const paths = readdirSync(root)
@@ -91,14 +98,12 @@ export function receipt(root: string, task: string, axis: string, sha: string): 
 			.trim();
 		final = text || final;
 	}
-	const header =
-		/^Axis: (Standards|Spec)\n(?:Mode: whole\nOriginal base: [0-9a-f]{40}(?:[0-9a-f]{24})?\nReview base: [0-9a-f]{40}(?:[0-9a-f]{24})?\n)?Reviewed HEAD: ([0-9a-f]{40})\n/.exec(
-			final,
-		);
+	const header = RECEIPT_HEADER.exec(final);
 	if (
 		!header ||
 		header[1] !== axis ||
-		header[2] !== sha ||
+		header[4] !== sha ||
+		header[2] !== header[3] ||
 		final.split(/^Axis:/m).length !== 2 ||
 		final.split(/^Reviewed HEAD:/m).length !== 2 ||
 		!/^Checked:\n- .+/m.test(final) ||

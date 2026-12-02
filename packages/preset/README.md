@@ -216,7 +216,7 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
 - `agents/`: `architect`, `code-reviewer`, `critic`, `debugger`, `general-purpose`,
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
-- `prompts/`: `orchestrator`. Declared in `pi.prompts`
+- `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
 - `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `coding-like-redd`. Discovered by Pi
   through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python/Rust conventions of the
   author) and is public, opt-in content
@@ -298,7 +298,7 @@ Agents carry no `model:`; skills name tiers only. Bind tiers in your own `subage
 dispatch. The same tier rules apply: a parked tier waits, never substitutes. The binding itself is
 profile config, not preset content.
 
-`tests/resources.test.ts` parses `agents/` and `skills/` (frontmatter, fenced YAML/JSON, `key: value`
+`tests/resources.test.ts` parses `agents/`, `skills/` and `prompts/` (frontmatter, fenced YAML/JSON, `key: value`
 and call arguments, flow lists and maps, `--model` flags and pi's `/model` command, tables with a
 `model` column) and fails on any non-tier value under a model-like key (`model`, `models`,
 `subagentModel`, `model_id`, `agentModels`, ...), comments in data fences included. Only pi's

@@ -619,6 +619,8 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 	const calls = new Map();
 	const seenCalls = new Set();
 	const reads = new Map();
+	let completeReads = 0;
+	let nonRequiredReads = 0;
 	let finalReport = "";
 	let format;
 	let agentId;
@@ -674,7 +676,11 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 					resolvedPath = resolve(args.path);
 				}
 				const page = pages.get(resolvedPath);
-				if (page !== undefined && completeRead(args, message, page.content)) reads.set(resolvedPath, true);
+				if (page === undefined) nonRequiredReads++;
+				else if (completeRead(args, message, page.content)) {
+					completeReads++;
+					reads.set(resolvedPath, true);
+				}
 			}
 		} else {
 			finalReport = "";
@@ -690,8 +696,10 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 		base: manifest.base,
 		reviewBase: manifest.reviewBase,
 		head: manifest.head,
-		pagesRead: required[axis].length,
+		pagesRead: completeReads,
 		totalRequired: required[axis].length,
+		duplicateReads: completeReads - reads.size,
+		nonRequiredReads,
 	};
 }
 

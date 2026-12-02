@@ -1535,6 +1535,8 @@ describe("reconcile", () => {
 			head: receipt.head,
 			pagesRead: manifest.required.Standards.length,
 			totalRequired: manifest.required.Standards.length,
+			duplicateReads: 0,
+			nonRequiredReads: 0,
 		});
 
 		// Exact line-count limit boundary
@@ -1555,6 +1557,21 @@ describe("reconcile", () => {
 			}),
 		);
 		assert.equal(run("reconcile", receipt.directory, receipt.sha256, "Standards", findingsTx).status, 0);
+
+		// Measurement: repeated complete reads and reads outside the required set are reported, never gating
+		const standardsReads = fullReads("Standards");
+		const noisyReads = [...standardsReads, standardsReads[0] ?? { path: "" }, { path: fileURLToPath(import.meta.url) }];
+		const noisyTx = writeTranscript("std-noisy.jsonl", noisyReads, axisReport("Standards"));
+		const noisy = run("reconcile", receipt.directory, receipt.sha256, "Standards", noisyTx);
+		assert.equal(noisy.status, 0, noisy.stderr);
+		assert.deepEqual(
+			{
+				pagesRead: JSON.parse(noisy.stdout).pagesRead,
+				duplicateReads: JSON.parse(noisy.stdout).duplicateReads,
+				nonRequiredReads: JSON.parse(noisy.stdout).nonRequiredReads,
+			},
+			{ pagesRead: standardsReads.length + 1, duplicateReads: 1, nonRequiredReads: 1 },
+		);
 
 		// Spec (verified no-spec) and critic (No findings. and structured finding with indented Mode: inside scenario)
 		const specOk = writeTranscript(
@@ -1625,6 +1642,7 @@ describe("reconcile", () => {
 			const res = run("reconcile", receipt.directory, receipt.sha256, "Standards", path);
 			assert.equal(res.status, 0, `${shape}: ${res.stderr}`);
 			assert.equal(JSON.parse(res.stdout).pagesRead, manifest.required.Standards.length);
+			assert.equal(JSON.parse(res.stdout).duplicateReads, 0);
 			if (shape === "output") {
 				const reminder = { type: "toolResult", agentId: "fixture", message: { role: "custom", content: "reminder" } };
 				save([metadata, user, ...messages, report, reminder]);

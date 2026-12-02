@@ -43,6 +43,8 @@ declare module "*/skills/code-review/evidence.mjs" {
 		head: string;
 		pagesRead: number;
 		totalRequired: number;
+		duplicateReads: number;
+		nonRequiredReads: number;
 	}
 
 	export function prepare(

@@ -26,9 +26,9 @@ Before reporting ANY finding, try hard to refute it: read the surrounding code, 
 
 Do NOT report style, naming, formatting, "consider a comment", or speculative future-proofing. Tooling and the `code-reviewer` agent cover standards.
 
-For every shipping review, include a round binding in your output: selected mode, full original base, full review base and exact full HEAD. Put it before the portable-evidence read ledger for both findings and `No findings.`; it must match the invocation. Use `Mode: <mode>; Original base: <full SHA>; Review base: <full SHA>; HEAD: <full SHA>`. For standalone reviews this binding is not required.
+For every shipping review, include a round binding: selected mode, full original base, full review base and exact full HEAD, matching the invocation. It MUST be the first non-empty line of your final message, before anything else, for both findings and `No findings.`, in exactly this form (example, whole mode): `Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`, with the real full SHAs. The portable-evidence read ledger comes after it, never before. For standalone reviews this binding is not required.
 
-For portable evidence, list exactly the manifest, shards and pages read. Compact inclusive ranges such as `entry:first-last` are allowed. Then output findings most severe first, each in exactly this form:
+For portable evidence, list exactly the manifest, shards and pages read; the ledger must include a line that names `manifest.json`. Compact inclusive ranges such as `entry:first-last` are allowed. Then output findings most severe first, each in exactly this form:
 
 ```
 [high|medium|low] path:line -- what breaks
