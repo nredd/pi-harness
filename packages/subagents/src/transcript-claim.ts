@@ -1,18 +1,24 @@
 /**
- * Exclusive writer ownership of a child transcript across pi processes (#1247).
+ * Exclusive writer ownership of a child transcript across pi processes (#1247, #1424).
  *
  * A claim is a small file beside the transcript, published atomically with an
  * exclusive `link` (or, on a volume without hard links, an exclusive create),
- * that names the writing process (pid, host, PID domain and a per-claim token).
- * Every run that writes a persisted child transcript holds one for the whole
- * run and removes it when the run settles. A claim left by a crash is taken
- * over only when its holder is verifiably gone: same host, same verified PID
- * domain (Linux only: PID namespace and boot id) and `kill(pid, 0)` reports
- * `ESRCH`. Anything else (another host, another or unverified PID domain, a
- * live pid, an unreadable claim, a takeover lock left in place, a hard-linked
- * transcript) refuses the run: in doubt, nobody writes.
+ * that names the writing process (pid, host, PID domain, Linux start time and
+ * time namespace, and a per-claim token). Both fresh publication and stale
+ * takeover serialize under `<transcript>.writer.takeover`, so a split rename
+ * cannot expose a vacant claim path to a concurrent publisher.
+ *
+ * Every run that writes a persisted child transcript holds a claim for the
+ * whole run and removes it when the run settles, recording a size/identity
+ * watermark on the in-memory session so a later in-process resume detects
+ * foreign writes. A claim or takeover lock left by a crash is taken over or
+ * retired only on a local Linux filesystem when its holder is verifiably gone:
+ * same host, same verified PID domain, and either `kill(pid, 0)` reports
+ * `ESRCH` or `/proc/<pid>/stat` proves the pid was reused (verified PID
+ * namespace, time namespace, `/proc` namespace binding, and canonical unsigned
+ * decimal start time). Anything else refuses the run: in doubt, nobody writes.
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
 	closeSync,
 	constants,
@@ -25,6 +31,7 @@ import {
 	readSync,
 	realpathSync,
 	renameSync,
+	statfsSync,
 	statSync,
 	unlinkSync,
 	writeFileSync,
@@ -35,12 +42,35 @@ import { validChildPath } from "./saved-child-session.ts";
 
 /** Appended to the canonical transcript path to name its writer claim. */
 export const WRITER_CLAIM_SUFFIX = ".writer";
-/** Appended to the claim path while a stale claim is being taken over. */
+/** Appended to the claim path to serialize publication and stale takeover. */
 export const TAKEOVER_SUFFIX = ".takeover";
+/** Appended to the takeover lock path (with a body hash) while retiring a verifiably stale lock. */
+export const RETIRE_SUFFIX = ".retire";
 /** A claim is a few dozen bytes; anything larger is not one this code wrote. */
 const CLAIM_MAX_BYTES = 4096;
 /** `link` errors that mean the volume has no hard links (exFAT, some network shares), not a race. */
 const NO_HARD_LINKS = new Set(["EPERM", "ENOSYS", "ENOTSUP", "EOPNOTSUPP", "EXDEV"]);
+/**
+ * Linux `statfs` magic numbers for network, distributed, or FUSE filesystems
+ * where atomic rename replacement and coherent claim reads cannot be assumed.
+ */
+const LINUX_NETWORK_FS_MAGIC = new Set([
+	0x6969, // NFS_SUPER_MAGIC
+	0x517b, // SMB_SUPER_MAGIC
+	0xff534d42, // CIFS_MAGIC_NUMBER
+	0xfe534d42, // SMB2_MAGIC_NUMBER
+	0x65735546, // FUSE_SUPER_MAGIC
+	0x01021997, // V9FS_MAGIC
+	0x00c36400, // CEPH_SUPER_MAGIC
+	0x5346414f, // AFS_SUPER_MAGIC
+	0x0bd00bd0, // LL_SUPER_MAGIC (Lustre)
+	0x786f4256, // VBOXSF_SUPER_MAGIC
+	0x73757245, // CODA_SUPER_MAGIC
+	0x564c, // NCP_SUPER_MAGIC
+	0x01161970, // GFS2_MAGIC
+	0x7461636f, // OCFS2_SUPER_MAGIC
+	0x6e667364, // NFSD
+]);
 
 /** A held claim; `release` removes it only while it is still this claim. */
 export interface TranscriptClaim {
@@ -49,10 +79,114 @@ export interface TranscriptClaim {
 	release(): void;
 }
 
+/** Linux process start-time identity used to detect PID reuse without weakening the ESRCH path. */
+export interface ProcReuseIdentity {
+	readonly timeNs: string;
+	readonly startTime: string;
+}
+
+/** Size and inode identity of a transcript when an in-memory session last settled. */
+export interface TranscriptWatermark {
+	readonly file: string;
+	readonly identity: string;
+	readonly size: number;
+}
+
 interface ClaimHolder {
 	pid: number;
 	host: string;
 	domain: string | undefined;
+	timeNs: string | undefined;
+	startTime: string | undefined;
+}
+
+/** Whether `value` is a canonical unsigned base-10 integer (no sign, whitespace, or leading zeros). */
+export function isCanonicalUnsignedDecimal(value: string): boolean {
+	return /^(?:0|[1-9]\d*)$/.test(value);
+}
+
+/**
+ * Parse field 22 (`starttime`) from Linux `/proc/<pid>/stat` text.
+ * Validates the exact `<pid> (<comm>) ` prefix before counting fields (using
+ * the last `)` so parentheses or spaces in `comm` cannot shift indices) and
+ * accepts only a canonical unsigned decimal start time.
+ */
+export function parseProcStatStartTime(raw: string, expectedPid: number): string | undefined {
+	if (!Number.isSafeInteger(expectedPid) || expectedPid <= 0) return undefined;
+	const prefix = `${expectedPid} (`;
+	if (!raw.startsWith(prefix)) return undefined;
+	const closeParen = raw.lastIndexOf(")");
+	if (closeParen < prefix.length || raw[closeParen + 1] !== " ") return undefined;
+	const fields = raw
+		.slice(closeParen + 2)
+		.trimEnd()
+		.split(" ");
+	// Field 3 (`state`) is index 0; field 22 (`starttime`) is index 19.
+	const start = fields[19];
+	return start !== undefined && isCanonicalUnsignedDecimal(start) ? start : undefined;
+}
+
+/**
+ * Verify that Linux `/proc` resolves PIDs in the caller's own PID namespace and
+ * read `timeNs` (`/proc/self/ns/time`) plus `starttime` from `statPath`.
+ */
+function readVerifiedProcStart(
+	platform: NodeJS.Platform,
+	selfPid: number,
+	targetPid: number,
+	statPath: string,
+	readLink: (path: string) => string,
+	readText: (path: string) => { toString(): string },
+): ProcReuseIdentity | undefined {
+	if (platform !== "linux") return undefined;
+	try {
+		const pidNs = readLink("/proc/self/ns/pid");
+		const timeNs = readLink("/proc/self/ns/time");
+		if (!/^pid:\[\d+\]$/.test(pidNs) || !/^time:\[\d+\]$/.test(timeNs)) return undefined;
+		// Verify the `/proc` mount resolves PIDs in the caller's PID namespace.
+		if (readLink("/proc/self") !== String(selfPid)) return undefined;
+		if (readLink(`/proc/${selfPid}/ns/pid`) !== pidNs) return undefined;
+		const startTime = parseProcStatStartTime(readText(statPath).toString(), targetPid);
+		if (startTime === undefined) return undefined;
+		return { timeNs, startTime };
+	} catch {
+		return undefined;
+	}
+}
+
+/** Read this process's verified Linux start-time identity from `/proc/self/stat`. */
+export function procReuseIdentityOf(
+	platform: NodeJS.Platform,
+	pid: number,
+	readLink: (path: string) => string,
+	readText: (path: string) => { toString(): string },
+): ProcReuseIdentity | undefined {
+	return readVerifiedProcStart(platform, pid, pid, "/proc/self/stat", readLink, readText);
+}
+
+/** Read `targetPid`'s verified Linux start-time identity from `/proc/<targetPid>/stat`. */
+export function procStartTimeOf(
+	platform: NodeJS.Platform,
+	selfPid: number,
+	targetPid: number,
+	readLink: (path: string) => string,
+	readText: (path: string) => { toString(): string },
+): ProcReuseIdentity | undefined {
+	return readVerifiedProcStart(platform, selfPid, targetPid, `/proc/${targetPid}/stat`, readLink, readText);
+}
+
+/** Whether `path` lies on a Linux network/FUSE filesystem where automatic takeover is refused. */
+export function isNetworkFilesystemOf(
+	platform: NodeJS.Platform,
+	path: string,
+	statFs: (path: string) => { type: number },
+): boolean {
+	if (platform !== "linux") return false;
+	try {
+		return LINUX_NETWORK_FS_MAGIC.has(statFs(path).type);
+	} catch {
+		return true;
+	}
 }
 
 /**
@@ -79,9 +213,14 @@ export function pidDomainOf(
 	}
 }
 
-/** This process's PID domain; an object so tests can stand in for another namespace. */
+/** This process's host/PID-domain probes; an object so tests can stand in for Linux/other namespaces. */
 export const claimHost = {
 	pidDomain: (): string | undefined => pidDomainOf(process.platform, readlinkSync, readFileSync),
+	reuseIdentity: (): ProcReuseIdentity | undefined =>
+		procReuseIdentityOf(process.platform, process.pid, readlinkSync, readFileSync),
+	processStartTime: (pid: number): ProcReuseIdentity | undefined =>
+		procStartTimeOf(process.platform, process.pid, pid, readlinkSync, readFileSync),
+	isNetworkFilesystem: (path: string): boolean => isNetworkFilesystemOf(process.platform, path, statfsSync),
 };
 
 function errorCode(error: unknown): unknown {
@@ -206,13 +345,27 @@ function present(path: string): boolean {
 
 function parseHolder(raw: string): ClaimHolder | undefined {
 	try {
-		const value = JSON.parse(raw) as Partial<ClaimHolder> | null;
-		if (typeof value?.pid === "number" && Number.isSafeInteger(value.pid) && value.pid > 0) {
-			if (typeof value.host === "string") {
-				const domain = typeof value.domain === "string" ? value.domain : undefined;
-				return { pid: value.pid, host: value.host, domain };
-			}
+		const value = JSON.parse(raw) as Record<string, unknown> | null;
+		if (!value || typeof value !== "object") return undefined;
+		if (typeof value.pid !== "number" || !Number.isSafeInteger(value.pid) || value.pid <= 0) return undefined;
+		if (typeof value.host !== "string") return undefined;
+		if (value.domain !== undefined && typeof value.domain !== "string") return undefined;
+		if (value.timeNs !== undefined && (typeof value.timeNs !== "string" || !/^time:\[\d+\]$/.test(value.timeNs))) {
+			return undefined;
 		}
+		if (
+			value.startTime !== undefined &&
+			(typeof value.startTime !== "string" || !isCanonicalUnsignedDecimal(value.startTime))
+		) {
+			return undefined;
+		}
+		return {
+			pid: value.pid,
+			host: value.host,
+			domain: value.domain,
+			timeNs: value.timeNs,
+			startTime: value.startTime,
+		};
 	} catch {
 		// Malformed: reported as unreadable below.
 	}
@@ -229,8 +382,17 @@ function processAlive(pid: number): boolean {
 	}
 }
 
+/** Whether a live PID in the same verified domain and time namespace is provably a reused PID. */
+function isReusedPid(holder: ClaimHolder, domain: string | undefined): boolean {
+	if (holder.pid === process.pid) return false;
+	if (domain === undefined || holder.domain !== domain) return false;
+	if (holder.timeNs === undefined || holder.startTime === undefined) return false;
+	const current = claimHost.processStartTime(holder.pid);
+	return current !== undefined && current.timeNs === holder.timeNs && current.startTime !== holder.startTime;
+}
+
 /** Why `raw` still holds the transcript, or undefined when its holder is verifiably gone. */
-function holderReason(raw: string, claimPath: string): string | undefined {
+function holderReason(raw: string, claimPath: string, networkFs: boolean): string | undefined {
 	const holder = parseHolder(raw);
 	if (holder === undefined) return `unreadable writer claim; remove ${claimPath} once no pi process writes it`;
 	if (holder.host !== hostname()) {
@@ -242,13 +404,27 @@ function holderReason(raw: string, claimPath: string): string | undefined {
 		return `writer claim held by pid ${holder.pid} in another PID namespace; remove ${claimPath} once it has exited`;
 	}
 	if (processAlive(holder.pid)) {
-		return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}`;
+		if (!isReusedPid(holder, domain)) {
+			return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}`;
+		}
+		if (networkFs) {
+			return networkFsRefusal(holder.pid, claimPath);
+		}
+		return undefined;
 	}
-	// Gone here, but without a verified domain on both sides "here" may not be where it ran.
+	// Gone here (`ESRCH` path, independent of time namespace / startTime), but without
+	// a verified domain on both sides "here" may not be where it ran.
 	if (domain === undefined || holder.domain !== domain) {
 		return `writer claim held by pid ${holder.pid} in an unverified PID namespace (automatic takeover needs Linux); remove ${claimPath} once it has exited`;
 	}
+	if (networkFs) {
+		return networkFsRefusal(holder.pid, claimPath);
+	}
 	return undefined;
+}
+
+function networkFsRefusal(pid: number, claimPath: string): string {
+	return `writer claim held by exited pid ${pid} on a network filesystem (automatic takeover refused); remove ${claimPath} once it has exited`;
 }
 
 function inUse(reason: string, file: string): string {
@@ -261,51 +437,46 @@ function takeoverRefusal(lockPath: string, file: string): Error {
 	);
 }
 
-/**
- * Replace a verified-stale claim under a takeover lock, so two processes that
- * both saw it stale cannot both take it. Re-reads the claim under the lock: a
- * claim that changed since it was judged stale is a new holder, not ours to drop.
- */
-function takeOver(claimPath: string, stale: string, body: string, file: string): void {
-	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-	if (!createExclusive(lockPath, body)) throw takeoverRefusal(lockPath, file);
+/** Remove the claim or lock at `path` only while it is still `body`. */
+function releaseOwn(path: string, body: string): void {
 	try {
-		if (readClaim(claimPath) !== stale) {
-			throw new Error(`child session's writer claim changed while it was being taken over; retry: ${file}`);
-		}
-		// Keep the path occupied: a fresh publisher may have passed its lock
-		// probe before we locked, but its exclusive create still cannot win.
-		withStagedClaim(claimPath, body, (staging) => renameSync(staging, claimPath));
-	} finally {
-		// A lock that cannot be removed keeps refusing claims, which is the safe side.
-		removeQuietly(lockPath);
-	}
-}
-
-/** Remove the claim at `claimPath` only while it is still `body`. */
-function releaseOwn(claimPath: string, body: string): void {
-	try {
-		if (readClaim(claimPath) === body) unlinkSync(claimPath);
+		if (readClaim(path) === body) unlinkSync(path);
 	} catch {
 		/* left in place */
 	}
 }
 
+/** Deterministic tag tying a retire lock to one exact stale takeover-lock body. */
+function retireTag(raw: string): string {
+	return createHash("sha256").update(raw).digest("hex").slice(0, 16);
+}
+
 /**
- * A fresh (not takeover) publish of `body` at `claimPath`; false when a claim
- * is already there. A takeover lock that appeared since the caller's probe (a
- * legacy taker that dropped the stale claim, then crashed or is about to publish)
- * means this claim may sit where the taker's belongs: it is dropped again and
- * the run refused.
+ * Acquire the claim serialization lock (`<transcript>.writer.takeover`).
+ * Both fresh publication and stale takeover hold this lock, so a split rename
+ * on a network mount cannot expose a vacant claim path to a concurrent writer.
+ * A lock whose holder is verifiably gone on a local Linux filesystem is retired
+ * safely under a per-lock-body retire lock and replaced atomically, so two
+ * rescuers cannot race and a newly acquired live lock is never overwritten.
  */
-function publishFresh(claimPath: string, body: string, file: string): boolean {
-	if (!createExclusive(claimPath, body)) return false;
-	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-	if (present(lockPath)) {
-		releaseOwn(claimPath, body);
+function acquireLock(lockPath: string, body: string, file: string, networkFs: boolean): void {
+	if (createExclusive(lockPath, body)) return;
+	const held = readClaim(lockPath);
+	if (held === undefined) {
+		if (createExclusive(lockPath, body)) return;
 		throw takeoverRefusal(lockPath, file);
 	}
-	return true;
+	// A live holder is plain contention: name it as `claimTranscript` names any holder.
+	const reason = holderReason(held, lockPath, networkFs);
+	if (reason !== undefined) throw new Error(inUse(reason, file));
+	const retirePath = `${lockPath}${RETIRE_SUFFIX}.${retireTag(held)}`;
+	if (!createExclusive(retirePath, body)) throw takeoverRefusal(lockPath, file);
+	try {
+		if (readClaim(lockPath) !== held) throw takeoverRefusal(lockPath, file);
+		withStagedClaim(lockPath, body, (staging) => renameSync(staging, lockPath));
+	} finally {
+		releaseOwn(retirePath, body);
+	}
 }
 
 /**
@@ -338,33 +509,41 @@ export function claimTranscript(file: string): TranscriptClaim {
 	if (canonical === undefined) {
 		throw new Error(`cannot establish writer ownership of child session: ${file}`);
 	}
-	const claimPath = `${canonical}${WRITER_CLAIM_SUFFIX}`;
-	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
-	// A takeover in flight, or one a crash interrupted after dropping the stale
-	// claim: either way the fresh create below would not see it.
-	if (present(lockPath)) throw takeoverRefusal(lockPath, file);
 	const links = linkCount(canonical);
 	if (links > 1) {
 		throw new Error(`cannot establish writer ownership of child session with ${links} hard links: ${file}`);
 	}
+	const claimPath = `${canonical}${WRITER_CLAIM_SUFFIX}`;
+	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+	const reuse = claimHost.reuseIdentity();
 	const body = JSON.stringify({
 		pid: process.pid,
 		host: hostname(),
 		domain: claimHost.pidDomain(),
+		...(reuse !== undefined ? { timeNs: reuse.timeNs, startTime: reuse.startTime } : {}),
 		token: randomUUID(),
 	});
-	if (!publishFresh(claimPath, body, file)) {
-		const held = readClaim(claimPath);
-		// Released between the two calls: one more exclusive create decides it.
-		if (held === undefined) {
-			if (!publishFresh(claimPath, body, file)) {
-				throw new Error(`child session was claimed by another process; retry: ${file}`);
+	const networkFs = claimHost.isNetworkFilesystem(dirname(canonical));
+	acquireLock(lockPath, body, file, networkFs);
+	try {
+		if (!createExclusive(claimPath, body)) {
+			const held = readClaim(claimPath);
+			// Released between the two calls: one more exclusive create decides it.
+			if (held === undefined) {
+				if (!createExclusive(claimPath, body)) {
+					throw new Error(`child session was claimed by another process; retry: ${file}`);
+				}
+			} else {
+				const reason = holderReason(held, claimPath, networkFs);
+				if (reason !== undefined) throw new Error(inUse(reason, file));
+				// Keep the path occupied while holding `lockPath`: neither a concurrent
+				// fresh publisher nor another taker can enter until `lockPath` releases.
+				withStagedClaim(claimPath, body, (staging) => renameSync(staging, claimPath));
 			}
-		} else {
-			const reason = holderReason(held, claimPath);
-			if (reason !== undefined) throw new Error(inUse(reason, file));
-			takeOver(claimPath, held, body, file);
 		}
+	} finally {
+		// Remove only our own lock; a lock that cannot be removed keeps refusing safely.
+		releaseOwn(lockPath, body);
 	}
 	return {
 		file: canonical,
@@ -385,7 +564,9 @@ export function claimTranscript(file: string): TranscriptClaim {
 export function writerClaimHolder(canonicalFile: string): string | undefined {
 	const claimPath = `${canonicalFile}${WRITER_CLAIM_SUFFIX}`;
 	const held = readClaim(claimPath);
-	return held === undefined ? undefined : holderReason(held, claimPath);
+	return held === undefined
+		? undefined
+		: holderReason(held, claimPath, claimHost.isNetworkFilesystem(dirname(canonicalFile)));
 }
 
 /** `writerClaimHolder` for any spelling of `file`, as the refusal `claimTranscript` would throw. */
@@ -416,16 +597,52 @@ function linkCount(file: string): number {
 	}
 }
 
+const sessionWatermarks = new WeakMap<object, TranscriptWatermark>();
+
+/** Snapshot `file`'s canonical identity (`dev:ino`) and byte size, or `"missing"` / `-1` before first flush. */
+export function transcriptWatermark(file: string): TranscriptWatermark {
+	try {
+		const stats = statSync(file);
+		return { file, identity: fileId(stats), size: stats.size };
+	} catch (error) {
+		if (errorCode(error) === "ENOENT") return { file, identity: "missing", size: -1 };
+		throw error;
+	}
+}
+
+/** Record the settled transcript watermark for an in-memory session while its writer claim is held. */
+export function recordSessionWatermark(session: object, canonicalFile: string): TranscriptWatermark {
+	const watermark = transcriptWatermark(canonicalFile);
+	sessionWatermarks.set(session, watermark);
+	return watermark;
+}
+
 /**
- * Claim `file`, run `verify` under the claim, then `open` the canonical path
- * the claim covers, so later writes land where the claim is even if a link in
- * `file` is retargeted. Refuses when the transcript is not the same file
- * before the check and after the open. The claim is pushed onto `claims`
- * before anything can throw, so the caller releases it on every path.
+ * Verify an in-memory session's transcript was not modified, replaced, or deleted
+ * by another process since this process last settled it. Must be called under the claim.
+ */
+export function verifySessionWatermark(session: object, canonicalFile: string): void {
+	const expected = sessionWatermarks.get(session);
+	if (expected === undefined) return;
+	const current = transcriptWatermark(canonicalFile);
+	if (current.file !== expected.file || current.identity !== expected.identity || current.size !== expected.size) {
+		throw new Error(
+			`child session was modified by another process since it last settled (stale in-memory session; evict or restart to reopen): ${canonicalFile}`,
+		);
+	}
+}
+
+/**
+ * Claim `file`, hold a validated read descriptor on `claim.file` (pinning its
+ * inode against reuse while open runs), run `verify` under the claim, then
+ * `open` the canonical path the claim covers. Refuses when the transcript is not
+ * the same file before the check and after the open. The claim is pushed onto
+ * `claims` before anything can throw, so the caller releases it on every path.
  *
- * `open` takes a path, not a descriptor, so the binding is a same-file check
- * around it rather than a guarantee: a swap and swap back inside the open is
- * not detected.
+ * `SessionManager.open` still takes a path rather than a descriptor, so a swap
+ * and swap back of the exact same inode inside the open cannot be ruled out
+ * without a core descriptor-open API; holding the descriptor prevents inode
+ * reuse across the open window.
  */
 export function openClaimed<T>(
 	file: string,
@@ -435,14 +652,40 @@ export function openClaimed<T>(
 ): T {
 	const claim = claimTranscript(file);
 	claims.push(claim);
-	const before = identity(claim.file);
-	const refusal = verify?.();
-	if (refusal !== undefined) throw new Error(refusal);
-	const opened = open(claim.file);
-	if (canonicalTranscript(file) !== claim.file || identity(claim.file) !== before) {
-		throw new Error(`child session changed while it was being reopened: ${file}`);
+	let heldFd: number | undefined;
+	let before: string;
+	try {
+		const stats = lstatSync(claim.file);
+		if (!stats.isFile()) {
+			before = fileId(stats);
+		} else {
+			heldFd = openSync(claim.file, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+			const fdStats = fstatSync(heldFd);
+			if (!fdStats.isFile() || fileId(fdStats) !== fileId(stats)) {
+				throw new Error(`child session changed while it was being reopened: ${file}`);
+			}
+			before = fileId(fdStats);
+		}
+	} catch (error) {
+		if (heldFd !== undefined) closeSync(heldFd);
+		if (errorCode(error) === "ENOENT") {
+			before = "missing";
+			heldFd = undefined;
+		} else {
+			throw error;
+		}
 	}
-	return opened;
+	try {
+		const refusal = verify?.();
+		if (refusal !== undefined) throw new Error(refusal);
+		const opened = open(claim.file);
+		if (canonicalTranscript(file) !== claim.file || identity(claim.file) !== before) {
+			throw new Error(`child session changed while it was being reopened: ${file}`);
+		}
+		return opened;
+	} finally {
+		if (heldFd !== undefined) closeSync(heldFd);
+	}
 }
 
 /**

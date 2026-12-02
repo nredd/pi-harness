@@ -1722,7 +1722,7 @@ Use a current semantic ref when the target exposes the required action. If the w
 
 A mutation must use the `stateId` that owns its refs and must still match the resource epoch. Use the successor state returned by `act_ui`. If another actor changed the app, the state was evicted, or the target identity is uncertain, call `observe_ui` and resolve the target again.
 
-The native helper may reacquire an element from stored role, identifier, label, and geometry, but this is best effort and does not override epoch checks.
+The native helper may reacquire an element from stored role, identifier, label, and geometry, but this is best effort and does not override epoch checks. A look node whose own fields were not all read, or whose role is empty, stores no such identity, so its stale ref fails as `stale_ref` instead of being reacquired.
 
 ## Recover from rejected coordinates
 
@@ -2708,7 +2708,7 @@ An advertised AX action is a delivery capability, not proof of an application-le
 ## Common interpretation rules
 
 - An empty outline usually indicates missing Accessibility trust, an inaccessible target, or an app that exposes no useful AX hierarchy.
-- `truncated` means the bounded walk did not retrieve the complete descendant tree.
+- `truncated` means the bounded walk did not retrieve the complete descendant tree, or a node's own `AXRole`, `AXSubrole` or text attributes could not all be read (even when its children read as empty). A failed `AXRole` or `AXSubrole` read leaves the node's role and subrole empty and reads none of its text.
 - `pictureOnly` means the element came from visual evidence and cannot be targeted by AX ref.
 - A supported action describes what the element reports, not whether the app will honor it.
 - AX frames and Core Graphics windows are paired heuristically; low-confidence pairing must not be treated as exact identity.

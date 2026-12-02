@@ -41,20 +41,20 @@ import {
 } from "./load.ts";
 import { nth } from "./nth.ts";
 
-/** v3 stores compact deterministic gzip; expanded v1/v2 remain readable. */
+/** The one snapshot format: compact deterministic gzip shards under a version 3 manifest. */
 export const SNAPSHOT_VERSION = 3;
 /**
- * A v3 manifest's shard whose rows carry lineage (a legacy row's origin, or a retired row) uses compact wire
- * version 4. Older readers reject it as an invalid shard and keep their last-good snapshot; the manifest
- * version, which the sync helper allowlists, stays 3.
+ * A shard whose rows carry lineage (a legacy row's origin, a retired row or an occupancy record) uses compact
+ * wire version 4, the others version 3; both live under the version 3 manifest. A version 4 shard without an
+ * occupancy record (published before it existed) is valid but proves nothing about occupancy.
  */
 const LINEAGE_VERSION = 4;
-const VERSIONS: readonly number[] = [1, 2, 3];
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const HASH = /^[a-f0-9]{64}$/;
 const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const MAX_BYTES = 128 * 1024 * 1024;
 const MAX_SEALED_SHARDS = 32;
+/** A shard file name in an outbox, including a leftover of a retired format: bookkeeping and pruning still recognize it. */
 const SHARD_FILE = /^\d{4}-\d{2}-[a-f0-9]{64}\.json(?:\.gz)?$/;
 export interface Identity {
 	machineId: string;
@@ -62,8 +62,7 @@ export interface Identity {
 }
 export interface SnapshotEvent {
 	id: string;
-	/** Absent in v1 shards, where it means `pi`. */
-	harness?: Harness;
+	harness: Harness;
 	entryId: string | null;
 	sessionId: string;
 	ms: number;
@@ -90,6 +89,17 @@ export interface RetiredEvent extends Omit<SnapshotEvent, "origin"> {
 	successor: string;
 	reason: RetiredReason;
 }
+/**
+ * One row a transcript position held when a snapshot was published: the legacy pi row `id` observed at
+ * `origin` of session `sessionId`, whether or not it was counted (cross-session dedup drops copies, an
+ * ambiguous position publishes no origin). The union over a generation proves which rows ever occupied a
+ * position; a row with no record there proves nothing.
+ */
+export interface Occupant {
+	sessionId: string;
+	origin: number;
+	id: string;
+}
 /** A quota reading as exported; same shape as the readers' observation. */
 export type SnapshotQuota = QuotaObservation;
 export interface SnapshotSession {
@@ -104,27 +114,29 @@ export interface Shard {
 	month: string;
 	events: SnapshotEvent[];
 	sessions: SnapshotSession[];
-	/** v2 only; each reading lives in the UTC month of its `observedAt`. */
-	quota?: SnapshotQuota[];
+	/** Each reading lives in the UTC month of its `observedAt`. */
+	quota: SnapshotQuota[];
 	/** Lineage shards (version 4) only: retired sealed rows, never counted, never deleted. */
 	retired?: RetiredEvent[];
+	/** Lineage shards (version 4) only: the occupants observed in this month, never dropped. Absent: none recorded. */
+	occupancy?: Occupant[];
 }
-type CompactShard = Shard & { version: 3 | 4; quota: SnapshotQuota[] };
+type CompactShard = Shard & { version: 3 | 4 };
 
 export interface Manifest extends Identity {
 	version: number;
 	exportedAt: number;
 	/**
-	 * v2 only: per harness in this snapshot, when its data was last read cleanly. Equal to `exportedAt`
+	 * Per harness in this snapshot, when its data was last read cleanly. Equal to `exportedAt`
 	 * unless the harness failed and its previous contents were carried, which leaves it behind.
 	 */
-	lastGoodAt?: Partial<Record<Harness, number>>;
+	lastGoodAt: Partial<Record<Harness, number>>;
 	shards: { month: string; file: string; sha256: string; bytes: number }[];
 }
 export interface MachineSnapshot {
 	manifest: Manifest;
 	shards: Shard[];
-	/** v3 imported cache only: authenticated producer bytes, independent of the viewer's zlib build. */
+	/** Imported cache only: authenticated producer bytes, independent of the viewer's zlib build. */
 	wire?: string[];
 }
 export interface GlobalCache {
@@ -211,6 +223,7 @@ export type RefusalCode =
 	| "watermark-ahead"
 	| "history-unreadable"
 	| "history-over-budget"
+	| "manifest-retired-format"
 	| "manifest-missing"
 	| "harness-set-narrowed"
 	| "harness-set-unknown"
@@ -453,11 +466,11 @@ async function ownOutbox(path: string): Promise<OutboxState | null> {
 }
 
 /**
- * Canonical event fingerprint: identity, timestamp, raw attribution and every counter. v2 adds the
- * harness so a pi row and a Codex row can never collide; v1 shards keep their original formula.
+ * Canonical event fingerprint: harness, identity, timestamp, raw attribution and every counter, so a pi row
+ * and a Codex row can never collide.
  */
-export function eventId(event: Omit<SnapshotEvent, "id">, version: number = SNAPSHOT_VERSION): string {
-	const lead = version >= 2 ? [event.harness ?? "pi"] : [];
+export function eventId(event: Omit<SnapshotEvent, "id">): string {
+	const lead = [event.harness];
 	const counters = [event.input, event.output, event.cacheRead, event.cacheWrite];
 	if (event.entryId === null)
 		return opaqueId(JSON.stringify([...lead, event.provider, event.model, event.ms, ...counters]));
@@ -466,6 +479,9 @@ export function eventId(event: Omit<SnapshotEvent, "id">, version: number = SNAP
 
 /** Session metadata including children when the loader provided it. */
 const sessionsOf = (loaded: Loaded): Session[] => loaded.sessionMetadata ?? loaded.sessions;
+
+/** The published form of a raw scanned session id: opaque unless it already is a hash. */
+const snapshotSessionId = (value: string): string => (HASH.test(value) ? value : opaqueId(`session:${value}`));
 
 /** The lineage position `[session, origin]` a legacy row names, shared by `makeSnapshot` and the retirement rule. */
 const positionKey = (sessionId: string, origin: number | null | undefined): string =>
@@ -480,6 +496,8 @@ export function makeSnapshot(
 	lastGoodAt: Manifest["lastGoodAt"] = {},
 	/** Wall clock for quota expiry; `exportedAt` can run ahead of it. */
 	now = exportedAt,
+	/** Sessions that already published a legacy row: their occupants stay recorded even when dedup discards every row. */
+	publishedLegacySessions: ReadonlySet<string> = new Set(),
 ): Omit<MachineSnapshot, "shards"> & { shards: CompactShard[] } {
 	checkEntryIds(loaded.calls);
 	const shards = new Map<string, CompactShard>();
@@ -491,27 +509,44 @@ export function makeSnapshot(
 		}
 		return s;
 	};
-	const sessionId = (value: string): string => (HASH.test(value) ? value : opaqueId(`session:${value}`));
 	// Lineage needs a position that names one row: one shared by two scanned rows (two transcripts with one
 	// session id) is published as `null`, never guessed.
-	const originKey = (c: Call): string => positionKey(sessionId(c.session), c.origin);
+	const originKey = (c: Call): string => positionKey(snapshotSessionId(c.session), c.origin);
 	const positions = new Map<string, number>();
 	for (const c of loaded.calls)
 		if (c.origin !== undefined) positions.set(originKey(c), (positions.get(originKey(c)) ?? 0) + 1);
+	const rowOf = (c: Call) => ({
+		harness: c.harness,
+		entryId: c.entryId?.slice(0, 24) ?? null,
+		sessionId: snapshotSessionId(c.session),
+		ms: c.ms,
+		provider: c.provider,
+		model: c.model,
+		input: c.input,
+		output: c.output,
+		cacheRead: c.cacheRead,
+		cacheWrite: c.cacheWrite,
+		cost: c.cost,
+	});
+	// Every observed legacy row occupies its position, counted or not. Only sessions that count a legacy row can
+	// ever anchor or lose a row, so a session that never published one and whose rows dedup discarded whole (a
+	// fork copy) records nothing: the record grows with the transcripts that publish rows, not with every copy.
+	const lineageSessions = new Set([
+		...publishedLegacySessions,
+		...loaded.calls.filter((c) => c.entryId === undefined).map((c) => snapshotSessionId(c.session)),
+	]);
+	const occupied = new Set<string>();
+	for (const c of loaded.observed ?? loaded.calls) {
+		if (c.origin === undefined || !lineageSessions.has(snapshotSessionId(c.session))) continue;
+		const o: Occupant = { sessionId: snapshotSessionId(c.session), origin: c.origin, id: eventId(rowOf(c)) };
+		const key = occupantKey(o);
+		if (occupied.has(key)) continue;
+		occupied.add(key);
+		const target = shard(monthOf(c.ms));
+		target.occupancy = [...(target.occupancy ?? []), o];
+	}
 	for (const c of loaded.calls) {
-		const e = {
-			harness: c.harness,
-			entryId: c.entryId?.slice(0, 24) ?? null,
-			sessionId: sessionId(c.session),
-			ms: c.ms,
-			provider: c.provider,
-			model: c.model,
-			input: c.input,
-			output: c.output,
-			cacheRead: c.cacheRead,
-			cacheWrite: c.cacheWrite,
-			cost: c.cost,
-		};
+		const e = rowOf(c);
 		const origin = c.origin === undefined ? {} : { origin: positions.get(originKey(c)) === 1 ? c.origin : null };
 		shard(monthOf(c.ms)).events.push({ id: eventId(e), ...e, ...origin });
 	}
@@ -530,7 +565,7 @@ export function makeSnapshot(
 		});
 	for (const s of sessionsOf(loaded))
 		shard(monthOf(s.startMs)).sessions.push({
-			id: sessionId(s.path),
+			id: snapshotSessionId(s.path),
 			startMs: s.startMs,
 			endMs: s.endMs,
 			child: s.child ?? false,
@@ -549,19 +584,20 @@ export function makeSnapshot(
 }
 
 /**
- * The canonical form of a shard: lineage version 4, with an `origin` on every event and a `retired` list, when
- * any row carries lineage (a legacy origin or a retired row); otherwise plain version 3, byte-identical to what
- * kits without lineage publish.
+ * The canonical form of a shard: lineage version 4, with an `origin` on every event, a `retired` list and
+ * the `occupancy` record when there is one, when any row carries lineage (a legacy origin, a retired row or
+ * an occupant); otherwise plain version 3.
  */
 function withLineage(shard: CompactShard): CompactShard {
-	const { retired = [], ...rest } = shard;
-	const lineage = retired.length > 0 || shard.events.some((e) => typeof e.origin === "number");
+	const { retired = [], occupancy = [], ...rest } = shard;
+	const lineage = retired.length > 0 || occupancy.length > 0 || shard.events.some((e) => typeof e.origin === "number");
 	if (!lineage) return { ...rest, version: 3, events: shard.events.map(({ origin: _, ...e }) => e) };
 	return {
 		...rest,
 		version: LINEAGE_VERSION,
 		events: shard.events.map((e) => ({ ...e, origin: e.origin ?? null })),
 		retired,
+		...(occupancy.length > 0 ? { occupancy } : {}),
 	};
 }
 
@@ -581,8 +617,15 @@ const codeUnits = (a: string, b: string): number => Number(a > b) - Number(a < b
 /** Canonical compact JSON, independent of gzip implementation and compression level. */
 function compactJson(shard: Shard): string {
 	const retired = shard.retired ?? [];
+	const occupancy = shard.occupancy ?? [];
 	const rows = [...shard.events, ...retired];
-	const ids = [...new Set([...shard.sessions.map((s) => s.id), ...rows.map((e) => e.sessionId)])].sort();
+	const ids = [
+		...new Set([
+			...shard.sessions.map((s) => s.id),
+			...rows.map((e) => e.sessionId),
+			...occupancy.map((o) => o.sessionId),
+		]),
+	].sort();
 	const pairs = [...new Set(rows.map((e) => JSON.stringify([e.provider, e.model])))].sort();
 	const sessions = new Map(ids.map((id, i) => [id, i]));
 	const models = new Map(pairs.map((pair, i) => [pair, i]));
@@ -615,6 +658,15 @@ function compactJson(shard: Shard): string {
 		q: shard.quota,
 		// Retired rows: the event row, then the successor's packed id and the reason code (1: `revised`).
 		...(lineage ? { x: [...retired].sort(order).map((e) => [...wireRow(e), packedId(e.successor), 1]) } : {}),
+		// Occupants: session, origin and packed row id, in code-unit order of those; omitted when none are recorded.
+		...(lineage && occupancy.length > 0
+			? {
+					o: occupancy
+						.map((o) => [o.sessionId, o.origin, o.id] as const)
+						.sort((a, b) => codeUnits(a[0], b[0]) || a[1] - b[1] || codeUnits(a[2], b[2]))
+						.map(([session, origin, id]) => [sessions.get(session), origin, packedId(id)]),
+				}
+			: {}),
 	};
 	return JSON.stringify(compact);
 }
@@ -622,9 +674,8 @@ function compactJson(shard: Shard): string {
 /** zlib emits a zero mtime; canonical JSON and a fixed compression level make producer bytes stable. */
 const gzipCanonical = (text: string): Buffer => gzipSync(text, { level: 9 });
 
-/** Canonical v3 wire encoding. Collision-checked 96-bit entry identities deduplicate across versions. */
+/** Canonical wire encoding. Collision-checked 96-bit entry identities. */
 export function encodeShard(shard: Shard): Buffer {
-	if (shard.version !== 3 && shard.version !== LINEAGE_VERSION) return Buffer.from(JSON.stringify(shard));
 	const text = compactJson(shard);
 	if (Buffer.byteLength(text) > MAX_BYTES) throw new Error("Shard exceeds 128 MiB");
 	return gzipCanonical(text);
@@ -643,20 +694,32 @@ class OverBudget extends Error {
 }
 
 /** Charge actual wire bytes before parsing another shard or publishing its reference. */
-function expandWithinBudget(
-	bytes: Buffer,
-	version: number,
-	remaining: number,
-): { text: string; expandedBytes: number } {
+function expandWithinBudget(bytes: Buffer, remaining: number): { text: string; expandedBytes: number } {
 	if (remaining <= 0) throw new OverBudget();
 	let text: string;
 	try {
-		text = (version === 3 ? gunzipSync(bytes, { maxOutputLength: remaining }) : bytes).toString("utf8");
+		text = gunzipSync(bytes, { maxOutputLength: remaining }).toString("utf8");
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") throw new OverBudget({ cause: error });
 		throw error;
 	}
 	return { text, expandedBytes: chargeExpansion(Buffer.byteLength(text), remaining) };
+}
+
+/** `chargeExpansion` for a publication: a spent budget is a coded refusal, since retrying the scan never helps. */
+function chargePublication(expandedBytes: number, remaining: number, replacing: boolean): number {
+	try {
+		return chargeExpansion(expandedBytes, remaining);
+	} catch (error) {
+		throw new ExportRefusal(
+			"history-over-budget",
+			"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
+				"does not fit, and retrying it unchanged will not. Archive the oldest sessions outside the scanned directories, " +
+				"then remove pi-session-kit/stats-cache.json from the agent directory to rebuild it; archived sessions stop counting locally" +
+				(replacing ? "" : ", and pass --replace-harnesses to publish the reduced scan without retained history"),
+			{ cause: error },
+		);
+	}
 }
 
 function chargeExpansion(expandedBytes: number, remaining: number): number {
@@ -670,15 +733,21 @@ function decodeWithinBudget(
 	month: string,
 	remaining: number,
 ): { shard: Shard; expandedBytes: number } {
-	const { text, expandedBytes } = expandWithinBudget(bytes, manifest.version, remaining);
-	if (manifest.version !== 3) {
-		const shard = validateShard(JSON.parse(text) as unknown, manifest, month);
-		if (JSON.stringify(shard) !== text) throw new Error("Noncanonical shard JSON");
-		return { shard, expandedBytes };
-	}
+	const { text, expandedBytes } = expandWithinBudget(bytes, remaining);
 	const value: unknown = JSON.parse(text);
 	const lineage = record(value) && value.v === LINEAGE_VERSION;
-	exact(value, ["v", "m", "t", "s", "p", "d", "e", "q", ...(lineage ? ["x"] : [])]);
+	exact(value, [
+		"v",
+		"m",
+		"t",
+		"s",
+		"p",
+		"d",
+		"e",
+		"q",
+		...(lineage ? ["x"] : []),
+		...(lineage && "o" in value ? ["o"] : []),
+	]);
 	if (
 		(value.v !== 3 && !lineage) ||
 		value.m !== manifest.machineId ||
@@ -741,6 +810,16 @@ function decodeWithinBudget(
 				}),
 			}
 		: {};
+	const occupancy =
+		"o" in value
+			? {
+					occupancy: (value.o as unknown[]).map((data): Occupant => {
+						const r = row(data, 3);
+						if (!count(r[1])) throw new Error("Invalid occupant");
+						return { sessionId: index(ids, r[0]), origin: r[1], id: unpackedId(r[2]) };
+					}),
+				}
+			: {};
 	const shard = validateShard(
 		{
 			version: lineage ? LINEAGE_VERSION : 3,
@@ -750,6 +829,7 @@ function decodeWithinBudget(
 			sessions,
 			quota: value.q,
 			...lineageRows,
+			...occupancy,
 		},
 		manifest,
 		month,
@@ -774,10 +854,9 @@ async function readShard(
 }
 
 export function validateManifest(value: unknown): Manifest {
-	const v2 = !(record(value) && value.version === 1);
-	exact(value, ["version", "machineId", "label", "exportedAt", ...(v2 ? ["lastGoodAt"] : []), "shards"]);
+	exact(value, ["version", "machineId", "label", "exportedAt", "lastGoodAt", "shards"]);
 	if (
-		!VERSIONS.includes(value.version as number) ||
+		value.version !== SNAPSHOT_VERSION ||
 		typeof value.machineId !== "string" ||
 		!UUID.test(value.machineId) ||
 		!name(value.label) ||
@@ -785,32 +864,27 @@ export function validateManifest(value: unknown): Manifest {
 		!Array.isArray(value.shards)
 	)
 		throw new Error("Invalid or unsupported manifest");
-	if (v2) {
-		const good = value.lastGoodAt;
-		if (
-			!record(good) ||
-			!Object.entries(good).every(
-				([h, at]) => HARNESSES.includes(h as Harness) && positive(at) && at <= (value.exportedAt as number),
-			)
+	const good = value.lastGoodAt;
+	if (
+		!record(good) ||
+		!Object.entries(good).every(
+			([h, at]) => HARNESSES.includes(h as Harness) && positive(at) && at <= (value.exportedAt as number),
 		)
-			throw new Error("Invalid harness freshness");
-	}
-	const months = new Set<string>();
+	)
+		throw new Error("Invalid harness freshness");
 	const files = new Set<string>();
 	for (const ref of value.shards) {
 		exact(ref, ["month", "file", "sha256", "bytes"]);
 		if (
 			typeof ref.month !== "string" ||
 			!MONTH.test(ref.month) ||
-			((value.version as number) < 3 && months.has(ref.month)) ||
 			!hash(ref.sha256) ||
-			ref.file !== `${ref.month}-${ref.sha256}.json${value.version === 3 ? ".gz" : ""}` ||
+			ref.file !== `${ref.month}-${ref.sha256}.json.gz` ||
 			files.has(ref.file as string) ||
 			!count(ref.bytes) ||
 			ref.bytes > MAX_BYTES
 		)
 			throw new Error("Invalid shard reference");
-		months.add(ref.month);
 		files.add(ref.file as string);
 	}
 	return value as unknown as Manifest;
@@ -846,25 +920,29 @@ function validateQuota(q: unknown, month: string): void {
 		throw new Error("Invalid snapshot quota");
 }
 /** A legacy pi row: the only kind a transcript origin or a retirement can name. */
-const legacyPi = (e: Record<string, unknown>): boolean => e.entryId === null && e.harness === "pi";
+const legacyPi = (e: { entryId?: unknown; harness?: unknown }): boolean => e.entryId === null && e.harness === "pi";
 export function validateShard(value: unknown, manifest: Manifest, month: string): Shard {
-	const v2 = manifest.version >= 2;
-	// Lineage shards are compact wire version 4 inside a v3 manifest; nothing else may carry lineage.
-	const lineage = manifest.version === 3 && record(value) && value.version === LINEAGE_VERSION;
-	exact(value, [...SHARD_KEYS, ...(v2 ? ["quota"] : []), ...(lineage ? ["retired"] : [])]);
+	// Lineage shards are compact wire version 4; nothing else may carry lineage.
+	const lineage = record(value) && value.version === LINEAGE_VERSION;
+	exact(value, [
+		...SHARD_KEYS,
+		"quota",
+		...(lineage ? ["retired"] : []),
+		...(lineage && "occupancy" in value ? ["occupancy"] : []),
+	]);
 	if (
 		(value.version !== manifest.version && !lineage) ||
 		value.machineId !== manifest.machineId ||
 		value.month !== month ||
 		!Array.isArray(value.events) ||
 		!Array.isArray(value.sessions) ||
-		(v2 && !Array.isArray(value.quota)) ||
+		!Array.isArray(value.quota) ||
 		(lineage && !Array.isArray(value.retired))
 	)
 		throw new Error("Invalid shard header");
 	const keys = [
 		"id",
-		...(v2 ? ["harness"] : []),
+		"harness",
 		"entryId",
 		"sessionId",
 		"ms",
@@ -880,11 +958,8 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 		exact(e, [...keys, ...extra]);
 		if (
 			!hash(e.id) ||
-			(v2 && !HARNESSES.includes(e.harness as Harness)) ||
-			!(
-				e.entryId === null ||
-				(manifest.version === 3 ? typeof e.entryId === "string" && /^[a-f0-9]{24}$/.test(e.entryId) : hash(e.entryId))
-			) ||
+			!HARNESSES.includes(e.harness as Harness) ||
+			!(e.entryId === null || (typeof e.entryId === "string" && /^[a-f0-9]{24}$/.test(e.entryId))) ||
 			!hash(e.sessionId) ||
 			!positive(e.ms) ||
 			monthOf(e.ms) !== month ||
@@ -893,8 +968,8 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 			["router", "faux", "faux-provider", "fake-provider"].includes(e.provider as string) ||
 			![e.input, e.output, e.cacheRead, e.cacheWrite].every(count) ||
 			(e.input as number) + (e.output as number) + (e.cacheRead as number) + (e.cacheWrite as number) === 0 ||
-			!(e.cost === null ? v2 : typeof e.cost === "number" && Number.isFinite(e.cost) && e.cost >= 0) ||
-			eventId(e as unknown as SnapshotEvent, manifest.version) !== e.id
+			!(e.cost === null || (typeof e.cost === "number" && Number.isFinite(e.cost) && e.cost >= 0)) ||
+			eventId(e as unknown as SnapshotEvent) !== e.id
 		)
 			throw new Error("Invalid snapshot event");
 		return e;
@@ -920,9 +995,18 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 			throw new Error("Invalid retired event");
 		seenEvents.add(e.id as string);
 	}
+	const occupants = new Set<string>();
+	for (const o of lineage ? ((value.occupancy ?? []) as unknown[]) : []) {
+		exact(o, ["sessionId", "origin", "id"]);
+		const key = occupantKey(o as unknown as Occupant);
+		if (!hash(o.sessionId) || !count(o.origin) || !hash(o.id) || occupants.has(key))
+			throw new Error("Invalid occupant");
+		occupants.add(key);
+	}
 	// Canonical: a producer writes version 4 only for a shard that holds lineage.
-	if (lineage && origins === 0 && (value.retired as unknown[]).length === 0)
+	if (lineage && origins === 0 && (value.retired as unknown[]).length === 0 && occupants.size === 0)
 		throw new Error("Lineage shard without lineage");
+
 	const seenSessions = new Set<string>();
 	for (const s of value.sessions) {
 		exact(s, ["id", "startMs", "endMs", "child"]);
@@ -938,13 +1022,11 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 			throw new Error("Invalid snapshot session");
 		seenSessions.add(s.id);
 	}
-	if (v2) {
-		const seen = new Set<string>();
-		for (const q of value.quota as SnapshotQuota[]) {
-			validateQuota(q, month);
-			if (seen.has(quotaKey(q))) throw new Error("Duplicate quota window");
-			seen.add(quotaKey(q));
-		}
+	const seenQuota = new Set<string>();
+	for (const q of value.quota as SnapshotQuota[]) {
+		validateQuota(q, month);
+		if (seenQuota.has(quotaKey(q))) throw new Error("Duplicate quota window");
+		seenQuota.add(quotaKey(q));
 	}
 	return value as unknown as Shard;
 }
@@ -953,15 +1035,11 @@ export function validateShard(value: unknown, manifest: Manifest, month: string)
 export function validateSnapshot(snapshot: MachineSnapshot): void {
 	const metadata = new Map<string, SnapshotSession>();
 	const events = new Set<string>();
-	const quota = new Set<string>();
 	const retired = new Map<string, string>();
 	for (const s of snapshot.shards) {
 		for (const session of s.sessions) {
 			const prior = metadata.get(session.id);
-			if (
-				prior &&
-				(snapshot.manifest.version < 3 || prior.startMs !== session.startMs || prior.child !== session.child)
-			)
+			if (prior && (prior.startMs !== session.startMs || prior.child !== session.child))
 				throw new Error("Duplicate session metadata");
 			metadata.set(session.id, session);
 		}
@@ -972,10 +1050,6 @@ export function validateSnapshot(snapshot: MachineSnapshot): void {
 		for (const e of s.retired ?? []) {
 			if (retired.has(e.id)) throw new Error("Duplicate retired identity");
 			retired.set(e.id, e.successor);
-		}
-		for (const q of s.quota ?? []) {
-			if (snapshot.manifest.version < 3 && quota.has(quotaKey(q))) throw new Error("Duplicate quota window");
-			quota.add(quotaKey(q));
 		}
 	}
 	for (const s of snapshot.shards)
@@ -1050,6 +1124,8 @@ type Previous = (MachineSnapshot & { expandedSizes: number[] }) | null | "unread
  */
 interface Damaged {
 	damaged: string[];
+	/** The manifest names a retired snapshot format (1 or 2) this kit no longer reads. */
+	retiredVersion?: number;
 	manifestDenied?: string;
 	exportedAt?: number;
 	overBudget?: string;
@@ -1066,8 +1142,10 @@ const readFailure = (error: unknown): boolean =>
 
 async function loadPrevious(snapshotDir: string): Promise<Previous | Damaged> {
 	let manifest: Manifest;
+	let raw: unknown;
 	try {
-		manifest = validateManifest(await jsonFile(join(snapshotDir, "manifest.json")));
+		raw = await jsonFile(join(snapshotDir, "manifest.json"));
+		manifest = validateManifest(raw);
 	} catch (error) {
 		// A denied manifest read persists until the owner acts, so retrying never helps: it is damage that
 		// refuses an ordinary export and that explicit replacement publishes over by rename, as before.
@@ -1076,6 +1154,12 @@ async function loadPrevious(snapshotDir: string): Promise<Previous | Damaged> {
 		if (readFailure(error) && (code === "EACCES" || code === "EPERM"))
 			return { damaged: ["manifest.json"], manifestDenied: code };
 		if (readFailure(error)) throw error;
+		if (record(raw) && (raw.version === 1 || raw.version === 2))
+			return {
+				damaged: ["manifest.json"],
+				retiredVersion: raw.version,
+				...(positive(raw.exportedAt) ? { exportedAt: raw.exportedAt } : {}),
+			};
 		return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
 	}
 	const shards: Shard[] = [];
@@ -1125,6 +1209,13 @@ function unboundedBy(previous: Previous | Damaged, publishedBefore: boolean): st
 function intactPrevious(previous: Previous | Damaged, replace: boolean): Previous {
 	if (previous === null || previous === "unreadable" || !("damaged" in previous)) return previous;
 	if (replace) return "unreadable";
+	// Neither restoring files nor read access helps: the history is in a format this kit no longer reads.
+	if (previous.retiredVersion !== undefined)
+		throw new ExportRefusal(
+			"manifest-retired-format",
+			`The published manifest is retired snapshot format v${previous.retiredVersion}, which this kit no longer reads; ` +
+				"pass --replace-harnesses to publish a fresh generation, which drops that published history",
+		);
 	// Restoring read access keeps the archived history a replacement would drop; only the errno code is named.
 	if (previous.manifestDenied !== undefined)
 		throw new ExportRefusal(
@@ -1148,17 +1239,16 @@ function intactPrevious(previous: Previous | Damaged, replace: boolean): Previou
 }
 
 /**
- * The harnesses a previous snapshot holds data or freshness for. A pi-era (v1) manifest is a pi export even
- * when empty; one that cannot be read is assumed to be that too, the only set every kit has published.
+ * The harnesses a previous snapshot holds data or freshness for. One that cannot be read is assumed to be a
+ * pi export, the only set every kit has published.
  */
 function publishedSet(previous: Previous): Harness[] {
 	if (previous === null) return [];
 	if (previous === "unreadable") return ["pi"];
-	const seen = new Set<string>(Object.keys(previous.manifest.lastGoodAt ?? {}));
-	if (previous.manifest.version === 1) seen.add("pi");
+	const seen = new Set<string>(Object.keys(previous.manifest.lastGoodAt));
 	for (const shard of previous.shards) {
-		for (const e of shard.events) seen.add(e.harness ?? "pi");
-		for (const q of shard.quota ?? []) seen.add(q.harness);
+		for (const e of shard.events) seen.add(e.harness);
+		for (const q of shard.quota) seen.add(q.harness);
 	}
 	return HARNESSES.filter((h) => seen.has(h));
 }
@@ -1172,7 +1262,7 @@ function carried(previous: Previous, harness: Harness): Contribution | null {
 	const sessions: SnapshotSession[] = [];
 	for (const shard of previous.shards) {
 		for (const e of shard.events) {
-			if ((e.harness ?? "pi") !== harness) continue;
+			if (e.harness !== harness) continue;
 			sessionIds.add(e.sessionId);
 			out.calls.push({
 				harness,
@@ -1188,7 +1278,7 @@ function carried(previous: Previous, harness: Harness): Contribution | null {
 				cost: e.cost,
 			});
 		}
-		out.quota.push(...(shard.quota ?? []).filter((q) => q.harness === harness));
+		out.quota.push(...shard.quota.filter((q) => q.harness === harness));
 		sessions.push(...shard.sessions);
 	}
 	for (const s of sessions)
@@ -1244,42 +1334,139 @@ function detectRevisions(previous: MachineSnapshot, next: MachineSnapshot): Revi
 	return { months: revised, supersededEventIds, supersededSessions };
 }
 
+/** What the previous publication proves about who occupied each `[session, origin]` position. */
+interface PriorOccupancy {
+	/** Sessions with a published legacy row of no known origin: their positions cannot be proven. */
+	unknownOrigin: Set<string>;
+	/** Sessions with a position holding more than one live (not yet retired) recorded occupant. */
+	conflicted: Set<string>;
+	/** Whether `id` is recorded as the sole live occupant of `origin` of `sessionId`. */
+	sole: (sessionId: string, origin: number, id: string) => boolean;
+}
+
+/**
+ * Occupancy of the previous publication alone, with no inference from the current scan: every recorded
+ * occupant (counted or not, cross-session dedup discards included) and every published row with an origin
+ * occupies its position. A retired row was superseded there, so it no longer counts. `sole` also demands the
+ * row's own record, so a generation without occupancy records proves nothing.
+ */
+function priorOccupancy(previous: readonly CompactShard[]): PriorOccupancy {
+	const retired = new Set(
+		previous.flatMap((shard) => (shard.retired ?? []).map((e) => JSON.stringify([e.sessionId, e.id]))),
+	);
+	const occupants = new Map<string, { sessionId: string; origin: number; ids: Set<string> }>();
+	const recorded = new Set<string>();
+	const unknownOrigin = new Set<string>();
+	const occupy = (sessionId: string, origin: number, id: string): void => {
+		const key = positionKey(sessionId, origin);
+		const position = occupants.get(key) ?? { sessionId, origin, ids: new Set<string>() };
+		position.ids.add(id);
+		occupants.set(key, position);
+	};
+	for (const shard of previous) {
+		for (const e of shard.events) {
+			if (!legacyPi(e)) continue;
+			if (typeof e.origin === "number") occupy(e.sessionId, e.origin, e.id);
+			else unknownOrigin.add(e.sessionId);
+		}
+		for (const o of shard.occupancy ?? []) {
+			occupy(o.sessionId, o.origin, o.id);
+			recorded.add(occupantKey(o));
+		}
+	}
+	// Callers name positions of published rows with an origin, which always occupy theirs.
+	const positionsByRow = new Map<string, number>();
+	for (const position of occupants.values())
+		for (const id of position.ids) {
+			const key = JSON.stringify([position.sessionId, id]);
+			positionsByRow.set(key, (positionsByRow.get(key) ?? 0) + 1);
+		}
+	const live = (position: { sessionId: string; origin: number; ids: Set<string> }): string[] =>
+		[...position.ids].filter((id) => {
+			const key = JSON.stringify([position.sessionId, id]);
+			return !retired.has(key) || positionsByRow.get(key) !== 1;
+		});
+	const conflicted = new Set<string>();
+	for (const position of occupants.values()) if (live(position).length > 1) conflicted.add(position.sessionId);
+	return {
+		unknownOrigin,
+		conflicted,
+		sole: (sessionId, origin, id) => {
+			const ids = live(
+				occupants.get(positionKey(sessionId, origin)) as { sessionId: string; origin: number; ids: Set<string> },
+			);
+			return ids.length === 1 && ids[0] === id && recorded.has(occupantKey({ sessionId, origin, id }));
+		},
+	};
+}
+
+/**
+ * Sessions the scan still holds a previously published row of, from a month sealed by the previous manifest
+ * or its active month, under that session at its published origin, where that row is the sole recorded
+ * occupant of that position (`sole`): the transcript is still the one that published it.
+ */
+function lineageAnchors(
+	previous: readonly CompactShard[],
+	previousActiveMonth: string | undefined,
+	scanned: ReadonlyMap<string, SnapshotEvent>,
+	occupancy: PriorOccupancy,
+): Set<string> {
+	const anchored = new Set<string>();
+	for (const shard of previous)
+		for (const e of shard.events) {
+			const kept = scanned.get(e.id);
+			if (
+				previousActiveMonth !== undefined &&
+				shard.month <= previousActiveMonth &&
+				typeof e.origin === "number" &&
+				kept?.sessionId === e.sessionId &&
+				kept.origin === e.origin &&
+				occupancy.sole(e.sessionId, e.origin, e.id)
+			)
+				anchored.add(e.sessionId);
+		}
+	return anchored;
+}
+
 /**
  * Sealed legacy pi rows a clean scan revises, each mapped to the event id that replaces it. Lineage is the
- * persisted transcript origin (`SnapshotEvent.origin`): a sealed row with one is revised only when all hold:
- * the scan no longer holds it; the scan still holds another sealed row of its session, under that session and at
- * that row's published origin (the transcript is still there, not replaced by another file with the same session
- * id; a correction touching every sealed row of a session has no anchor and appends, as before); the scan holds
- * exactly one legacy row at the lost row's origin of its session (`makeSnapshot` publishes `null` for a shared
- * one), in its month, under its provider and model, that is not published at all (counted or retired); and no
- * other lost row names that same successor (one-to-one: a contested successor retires nobody). Anything less
- * establishes no lineage and the row stays counted: never a guess from counts.
+ * persisted transcript origin (`SnapshotEvent.origin`) and the persisted occupancy record (`Shard.occupancy`).
+ * A retirement needs positive proof from the previous publication alone: the scan no longer holds the row;
+ * it still holds a previously sealed or active-month row of the session (the anchor) under that session at
+ * its published origin; the anchor and the lost row are each the sole live recorded occupant of their own
+ * position; and no position of the session records a second live occupant, a row dedup discarded or one
+ * another transcript held included. Then the scan holds exactly one legacy row at the lost row's origin of its
+ * session (`makeSnapshot` publishes `null` for a shared position), in its month,
+ * under its provider and model, that is not published at all (counted or retired); and no other lost row
+ * names that same successor (one-to-one: a contested successor retires nobody). A generation without
+ * occupancy records, or any ambiguity, establishes no lineage and the row stays counted.
  */
-function lineageRetirements(sealed: readonly CompactShard[], next: MachineSnapshot): Map<string, string> {
+function lineageRetirements(
+	retirementCandidates: readonly CompactShard[],
+	previous: readonly CompactShard[],
+	previousActiveMonth: string | undefined,
+	next: MachineSnapshot,
+): Map<string, string> {
 	const scanned = new Map<string, SnapshotEvent>();
 	const at = new Map<string, SnapshotEvent>();
+	// `makeSnapshot` publishes an origin only for a position one scanned row holds, and `flatten` strips it from
+	// every row two transcripts of a session share, so a row at `at` is the scan's only occupant of it.
 	for (const shard of next.shards)
 		for (const e of shard.events) {
 			scanned.set(e.id, e);
 			if (typeof e.origin === "number") at.set(positionKey(e.sessionId, e.origin), e);
 		}
-	const published = new Set<string>();
-	const anchored = new Set<string>();
-	for (const shard of sealed) {
+	const published = new Set(previous.flatMap((shard) => [...shard.events, ...(shard.retired ?? [])].map((e) => e.id)));
+	const occupancy = priorOccupancy(previous);
+	const anchored = lineageAnchors(previous, previousActiveMonth, scanned, occupancy);
+	const successors = new Map<string, string>();
+	for (const shard of retirementCandidates)
 		for (const e of shard.events) {
-			published.add(e.id);
-			// Same row, same session, same origin: a fork copy elsewhere (same id, other session) anchors nothing.
-			const kept = scanned.get(e.id);
-			if (typeof e.origin === "number" && kept?.sessionId === e.sessionId && kept.origin === e.origin)
-				anchored.add(e.sessionId);
-		}
-		for (const e of shard.retired ?? []) published.add(e.id);
-	}
-	const candidates = new Map<string, string[]>();
-	for (const shard of sealed)
-		for (const e of shard.events) {
-			if (typeof e.origin !== "number" || scanned.has(e.id) || !anchored.has(e.sessionId)) continue;
-			const successor = at.get(positionKey(e.sessionId, e.origin));
+			if (typeof e.origin !== "number" || scanned.has(e.id)) continue;
+			if (!anchored.has(e.sessionId) || occupancy.unknownOrigin.has(e.sessionId)) continue;
+			if (occupancy.conflicted.has(e.sessionId) || !occupancy.sole(e.sessionId, e.origin, e.id)) continue;
+			const key = positionKey(e.sessionId, e.origin);
+			const successor = at.get(key);
 			if (
 				successor === undefined ||
 				monthOf(successor.ms) !== shard.month ||
@@ -1288,10 +1475,8 @@ function lineageRetirements(sealed: readonly CompactShard[], next: MachineSnapsh
 				published.has(successor.id)
 			)
 				continue;
-			candidates.set(successor.id, [...(candidates.get(successor.id) ?? []), e.id]);
+			successors.set(e.id, successor.id);
 		}
-	const successors = new Map<string, string>();
-	for (const [successor, ids] of candidates) if (ids.length === 1) successors.set(nth(ids, 0), successor);
 	return successors;
 }
 
@@ -1428,7 +1613,7 @@ function regenerateMonth(
 
 /**
  * Pack `deltas` into `first` and as few further shards as validation allows without dropping a row: every
- * event and every retired row joins `first`, and each session or quota row goes to the first shard not yet
+ * event, retired row and occupant joins `first`, and each session or quota row goes to the first shard not yet
  * holding its session id or quota window, counting the rows `first` already holds.
  */
 function packLossless(first: CompactShard, deltas: readonly CompactShard[]): CompactShard[] {
@@ -1439,6 +1624,7 @@ function packLossless(first: CompactShard, deltas: readonly CompactShard[]): Com
 			sessions: [...first.sessions],
 			quota: [...first.quota],
 			retired: [...(first.retired ?? []), ...deltas.flatMap((delta) => delta.retired ?? [])],
+			occupancy: [...(first.occupancy ?? []), ...deltas.flatMap((delta) => delta.occupancy ?? [])],
 		},
 	];
 	const slot = (n: number): CompactShard => {
@@ -1490,8 +1676,9 @@ function compactDeltas(base: CompactShard, deltas: readonly CompactShard[]): Com
 			events: deltas.flatMap((delta) => delta.events),
 			sessions: [...sessions.values()].filter((session) => session !== baseSessions.get(session.id)),
 			quota: [],
-			// The base keeps its own retired rows; the deltas' move here, never dropped.
+			// The base keeps its own retired rows and occupants; the deltas' move here, never dropped.
 			retired: deltas.flatMap((delta) => delta.retired ?? []),
+			occupancy: deltas.flatMap((delta) => delta.occupancy ?? []),
 		},
 	];
 	for (const rows of byKey.values()) {
@@ -1516,7 +1703,13 @@ function compactDeltas(base: CompactShard, deltas: readonly CompactShard[]): Com
 }
 
 const nonempty = (shard: CompactShard): boolean =>
-	shard.events.length + shard.sessions.length + shard.quota.length + (shard.retired?.length ?? 0) > 0;
+	shard.events.length +
+		shard.sessions.length +
+		shard.quota.length +
+		(shard.retired?.length ?? 0) +
+		(shard.occupancy?.length ?? 0) >
+	0;
+const occupantKey = (o: Occupant): string => JSON.stringify([o.sessionId, o.origin, o.id]);
 /** An empty shard of `shard`'s machine for `month`: no rows, retired ones included, are copied. */
 const blank = (shard: CompactShard, month = shard.month): CompactShard => ({
 	version: SNAPSHOT_VERSION,
@@ -1542,8 +1735,10 @@ function monthDelta(full: CompactShard, old: readonly CompactShard[], exactEnds 
 			rows.add(row(session));
 		}
 	const quotas = new Set(old.flatMap((shard) => shard.quota.map((q) => JSON.stringify(q))));
+	const occupants = new Set(old.flatMap((shard) => (shard.occupancy ?? []).map(occupantKey)));
 	const delta = {
 		...full,
+		occupancy: (full.occupancy ?? []).filter((o) => !occupants.has(occupantKey(o))),
 		events: full.events.filter((event) => !events.has(event.id)),
 		sessions: full.sessions.filter((session) =>
 			exactEnds ? !rows.has(row(session)) : session.endMs > (ends.get(session.id) ?? 0),
@@ -1883,7 +2078,19 @@ async function publishStats(
 		sessionMetadata.push(...use.sessions);
 		quota.push(...use.quota);
 	}
-	const snapshot = makeSnapshot({ ...loaded, calls, sessionMetadata }, identity, exportedAt, quota, lastGoodAt, now);
+	const publishedLegacy = new Set<string>();
+	if (previous !== null && previous !== "unreadable" && !options.replaceHarnesses)
+		for (const shard of previous.shards)
+			for (const e of [...shard.events, ...(shard.retired ?? [])]) if (legacyPi(e)) publishedLegacy.add(e.sessionId);
+	const snapshot = makeSnapshot(
+		{ ...loaded, calls, sessionMetadata },
+		identity,
+		exportedAt,
+		quota,
+		lastGoodAt,
+		now,
+		publishedLegacy,
+	);
 	validateSnapshot(snapshot);
 	const reportedLost = EXTERNAL_HARNESSES.filter((h) => report[h]?.failed === "lost");
 	const lostHarnesses = options.replaceHarnesses
@@ -1927,23 +2134,23 @@ async function publishStats(
 			historyHarnesses: state.historyHarnesses,
 		});
 	// Uncorrected past months stay sealed. An explicit replacement drops their old generations.
-	const sealed =
-		previous !== null && previous !== "unreadable" && previous.manifest.version === 3 && !options.replaceHarnesses
-			? previous
-			: null;
+	const previousGeneration =
+		previous !== null && previous !== "unreadable" && !options.replaceHarnesses ? previous : null;
 	// Ordinary exports publish only in this clock's month (above), so this is the wall clock's month.
 	const current = monthOf(exportedAt);
-	const revisions: Revisions = sealed
-		? detectRevisions(sealed, snapshot)
+	const revisions: Revisions = previousGeneration
+		? detectRevisions(previousGeneration, snapshot)
 		: { months: new Set(), supersededEventIds: new Set(), supersededSessions: new Map() };
 	// Legacy rows a correction revised are retired in place first: every sealed row stays in its shard.
-	const sealedShards = (sealed?.shards ?? []) as CompactShard[];
+	const previousShards = (previousGeneration?.shards ?? []) as CompactShard[];
 	const successors = lineageRetirements(
-		sealedShards.filter((shard) => shard.month < current),
+		previousShards.filter((shard) => shard.month < current),
+		previousShards,
+		previousGeneration ? monthOf(previousGeneration.manifest.exportedAt) : undefined,
 		snapshot,
 	);
-	const lineaged = sealedShards.map((shard) => retireRows(shard, successors));
-	const lineagedShards = sealedShards.map((shard, i) => lineaged[i] ?? shard);
+	const lineaged = previousShards.map((shard) => retireRows(shard, successors));
+	const lineagedShards = previousShards.map((shard, i) => lineaged[i] ?? shard);
 	const retiredIds = new Set(lineagedShards.flatMap((shard) => shard.retired?.map((e) => e.id) ?? []));
 	/** A sealed shard to keep: its published reference, or none when lineage rewrote it. */
 	type Kept =
@@ -1951,8 +2158,8 @@ async function publishStats(
 		| { ref?: undefined; shard: CompactShard };
 	const prior = new Map<string, Kept[]>();
 	const regenerated = new Map<string, CompactShard[]>();
-	if (sealed)
-		for (const [i, original] of sealedShards.entries()) {
+	if (previousGeneration)
+		for (const [i, original] of previousShards.entries()) {
 			if (original.month >= current) continue;
 			const rewritten = lineaged[i];
 			const shard = rewritten ?? original;
@@ -1965,7 +2172,11 @@ async function publishStats(
 			refs.push(
 				rewritten
 					? { shard }
-					: { ref: nth(sealed.manifest.shards, i), shard, expandedBytes: nth(sealed.expandedSizes, i) },
+					: {
+							ref: nth(previousGeneration.manifest.shards, i),
+							shard,
+							expandedBytes: nth(previousGeneration.expandedSizes, i),
+						},
 			);
 			prior.set(shard.month, refs);
 		}
@@ -1977,6 +2188,17 @@ async function publishStats(
 			{ ...shard, events: shard.events.filter((e) => !retiredIds.has(e.id)) },
 		]),
 	);
+	// The active (and any future) month is rebuilt from the scan, but what its previous generation recorded
+	// still happened: its occupants carry over, so a row that left the scan keeps vetoing its position.
+	for (const original of previousShards) {
+		if (original.month < current || !original.occupancy) continue;
+		const month = fresh.get(original.month) ?? blank(original);
+		const known = new Set((month.occupancy ?? []).map(occupantKey));
+		fresh.set(original.month, {
+			...month,
+			occupancy: [...(month.occupancy ?? []), ...original.occupancy.filter((o) => !known.has(occupantKey(o)))],
+		});
+	}
 	const rebased = rebasedEnds(
 		regenerated,
 		lineagedShards.filter((shard) => shard.month < current),
@@ -1993,7 +2215,7 @@ async function publishStats(
 		validateShard(shard, snapshot.manifest, month);
 		// Charge the canonical text first: one oversized shard is the same machine-budget failure.
 		const text = compactJson(shard);
-		const expandedBytes = chargeExpansion(Buffer.byteLength(text), remaining);
+		const expandedBytes = chargePublication(Buffer.byteLength(text), remaining, options.replaceHarnesses === true);
 		const bytes = gzipCanonical(text);
 		if (bytes.length > MAX_BYTES) throw new Error("Shard exceeds 128 MiB");
 		remaining -= expandedBytes;
@@ -2029,7 +2251,7 @@ async function publishStats(
 				publish(month, kept.shard);
 				continue;
 			}
-			remaining -= chargeExpansion(kept.expandedBytes, remaining);
+			remaining -= chargePublication(kept.expandedBytes, remaining, options.replaceHarnesses === true);
 			snapshot.manifest.shards.push(kept.ref);
 			publishedShards.push(kept.shard);
 		}
@@ -2096,11 +2318,11 @@ async function publishStats(
 }
 
 /**
- * Why `cleanRecovery` kept a frozen recovery file: the active manifest references it, it is gone, it is a
- * legacy `.json` shard, it does not authenticate as this machine's v3 shard, or the active snapshot lacks
- * some of its rows.
+ * Why `cleanRecovery` kept a frozen recovery file: the active manifest references it, it is gone, it does not
+ * authenticate as this machine's shard (a stray file in a retired format included), or the active snapshot
+ * lacks some of its rows.
  */
-export type KeptReason = "active" | "missing" | "legacy" | "unreadable" | "not covered" | "changed";
+export type KeptReason = "active" | "missing" | "unreadable" | "not covered" | "changed";
 /** What an explicit recovery cleanup did. */
 export interface CleanupResult {
 	machineId: string;
@@ -2137,6 +2359,10 @@ function coveredBy(active: readonly CompactShard[]): (shard: CompactShard) => bo
 			e.cost,
 		]);
 	const events = new Map(active.flatMap((s) => s.events.map((e) => [e.id, row(e)] as const)));
+	// An identified call the active snapshot holds under the same recorded identity but other counters is the
+	// export's own correction of it (`detectRevisions`): the frozen row is its superseded form.
+	const identity = (e: Omit<SnapshotEvent, "origin">): string => JSON.stringify([e.harness, e.sessionId, e.entryId]);
+	const corrected = new Set(active.flatMap((s) => s.events.filter((e) => e.entryId !== null).map(identity)));
 	const retired = new Map(active.flatMap((s) => (s.retired ?? []).map((e) => [e.id, JSON.stringify(e)] as const)));
 	// A frozen counted row the active snapshot has since retired is held there too, as a recorded replacement.
 	const retiredRows = new Map(active.flatMap((s) => (s.retired ?? []).map((e) => [e.id, row(e)] as const)));
@@ -2144,8 +2370,14 @@ function coveredBy(active: readonly CompactShard[]): (shard: CompactShard) => bo
 		active.flatMap((s) => s.sessions.map((x) => ({ path: x.id, startMs: x.startMs, endMs: x.endMs, child: x.child }))),
 	);
 	const quota = active.flatMap((s) => s.quota);
+	const occupants = new Set(active.flatMap((s) => (s.occupancy ?? []).map(occupantKey)));
 	return (shard) =>
-		shard.events.every((e) => (events.get(e.id) ?? retiredRows.get(e.id)) === row(e)) &&
+		(shard.occupancy ?? []).every((occupant) => occupants.has(occupantKey(occupant))) &&
+		shard.events.every(
+			(e) =>
+				(events.get(e.id) ?? retiredRows.get(e.id)) === row(e) ||
+				(e.entryId !== null && !events.has(e.id) && corrected.has(identity(e))),
+		) &&
 		// A retired row is kept like any other: only an identical retired row covers it.
 		(shard.retired ?? []).every((e) => retired.get(e.id) === JSON.stringify(e)) &&
 		shard.sessions.every((s) => {
@@ -2179,7 +2411,6 @@ async function keptReason(
 	file: string,
 	covered: (shard: CompactShard) => boolean,
 ): Promise<KeptReason | undefined> {
-	if (!file.endsWith(".json.gz")) return "legacy";
 	let shard: Shard;
 	try {
 		shard = await frozenShard(snapshotDir, manifest, file);
@@ -2224,7 +2455,6 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 		loaded === null ||
 		loaded === "unreadable" ||
 		"damaged" in loaded ||
-		loaded.manifest.version !== 3 ||
 		loaded.manifest.machineId !== identity.machineId
 			? undefined
 			: loaded;
@@ -2232,6 +2462,12 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 	return withExportLock(snapshotDir, async () => {
 		// Transient I/O reading the active snapshot (EIO, EMFILE, a denied shard) throws uncoded: retry it.
 		const loaded = await loadPrevious(snapshotDir);
+		if (loaded !== null && loaded !== "unreadable" && "damaged" in loaded && loaded.retiredVersion !== undefined)
+			throw refused(
+				"recovery-snapshot-unverified",
+				`the active manifest is retired snapshot format v${loaded.retiredVersion}, which this kit no longer reads ` +
+					"(an export refuses it with manifest-retired-format); only an export with --replace-harnesses replaces it",
+			);
 		// An ordinary export refuses these too (`manifest-missing`, `history-unreadable`), and its override would
 		// drop the history: only restoring the files or read access helps.
 		if (loaded === null || (loaded !== "unreadable" && "damaged" in loaded))
@@ -2449,43 +2685,46 @@ export async function readGlobal(dir: string): Promise<GlobalCache> {
 		const v = await jsonFile(globalPath(dir));
 		exact(v, ["version", "importedAt", "machines", "problems"]);
 		if (
-			!VERSIONS.includes(v.version as number) ||
+			v.version !== SNAPSHOT_VERSION ||
 			!count(v.importedAt) ||
 			!record(v.machines) ||
 			!Array.isArray(v.problems) ||
 			!v.problems.every((p) => typeof p === "string")
 		)
 			throw new Error("Invalid global cache");
+		// A machine cached in a retired format is dropped alone and reported; it must not cost every other machine.
+		const retired = Object.entries(v.machines)
+			.filter(([, m]) => record(m) && record(m.manifest) && (m.manifest.version === 1 || m.manifest.version === 2))
+			.map(([id]) => id);
 		for (const [id, machine] of Object.entries(v.machines)) {
-			exact(
-				machine,
-				record(machine) && record(machine.manifest) && machine.manifest.version === 3
-					? ["manifest", "shards", "wire"]
-					: ["manifest", "shards"],
-			);
+			if (retired.includes(id)) continue;
+			exact(machine, ["manifest", "shards", "wire"]);
 			const m = validateManifest(machine.manifest);
 			if (m.machineId !== id || !Array.isArray(machine.shards) || machine.shards.length !== m.shards.length)
 				throw new Error("Invalid cached machine");
 			const wire = machine.wire;
-			if (m.version === 3 && (!Array.isArray(wire) || wire.length !== m.shards.length))
-				throw new Error("Invalid cached wire bytes");
+			if (!Array.isArray(wire) || wire.length !== m.shards.length) throw new Error("Invalid cached wire bytes");
 			for (const [i, s] of machine.shards.entries()) {
 				// The length check above pairs every cached shard with its manifest reference.
 				const ref = nth(m.shards, i);
 				validateShard(s, m, ref.month);
-				if (m.version === 3) {
-					const encoded: unknown = (wire as unknown[])[i];
-					if (typeof encoded !== "string") throw new Error("Invalid cached wire bytes");
-					const bytes = Buffer.from(encoded, "base64");
-					if (bytes.toString("base64") !== encoded || bytes.length !== ref.bytes || digest(bytes) !== ref.sha256)
-						throw new Error("Cached shard digest mismatch");
-					if (JSON.stringify(decodeShard(bytes, m, ref.month)) !== JSON.stringify(s))
-						throw new Error("Cached shard projection mismatch");
-				} else if (digest(encodeShard(s as Shard)) !== ref.sha256) throw new Error("Cached shard digest mismatch");
+				const encoded: unknown = (wire as unknown[])[i];
+				if (typeof encoded !== "string") throw new Error("Invalid cached wire bytes");
+				const bytes = Buffer.from(encoded, "base64");
+				if (bytes.toString("base64") !== encoded || bytes.length !== ref.bytes || digest(bytes) !== ref.sha256)
+					throw new Error("Cached shard digest mismatch");
+				if (JSON.stringify(decodeShard(bytes, m, ref.month)) !== JSON.stringify(s))
+					throw new Error("Cached shard projection mismatch");
 			}
 			validateSnapshot(machine as unknown as MachineSnapshot);
 		}
-		return v as unknown as GlobalCache;
+		return {
+			...(v as unknown as GlobalCache),
+			machines: Object.fromEntries(
+				Object.entries(v.machines).filter(([id]) => !retired.includes(id)),
+			) as GlobalCache["machines"],
+			problems: [...v.problems, ...retired.map((id) => `Incomplete snapshot ${id}`)],
+		};
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "ENOENT") return empty;
 		return { ...empty, problems: ["Unreadable global cache"] };
@@ -2501,7 +2740,7 @@ export interface StaleHarness {
 }
 /** Harnesses of `manifest` whose last clean read lags its export by more than `STALE_AFTER_MS`. */
 export function staleHarnesses(manifest: Manifest): StaleHarness[] {
-	return Object.entries(manifest.lastGoodAt ?? {})
+	return Object.entries(manifest.lastGoodAt)
 		.filter(([, at]) => manifest.exportedAt - at > STALE_AFTER_MS)
 		.map(([harness, lastGoodAt]) => ({ machineId: manifest.machineId, harness: harness as Harness, lastGoodAt }));
 }
@@ -2546,7 +2785,7 @@ export async function importStats(
 				validateSnapshot({ manifest, shards });
 				const prior = machines[id];
 				if (prior && manifest.exportedAt < prior.manifest.exportedAt) throw new Error("Older machine snapshot");
-				machines[id] = { manifest, shards, ...(manifest.version === 3 ? { wire } : {}) };
+				machines[id] = { manifest, shards, wire };
 				imported++;
 			} catch {
 				problems.push(`Incomplete snapshot ${id}`);
@@ -2621,7 +2860,7 @@ export async function loadCombined(
 	}
 	const remoteStatus = (machine: MachineSnapshot): Partial<Record<Harness, HarnessStatus>> | undefined => {
 		const { manifest } = machine;
-		const events = machine.shards.flatMap((s) => s.events.map((e) => ({ harness: e.harness ?? "pi", ms: e.ms })));
+		const events = machine.shards.flatMap((s) => s.events.map((e) => ({ harness: e.harness, ms: e.ms })));
 		const last = lastEvents(events);
 		const stale = new Set(staleHarnesses(manifest).map((x) => x.harness));
 		const known = HARNESSES.filter((h) => manifest.lastGoodAt?.[h] !== undefined || last[h] !== undefined);
@@ -2639,7 +2878,7 @@ export async function loadCombined(
 		const events = machine.shards.flatMap((s) => s.events).sort((a, b) => a.ms - b.ms || codeUnits(a.id, b.id));
 		for (const e of events)
 			candidates.push({
-				harness: e.harness ?? "pi",
+				harness: e.harness,
 				session: e.sessionId,
 				entryId: e.entryId ?? undefined,
 				ms: e.ms,
@@ -2652,7 +2891,7 @@ export async function loadCombined(
 				cost: e.cost,
 			});
 		for (const s of machine.shards) {
-			quotaCandidates.push(...(s.quota ?? []));
+			quotaCandidates.push(...s.quota);
 			for (const session of s.sessions)
 				sessionCandidates.push({
 					path: session.id,

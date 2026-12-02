@@ -100,6 +100,12 @@ export interface Loaded {
 	errors: number;
 	/** Lines that are not a JSON object, across all files. All-NUL crash padding is skipped, not counted. */
 	badLines: number;
+	/**
+	 * Every legacy pi call a transcript held (each with its `origin`), before cross-session dedup and before
+	 * an ambiguous origin is dropped from `calls`. The exporter records their positions so a later export can
+	 * prove which rows ever occupied a transcript position, rows dedup discarded included.
+	 */
+	observed?: readonly Call[];
 }
 
 interface CacheDoc {
@@ -551,5 +557,6 @@ export function flatten(files: Record<string, FileStats>): Omit<Loaded, "errors"
 		sessionMetadata: [...metadata.values()],
 		sessions: [...metadata.values()].filter((s) => !s.child && owners.has(s.path)),
 		badLines,
+		observed: candidates.filter((c) => c.origin !== undefined),
 	};
 }

@@ -60,6 +60,7 @@ export interface LaunchHow {
 	inheritContext?: boolean;
 	isolation?: IsolationMode;
 	structuredOutput?: CompiledSchema;
+	requiredTools?: string[];
 }
 
 export interface ResolvedHow extends Omit<LaunchHow, "model"> {
