@@ -591,6 +591,9 @@ def git_results(mode: str, source: Path) -> list[dict[str, Any]]:
     return rows
 
 
+WHOLE_BASES = f"Mode: whole\nOriginal base: {'b' * 40}\nReview base: {'b' * 40}\n"
+
+
 def reviewer_template_report(axis: str, sha: str, *, inline_none: bool, no_spec: bool = False) -> str:
     """Render the packed `code-reviewer` skeleton the way a reviewer would, for the real parser.
 
@@ -608,7 +611,11 @@ def reviewer_template_report(axis: str, sha: str, *, inline_none: bool, no_spec:
     assert match, "code-reviewer.md lost its report skeleton"
     lines = match.group(1).splitlines()
     report = "\n".join(lines[: lines.index("Findings:") + 1])
-    report = report.replace("<Standards|Spec>", axis).replace("<full-40-character-sha>", sha)
+    report = (
+        report.replace("<Standards|Spec>", axis)
+        .replace("<mode>", "whole")
+        .replace("<full-git-object-id>", sha)
+    )
     checked = "- Exact diff -- git_diff -- ok"
     if no_spec and axis == "Spec":
         assert "`Checked:` / `- No spec available.`" in agent.read_text()
@@ -674,14 +681,14 @@ def test_shell_receipt_and_merge_boundary(tmp_path: Path, mode: str) -> None:
     sha = Replay().data["pr"]["head"]["sha"]
     for task, axis in (("standards-id", "Standards"), ("spec-id", "Spec")):
         reviewed = "0" * 40 if mode in ("stale-head", "incidental-sha") else sha
-        header = f"Axis: {axis}\nReviewed HEAD: {reviewed}\n"
+        header = f"Axis: {axis}\n{WHOLE_BASES}Reviewed HEAD: {reviewed}\n"
         if mode == "missing-head":
-            header = f"Axis: {axis}\n"
+            header = f"Axis: {axis}\n{WHOLE_BASES}"
         elif mode == "wrong-axis":
-            header = f"Axis: Spec\nReviewed HEAD: {sha}\n"
+            header = f"Axis: Spec\n{WHOLE_BASES}Reviewed HEAD: {sha}\n"
         elif mode == "conflicting-receipt":
             header += f"Reviewed HEAD: {'0' * 40}\n"
-        report = header + "Checked:\n- Exact diff\nFindings:\nNone."
+        report = header + "Checked:\n- Exact diff -- git_diff -- ok\nFindings:\nNone."
         if mode in TEMPLATE_MODES:
             inline_none, no_spec = TEMPLATE_MODES[mode]
             report = reviewer_template_report(axis, sha, inline_none=inline_none, no_spec=no_spec)
@@ -725,8 +732,9 @@ def test_shell_receipt_and_merge_boundary(tmp_path: Path, mode: str) -> None:
                         "content": [
                             {
                                 "type": "text",
-                                "text": f"Axis: {axis}\nReviewed HEAD: {'0' * 40}\n"
-                                "Checked:\n- Other HEAD\nFindings:\nNone.",
+                                "text": f"Axis: {axis}\nMode: whole\nOriginal base: {'b' * 40}\n"
+                                f"Review base: {'b' * 40}\nReviewed HEAD: {'0' * 40}\n"
+                                "Checked:\n- Other HEAD -- git_diff -- ok\nFindings:\nNone.",
                             }
                         ],
                     }
