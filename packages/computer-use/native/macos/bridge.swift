@@ -57,6 +57,64 @@ enum AXReadEvidence: Equatable {
 	case failed
 }
 
+/// Refind identity for a look node, or nil when its own fields were not all read or its role is empty (every read
+/// reported absence, e.g. a destroyed element): a blank snapshot would let a stale ref be refound onto any
+/// unrelated element whose reads also fail or are absent.
+func refindSnapshot(fields: LookOwnFields, rect: CGRect, normalize: (String) -> String) -> AXRefStore.Snapshot? {
+	guard fields.ownFieldsRead, !fields.role.isEmpty else { return nil }
+	return AXRefStore.Snapshot(
+		role: fields.role, identifier: fields.identifier,
+		label: normalize([fields.title, fields.description, fields.value].joined(separator: " ")), rect: rect)
+}
+
+/// Matchable fields read once for a look node. A failed `AXRole` or `AXSubrole` read leaves role and
+/// subrole empty (the TypeScript side treats an empty role as protected) and reads no text, since a secure
+/// field cannot be ruled out. A failed text read leaves that field empty. Either sets `ownFieldsRead = false`.
+/// The secure-field rule here duplicates `Bridge.isSecureTextElement` and the `axWaitFor` check (tracked in #1461).
+/// An absent subrole is ordinary: `.noValue` is authoritative absence, not a failed read.
+struct LookOwnFields {
+	let role: String
+	let subrole: String
+	let identifier: String
+	let title: String
+	let description: String
+	let value: String
+	let ownFieldsRead: Bool
+
+	init(read: (CFString) -> AXStringRead) {
+		let roleRead = read(kAXRoleAttribute as CFString)
+		let subroleRead = read(kAXSubroleAttribute as CFString)
+		if roleRead == .failed || subroleRead == .failed {
+			role = ""
+			subrole = ""
+			identifier = ""
+			title = ""
+			description = ""
+			value = ""
+			ownFieldsRead = false
+			return
+		}
+		var allRead = true
+		func text(_ read: AXStringRead) -> String {
+			switch read {
+			case .value(let string): return string
+			case .absent: return ""
+			case .failed:
+				allRead = false
+				return ""
+			}
+		}
+		role = text(roleRead)
+		subrole = text(subroleRead)
+		identifier = text(read("AXIdentifier" as CFString))
+		title = text(read(kAXTitleAttribute as CFString))
+		description = text(read(kAXDescriptionAttribute as CFString))
+		let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
+		value = secure ? "" : text(read(kAXValueAttribute as CFString))
+		ownFieldsRead = allRead
+	}
+}
+
 /// Classify an AX read status. Only success and the statuses stating that the attribute or element does
 /// not exist are evidence; a timeout (`cannotComplete`) or any other failure proves nothing.
 func axReadEvidence(_ status: AXError) -> AXReadEvidence {
@@ -1697,7 +1755,7 @@ final class LookNode {
 	var text: [[String: Any]]
 	var children: [LookNode]
 
-	init(element: AXUIElement?, ref: String, role: String, subrole: String, identifier: String, title: String, description: String, value: String, actions: [String], canPress: Bool, canFocus: Bool, canSetValue: Bool, canScroll: Bool, canIncrement: Bool, canDecrement: Bool, isTextInput: Bool, rect: CGRect, focused: Bool = false, offscreen: Bool = false, pictureOnly: Bool = false) {
+	init(element: AXUIElement?, ref: String, role: String, subrole: String, identifier: String, title: String, description: String, value: String, actions: [String], canPress: Bool, canFocus: Bool, canSetValue: Bool, canScroll: Bool, canIncrement: Bool, canDecrement: Bool, isTextInput: Bool, rect: CGRect, focused: Bool = false, offscreen: Bool = false, pictureOnly: Bool = false, ownFieldsRead: Bool = true) {
 		self.element = element
 		self.ref = ref
 		self.role = role
@@ -1718,7 +1776,7 @@ final class LookNode {
 		self.focused = focused
 		self.offscreen = offscreen
 		self.pictureOnly = pictureOnly
-		self.truncated = false
+		self.truncated = !ownFieldsRead
 		self.text = []
 		self.children = []
 	}
@@ -3163,32 +3221,24 @@ final class Bridge {
 
 	/// `owner` is the look whose lifetime bounds the element ref; nil for one-off element queries.
 	private func lookNode(element: AXUIElement, transform: (CGRect) -> CGRect, offscreen: Bool, owner: String? = nil) -> LookNode {
-		let role = stringAttribute(element, attribute: kAXRoleAttribute as CFString) ?? ""
-		let subrole = stringAttribute(element, attribute: kAXSubroleAttribute as CFString) ?? ""
+		let fields = LookOwnFields(read: { self.stringRead(element, attribute: $0) })
+		let role = fields.role
 		let actions = actionNames(element)
 		var valueSettable = DarwinBoolean(false)
 		let valueStatus = AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &valueSettable)
 		var focusedSettable = DarwinBoolean(false)
 		let focusedStatus = AXUIElementIsAttributeSettable(element, kAXFocusedAttribute as CFString, &focusedSettable)
 		let textRoles: Set<String> = ["AXTextField", "AXTextArea", "AXTextView", "AXSearchField", "AXComboBox", "AXEditableText", "AXSecureTextField"]
-		let title = stringAttribute(element, attribute: kAXTitleAttribute as CFString) ?? ""
-		let description = stringAttribute(element, attribute: kAXDescriptionAttribute as CFString) ?? ""
-		let value = displayValue(element, role: role, subrole: subrole)
 		let screenRect = frameForElement(element) ?? .zero
 		let node = LookNode(
 			element: element,
-			ref: refStore.storeElement(element, snapshot: AXRefStore.Snapshot(
-				role: role,
-				identifier: stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? "",
-				label: normalizedLabel([title, description, value].joined(separator: " ")),
-				rect: screenRect
-			), owner: owner),
+			ref: refStore.storeElement(element, snapshot: refindSnapshot(fields: fields, rect: screenRect, normalize: normalizedLabel), owner: owner),
 			role: role,
-			subrole: subrole,
-			identifier: stringAttribute(element, attribute: "AXIdentifier" as CFString) ?? "",
-			title: title,
-			description: description,
-			value: value,
+			subrole: fields.subrole,
+			identifier: fields.identifier,
+			title: fields.title,
+			description: fields.description,
+			value: fields.value,
 			actions: actions,
 			canPress: actions.contains(kAXPressAction as String),
 			canFocus: focusedStatus == .success && focusedSettable.boolValue,
@@ -3199,7 +3249,8 @@ final class Bridge {
 			isTextInput: textRoles.contains(role),
 			rect: transform(screenRect),
 			focused: boolAttribute(element, attribute: kAXFocusedAttribute as CFString) == true,
-			offscreen: offscreen
+			offscreen: offscreen,
+			ownFieldsRead: fields.ownFieldsRead
 		)
 		if node.canScroll {
 			let rows = axElementArray(element, attribute: kAXRowsAttribute as CFString)
@@ -5950,7 +6001,7 @@ An advertised AX action is a delivery capability, not proof of an application-le
 ## Common interpretation rules
 
 - An empty outline usually indicates missing Accessibility trust, an inaccessible target, or an app that exposes no useful AX hierarchy.
-- `truncated` means the bounded walk did not retrieve the complete descendant tree.
+- `truncated` means the bounded walk did not retrieve the complete descendant tree, or a node's own `AXRole`, `AXSubrole` or text attributes could not all be read (even when its children read as empty). A failed `AXRole` or `AXSubrole` read leaves the node's role and subrole empty and reads none of its text.
 - `pictureOnly` means the element came from visual evidence and cannot be targeted by AX ref.
 - A supported action describes what the element reports, not whether the app will honor it.
 - AX frames and Core Graphics windows are paired heuristically; low-confidence pairing must not be treated as exact identity.

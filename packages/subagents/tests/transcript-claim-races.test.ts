@@ -10,6 +10,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import {
 	claimTranscript,
 	openClaimed,
+	RETIRE_SUFFIX,
 	TAKEOVER_SUFFIX,
 	type TranscriptClaim,
 	WRITER_CLAIM_SUFFIX,
@@ -91,20 +92,56 @@ function losePublishes(path: string, times: number): void {
 	});
 }
 
-it("refuses a takeover when the stale claim changes before it is replaced", () => {
+it("refuses a stale-lock retirement when the lock changes before it is replaced", () => {
 	const { file, claimPath } = setup(true);
-	// Another process replaces the claim just before the reread under the lock.
+	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+	actual.writeFileSync(lockPath, holderBody(EXITED_PID));
+	// Another process replaces the stale lock just before the reread under the retire lock.
 	let opens = 0;
 	vi.mocked(fs.openSync).mockImplementation(((path: fs.PathLike, flags: fs.OpenMode) => {
-		if (path === claimPath && ++opens === 2) actual.writeFileSync(claimPath, holderBody(process.ppid));
+		if (path === lockPath && ++opens === 2) actual.writeFileSync(lockPath, holderBody(process.ppid));
 		return actual.openSync(path, flags);
 	}) as never);
 	expect(() => claimTranscript(file)).toThrow(
-		`child session's writer claim changed while it was being taken over; retry: ${file}`,
+		`another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`,
 	);
-	// The claim it judged stale is left for whoever replaced it, and the lock is gone.
-	expect(actual.readFileSync(claimPath, "utf8")).toContain(`"pid":${process.ppid}`);
-	expect(actual.existsSync(`${claimPath}.takeover`)).toBe(false);
+	// The live lock is untouched, and no retire lock is left behind.
+	expect(actual.readFileSync(lockPath, "utf8")).toContain(`"pid":${process.ppid}`);
+	expect(actual.readdirSync(join(file, "..")).some((name) => name.includes(RETIRE_SUFFIX))).toBe(false);
+});
+
+it("serializes a split rename during takeover against a concurrent fresh publisher (#1424)", () => {
+	const { dir, file, claimPath } = setup(true);
+	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+	// The taker's lock is live (this process): plain contention, named as any held claim.
+	const refusal = `child session is in use (writer claim held by pid ${process.pid} (this process)): ${file}`;
+	let splitObserved = false;
+	let rivalError: unknown;
+	// Simulate an NFSv3 silly-rename splitting `renameSync(staging, claimPath)`
+	// into an unlink (vacant `claimPath` gap) followed by link: a concurrent
+	// publisher attempting `claimTranscript` in that gap must hit `lockPath`
+	// and refuse rather than publishing into the gap.
+	vi.mocked(fs.renameSync).mockImplementation((from, to) => {
+		if (to === claimPath && !splitObserved) {
+			splitObserved = true;
+			actual.unlinkSync(claimPath);
+			expect(actual.existsSync(claimPath)).toBe(false);
+			expect(actual.existsSync(lockPath)).toBe(true);
+			try {
+				claimTranscript(file);
+			} catch (err) {
+				rivalError = err;
+			}
+		}
+		return actual.renameSync(from, to);
+	});
+	const claim = claimTranscript(file);
+	expect(splitObserved).toBe(true);
+	expect(rivalError).toBeInstanceOf(Error);
+	expect((rivalError as Error).message).toBe(refusal);
+	expect(JSON.parse(actual.readFileSync(claimPath, "utf8")).pid).toBe(process.pid);
+	expect(actual.readdirSync(dir).sort()).toEqual(["child.jsonl", "child.jsonl.writer"]);
+	claim.release();
 });
 
 it("lets the taker win against a fresh publisher that already passed the lock probe", () => {
@@ -153,15 +190,34 @@ it("keeps the stale claim and clears the lock and staging file when replacement 
 	claim.release();
 });
 
-it("refuses a takeover another process locks after the lock check", () => {
+it("refuses a takeover another process locks, and retries once when the lock vanishes", () => {
 	const { file, claimPath } = setup(true);
 	const lockPath = `${claimPath}.takeover`;
-	losePublishes(lockPath, 1);
+	// Lock held on both attempts -> refuses without touching the stale claim.
+	losePublishes(lockPath, 2);
 	expect(() => claimTranscript(file)).toThrow(
 		`another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`,
 	);
-	// The stale claim is the other taker's to replace.
 	expect(JSON.parse(actual.readFileSync(claimPath, "utf8")).pid).toBe(EXITED_PID);
+	// Lock disappears between the first EEXIST and readClaim -> retry acquires it and takes over.
+	losePublishes(lockPath, 1);
+	const claim = claimTranscript(file);
+	expect(JSON.parse(actual.readFileSync(claimPath, "utf8")).pid).toBe(process.pid);
+	claim.release();
+});
+
+it("refuses stale-lock retirement when another rescuer already holds the retire lock", () => {
+	const { file, claimPath } = setup(true);
+	const lockPath = `${claimPath}${TAKEOVER_SUFFIX}`;
+	actual.writeFileSync(lockPath, holderBody(EXITED_PID));
+	vi.mocked(fs.linkSync).mockImplementation((existing, target) => {
+		if (String(target).includes(`${TAKEOVER_SUFFIX}${RETIRE_SUFFIX}.`)) throw failure("EEXIST");
+		return actual.linkSync(existing, target);
+	});
+	expect(() => claimTranscript(file)).toThrow(
+		`another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`,
+	);
+	expect(JSON.parse(actual.readFileSync(lockPath, "utf8")).pid).toBe(EXITED_PID);
 });
 
 it("claims a transcript whose holder released it between the create and the read", () => {
@@ -253,38 +309,64 @@ it("passes a claim read error other than a missing file or a link through", () =
 	expect(() => claimTranscript(file)).toThrow(expect.objectContaining({ code: "EIO" }));
 });
 
-it("passes a takeover lock probe error through", () => {
-	const { file, claimPath } = setup(false);
+it("passes a takeover lock error and missing-transcript lstat error through", () => {
+	const { dir, file, claimPath } = setup(false);
+	const lockPath = `${claimPath}.takeover`;
+	actual.writeFileSync(lockPath, "{}");
 	vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike) => {
-		if (path === `${claimPath}.takeover`) throw failure("EACCES");
+		if (path === lockPath) throw failure("EACCES");
 		return actual.lstatSync(path);
 	}) as never);
 	expect(() => claimTranscript(file)).toThrow(expect.objectContaining({ code: "EACCES" }));
+	// When realpathSync sees ENOENT, `present(file)` rethrows non-ENOENT lstat errors.
+	const missing = join(dir, "missing.jsonl");
+	vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike) => {
+		if (path === missing) throw failure("EACCES");
+		return actual.lstatSync(path);
+	}) as never);
+	expect(() => claimTranscript(missing)).toThrow(expect.objectContaining({ code: "EACCES" }));
 });
 
-it("refuses a fresh claim when a takeover lock appears just before it is published", () => {
+it("refuses a fresh claim when a live or unreadable takeover lock is already held", () => {
 	const { file, claimPath } = setup(false);
 	const lockPath = `${claimPath}.takeover`;
-	const refusal = `another process is taking over this child session's stale writer claim, or one crashed doing so; remove ${lockPath} if none is: ${file}`;
-	// A taker locks and drops the stale claim after this process's lock probe, then crashes.
-	const lockBefore = (nth: number) => {
-		let publishes = 0;
-		vi.mocked(fs.linkSync).mockImplementation((existing, target) => {
-			if (target === claimPath && ++publishes === nth) actual.writeFileSync(lockPath, "{}");
-			if (target === claimPath && publishes < nth) throw failure("EEXIST");
-			return actual.linkSync(existing, target);
-		});
-	};
-	lockBefore(1);
-	expect(() => claimTranscript(file)).toThrow(refusal);
-	// Only the claim this process just published is dropped; the lock stays for whoever owns it.
+	actual.writeFileSync(lockPath, "{}");
+	expect(() => claimTranscript(file)).toThrow(
+		`child session is in use (unreadable writer claim; remove ${lockPath} once no pi process writes it): ${file}`,
+	);
 	expect(actual.existsSync(claimPath)).toBe(false);
 	expect(actual.existsSync(lockPath)).toBe(true);
-	// The same on the retry after a holder released between the create and the read.
-	actual.unlinkSync(lockPath);
-	lockBefore(2);
-	expect(() => claimTranscript(file)).toThrow(refusal);
+	// A live holder in the lock reads as any live holder does.
+	actual.writeFileSync(lockPath, holderBody(process.ppid));
+	expect(() => claimTranscript(file)).toThrow(
+		`child session is in use (writer claim held by pid ${process.ppid}): ${file}`,
+	);
 	expect(actual.existsSync(claimPath)).toBe(false);
+});
+
+it("refuses openClaimed when the transcript is swapped between lstat and open, and handles non-regular files", () => {
+	const { dir, file } = setup(false);
+	const swapped = join(dir, "swapped.jsonl");
+	actual.writeFileSync(swapped, "{}\n");
+	vi.mocked(fs.openSync).mockImplementation(((path: fs.PathLike, flags: fs.OpenMode) => {
+		if (path === file && actual.existsSync(swapped)) actual.renameSync(swapped, file);
+		return actual.openSync(path, flags);
+	}) as never);
+	const claims: TranscriptClaim[] = [];
+	expect(() => openClaimed(file, claims, () => "never")).toThrow(
+		`child session changed while it was being reopened: ${file}`,
+	);
+	for (const claim of claims.splice(0)) claim.release();
+	// Non-regular file at claim.file keeps its identity without opening a descriptor.
+	const realStats = actual.lstatSync(file);
+	vi.mocked(fs.openSync).mockImplementation(actual.openSync);
+	vi.mocked(fs.lstatSync).mockImplementation(((path: fs.PathLike) => {
+		if (path === file)
+			return Object.assign(Object.create(Object.getPrototypeOf(realStats)), realStats, { isFile: () => false });
+		return actual.lstatSync(path);
+	}) as never);
+	expect(openClaimed(file, claims, () => "non-regular")).toBe("non-regular");
+	for (const claim of claims.splice(0)) claim.release();
 });
 
 it("publishes in place on a volume without hard links, never leaving a partial claim of its own", () => {

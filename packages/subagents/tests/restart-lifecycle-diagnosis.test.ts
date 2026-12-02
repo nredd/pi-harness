@@ -1,12 +1,14 @@
 /** Restart-safe child recovery (#1086, #1115) and the synthetic #330 activation/stop/restart diagnosis. */
 import { execFileSync } from "node:child_process";
 import {
+	appendFileSync,
 	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	statSync,
 	symlinkSync,
 	unlinkSync,
@@ -1183,4 +1185,117 @@ it("#330: a fresh stopped child retains its output across a fresh parent activat
 	await fixture.record(next).promise;
 	expect(fixture.record(next).result).toBe("CONTINUED AFTER RESTART");
 	expect(child.state.callCount).toBe(2);
+});
+
+it("refuses in-process resume when another process modified a finished child's transcript (#1424)", {
+	timeout: 30_000,
+}, async () => {
+	fixture = new ScenarioSession({ rememberAgents: true, agentModels: { "general-purpose": "kid/child" } });
+	const child = fixture.physical("kid", "child", [answer("FIRST TURN"), answer("NEVER RUNS")]);
+	const parent = SessionManager.create(fixture.cwd, join(fixture.root, "parents"));
+	const host = await fixture.start({ harness: { sessionManager: parent } });
+	try {
+		host.setResponses([toolCalls(spawn("watermark probe")), answer("SPAWNED")]);
+		await host.session.prompt("spawn");
+		const first = fixture.record(agentId(outcomes(host, "Agent")[0]?.text));
+		await first.promise;
+		await host.session.waitForIdle();
+		const file = first.sessionFile;
+		if (!file) throw new Error("Missing child transcript");
+		// Another process takes over the finished child and appends to its transcript.
+		appendFileSync(file, `${JSON.stringify({ type: "custom", customType: "foreign", data: {} })}\n`);
+		host.setResponses([toolCalls(spawn("stale resume", { resume: first.id })), answer("CHECKED")]);
+		await host.session.prompt("resume");
+		await first.promise;
+		await host.session.waitForIdle();
+		expect(first.status).toBe("error");
+		expect(first.error).toContain("modified by another process since it last settled");
+		expect(child.state.callCount).toBe(1);
+	} finally {
+		host.cleanup();
+	}
+});
+
+it("refuses a legacy transcript lacking the writer-claim marker on restart (#1424)", {
+	timeout: 30_000,
+}, async () => {
+	fixture = new ScenarioSession({ rememberAgents: true, agentModels: { "general-purpose": "kid/child" } });
+	const child = fixture.physical("kid", "child", [answer("FIRST TURN"), answer("NEVER RUNS")]);
+	const parent = SessionManager.create(fixture.cwd, join(fixture.root, "parents"));
+	const parentFile = parent.getSessionFile();
+	let host = await fixture.start({ harness: { sessionManager: parent } });
+	try {
+		host.setResponses([toolCalls(spawn("legacy probe")), answer("SPAWNED")]);
+		await host.session.prompt("spawn");
+		const first = fixture.record(agentId(outcomes(host, "Agent")[0]?.text));
+		await first.promise;
+		await host.session.waitForIdle();
+		const file = first.sessionFile;
+		if (!file || !parentFile) throw new Error("Missing session path");
+		// Strip the line-2 writer-claim marker to simulate a pre-claim legacy transcript.
+		const lines = readFileSync(file, "utf8").split("\n");
+		writeFileSync(file, `${lines[0]}\n${lines.slice(2).join("\n")}`);
+		settle(file);
+		host.cleanup();
+		Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:manager"));
+		host = await fixture.start({ harness: { sessionManager: SessionManager.open(parentFile) } });
+		host.setResponses([toolCalls(spawn("resume legacy", { resume: first.id })), answer("CHECKED")]);
+		await host.session.prompt("resume");
+		const res = outcomes(host, "Agent").at(-1);
+		expect(res?.isError).toBe(true);
+		expect(res?.text).toContain("child session has no writer-claim ownership marker");
+		expect(child.state.callCount).toBe(1);
+	} finally {
+		host.cleanup();
+	}
+});
+
+it("retries validation on explicit reopen after a mispointed startup link is repaired without restart (#1424)", {
+	timeout: 30_000,
+}, async () => {
+	fixture = new ScenarioSession({ rememberAgents: true, agentModels: { "general-purpose": "kid/child" } });
+	const child = fixture.physical("kid", "child", [answer("ORIGINAL"), answer("REPAIRED RESUME")]);
+	const sessionDir = join(fixture.agentDir, "sessions");
+	const target = join(fixture.root, "real-sessions");
+	mkdirSync(target);
+	symlinkSync(target, sessionDir, "dir");
+	const parent = SessionManager.create(fixture.cwd, join(fixture.root, "parents"));
+	const parentFile = parent.getSessionFile();
+	let host = await fixture.start({ harness: { sessionManager: parent } });
+	try {
+		host.setResponses([toolCalls(spawn("repaired probe")), answer("SPAWNED")]);
+		await host.session.prompt("spawn");
+		const first = fixture.record(agentId(outcomes(host, "Agent")[0]?.text));
+		await first.promise;
+		await host.session.waitForIdle();
+		const file = first.sessionFile;
+		if (!file || !parentFile) throw new Error("Missing session path");
+		settle(file);
+		// Point the transcript's own path at a link to a valid copy, so startup
+		// refuses a transcript that no longer resolves to the one recorded.
+		const copy = join(dirname(file), "copy.jsonl");
+		renameSync(file, copy);
+		symlinkSync(copy, file);
+		host.cleanup();
+		Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:manager"));
+		host = await fixture.start({ harness: { sessionManager: SessionManager.open(parentFile) } });
+		// Still mispointed: explicit reopen retries validation and reports the current refusal.
+		host.setResponses([toolCalls(spawn("still broken", { resume: first.id })), answer("CHECKED")]);
+		await host.session.prompt("resume broken");
+		expect(outcomes(host, "Agent").at(-1)?.isError).toBe(true);
+		expect(outcomes(host, "Agent").at(-1)?.text).toContain("no longer resolves to its recorded transcript");
+		// Restore the transcript (without restarting Pi): explicit reopen now succeeds!
+		unlinkSync(file);
+		renameSync(copy, file);
+		host.setResponses([toolCalls(spawn("after repair", { resume: first.id })), answer("CHECKED")]);
+		await host.session.prompt("resume repaired");
+		const reopened = outcomes(host, "Agent").at(-1);
+		expect(reopened?.isError, reopened?.text).toBe(false);
+		const second = fixture.record(agentId(reopened?.text));
+		await second.promise;
+		expect(second.result).toBe("REPAIRED RESUME");
+		expect(child.state.callCount).toBe(2);
+	} finally {
+		host.cleanup();
+	}
 });

@@ -15,8 +15,11 @@ let env: NodeJS.ProcessEnv;
 const argv = ["123", sha, "standards", "spec"];
 const calls = vi.mocked(execFileSync);
 const tool = (args: object = {}) => ({ type: "toolCall", name: "git_diff", arguments: args });
+const base = "b".repeat(40);
+const header = (axis: string, head = sha, original = base, review = base) =>
+	`Axis: ${axis}\nMode: whole\nOriginal base: ${original}\nReview base: ${review}\nReviewed HEAD: ${head}\n`;
 const report = (axis: string, head = sha) =>
-	`Axis: ${axis}\nReviewed HEAD: ${head}\nChecked:\n- Exact diff\nFindings:\nNone.`;
+	`${header(axis, head)}Checked:\n- Exact diff -- git_diff -- ok\nFindings:\nNone.`;
 function transcript(axis: string, content: object[] = [tool({ base: "main...HEAD" })], final = report(axis)): string {
 	const path = join(root, "session", "tasks", `${axis.toLowerCase()}.output`);
 	writeFileSync(
@@ -57,6 +60,48 @@ afterEach(() => {
 });
 
 describe("merge boundary", () => {
+	const writeBoth = (std: string, spec: string) => {
+		transcript("Standards", [tool()], std);
+		transcript("Spec", [tool()], spec);
+	};
+	it("posts the original and review base in the receipt body", () => {
+		let body = "";
+		calls.mockImplementation((_exe, args) => {
+			if (args?.includes("headRefOid")) return sha;
+			if (args?.includes("--body-file")) body = readFileSync(String(args[args.length - 1]), "utf8");
+			return "ok";
+		});
+		expect(main(argv, env)).toBe(0);
+		expect(body).toContain(`original base \`${base}\``);
+		expect(body).toContain(`review base \`${base}\``);
+	});
+	it("refuses Standards and Spec reports bound to different original bases", () => {
+		const other = "c".repeat(40);
+		const checked = "Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.";
+		writeBoth(`${header("Standards")}${checked}`, `${header("Spec", sha, other, other)}${checked}`);
+		expect(main(argv, env)).toBe(1);
+		expect(calls).not.toHaveBeenCalled();
+	});
+	it("requires the recorded original base when supplied", () => {
+		expect(main(argv, { ...env, MERGE_PR_ORIGINAL_BASE: "c".repeat(40) })).toBe(1);
+		expect(main(argv, { ...env, MERGE_PR_ORIGINAL_BASE: "short" })).toBe(1);
+		expect(main(argv, { ...env, MERGE_PR_ORIGINAL_BASE: "c".repeat(64) })).toBe(1);
+		expect(calls).not.toHaveBeenCalled();
+		expect(main(argv, { ...env, MERGE_PR_ORIGINAL_BASE: base })).toBe(0);
+	});
+	it("accepts 64-hex ids end to end and refuses mixed widths", () => {
+		const wide = "e".repeat(64);
+		const wideBase = "f".repeat(64);
+		const checked = "Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.";
+		calls.mockImplementation((_exe, args) => (args?.includes("headRefOid") ? wide : "ok"));
+		writeBoth(
+			`${header("Standards", wide, wideBase, wideBase)}${checked}`,
+			`${header("Spec", wide, wideBase, wideBase)}${checked}`,
+		);
+		expect(main(["123", wide, "standards", "spec"], env)).toBe(0);
+		writeBoth(`${header("Standards", wide, base, base)}${checked}`, `${header("Spec", wide, base, base)}${checked}`);
+		expect(main(["123", wide, "standards", "spec"], env)).toBe(1);
+	});
 	it("posts receipt before pinned merge, cleans temporary body, includes history", () => {
 		const history = join(root, "history");
 		writeFileSync(history, "Local gate evidence");
@@ -179,11 +224,34 @@ describe("transcripts", () => {
 		report("Spec", "b".repeat(40)),
 		`${report("Spec")}\nAxis: Spec`,
 		`${report("Spec")}\nReviewed HEAD: ${sha}`,
-		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked: no\nFindings:\nNone.`,
-		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked:\n- diff\nFindings: None.`,
+		`${report("Spec")}\nMode: whole`,
+		`${report("Spec")}\nOriginal base: ${base}`,
+		`${report("Spec")}\nReview base: ${base}`,
+		`${header("Spec", sha, base, "d".repeat(64))}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		`${header("Spec")}Checked: no\nFindings:\nNone.`,
+		`${header("Spec")}Checked:\n- diff\nFindings: None.`,
+		`Axis: Spec\nReviewed HEAD: ${sha}\nChecked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		`${header("Spec", sha, base, "c".repeat(40))}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		`${header("Spec", "a".repeat(41))}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		`${header("Spec", sha, "B".repeat(40))}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		`Axis: Spec\nMode: corrective\nOriginal base: ${"b".repeat(40)}\nReview base: ${"c".repeat(40)}\nReviewed HEAD: ${sha}\nChecked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
 	])("refuses final report %j", (final) => {
 		transcript("Spec", [], final);
 		expect(() => receipt(root, "spec", "Spec", sha)).toThrow("final report");
+	});
+	it("accepts a whole-mode 3-SHA bundle report", () => {
+		const wholeReport = `${header("Spec")}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`;
+		transcript("Spec", [tool({ path: "/bundle/page-000000-000000.json" })], wholeReport);
+		expect(receipt(root, "spec", "Spec", sha).line).toContain("1 items checked; None.");
+	});
+	it("accepts 64-hex bases and HEAD when the HEAD matches", () => {
+		const wide = "c".repeat(64);
+		transcript(
+			"Spec",
+			[tool()],
+			`${header("Spec", wide, "d".repeat(64), "d".repeat(64))}Checked:\n- diff -- code:1 -- ok\nFindings:\nNone.`,
+		);
+		expect(receipt(root, "spec", "Spec", wide).line).toContain("1 items checked; None.");
 	});
 	it("requires actual tool reads", () => {
 		transcript("Spec", [], report("Spec"));
@@ -203,7 +271,7 @@ describe("transcripts", () => {
 			path,
 			`${readFileSync(path, "utf8")}\n{}\n${JSON.stringify({ message: { role: "user" } })}\n${JSON.stringify({ message: { role: "assistant" } })}`,
 		);
-		expect(receipt(root, "spec", "Spec", sha)).toContain(
+		expect(receipt(root, "spec", "Spec", sha).line).toContain(
 			"`git_diff fixture /xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx/`",
 		);
 	});

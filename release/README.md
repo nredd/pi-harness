@@ -73,12 +73,20 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
-  and `@nredd/pi-subagents` model-tier bindings. By default a check without its input
+  `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`
+  reference a tier, the selected npm or local subagents package manifest must be strict UTF-8 JSON
+  and resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
+  release line at revision 10 or later. Relative local paths resolve against the agent directory,
+  including names containing colons. Agent frontmatter alone does not trigger `tier-runtime`, and
+  malformed `modelTiers` are reported by `model-tiers` independently. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
   key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a
   zero-verification result (no schema, pin, npm lockfile, owned selection, integrity evidence,
-  `subagents.json` or tier) is a `fail`. `router-startup` stays conditional. An explicit
+  `subagents.json` or tier) is a `fail`. `tier-runtime` must verify a runtime when an effective
+  agent model references a tier; otherwise its skip is legal. Embedded NUL paths and
+  oversized JSON integers fail the affected check instead of producing the unexpected-error exit.
+  `router-startup` stays conditional. An explicit
   `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
   `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
   download, attestation or validation exception text (only the error class); unexpected errors
