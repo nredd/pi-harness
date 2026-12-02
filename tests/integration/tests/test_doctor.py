@@ -208,8 +208,11 @@ def test_tier_runtime_invalid_inputs_and_paths(tmp_path: Path) -> None:
     assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
     write_json(tmp_path / "subagents.json", {"agentModels": []})
     assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
-    overlay = write_json(tmp_path / "overlay.json", {"subagents": []})
-    assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "fail"
+    write_json(tmp_path / "subagents.json", {})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "skip"
+    overlay = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": []})
+    result = {item.name: item for item in run_doctor(tmp_path, overlay_path=overlay)}["tier-runtime"]
+    assert (result.status, result.reason) == ("fail", "invalid enterprise overlay")
 
 
 def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path) -> None:
@@ -526,6 +529,15 @@ def test_check_router_startup_branches(tmp_path: Path) -> None:
     )
 
 
+def test_model_tiers_rejects_non_object_overlay(tmp_path: Path) -> None:
+    """An invalid section fails even when the base configuration is valid."""
+    write_json(tmp_path / "subagents.json", {})
+    assert check_model_tiers(tmp_path, {}).status == "pass"
+    overlay = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": []})
+    result = check_model_tiers(tmp_path, {}, overlay)
+    assert (result.status, result.reason) == ("fail", "invalid enterprise overlay")
+
+
 def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None:
     """Cover subagents tiers, frontmatter refs, overlays, static warn, and every router profile check."""
     settings: dict[str, Any] = {"packages": ["npm:@nredd/pi-subscription-router@1.0.0"]}
@@ -559,10 +571,8 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     write_json(subagents_path, {"modelTiers": "bad"})
     assert check_model_tiers(tmp_path, settings).status == "fail"
 
-    # Overlay with non-dict `subagents` fails; a valid overlay merges (a missing one fails, see below).
+    # A valid overlay merges; a missing one fails (see below).
     write_json(subagents_path, {"modelTiers": {}, "agentModels": {"*": "@fast"}})
-    bad_overlay = write_json(tmp_path / "bad-overlay.json", {"subagents": []})
-    assert check_model_tiers(tmp_path, settings, bad_overlay).status == "fail"
     # Frontmatter `@tier` detection (plus non-frontmatter and non-`@` md files).
     (agents_dir / "plain.md").write_text("no frontmatter here\n", encoding="utf-8")
     (agents_dir / "literal.md").write_text("---\nmodel: anthropic/claude\n---\nbody\n", encoding="utf-8")

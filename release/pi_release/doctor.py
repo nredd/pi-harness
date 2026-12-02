@@ -81,6 +81,7 @@ TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
 MEMORY_PINS = "memory-pins"
+ENTERPRISE_MANIFEST = "enterprise-manifest"
 # pi-memory 0.4.2 in release/stacks/personal.json.
 MEMORY_TOOLS = frozenset({"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"})
 MANIFEST_MAX_BYTES = 1024 * 1024
@@ -621,7 +622,8 @@ def check_model_tiers(
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by
@@ -702,7 +704,8 @@ def check_tier_runtime(
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
 
     Returns:
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
@@ -843,10 +846,10 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
     try:
         manifest = enterprise_local.load(agent_dir)
     except enterprise_local.EnterpriseLocalError:
-        return CheckResult("enterprise-manifest", "fail", "invalid enterprise manifest")
+        return CheckResult(ENTERPRISE_MANIFEST, "fail", "invalid enterprise manifest")
     if manifest is None:
-        return CheckResult("enterprise-manifest", "skip", "no enterprise manifest present")
-    return CheckResult("enterprise-manifest", "pass", "enterprise manifest is valid", 1)
+        return CheckResult(ENTERPRISE_MANIFEST, "skip", "no enterprise manifest present")
+    return CheckResult(ENTERPRISE_MANIFEST, "pass", "enterprise manifest is valid", 1)
 
 
 def run_doctor(
@@ -864,7 +867,8 @@ def run_doctor(
         agent_dir (Path): Pi agent directory containing `settings.json`.
         pin_path (Path | None): optional stack pin file for owned-package integrity verification.
         schema_path (Path | None): optional `settings.schema.json` for settings key validation.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay section.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
@@ -946,7 +950,12 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     )
     parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
-    parser.add_argument("--overlay", type=Path, help="Optional local overlay JSON with a `subagents` section")
+    parser.add_argument(
+        "--overlay",
+        type=Path,
+        help="Optional local enterprise manifest (versioned, owner-only `enterprise.local.json` shape); "
+        "loaded through the shared validator",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
     parser.add_argument(
         "--strict",
