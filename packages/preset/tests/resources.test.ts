@@ -428,6 +428,9 @@ const missingDriveClauses = (policy: string): string[] => {
 		"native monitor": drive.includes("Start `monitor_start` (discover via `search_tools` if deferred)"),
 		"next PR loop": drive.includes("return to step 3 for the next unblocked PR"),
 		"whole list": drive.includes("every requested PR is merged"),
+		"continue ready lanes": drive.includes(
+			"otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked",
+		),
 		"no parent handoff": !/hand(?:s)? (?:the|it to the) parent/i.test(drive),
 		"parent driver": /PARENT driver[^\n]*never hands the merge to "the parent": it IS the parent/.test(policy),
 		"worker has no merge authority": /DELEGATED worker[^\n]*no merge authority/.test(policy),
@@ -712,6 +715,11 @@ test("get-it-merged parent drives the whole list; negative controls", () => {
 		["Start `monitor_start` (discover via `search_tools` if deferred)", "Start `monitor_start`", ["native monitor"]],
 		["return to step 3 for the next unblocked PR", "stop", ["next PR loop"]],
 		["every requested PR is merged", "one PR is merged", ["whole list"]],
+		[
+			"otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked",
+			"yield unfinished whenever one PR is blocked",
+			["continue ready lanes"],
+		],
 		[drive, `${drive}\n- Hand the parent the PR URL and stop.`, ["no parent handoff"]],
 		["it IS the parent", "it waits", ["parent driver"]],
 		["no merge authority", "merge authority", ["worker has no merge authority"]],
