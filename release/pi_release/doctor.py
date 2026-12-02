@@ -154,6 +154,36 @@ def _label(name: str) -> str:
     return ascii(name[:IDENTITY_DISPLAY_LIMIT])
 
 
+def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
+    """Validate an unattested bundle package path against its manifest and lockfile."""
+    if PACKAGE_SOURCE_SCHEME.match(source):
+        return None
+    path = Path(source).expanduser()
+    if not path.is_absolute():
+        path = agent_dir / path
+    path = path.absolute()
+    if path.parent.name != "@nredd" or path.parent.parent.name != "node_modules":
+        return None
+    name = f"@nredd/{path.name}"
+    root = path.parent.parent.parent
+    package = _read_package_manifest(path / "package.json")
+    bundle = _read_json_object(root / "manifest.json", "dev bundle manifest")
+    lock = _read_json_object(root / "package-lock.json", "dev bundle lockfile")
+    entries = lock.get("packages")
+    packages = bundle.get("packages")
+    version = package.get("version")
+    _require(package.get("name") == name, f"dev package name differs for {_label(name)}")
+    if not isinstance(version, str) or EXACT_VERSION.fullmatch(version) is None:
+        raise _Finding(f"dev package version invalid for {_label(name)}")
+    _require(isinstance(packages, dict) and name in packages, f"dev bundle missing {_label(name)}")
+    installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
+    _require(
+        isinstance(installed, dict) and installed.get("version") == version,
+        f"dev package version differs for {_label(name)}",
+    )
+    return _OwnedPin(name, version)
+
+
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
@@ -167,11 +197,22 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     packages = settings.get("packages")
     if not isinstance(packages, list):
         return False
-    registered = any(
-        (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
-    )
-    manifest = npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
-    return registered and manifest.is_file()
+    for pkg in packages:
+        source = entry_source(pkg)
+        if source is None:
+            continue
+        if (
+            source.startswith(ROUTER_PREFIX)
+            and (npm_root(agent_dir) / ROUTER_PACKAGE / "package.json").is_file()
+        ):
+            return True
+        try:
+            dev = _dev_package(agent_dir, source)
+            if dev is not None and dev.name == ROUTER_PACKAGE:
+                return True
+        except (_Finding, OSError, ValueError, RuntimeError):
+            continue
+    return False
 
 
 def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -> CheckResult:
@@ -245,25 +286,28 @@ def _verify_owned_entries(
     return unavailable
 
 
-def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
-    """Select every owned package entry as an exact `(name, version)` pin.
-
-    Ownership is fail-closed (`is_owned_source`): every spelling that mentions the owner marker
-    must be an exact-version npm pin; the failure names the identity as written (capped, escaped).
+def _owned_package_pins(agent_dir: Path, packages: list[Any]) -> tuple[list[_OwnedPin], int]:
+    """Select exact owned npm pins and count validated unattested dev package paths.
 
     Parameters:
+        agent_dir (Path): Pi agent directory used to resolve relative paths.
         packages (list[Any]): raw `packages` array from `settings.json`.
 
     Returns:
-        list[_OwnedPin]: exact pins of owned npm entries.
+        tuple[list[_OwnedPin], int]: npm pins and validated dev package count.
 
     Raises:
-        _Finding: an owned entry is not an exact-version npm pin.
+        _Finding: an owned entry is neither an exact npm pin nor a valid dev package.
     """
     pins: list[_OwnedPin] = []
+    dev_count = 0
     for entry in packages:
         source = entry_source(entry)
         if source is None or not is_owned_source(source):
+            continue
+        dev = _dev_package(agent_dir, source)
+        if dev is not None:
+            dev_count += 1
             continue
         match = NPM_PIN.fullmatch(source)
         if (
@@ -275,7 +319,7 @@ def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
                 f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
             )
         pins.append(_OwnedPin(match.group(1), match.group(2)))
-    return pins
+    return pins, dev_count
 
 
 def check_owned_integrity(
@@ -302,7 +346,10 @@ def check_owned_integrity(
         packages = settings.get("packages", [])
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected = _owned_package_pins(packages)
+        selected, dev_count = _owned_package_pins(agent_dir, packages)
+        if dev_count:
+            _require(not selected, "cannot mix dev packages with npm owned pins")
+            return CheckResult(OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)")
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
         if not selected:
@@ -326,18 +373,15 @@ def check_owned_integrity(
     except _Finding as exc:
         return CheckResult(OWNED_INTEGRITY, "fail", str(exc))
 
-    if unavailable > 0:
-        return CheckResult(
-            OWNED_INTEGRITY,
-            "warn",
-            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages",
-            len(selected) - unavailable,
-        )
     return CheckResult(
         OWNED_INTEGRITY,
-        "pass",
-        f"verified integrity of {len(selected)} owned packages",
-        len(selected),
+        "warn" if unavailable else "pass",
+        (
+            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages"
+            if unavailable
+            else f"verified integrity of {len(selected)} owned packages"
+        ),
+        len(selected) - unavailable,
     )
 
 

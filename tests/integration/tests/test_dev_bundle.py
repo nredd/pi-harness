@@ -395,7 +395,9 @@ def test_read_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: st
         stack.rename(moved)
         stack.symlink_to(moved)
     elif case == "digest":
-        stack.write_text(stack.read_text().replace('"quietStartup": true', '"quietStartup": false'))
+        original = stack.read_text()
+        assert '"quietStartup": "header"' in original
+        stack.write_text(original.replace('"quietStartup": "header"', '"quietStartup": false'))
     else:
         (output / "manifest.json").unlink()
         (output / "manifest.json").mkdir()

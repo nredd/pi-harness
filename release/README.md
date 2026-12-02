@@ -147,8 +147,10 @@ world-readable files fail closed.
 - `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
-  treated as owned and must be an exact semver npm pin (no range, tag or wildcard), otherwise
-  `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
+  treated as owned and must be an exact semver npm pin (no range, tag or wildcard), or a dev-bundle
+  package path whose manifest identity and version match the bundle manifest and lockfile. Dev paths
+  are unattested and return `warn`, not verified integrity; mixing dev and npm owned sources fails.
+  Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`

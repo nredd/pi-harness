@@ -928,6 +928,55 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     assert check_model_tiers(agent, {}, other).verified == 1
 
 
+def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> None:
+    """Unattested paths validate both the package identity and the bundle lock version."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    manifest = package / "package.json"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    write_json(root / "manifest.json", {"packages": {name: {}}})
+    lock = root / "package-lock.json"
+    write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    settings = {"packages": [str(package)]}
+    assert check_owned_integrity(tmp_path, settings, None).status == "warn"
+    write_json(manifest, {"name": "@nredd/other", "version": "1.0.0"})
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    write_json(manifest, {"name": name, "version": "2.0.0"})
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    write_json(manifest, {"name": name, "version": "latest"})
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    lock.unlink()
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+
+
+def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
+    """Router paths require a matching dev package and malformed candidates fail closed."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    manifest = package / "package.json"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    bundle = root / "manifest.json"
+    lock = root / "package-lock.json"
+    write_json(bundle, {"packages": {name: {}}})
+    write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    source = str(package.relative_to(tmp_path))
+    assert doctor._router_installed(tmp_path, {"packages": [None, "npm:other@1.0.0", source]})
+    assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]})
+    mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
+    assert check_owned_integrity(tmp_path, mixed, None).status == "fail"
+    write_json(bundle, {"packages": {}})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
+    assert not doctor._router_installed(tmp_path, {"packages": [source]})
+    write_json(bundle, {"packages": {name: {}}})
+    write_json(lock, {"packages": []})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
+    write_json(manifest, {"name": name})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None).status == "fail"
+
+
 OWNED_SPELLINGS: list[Any] = [
     "npm:@nredd/pi-preset",
     {"source": "npm:@nredd/pi-preset"},
