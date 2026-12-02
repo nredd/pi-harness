@@ -41,10 +41,10 @@ export interface Manifest {
 	bundleDependencies?: unknown;
 	pi: {
 		extensions: string[];
+		prompts: string[];
 		skills: string[];
 		themes: string[];
 		subagents: { agents: string[] };
-		prompts?: unknown;
 	};
 	piPreset: { externalResources: { skills: ExternalSkill[]; extensions: ExternalExtension[] } };
 }
@@ -78,6 +78,6 @@ export function resourceFiles(): string[] {
 		"NOTICE.md",
 		"README.md",
 		"package.json",
-		...["agents", "src", "licenses", "settings", "skills", "themes"].flatMap(walk),
+		...["agents", "prompts", "src", "licenses", "settings", "skills", "themes"].flatMap(walk),
 	].sort();
 }

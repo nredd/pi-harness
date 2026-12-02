@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { AgentManager, EvictedNote } from "../agent-manager.ts";
 import { normalizeMaxTurns, resolveEffectiveMaxTurns, resolveRunTurnCap } from "../agent-runner.ts";
-import { getAgentConfig, resolveSpawnType } from "../agent-types.ts";
+import { getAgentConfig, getConfig, resolveSpawnType } from "../agent-types.ts";
 import type { Clock } from "../clock.ts";
 import { errorMessage } from "../error-message.ts";
 import { SUBAGENT_CREATED_EVENT } from "../events.ts";
@@ -14,6 +14,7 @@ import {
 	ensureOutputFile,
 	streamToOutputFile,
 } from "../output-file.ts";
+import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "../required-tools.ts";
 import type { checkSavedChild } from "../saved-child-session.ts";
 import { heldClaimRefusal } from "../transcript-claim.ts";
 import type { AgentRecord, AgentTombstone, JoinMode } from "../types.ts";
@@ -96,6 +97,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		reloadCustomAgents();
 		const dispatch = resolveSpawnType(type);
 		if (!dispatch.ok) throw new Error(dispatch.message);
+		const requiredTools = normalizeRequiredTools(options?.requiredTools);
+		const toolRefusal = validateStaticChildTools({
+			type: dispatch.type,
+			agentConfig: getAgentConfig(dispatch.type),
+			fallbackConfig: getConfig(dispatch.type),
+			isolated: options?.isolated,
+			requiredTools,
+			hasStructuredOutput: options?.structuredOutput !== undefined,
+		});
+		if (toolRefusal !== undefined) throw new Error(toolRefusal);
 		// Every programmatic spawn lands here — cross-extension RPC, both `@handle`
 		// mention paths, and the `Symbol.for("pi-subagents:manager")` registry — and
 		// none came through the Agent tool, which is where the UI activity tracker is
@@ -120,7 +131,12 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		);
 		// Repaints are left to the manager's `onStart` callback, which already starts
 		// the widget/fleet timers for agents that enter this way.
-		const id = manager.spawn(piRef, ctxRef, dispatch.type, prompt, { ...options, maxTurns, ...callbacks });
+		const id = manager.spawn(piRef, ctxRef, dispatch.type, prompt, {
+			...options,
+			requiredTools,
+			maxTurns,
+			...callbacks,
+		});
 		agentActivity.set(id, state);
 		return id;
 	};
@@ -180,7 +196,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		entry: AgentTombstone,
 		prompt: string,
-		opts: { maxTurns?: number } = {},
+		opts: { maxTurns?: number; requiredTools?: string[] } = {},
 	): Promise<{ ok: true; id: string } | { ok: false; failure: ReopenFailure }> {
 		const saved = manager.getEvictedNote(entry.id);
 		let verifyResumeFile: (() => string | undefined) | undefined;
@@ -241,6 +257,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			id = spawnResolved(pi, ctx, dispatch.type, prompt, {
 				description: entry.description,
 				maxTurns: opts.maxTurns,
+				requiredTools: opts.requiredTools,
 				reclaim: { handle: entry.handle, alias: entry.alias },
 				previousId: entry.id,
 				resumeSessionFile: entry.sessionFile,
@@ -286,8 +303,16 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		ctx: ExtensionContext,
 		existing: AgentRecord,
 		prompt: string,
-		opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string },
+		opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; requiredTools?: string[] },
 	): Promise<AgentRecord | undefined> {
+		// Before any record state changes (see the Agent tool and `resumeAgent` for the other two layers).
+		const resumeToolRefusal = validateResumeTools({
+			type: existing.type,
+			agentConfig: getAgentConfig(existing.type),
+			session: existing.session!,
+			requiredTools: opts.requiredTools,
+		});
+		if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 		const id = existing.id;
 		const priorSettleSeq = existing.settleSeq;
 		const resumeSeq = manager.nextSequence();
@@ -335,6 +360,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		const record = await manager.resume(id, prompt, undefined, {
 			isBackground: true,
 			maxTurns: opts.maxTurns,
+			requiredTools: opts.requiredTools,
 			onTurnEnd: bgCallbacks.onTurnEnd,
 			onTextDelta: bgCallbacks.onTextDelta,
 			onModelCall: bgCallbacks.onModelCall,

@@ -13,6 +13,7 @@ import {
 	FUTURE_WRITE_WAIT_CAP_SECONDS,
 	RECENT_CHILD_WRITE_SECONDS,
 	sameSavedChild,
+	WRITER_CLAIM_MARKER_TYPE,
 } from "../src/saved-child-session.ts";
 
 /** A check long after every write in these tests, so none is recent. */
@@ -181,6 +182,8 @@ describe("saved child transcript identity", () => {
 });
 
 describe("saved child validation", () => {
+	const CLAIM_MARKER = `${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`;
+
 	function child(header: Record<string, unknown> = {}) {
 		const root = makeTestTempDir("saved-child-", onTestFinished);
 		const parentFile = join(root, "parent.jsonl");
@@ -188,7 +191,10 @@ describe("saved child validation", () => {
 		const file = join(directory, "child.jsonl");
 		mkdirSync(directory);
 		writeFileSync(parentFile, "");
-		writeFileSync(file, `${JSON.stringify({ type: "session", parentSession: parentFile, ...header })}\n`);
+		writeFileSync(
+			file,
+			`${JSON.stringify({ type: "session", parentSession: parentFile, ...header })}\n${CLAIM_MARKER}`,
+		);
 		return { root, parentFile, directory, file };
 	}
 
@@ -285,7 +291,7 @@ describe("saved child validation", () => {
 		const moved = join(root, "moved");
 		mkdirSync(moved);
 		const later = join(moved, "later.jsonl");
-		writeFileSync(later, `${JSON.stringify({ type: "session", parentSession: parentFile })}\n`);
+		writeFileSync(later, `${JSON.stringify({ type: "session", parentSession: parentFile })}\n${CLAIM_MARKER}`);
 		symlinkSync(moved, link, "dir");
 		expect(checkSavedChild({ ...options, file: later })).toEqual({ file: realpathSync(later) });
 		const missing = join(directory, "missing");
@@ -294,5 +300,32 @@ describe("saved child validation", () => {
 		// A failure is cached too: a missing directory costs one lookup per startup, not one per row.
 		expect(() => canonical(missing)).toThrow();
 		expect(canonicalPaths()(missing)).toBe(realpathSync(missing));
+	});
+
+	it("refuses legacy or unclaimed transcripts lacking the writer-claim ownership marker", () => {
+		const { directory, parentFile, file } = child();
+		const options = { file, directories: [directory], parentFile, status: "completed", now: CHECKED_LATER } as const;
+		const header = `${JSON.stringify({ type: "session", parentSession: parentFile })}\n`;
+		const legacyRefusal = {
+			refusal: `child session has no writer-claim ownership marker (legacy or unclaimed transcript): ${file}`,
+		};
+		// Missing line 2 (legacy transcript with only header or normal message on line 2).
+		for (const line2 of [
+			"",
+			`${JSON.stringify({ type: "message", message: { role: "user" } })}\n`,
+			`${JSON.stringify({ type: "custom", customType: "other", data: { version: 1 } })}\n`,
+			`${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 2 } })}\n`,
+			"not-json\n",
+			"x".repeat(70_000),
+		]) {
+			writeFileSync(file, `${header}${line2}`);
+			expect(checkSavedChild(options)).toEqual(legacyRefusal);
+		}
+		// Valid marker after a multi-chunk header still succeeds.
+		writeFileSync(
+			file,
+			`${JSON.stringify({ type: "session", parentSession: parentFile, pad: "a".repeat(5_000) })}\n${CLAIM_MARKER}`,
+		);
+		expect(checkSavedChild(options)).toEqual({ file: realpathSync(file) });
 	});
 });

@@ -43,6 +43,7 @@ export type RefusalRetryPolicy = "never-until-changed" | "after-time";
 export const EXPORT_REFUSAL_HINTS: Readonly<Record<ExportRefusalCode, string>> = {
 	"history-unreadable": "published history or its manifest is unreadable",
 	"history-over-budget": "published history exceeds the exporter budget",
+	"manifest-retired-format": "the published manifest uses a retired format",
 	"manifest-missing": "the published outbox manifest is missing",
 	"harness-set-narrowed": "the selected harness set omits published history",
 	"harness-set-unknown": "the published harness set is unknown",

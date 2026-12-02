@@ -150,6 +150,9 @@ process.exitCode = ${status};
 
 describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 	it("classifies refusal retry policy and validates refusal trailers strictly", () => {
+		expect(parseRefusalTrailer('pi-stats-refusal: {"code":"manifest-retired-format"}', 1)).toBe(
+			"manifest-retired-format",
+		);
 		expect(refusalRetryPolicy("watermark-ahead")).toBe("after-time");
 		for (const code of Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]) {
 			const expected = code === "watermark-ahead" ? "after-time" : "never-until-changed";

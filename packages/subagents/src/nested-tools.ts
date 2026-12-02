@@ -14,12 +14,18 @@ import {
 	buildAgentRegistry,
 	getAgentConfigIn,
 	getAvailableTypesIn,
+	getConfig,
 	resolveEnabledTypeIn,
 	resolveTypeIn,
 } from "./agent-types.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import { errorMessage } from "./error-message.ts";
-import { isolationParam, resolveAgentInvocationConfig, resolveTurnCap } from "./invocation-config.ts";
+import {
+	isolationParam,
+	requiredToolsParam,
+	resolveAgentInvocationConfig,
+	resolveTurnCap,
+} from "./invocation-config.ts";
 import {
 	type ModelSelection,
 	modelIdentityNote,
@@ -33,6 +39,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
+import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, ThinkingLevel } from "./types.ts";
 import { addUsage } from "./usage.ts";
@@ -87,6 +94,7 @@ interface NestedSpawnOptions {
 	modelSelection?: ModelSelection;
 	maxTurns?: number;
 	isolated?: boolean;
+	requiredTools?: string[];
 	inheritContext?: boolean;
 	thinkingLevel?: ThinkingLevel;
 	isBackground?: boolean;
@@ -122,7 +130,7 @@ export interface NestedAgentManager extends RefManager {
 		id: string,
 		prompt: string,
 		signal?: AbortSignal,
-		options?: { maxTurns?: number },
+		options?: { maxTurns?: number; requiredTools?: string[] },
 	): Promise<AgentRecord | undefined>;
 	/** Stop a running or queued agent; false when it was neither. */
 	abort(id: string, by?: AgentRecord["stoppedBy"]): boolean;
@@ -280,6 +288,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			isolated: Type.Optional(Type.Boolean()),
 			inherit_context: Type.Optional(Type.Boolean()),
 			...isolationParam(isWorktreeIsolationEnabled()),
+			...requiredToolsParam,
 		}),
 		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
 			if (params.run_in_background === true) return textResult(NESTED_BACKGROUND_ERROR, true);
@@ -299,13 +308,20 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				}
 				if (ref.resume.mode === "none") return textResult(`Failed to resume nested agent "${params.resume}".`, true);
 				const existing = ref.record;
+				const resumeConfig = getAgentConfigIn(loadRegistry(), existing.type);
+				const requiredTools = normalizeRequiredTools(params.required_tools);
+				const resumeToolRefusal = validateResumeTools({
+					type: existing.type,
+					agentConfig: resumeConfig,
+					session: existing.session!,
+					requiredTools,
+				});
+				if (resumeToolRefusal !== undefined) return textResult(resumeToolRefusal, true);
 				// The lower of the request (else the limit the child was spawned with)
 				// and the definition cap, as on the top-level resume path.
 				const resumed = await context.manager.resume(existing.id, params.prompt, signal, {
-					maxTurns: resolveTurnCap(
-						params.max_turns ?? existing.invocation?.maxTurns,
-						getAgentConfigIn(loadRegistry(), existing.type)?.maxTurns,
-					),
+					maxTurns: resolveTurnCap(params.max_turns ?? existing.invocation?.maxTurns, resumeConfig?.maxTurns),
+					requiredTools,
 				});
 				return resumed
 					? textResult(formatRecord(resumed, "inline"), resumed.status === "error")
@@ -354,6 +370,15 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				worktreeAllowed: isWorktreeIsolationEnabled(),
 				defaultRunInBackground: false,
 			});
+			const requiredTools = normalizeRequiredTools(params.required_tools);
+			const staticToolRefusal = validateStaticChildTools({
+				type: resolvedType,
+				agentConfig: config,
+				fallbackConfig: getConfig(resolvedType),
+				isolated: invocation.isolated,
+				requiredTools,
+			});
+			if (staticToolRefusal !== undefined) return textResult(staticToolRefusal, true);
 			const selection = selectModel({
 				homeDir: context.homeDir,
 				agentType: resolvedType,
@@ -378,6 +403,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				modelSelection: selection,
 				maxTurns: invocation.maxTurns,
 				isolated: invocation.isolated,
+				requiredTools,
 				inheritContext: invocation.inheritContext,
 				thinkingLevel: invocation.thinking,
 				isolation: invocation.isolation,

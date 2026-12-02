@@ -204,6 +204,36 @@ describe("messaging a finished agent", () => {
 		expect(uiCtx.ui.notify).toHaveBeenCalledWith("Resuming @explore", "info");
 	});
 
+	it("notifies instead of throwing when the live resume is refused (typo in the definition's tools)", async () => {
+		hermetic = hermeticDir({
+			settings: { outputTranscript: false },
+			agentFiles: { scout: "---\ndescription: scouts\n---\nbody" },
+		});
+		const b = bootPi();
+		subagentsExtension(b.pi);
+		booted = b.lifecycle;
+		await startSession(b.lifecycle, true); // project agents load at session_start
+		finishedRun(fakeSession());
+		vi.mocked(resumeAgent).mockResolvedValue({ text: "second answer", failure: undefined } as any);
+		await spawnBackground(b.tools, "scout");
+		await flush();
+		writeFileSync(join(process.cwd(), ".pi", "agents", "scout.md"), "---\ndescription: scouts\ntools: reed\n---\nbody");
+		await startSession(b.lifecycle, true); // reload definitions
+
+		const uiCtx = ctx();
+		const result = await b.lifecycle.get("input")!(
+			{ type: "input", text: "@scout anything else?", source: "interactive" },
+			uiCtx,
+		);
+
+		expect(result).toEqual({ action: "handled" });
+		expect(resumeAgent).not.toHaveBeenCalled();
+		expect(uiCtx.ui.notify).toHaveBeenCalledWith(
+			expect.stringContaining('Could not resume @scout: Refused to resume agent "scout"'),
+			"warning",
+		);
+	});
+
 	it("honours the agent's output_transcript: false when resuming", async () => {
 		// The frontmatter flag overrides the project default (README, Persistent
 		// settings), and record.outputFile is the sole gate every downstream

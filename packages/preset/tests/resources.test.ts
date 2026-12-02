@@ -16,16 +16,19 @@ const AGENTS = [
 	"critic",
 	"debugger",
 	"general-purpose",
+	"orchestrator",
 	"principal-investigator",
 	"researcher",
 	"verifier",
 ];
+const PROMPTS = ["orchestrator"];
 const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue"];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 const AGENT_KEYS = new Set([
 	"name",
 	"description",
 	"tools",
+	"isolated",
 	"extensions",
 	"exclude_extensions",
 	"disallowed_tools",
@@ -59,7 +62,7 @@ function must<T>(value: T | undefined): T {
 }
 const external = () => manifest().piPreset.externalResources;
 
-test("exactly the eight agents ship, each a well-formed definition", () => {
+test("exactly the nine agents ship, each a well-formed definition", () => {
 	assert.deepEqual(
 		walk("agents").map((p) => p.replace(/^agents\/|\.md$/g, "")),
 		AGENTS,
@@ -278,10 +281,17 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the four owned skills ship with valid SKILL.md files and the sweep guard", () => {
+test("the four owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
-		[...SKILLS.map((s) => `${s}/SKILL.md`), "ship-issue/sweep_guard.py"],
+		[
+			"code-review/SKILL.md",
+			"code-review/evidence.mjs",
+			"coding-like-redd/SKILL.md",
+			"get-it-merged/SKILL.md",
+			"ship-issue/SKILL.md",
+			"ship-issue/sweep_guard.py",
+		],
 	);
 	for (const skill of SKILLS) {
 		const { frontmatter, body } = frontmatterOf(`skills/${skill}/SKILL.md`);
@@ -291,6 +301,23 @@ test("the four owned skills ship with valid SKILL.md files and the sweep guard",
 		const description = String(frontmatter.description ?? "");
 		assert.ok(description.length > 0 && description.length <= 1024, `${skill}: description length`);
 		assert.ok(body.trim().length > 0);
+	}
+});
+
+test("shipped prompts are well-formed and carry no model or role references", () => {
+	assert.deepEqual(
+		walk("prompts").map((p) => p.replace(/^prompts\/|\.md$/g, "")),
+		PROMPTS,
+	);
+	for (const prompt of PROMPTS) {
+		const rel = `prompts/${prompt}.md`;
+		const { frontmatter, body } = frontmatterOf(rel);
+		assert.ok(String(frontmatter.description ?? "").length > 0, `${prompt}: description`);
+		assert.ok(body.trim().length > 0, `${prompt}: body`);
+		const text = readText(rel);
+		assert.ok(!/^model\s*:/m.test(text), `${rel}: model: key`);
+		assert.ok(!/\brole\s*:/i.test(text), `${rel}: role: reference`);
+		assert.deepEqual(modelLeaks(text), [], rel);
 	}
 });
 
@@ -417,12 +444,150 @@ test("shipping skills pin every merge to the head, never bypass protection, and 
 	assertNoForcedModel('model: "@frontier"');
 });
 
-test("code-reviewer ships the receipt skeleton the parser accepts, including the no-spec branch", () => {
+test("code-reviewer ships the portable-evidence 3-SHA receipt skeleton, including the no-spec branch", () => {
 	const reviewer = readText("agents/code-reviewer.md");
-	assert.match(reviewer, /^Axis: <Standards\|Spec>\nReviewed HEAD: <full-40-character-sha>\nChecked:\n- /m);
+	assert.match(
+		reviewer,
+		/^Axis: <Standards\|Spec>\nMode: <mode>\nOriginal base: <full-git-object-id>\nReview base: <full-git-object-id>\nReviewed HEAD: <full-git-object-id>\nChecked:\n- /m,
+	);
 	assert.match(reviewer, /\nFindings:\n\[hard\|judgement\]/);
 	assert.doesNotMatch(reviewer, /^Findings: \S/m);
 	assert.match(reviewer, /`Checked:` \/ `- No spec available\.`/);
+	const { frontmatter } = frontmatterOf("agents/code-reviewer.md");
+	assert.deepEqual(list(frontmatter.tools), ["read"]);
+	assert.equal(frontmatter.isolated, true);
+	assert.equal(frontmatter.extensions, false);
+	assert.equal(frontmatter.skills, false);
+});
+
+test("critic ships the portable-evidence 3-SHA round binding", () => {
+	const critic = readText("agents/critic.md");
+	assert.ok(critic.includes("portable-evidence read ledger"));
+	assert.ok(critic.includes("first non-empty line"));
+	assert.ok(critic.includes("manifest.json"));
+	assert.ok(critic.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
+});
+
+test("orchestrator is an isolated read-only coordinator with a matching prompt and no dotfiles-local paths", () => {
+	const { frontmatter } = frontmatterOf("agents/orchestrator.md");
+	assert.deepEqual(list(frontmatter.tools), ["read", "grep", "find", "ls"]);
+	assert.equal(frontmatter.isolated, true);
+	assert.equal(frontmatter.prompt_mode, "replace");
+	const { body: agentBody } = frontmatterOf("agents/orchestrator.md");
+	const { body: promptBody } = frontmatterOf("prompts/orchestrator.md");
+	// The main session only sees the expanded prompt, never the agent body: carry the loop verbatim (single source: the agent)
+	const expanded = promptBody.replaceAll("$ARGUMENTS", "SCOPE-MARKER");
+	assert.ok(expanded.includes("SCOPE-MARKER"));
+	assert.ok(expanded.includes(agentBody.trim()), "prompt must embed the agent body verbatim");
+	for (const phrase of [
+		"repo or user `AGENTS.md` shipping contract, if any",
+		"one tracker writer",
+		"serialize heavy gates",
+		"never merge past a blocker",
+		"escalate after two failed corrective batches",
+	]) {
+		assert.ok(agentBody.includes(phrase), `orchestrator fallback missing: ${phrase}`);
+	}
+	for (const phrase of ["Main session loop:", "1. **Reconcile before dispatch.**", "7. **Refill on every event.**"]) {
+		assert.ok(expanded.includes(phrase), `expanded prompt missing: ${phrase}`);
+	}
+	assert.ok(!promptBody.includes("Follow the packaged"), "prompt must not defer to an unreadable agent file");
+	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md", "skills/code-review/SKILL.md"]) {
+		const text = readText(rel);
+		assert.ok(!text.includes("~/.pi/agent/"), `${rel}: hardcoded ~/.pi/agent/ path`);
+		assert.ok(!text.includes("~/.agents/"), `${rel}: hardcoded ~/.agents/ path`);
+	}
+	const reviewSkill = readText("skills/code-review/SKILL.md");
+	for (const cmd of ["evidence.mjs prepare", "evidence.mjs verify", "evidence.mjs reconcile", "evidence.mjs cleanup"]) {
+		assert.ok(reviewSkill.includes(cmd), `code-review skill missing ${cmd}`);
+	}
+});
+
+test("the original-base rule is pinned across code-review, get-it-merged and ship-issue", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	for (const phrase of [
+		"export GIT_NO_REPLACE_OBJECTS=1",
+		"GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>",
+		"the merge-base recorded before its first shipping review round",
+		"never overwritten",
+		"Accept a caller-supplied base only if it equals the record",
+		"never recompute",
+	]) {
+		assert.ok(review.includes(phrase), `code-review missing: ${phrase}`);
+	}
+	assert.ok(!review.includes("run `git merge-base <pr-base> HEAD` once"), "pre-#230 base rule is back");
+	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
+		assert.match(
+			readText(rel),
+			/`Original base` rule in `(?:\/skill:)?code-review` step 1/,
+			`${rel}: original-base rule`,
+		);
+	}
+});
+
+function monitorWaitViolations(text: string): string[] {
+	const violations: string[] = [];
+	for (const line of text.split("\n")) {
+		const patterns = [
+			/gh pr checks[^`\n]*--watch/gi,
+			/gh run watch[^`\n]*/gi,
+			/foreground\s+(?:wait|poll)\w*|(?:wait|poll)\w*(?:\s+\w+){0,5}\s+in the foreground/gi,
+		];
+		for (const pattern of patterns) {
+			for (const match of line.matchAll(pattern)) {
+				const prefix = line.slice(0, match.index);
+				const negation = /^gh /i.test(match[0])
+					? /\b(?:never|do not|don't|must not)(?:\s+use)?\s*`?$/i
+					: /\b(?:never|do not|don't|must not)\s+$/i;
+				if (negation.test(prefix)) continue;
+				if (/^gh run watch/i.test(match[0])) {
+					const interval = /--interval[ =](\d+)/.exec(match[0]);
+					const monitorArgument = /\bmonitor(?:_start)?`?\s+(?:for|around|running)\s+`?(?:timeout\s+\d+\s+)?$/i.test(
+						prefix,
+					);
+					if (monitorArgument && interval && Number(interval[1]) >= 60) continue;
+				}
+				violations.push(line);
+			}
+		}
+	}
+	return violations;
+}
+
+test("shipped skills and agents never instruct a foreground CI wait (monitor-only)", () => {
+	const files = [...walk("skills"), ...walk("agents"), ...walk("prompts")].filter((rel) => rel.endsWith(".md"));
+	assert.ok(files.includes("skills/get-it-merged/SKILL.md"));
+	for (const rel of files) {
+		assert.deepEqual(monitorWaitViolations(readText(rel)), [], rel);
+	}
+	const merge = readText("skills/get-it-merged/SKILL.md");
+	assert.ok(merge.includes("CI waits are MONITOR-ONLY"));
+	assert.ok(merge.includes("timeout 1500 gh run watch <run-id> --interval 60 --exit-status"));
+	assert.ok(!merge.includes("bounded foreground waits"));
+	for (const bad of [
+		"If monitor_start is unavailable, run `timeout 1500 gh run watch <id> --interval 60 --exit-status` until it finishes; no watcher agent",
+		"wait in the foreground",
+		"poll CI in the foreground",
+		"no watcher agent; use `gh pr checks --watch`",
+		"Use `monitor_start` if available, otherwise run `gh run watch <id> --interval 60 --exit-status`",
+		"If you cannot use monitor_start, run `gh run watch <id> --interval 60`",
+		"do not stop polling in the foreground",
+	]) {
+		assert.notDeepEqual(monitorWaitViolations(`${merge}\n${bad}`), [], bad);
+	}
+	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/ship-issue/SKILL.md"]) {
+		const text = readText(rel);
+		for (const phrase of [
+			"no monitor is available",
+			"nothing else is ready",
+			"YIELD",
+			"owner, exact-HEAD run IDs",
+			"continuation: none armed",
+			"exact resume action to arm a monitor",
+		]) {
+			assert.ok(text.includes(phrase), `${rel}: missing ${phrase}`);
+		}
+	}
 });
 
 test("get-it-merged gates admission on the parent critic; negative controls", () => {

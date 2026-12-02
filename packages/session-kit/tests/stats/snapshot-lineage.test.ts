@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
@@ -19,6 +18,7 @@ import {
 	validateSnapshot,
 } from "../../src/stats/snapshot.ts";
 import { assistantLine } from "../fixtures/stats/fixtures.ts";
+import { writeShard } from "../fixtures/stats.ts";
 
 let root: string;
 let agent: string;
@@ -55,12 +55,18 @@ function legacy({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }
 	return JSON.stringify(row);
 }
 /** One transcript with an explicit header id, so two files can share a session. */
-function transcript(file: string, id: string, rows: readonly Row[]): void {
+function writeSession(
+	file: string,
+	id: string,
+	lines: readonly string[],
+	timestamp = "2026-10-05T11:00:00.000Z",
+): void {
 	const path = join(agent, "sessions", file);
 	mkdirSync(dirname(path), { recursive: true });
-	const header = JSON.stringify({ type: "session", version: 3, id, timestamp: "2026-10-05T11:00:00.000Z", cwd: "/x" });
-	writeFileSync(path, `${[header, ...rows.map(legacy)].join("\n")}\n`);
+	const header = JSON.stringify({ type: "session", version: 3, id, timestamp, cwd: "/x" });
+	writeFileSync(path, `${[header, ...lines].join("\n")}\n`);
 }
+const transcript = (file: string, id: string, rows: readonly Row[]): void => writeSession(file, id, rows.map(legacy));
 /** Five October calls; `revision` corrects the third call's output counter. */
 const october = (revision = 0): Row[] =>
 	Array.from({ length: 5 }, (_, i) => ({
@@ -97,26 +103,55 @@ function forget(file: string): void {
 	rmSync(join(agent, "sessions", file));
 	rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
 }
-/** Rewrite `month`'s published shards as a pre-lineage kit published them: version 3 rows, no origins. */
-function stripLineage(month = "2026-10"): void {
+/** One identified assistant entry (entry id kept), so dedup drops a legacy copy of the same call. */
+const identifiedLine = ({ ms, model = "fixture", input = 100, output = 10, cost = 0.01 }: Row): string =>
+	assistantLine({ ms, provider: "physical", model, input, output, cost });
+const identified = (file: string, id: string, rows: readonly Row[]): void =>
+	writeSession(file, id, rows.map(identifiedLine));
+/** The October identified session the regeneration tests correct: one call with entry id `entry-1`. */
+const writeIdentified = (output: number): void =>
+	writeSession(
+		"identified.jsonl",
+		"i",
+		[JSON.stringify({ ...JSON.parse(identifiedLine({ ms: utc("2026-10-07"), input: 3, output })), id: "entry-1" })],
+		"2026-10-07T11:00:00.000Z",
+	);
+/**
+ * Publish, then forget, a second transcript of session `a` whose `rows` an identified copy in session `c`
+ * makes dedup drop: only the occupancy record remembers them.
+ */
+async function hiddenOccupant(file: string, rows: readonly Row[]): Promise<void> {
+	identified("c.jsonl", "c", rows);
+	transcript(file, "a", rows);
+	await exportStats(agent, out);
+	rmSync(join(agent, "sessions", "c.jsonl"));
+	forget(file);
+}
+/** Rewrite the published shards of `month` (all by default) through `rewrite`, in place. */
+function rewriteShards(rewrite: (shard: Shard) => Shard, month?: string): void {
 	const { dir, manifest } = outbox();
-	manifest.shards = manifest.shards.map((ref) => {
-		if (ref.month !== month) return ref;
-		const shard = decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month);
-		const bytes = encodeShard({
+	manifest.shards = manifest.shards.map((ref) =>
+		month !== undefined && ref.month !== month
+			? ref
+			: writeShard(dir, rewrite(decodeShard(readFileSync(join(dir, ref.file)), manifest, ref.month))),
+	);
+	writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
+}
+/** Rewrite every published shard as a kit before occupancy records published it: no `occupancy`. */
+const stripOccupancy = (): void => rewriteShards(({ occupancy: _, ...shard }) => shard);
+/** Rewrite `month`'s published shards as a pre-lineage kit published them: version 3 rows, no origins. */
+const stripLineage = (month = "2026-10"): void =>
+	rewriteShards(
+		(shard) => ({
 			version: 3,
 			machineId: shard.machineId,
 			month: shard.month,
 			events: shard.events.map(({ origin: _, ...e }) => e),
 			sessions: shard.sessions,
 			quota: shard.quota,
-		});
-		const sha256 = createHash("sha256").update(bytes).digest("hex");
-		writeFileSync(join(dir, `${ref.month}-${sha256}.json.gz`), bytes);
-		return { month: ref.month, file: `${ref.month}-${sha256}.json.gz`, sha256, bytes: bytes.length };
-	});
-	writeFileSync(join(dir, "manifest.json"), JSON.stringify(manifest));
-}
+		}),
+		month,
+	);
 /** What a viewer on another machine counts. */
 async function viewed(): Promise<{ output: number; ms: number; model: string }[]> {
 	expect(await importStats(viewer, out)).toMatchObject({ imported: 1, problems: [] });
@@ -242,9 +277,9 @@ describe("row lineage", () => {
 			october(1).map((r, i) => (i === 0 ? { ...r, output: 99 } : r)),
 		);
 		await exportStats(agent, out);
-		// Origin 0 is ambiguous, so the first call appends; the third has a unique origin and retires.
-		expect(retired().map((e) => e.output)).toEqual([10]);
-		expect(await viewed()).toHaveLength(7);
+		// Unknown prior origins could occupy either position, so both corrections append.
+		expect(retired()).toEqual([]);
+		expect(await viewed()).toHaveLength(8);
 	});
 
 	it("retires nothing when another transcript with the same session id replaces a sealed one", async () => {
@@ -286,6 +321,345 @@ describe("row lineage", () => {
 		// Over-count, never a deletion: both copies of each call stay counted, as before lineage.
 		expect(retired()).toEqual([]);
 		expect(await viewed()).toHaveLength(10);
+	});
+
+	it("anchors a sealed correction on a previously published active-month row", async () => {
+		const rows = [{ ms: utc("2026-10-05") }, { ms: utc("2026-11-02"), input: 200 }];
+		transcript("a.jsonl", "a", rows);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...rows[0], output: 11 } as Row, rows[1] as Row]);
+		await exportStats(agent, out);
+		expect(retired().map((row) => row.output)).toEqual([10]);
+		expect((await viewed()).map((row) => row.output)).toEqual([11, 10]);
+	});
+
+	it("does not anchor on a previously published future-month row", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const future = { ms: utc("2026-12-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, future]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...sealed, output: 11 }, future]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.output)).toEqual([10, 11]);
+		expect((await viewed()).filter((row) => row.ms === sealed.ms).map((row) => row.output)).toEqual([10, 11]);
+	});
+
+	// Occupancy evidence, by source. A retirement needs the previous generation to record the anchor and the lost
+	// row as sole live occupants of their positions, and no position of the session to record a second one:
+	// - published counted row of another session: its own positions, no conflict (retires)
+	// - recorded occupant a cross-session dedup discarded, even after it left the scan (vetoes)
+	// - recorded occupant at another position of the same session (vetoes the session)
+	// - published row whose generation never recorded occupancy (vetoes: no proof)
+	// - unpublished candidate: a second row at the successor's position, in the correcting scan (vetoes)
+	// - retired rows: superseded occupants, so a later revision retires again (retires; see the ten-deep chain)
+	it.each([
+		{
+			name: "another session's copy of a published row",
+			setup: () => transcript("c.jsonl", "c", october().slice(0, 1)),
+			retires: true,
+		},
+		{
+			name: "a dedup-discarded occupant at the lost position, gone from the scan",
+			setup: () =>
+				hiddenOccupant(
+					"b.jsonl",
+					october().map((r, i) => (i === 2 ? { ...r, input: 777 } : r)),
+				),
+			retires: false,
+		},
+		{
+			name: "a dedup-discarded occupant at another position of the session",
+			setup: () =>
+				hiddenOccupant(
+					"b.jsonl",
+					october().map((r, i) => (i === 4 ? { ...r, input: 777 } : r)),
+				),
+			retires: false,
+		},
+		{ name: "no recorded occupancy", setup: () => stripOccupancy(), retires: false },
+	])("$name", async ({ setup, retires }) => {
+		await seal();
+		await setup();
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		expect(retired().length).toBe(retires ? 1 : 0);
+	});
+
+	it("preserves a retired fingerprint as a conflicting occupant of another session", async () => {
+		const a = october();
+		const b = a.map((row) => ({ ...row, input: (row.input ?? 0) + 1000 }));
+		transcript("a.jsonl", "a", a);
+		transcript("b.jsonl", "b", b);
+		await exportStats(agent, out);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		const retiredA = retired()[0];
+		const rowB = counted().find((row) => row.input === 1102);
+		if (!retiredA || !rowB) throw new Error("Fixture rows missing");
+		rewriteShards(
+			(shard) => ({
+				...shard,
+				occupancy: [...(shard.occupancy ?? []), { sessionId: rowB.sessionId, origin: 2, id: retiredA.id }],
+			}),
+			"2026-10",
+		);
+		transcript(
+			"b.jsonl",
+			"b",
+			b.map((row, i) => (i === 2 ? { ...row, output: 12 } : row)),
+		);
+		await exportStats(agent, out);
+		expect(retired()).toHaveLength(1);
+	});
+
+	it("keeps a revised row counted when a second transcript of its session shares the position", async () => {
+		await seal();
+		transcript(
+			"b.jsonl",
+			"a",
+			october()
+				.map((r) => ({ ...r, input: (r.input ?? 0) + 500 }))
+				.slice(0, 3),
+		);
+		transcript("a.jsonl", "a", october(1));
+		await exportStats(agent, out);
+		// The scan publishes no origin for a shared position (`flatten`), so no successor exists.
+		expect(retired()).toEqual([]);
+	});
+
+	it("records no occupancy for a session whose every legacy row a fork copy shadows", async () => {
+		await seal();
+		transcript("f.jsonl", "f", october());
+		await exportStats(agent, out);
+		// Dedup keeps the original rows and drops the copy whole: nothing could ever anchor or replace under `f`.
+		expect(new Set(shards().flatMap((s) => (s.occupancy ?? []).map((o) => o.sessionId))).size).toBe(1);
+	});
+
+	it("records occupants of a session whose rows dedup discards whole once it has published legacy rows", async () => {
+		const lost = { ms: utc("2026-10-05") };
+		const kept = { ms: utc("2026-10-05", 1), input: 300 };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		// G1: a publishes sealed L at a:0 and R at a:1.
+		transcript("a.jsonl", "a", [lost, kept]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		// G2: identified copies in c shadow both rows of a, so none of a's rows is counted.
+		identified("c.jsonl", "c", [hidden, kept]);
+		transcript("a.jsonl", "a", [hidden, kept]);
+		await exportStats(agent, out);
+		// G3: c is gone and the hidden call leaves a:0 for an October-dated one.
+		rmSync(join(agent, "sessions", "c.jsonl"));
+		transcript("a.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, kept]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
+	it("refuses a lost position hidden by an identified copy in another session", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [sealed, anchor]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		// Dedup drops a's legacy copy of the call: only c's identified row is scanned, so a:0 looks empty.
+		identified("c.jsonl", "c", [hidden]);
+		transcript("a.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("refuses a lost position whose prior occupant was discarded by cross-session dedup", async () => {
+		const original = { ms: utc("2026-10-05"), input: 100 };
+		await seal([original]);
+		forget("a.jsonl");
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("0.jsonl", "c", [hidden]);
+		transcript("b.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
+	it("records every observed row once per position, and carries a previous active month's occupants forward", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		clock("2026-11-02");
+		identified("c.jsonl", "c", [hidden]);
+		// Two transcripts of one session repeat the same rows: each position records its row once.
+		transcript("a.jsonl", "a", [hidden, anchor]);
+		transcript("b.jsonl", "a", [hidden, anchor]);
+		await exportStats(agent, out);
+		const november = (): string[] => shards("2026-11").flatMap((s) => (s.occupancy ?? []).map((o) => `${o.origin}`));
+		expect(november().sort()).toEqual(["0", "1"]);
+		// The hidden call leaves the scan, but November is rebuilt with its record kept.
+		rmSync(join(agent, "sessions", "b.jsonl"));
+		rmSync(join(agent, "sessions", "c.jsonl"));
+		transcript("a.jsonl", "a", [anchor]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(november().sort()).toEqual(["0", "0", "1"]);
+		// With no November row at all, the record still has a shard of its own.
+		transcript("a.jsonl", "a", [sealed]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(shards("2026-11").flatMap((s) => [s.events.length, s.occupancy?.length])).toEqual([0, 3]);
+	});
+
+	it("refuses a conflicting active anchor", async () => {
+		const original = [
+			{ ms: utc("2026-10-05"), input: 100 },
+			{ ms: utc("2026-10-05", 1), input: 101 },
+		];
+		await seal(original);
+		forget("a.jsonl");
+		const anchor = { ms: utc("2026-11-02"), input: 200 };
+		transcript("b.jsonl", "a", [anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [anchor, { ms: utc("2026-10-05", 2), input: 201 }]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
+	it("refuses an active anchor conflicting with a sealed row after fingerprint deduplication", async () => {
+		const original = { ms: utc("2026-10-05"), input: 100 };
+		const conflicting = { ms: utc("2026-10-05", 1), input: 101 };
+		const duplicate = { ms: utc("2026-10-05", 2), input: 300 };
+		transcript("c.jsonl", "c", [duplicate]);
+		await seal([original, conflicting]);
+		forget("a.jsonl");
+		const anchor = { ms: utc("2026-11-02"), input: 200 };
+		transcript("b.jsonl", "a", [duplicate, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...duplicate, input: 301 }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
+	it.each([
+		{ name: "same month", published: "2026-11-02", occupant: "2026-11-02", final: "2026-11-02" },
+		{ name: "rollover", published: "2026-11-02", occupant: "2026-11-02", final: "2026-12-02" },
+		{ name: "late rollover", published: "2026-12-02", occupant: "2026-12-02", final: "2027-01-02" },
+		{ name: "future occupant", published: "2026-11-02", occupant: "2026-12-02", final: "2026-11-02" },
+	])("refuses origin reuse: $name", async ({ published, occupant, final }) => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc(occupant), input: 200 };
+		const anchor = { ms: utc(published, 1), input: 300 };
+		transcript("a.jsonl", "a", [sealed]);
+		clock(published);
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [active, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
+		clock(final);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("refuses origin reuse after the conflicting occupant is sealed", async () => {
+		const original = { ms: utc("2026-10-05") };
+		const occupant = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [original]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [occupant, anchor]);
+		await exportStats(agent, out);
+		clock("2026-12-02");
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...occupant, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("refuses active origin reuse even with a previously sealed anchor", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const anchor = { ms: utc("2026-10-05", 1), input: 300 };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, anchor]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [active, anchor]);
+		await exportStats(agent, out);
+		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 300, 200]);
+	});
+
+	it("refuses a previously future anchor after a skipped month", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const future = { ms: utc("2026-12-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, future]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...sealed, output: 11 }, future]);
+		clock("2027-01-02");
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.output)).toEqual([10, 11]);
+	});
+
+	it("refuses an active anchor with an unknown prior origin", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		const anchor = { ms: utc("2026-11-02", 1), input: 300 };
+		transcript("a.jsonl", "a", [sealed]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		forget("a.jsonl");
+		transcript("b.jsonl", "a", [active, anchor]);
+		transcript("c.jsonl", "a", [{ ms: utc("2026-11-02", 2), input: 400 }]);
+		await exportStats(agent, out);
+		forget("c.jsonl");
+		transcript("b.jsonl", "a", [{ ...active, ms: utc("2026-10-06") }, anchor]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().map((row) => row.input)).toEqual([100, 200]);
+	});
+
+	it("anchors a sealed correction on the previous active month across rollover", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, active]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [{ ...sealed, output: 11 }, active]);
+		clock("2026-12-02");
+		await exportStats(agent, out);
+		expect(retired().map((row) => row.output)).toEqual([10]);
+		expect((await viewed()).map((row) => row.output)).toEqual([11, 10]);
+	});
+
+	it("does not anchor on a changed active-month row", async () => {
+		const sealed = { ms: utc("2026-10-05") };
+		const active = { ms: utc("2026-11-02"), input: 200 };
+		transcript("a.jsonl", "a", [sealed, active]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		transcript("a.jsonl", "a", [
+			{ ...sealed, output: 11 },
+			{ ...active, output: 11 },
+		]);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect((await viewed()).map((row) => row.output)).toEqual([10, 11, 11]);
 	});
 
 	it("keeps a single-call session's sealed row counted beside its correction (no anchor)", async () => {
@@ -344,7 +718,8 @@ describe("row lineage", () => {
 		stripLineage();
 		const before = outbox().manifest.shards;
 		await exportStats(agent, out);
-		expect(outbox().manifest.shards).toEqual(before);
+		// Rows are unchanged; the export only records their occupancy in one more delta shard.
+		expect(outbox().manifest.shards.slice(0, before.length)).toEqual(before);
 		expect(counted().map((e) => e.origin)).toEqual([undefined, undefined]);
 	});
 
@@ -371,24 +746,26 @@ describe("row lineage", () => {
 		}
 	});
 
+	it("carries rows published without an occupancy record through a regenerated month", async () => {
+		writeIdentified(1);
+		await seal();
+		stripOccupancy();
+		// The legacy rows leave the scan, so only the regeneration's carry shard still holds them.
+		forget("a.jsonl");
+		writeIdentified(2);
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+		expect(counted().filter((e) => typeof e.origin === "number")).toHaveLength(5);
+		expect(shards().flatMap((s) => s.occupancy ?? [])).toEqual([]);
+	});
+
 	it("carries retired rows through a month an identified correction regenerates", async () => {
-		const identified = (output: number) =>
-			assistantLine({ ms: utc("2026-10-07"), provider: "physical", model: "fixture", input: 3, output });
-		const write = (output: number) =>
-			writeFileSync(
-				join(agent, "sessions", "identified.jsonl"),
-				`${[
-					JSON.stringify({ type: "session", version: 3, id: "i", timestamp: "2026-10-07T11:00:00.000Z", cwd: "/x" }),
-					JSON.stringify({ ...JSON.parse(identified(output)), id: "entry-1" }),
-				].join("\n")}\n`,
-			);
-		mkdirSync(join(agent, "sessions"), { recursive: true });
-		write(1);
+		writeIdentified(1);
 		await seal();
 		transcript("a.jsonl", "a", october(1));
 		await exportStats(agent, out);
 		// Correct the identified call and the legacy call again in one export: October is regenerated.
-		write(2);
+		writeIdentified(2);
 		transcript("a.jsonl", "a", october(2));
 		await exportStats(agent, out);
 		expect(
@@ -444,6 +821,55 @@ describe("lineage validation", () => {
 		expect(decodeShard(encodeShard(shard), manifest, "2026-10")).toEqual(shard);
 	});
 
+	it("round-trips an occupancy record, alone or beside retired rows", () => {
+		const occupancy = [
+			{ sessionId: SESSION, origin: 1, id: old.id },
+			{ sessionId: SESSION, origin: 0, id: live.id },
+		];
+		for (const shard of [
+			{ ...lineageShard([], []), occupancy },
+			{ ...lineageShard([live], [retire(old, live.id)]), occupancy },
+		]) {
+			expect(validateShard(shard, manifest, "2026-10")).toBe(shard);
+			const decoded = decodeShard(encodeShard(shard), manifest, "2026-10");
+			expect(decoded.occupancy).toEqual([occupancy[1], occupancy[0]]);
+		}
+	});
+
+	it.each([
+		["a malformed session", { sessionId: "nope", origin: 0, id: old.id }],
+		["a negative origin", { sessionId: SESSION, origin: -1, id: old.id }],
+		["a malformed row id", { sessionId: SESSION, origin: 0, id: "nope" }],
+		["an extra field", { sessionId: SESSION, origin: 0, id: old.id, extra: 1 }],
+	])("rejects an occupant with %s", (_, occupant) => {
+		const shard = { ...lineageShard([live]), occupancy: [occupant] } as unknown as Shard;
+		expect(() => validateShard(shard, manifest, "2026-10")).toThrow();
+	});
+
+	it("rejects a repeated occupant and occupancy outside a lineage shard", () => {
+		const occupant = { sessionId: SESSION, origin: 0, id: old.id };
+		expect(() =>
+			validateShard({ ...lineageShard([live]), occupancy: [occupant, occupant] }, manifest, "2026-10"),
+		).toThrow("Invalid occupant");
+		expect(() =>
+			validateShard({ ...lineageShard([]), version: 3, occupancy: [occupant] }, manifest, "2026-10"),
+		).toThrow("Unexpected snapshot fields");
+	});
+
+	it.each([
+		["an occupant row of the wrong length", (o: unknown[][]) => [[...(o[0] as unknown[]), 0]], "Invalid compact row"],
+		[
+			"a non-count origin",
+			(o: unknown[][]) => [[(o[0] as unknown[])[0], "0", (o[0] as unknown[])[2]]],
+			"Invalid occupant",
+		],
+	])("rejects a wire shard with %s", (_, tamper, message) => {
+		const bytes = encodeShard({ ...lineageShard([live]), occupancy: [{ sessionId: SESSION, origin: 0, id: old.id }] });
+		const wire = JSON.parse(gunzipSync(bytes).toString("utf8")) as { o: unknown[][] };
+		wire.o = tamper(wire.o) as unknown[][];
+		expect(() => decodeShard(gzipSync(JSON.stringify(wire)), manifest, "2026-10")).toThrow(message);
+	});
+
 	it.each([
 		[
 			"an origin on an identified row",
@@ -468,10 +894,7 @@ describe("lineage validation", () => {
 		expect(() => validateShard(lineageShard(events, retiredRows), manifest, "2026-10")).toThrow(message);
 	});
 
-	it("rejects lineage outside a v3 manifest", () => {
-		expect(() => validateShard(lineageShard([live]), { ...manifest, version: 2 }, "2026-10")).toThrow(
-			"Unexpected snapshot fields",
-		);
+	it("rejects a lineage shard whose retired table is missing", () => {
 		expect(() =>
 			validateShard({ ...lineageShard([live]), retired: undefined } as unknown as Shard, manifest, "2026-10"),
 		).toThrow("Invalid shard header");

@@ -54,6 +54,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from platform import machine as platform_machine
 from types import MappingProxyType
 from typing import Annotated, Any, Literal, Self, TypedDict, get_args
 from urllib.parse import urlsplit
@@ -610,7 +611,7 @@ CONTRACTS = (
 PRESET_CONTRACT = PackageContract(
     name="@nredd/pi-preset",
     directory="preset",
-    resource_directories=("agents", "licenses", "settings", "skills", "themes"),
+    resource_directories=("agents", "licenses", "prompts", "settings", "skills", "themes"),
     packed_files=(
         "CHANGELOG.md",
         "LICENSE",
@@ -622,9 +623,11 @@ PRESET_CONTRACT = PackageContract(
         "agents/critic.md",
         "agents/debugger.md",
         "agents/general-purpose.md",
+        "agents/orchestrator.md",
         "agents/principal-investigator.md",
         "agents/researcher.md",
         "agents/verifier.md",
+        "prompts/orchestrator.md",
         "src/index.ts",
         "src/footer-cache.ts",
         "src/footer-quota.ts",
@@ -633,6 +636,7 @@ PRESET_CONTRACT = PackageContract(
         "licenses/MIT-enkia-tokyo-night-vscode-theme.txt",
         "settings/personal-defaults.json",
         "skills/code-review/SKILL.md",
+        "skills/code-review/evidence.mjs",
         "skills/coding-like-redd/SKILL.md",
         "skills/get-it-merged/SKILL.md",
         "skills/ship-issue/SKILL.md",
@@ -646,6 +650,9 @@ PRESET_CONTRACT = PackageContract(
         "README.md",
         "package.json",
         "agents/code-reviewer.md",
+        "agents/orchestrator.md",
+        "prompts/orchestrator.md",
+        "skills/code-review/evidence.mjs",
         "skills/ship-issue/sweep_guard.py",
         "src/index.ts",
         "licenses/Apache-2.0-tokyonight.nvim.txt",
@@ -657,10 +664,12 @@ PRESET_CONTRACT = PackageContract(
     allowed=(
         re.compile(r"^(LICENSE|NOTICE\.md|README\.md|CHANGELOG\.md|package\.json)$"),
         re.compile(r"^agents/[a-z-]+\.md$"),
+        re.compile(r"^prompts/[a-z-]+\.md$"),
         re.compile(r"^src/[a-z-]+\.ts$"),
         re.compile(r"^licenses/[A-Za-z0-9.-]+\.txt$"),
         re.compile(r"^settings/[a-z-]+\.json$"),
         re.compile(r"^skills/[a-z-]+/SKILL\.md$"),
+        re.compile(r"^skills/code-review/evidence\.mjs$"),
         re.compile(r"^skills/ship-issue/sweep_guard\.py$"),
         re.compile(r"^themes/[a-z-]+\.json$"),
     ),
@@ -828,6 +837,7 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/agent-source-badge.ts",
         "src/agent-types.ts",
         "src/child-context.ts",
+        "src/child-shutdown.ts",
         "src/clock.ts",
         "src/completion-outbox.ts",
         "src/context.ts",
@@ -849,6 +859,7 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/launch/activity.ts",
         "src/launch/request.ts",
         "src/launch/top-level.ts",
+        "src/memory-tools.ts",
         "src/memory.ts",
         "src/mention-clone.ts",
         "src/mention.ts",
@@ -867,6 +878,8 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/process-budget.ts",
         "src/prompts.ts",
         "src/quota-admission.ts",
+        "src/required-tools-input.ts",
+        "src/required-tools.ts",
         "src/resource-loader.ts",
         "src/roster-tools.ts",
         "src/saved-agent-record.ts",
@@ -1961,7 +1974,7 @@ def run(
 
 
 def run_own_group(
-    argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float
+    argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float, stdin_text: str | None = None
 ) -> subprocess.CompletedProcess[str]:
     """Run `argv` as the leader of a new session; on timeout or interruption kill its whole group.
 
@@ -1981,6 +1994,8 @@ def run_own_group(
         env (dict[str, str]): Complete child environment.
         cwd (Path): Working directory.
         timeout (float): Seconds before the group is killed.
+        stdin_text (str | None): Text written to the child's stdin, which is then closed; `None` gives it
+            `/dev/null`.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -1995,14 +2010,14 @@ def run_own_group(
         argv,
         env=env,
         cwd=cwd,
-        stdin=subprocess.DEVNULL,
+        stdin=subprocess.DEVNULL if stdin_text is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         start_new_session=True,
     ) as process:
         try:
-            stdout, stderr = process.communicate(timeout=timeout)
+            stdout, stderr = process.communicate(stdin_text, timeout=timeout)
         except BaseException as e:
             if process.returncode is None:
                 process_group.kill_owned_group(process.pid, process_group.GROUP_LISTING_TIMEOUT_S)
@@ -4214,6 +4229,18 @@ def computer_use_expected_tools(platform: str) -> frozenset[str]:
     return tools if platform == "darwin" else tools - COMPUTER_USE_DESKTOP_TOOLS
 
 
+def macos_helper_path(arch: MACHO_ARCH) -> str:
+    """Return the package-relative path of the packed macOS helper for `arch`.
+
+    Parameters:
+        arch (MACHO_ARCH): `arm64` or `x64`.
+
+    Returns:
+        str: `prebuilt/macos/<arch>/bridge`.
+    """
+    return f"prebuilt/macos/{arch}/bridge"
+
+
 def check_macos_helper(tarball: Path, arch: MACHO_ARCH) -> str:
     """Require a packed `prebuilt/macos/<arch>/bridge` to be a thin 64-bit Mach-O of `arch`, mode 0755.
 
@@ -4229,7 +4256,7 @@ def check_macos_helper(tarball: Path, arch: MACHO_ARCH) -> str:
     Raises:
         ContractError: If the member is absent, not a Mach-O of that arch, or not mode 0755.
     """
-    name = f"prebuilt/macos/{arch}/bridge"
+    name = macos_helper_path(arch)
     with tarfile.open(tarball) as tar:
         try:
             member = tar.getmember(f"package/{name}")
@@ -4398,13 +4425,229 @@ def check_macos_helper_build(tarball: Path, arch: MACHO_ARCH, expected: str) -> 
     Raises:
         ContractError: If the binary holds no identity, several, or another one.
     """
-    name = f"prebuilt/macos/{arch}/bridge"
+    name = macos_helper_path(arch)
     found = sorted(
         {match.decode() for match in MACOS_HELPER_BUILD_LITERAL.findall(read_member(tarball, name))}
     )
     require(len(found) == 1, f"{name} has {len(found)} build identities, expected exactly 1: {found}")
     require(found[0] == expected, f"{name} contains build '{found[0]}', expected '{expected}'")
     return f"{arch} build {found[0]}"
+
+
+MACOS_HELPER_PROBE_ID = "runtime-build-identity"
+MACOS_HELPER_PROBE_TIMEOUT = 30.0
+# `diagnostics.arch` as the Swift helper reports it for each packed architecture.
+MACOS_HELPER_REPORTED_ARCH: Mapping[MACHO_ARCH, str] = {"arm64": "arm64", "x64": "x86_64"}
+
+
+# `hw.optional.arm64` is `1` on Apple silicon whatever architecture the caller runs as, and absent on Intel.
+ARM64_CAPABLE_PROBE: Sequence[str] = ("/usr/sbin/sysctl", "-n", "hw.optional.arm64")
+
+
+def host_machine() -> str:
+    """Return the host's hardware architecture as `platform.machine()` names it (a seam for tests).
+
+    An `x86_64` Python on Apple silicon runs under Rosetta and reports `x86_64`, although the host runs
+    `arm64` helpers natively, so on macOS an `x86_64` answer is checked against `ARM64_CAPABLE_PROBE`. A
+    probe that fails, times out or answers anything but `1` leaves the answer unchanged (an Intel Mac).
+
+    Returns:
+        str: `arm64` on Apple silicon even under translation, otherwise `platform.machine()`.
+    """
+    machine = platform_machine()
+    if host_platform() != "darwin" or machine.lower() not in ("x86_64", "amd64"):
+        return machine
+    try:
+        done = subprocess.run(
+            list(ARM64_CAPABLE_PROBE),
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return machine
+    return "arm64" if done.returncode == 0 and done.stdout.strip() == "1" else machine
+
+
+# Universal system binary that Rosetta can run; `arch -x86_64` of it fails when Rosetta 2 is not installed.
+ROSETTA_PROBE: Sequence[str] = ("/usr/bin/arch", "-x86_64", "/usr/bin/true")
+
+
+def macos_helper_launcher(arch: MACHO_ARCH, machine: str, platform: str) -> list[str]:
+    """Return the argv prefix that executes a packed `arch` helper on this host, or refuse.
+
+    A helper of the host's own architecture runs directly. An `x64` helper on an Apple silicon macOS host
+    runs through `/usr/bin/arch -x86_64` (Rosetta 2). Every other pairing cannot execute the binary, which
+    is an unproven helper, not a skipped check.
+
+    Parameters:
+        arch (MACHO_ARCH): `arm64` or `x64`.
+        machine (str): `host_machine()` of the host.
+        platform (str): `host_platform()` of the host (`sys.platform`); only `darwin` runs macOS helpers.
+
+    Returns:
+        list[str]: Argv prefix, empty when the helper runs natively.
+
+    Raises:
+        ContractError: If the host cannot execute that architecture.
+    """
+    native = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "x64", "amd64": "x64"}.get(machine.lower())
+    if platform != "darwin":
+        raise ContractError(f"cannot run the {arch} macOS helper on {platform} {machine}: needs a macOS host")
+    if native == arch:
+        return []
+    if native == "arm64" and arch == "x64":
+        return ["/usr/bin/arch", "-x86_64"]
+    raise ContractError(f"cannot run the {arch} macOS helper on {platform} {machine}")
+
+
+def require_rosetta() -> None:
+    """Require Rosetta 2, so an `x64` helper on Apple silicon fails with a named cause, not a bare exec error.
+
+    Raises:
+        ContractError: If `ROSETTA_PROBE` cannot run (Rosetta missing, or `/usr/bin/arch` absent).
+    """
+    try:
+        done = subprocess.run(
+            list(ROSETTA_PROBE),
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+            stdin=subprocess.DEVNULL,
+        )
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ContractError(f"Rosetta 2 is not usable, so the x64 macOS helper cannot run here: {e}") from e
+    if done.returncode != 0:
+        raise ContractError(
+            "Rosetta 2 is not installed, so the x64 macOS helper cannot run on this Apple silicon host "
+            f"(`{' '.join(ROSETTA_PROBE)}` exited {done.returncode}); install it with "
+            "`softwareupdate --install-rosetta --agree-to-license`"
+        )
+
+
+def parse_macos_helper_diagnostics(name: str, arch: MACHO_ARCH, stdout: str, expected: str) -> str:
+    """Require a helper's `diagnostics` reply to carry the expected build identity.
+
+    Parameters:
+        name (str): Packed helper path, for messages.
+        arch (MACHO_ARCH): Architecture the helper was packed for.
+        stdout (str): Everything the helper wrote, one JSON reply per line.
+        expected (str): `macos_helper_build(tarball)`.
+
+    Returns:
+        str: The reported build identity.
+
+    Raises:
+        ContractError: If there is no reply to the probe, it is an error, malformed, from another
+            architecture, or reports a missing or different build identity.
+    """
+    replies: list[dict[str, Any]] = []
+    for line in stdout.splitlines():
+        try:
+            reply = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(reply, dict) and reply.get("id") == MACOS_HELPER_PROBE_ID:
+            replies.append(reply)
+    require(len(replies) == 1, f"{name} gave {len(replies)} replies to `diagnostics`, expected 1")
+    reply = replies[0]
+    result = reply.get("result")
+    require(reply.get("ok") is True and isinstance(result, dict), f"{name} refused `diagnostics`: {reply}")
+    assert isinstance(result, dict)
+    reported = result.get("buildIdentity")
+    require(reported == expected, f"{name} reports build {reported!r}, expected '{expected}'")
+    require(
+        result.get("arch") == MACOS_HELPER_REPORTED_ARCH[arch],
+        f"{name} reports arch {result.get('arch')!r}, expected '{MACOS_HELPER_REPORTED_ARCH[arch]}'",
+    )
+    return expected
+
+
+def check_macos_helper_runtime(
+    tarball: Path,
+    arch: MACHO_ARCH,
+    expected: str,
+    launcher: Sequence[str] | None = None,
+    timeout: float = MACOS_HELPER_PROBE_TIMEOUT,
+) -> str:
+    """Run one packed helper in isolation and require its `diagnostics` to report the expected build.
+
+    The binary is extracted to a private temporary directory and started in stdio mode (no `serve`), so it
+    never binds the daemon socket, never touches the installed `pi-computer-use.app` and never acts on the
+    desktop: it answers one read-only `diagnostics` request, then exits with status 0 on stdin EOF. It runs
+    as the leader of its own session, so on a timeout its whole process group is killed. `HOME` and
+    `TMPDIR` and `CFFIXED_USER_HOME` point into the temporary directory and the environment is only those
+    plus `PATH=/usr/bin:/bin`. No answer, a timeout, a nonzero or signalled exit, a helper that cannot execute
+    here (an `x64` helper on Apple silicon without Rosetta 2 included), or another identity fails closed.
+
+    Parameters:
+        tarball (Path): Packed tarball.
+        arch (MACHO_ARCH): `arm64` or `x64`.
+        expected (str): `macos_helper_build(tarball)`.
+        launcher (Sequence[str] | None): Argv prefix override; the host's own by default.
+        timeout (float): Seconds the helper gets to answer and exit.
+
+    Returns:
+        str: Human-readable summary recorded as evidence.
+
+    Raises:
+        ContractError: If the helper cannot run, does not answer in time (a refused group kill is named
+            separately, since the helper may still be alive), exits abnormally or reports another build.
+    """
+    name = macos_helper_path(arch)
+    if launcher is None:
+        launcher = macos_helper_launcher(arch, host_machine(), host_platform())
+        if launcher:
+            require_rosetta()
+    data = read_member(tarball, name)
+    request = json.dumps({"id": MACOS_HELPER_PROBE_ID, "cmd": "diagnostics"}) + "\n"
+    with tempfile.TemporaryDirectory(prefix="helper-runtime-") as temporary:
+        home = Path(temporary)
+        binary = home / "bridge"
+        binary.write_bytes(data)
+        binary.chmod(0o700)
+        try:
+            done = run_own_group(
+                [*launcher, str(binary)],
+                env={
+                    "HOME": str(home),
+                    # Foundation prefers this over `HOME` and falls back to the password database.
+                    "CFFIXED_USER_HOME": str(home),
+                    "TMPDIR": str(home),
+                    "PATH": "/usr/bin:/bin",
+                },
+                cwd=home,
+                timeout=timeout,
+                stdin_text=request,
+            )
+        except subprocess.TimeoutExpired as e:
+            for line in (e.stdout or b"").splitlines():
+                try:
+                    response = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if isinstance(response, dict) and response.get("id") == MACOS_HELPER_PROBE_ID:
+                    raise ContractError(
+                        f"{name} answered but did not exit on stdin EOF within {timeout}s"
+                    ) from e
+            raise ContractError(f"{name} did not answer `diagnostics` within {timeout}s") from e
+        except PermissionError as e:
+            if isinstance(e.__context__, subprocess.TimeoutExpired):
+                raise ContractError(
+                    f"{name} timed out and its process group could not be killed; "
+                    f"it may still be running: {e}"
+                ) from e
+            raise ContractError(f"{name} cannot be executed here: {e}") from e
+        except OSError as e:
+            raise ContractError(f"{name} cannot be executed here: {e}") from e
+    if not done.stdout:
+        raise ContractError(f"{name} exited {done.returncode} without answering: {done.stderr[-500:]}")
+    reported = parse_macos_helper_diagnostics(name, arch, done.stdout, expected)
+    require(done.returncode == 0, f"{name} answered but exited {done.returncode}, expected 0 on stdin EOF")
+    return f"{arch} runtime build {reported}"
 
 
 def scenario_computer_use(ctx: Context) -> ComputerUseEvidence:

@@ -16,6 +16,7 @@ import {
 import { assistantLine, sessionFile, utcAt } from "../fixtures/stats/fixtures.ts";
 import { CANARY } from "../fixtures/stats/harness/fixtures.ts";
 import { CODEX_RESET_S, seedHarnessHome } from "../fixtures/stats/harness/home.ts";
+import { publishShards } from "../fixtures/stats.ts";
 
 const REMOTE = "33333333-3333-4333-8333-333333333333";
 const OCT = utcAt("2026-10-01");
@@ -46,13 +47,13 @@ function files(root: string): Record<string, [string, number]> {
 	return out;
 }
 
-/** A remote machine's v2 snapshot: one event per harness in `events`, and the given `lastGoodAt`. */
+/** A remote machine's snapshot: one event per harness in `events`, and the given `lastGoodAt`. */
 function publishRemote(events: Harness[], lastGoodAt: Manifest["lastGoodAt"], exportedAt: number): void {
 	const sessions = [{ id: opaqueId("s"), startMs: OCT, endMs: OCT, child: false }];
 	const list: SnapshotEvent[] = events.map((harness, i) => {
 		const e = {
 			harness,
-			entryId: opaqueId(`e${i}`),
+			entryId: opaqueId(`e${i}`).slice(0, 24),
 			sessionId: opaqueId("s"),
 			ms: OCT + i,
 			provider: "p",
@@ -65,21 +66,14 @@ function publishRemote(events: Harness[], lastGoodAt: Manifest["lastGoodAt"], ex
 		};
 		return { id: eventId(e), ...e };
 	});
-	const text = JSON.stringify({ version: 2, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] });
-	const sha256 = opaqueId(text);
-	const file = `2026-10-${sha256}.json`;
-	const base = join(repo, "machines", REMOTE);
-	mkdirSync(base, { recursive: true });
-	writeFileSync(join(base, file), text);
-	const manifest: Manifest = {
-		version: 2,
-		machineId: REMOTE,
-		label: "remote",
+	publishShards(
+		repo,
+		REMOTE,
+		[{ version: 3, machineId: REMOTE, month: "2026-10", events: list, sessions, quota: [] }],
 		exportedAt,
 		lastGoodAt,
-		shards: [{ month: "2026-10", file, sha256, bytes: Buffer.byteLength(text) }],
-	};
-	writeFileSync(join(base, "manifest.json"), JSON.stringify(manifest));
+		"remote",
+	);
 }
 
 describe("loadCombined with local harness scans", () => {
