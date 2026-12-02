@@ -425,11 +425,18 @@ export class MacosHelperClient {
 	async verifyResident(result: Record<string, unknown> | undefined, managed: boolean): Promise<void> {
 		this.verifyBuild(result, managed);
 		if (!managed) return;
-		const mismatch = await residentMismatch({
+		await this.requireInstalledResident({
 			protocolVersion: Math.trunc(toFiniteNumber(result?.protocolVersion, 0)),
 			executablePath: toOptionalString(result?.executablePath),
 			executableId: parseExecutableId(result?.executableId),
 		});
+	}
+
+	/** Refuse a managed resident whose mapped image does not match the installed executable. */
+	private async requireInstalledResident(
+		diagnostics: Pick<PlatformDiagnostics, "protocolVersion" | "executablePath" | "executableId">,
+	): Promise<void> {
+		const mismatch = await residentMismatch(diagnostics);
 		if (mismatch === undefined) return;
 		this.daemonAvailable = false;
 		throw new HelperCommandError(
@@ -767,7 +774,7 @@ export class MacosHelperClient {
 		if (usingExternalHelperSocket) {
 			throw new HelperTransportError(`External helper at ${HELPER_SOCKET_PATH} must be restarted by its operator.`);
 		}
-		// A failed shutdown is not fatal; the probe below still refuses a stale or unverifiable resident.
+		// Identity refusals are fatal; other shutdown failures leave the following resident probe to decide.
 		await this.command("shutdown", {}, { signal, timeoutMs: 2_000 }).catch((error: unknown) => {
 			if (error instanceof HelperCommandError && (error.code === "helper_mismatch" || error.code === "stale_helper"))
 				throw error;
@@ -817,13 +824,8 @@ export class MacosHelperClient {
 		const connection: ConnectionClass = { managed: true };
 		const diagnostics = await this.diagnosticsCommand(signal, connection);
 		if (!connection.managed) return diagnostics;
-		const mismatch = await residentMismatch(diagnostics);
-		if (mismatch === undefined) return diagnostics;
-		this.daemonAvailable = false;
-		throw new HelperCommandError(
-			`pi-computer-use helper at ${HELPER_SOCKET_PATH} has this package's build but ${mismatch}; it was not restarted or stopped. ${RESIDENT_MISMATCH_REPAIR}`,
-			"helper_mismatch",
-		);
+		await this.requireInstalledResident(diagnostics);
+		return diagnostics;
 	}
 }
 

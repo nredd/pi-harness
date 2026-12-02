@@ -185,7 +185,7 @@ test.each(["directory", "socket"])("a symlinked %s override still refuses a stal
 
 const managedSocket = (home: string) => path.join(home, "Library", "Caches", "pi-computer-use", "bridge.sock");
 
-test.each(["desktopScreenshot", "desktopInput", "glow"])(
+test.each(["captureDisplay", "desktopInput", "glow"])(
 	"refuses a replaced managed executable before %s",
 	async (cmd) => {
 		const { client, glow, fake, commands } = await rig(current);
