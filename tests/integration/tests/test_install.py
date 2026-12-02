@@ -8466,7 +8466,7 @@ def test_plan_says_core_and_link_are_retired_not_untouched(
     assert "core and the `pi` link are NOT touched, and 'settings.json'" in caplog.text
 
 
-@pytest.mark.parametrize("changed", ["link", "core", "directory", "missing"])
+@pytest.mark.parametrize("changed", ["link", "core", "directory", "missing", "reused_inode"])
 def test_retire_rechecks_what_is_still_ours_before_the_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
@@ -8492,7 +8492,7 @@ def test_retire_rechecks_what_is_still_ours_before_the_switch(
             layout.link.write_text("caller file\n")
         else:
             shutil.rmtree(core)
-            if changed == "directory":
+            if changed in {"directory", "reused_inode"}:
                 core.mkdir()
                 (core / "caller").write_text("caller file\n")
             elif changed == "core":
@@ -8500,13 +8500,22 @@ def test_retire_rechecks_what_is_still_ours_before_the_switch(
         return staged
 
     monkeypatch.setattr(install, "stage", stage_then_change)
+    if changed == "reused_inode":
+        identity = install.retirement_identity(core)
+        monkeypatch.setattr(install, "retirement_identity", lambda path: identity)
     before = json.loads(layout.state.read_text())
     with pytest.raises(InstallError, match="changed since planning"):
         harness.run(packages_only=True, yes=True)
     if changed == "missing":
         assert not core.exists()
     else:
-        caller = layout.link if changed == "link" else core / "caller" if changed == "directory" else core
+        caller = (
+            layout.link
+            if changed == "link"
+            else core / "caller"
+            if changed in {"directory", "reused_inode"}
+            else core
+        )
         assert caller.read_text() == "caller file\n"
     assert json.loads(layout.state.read_text()) == before
     assert not layout.journal.exists()

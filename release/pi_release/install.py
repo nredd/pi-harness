@@ -322,6 +322,7 @@ class Plan:
     packages_only: bool = False
     retire_core: Path | None = None
     retire_core_identity: tuple[int, int, int, str | None] | None = None
+    retire_core_digest: str | None = None
     retire_link_target: Path | None = None  # set when the installer's link is retired: its launcher
     link: str | None = None
     settings: dict[str, Any] | None = None
@@ -1139,6 +1140,7 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
     if recorded.exists(follow_symlinks=False):
         plan.retire_core = recorded
         plan.retire_core_identity = retirement_identity(recorded)
+        plan.retire_core_digest = hash_original(recorded)
         plan.overwrites.append(f"retire installer core '{recorded}' (backed up): the caller owns core now")
     if layout.link.is_symlink() and layout.link.readlink() == launcher:
         plan.retire_link_target = launcher
@@ -1183,7 +1185,10 @@ def require_retire_unchanged(layout: Layout, plan: Plan) -> None:
     core = plan.retire_core
     if core is not None:
         try:
-            unchanged = retirement_identity(core) == plan.retire_core_identity
+            unchanged = (
+                retirement_identity(core) == plan.retire_core_identity
+                and hash_original(core) == plan.retire_core_digest
+            )
         except OSError:
             unchanged = False
         if not unchanged:
