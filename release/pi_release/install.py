@@ -123,6 +123,7 @@ REQUIRED_TOOLS = {
     "node": "Node.js runs Pi: https://nodejs.org",
     "npm": "npm installs the core and packages; it ships with Node.js",
 }
+PI_REASON = "`--packages-only` needs the caller-owned core; install the matching core first"
 PACKAGE_TREES = ("npm", "git")
 # Core packages npm installs (the rest are staged over nested copies); coding-agent first.
 INSTALLED_PACKAGES = ("pi-coding-agent", "pi-tui")
@@ -319,6 +320,8 @@ class Plan:
     install_core: bool = False
     install_packages: bool = False
     packages_only: bool = False
+    retire_core: Path | None = None
+    retire_link: bool = False
     link: str | None = None
     settings: dict[str, Any] | None = None
     subagents: dict[str, Any] | None = None
@@ -369,6 +372,7 @@ def preflight(
     which: Callable[[str], str | None] = shutil.which,
     *,
     wsl: bool | None = None,
+    packages_only: bool = False,
 ) -> dict[str, str]:
     """Check the platform and every prerequisite, reporting all problems at once.
 
@@ -380,6 +384,7 @@ def preflight(
         machine (str): `platform.machine()`.
         which (Callable[[str], str | None]): executable lookup.
         wsl (bool | None): whether this is WSL; `None` detects it on Linux. Tests inject it.
+        packages_only (bool): also require the caller-owned `pi` core.
 
     Returns:
         dict[str, str]: tool name -> absolute path as discovered, links not followed.
@@ -395,7 +400,8 @@ def preflight(
     if detected:
         problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
     tools = {}
-    for name, reason in REQUIRED_TOOLS.items():
+    required = REQUIRED_TOOLS | ({"pi": PI_REASON} if packages_only else {})
+    for name, reason in required.items():
         path = which(name)
         if path is None:
             problems.append(f"`{name}` not found on PATH: {reason}")
@@ -408,25 +414,28 @@ def preflight(
     return tools
 
 
-def resolve_pi(which: Callable[[str], str | None] = shutil.which) -> str:
-    """Resolve the caller-owned `pi` like `node` and `npm`: absolute, links not followed.
+def caller_pi(layout: Layout, name: str) -> str | None:
+    """Look up a tool on `PATH`; for `pi`, skip this installer's own core link.
+
+    A leftover link from a full install is retired by the packages-only switch, so testing it
+    would check the wrong core. The first other `pi` wins, like `shutil.which`.
 
     Parameters:
-        which (Callable[[str], str | None]): executable lookup.
+        layout (Layout): installer paths.
+        name (str): executable name.
 
     Returns:
-        str: absolute `pi` path.
-
-    Raises:
-        UnsupportedError: `pi` is not on `PATH`.
+        str | None: the path found, links not followed, or `None`.
     """
-    path = which("pi")
-    if path is None:
-        raise UnsupportedError(
-            "`pi` not found on PATH: `--packages-only` needs the caller-owned core "
-            "(install the matching core first), nothing changed"
-        )
-    return str(Path(path).absolute())
+    if name != "pi":
+        return shutil.which(name)
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        found = shutil.which(name, path=entry)
+        if found is not None and not (
+            Path(found).is_symlink() and Path(found).resolve().is_relative_to(layout.root / "core")
+        ):
+            return found
+    return None
 
 
 def core_base_version(tag: str) -> str:
@@ -441,10 +450,10 @@ def core_base_version(tag: str) -> str:
     Raises:
         UnsupportedError: the tag carries no base version.
     """
-    match = re.match(r"v?(\d+\.\d+\.\d+)", tag)
+    match = SEMVER.match(tag.removeprefix("v"))
     if match is None:
         raise UnsupportedError(f"Core tag '{tag}' has no base version, nothing changed")
-    return match.group(1)
+    return ".".join(match.groups())
 
 
 def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
@@ -931,6 +940,31 @@ def read_regular(path: Path, *, follow: bool) -> str | None:
         raise UnsupportedError(str(error)) from error
 
 
+def install_mode(packages_only: bool) -> str:
+    """Name the install mode a run requests.
+
+    Parameters:
+        packages_only (bool): `--packages-only` was passed.
+
+    Returns:
+        str: `packages-only` or `full`.
+    """
+    return MODE_PACKAGES_ONLY if packages_only else MODE_FULL
+
+
+def recorded_mode(layout: Layout) -> str | None:
+    """Read the install mode `installed.json` records; records without one are `full`.
+
+    Parameters:
+        layout (Layout): installer paths.
+
+    Returns:
+        str | None: the recorded mode, `None` without a usable record.
+    """
+    state = read_marker(layout.state)
+    return state.get("mode", MODE_FULL) if isinstance(state, dict) else None
+
+
 def packages_ready(layout: Layout, verified: Verified, *, packages_only: bool = False) -> bool:
     """Report whether the live package trees already hold this snapshot's exact packages.
 
@@ -946,7 +980,7 @@ def packages_ready(layout: Layout, verified: Verified, *, packages_only: bool = 
     state = read_marker(layout.state)
     if not isinstance(state, dict) or state.get("stack_sha256") != verified.snapshot.stack_sha256:
         return False
-    if state.get("mode", MODE_FULL) != (MODE_PACKAGES_ONLY if packages_only else MODE_FULL):
+    if recorded_mode(layout) != install_mode(packages_only):
         return False
     try:
         installed_identities(verified.stack, verified.sources, layout.agent_dir)
@@ -984,7 +1018,7 @@ def plan_install(
     prefix = layout.core(stack.core.tag)
     if packages_only:
         plan_packages(layout, verified, plan)
-        return finish_plan(layout, plan, missing_before_lock, None)
+        return finish_plan(layout, plan, missing_before_lock, plan.retire_core)
     if not core_ready(layout, stack) or not runtime_ready(verified, "core", prefix):
         require_restorable_kind(layout, prefix)
         plan.install_core = True
@@ -1045,11 +1079,33 @@ def plan_packages(layout: Layout, verified: Verified, plan: Plan) -> None:
         if (layout.agent_dir / tree).exists(follow_symlinks=False):
             plan.overwrites.append(f"replace package tree '{layout.agent_dir / tree}'{note}")
     plan.creates.append(f"install {len(verified.sources)} packages in stack order into '{layout.agent_dir}'")
-    state = read_marker(layout.state)
-    recorded = state.get("mode", MODE_FULL) if isinstance(state, dict) else None
-    mode = MODE_PACKAGES_ONLY if plan.packages_only else MODE_FULL
+    recorded, mode = recorded_mode(layout), install_mode(plan.packages_only)
     if recorded not in {None, mode}:
         plan.overwrites.append(f"switch install mode '{recorded}' -> '{mode}' in '{layout.state}'")
+        if plan.packages_only:
+            plan_retire(layout, plan)
+
+
+def plan_retire(layout: Layout, plan: Plan) -> None:
+    """Retire the core prefix and `pi` link a full install recorded, so they cannot shadow the caller's core.
+
+    Only paths the installer itself created are retired: the recorded versioned core prefix and a
+    link pointing at it. Both are journaled and backed up like any replaced state.
+
+    Parameters:
+        layout (Layout): installer paths.
+        plan (Plan): receives the retirements as overwrites.
+    """
+    state = read_marker(layout.state)
+    recorded = Path(state["core"]) if isinstance(state, dict) and isinstance(state.get("core"), str) else None
+    if recorded is None or recorded.parent != layout.root / "core" or not CORE_TAG.fullmatch(recorded.name):
+        return
+    if recorded.exists(follow_symlinks=False):
+        plan.retire_core = recorded
+        plan.overwrites.append(f"retire installer core '{recorded}' (backed up): the caller owns core now")
+    if layout.link.is_symlink() and layout.link.readlink() == recorded / "bin" / "pi":
+        plan.retire_link = True
+        plan.overwrites.append(f"remove installer link '{layout.link}' (backed up): the caller owns `pi` now")
 
 
 def finish_plan(layout: Layout, plan: Plan, missing_before_lock: frozenset[Path], core: Path | None) -> Plan:
@@ -1145,7 +1201,7 @@ def replaced_targets(layout: Layout, plan: Plan, core: Path | None = None) -> li
         targets.append(layout.agent_dir / SETTINGS_FILE)
     if plan.subagents is not None:
         targets.append(layout.agent_dir / SUBAGENTS_FILE)
-    if plan.link is not None:
+    if plan.link is not None or plan.retire_link:
         targets.append(layout.link)
     return [*([core] if core is not None else []), *targets, layout.state]
 
@@ -1312,7 +1368,11 @@ def report_plan(plan: Plan, verified: Verified) -> None:
         for declaration in package_declarations(stack, verified.sources):
             LOGGER.info(f"  {json.dumps(declaration)}")
         for source in stack.disabled_extensions:
-            LOGGER.info(f"  note: `{source}` is DISABLED (declared with `extensions: []`)")
+            LOGGER.info(f"  note: `{source}` is declared with `extensions: []` (installed, never loaded)")
+        LOGGER.info(
+            "Every run that changes them replaces the `npm` and `git` package trees whole: install your own "
+            "extra packages AFTER this installer, and expect each such run to wipe them"
+        )
     LOGGER.info(
         "Never touched: auth.json, models.json, sessions, memory and every other file in the agent dir"
     )
@@ -2732,6 +2792,10 @@ def switch_anchored(
             journal.save(prefix, backup)
         journal.anchors.directory(prefix.parent, create=True)
         journal.place(staged_core, prefix)
+    if plan.retire_core is not None:
+        retire_path(journal, plan.retire_core, f"core-{plan.retire_core.name}")
+    if plan.retire_link:
+        retire_path(journal, layout.link, LINK_BACKUP)
     if staged_agent is not None:
         # Every existing tree is replaced, as planned, even when the stack stages none of it: a
         # leftover `git` tree is backed up rather than kept beside packages it no longer declares.
@@ -2770,6 +2834,20 @@ def switch_anchored(
     replace_file(journal, layout.state, STATE_FILE, json.dumps(state, indent=2) + "\n")
 
 
+def retire_path(journal: Journal, target: Path, name: str) -> None:
+    """Journal, back up, then remove one installer-created path.
+
+    Parameters:
+        journal (Journal): durable step record.
+        target (Path): live path to retire.
+        name (str): backup name.
+    """
+    backup = journal.record(target, name)
+    if backup is not None:
+        journal.save(target, backup)
+    journal.place(None, target)
+
+
 def replace_file(journal: Journal, live: Path, name: str, text: str) -> None:
     """Journal, back up, then atomically replace one file.
 
@@ -2798,7 +2876,7 @@ def apply(
     *,
     tools: Mapping[str, str] | None = None,
     anchors: AnchoredStore | None = None,
-) -> tuple[Path, str]:
+) -> tuple[Path, str | None]:
     """Stage, switch under a journal and run the post-check; any failure restores the previous state.
 
     The installed `pi --version` runs before the journal commits, so an install that does not
@@ -2812,8 +2890,8 @@ def apply(
         anchors (AnchoredStore | None): parents held by the surrounding installer lock.
 
     Returns:
-        tuple[Path, str]: backup directory holding everything that was replaced, and the
-            installed `pi --version` output.
+        tuple[Path, str | None]: backup directory holding everything that was replaced, and the
+            installed `pi --version` output (`None` in packages-only mode, which installs no link).
 
     Raises:
         UnsupportedError: the backup store turned into a link while staging (nothing changed).
@@ -2859,7 +2937,7 @@ def apply(
                 )
                 # Packages-only has no installed link to run; the caller-owned `pi` passed preflight.
                 version = (
-                    ""
+                    None
                     if plan.packages_only
                     else checked_version(
                         layout, None if plan.install_core else layout.core(verified.stack.core.tag)
@@ -3128,9 +3206,8 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
         # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
         with locked(layout) as anchors:
             recover(layout, opts.assume_yes, ask, anchors=anchors)
-    tools = preflight(platform.system(), platform.machine())
-    if opts.packages_only:
-        tools = {**tools, "pi": resolve_pi()}
+    extra = {"which": partial(caller_pi, layout), "packages_only": True} if opts.packages_only else {}
+    tools = preflight(platform.system(), platform.machine(), **extra)
     with pinned_child_path(tools["node"]):
         return run_preflighted(opts, env, ask, layout, tools, missing_before_lock=missing_before_lock)
 
@@ -3203,9 +3280,7 @@ def run_verified(
     Raises:
         InstallError: planning, consent, staging, recovery or executable checks fail.
     """
-    core_version = (
-        require_core_compat(tools.get("pi", "pi"), layout, verified.stack) if opts.packages_only else ""
-    )
+    core_version = require_core_compat(tools["pi"], layout, verified.stack) if opts.packages_only else None
     if opts.plan_only:
         report_plan(
             plan_install(
@@ -3245,12 +3320,12 @@ def run_verified(
             f"Installed `stack/{opts.source_sha}` packages into '{layout.agent_dir}' "
             f"(caller-owned core {core_version})"
         )
-        if backups.exists():
-            LOGGER.info(f"Replaced state is kept in '{backups}'")
-        return ExitCode.OK
-    LOGGER.info(f"Installed `stack/{opts.source_sha}`: {version} at '{layout.link}'")
+    else:
+        LOGGER.info(f"Installed `stack/{opts.source_sha}`: {version} at '{layout.link}'")
     if backups.exists():
         LOGGER.info(f"Replaced state is kept in '{backups}'")
+    if opts.packages_only:
+        return ExitCode.OK
     if not any(
         Path(entry).resolve() == layout.bin_dir.resolve()
         for entry in env.get("PATH", "").split(os.pathsep)

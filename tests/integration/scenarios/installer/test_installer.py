@@ -429,6 +429,18 @@ def test_packages_only_installs_packages_for_a_caller_owned_core(
     path = f"{core_bin}{os.pathsep}{os.environ['PATH']}"
     seed_existing(home)
     settings = (home / ".pi" / "agent" / "settings.json").read_bytes()
+    stale = tmp_path / "stale-core"
+    stale.mkdir()
+    (stale / "pi").write_text("#!/bin/sh\necho 0.0.0\n")
+    (stale / "pi").chmod(0o755)
+    before = digest_tree(home)
+    mismatched = run(
+        command(spec, stack_sha, "--packages-only", "--yes"),
+        environment(home, uv_cache, f"{stale}{os.pathsep}{os.environ['PATH']}"),
+    )
+    assert mismatched.returncode == EXIT_UNSUPPORTED, mismatched.stdout
+    assert "reports '0.0.0'" in mismatched.stdout
+    assert digest_tree(home) == before
     env = environment(home, uv_cache, path)
     planned = run(command(spec, stack_sha, "--packages-only", "--plan"), env)
     assert planned.returncode == 0, planned.stdout
