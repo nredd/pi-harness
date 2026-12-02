@@ -173,6 +173,11 @@ describe("Linux PID-reuse and filesystem probes", () => {
 		expect(claimHost.processStartTime(process.pid)).toEqual(
 			procStartTimeOf(process.platform, process.pid, process.pid, readlinkSync, readFileSync),
 		);
+		if (process.platform === "linux") {
+			const identity = claimHost.reuseIdentity();
+			expect(identity).toBeDefined();
+			expect(claimHost.processStartTime(process.pid)?.startTime).toBe(identity?.startTime);
+		}
 	});
 
 	it("detects Linux network filesystems and fails closed when statfs throws", () => {
@@ -218,7 +223,7 @@ describe("claimTranscript", () => {
 		expect(written).toMatchObject({ pid: process.pid, host: hostname() });
 		expect(written.domain).toBe(claimHost.pidDomain());
 		expect(() => claimTranscript(file)).toThrow(
-			`child session is in use (writer claim held by pid ${process.pid} (this process)): ${file}`,
+			`child session is in use (writer claim held by pid ${process.pid} (this process); remove ${claimPath} once it has exited): ${file}`,
 		);
 		claim.release();
 		expect(existsSync(claimPath)).toBe(false);
@@ -274,12 +279,12 @@ describe("claimTranscript", () => {
 		const { file, claimPath } = transcript();
 		writeHolder(claimPath, process.ppid);
 		expect(() => claimTranscript(file)).toThrow(
-			`child session is in use (writer claim held by pid ${process.ppid}): ${file}`,
+			`child session is in use (writer claim held by pid ${process.ppid}; remove ${claimPath} once it has exited): ${file}`,
 		);
 		// Not ours to signal (EPERM): alive.
 		writeHolder(claimPath, FOREIGN_PID);
 		expect(() => claimTranscript(file)).toThrow(
-			`child session is in use (writer claim held by pid ${FOREIGN_PID}): ${file}`,
+			`child session is in use (writer claim held by pid ${FOREIGN_PID}; remove ${claimPath} once it has exited): ${file}`,
 		);
 		writeHolder(claimPath, EXITED_PID, { host: `not-${hostname()}` });
 		expect(() => claimTranscript(file)).toThrow(/on host not-.*; remove .*child\.jsonl\.writer once it has exited/);
@@ -317,7 +322,7 @@ describe("claimTranscript", () => {
 		}
 		// A live holder still reads as one.
 		writeHolder(claimPath, process.ppid, { domain: undefined });
-		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.ppid}): ${file}`);
+		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.ppid}; remove ${claimPath}`);
 		domain.mockReturnValue(VERIFIED_DOMAIN);
 		// Same verified namespace and boot: taken over.
 		writeHolder(claimPath, EXITED_PID);
@@ -415,7 +420,9 @@ describe("claimTranscript", () => {
 		const { file, claimPath } = transcript();
 		expect(heldClaimRefusal(file)).toBeUndefined();
 		writeHolder(claimPath, process.ppid);
-		expect(heldClaimRefusal(file)).toBe(`child session is in use (writer claim held by pid ${process.ppid}): ${file}`);
+		expect(heldClaimRefusal(file)).toBe(
+			`child session is in use (writer claim held by pid ${process.ppid}; remove ${claimPath} once it has exited): ${file}`,
+		);
 		expect(readFileSync(claimPath, "utf8")).toContain(`"pid":${process.ppid}`);
 	});
 
@@ -449,9 +456,27 @@ describe("claimTranscript", () => {
 			writeHolder(claimPath, process.ppid, bad);
 			expect(() => claimTranscript(file)).toThrow(`unreadable writer claim; remove ${claimPath}`);
 		}
-		// This process's own pid is never taken over via pid reuse.
-		writeHolder(claimPath, process.pid, { timeNs: TIME_NS, startTime: "100" });
-		expect(() => claimTranscript(file)).toThrow(`writer claim held by pid ${process.pid} (this process)`);
+		// Equal or unverifiable own identity must still refuse, naming the held path.
+		for (const path of [claimPath, `${claimPath}${TAKEOVER_SUFFIX}`]) {
+			for (const identity of [
+				{ timeNs: TIME_NS, startTime: "100" },
+				{ timeNs: "time:[1]", startTime: "500" },
+				undefined,
+			]) {
+				reuseSpy.mockReturnValue(identity);
+				writeHolder(path, process.pid, { timeNs: TIME_NS, startTime: "100" });
+				expect(() => claimTranscript(file)).toThrow(
+					`writer claim held by pid ${process.pid} (this process); remove ${path}`,
+				);
+			}
+			unlinkSync(path);
+		}
+		reuseSpy.mockReturnValue({ timeNs: TIME_NS, startTime: "500" });
+		// A recycled own pid is stale for both a claim and a takeover lock.
+		for (const path of [claimPath, `${claimPath}${TAKEOVER_SUFFIX}`]) {
+			writeHolder(path, process.pid, { timeNs: TIME_NS, startTime: "100" });
+			claimTranscript(file).release();
+		}
 		// Same domain and timeNs, different startTime -> pid reused, taken over!
 		writeHolder(claimPath, process.ppid, { timeNs: TIME_NS, startTime: "100" });
 		expect(writerClaimHolder(file)).toBeUndefined();
@@ -679,7 +704,11 @@ describe("two recovering processes", { timeout: 30_000 }, () => {
 		const winner = winners[0] as Recoverer;
 		// Plain contention, whichever of the lock or the claim the loser met: the winner is named.
 		for (const refusal of refusals) {
-			expect(refusal).toBe(`refused child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`);
+			expect(refusal).toMatch(
+				new RegExp(
+					`^refused child session is in use \\(writer claim held by pid ${winner.child.pid}; remove .*\\.writer(?:\\.takeover)? once it has exited\\): `,
+				),
+			);
 		}
 		return { winner, refusals };
 	}
@@ -689,7 +718,7 @@ describe("two recovering processes", { timeout: 30_000 }, () => {
 		const { file, claimPath } = transcript();
 		const { winner } = await race(file);
 		expect(heldClaimRefusal(file)).toBe(
-			`child session is in use (writer claim held by pid ${winner.child.pid}): ${file}`,
+			`child session is in use (writer claim held by pid ${winner.child.pid}; remove ${claimPath} once it has exited): ${file}`,
 		);
 		winner.child.stdin.end();
 		expect(await winner.next()).toBe("released");
