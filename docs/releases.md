@@ -43,8 +43,7 @@ those bullets can still conflict. `make check-changelog-fragments` is read-only 
 `make fold-changelog` is an explicit source-maintenance command, never an automatic release step.
 Every enrolled package other than `subagents` ships `CHANGELOG.md` and none packs `changes/`.
 A release cut from `main` without folding ships a changelog missing its pending fragments. Run `make fold-changelog` during release prep and commit the result
-before tagging. `todo` currently has six pending fragments: #292, #414, #444, #448, #522 and #918;
-`preset` has seven: #1024, #1050, #1057, #1126, #1221, #1223 and #1400; `subscription-router` has one: #1400.
+before tagging. The release preparation for #1557 folds the pending fragments into versioned changelogs.
 
 The fold appends missing categories in Added, Changed, Fixed, Refactored, Removed, Deprecated,
 Security order and orders new bullets numerically by issue within each category. Existing

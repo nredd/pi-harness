@@ -20,6 +20,8 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+See the [scripts gate](../README.md#development) for native-lint smoke test prerequisites.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
@@ -94,12 +96,15 @@ is a separate consumer follow-up; this command does not read or write settings o
 
 Additional product CLIs absorb harness logic previously duplicated in downstream dotfiles:
 
-`pi-stack overlay {settings,models,subagents} [--agent-dir DIR]` prints the validated section as JSON,
-`{}` when absent, and exits 1 with a fixed message if invalid. `pi-doctor` reports an
-`enterprise-manifest` row: pass if valid, skip if absent, fail if invalid. Both use the fixed path
-`<agentDir>/enterprise.local.json`; `--agent-dir` overrides `PI_CODING_AGENT_DIR`, which overrides
-`~/.pi/agent`. Doctor `--overlay FILE` accepts a validated owner-only versioned manifest at the
-explicit path, not a bare subagents object. Invalid and world-readable files fail closed.
+`pi-stack overlay {settings,models,subagents} [--agent-dir DIR | --manifest PATH]` prints the validated
+section as JSON, `{}` when the default manifest or section is absent, and exits 1 with a fixed message
+if invalid. `--manifest` selects an explicit path (including a parked manifest), which must exist and
+be a regular, owner-only file, not a symlink. It is mutually exclusive with `--agent-dir`.
+`pi-doctor` reports an `enterprise-manifest` row: pass if valid, skip if absent, fail if invalid.
+By default both use `<agentDir>/enterprise.local.json`; `--agent-dir` overrides
+`PI_CODING_AGENT_DIR`, which overrides `~/.pi/agent`. Doctor `--overlay FILE` accepts a validated
+owner-only versioned manifest at the explicit path, not a bare subagents object. Invalid and
+world-readable files fail closed.
 
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
