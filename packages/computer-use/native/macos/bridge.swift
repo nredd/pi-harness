@@ -57,9 +57,19 @@ enum AXReadEvidence: Equatable {
 	case failed
 }
 
+/// Refind identity for a look node, or nil when its own fields were not all read: a blank snapshot would let a
+/// stale ref be refound onto any unrelated element whose reads also fail or are absent.
+func refindSnapshot(fields: LookOwnFields, rect: CGRect, normalize: (String) -> String) -> AXRefStore.Snapshot? {
+	guard fields.ownFieldsRead else { return nil }
+	return AXRefStore.Snapshot(
+		role: fields.role, identifier: fields.identifier,
+		label: normalize([fields.title, fields.description, fields.value].joined(separator: " ")), rect: rect)
+}
+
 /// Matchable fields read once for a look node. A failed `AXRole` or `AXSubrole` read leaves role and
 /// subrole empty (the TypeScript side treats an empty role as protected) and reads no text, since a secure
-/// field cannot be ruled out. A failed text read leaves that field empty. Either marks the fields `complete = false`.
+/// field cannot be ruled out. A failed text read leaves that field empty. Either sets `ownFieldsRead = false`.
+/// The secure-field rule here duplicates `Bridge.isSecureTextElement` and the `axWaitFor` check (tracked in #1461).
 /// An absent subrole is ordinary: `.noValue` is authoritative absence, not a failed read.
 struct LookOwnFields {
 	let role: String
@@ -68,7 +78,7 @@ struct LookOwnFields {
 	let title: String
 	let description: String
 	let value: String
-	let complete: Bool
+	let ownFieldsRead: Bool
 
 	init(read: (CFString) -> AXStringRead) {
 		let roleRead = read(kAXRoleAttribute as CFString)
@@ -80,7 +90,7 @@ struct LookOwnFields {
 			title = ""
 			description = ""
 			value = ""
-			complete = false
+			ownFieldsRead = false
 			return
 		}
 		var complete = true
@@ -102,7 +112,7 @@ struct LookOwnFields {
 		description = text(read(kAXDescriptionAttribute as CFString))
 		let secure = roleText == "AXSecureTextField" || subroleText == "AXSecureTextField"
 		value = secure ? "" : text(read(kAXValueAttribute as CFString))
-		self.complete = complete
+		self.ownFieldsRead = complete
 	}
 }
 
@@ -3210,12 +3220,7 @@ final class Bridge {
 		let screenRect = frameForElement(element) ?? .zero
 		let node = LookNode(
 			element: element,
-			ref: refStore.storeElement(element, snapshot: AXRefStore.Snapshot(
-				role: role,
-				identifier: fields.identifier,
-				label: normalizedLabel([fields.title, fields.description, fields.value].joined(separator: " ")),
-				rect: screenRect
-			), owner: owner),
+			ref: refStore.storeElement(element, snapshot: refindSnapshot(fields: fields, rect: screenRect, normalize: normalizedLabel), owner: owner),
 			role: role,
 			subrole: fields.subrole,
 			identifier: fields.identifier,
@@ -3233,7 +3238,7 @@ final class Bridge {
 			rect: transform(screenRect),
 			focused: boolAttribute(element, attribute: kAXFocusedAttribute as CFString) == true,
 			offscreen: offscreen,
-			ownFieldsRead: fields.complete
+			ownFieldsRead: fields.ownFieldsRead
 		)
 		if node.canScroll {
 			let rows = axElementArray(element, attribute: kAXRowsAttribute as CFString)
