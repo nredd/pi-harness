@@ -305,7 +305,10 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"never ask what a grep would answer",
 			"Offer an ADR only for a load-bearing rejection.",
 		],
-		"agents/general-purpose.md": ["Use subagents for analysis or implementation."],
+		"agents/general-purpose.md": [
+			"Delegate only independent Standards and Spec reviews",
+			"implementation and other investigation inline",
+		],
 	};
 	for (const [path, phrases] of Object.entries(pins)) {
 		const body = readText(path);
@@ -314,6 +317,8 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 });
 
 test("general-purpose delegates only to code-reviewer leaves", () => {
+	const agent = readText("agents/general-purpose.md");
+	assert.ok(!agent.includes("Use subagents for analysis or implementation"));
 	const { frontmatter } = frontmatterOf("agents/general-purpose.md");
 	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer"]);
 });
