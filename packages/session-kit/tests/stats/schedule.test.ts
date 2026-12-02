@@ -200,7 +200,9 @@ describe("installSchedule and transportWarning", () => {
 			},
 		});
 		expect(ok).toBe(true);
-		expect(readFileSync(join(home, ".config/systemd/user/pi-usage-sync.service"), "utf8")).toContain("Type=oneshot");
+		expect(readFileSync(join(home, ".config/systemd/user/pi-usage-sync.service"), "utf8")).toMatch(
+			/Type=oneshot[\s\S]*TimeoutStartSec=600\n/,
+		);
 		expect(readFileSync(join(home, ".config/systemd/user/pi-usage-sync.timer"), "utf8")).toContain(
 			"OnUnitActiveSec=15min",
 		);
@@ -480,15 +482,15 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		execFileSync("git", ["-C", cliSource, "remote", "add", "origin", "https://example.com/org/repo.git"], {
 			env: gitEnv,
 		});
-		process.env.PI_USAGE_SOURCE_DIR = cliSource;
-		delete process.env.CHEZMOI_SOURCE_DIR;
+		delete process.env.PI_USAGE_SOURCE_DIR;
+		process.env.CHEZMOI_SOURCE_DIR = cliSource;
 		process.argv = ["node", "pi-stats-export", "schedule", "install", "--harness", "pi"];
 		process.exitCode = 0;
 		await main(cliHome, () => true);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("example.com"));
 
 		// Second install reads source from config.json when env vars are unset.
-		delete process.env.PI_USAGE_SOURCE_DIR;
+		delete process.env.CHEZMOI_SOURCE_DIR;
 		process.argv = ["node", "pi-stats-export", "schedule", "install"];
 		await main(cliHome, () => true);
 
@@ -507,9 +509,14 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		execFileSync("git", ["-C", cliSource, "remote", "set-url", "origin", "git@github.com:nredd/example-repo.git"], {
 			env: gitEnv,
 		});
-		process.env.PI_USAGE_SOURCE_DIR = cliSource;
+		// Install keeps the original precedence: CHEZMOI_SOURCE_DIR, never PI_USAGE_SOURCE_DIR.
+		process.env.CHEZMOI_SOURCE_DIR = cliSource;
+		process.env.PI_USAGE_SOURCE_DIR = join(dir, "decoy-source");
 		process.argv = ["node", "pi-stats-export", "schedule", "install"];
 		await main(cliHome, () => true);
+		expect(JSON.parse(readFileSync(join(cliHome, ".local/state/pi-usage-sync/config.json"), "utf8")).source).toBe(
+			cliSource,
+		);
 
 		delete process.env.PI_USAGE_SOURCE_DIR;
 		delete process.env.CHEZMOI_SOURCE_DIR;

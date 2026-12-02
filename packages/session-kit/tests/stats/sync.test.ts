@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -25,6 +26,10 @@ import { assistantLine, at, sessionFile } from "../fixtures/stats/fixtures.ts";
 import { seedHarnessHome } from "../fixtures/stats/harness/home.ts";
 
 let dir: string;
+/** The built standalone bundle: the default exporter/importer entry is a bounded subprocess of it. */
+const DIST = fileURLToPath(new URL("../../dist/pi-stats-export.mjs", import.meta.url));
+const syncDefault = (options: Parameters<typeof syncUsage>[0]): ReturnType<typeof syncUsage> =>
+	syncUsage({ entry: DIST, ...options });
 const MACHINE_ID = "11111111-1111-4111-8111-111111111111";
 const OWN = `machines/${MACHINE_ID}`;
 const OTHER = "machines/22222222-2222-4222-8222-222222222222";
@@ -373,18 +378,18 @@ describe("syncUsage end-to-end", () => {
 		expect(git(remote, "rev-parse", "pi-usage")).toBe(tip);
 	});
 
-	it("runs in-process export and import without PI_USAGE_EXPORTER and surfaces refusals and scan errors", async () => {
+	it("runs the default bounded-subprocess export and import without PI_USAGE_EXPORTER and surfaces refusals and scan errors", async () => {
 		const { env, agent, remoteFiles } = makeFixture(false);
 		sessionFile(join(agent, "sessions", "proj", "s.jsonl"), {
 			startMs: at("2026-10-01"),
 			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 10 })],
 		});
-		const result = await syncUsage({ env, args: ["--harness", "pi,claude"] });
+		const result = await syncDefault({ env, args: ["--harness", "pi,claude"] });
 		expect(result.machineId).toMatch(/^[0-9a-f-]{36}$/i);
 		expect(remoteFiles().some((f) => f === `machines/${result.machineId}/manifest.json`)).toBe(true);
 
 		// Narrowing harness set triggers in-process RefusedExport without --replace-harnesses.
-		await expect(syncUsage({ env, args: ["--harness", "pi"] })).rejects.toMatchObject({
+		await expect(syncDefault({ env, args: ["--harness", "pi"] })).rejects.toMatchObject({
 			name: "RefusedExport",
 			code: "harness-set-narrowed",
 			retry: "never-until-changed",
@@ -394,8 +399,8 @@ describe("syncUsage end-to-end", () => {
 		const lockOutbox = join(agent, "pi-session-kit/sync-outbox/machines", result.machineId, ".export.lock");
 		mkdirSync(lockOutbox);
 		try {
-			await expect(syncUsage({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
-				"Export failed; state retained",
+			await expect(syncDefault({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
+				"Explicit harness export failed",
 			);
 		} finally {
 			rmSync(lockOutbox, { recursive: true });
@@ -405,8 +410,8 @@ describe("syncUsage end-to-end", () => {
 		writeFileSync(join(agent, "sessions", "proj", "bad.jsonl"), "{not-json\n");
 		const stderrLines: string[] = [];
 		await expect(
-			syncUsage({ env, args: ["--harness", "pi,claude"], stderr: (t) => stderrLines.push(t) }),
-		).rejects.toThrow("Export failed; state retained");
+			syncDefault({ env, args: ["--harness", "pi,claude"], stderr: (t) => stderrLines.push(t) }),
+		).rejects.toThrow("Explicit harness export failed");
 		expect(stderrLines.join("")).toContain("pi-stats-scan:");
 
 		const origWrite = process.stderr.write.bind(process.stderr);
@@ -416,8 +421,8 @@ describe("syncUsage end-to-end", () => {
 			return true;
 		}) as typeof process.stderr.write;
 		try {
-			await expect(syncUsage({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
-				"Export failed; state retained",
+			await expect(syncDefault({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
+				"Explicit harness export failed",
 			);
 		} finally {
 			process.stderr.write = origWrite;
@@ -425,7 +430,7 @@ describe("syncUsage end-to-end", () => {
 		expect(defLines.join("")).toContain("pi-stats-scan:");
 	});
 
-	it("scrubs inherited harness root env vars during in-process export unless passed explicitly", async () => {
+	it("scrubs inherited harness root env vars during default export unless passed explicitly", async () => {
 		const { env, agent, checkout } = makeFixture(false);
 		const seeded = seedHarnessHome(join(dir, "seeded-harness"));
 		const emptyHome = join(dir, "empty-home");
@@ -454,7 +459,7 @@ describe("syncUsage end-to-end", () => {
 				}
 				return [...seen].sort();
 			};
-			const res = await syncUsage({
+			const res = await syncDefault({
 				env: leakedEnv,
 				homeDir: emptyHome,
 				args: ["--harness", "pi,claude,codex"],
@@ -462,7 +467,7 @@ describe("syncUsage end-to-end", () => {
 			expect(harnessesInCheckout(res.machineId)).toEqual(["pi"]);
 
 			// Explicit --claude-dir forwards the root and publishes claude history while codex stays scrubbed.
-			const resExplicit = await syncUsage({
+			const resExplicit = await syncDefault({
 				env: leakedEnv,
 				homeDir: emptyHome,
 				args: ["--harness", "pi,claude,codex", "--claude-dir", seeded.claude],
@@ -881,6 +886,117 @@ exit 1
 			startMs: at("2026-10-01"),
 			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 1 })],
 		});
-		await expect(syncUsage({ env: inProcEnv })).rejects.toThrow("Import failed; state retained");
+		await expect(syncDefault({ env: inProcEnv })).rejects.toThrow("failed (1); state retained");
+	});
+});
+
+describe("fail-closed git inspection and kill fallback", () => {
+	/** Put a `git` shim first on PATH that fakes one exit status for one invocation made inside the checkout. */
+	function shimGit(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+		const real = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+		const bin = join(dir, "shim-bin");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(
+			join(bin, "git"),
+			`#!/bin/sh
+rule="$GIT_SHIM_RULE"
+if [ -n "$rule" ]; then
+  rest="\${rule#*|}"
+  want="\${rest%%|*}"
+  code="\${rest#*|}"
+  case "$PWD" in
+    */"\${rule%%|*}")
+      if [ "$*" = "$want" ]; then
+        [ "$code" = 0 ] || exit "$code"
+        exit 0
+      fi
+      ;;
+  esac
+fi
+exec ${JSON.stringify(real)} "$@"
+`,
+			{ mode: 0o755 },
+		);
+		return { ...env, PATH: `${bin}:${env.PATH}` };
+	}
+	const rule = (args: string, code: number): string => `checkout|${args}|${code}`;
+
+	it("refuses checkout identity writes and reads that fail or come back empty instead of continuing", async () => {
+		const { env, git, checkout, generation } = makeFixture(true);
+		generation(3, "initial");
+		await syncUsage({ env });
+		const shimmed = shimGit(env);
+		const message = "Cannot inspect usage checkout local identity; state retained";
+		// An unreadable field is never "repaired" by writing over it.
+		git(checkout, "config", "--local", "--unset", "user.name");
+		await expect(
+			syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("config --local --get user.name", 2) } }),
+		).rejects.toThrow(message);
+		expect(() => git(checkout, "config", "--local", "--get", "user.name")).toThrow();
+		git(checkout, "config", "--local", "user.name", "Fixture");
+		// A failed repair read must not write; only exit 1 (unset) or an empty value is repaired.
+		await expect(
+			syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("config --local --get user.name", 2) } }),
+		).rejects.toThrow(message);
+		// A failed role read does not fall back to user.*.
+		await expect(
+			syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("config --local --get author.email", 2) } }),
+		).rejects.toThrow(message);
+		// Empty role and user values are refused rather than accepted as an identity.
+		await expect(
+			syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("config --local --get user.name", 0) } }),
+		).rejects.toThrow(message);
+		// An unset role field (exit 1) still falls back to the validated user.* value.
+		await syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("config --local --get committer.name", 1) } });
+	});
+
+	it("repairs an unset or empty checkout identity and refuses unrecoverable index and history inspection", async () => {
+		const { env, git, checkout, generation } = makeFixture(true);
+		generation(3, "initial");
+		await syncUsage({ env });
+		git(checkout, "config", "--local", "user.name", "");
+		git(checkout, "config", "--local", "--unset", "user.email");
+		await syncUsage({ env });
+		expect(git(checkout, "config", "--local", "--get", "user.name")).toBe("Fixture");
+		expect(git(checkout, "config", "--local", "--get", "user.email")).toBe("fixture@example.invalid");
+
+		const shimmed = shimGit(env);
+		generation(3, "changed");
+		await expect(syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule("diff --cached --quiet", 2) } })).rejects.toThrow(
+			"Cannot inspect usage index",
+		);
+		const history = "merge-base HEAD refs/remotes/origin/pi-usage";
+		await expect(syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule(history, 1) } })).rejects.toThrow(
+			"Usage history changed; preserve checkout and reclone",
+		);
+		await expect(syncUsage({ env: { ...shimmed, GIT_SHIM_RULE: rule(history, 128) } })).rejects.toThrow(
+			"Cannot compare usage histories; state retained",
+		);
+	});
+
+	it("falls back to killing the child when the process group cannot be signalled, and tolerates a gone group", async () => {
+		const { env, exporter } = makeFixture(true);
+		writeFileSync(exporter, "process.stdout.write('x'.repeat(1_200_000));\n");
+		const realKill = process.kill.bind(process);
+		for (const code of ["EPERM", "ESRCH"]) {
+			let first = true;
+			const spy = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+				if (pid < 0 && first) {
+					first = false;
+					throw Object.assign(new Error(code), { code });
+				}
+				return realKill(pid, signal);
+			}) as typeof process.kill);
+			try {
+				await expect(syncUsage({ env })).rejects.toThrow("exceeded time/output limit");
+			} finally {
+				spy.mockRestore();
+			}
+		}
+	});
+
+	it("runs its own file as the bounded exporter by default", async () => {
+		const { env } = makeFixture(false);
+		await expect(syncUsage({ env: { ...env, PI_USAGE_REMOTE: "-bad" } })).rejects.toThrow("Invalid usage remote");
 	});
 });

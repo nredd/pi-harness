@@ -80,10 +80,7 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 				throw new Error("Invalid install arguments");
 			}
 			const source =
-				process.env.PI_USAGE_SOURCE_DIR ||
-				process.env.CHEZMOI_SOURCE_DIR ||
-				readScheduleConfiguration(scheduleStateDirectory(home))?.source ||
-				"";
+				process.env.CHEZMOI_SOURCE_DIR || readScheduleConfiguration(scheduleStateDirectory(home))?.source || "";
 			const harnessesArg = rest[1];
 			if (
 				!installSchedule({

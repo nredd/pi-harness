@@ -5,8 +5,9 @@ import { access, cp, lstat, mkdir, readdir, readFile, realpath, rename, rm } fro
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { performance } from "node:perf_hooks";
+import { fileURLToPath } from "node:url";
 import { HARNESSES, type Harness } from "./load.ts";
-import { ExportRefusal, exportStats, IncompleteScan, importStats, type RefusalCode } from "./snapshot.ts";
+import type { RefusalCode } from "./snapshot.ts";
 import { acquireLock, type HeldLock, hasErrnoCode, releaseLock, type SyncLockOps } from "./sync-lock.ts";
 
 export type ExportRefusalCode =
@@ -63,6 +64,11 @@ export interface SyncOptions {
 	homeDir?: string;
 	stderr?: (text: string) => void;
 	lockOps?: Partial<SyncLockOps>;
+	/**
+	 * Exporter/importer entrypoint run as a bounded subprocess when `PI_USAGE_EXPORTER` is unset. Defaults to
+	 * this module's own file, which is the standalone bundle `dist/pi-stats-export.mjs` when shipped.
+	 */
+	entry?: string;
 }
 
 export interface SyncResult {
@@ -90,7 +96,13 @@ const USAGE_REFSPEC = "+refs/heads/pi-usage:refs/remotes/origin/pi-usage";
 const SCAN_REASONS = new Set(["invalid-record", "read-directory", "read-file", "write-cache", "cached-invalid-record"]);
 const BIDI_OR_LINE_RE = /[\u061c\u200e\u200f\u2028-\u202e\u2066-\u2069]/;
 const SANITIZE_SCAN_RE = /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
-const STRIPPED_EXPORTER_ENV = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "OPENCODE_DB"];
+const STRIPPED_EXPORTER_ENV = [
+	"CLAUDE_CONFIG_DIR",
+	"CODEX_HOME",
+	"XDG_DATA_HOME",
+	"OPENCODE_DB",
+	"PI_CODING_AGENT_SESSION_DIR",
+];
 const STRIPPED_GIT_ENV = [
 	"GIT_DIR",
 	"GIT_WORK_TREE",
@@ -391,7 +403,9 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		});
 	const checkout = resolve(env.PI_USAGE_CHECKOUT || join(home, "code/pi-usage-data"));
 	const agentDir = resolve(env.PI_USAGE_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(home, ".pi/agent"));
-	const exporter = env.PI_USAGE_EXPORTER ? resolve(env.PI_USAGE_EXPORTER) : "";
+	const exporter = env.PI_USAGE_EXPORTER
+		? resolve(env.PI_USAGE_EXPORTER)
+		: (options.entry ?? fileURLToPath(import.meta.url));
 	const state = join(agentDir, "pi-session-kit");
 	const outbox = join(state, "sync-outbox");
 	let networkLeft = Number(env.PI_USAGE_DEADLINE_MS || 60_000);
@@ -412,7 +426,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		let bytes = 0;
 		let timedOut = false;
 		const childEnv: NodeJS.ProcessEnv = { ...env, GIT_TERMINAL_PROMPT: "0" };
-		if (exporter && command === process.execPath && args[0] === exporter) {
+		if (command === process.execPath && args[0] === exporter) {
 			for (const key of STRIPPED_EXPORTER_ENV) delete childEnv[key];
 		}
 		if (command === "git") {
@@ -430,8 +444,9 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			const kill = (): void => {
 				try {
 					process.kill(-(child.pid as number), "SIGKILL");
-				} catch {
-					// Process group already exited.
+				} catch (error) {
+					// A group already gone is fine; any other failure still has to stop the child.
+					if (!hasErrnoCode(error, "ESRCH")) child.kill("SIGKILL");
 				}
 			};
 			const timer = setTimeout(() => {
@@ -452,7 +467,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 					kill();
 				} else if (
 					command === "git" ||
-					(exporter && command === process.execPath && args[0] === exporter && args[1] === "export")
+					(command === process.execPath && args[0] === exporter && args[1] === "export")
 				) {
 					diagnostics.push(data);
 				}
@@ -478,7 +493,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 				usageIndex,
 			);
 		}
-		if (result.code !== 0 && exporter && command === process.execPath && args[0] === exporter && args[1] === "export") {
+		if (result.code !== 0 && command === process.execPath && args[0] === exporter && args[1] === "export") {
 			const rawStderr = Buffer.concat(diagnostics).toString("utf8");
 			forwardScanDiagnostics(rawStderr, stderr);
 			const refusal = parseRefusalTrailer(rawStderr, result.code);
@@ -505,7 +520,8 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 
 	const checkSharedHistory = async (): Promise<void> => {
 		const base = await git(["merge-base", "HEAD", "refs/remotes/origin/pi-usage"], { allowFailure: true });
-		if (base.code !== 0) throw new Error("Usage history changed; preserve checkout and reclone");
+		if (base.code === 1) throw new Error("Usage history changed; preserve checkout and reclone");
+		if (base.code !== 0) throw new Error("Cannot compare usage histories; state retained");
 	};
 
 	try {
@@ -546,54 +562,31 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		locks.push(await acquireLock(`${checkoutPath}.lock`, lockOps));
 		await mkdir(outbox, { recursive: true, mode: 0o700 });
 
-		let exported: { machineId: string; snapshotDir: string };
-		if (exporter) {
-			let exportResult: RunResult;
-			try {
-				exportResult = await run(process.execPath, [
-					exporter,
-					"export",
-					"--agent-dir",
-					agentDir,
-					"--output",
-					outbox,
-					...parsedArgs.rawArgs,
-				]);
-			} catch (error) {
-				if (parsedArgs.rawArgs.length && !(error instanceof RefusedExport)) {
-					throw new Error(
-						"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
-					);
-				}
-				throw error;
+		// Always a killable subprocess with the 60s deadline and 1 MiB output cap, so a hung scan cannot hold both locks.
+		let exportResult: RunResult;
+		try {
+			exportResult = await run(process.execPath, [
+				exporter,
+				"export",
+				"--agent-dir",
+				agentDir,
+				"--output",
+				outbox,
+				...parsedArgs.rawArgs,
+			]);
+		} catch (error) {
+			if (parsedArgs.rawArgs.length && !(error instanceof RefusedExport)) {
+				throw new Error(
+					"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
+				);
 			}
-			const reply = parseReply(exportResult.output, "Export");
-			exported = {
-				machineId: typeof reply.machineId === "string" ? reply.machineId : "",
-				snapshotDir: typeof reply.snapshotDir === "string" ? reply.snapshotDir : "",
-			};
-		} else {
-			const scrubbedEnv: Record<string, string | undefined> = { ...env };
-			for (const key of STRIPPED_EXPORTER_ENV) delete scrubbedEnv[key];
-			delete scrubbedEnv.PI_CODING_AGENT_SESSION_DIR;
-			try {
-				const result = await exportStats(agentDir, outbox, join(agentDir, "sessions"), {
-					harnesses: parsedArgs.harnesses,
-					roots: parsedArgs.roots,
-					env: scrubbedEnv,
-					home,
-				});
-				exported = { machineId: result.machineId, snapshotDir: result.snapshotDir };
-			} catch (error) {
-				if (error instanceof ExportRefusal) {
-					throw new RefusedExport(error.refusal as ExportRefusalCode);
-				}
-				if (error instanceof IncompleteScan) {
-					forwardScanDiagnostics(error.message, stderr);
-				}
-				throw new Error("Export failed; state retained");
-			}
+			throw error;
 		}
+		const reply = parseReply(exportResult.output, "Export");
+		const exported = {
+			machineId: typeof reply.machineId === "string" ? reply.machineId : "",
+			snapshotDir: typeof reply.snapshotDir === "string" ? reply.snapshotDir : "",
+		};
 
 		if (!UUID_RE.test(exported.machineId)) throw new Error("Exporter returned an invalid machine UUID");
 		const own = `machines/${exported.machineId}`;
@@ -653,15 +646,22 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		}
 		for (const [key, value] of identity) {
 			const current = await git(["config", "--local", "--get", key], { allowFailure: true });
-			if (current.code === 1 || !current.output.trim()) {
+			if (current.code === 1 || (current.code === 0 && !current.output.trim())) {
 				await git(["config", "--local", key, value]);
+			} else if (current.code !== 0) {
+				throw new Error("Cannot inspect usage checkout local identity; state retained");
 			}
 		}
 		for (const role of ["author", "committer"]) {
 			for (const field of ["name", "email"]) {
 				const local = await git(["config", "--local", "--get", `${role}.${field}`], { allowFailure: true });
 				const selected =
-					local.code === 0 && local.output.trim() ? local : await git(["config", "--local", "--get", `user.${field}`]);
+					local.code === 1 || (local.code === 0 && !local.output.trim())
+						? await git(["config", "--local", "--get", `user.${field}`], { allowFailure: true })
+						: local;
+				if (selected.code !== 0 || !selected.output.trim()) {
+					throw new Error("Cannot inspect usage checkout local identity; state retained");
+				}
 				commitIdentity[`GIT_${role.toUpperCase()}_${field.toUpperCase()}`] = selected.output.replace(/\n$/, "");
 			}
 		}
@@ -688,6 +688,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		}
 		const changed = await git(["diff", "--cached", "--quiet"], { allowFailure: true });
 		if (changed.code === 1) await git(["commit", "-m", `Sync usage for ${exported.machineId}`]);
+		else if (changed.code !== 0) throw new Error("Cannot inspect usage index");
 
 		const ownTree = (await git(["rev-parse", `HEAD:${own}`])).output;
 		await git(["rebase", "refs/remotes/origin/pi-usage"]);
@@ -712,17 +713,10 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			await git(["rebase", "refs/remotes/origin/pi-usage"]);
 		}
 
-		let imported: unknown;
-		if (exporter) {
-			imported = parseReply(
-				(await run(process.execPath, [exporter, "import", "--agent-dir", agentDir, "--input", checkout])).output,
-				"Import",
-			);
-		} else {
-			const result = await importStats(agentDir, checkout);
-			if (result.problems.length > 0) throw new Error("Import failed; state retained");
-			imported = result;
-		}
+		const imported = parseReply(
+			(await run(process.execPath, [exporter, "import", "--agent-dir", agentDir, "--input", checkout])).output,
+			"Import",
+		);
 		return { machineId: exported.machineId, checkout, imported };
 	} finally {
 		const lockOps = { stderr, ...options.lockOps };

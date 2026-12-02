@@ -577,12 +577,17 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
 
 - `sync`: validates isolated canonical paths (refusing overlap between source, checkout, agent state
   and outbox, and refusing symlinks or non-regular files under agent state), acquires owner-aware
-  locks at `<agentDir>/pi-session-kit/usage-sync.lock` and `<checkout>.lock`, runs `exportStats`
-  (or an explicit `PI_USAGE_EXPORTER` subprocess) with explicit `--harness` and root flags (never
-  `--replace-harnesses` and never inherited `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_DATA_HOME`/`OPENCODE_DB`),
+  locks at `<agentDir>/pi-session-kit/usage-sync.lock` and `<checkout>.lock`, runs `export` and `import`
+  as a subprocess of `dist/pi-stats-export.mjs` itself (or of `PI_USAGE_EXPORTER`) in its own process group,
+  killed after 60s or 1 MiB of output so a hung scan cannot hold both locks, with explicit `--harness` and root
+  flags (never `--replace-harnesses` and never inherited `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_DATA_HOME`/`OPENCODE_DB`/`PI_CODING_AGENT_SESSION_DIR`),
   verifies the manifest and referenced shard sizes/SHA-256 digests before touching Git, syncs only
   `machines/<UUID>/` on the `pi-usage` branch with a bounded 60s network budget (`PI_USAGE_DEADLINE_MS`),
-  and runs `importStats` against the updated checkout.
+  and imports the updated checkout. Local Git inspection fails closed: an unreadable or empty checkout
+  identity, an `git diff --cached --quiet` status other than 0 or 1, or a `git merge-base` status other than
+  0 or 1 stops the sync with state retained (only status 1 means "history changed; preserve checkout and
+  reclone"). `PI_USAGE_SOURCE_DIR` then `CHEZMOI_SOURCE_DIR` locate the source for `sync`; `schedule install`
+  uses `CHEZMOI_SOURCE_DIR`, then the recorded configuration.
 - Lock reclaim (`src/stats/sync-lock.ts`): owner records (`owner.json`) are validated fail-closed
   (positive integer `pid`, UTC ISO `startedAt`, valid UUID `boot` when present, 16-hex `nonce`
   required on `.reclaim` mutexes and no unknown keys); garbled or incomplete records never authorize
@@ -602,7 +607,7 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `source`, selected `harnesses`, and any configured `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`
   state dir), then installs a macOS LaunchAgent (`~/Library/LaunchAgents/io.github.nredd.pi-usage-sync.plist`,
-  900s interval) or Linux systemd user unit + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
+  900s interval) or Linux systemd user unit (`TimeoutStartSec=600`) + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
   15min interval) invoking `/bin/sh ~/.local/bin/pi-usage-schedule run`. External wrapper
   repositories only need thin shell wrappers delegating to
   `node "$HOME/.local/lib/pi-stats-export.mjs" sync "$@"` and
@@ -610,6 +615,10 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   service managers). `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.
+
+Installing does not boot out or delete a LaunchAgent under any other label: a wrapper that previously
+installed the job under a different label owns booting out that idle job and removing its plist when it cuts over
+to this package (otherwise both jobs run).
 
 Incomplete pi scans still fail before publishing: prior shards, manifest and export state stay unchanged.
 The CLI reports totals plus at most 20 `pi-stats-scan: {"path":...,"line":...,"reason":...}`

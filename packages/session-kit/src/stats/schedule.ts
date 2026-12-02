@@ -285,7 +285,7 @@ Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
 ExecStart=/bin/sh ${unitQuote(runner)} run
-TimeoutStartSec=infinity
+TimeoutStartSec=600
 StandardOutput=null
 StandardError=null
 `,
