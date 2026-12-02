@@ -16,7 +16,8 @@ export interface WatchdogState {
 	/** Material event identities already observed in this assignment. */
 	events: readonly string[];
 	receipt?: Receipt;
-	nudgedEpoch?: number;
+	/** Nudges sent since the last material event, resume or fresh receipt: the nudge debt. */
+	nudges: number;
 	stalled: boolean;
 }
 
@@ -30,14 +31,13 @@ export const eventId = {
 };
 
 export function startAssignment(assignment: string): WatchdogState {
-	if (!assignment.trim()) throw new Error("assignment must not be empty");
-	return { assignment, status: "active", epoch: 0, events: [], stalled: false };
+	return { assignment, status: "active", epoch: 0, events: [], nudges: 0, stalled: false };
 }
 
 /** Duplicate notifications do not create another nudge budget. */
 export function materialEvent(state: WatchdogState, id: string): WatchdogState {
 	if (state.status === "stopped" || !id || state.events.includes(id)) return state;
-	return { ...state, epoch: state.epoch + 1, events: [...state.events, id], receipt: undefined };
+	return { ...state, epoch: state.epoch + 1, events: [...state.events, id], receipt: undefined, nudges: 0 };
 }
 
 /** Human input is a material event that also gives a stalled assignment a fresh nudge budget. */
@@ -50,8 +50,9 @@ export function humanInput(state: WatchdogState, id: string): WatchdogState {
 export function reconcile(state: WatchdogState, receipt: Receipt): WatchdogState {
 	if (state.status !== "active" || receipt.assignment !== state.assignment || receipt.epoch !== state.epoch)
 		return state;
-	if (receipt.result === "complete") return { ...state, receipt, status: "stopped", stalled: false };
-	return { ...state, receipt, stalled: false };
+	// A fresh receipt for the current epoch answers the outstanding nudge.
+	if (receipt.result === "complete") return { ...state, receipt, status: "stopped", nudges: 0, stalled: false };
+	return { ...state, receipt, nudges: 0, stalled: false };
 }
 
 /** Provider errors and aborts suspend automatic wakes until the owner explicitly resumes. */
@@ -61,7 +62,7 @@ export function suspend(state: WatchdogState): WatchdogState {
 
 export function resume(state: WatchdogState): WatchdogState {
 	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
-	return { ...state, status: "active", stalled: false, nudgedEpoch: undefined };
+	return { ...state, status: "active", stalled: false, nudges: 0 };
 }
 
 export function stop(state: WatchdogState): WatchdogState {
@@ -71,18 +72,30 @@ export function stop(state: WatchdogState): WatchdogState {
 export type Decision = "quiet" | "nudge" | "stall";
 
 /**
- * One turn per epoch; an ignored nudge becomes a visible stall, never another turn.
+ * One turn per receipt; an ignored nudge becomes a visible stall, never another turn.
  * Without a material event or an `actionable` self-report there is nothing to reconcile, so stay quiet.
  */
 export function decide(state: WatchdogState): Decision {
 	if (state.status !== "active" || state.stalled) return "quiet";
 	if (state.receipt && state.receipt.result !== "actionable") return "quiet";
-	if (state.nudgedEpoch === state.epoch) return "stall";
+	if (state.nudges > 0) return "stall";
 	return state.receipt || state.epoch > 0 ? "nudge" : "quiet";
 }
 
 export function recordDecision(state: WatchdogState, decision: Decision): WatchdogState {
-	if (decision === "nudge") return { ...state, nudgedEpoch: state.epoch };
+	if (decision === "nudge") return { ...state, nudges: state.nudges + 1 };
 	if (decision === "stall") return { ...state, stalled: true };
 	return state;
+}
+
+/** Consecutive wake checks that found the root blocked (Plan mode or parked quota) before giving up. */
+export const DEFER_LIMIT = 120;
+
+/**
+ * The wake timer is a function of state only: exactly one wake is pending iff this is true.
+ * It holds while a nudge or a stall still has to be evaluated, so every event re-evaluates it.
+ * `deferrals` bounds the polling used while blocked; the next material event resets it.
+ */
+export function shouldBeArmed(state: WatchdogState | undefined, deferrals: number): boolean {
+	return state !== undefined && decide(state) !== "quiet" && deferrals < DEFER_LIMIT;
 }

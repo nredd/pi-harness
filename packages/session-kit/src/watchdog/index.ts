@@ -15,6 +15,7 @@ import {
 	reconcile,
 	recordDecision,
 	resume,
+	shouldBeArmed,
 	startAssignment,
 	stop,
 	suspend,
@@ -23,9 +24,8 @@ import {
 
 const TOOL = "orchestrator_checkpoint";
 const WAKE_MS = 4_000;
-/** Plan mode has no exit event; an armed wake re-checks at this cadence for at most `PLAN_RECHECKS`. */
-const PLAN_RECHECK_MS = 30_000;
-const PLAN_RECHECKS = 120;
+/** A wake that finds the root blocked (Plan mode has no exit signal) re-checks at this cadence. */
+const BLOCKED_RECHECK_MS = 30_000;
 
 export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	registerChildIdentity(pi);
@@ -35,22 +35,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let detach: (() => void)[] = [];
 	let pendingInvocation: string | undefined;
 	let inputSeq = 0;
-	const clear = (): void => {
-		timer?.cancel();
-		timer = undefined;
-	};
-	/** Cancel wakes and hold the assignment until the owner explicitly resumes. */
-	const suspendWakes = (): void => {
-		clear();
-		if (state) state = suspend(state);
-	};
-	const disarm = (): void => {
-		clear();
-		state = undefined;
-		pendingInvocation = undefined;
-		for (const off of detach) off();
-		detach = [];
-	};
+	let deferrals = 0;
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
 	const prompt = (): string =>
@@ -75,29 +60,64 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		content: prompt(),
 		display: false,
 	});
-	const wake = (recheck = 0): void => {
-		if (timer || !state || state.status !== "active" || state.stalled) return;
+	/**
+	 * The only place the wake timer is created or cancelled: after every event it is made to match
+	 * `shouldBeArmed`, so nothing can drop a pending wake without re-evaluating it.
+	 */
+	const reschedule = (): void => {
+		if (!context || !shouldBeArmed(state, deferrals)) {
+			timer?.cancel();
+			timer = undefined;
+			return;
+		}
+		if (timer) return;
 		timer = clock.setTimeout(
 			() => {
 				timer = undefined;
 				const ctx = context;
-				if (!state || !ctx || !eligible(ctx)) {
-					// Parked quota re-arms through `subagents:scheduled`; Plan mode has no signal, so poll briefly.
-					if (ctx && planModeActive(ctx) && recheck < PLAN_RECHECKS) wake(recheck + 1);
-					return;
-				}
-				if (!ctx.isIdle() || ctx.hasPendingMessages()) return;
-				if (evaluate(ctx, state)) pi.sendMessage(nudgeMessage(), { triggerTurn: true, deliverAs: "followUp" });
+				if (state && ctx && eligible(ctx)) {
+					deferrals = 0;
+					// A running turn evaluates at its own yield; a wake never interrupts it.
+					if (ctx.isIdle() && !ctx.hasPendingMessages() && evaluate(ctx, state))
+						pi.sendMessage(nudgeMessage(), { triggerTurn: true, deliverAs: "followUp" });
+				} else deferrals++;
+				reschedule();
 			},
-			recheck ? PLAN_RECHECK_MS : WAKE_MS,
+			deferrals ? BLOCKED_RECHECK_MS : WAKE_MS,
 		);
+	};
+	/** Run an event handler, then re-evaluate the scheduler whatever path it took. */
+	const scheduled =
+		<Args extends unknown[], Result>(handler: (...args: Args) => Result) =>
+		(...args: Args): Result => {
+			try {
+				return handler(...args);
+			} finally {
+				reschedule();
+			}
+		};
+	/** An event that may unblock a deferred wake: give the bounded re-check a fresh budget. */
+	const refreshDeferrals = (): void => {
+		if (!deferrals) return;
+		deferrals = 0;
+		// Restart a slow re-check at the prompt cadence; every caller re-evaluates via `reschedule`.
+		timer?.cancel();
+		timer = undefined;
+	};
+	const disarm = (): void => {
+		state = undefined;
+		pendingInvocation = undefined;
+		for (const off of detach) off();
+		detach = [];
+		reschedule();
 	};
 	const noteMaterialEvent = (id: string): void => {
 		if (!state) return;
 		const next = materialEvent(state, id);
 		if (next !== state) {
 			state = next;
-			wake();
+			refreshDeferrals();
+			reschedule();
 		}
 	};
 	const attach = (): void => {
@@ -110,8 +130,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				}),
 			);
 		}
-		// A parked quota only defers wakes (see `eligible`); re-arm once the park may have cleared.
-		detach.push(pi.events.on("subagents:scheduled", () => wake()));
+		// A quota park only defers wakes; this event may be its unpark, so grant a fresh re-check budget.
+		detach.push(pi.events.on("subagents:scheduled", scheduled(refreshDeferrals)));
 		detach.push(
 			pi.events.on("session-kit:monitor:stopped", (raw) => {
 				const data = raw as { id?: unknown; sessionId?: unknown } | null;
@@ -120,67 +140,78 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			}),
 		);
 	};
-	const rearm = (_event: unknown, ctx: ExtensionContext): void => {
+	const rearm = scheduled((_event: unknown, ctx: ExtensionContext): void => {
 		disarm();
 		context = ctx;
 		if (!isChildSession(pi)) attach();
-	};
+	});
 	pi.on("session_start", rearm);
 	pi.on("session_tree", rearm);
 	pi.on("session_shutdown", () => {
-		disarm();
 		context = undefined;
+		disarm();
 	});
-	pi.on("input", (input, ctx) => {
-		if (isChildSession(pi) || input.source === "extension") return;
-		context = ctx;
-		clear();
-		if (state) state = humanInput(state, eventId.input(++inputSeq));
-		pendingInvocation =
-			(ctx.mode === "tui" || ctx.mode === "rpc") &&
-			/^\/orchestrator(?:\s|$)/.test(input.text) &&
-			pi.getCommands().some((command) => command.name === "orchestrator" && command.source === "prompt")
-				? input.text
-				: undefined;
-	});
-	pi.on("agent_start", () => clear());
+	pi.on(
+		"input",
+		scheduled((input, ctx) => {
+			if (isChildSession(pi) || input.source === "extension") return;
+			context = ctx;
+			refreshDeferrals();
+			if (state) state = humanInput(state, eventId.input(++inputSeq));
+			pendingInvocation =
+				(ctx.mode === "tui" || ctx.mode === "rpc") &&
+				/^\/orchestrator(?:\s|$)/.test(input.text) &&
+				pi.getCommands().some((command) => command.name === "orchestrator" && command.source === "prompt")
+					? input.text
+					: undefined;
+		}),
+	);
 	const confirmInvocation = (text: string): void => {
 		if (!pendingInvocation || text === pendingInvocation || text.startsWith("/orchestrator")) return;
 		pendingInvocation = undefined;
 		state = startAssignment(randomUUID());
 	};
-	pi.on("before_agent_start", (event, ctx) => {
-		context = ctx;
-		if (event.messageType === "user") confirmInvocation(event.prompt);
-	});
-	pi.on("message_start", ({ message }) => {
-		if (message.role !== "user") return;
-		const text =
-			typeof message.content === "string"
-				? message.content
-				: message.content
-						.filter((block) => block.type === "text")
-						.map((block) => block.text)
-						.join("\n");
-		confirmInvocation(text);
-	});
-	pi.on("agent_before_settle", (settle, ctx) => {
-		context = ctx;
-		if (
-			!state ||
-			!eligible(ctx) ||
-			settle.continue ||
-			settle.outcome !== "completed" ||
-			settle.context.pendingMessages.length ||
-			ctx.hasPendingMessages()
-		)
-			return;
-		if (!evaluate(ctx, state)) return;
-		return {
-			entries: [...settle.entries, { type: "custom_message", ...nudgeMessage() }],
-			continue: true,
-		};
-	});
+	pi.on(
+		"before_agent_start",
+		scheduled((event, ctx) => {
+			context = ctx;
+			if (event.messageType === "user") confirmInvocation(event.prompt);
+		}),
+	);
+	pi.on(
+		"message_start",
+		scheduled(({ message }) => {
+			if (message.role !== "user") return;
+			const text =
+				typeof message.content === "string"
+					? message.content
+					: message.content
+							.filter((block) => block.type === "text")
+							.map((block) => block.text)
+							.join("\n");
+			confirmInvocation(text);
+		}),
+	);
+	pi.on(
+		"agent_before_settle",
+		scheduled((settle, ctx) => {
+			context = ctx;
+			if (
+				!state ||
+				!eligible(ctx) ||
+				settle.continue ||
+				settle.outcome !== "completed" ||
+				settle.context.pendingMessages.length ||
+				ctx.hasPendingMessages()
+			)
+				return;
+			if (!evaluate(ctx, state)) return;
+			return {
+				entries: [...settle.entries, { type: "custom_message", ...nudgeMessage() }],
+				continue: true,
+			};
+		}),
+	);
 	pi.on("message_end", ({ message }) => {
 		const msg = message as {
 			customType?: string;
@@ -192,10 +223,14 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			else noteMaterialEvent(eventId.monitorStop(msg.details.id));
 		}
 	});
-	// Quota parking only cancels the pending wake: `eligible` blocks nudges while parked and the
-	// assignment stays active, so it recovers without an explicit resume.
-	watchQuota(pi, clear);
-	watchStops(pi, suspendWakes);
+	// Quota parking keeps the assignment active: wakes defer (see `reschedule`) and recover on unpark.
+	watchQuota(pi, reschedule);
+	watchStops(
+		pi,
+		scheduled(() => {
+			if (state) state = suspend(state);
+		}),
+	);
 	registerParentTool(pi, {
 		name: TOOL,
 		label: "Orchestrator Checkpoint",
@@ -216,7 +251,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				const next = reconcile(state, params);
 				if (next === state) throw new Error("Stale checkpoint or suspended assignment; request explicit resume");
 				state = next;
-				if (state.status === "stopped") clear();
+				reschedule();
 			}
 			return {
 				content: [
@@ -242,13 +277,14 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			if (!state) return ctx.ui.notify("no orchestrator assignment", "info");
 			if (args.trim() === "stop") {
 				state = stop(state);
-				clear();
+				reschedule();
 				return ctx.ui.notify("orchestrator watchdog stopped", "info");
 			}
 			if (args.trim() === "resume") {
 				if (!eligible(ctx) || state.status === "stopped") return ctx.ui.notify("cannot resume watchdog", "error");
 				state = resume(state);
-				wake();
+				refreshDeferrals();
+				reschedule();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}
 			ctx.ui.notify(

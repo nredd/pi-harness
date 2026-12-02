@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+	DEFER_LIMIT,
 	decide,
 	eventId,
 	humanInput,
@@ -7,6 +8,7 @@ import {
 	reconcile,
 	recordDecision,
 	resume,
+	shouldBeArmed,
 	startAssignment,
 	stop,
 	suspend,
@@ -76,7 +78,7 @@ describe("orchestrator watchdog state", () => {
 		expect(decide(state)).toBe("quiet");
 	});
 
-	it("suspends on a provider stop and only explicit resumement resumes", () => {
+	it("suspends on a provider stop and only explicit resume resumes", () => {
 		let state = suspend(materialEvent(startAssignment("assignment"), "w:1"));
 		expect(suspend(state)).toBe(state);
 		expect(decide(state)).toBe("quiet");
@@ -91,8 +93,32 @@ describe("orchestrator watchdog state", () => {
 		expect(decide(stopped)).toBe("quiet");
 	});
 
-	it("rejects empty assignments and ignores empty events or quiet decisions", () => {
-		expect(() => startAssignment("   ")).toThrow("assignment must not be empty");
+	it("resets the nudge debt on a fresh receipt but still stalls an ignored nudge", () => {
+		let state = reconcile(startAssignment("assignment"), { assignment: "assignment", epoch: 0, result: "actionable" });
+		state = recordDecision(state, "nudge");
+		state = reconcile(state, { assignment: "assignment", epoch: 0, result: "actionable" });
+		expect(decide(state)).toBe("nudge");
+		state = recordDecision(state, "nudge");
+		expect(decide(state)).toBe("stall");
+	});
+
+	it("is armed exactly while a nudge or stall decision is pending and deferrals remain", () => {
+		expect(shouldBeArmed(undefined, 0)).toBe(false);
+		const fresh = startAssignment("assignment");
+		expect(shouldBeArmed(fresh, 0)).toBe(false);
+		const changed = materialEvent(fresh, "w:1");
+		expect(shouldBeArmed(changed, 0)).toBe(true);
+		expect(shouldBeArmed(changed, DEFER_LIMIT)).toBe(false);
+		expect(shouldBeArmed(recordDecision(changed, "nudge"), 0)).toBe(true);
+		expect(shouldBeArmed(recordDecision(changed, "stall"), 0)).toBe(false);
+		expect(shouldBeArmed(suspend(changed), 0)).toBe(false);
+		expect(shouldBeArmed(stop(changed), 0)).toBe(false);
+		expect(shouldBeArmed(reconcile(changed, { assignment: "assignment", epoch: 1, result: "owner_wait" }), 0)).toBe(
+			false,
+		);
+	});
+
+	it("ignores empty events or quiet decisions", () => {
 		const state = startAssignment("assignment");
 		expect(materialEvent(state, "")).toBe(state);
 		expect(recordDecision(state, "quiet")).toBe(state);

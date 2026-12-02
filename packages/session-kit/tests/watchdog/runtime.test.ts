@@ -388,6 +388,109 @@ describe("watchdog runtime", () => {
 		expect(spoken(session)).toEqual(["still working", "settle nudge handled"]);
 	});
 
+	it("nudges after Plan mode exit even when a new agent run started in between", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("waiting"),
+			fauxAssistantMessage("plan question answered"),
+			...reconcileTurn("owner_wait"),
+			fauxAssistantMessage("after plan"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		// A new run (human input) starts and settles in Plan mode; its yield must not drop the wake.
+		await session.session.prompt("what is left?");
+		expect(spoken(session)).toEqual(["waiting", "plan question answered"]);
+		expect(clock.pending).toBe(1);
+		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: false });
+		await advanceBy(60_000);
+		expect(spoken(session)).toEqual(["waiting", "plan question answered", "after plan"]);
+	});
+
+	it("does not stall a root that re-reconciles actionable after each nudge, but stalls an ignored one", async () => {
+		const session = await start();
+		session.setResponses([
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 1"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 2"),
+			fauxAssistantMessage("ignored"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["yield 1", "yield 2", "ignored"]);
+		expect(notify.mock.calls.filter(([m]) => m.includes("stalled"))).toHaveLength(1);
+		await advanceBy(33 * 3_600_000);
+		expect(spoken(session)).toHaveLength(3);
+		expect(clock.pending).toBe(0);
+	});
+
+	it("never leaves an unaddressed material change without exactly one pending wake or a stall", async () => {
+		for (let seed = 1; seed <= 12; seed++) {
+			const session = await start();
+			let rng = seed * 7919;
+			const next = (n: number): number => {
+				rng = (rng * 1103515245 + 12345) % 2147483648;
+				return rng % n;
+			};
+			session.setResponses(Array.from({ length: 400 }, (_, i) => fauxAssistantMessage(`ok ${i}`)));
+			await session.session.prompt("/orchestrator queue");
+			let parked = false;
+			let plan = false;
+			let seq = 0;
+			for (let step = 0; step < 30; step++) {
+				switch (next(8)) {
+					case 0:
+						events.emit("subagents:completed", { id: `w${seed}-${step}`, wakesParent: true, settleSeq: ++seq });
+						break;
+					case 1:
+						events.emit("session-kit:monitor:stopped", {
+							id: `m${step}`,
+							sessionId: session.sessionManager.getSessionId(),
+						});
+						break;
+					case 2:
+						parked = !parked;
+						events.emit(
+							"subagents:scheduled",
+							parked
+								? { type: "added", job: { id: "q", quotaParked: true, enabled: true, lastStatus: "pending" } }
+								: { type: "removed", jobId: "q" },
+						);
+						break;
+					case 3:
+						plan = !plan;
+						extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: plan });
+						break;
+					case 4:
+						await session.session.prompt(`human ${step}`);
+						break;
+					case 5:
+						await session.session.prompt("/orchestrator-watchdog resume");
+						break;
+					default:
+						await advanceBy(next(2) ? 4_000 : 30_000);
+				}
+				await session.session.waitForIdle();
+				await session.session.prompt("/orchestrator-watchdog");
+				const status = notify.mock.calls.at(-1)?.[0] ?? "";
+				const stalled = status.includes("stalled");
+				const epoch = Number(/epoch (\d+)/.exec(status)?.[1]);
+				// No reconciliation ever happens here, so any epoch above 0 is an unaddressed change.
+				if (epoch > 0 && !stalled) expect(clock.pending, `seed ${seed} step ${step}: ${status}`).toBe(1);
+				else expect(clock.pending, `seed ${seed} step ${step}: ${status}`).toBe(0);
+			}
+			await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
+			expect(clock.pending).toBe(0);
+			h?.cleanup();
+			h = undefined;
+			cleanup?.();
+			cleanup = undefined;
+		}
+	});
+
 	it("rejects checkpoint calls without an active assignment or with stale/suspended state", async () => {
 		const session = await start();
 		session.setResponses([

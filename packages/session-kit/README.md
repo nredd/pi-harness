@@ -101,17 +101,23 @@ material event and no receipt, stays quiet. The root calls `orchestrator_checkpo
 then `reconcile` with the returned `assignment` and `epoch` and one of `actionable`, `owner_wait`,
 `external_wait`, or `complete`. Wait receipts stay quiet; complete disarms. Worker completions, monitor
 events and human input are material: each advances the epoch (duplicate identities are ignored), clears the
-receipt and gives the next yield a fresh nudge. One nudge per epoch is followed by a visible stall rather than
-repeated turns; new events do not clear a stall without an explicit resume, except human input, which does.
+receipt and gives the next yield a fresh nudge. A nudge is answered by a fresh receipt for the current epoch, which
+clears the nudge debt (an `actionable` re-report is nudged again at its next yield). A nudge that is ignored
+produces one visible stall rather than repeated turns; later events stay quiet until an explicit resume,
+except human input, which clears it.
 `actionable` is the root's own self-report, not a readiness, authority, dispatch or merge decision, and the
 watchdog reads no structured queue state.
 
 Only an explicit stop (`/orchestrator-watchdog stop`), completion, or a provider error or abort quiets the
 watchdog; the latter suspends it until `/orchestrator-watchdog resume`. Human input does not suspend it.
-Plan mode and parked quota defer wakes without suspending: the assignment stays active. A wake that fires in
-Plan mode re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up until
-the next material event; a quota park re-arms the wake when the scheduler reports it cleared. If the root
-ignored a nudge while quota was parked, the stall is surfaced at that re-armed wake. State is in-process only and is discarded on session switch, reload or
+One scheduler owns the wake: after every event (material event, yield, human input, quota park or unpark,
+provider stop, resume, stop, complete, teardown) a single timer is pending exactly while a nudge or a stall
+still has to be evaluated, and none otherwise. No event cancels it without re-evaluating, so a new agent run
+never drops a pending wake. Plan mode and parked quota defer wakes without suspending: a wake that finds
+the root blocked re-checks every 30 seconds for up to an hour (a timer, never an agent turn), then gives up
+until the next material event, human input, unpark or resume. A running turn is never interrupted; it is
+evaluated at its own yield. If the root ignored a nudge while blocked, the stall is surfaced at the wake after
+it unblocks. State is in-process only and is discarded on session switch, reload or
 shutdown. Monitor and worker event delivery is best effort, not durable polling. Child sessions cannot use
 the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkpoint` available.
 

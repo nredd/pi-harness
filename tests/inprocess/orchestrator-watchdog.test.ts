@@ -19,6 +19,20 @@ import { isolateStackHome, loadFork } from "./support.ts";
 
 const HOUR = 3_600_000;
 
+/** A parent-waking worker completion; tests override `id`/`settleSeq` for distinct events. */
+const COMPLETION = {
+	id: "worker-0",
+	type: "general-purpose",
+	description: "Implement the scoped fix",
+	handle: "general-purpose-0",
+	spawnSeq: 1,
+	settleSeq: 2,
+	wakesParent: true,
+	status: "completed",
+	toolUses: 1,
+	durationMs: 100,
+};
+
 describe("orchestrator watchdog at the real yield boundary", () => {
 	let home: Awaited<ReturnType<typeof isolateStackHome>> | undefined;
 	let h: Harness | undefined;
@@ -79,19 +93,6 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		await home?.cleanup();
 		home = undefined;
 	});
-
-	const COMPLETION = {
-		id: "worker-0",
-		type: "general-purpose",
-		description: "Implement the scoped fix",
-		handle: "general-purpose-0",
-		spawnSeq: 1,
-		settleSeq: 2,
-		wakesParent: true,
-		status: "completed",
-		toolUses: 1,
-		durationMs: 100,
-	};
 
 	/** Each case isolates one material source; a yield without it is quiet, so removing it turns this red. */
 	const SOURCES = {
@@ -160,18 +161,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		expect(spoken(session)).toEqual(["Only the owner decision remains."]);
 		await advanceBy(33 * HOUR);
 		expect(spoken(session)).toHaveLength(1);
-		const completion = {
-			id: "worker-1",
-			type: "general-purpose",
-			description: "Implement the scoped fix",
-			handle: "general-purpose-1",
-			spawnSeq: 1,
-			settleSeq: 2,
-			wakesParent: true,
-			status: "completed",
-			toolUses: 1,
-			durationMs: 100,
-		};
+		const completion = { ...COMPLETION, id: "worker-1", handle: "general-purpose-1", spawnSeq: 1, settleSeq: 2 };
 		const monitor = { id: "m1", name: "ci", sessionId: session.sessionManager.getSessionId() };
 		session.setResponses([
 			...reconcileTurn("owner_wait"),
@@ -227,18 +217,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 		// A pending material wake is cancelled by the stop, and later events stay quiet.
 		events.emit("subagents:completed", { id: "worker-1", wakesParent: true, settleSeq: 3 });
 		await session.session.prompt("/orchestrator-watchdog stop");
-		events.emit("subagents:completed", {
-			id: "worker-2",
-			type: "general-purpose",
-			description: "Implement the scoped fix",
-			handle: "general-purpose-2",
-			spawnSeq: 3,
-			settleSeq: 4,
-			wakesParent: true,
-			status: "completed",
-			toolUses: 1,
-			durationMs: 100,
-		});
+		events.emit("subagents:completed", { ...COMPLETION, id: "worker-2", settleSeq: 4 });
 		events.emit("session-kit:monitor:stopped", {
 			id: "m2",
 			name: "ci",
@@ -256,18 +235,7 @@ describe("orchestrator watchdog at the real yield boundary", () => {
 			fauxAssistantMessage("unexpected post-shutdown wake"),
 		]);
 		await session.session.prompt("/orchestrator wait on external");
-		events.emit("subagents:completed", {
-			id: "worker-3",
-			type: "general-purpose",
-			description: "Finish work",
-			handle: "general-purpose-3",
-			spawnSeq: 5,
-			settleSeq: 6,
-			wakesParent: true,
-			status: "completed",
-			toolUses: 1,
-			durationMs: 100,
-		});
+		events.emit("subagents:completed", { ...COMPLETION, id: "worker-3", settleSeq: 6 });
 		await session.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		await advanceBy(33 * HOUR);
 		expect(spoken(session)).toEqual(["waiting on external"]);
