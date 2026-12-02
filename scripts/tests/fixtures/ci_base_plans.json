@@ -1,6 +1,7 @@
 {
   "_comment": [
-    "Generate from the repo root using the reviewed base:",
+    "Originally generated from the reviewed base using the command below. For #1533, the pool scenarios were hand-edited to remove retired macOS capacity and use hosted runners; the remaining expected plans were retained. Do not regenerate this fixture from the old base.",
+    "Historical generation command:",
     "base=3430c69337b950b323d5a3c7411ce8f770101d62",
     "scratch=$(mktemp -d)",
     "git archive \"$base\" | tar -xf - -C \"$scratch\"",

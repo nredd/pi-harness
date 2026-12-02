@@ -1243,9 +1243,11 @@ def serialized_plan(
 
 @pytest.mark.parametrize("scenario", BASE_PLAN_CASES)
 def test_windows_native_decision_preserves_base_plan(repo: Path, scenario: str) -> None:
-    """Compare every cell and both legacy Windows predicates to the reviewed base.
+    """Compare every cell and both legacy Windows predicates to the retained base plans.
 
-    Generate from the repo root with the pinned base checkout and its own imports:
+    The fixture was originally generated from the reviewed base. For #1533 the pool scenarios were
+    hand-edited to remove retired macOS capacity and use hosted runners; other plans were retained.
+    Do not regenerate from the old base. The historical command was:
 
         base=3430c69337b950b323d5a3c7411ce8f770101d62
         scratch=$(mktemp -d)

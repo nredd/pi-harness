@@ -133,7 +133,7 @@ HOSTED_MACOS = "xcode-27"
 # Runner label and execution guest per OS, as the `contracts` matrix spells them (a test pins the two).
 RUNNERS = {
     "ubuntu-24.04": ("ubuntu-24.04", "linux"),
-    "macos-14": ("xcode-27", "macos"),
+    "macos-14": (HOSTED_MACOS, "macos"),
 }
 # The platform whose coverage floors account a cell's reports (`coverage_accounting.py --os`); the fan-in
 # runs on Ubuntu, so it cannot read its own `sys.platform`.

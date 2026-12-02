@@ -586,7 +586,7 @@ an earlier step fails and skips bootstrap), it attempts to upload only `build.tx
 | `pi-linux` | Linux VM host | One linked-clone VM per job, destroyed after the job. Per-VM PVE firewall drops every private net, so no LAN, no tailnet. 8 vCPU, 10 GiB, 50 min cap |
 
 
-All register repo-scoped with single-use JIT configs: a runner takes one job and its registration dies with it. No org or user level runners, no runner groups to misconfigure, nothing persistent to steal. The PAT that mints configs (`Administration: write`, `Actions: read`, this repo only) lives root-only (SYSTEM and Administrators on Windows) on the host, never inside a VM or the `ci` account.
+The Linux runner registers repo-scoped with a single-use JIT config: it takes one job and its registration dies with it. No org or user level runners, no runner groups to misconfigure, nothing persistent to steal. The PAT that mints configs (`Administration: write`, `Actions: read`, this repo only) lives root-only on the host, never inside a job VM.
 
 ### Repo settings (enforced, check with `gh api`)
 
@@ -599,9 +599,9 @@ All register repo-scoped with single-use JIT configs: a runner takes one job and
 
 ### Threat model
 
-- Fork PR: never reaches a runner unless the owner approves the run (see above). Even then it gets a throwaway VM / wiped user with public internet only
+- Fork PR: never reaches a runner unless the owner approves the run (see above). Even then it gets a throwaway VM with public internet only
 - Same-repo PR or push: owner-authored, trusted like hosted, but still ephemeral
-- Compromised dependency in a job: can burn that one VM or the `ci` account, cannot reach the LAN, tailnet, the PAT, the owner's home or any credential, and leaves nothing for the next job
+- Compromised dependency in a job: can burn that one VM, cannot reach the LAN, tailnet, the PAT, the owner's home or any credential, and leaves nothing for the next job
 - RESIDUAL on `pi-linux`: `runner` has passwordless sudo inside the throwaway VM (apt installs); link-local IPv6 is not dropped
 
 ### Smoke

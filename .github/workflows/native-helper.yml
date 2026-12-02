@@ -5,9 +5,7 @@ on:
     paths: &helper-inputs
       - '.github/workflows/native-helper.yml'
       - '.github/workflows/publish.yml'
-      - 'scripts/ci_paths.py'
       - 'scripts/ci_native_helper.py'
-      - 'scripts/runner_pools.py'
       - 'scripts/npm_release.py'
       - 'scripts/release_descriptors.py'
       - 'packages/computer-use/**'

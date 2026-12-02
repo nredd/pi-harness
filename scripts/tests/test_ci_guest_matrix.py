@@ -541,6 +541,22 @@ def test_hosted_macos_helper_skips_prs() -> None:
     assert report["run"] == "python3 scripts/ci_classify.py report"
 
 
+def test_native_helper_path_filters_exclude_pool_routing() -> None:
+    """Only helper inputs trigger the hosted native build on pushes and PRs."""
+    workflow = yaml.safe_load((ROOT / ".github/workflows/native-helper.yml").read_text())
+    triggers = workflow[True]
+    expected = {
+        ".github/workflows/native-helper.yml",
+        ".github/workflows/publish.yml",
+        "scripts/ci_native_helper.py",
+        "scripts/npm_release.py",
+        "scripts/release_descriptors.py",
+        "packages/computer-use/**",
+    }
+    assert set(triggers["pull_request"]["paths"]) == expected
+    assert set(triggers["push"]["paths"]) == expected
+
+
 def test_standalone_uploads_cannot_collide_between_stack_cells() -> None:
     """Both Ubuntu cells now build, so the artifact name must include the stack."""
     steps = jobs()["stack"]["steps"]

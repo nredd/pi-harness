@@ -122,8 +122,8 @@ def test_pool_run_is_rescued_only_once_its_windows_sibling_is_unstarted(
 
 
 @pytest.mark.parametrize(("age", "picked"), [(599, []), (600, []), (601, [1])])
-def test_live_macos_queue_age_threshold(age: int, picked: list[int]) -> None:
-    """Live macOS queues spill to hosted only after ten minutes."""
+def test_live_linux_queue_age_threshold(age: int, picked: list[int]) -> None:
+    """Live Linux queues spill to hosted only after ten minutes."""
     jobs = [job("queued", ["pi-linux"], age)]
     assert runner_rescue.stranded_runs([run(1)], {1: jobs}, {"pi-linux": FRESH}, NOW, REPO) == picked
 
