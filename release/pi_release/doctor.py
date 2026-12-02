@@ -314,9 +314,14 @@ def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
         return None
     name = f"@nredd/{path.name}"
     root = path.parent.parent.parent
-    _bundle_path(root, path)
-    with _bundle_root(root) as root_fd:
-        return _inspect_dev_package(root, root_fd, path, name)
+    try:
+        _bundle_path(root, path)
+        with _bundle_root(root) as root_fd:
+            return _inspect_dev_package(root, root_fd, path, name)
+    except _Finding:
+        raise
+    except Exception as exc:
+        raise _Finding(f"dev bundle invalid for {_label(name)}") from exc
 
 
 def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -351,7 +356,7 @@ def _bundle_json(root: Path, root_fd: int, path: Path) -> dict[str, Any]:
     """
     try:
         value = json.loads(
-            _bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES),
+            _bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES).decode("utf-8"),
             parse_constant=_reject_json_constant,
             object_pairs_hook=_unique_json_pairs,
         )
@@ -403,9 +408,11 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             members = []
             for count, member in enumerate(archive, start=1):
                 _require(count <= DEV_ARCHIVE_MEMBER_LIMIT, "dev archive member count exceeded")
+                _require(member.isfile() or member.size == 0, "dev archive non-file member has data")
+                padded_size = ((member.size + 511) // 512) * 512
                 _require(
                     0 <= member.offset_data <= len(decoded)
-                    and 0 <= member.size <= len(decoded) - member.offset_data,
+                    and 0 <= member.size <= padded_size <= len(decoded) - member.offset_data,
                     "dev archive member exceeds decoded input",
                 )
                 if member.name == "package/package.json":
@@ -421,8 +428,10 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             stream = archive.extractfile(members[0])
             if stream is None:
                 raise _Finding("dev archive package manifest invalid")
-            packed = json.load(
-                stream, parse_constant=_reject_json_constant, object_pairs_hook=_unique_json_pairs
+            packed = json.loads(
+                stream.read().decode("utf-8"),
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_unique_json_pairs,
             )
         _require(
             isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
@@ -441,9 +450,10 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: 
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
-        bool: `True` when registered in `packages` and present under `npm/node_modules`.
+        bool: `True` when a registered npm or opted-in bundle router is installed.
     """
     packages = settings.get("packages")
     if not isinstance(packages, list):
@@ -547,6 +557,7 @@ def _owned_package_pins(
     Parameters:
         agent_dir (Path): Pi agent directory used to resolve relative paths.
         packages (list[Any]): raw `packages` array from `settings.json`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
         tuple[list[_OwnedPin], int]: npm pins and validated dev package count.
@@ -857,6 +868,7 @@ def _validate_tiers(
         settings (Mapping[str, Any]): parsed `settings.json`.
         tiers (Mapping[str, Any]): `modelTiers` mapping.
         requested (set[str]): `@tier` references collected from `agentModels` and `agents/*.md`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
         bool: `True` when at least one non-routed static tier is configured.

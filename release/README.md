@@ -152,9 +152,9 @@ world-readable files fail closed.
   treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
   and no `--pin`, local bundle paths are also allowed: the package must remain within the bundle, have
   a valid manifest record and matching lockfile version, and match the name and version inside its
-  SHA-512-checked bundle tarball. Package JSON rejects nonstandard constants and duplicate keys, and
-  invalid archives produce an `owned-integrity` failure without suppressing other rows. The doctor
-  checks the gzip trailer and tar terminator, and caps compressed input at
+  SHA-512-checked bundle tarball. Package JSON must be UTF-8 and rejects nonstandard constants and
+  duplicate keys. Invalid archives and metadata produce an `owned-integrity` failure without suppressing
+  other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive members at 100,000. Dev paths are unattested and
   return `warn`, not verified integrity;
   exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`

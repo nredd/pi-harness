@@ -15,6 +15,7 @@ import os
 import subprocess
 import sys
 import tarfile
+import textwrap
 import zlib
 from pathlib import Path
 from typing import Any
@@ -947,7 +948,15 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
 
 
 def write_dev_archive(root: Path, name: str, version: str) -> None:
-    """Create a synthetic packed package and matching bundle record."""
+    """Create a synthetic packed package and matching bundle record.
+
+    Parameters:
+        root (Path): bundle directory.
+        name (str): package name.
+        version (str): package version.
+    Returns:
+        None: archive and manifest are written.
+    """
     data = json.dumps({"name": name, "version": version}).encode()
     archive = root / "package.tgz"
     with tarfile.open(archive, "w:gz") as output:
@@ -1011,10 +1020,15 @@ def valid_doctor_bundle(tmp_path: Path) -> tuple[Path, Path, str]:
 
 
 @pytest.mark.parametrize(
-    "case", ["overflow", "suffix", "truncated", "trailer", "deflate", "nested", "nan", "huge"]
+    "case",
+    ["overflow", "suffix", "truncated", "trailer", "deflate", "nested", "recursion", "nan", "huge", "link"],
 )
 def test_dev_archive_invalid_inputs_preserve_doctor_rows(
-    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
 ) -> None:
     """Invalid archive data produces a failure row without suppressing the other checks."""
     root, _package, name = valid_doctor_bundle
@@ -1036,7 +1050,13 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
         raw[offset : offset + 512] = b"x" * 512
     if case in {"huge", "overflow"}:
         member = tarfile.TarInfo("large")
-        member.size = (1 << 62) if case == "overflow" else len(raw) * 2
+        member.size = (1 << 63) if case == "overflow" else len(raw) * 2
+        raw[offset : offset + 512] = member.tobuf(format=tarfile.GNU_FORMAT)
+    if case == "link":
+        member = tarfile.TarInfo("link")
+        member.type = tarfile.SYMTYPE
+        member.linkname = "target"
+        member.size = 1
         raw[offset : offset + 512] = member.tobuf(format=tarfile.GNU_FORMAT)
     compressed = bytearray(gzip.compress(bytes(raw)))
     if case == "truncated":
@@ -1045,6 +1065,8 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
         compressed[-8] ^= 255
     elif case == "deflate":
         compressed[10] |= 6
+        with pytest.raises(zlib.error):
+            gzip.decompress(compressed)
     archive = root / "package.tgz"
     archive.write_bytes(compressed)
     write_json(
@@ -1055,11 +1077,75 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
             }
         },
     )
+    if case == "recursion":
+        original_loads = json.loads
+
+        def loads(value: Any, *args: Any, **kwargs: Any) -> Any:
+            """Simulate a decoder recursion failure for the packed manifest."""
+            if isinstance(value, str) and value == content.decode():
+                raise RecursionError("nested JSON")
+            return original_loads(value, *args, **kwargs)
+
+        monkeypatch.setattr(doctor.json, "loads", loads)
     assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
     payload = json.loads(capsys.readouterr().out)
     rows = {row["name"]: row["status"] for row in payload["checks"]}
     assert rows["owned-integrity"] == "fail"
     assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+@pytest.mark.parametrize("failure", ["metadata", "close"])
+def test_dev_bundle_metadata_and_cleanup_errors_preserve_rows(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    """Unexpected metadata and descriptor errors preserve the other doctor rows."""
+    original_read = doctor._bundle_read
+    original_close = os.close
+    root_fds: set[int] = set()
+
+    def read(root: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+        """Inject a metadata failure or record the held directory descriptor."""
+        root_fds.add(fd)
+        if failure == "metadata" and path.name == "manifest.json":
+            raise MemoryError("fixture failure")
+        return original_read(root, fd, path, limit)
+
+    def close(fd: int) -> None:
+        """Close the descriptor and inject one root cleanup failure."""
+        original_close(fd)
+        if failure == "close" and fd in root_fds:
+            root_fds.remove(fd)
+            raise OSError("fixture cleanup failure")
+
+    monkeypatch.setattr(doctor, "_bundle_read", read)
+    monkeypatch.setattr(doctor.os, "close", close)
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_dev_bundle_process_control_exceptions_propagate(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: type[BaseException],
+) -> None:
+    """Process-control exceptions are not converted to check results."""
+    _root, package, _name = valid_doctor_bundle
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        """Raise the selected process-control exception."""
+        raise exc()
+
+    monkeypatch.setattr(doctor, "_bundle_read", fail)
+    with pytest.raises(exc):
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True)
 
 
 def test_dev_archive_unexpected_exception_preserves_rows(
@@ -1071,6 +1157,7 @@ def test_dev_archive_unexpected_exception_preserves_rows(
     """An archive reader error remains a structured doctor result."""
 
     def fail(*args: Any, **kwargs: Any) -> Any:
+        """Raise an archive reader error for the test."""
         raise ArithmeticError("archive reader error")
 
     monkeypatch.setattr(doctor.tarfile, "open", fail)
@@ -1078,6 +1165,34 @@ def test_dev_archive_unexpected_exception_preserves_rows(
     rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
     assert rows["owned-integrity"] == "fail"
     assert "memory-pins" in rows
+
+
+@pytest.mark.parametrize("location", ["installed", "archive"])
+def test_dev_bundle_rejects_utf16_package_json(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, location: str
+) -> None:
+    """Both package manifests require UTF-8 rather than auto-detected encodings."""
+    root, package, name = valid_doctor_bundle
+    data = json.dumps({"name": name, "version": "1.0.0"}).encode("utf-16")
+    if location == "installed":
+        (package / "package.json").write_bytes(data)
+    else:
+        archive = root / "package.tgz"
+        with tarfile.open(archive, "w:gz") as output:
+            member = tarfile.TarInfo("package/package.json")
+            member.size = len(data)
+            output.addfile(member, io.BytesIO(data))
+        write_json(
+            root / "manifest.json",
+            {
+                "packages": {
+                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+                }
+            },
+        )
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
 
 
 @pytest.mark.parametrize("location", ["installed", "archive"])
@@ -1114,6 +1229,7 @@ def test_dev_package_cached_failure_is_fresh(tmp_path: Path, monkeypatch: pytest
     calls: list[str] = []
 
     def fail(agent: Path, source: str) -> Any:
+        """Record the selected source and return a fixture failure."""
         calls.append(source)
         raise doctor._Finding("invalid fixture")
 
@@ -1157,6 +1273,7 @@ def test_dev_bundle_is_validated_once_per_doctor_run(tmp_path: Path, monkeypatch
     calls = []
 
     def inspect(root: Path, fd: int, path: Path, package_name: str) -> Any:
+        """Record and execute the selected package inspection."""
         calls.append(package_name)
         return original(root, fd, path, package_name)
 
@@ -1193,49 +1310,6 @@ def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.Mo
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
-@pytest.mark.parametrize("case", ["recursion", "truncated"])
-def test_dev_bundle_archive_recursion_fails_as_row(
-    tmp_path: Path, case: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Recursive JSON and checksum-matching truncated gzip become failure rows."""
-    root = tmp_path / "bundle"
-    name = "@nredd/pi-preset"
-    package = root / "node_modules" / name
-    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
-    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
-    archive = root / "package.tgz"
-    depth = sys.getrecursionlimit() + 100
-    data = (
-        b'{"name":"@nredd/pi-preset","version":"1.0.0","deep":' + b"[" * depth + b"0" + b"]" * depth + b"}"
-        if case == "recursion"
-        else b'{"name":"@nredd/pi-preset","version":"1.0.0"}'
-    )
-    with tarfile.open(archive, "w:gz") as out:
-        member = tarfile.TarInfo("package/package.json")
-        member.size = len(data)
-        out.addfile(member, io.BytesIO(data))
-    if case == "truncated":
-        archive.write_bytes(archive.read_bytes()[:40])
-    write_json(
-        root / "manifest.json",
-        {
-            "packages": {
-                name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
-            }
-        },
-    )
-    if case == "recursion":
-
-        def recursion_failure(*args: Any, **kwargs: Any) -> Any:
-            """Simulate a JSON decoder reaching its recursion limit."""
-            raise RecursionError("nested JSON")
-
-        monkeypatch.setattr(doctor.json, "load", recursion_failure)
-    assert (
-        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
-    )
-
-
 def test_dev_bundle_unavailable_root_and_invalid_json(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1262,38 +1336,6 @@ def test_dev_bundle_unavailable_root_and_invalid_json(
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
-@pytest.mark.parametrize("kind", ["deflate", "trailer"])
-def test_dev_bundle_corrupt_gzip_fails_as_json_row(
-    tmp_path: Path, kind: str, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """Corrupt gzip content and its trailer produce a structured failure."""
-    root = tmp_path / "bundle"
-    name = "@nredd/pi-preset"
-    package = root / "node_modules" / name
-    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
-    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
-    write_dev_archive(root, name, "1.0.0")
-    archive = root / "package.tgz"
-    data = bytearray(archive.read_bytes())
-    if kind == "deflate":
-        start = 10 + (data[10:].index(0) + 1 if data[3] & 8 else 0)
-        data[start] |= 6
-        with pytest.raises(zlib.error):
-            gzip.decompress(data)
-    else:
-        data[-8] ^= 255
-    archive.write_bytes(data)
-    write_json(
-        root / "manifest.json",
-        {"packages": {name: {"tarball": archive.name, "integrity": sri(bytes(data)), "extensions": []}}},
-    )
-    write_json(tmp_path / "settings.json", {"packages": [str(package)]})
-    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
-    result = json.loads(capsys.readouterr().out)
-    assert _statuses([doctor.CheckResult(**row) for row in result["checks"]])["owned-integrity"] == "fail"
-    assert len(result["checks"]) > 1
-
-
 def test_dev_bundle_checks_lock_before_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An incorrect lock entry is rejected before the archive is read."""
     root = tmp_path / "bundle"
@@ -1306,6 +1348,7 @@ def test_dev_bundle_checks_lock_before_archive(tmp_path: Path, monkeypatch: pyte
     reads: list[Path] = []
 
     def track(base: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+        """Record and execute a bundle member read."""
         reads.append(path)
         return original(base, fd, path, limit)
 
@@ -1345,6 +1388,7 @@ def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.Monkey
     original = doctor._bundle_path
 
     def swap(base: Path, path: Path) -> Path:
+        """Replace the selected manifest after path resolution."""
         resolved = original(base, path)
         if path == manifest:
             manifest.unlink()
@@ -1368,19 +1412,20 @@ def test_dev_bundle_metadata_fifo_fails_without_blocking(tmp_path: Path, member:
     write_dev_archive(root, name, "1.0.0")
     (root / member).unlink()
     os.mkfifo(root / member)
-    script = (
-        "from pi_release.doctor import check_owned_integrity; import pathlib,sys; "
-        "p=pathlib.Path(sys.argv[1]); "
-        "print(check_owned_integrity(p, {'packages':[sys.argv[2]]}, None, dev_bundle=True).status)"
-    )
-    result = subprocess.run(
+    script = textwrap.dedent("""\
+        import pathlib
+        import sys
+        from pi_release.doctor import check_owned_integrity
+        p = pathlib.Path(sys.argv[1])
+        print(check_owned_integrity(p, {'packages': [sys.argv[2]]}, None, dev_bundle=True).status)
+    """)
+    result = subprocess.check_output(
         [sys.executable, "-c", script, str(tmp_path), str(package)],
-        capture_output=True,
         text=True,
+        stderr=subprocess.STDOUT,
         timeout=3,
-        check=True,
     )
-    assert result.stdout.strip() == "fail"
+    assert result.strip() == "fail"
 
 
 def test_dev_bundle_and_pin_are_mutually_exclusive(tmp_path: Path) -> None:
