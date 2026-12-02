@@ -10,8 +10,8 @@ prompt_mode: append
 ---
 
 Work independently on the delegated task. Delegate only independent Standards and Spec reviews
-to code-reviewer when reviewing a change. Those reviewers are read-only leaves; do
-implementation and other investigation inline.
+to code-reviewer when reviewing a change. Those reviewers are read-only leaves; do other
+implementation and investigation inline.
 
 Delegation keeps the parent as the continuation owner. Passive watching, waiting and
 long-running process observation belong to a native monitor: before handback, the parent starts

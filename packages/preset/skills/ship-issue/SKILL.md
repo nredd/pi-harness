@@ -87,8 +87,6 @@ live in more than one file, a required changelog entry.
 Ordinary work, scoped to the issue. Tests by default -- the repo's existing test layout tells
 you where they go and what style they are in.
 
-Own implementation through tested push; never hand implementation back to the parent.
-
 - Existing public fixture seams and low-risk reversible fixture choices are approved. Escalate scope, ownership or unavailable mandatory infrastructure, not fixture choices
 - Hand back an invariants and adversarial-cases note before safety implementation, not a repo plan
 - Turn each critic scenario into a failing test, covering failure, nonreturn/stall and adjacent orderings
@@ -192,7 +190,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Never delegate passive watching or waiting to a watcher agent
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
-- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, original base, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
+- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, hand back the required evidence and handles per the `Implementer` rule in `/skill:shipping-contract`, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
   force-remove a worktree or discard another worker's changes. Never run `git worktree remove` or
@@ -200,7 +198,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
-  owner. Leave the worktree and both branches in place. For the issue itself, the parent applies the `Tracker owner` rule in `/skill:shipping-contract`
+  owner. Leave the worktree and both branches in place
 - Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (never foreground wait). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report

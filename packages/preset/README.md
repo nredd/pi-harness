@@ -448,7 +448,7 @@ surrounding source and explicit evidence for binary or submodule changes; trunca
 evidence. `code-review` step 5 holds the retry rule: axis failures rerun both axes, while a
 critic-only reconciliation failure leaves valid axes intact when their bundle and HEAD still verify.
 `get-it-merged` treats a required merge queue as deferred admission and never admits on corrective
-receipts. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
+receipts. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
 architect requires a concrete change case for each candidate and explains what it would not change.
 
 Critic receipts retain the original SHA-bound

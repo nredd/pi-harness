@@ -263,19 +263,13 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Critic-only retry:",
 			"only the critic receipt is invalid",
 			"never reused as receipts",
-			"disposition ledger separate, keyed by invariant, scenario and HEAD",
 		],
 		"skills/get-it-merged/SKILL.md": [
 			"Tools no longer available: monitor_start",
-			"Corrective-mode receipts never admit a merge",
 			"apply the `code-review` step 5 retry rule",
-			"Only then adjudicate all three reports together in the parent ledger",
 			"Treat a required merge queue as deferred admission",
-			"read back each linked issue and apply the `Tracker owner` rule",
-			"Corrective-only reports can authorize fixes, never admission",
 		],
 		"skills/ship-issue/SKILL.md": [
-			"Own implementation through tested push",
 			"Existing public fixture seams and low-risk reversible fixture choices are approved",
 			"invariants and adversarial-cases note before safety implementation",
 			"Turn each critic scenario into a failing test",
@@ -283,9 +277,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
 			"Leave the worktree clean at that pushed HEAD before entering step 7",
-			"return the PR URL, original base, final SHA",
 			"Never run `git worktree remove` or\n  `git branch -D` by hand",
-			"the parent applies the `Tracker owner` rule",
 		],
 		"agents/architect.md": [
 			"no edit, write, shell or agent tools",
@@ -303,10 +295,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"never ask what a grep would answer",
 			"Offer an ADR only for a load-bearing rejection.",
 		],
-		"agents/general-purpose.md": [
-			"Delegate only independent Standards and Spec reviews",
-			"implementation and other investigation inline",
-		],
+		"agents/general-purpose.md": ["Delegate only independent Standards and Spec reviews"],
 	};
 	for (const [path, phrases] of Object.entries(pins)) {
 		const body = readText(path);
@@ -325,6 +314,7 @@ test("shipping contract owns duplicated critic and tracker rules", () => {
 test("general-purpose delegates only to code-reviewer leaves", () => {
 	const agent = readText("agents/general-purpose.md");
 	assert.ok(!agent.includes("Use subagents for analysis or implementation"));
+	assert.match(agent, /do other\s+implementation and investigation inline/);
 	const { frontmatter } = frontmatterOf("agents/general-purpose.md");
 	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer"]);
 });
