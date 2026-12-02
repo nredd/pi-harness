@@ -4,6 +4,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+- Run the opt-in Linux X11 desktop scenario in path-gated Ubuntu native-helper CI, including real XTEST journal, token and reconnect-binding checks with a seeded restart debt (#1456).
 - Typecheck ten `tests/` suites and the owned-helper fixture; remaining suites still need migration (#1374).
 
 ### Fixed
