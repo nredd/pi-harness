@@ -1138,9 +1138,15 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
             "nothing changed and nothing recorded"
         )
     if recorded.exists(follow_symlinks=False):
+        require_restorable_kind(layout, recorded)
+        try:
+            identity = retirement_identity(recorded)
+            digest = hash_original(recorded)
+        except OSError as error:
+            raise InstallError(f"{error}; nothing was changed") from error
         plan.retire_core = recorded
-        plan.retire_core_identity = retirement_identity(recorded)
-        plan.retire_core_digest = hash_original(recorded)
+        plan.retire_core_identity = identity
+        plan.retire_core_digest = digest
         plan.overwrites.append(f"retire installer core '{recorded}' (backed up): the caller owns core now")
     if layout.link.is_symlink() and layout.link.readlink() == launcher:
         plan.retire_link_target = launcher

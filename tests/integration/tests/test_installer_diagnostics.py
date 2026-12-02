@@ -76,6 +76,7 @@ RAW_CHAIN_ALLOWLIST = {
         "require_restorable_kind": (1, "Local restore-layout admission"),
         "hash_original": (1, "Local original-tree hashing bounds and reads"),
         "require_hashable_original": (1, "Local planning-time original hash admission"),
+        "plan_retire": (1, "Local retirement identity and original-tree hashing"),
         "consent": (1, "Prompt EOF conversion"),
         "read_journal": (2, "Local journal open and JSON parsing"),
         "load_journal": (1, "Local journal validation"),

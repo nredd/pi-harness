@@ -8521,6 +8521,60 @@ def test_retire_rechecks_what_is_still_ours_before_the_switch(
     assert not layout.journal.exists()
 
 
+@pytest.mark.parametrize("plan_only", [False, True])
+@pytest.mark.parametrize("failure", ["limit", "changed"])
+def test_retire_core_hash_failure_is_a_clean_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plan_only: bool,
+    failure: str,
+) -> None:
+    """An unhashable or concurrently changed core refuses cleanly before any switch."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    before = tree(harness.home)
+    if failure == "limit":
+        monkeypatch.setattr(
+            install, "RestoreHasher", functools.partial(install.RestoreHasher, remaining_entries=1)
+        )
+    else:
+
+        def changed(target: Path) -> str:
+            """Simulate an original changing while its digest is computed.
+
+            Parameters:
+                target (Path): original being hashed.
+
+            Raises:
+                OSError: the modeled concurrent change.
+            """
+            raise OSError(f"Original '{target}' changed while hashing")
+
+        monkeypatch.setattr(install, "hash_original", changed)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        harness.run(packages_only=True, yes=True, plan_only=plan_only)
+    assert tree(harness.home) == before
+    monkeypatch.setenv("HOME", str(harness.home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    args = [SHA, "--packages-only", "--yes", *(["--plan"] if plan_only else [])]
+    assert install.main(args) == ExitCode.FAILED
+    assert "nothing was changed" in caplog.text
+    assert "Traceback" not in caplog.text
+    assert tree(harness.home) == before
+
+
+def test_retire_special_core_refuses_before_hashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A FIFO in the core's place is a kind refusal, not a hash failure or blocking read."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    core = harness.layout.core(harness.snapshot.stack.core.tag)
+    shutil.rmtree(core)
+    os.mkfifo(core)
+    with pytest.raises(UnsupportedError, match="Move it aside yourself"):
+        harness.run(packages_only=True, yes=True)
+    assert stat.S_ISFIFO(core.lstat().st_mode)
+
+
 def test_retire_is_refused_up_front_across_filesystems(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
