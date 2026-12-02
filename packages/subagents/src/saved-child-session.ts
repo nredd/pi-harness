@@ -2,6 +2,9 @@ import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, sep } from "node:path";
 import type { AgentRecord } from "./types.ts";
 
+/** Custom entry type journaled into newly created child transcripts to prove claim-aware ownership. */
+export const WRITER_CLAIM_MARKER_TYPE = "subagents:writer-claim";
+
 export const RECENT_CHILD_WRITE_SECONDS = 120;
 /**
  * A transcript dated in the future (clock skew, NFS, a synced or restored
@@ -125,18 +128,46 @@ export function sameSavedChild(previous: SavedChildPaths, next: SavedChildPaths)
 	}
 }
 
-/** The first line of an open transcript, read in small steps, or undefined past the header cap. */
-function readHeaderLine(fd: number): string | undefined {
+/** Read line 1 of an open transcript in 4 KiB steps, keeping any already-buffered bytes for line 2. */
+function readHeaderLine(fd: number): { line: string; nextOffset: number; buffered: number } | undefined {
 	headerBuffer ??= Buffer.allocUnsafe(MAX_HEADER_BYTES);
 	let length = 0;
 	while (length < MAX_HEADER_BYTES) {
 		const bytes = readSync(fd, headerBuffer, length, Math.min(HEADER_CHUNK_BYTES, MAX_HEADER_BYTES - length), length);
 		if (bytes === 0) return undefined;
 		const newline = headerBuffer.subarray(length, length + bytes).indexOf(10);
-		if (newline !== -1) return headerBuffer.toString("utf8", 0, length + newline);
 		length += bytes;
+		if (newline !== -1) {
+			const end = length - bytes + newline;
+			return { line: headerBuffer.toString("utf8", 0, end), nextOffset: end + 1, buffered: length };
+		}
 	}
 	return undefined;
+}
+
+/** Read line 2 from `headerBuffer` (reusing bytes already read with line 1 before issuing any extra read). */
+function readMarkerLine(fd: number, startOffset: number, initialLength: number): string | undefined {
+	const buf = headerBuffer as Buffer;
+	let length = initialLength;
+	while (true) {
+		const newline = buf.subarray(startOffset, length).indexOf(10);
+		if (newline !== -1) return buf.toString("utf8", startOffset, startOffset + newline);
+		if (length >= MAX_HEADER_BYTES) return undefined;
+		const bytes = readSync(fd, buf, length, Math.min(HEADER_CHUNK_BYTES, MAX_HEADER_BYTES - length), length);
+		if (bytes === 0) return undefined;
+		length += bytes;
+	}
+}
+
+/** Whether `line` is the claim-aware ownership marker journaled at transcript creation (#1424). */
+function hasWriterClaimMarker(line: string | undefined): boolean {
+	if (line === undefined) return false;
+	try {
+		const entry = JSON.parse(line) as { type?: unknown; customType?: unknown; data?: { version?: unknown } } | null;
+		return entry?.type === "custom" && entry.customType === WRITER_CLAIM_MARKER_TYPE && entry.data?.version === 1;
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -209,25 +240,35 @@ export function checkSavedChild(options: SavedChildCheckOptions): SavedChildChec
 		if (!stats.isFile()) return { refusal: `child session is not a regular file: ${file}` };
 		const fd = openSync(canonicalFile, "r");
 		let header: { type?: string; parentSession?: string; cwd?: string } | null;
+		let markerLine: string | undefined;
 		try {
-			const line = readHeaderLine(fd);
-			if (line === undefined) return { refusal: `child session has no readable header: ${file}` };
-			header = JSON.parse(line);
+			const first = readHeaderLine(fd);
+			if (first === undefined) return { refusal: `child session has no readable header: ${file}` };
+			header = JSON.parse(first.line);
+			const wrongParent = { refusal: `child session does not belong to this parent: ${file}` };
+			if (!parentFile || header?.type !== "session" || !header.parentSession) return wrongParent;
+			let parentPath = header.parentSession;
+			try {
+				const recordedParent = canonical(parentPath);
+				parentPath = parentFile;
+				if (recordedParent !== canonical(parentPath)) return wrongParent;
+			} catch {
+				return { refusal: `parent session is missing or unreadable: ${parentPath}` };
+			}
+			if (savedCwd !== undefined && header.cwd !== savedCwd) {
+				return { refusal: `child session does not match its saved working directory: ${file}` };
+			}
+			// Read line 2 only after header ownership/cwd pass (reusing bytes already in the first chunk).
+			markerLine = readMarkerLine(fd, first.nextOffset, first.buffered);
 		} finally {
 			closeSync(fd);
 		}
-		const wrongParent = { refusal: `child session does not belong to this parent: ${file}` };
-		if (!parentFile || header?.type !== "session" || !header.parentSession) return wrongParent;
-		let parentPath = header.parentSession;
-		try {
-			const recordedParent = canonical(parentPath);
-			parentPath = parentFile;
-			if (recordedParent !== canonical(parentPath)) return wrongParent;
-		} catch {
-			return { refusal: `parent session is missing or unreadable: ${parentPath}` };
-		}
-		if (savedCwd !== undefined && header.cwd !== savedCwd) {
-			return { refusal: `child session does not match its saved working directory: ${file}` };
+		// Without the journaled writer-claim marker in the child transcript itself,
+		// we cannot tell "claimed and released" from a legacy non-claiming writer (#1424).
+		if (!hasWriterClaimMarker(markerLine)) {
+			return {
+				refusal: `child session has no writer-claim ownership marker (legacy or unclaimed transcript): ${file}`,
+			};
 		}
 		// Any status: a journal row can be lost (a failed or truncated append), so
 		// only the transcript's write age and writer claim can say no process still drives it.

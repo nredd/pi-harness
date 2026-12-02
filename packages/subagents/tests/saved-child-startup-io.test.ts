@@ -5,7 +5,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { outcomes, toolCalls } from "@nredd/pi-test-lib/faux";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { checkSavedChild, RECENT_CHILD_WRITE_SECONDS } from "../src/saved-child-session.ts";
+import { checkSavedChild, RECENT_CHILD_WRITE_SECONDS, WRITER_CLAIM_MARKER_TYPE } from "../src/saved-child-session.ts";
 import { answer, ScenarioSession, spawn } from "./fixtures/scenario-session.ts";
 
 vi.mock("node:fs", async (importOriginal) => {
@@ -168,15 +168,16 @@ it("reads only a bounded header of a file a tampered journaled directory admits"
 	const moved = join(tampered, "moved.jsonl");
 	fs.writeFileSync(moved, header({ parentSession: parentFile, cwd: "/elsewhere" }));
 	expect(check(moved)).toEqual({ refusal: `child session does not match its saved working directory: ${moved}` });
+	const marker = `${JSON.stringify({ type: "custom", customType: WRITER_CLAIM_MARKER_TYPE, data: { version: 1 } })}\n`;
 	// Without a valid saved cwd to check the header against, the journaled directory widens nothing.
 	const owned = join(tampered, "owned.jsonl");
-	fs.writeFileSync(owned, header({ parentSession: parentFile, cwd: "/work" }));
+	fs.writeFileSync(owned, `${header({ parentSession: parentFile, cwd: "/work" })}${marker}`);
 	expect(check(owned)).toEqual({ file: fs.realpathSync(owned) });
 	const outside = { refusal: `child session is outside its configured directory: ${owned}` };
 	expect(check(owned, { savedCwd: undefined })).toEqual(outside);
 	expect(check(owned, { savedCwd: "work" })).toEqual(outside);
 	// A legacy row (no journaled directory, no cwd) still falls back to the configured one.
 	const legacy = join(configured, "legacy.jsonl");
-	fs.writeFileSync(legacy, header({ parentSession: parentFile, cwd: "/work" }));
+	fs.writeFileSync(legacy, `${header({ parentSession: parentFile, cwd: "/work" })}${marker}`);
 	expect(check(legacy, { savedCwd: undefined })).toEqual({ file: fs.realpathSync(legacy) });
 });

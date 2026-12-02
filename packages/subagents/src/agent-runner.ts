@@ -54,10 +54,18 @@ import {
 } from "./required-tools.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
 import { createRosterTools } from "./roster-tools.ts";
+import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { createStructuredCapture, createStructuredOutputTool, structuredRetryPrompt } from "./structured-output.ts";
-import { claimCreated, claimTranscript, openClaimed, type TranscriptClaim } from "./transcript-claim.ts";
+import {
+	claimCreated,
+	claimTranscript,
+	openClaimed,
+	recordSessionWatermark,
+	type TranscriptClaim,
+	verifySessionWatermark,
+} from "./transcript-claim.ts";
 import type { SubagentType, ThinkingLevel } from "./types.ts";
 import type { LifetimeUsage } from "./usage.ts";
 import type { CompiledSchema } from "./workflow/json-schema.ts";
@@ -1498,9 +1506,15 @@ async function runClaimedAgent(
 			// Claimed first, then checked and opened under the claim.
 			openClaimed(resumeFile, claims, (claimed) => SessionManager.open(claimed, sessionDir), options.verifyResumeFile)
 		: persistSession
-			? // A fresh transcript is not on disk until its first flush; claim its
-				// path now, written at the canonical path the claim covers.
-				claimCreated(createSession(sessionDir), claims, createSession)
+			? (() => {
+					// A fresh transcript is not on disk until its first flush; claim its
+					// path now, written at the canonical path the claim covers, and
+					// journal the ownership marker as line 2 so later restarts can tell
+					// "claimed and released" from a legacy unclaimed transcript (#1424).
+					const created = claimCreated(createSession(sessionDir), claims, createSession);
+					created.appendCustomEntry?.(WRITER_CLAIM_MARKER_TYPE, { version: 1 });
+					return created;
+				})()
 			: SessionManager.inMemory(effectiveCwd);
 
 	// Pi 0.80.8 replaced createAgentSession's modelRegistry option with
@@ -1661,6 +1675,8 @@ async function runClaimedAgent(
 		run.unsubscribe();
 		collector.unsubscribe();
 		cleanupAbort();
+		const activeClaim = claims[claims.length - 1];
+		if (activeClaim) recordSessionWatermark(session, activeClaim.file);
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
@@ -1736,7 +1752,13 @@ export async function resumeAgent(
 		if (claim && claim.file !== file) {
 			throw new Error(`child session is written through a link, not at its claimed path ${claim.file}: ${file}`);
 		}
-		return await resumeClaimedAgent(session, prompt, options);
+		// Detect foreign writes since this in-memory session last settled (#1424).
+		if (claim) verifySessionWatermark(session, claim.file);
+		try {
+			return await resumeClaimedAgent(session, prompt, options);
+		} finally {
+			if (claim) recordSessionWatermark(session, claim.file);
+		}
 	} finally {
 		claim?.release();
 	}

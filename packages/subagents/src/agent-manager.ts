@@ -236,6 +236,10 @@ export interface EvictedNote {
 	type: SubagentType;
 	description: string;
 	status: AgentRecord["status"];
+	/** Handle, alias and completion time retained from saved history so a repaired transcript can re-register its tombstone. */
+	handle?: string;
+	alias?: string;
+	completedAt?: number;
 	/** Whole minutes between completion and eviction; not applicable to saved-session recovery. */
 	evictedAfterMin: number;
 	/** The diagnostic came from the saved parent, not a retention sweep. */
