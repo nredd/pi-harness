@@ -15,6 +15,17 @@ export type Step = Parameters<Harness["setResponses"]>[0][number];
 export const ROOT = fileURLToPath(new URL("../../", import.meta.url));
 export const READS = ["read", "grep", "find"];
 export const GIT_READS = ["git_diff", "git_show", "git_log", "git_status"];
+/** GitHub reads for issue, PR, checks and run context. `gh_pr_diff` is separate: reviewers do not get it. */
+export const GH_CONTEXT = [
+	"gh_issue_view",
+	"gh_issue_list",
+	"gh_pr_view",
+	"gh_pr_list",
+	"gh_pr_checks",
+	"gh_run_view",
+	"gh_api",
+];
+export const GH_DIFF = "gh_pr_diff";
 export const WEB = ["web_search", "fetch_content", "source_check", "get_search_content"];
 export const MUTATIONS = [
 	"edit",

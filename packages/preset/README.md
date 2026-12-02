@@ -251,7 +251,7 @@ Declared in `package.json` under `piPreset.externalResources`, enforced by tests
 - Skills `codebase-design` (agent `architect`) and `diagnosing-bugs` (agent `debugger`), from
   `mattpocock/skills` (MIT) at the pinned revision. The package never ships them
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
-  `principal-investigator`, `verifier`; and `pi-web-access`, used by `architect`,
+  `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `principal-investigator` and `researcher`
 - `code-review` mentions `/setup-matt-pocock-skills` and `docs/agents/issue-tracker.md`, both
   optional repo-local context
@@ -286,6 +286,27 @@ owns the final critic review.
 
 Local overrides shadow these packaged definitions; update their managed source separately.
 Installing this package does not activate anything else or change a deployment's model bindings.
+
+## GitHub reads for read-only agents
+
+The read-only agents get the `pi-dev-tools` `gh_*` tools (`gh_issue_view`, `gh_issue_list`, `gh_pr_view`,
+`gh_pr_list`, `gh_pr_diff`, `gh_pr_checks`, `gh_run_view`, GET-only `gh_api`; see the
+[dev-tools README](../dev-tools/README.md#gh)). They are annotated read-only, have no mutation path, redact
+tokens, bound their output and never retry or poll, so the shared REST rate limit is spared.
+
+| Agent | `gh_*` | `pi-web-access` |
+| --- | --- | --- |
+| `researcher`, `architect`, `principal-investigator` | all eight | yes |
+| `critic` | all but `gh_pr_diff` | yes |
+| `code-reviewer` | none | no |
+
+`code-reviewer` stays bundle-only by design: it is isolated with only `read`, so live GitHub data cannot escape the pinned evidence binding. The owner can reverse this choice.
+`critic` gets `gh_*` for issue, PR, checks and run context. The pinned evidence bundle remains the source for the diff under review. For `critic` this rule is enforced by prompt only: `gh_pr_diff` is withheld as a nudge, but `gh_api` (e.g. `repos/O/R/pulls/N/files`, `compare/...`) and `gh_pr_view {files: true}` can still return a live diff, and no path blocking exists. `verifier`, `debugger`
+and `general-purpose` are unchanged. Whether a parent loadout defers them follows the deployment's deferred-tools policy; a subagent's
+`tools:` list names them directly.
+
+A same-named agent in `~/.pi/agent/agents` or a trusted project shadows the packaged one, so a deployment with
+local copies (e.g. `packageAgents: false`) gets these grants only after it updates its own copies.
 
 ## Models and roles
 

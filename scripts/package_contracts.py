@@ -425,6 +425,8 @@ CONTRACTS = (
             "src/core/process.ts",
             "src/core/result.ts",
             "src/core/tool.ts",
+            "src/gh/index.ts",
+            "src/gh/run.ts",
             "src/git/commit-message.ts",
             "src/git/guard.ts",
             "src/git/index.ts",

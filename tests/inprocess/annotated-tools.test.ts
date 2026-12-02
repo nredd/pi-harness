@@ -15,6 +15,7 @@ import { isolateStackHome, loadFactory, loadFork, loadThirdParty, startStack } f
 
 const SSH = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
 const SCP = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
+const GH = new URL("../../packages/dev-tools/tests/fixtures/gh/fake-gh", import.meta.url).pathname;
 
 const ROUTER_USAGE: RouterUsage = {
 	get: async () => ({
@@ -87,7 +88,7 @@ describe("Plan consumes stack annotations", () => {
 			cwd,
 			factories: [
 				plan,
-				createDevTools({ ssh: { knownHosts: () => new Set(["home"]), sshBin: SSH, scpBin: SCP } }),
+				createDevTools({ ssh: { knownHosts: () => new Set(["home"]), sshBin: SSH, scpBin: SCP }, gh: { ghBin: GH } }),
 				...extra,
 			],
 		});
@@ -109,6 +110,30 @@ describe("Plan consumes stack annotations", () => {
 		}
 		const ssh = results.find((result) => result.name === "ssh_exec");
 		expect(ssh?.text).toContain("SAFE_SSH");
+	});
+
+	it("Plan admits the read-only gh tools and still refuses a non-GET gh_api", async () => {
+		const h = await open();
+		await h.session.prompt("/plan start");
+		const results = await runTools(h, [
+			{ name: "gh_issue_view", args: { number: 1, comments: true } },
+			{ name: "gh_issue_list", args: {} },
+			{ name: "gh_pr_view", args: { number: 1 } },
+			{ name: "gh_pr_list", args: {} },
+			{ name: "gh_pr_diff", args: { number: 1 } },
+			{ name: "gh_pr_checks", args: { number: 1 } },
+			{ name: "gh_run_view", args: { run_id: 1 } },
+			{ name: "gh_api", args: { path: "rate_limit" } },
+			{ name: "gh_api", args: { path: "repos/o/r/issues/1", method: "POST" } },
+		]);
+		const post = results[8];
+		for (const result of results.slice(0, 8)) {
+			expect(result.text).not.toContain("Plan mode blocks");
+			expect(result.isError, `${result.name}: ${result.text}`).toBe(false);
+		}
+		expect(post?.text).not.toContain("Plan mode blocks");
+		expect(post?.isError).toBe(true);
+		expect(post?.text).toMatch(/GET-only/);
 	});
 
 	it("Plan blocks mutating tools and unsafe typed ssh", async () => {
