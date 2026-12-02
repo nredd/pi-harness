@@ -5,6 +5,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 ## [Unreleased]
 
 - Run the opt-in Linux X11 desktop scenario in path-gated Ubuntu native-helper CI, including real XTEST journal, token and reconnect-binding checks with a seeded restart debt (#1456).
+- Typecheck ten `tests/` suites and the owned-helper fixture; remaining suites still need migration (#1374).
 
 ### Fixed
 
@@ -15,7 +16,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
-- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
+- Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). The five moved suites (`managed-browser-headless`, `managed-browser-launch`, `managed-browser-observe`, `managed-browser-profile`, and `managed-browser-stuck`) are not yet in the `tsconfig.json` `include` (#1374); the separately added `managed-browser-profile-config` and `managed-browser-profile-stuck` suites are included.
 - Tests: delete the unused `guard::deliver_to_live_target` and point the Windows live-target guard cases at `validate_live_target` and `deliver_path`, the functions `coordinate_fallback` calls; the README states what they cover (#1386).
 
 ### Fixed

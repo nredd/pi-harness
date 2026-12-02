@@ -21,7 +21,9 @@ test("teardown reaps only the started daemon and removes its private socket", as
 		assert.equal(existsSync(helper.socketPath), false);
 		assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
 		assert.ok(existsSync(other.socketPath));
-		process.kill(other.pid, 0);
+		const otherPid = other.pid;
+		assert.ok(otherPid);
+		process.kill(otherPid, 0);
 	} finally {
 		await helper.dispose();
 		await other.dispose();
