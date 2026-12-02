@@ -23,12 +23,7 @@ test("ref/look fixture and production types call no AX APIs except handle constr
 	}
 	assert.deepEqual(
 		calls(fixture).filter((name) => name !== "AXRefStore"),
-		[
-			"AXUIElementCreateApplication",
-			"AXUIElementCreateApplication",
-			"AXUIElementCreateApplication",
-			"AXUIElementCreateApplication",
-		],
+		["AXUIElementCreateApplication", "AXUIElementCreateApplication", "AXUIElementCreateApplication"],
 		"fixture must only construct AX handles, never query attributes or send actions",
 	);
 	assert.ok(fixture.includes("AXUIElementCreateApplication(fixture.processIdentifier)"));

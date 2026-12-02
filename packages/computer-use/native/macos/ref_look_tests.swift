@@ -82,7 +82,7 @@ func runRefLookAssertions() {
   func snapshotMatches(_ actual: AXRefStore.Snapshot?, _ expected: AXRefStore.Snapshot) -> Bool {
     guard let actual else { return false }
     return actual.role == expected.role && actual.identifier == expected.identifier
-      && actual.label == expected.label && actual.rect == expected.rect && actual.secure == expected.secure
+      && actual.label == expected.label && actual.rect == expected.rect
   }
 
   // Constructing application handles and comparing CF identity does not contact the AX server.
@@ -129,7 +129,7 @@ func runRefLookAssertions() {
   check(store.window(for: "missing") == nil, "missing window lookup is nil")
   let snapshot = AXRefStore.Snapshot(
     role: "AXButton", identifier: "synthetic", label: "Save",
-    rect: CGRect(x: -7, y: 11, width: 30, height: 19), secure: false)
+    rect: CGRect(x: -7, y: 11, width: 30, height: 19))
   let source = store.storeElement(element, snapshot: snapshot, owner: "source")
   let destination = store.storeElement(equivalent, snapshot: snapshot, owner: "destination")
   let unrelated = store.storeElement(element, owner: "unrelated")
@@ -310,6 +310,58 @@ private func runLookOutlineAssertions() {
       actions: [], canPress: false, canFocus: false, canSetValue: false, canScroll: false, canIncrement: false,
       canDecrement: false, isTextInput: false, rect: .zero)
   }
+  var requested: [String] = []
+  let failedSubrole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    requested.append(name)
+    if name == kAXRoleAttribute { return .value("AXTextField") }
+    if name == kAXSubroleAttribute { return .failed }
+    return .value("secret")
+  })
+  check(
+    !failedSubrole.complete && failedSubrole.role.isEmpty && failedSubrole.subrole.isEmpty
+      && failedSubrole.identifier.isEmpty && failedSubrole.title.isEmpty && failedSubrole.description.isEmpty
+      && failedSubrole.value.isEmpty && !requested.contains(kAXValueAttribute),
+    "failed subrole read emits empty role/subrole and reads no text")
+  requested.removeAll()
+  let failedRole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    requested.append(name)
+    return name == kAXRoleAttribute ? .failed : .value("secret")
+  })
+  check(
+    !failedRole.complete && failedRole.role.isEmpty && failedRole.value.isEmpty && requested == [kAXRoleAttribute, kAXSubroleAttribute],
+    "failed role read reads no text")
+  let noSubrole = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    if name == kAXRoleAttribute { return .value("AXTextField") }
+    if name == kAXSubroleAttribute { return .absent }
+    return .value("visible")
+  })
+  check(noSubrole.complete && noSubrole.role == "AXTextField" && noSubrole.value == "visible", "absent subrole keeps text")
+  let failedText = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    if name == kAXRoleAttribute { return .value("AXGroup") }
+    return name == kAXTitleAttribute ? .failed : .absent
+  })
+  check(!failedText.complete && failedText.role == "AXGroup", "failed own text read is incomplete")
+  var secureRequested: [String] = []
+  let secure = LookOwnFields(read: { attribute in
+    let name = attribute as String
+    secureRequested.append(name)
+    if name == kAXRoleAttribute { return .value("AXSecureTextField") }
+    return name == kAXSubroleAttribute ? .absent : .value("secret")
+  })
+  check(secure.complete && secure.value.isEmpty && !secureRequested.contains(kAXValueAttribute), "secure look never reads value")
+  let unreadable = LookNode(
+    element: nil, ref: "unreadable", role: "", subrole: "", identifier: "", title: "", description: "", value: "",
+    actions: [], canPress: false, canFocus: false, canSetValue: false, canScroll: false, canIncrement: false,
+    canDecrement: false, isTextInput: false, rect: .zero, ownFieldsRead: false)
+  check(unreadable.truncated, "failed own-field read truncates the node")
+  let truncatedEmpty = LookOutlineWorld<Node>(
+    children: { _ in [] }, rootNode: { _ in unreadable }, childNodes: { _ in { node($0.name) } }, now: { 0 }
+  ).build(root: Node("unreadable"), nodeLimit: 10, timeLimit: 10, requestDeadline: .infinity)
+  check(truncatedEmpty.truncated && truncatedEmpty.children.isEmpty, "empty successful children keep own-field truncation")
   /// The clock reads 0 when the walk sets its deadline and one second more at each later reading, so the walk
   /// expires at its `expiresAfter + 1`-th budget check.
   func build(_ root: Node, children: [String: [Node]], unreadable: Set<String> = [], nodeLimit: Int = 2000, expiresAfter: Int = 1_000_000) -> LookNode {
@@ -354,207 +406,6 @@ private func runLookOutlineAssertions() {
     tree.ref == name ? tree : tree.children.lazy.compactMap { find(name, in: $0) }.first
   }
   let root = Node("root")
-  var requested: [String] = []
-  let fields = LookOwnFields(read: { attribute in
-    let name = attribute as String
-    requested.append(name)
-    if name == kAXRoleAttribute { return .value("AXTextField") }
-    if name == kAXSubroleAttribute { return .failed }
-    return .value("secret")
-  })
-  check(!fields.complete && fields.role.isEmpty && fields.subrole.isEmpty && fields.value.isEmpty
-    && requested == [kAXRoleAttribute, kAXSubroleAttribute], "failed classification must not read text")
-  for role in [AXStringRead.absent, .value(""), .value("  ")] {
-    var asked: [String] = []
-    let unknown = LookOwnFields(read: { attribute in
-      let name = attribute as String
-      asked.append(name)
-      if name == kAXRoleAttribute { return role }
-      if name == kAXSubroleAttribute { return .absent }
-      return .value("secret")
-    })
-    check(!unknown.complete && unknown.value.isEmpty && asked == [kAXRoleAttribute, kAXSubroleAttribute],
-      "missing or blank role must not read text")
-  }
-  check(decodeAXString(NSNumber(value: 42)) == .failed, "malformed successful AX strings must fail")
-  for bad in [kAXRoleAttribute, kAXSubroleAttribute] {
-    var asked: [String] = []
-    let malformed = LookOwnFields(read: { attribute in
-      let name = attribute as String
-      asked.append(name)
-      if name == bad { return decodeAXString(NSNumber(value: 42)) }
-      return name == kAXRoleAttribute ? .value("AXTextField") : .absent
-    })
-    check(!malformed.complete && malformed.value.isEmpty && asked == [kAXRoleAttribute, kAXSubroleAttribute],
-      "malformed classification must not read text")
-  }
-  var secureReads: [String] = []
-  let secureOnly = LookOwnFields(read: { attribute in
-    let name = attribute as String
-    secureReads.append(name)
-    return name == kAXSubroleAttribute ? .value("AXSecureTextField") : .absent
-  })
-  check(!secureOnly.complete && secureReads == [kAXRoleAttribute, kAXSubroleAttribute], "secure subrole alone is incomplete")
-  var valueReads = 0
-  let secureClassification = classifyAXText(read: { attribute in
-    attribute as String == kAXRoleAttribute ? .value("AXSecureTextField") : .absent
-  })
-  let vetoed = classifiedDisplayValue(classification: secureClassification, read: { attribute in
-    if attribute as String == kAXValueAttribute { valueReads += 1 }
-    return .value("AXTextField")
-  })
-  check(vetoed.isEmpty && valueReads == 0, "earlier secure marker vetoes value read")
-  let ordinaryClassification = classifyAXText(read: { attribute in
-    attribute as String == kAXRoleAttribute ? .value("AXTextField") : .absent
-  })
-  let changed = classifiedDisplayValue(classification: ordinaryClassification, read: { attribute in
-    if attribute as String == kAXValueAttribute { return .value("secret") }
-    return attribute as String == kAXRoleAttribute ? .value("AXSecureTextField") : .absent
-  })
-  check(changed.isEmpty, "post-read secure classification discards value")
-  let optional = LookOwnFields(read: { attribute in
-    let name = attribute as String
-    if name == kAXRoleAttribute { return .value("AXTextField") }
-    if name == kAXValueAttribute { return .value("visible") }
-    return .absent
-  })
-  check(optional.complete && optional.value == "visible", "absent optional subrole remains supported")
-  for bad in [kAXRoleAttribute, kAXSubroleAttribute] {
-    var textReads: [String] = []
-    do {
-      _ = try readClassifiedText(read: { attribute in
-        let name = attribute as String
-        textReads.append(name)
-        if name == bad { return .failed }
-        if name == kAXRoleAttribute { return .value("AXTextField") }
-        if name == kAXSubroleAttribute { return .absent }
-        return .value("secret")
-      })
-      check(false, "unreadable live classification must refuse")
-    } catch {
-      check((error as? BridgeFailure)?.code == "secure_text_unreadable" && textReads == [kAXRoleAttribute, kAXSubroleAttribute],
-        "live classification failure must refuse without reading value")
-    }
-  }
-  do {
-    let value = try readClassifiedText(read: { attribute in
-      let name = attribute as String
-      if name == kAXRoleAttribute { return .value("AXTextField") }
-      return name == kAXSubroleAttribute ? .absent : .value("visible")
-    })
-    check(value == "visible", "live text accepts an absent optional subrole")
-  } catch {
-    check(false, "live text must accept a readable classification")
-  }
-  do {
-    _ = try readClassifiedText(read: { attribute in
-      attribute as String == kAXSubroleAttribute ? .value("AXSecureTextField") : .absent
-    })
-    check(false, "secure subrole alone must refuse live text")
-  } catch {
-    check((error as? BridgeFailure)?.code == "secure_text_unreadable", "secure subrole alone has coded refusal")
-  }
-  check(axReadEvidence(.invalidUIElement) == .absent, "non-look dead elements retain absence evidence")
-  for status in [AXError.noValue, .invalidUIElement] {
-    check(axStringReadEvidence(status, classification: true) == .failed, "classification errors are not absence")
-  }
-  check(axStringReadEvidence(.attributeUnsupported, classification: true) == .absent, "unsupported optional classification is absent")
-  check(decodeAXString(NSNumber(value: 42), numericValueIsAbsent: true) == .absent, "numeric AXValue is not failed text")
-  let numericFields = LookOwnFields(read: { attribute in
-    switch attribute as String {
-    case kAXRoleAttribute: return .value("AXSlider")
-    case kAXValueAttribute: return decodeAXString(NSNumber(value: 42), numericValueIsAbsent: true)
-    default: return .absent
-    }
-  })
-  check(numericFields.complete && numericFields.value.isEmpty, "numeric non-text value does not truncate look")
-  for marker in [" AXSecureTextField ", " axsecuretextfield "] {
-    check(classifyAXText(read: { attribute in
-      attribute as String == kAXRoleAttribute ? .value(marker) : .absent
-    })?.secure == true, "padded secure role is classified")
-    var reads: [String] = []
-    func secureRead(_ attribute: CFString) -> AXStringRead {
-      let name = attribute as String
-      reads.append(name)
-      if name == kAXRoleAttribute { return .value("AXTextField") }
-      if name == kAXSubroleAttribute { return .value(marker) }
-      return .value("secret")
-    }
-    let secureFields = LookOwnFields(read: secureRead)
-    check(secureFields.secure && secureFields.value.isEmpty && !reads.contains(kAXValueAttribute), "secure look never reads value")
-    reads.removeAll()
-    do {
-      _ = try readClassifiedText(read: secureRead)
-      check(false, "secure live text must refuse")
-    } catch {
-      check((error as? BridgeFailure)?.code == "secure_text_unreadable" && !reads.contains(kAXValueAttribute), "secure live text refuses before value read")
-    }
-    let snapshot = AXRefStore.Snapshot(role: "AXTextField", identifier: "id", label: "", rect: .zero, secure: false)
-    reads.removeAll()
-    check(!refindMatches(snapshot: snapshot, frame: .zero, read: secureRead, normalize: { $0 }), "refind rejects changed secure classification")
-    check(!reads.contains(kAXValueAttribute), "refind never reads a secure candidate value")
-  }
-  let snapshot = AXRefStore.Snapshot(role: "AXTextField", identifier: "id", label: "", rect: .zero, secure: false)
-  func candidate(_ attribute: CFString) -> AXStringRead {
-    switch attribute as String {
-    case kAXRoleAttribute: return .value("AXTextField")
-    case kAXSubroleAttribute: return .absent
-    case "AXIdentifier": return .value("id")
-    default: return .absent
-    }
-  }
-  var frameReads = 0
-  var recoveryReads: [String] = []
-  let unrelated = refindCandidate(snapshot: snapshot, read: { attribute in
-    let name = attribute as String
-    recoveryReads.append(name)
-    return name == kAXRoleAttribute ? .value("AXButton") : .absent
-  }, frame: { frameReads += 1; return .zero }, normalize: { $0 }, expired: { false })
-  check(unrelated == nil && frameReads == 0 && !recoveryReads.contains("AXIdentifier"), "role mismatch avoids geometry and identity")
-  var ticks = 0
-  let timedOut = refindCandidate(snapshot: snapshot, read: { attribute in
-    ticks += 1
-    return candidate(attribute)
-  }, frame: { frameReads += 1; return .zero }, normalize: { $0 }, expired: { ticks >= 2 })
-  check(timedOut == nil && frameReads == 0, "recovery stops at deadline before frame")
-  var unrelatedReads: [String] = []
-  check(!refindMatches(snapshot: snapshot, frame: .zero, read: { attribute in
-    let name = attribute as String
-    unrelatedReads.append(name)
-    if name == kAXRoleAttribute { return .value("AXButton") }
-    return .absent
-  }, normalize: { $0 }) && !unrelatedReads.contains("AXIdentifier"), "different roles do not read identity fields")
-  check(refindMatches(snapshot: snapshot, frame: .zero, read: { attribute in
-    let name = attribute as String
-    if [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute].contains(name) { return .failed }
-    return candidate(attribute)
-  }, normalize: { $0 }), "identifier match ignores unused text failures")
-  check(refindMatches(snapshot: snapshot, frame: .zero, read: candidate, normalize: { $0 }), "complete candidate refinds")
-  check(!refindMatches(snapshot: snapshot, frame: nil, read: candidate, normalize: { $0 }), "frameless candidate cannot refind")
-  check(!refindMatches(snapshot: snapshot, frame: .zero, read: { attribute in
-    attribute as String == kAXSubroleAttribute ? .failed : candidate(attribute)
-  }, normalize: { $0 }), "unreadable candidate classification cannot refind")
-  let refStore = AXRefStore()
-  let handle = AXUIElementCreateApplication(getpid())
-  let framelessRef = refStore.storeElement(handle, fields: optional, label: "visible", rect: nil, owner: "test")
-  check(refStore.element(for: framelessRef) != nil && refStore.snapshot(for: framelessRef) == nil, "missing frame keeps live ref without snapshot")
-  let incompleteRef = refStore.storeElement(handle, fields: fields, label: "", rect: .zero, owner: "test")
-  var refindCalled = false
-  let refound: String? = refStore.withSnapshot(for: incompleteRef) { _ in
-    refindCalled = true
-    return "lookalike"
-  }
-  check(refound == nil && !refindCalled, "incomplete identity must not refind a lookalike")
-  check(refStore.element(for: incompleteRef) != nil && refStore.snapshot(for: incompleteRef) == nil,
-    "incomplete identity keeps live ref without a refind snapshot")
-  let failedNode = LookNode(
-    element: nil, ref: "failed", fields: fields, actions: [], canPress: false,
-    canFocus: false, canSetValue: false, canScroll: false, canIncrement: false, canDecrement: false,
-    isTextInput: false, rect: .zero)
-  let failedOutline = LookOutlineWorld<Node>(
-    children: { _ in [] }, rootNode: { _ in failedNode }, childNodes: { _ in { node($0.name) } }, now: { 0 }
-  ).build(root: root, nodeLimit: 10, timeLimit: 20, requestDeadline: .infinity)
-  check(failedOutline.payload()["truncated"] as? Bool == true, "failed own fields truncate even with no children")
   let unread = Node("unread")
   let leaf = Node("leaf")
   let parent = Node("parent")
@@ -624,7 +475,7 @@ private func runAbsenceEvidenceAssertions() {
   check(axReadEvidence(.success) == .present, "a successful read is present")
   check(
     [AXError.noValue, .attributeUnsupported, .invalidUIElement].allSatisfy { axReadEvidence($0) == .absent },
-    "no value and an unsupported attribute are authoritative absence")
+    "no value, an unsupported attribute and a destroyed element are authoritative absence")
   check(
     [AXError.cannotComplete, .apiDisabled, .failure, .notImplemented].allSatisfy { axReadEvidence($0) == .failed },
     "a timeout or any other failure proves nothing")

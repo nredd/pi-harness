@@ -372,12 +372,7 @@ sequences. It does not install a live input-suppression tap or exercise real app
 
 `npm run coverage:swift` links all shipped Swift sources with the headless assertions.
 `native/macos/ref_look_tests.swift` checks real `AXRefStore` ownership and snapshots plus
-`LookNode.payload()` keys, flags, rectangles and recursive child order. A failed macOS look node
-role or subrole read suppresses the node's text reads and emits empty classification; a failed
-own-field read marks the node `truncated` even when its children read succeeds and prevents a
-fallback refind snapshot. Malformed classification replies and blank roles are unread. `axReadText`
-refuses unreadable or secure live classifications before reading the value. These checks use
-synthetic reads and do not cover other macOS value-reading paths. It only constructs
+`LookNode.payload()` keys, flags, rectangles and recursive child order. It only constructs
 self-process/managed-child AX handles and synthetic nodes, never queries AX attributes.
 The child is reaped before assertions; a source-level guard forbids AX queries/actions.
 Ordinary regression suites cover window equality, destination ownership, optional flags and child order.
@@ -1283,7 +1278,6 @@ The runtime is state-scoped and outline-first:
 - `observe_ui` returns a compact control list and running note; `detail: "outline"` returns the folded outline.
 - `search_ui`, `expand_ui`, and `inspect_ui` provide progressive disclosure.
 - Retained outline text is bounded by what the current snapshot can classify (#1234). A node is protected when it is a macOS secure text field, has the Linux `password text` or `unknown` role, carries the helper's `[protected]` marker, or has no role at all. Covered:
-  - On macOS, look, `axReadText`, `axWaitFor` value matching, element payloads and user context classify live role and subrole before reading values; action readbacks do not use this classifier. Secure markers are matched case-insensitively after trimming; failed classification suppresses value reads. Look and element payload value samples are discarded if a later classification fails or differs. AX samples are not atomic, so matching samples do not prove an element stayed unchanged between reads. Refind snapshots require complete identity fields and a successfully read frame, and candidates are reclassified before matching.
   - Protected node metadata: on parse and restore its title reads `[protected]` and its description, identifier, value and OCR text are dropped, so search, folds, diffs and serialized details never see them. Role, subrole, refs and geometry stay.
   - Scoped `expand_ui` grafts: when the scoped look contains a protected node, preserved children it did not confirm keep their refs and role but lose title, description, identifier, value and OCR text (`[redacted]`), and are marked `unconfirmed`. When it contains an unread (`truncated`) node, it keeps no cached node it did not reuse at all: the helper may have refused that very node (e.g. a Linux child whose live `Parent` edge is unconfirmed), and the reply does not say which, so its text and ref go (#1349). On Linux a scoped reply is the whole live subtree, so a graft never keeps a cached node it did not reuse, even from a complete reply: a child that moved under a protected container outside the scope is simply absent, and its text and ref go. On macOS and Windows the cost of a dropped node is more than one re-read: its old ref stops resolving, and repeating the look with the same node budget may omit it again, so rediscovering it may need a narrower scope or a higher `maxNodes`.
   - Refs a graft dropped are retired: within one `stateId` a later graft numbers new nodes after the highest ref ever issued (kept with the saved outline), never reusing a dropped ref for another element (#1349).
@@ -2701,7 +2695,7 @@ An advertised AX action is a delivery capability, not proof of an application-le
 ## Common interpretation rules
 
 - An empty outline usually indicates missing Accessibility trust, an inaccessible target, or an app that exposes no useful AX hierarchy.
-- `truncated` means the bounded walk did not retrieve the complete descendant tree or the node's own fields could not all be read, even if its children were successfully read as empty.
+- `truncated` means the bounded walk did not retrieve the complete descendant tree, or a node's own `AXRole`, `AXSubrole` or text attributes could not all be read (even when its children read as empty). A failed `AXRole` or `AXSubrole` read leaves the node's role and subrole empty and reads none of its text.
 - `pictureOnly` means the element came from visual evidence and cannot be targeted by AX ref.
 - A supported action describes what the element reports, not whether the app will honor it.
 - AX frames and Core Graphics windows are paired heuristically; low-confidence pairing must not be treated as exact identity.

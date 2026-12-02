@@ -45,8 +45,7 @@ private func assertFailedReads(_ bridge: Bridge) {
         ("AXSecureTextField", "", true), ("AXTextField", "AXSecureTextField", true), ("AXTextField", "", false), ("", "", false),
     ] {
         expect(bridge.isSecureTextElement(role: role, subrole: subrole) == secure, "isSecureTextElement(\(role), \(subrole)) is \(secure)")
-        let classification = AXTextClassification(role: role, subrole: subrole, secure: secure)
-        expect(classifiedDisplayValue(classification: classification, read: { _ in .failed }).isEmpty, "unreadable value is empty")
+        expect(bridge.displayValue(element, role: role, subrole: subrole).isEmpty, "displayValue(\(role), \(subrole)) of an unreadable value is empty")
     }
     let walked = bridge.collectDescendants(startingAt: element, maxDepth: 3)
     expect(walked.count == 1 && CFEqual(walked[0], element), "a walk whose child read fails keeps only its root")
