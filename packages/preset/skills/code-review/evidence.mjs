@@ -249,7 +249,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 				fail("invalid snapshot");
 			const entry = decoder.decode(git(root, "ls-tree", "-z", head, "--", path));
 			if (!/^100(644|755) blob /.test(entry)) fail(`unsupported snapshot: ${path}`);
-			artifacts.push(["head-file", path, git(root, "show", `${head}:${path}`), audience]);
+			artifacts.push(["head-file", path, git(root, "show", `${head}:${path}`), audience, entry.slice(0, 6)]);
 		}
 	} else artifacts.push(...headArtifacts(root, mergeBase, head));
 	for (const source of sources) {
@@ -272,11 +272,12 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 		artifacts.push([kind, path, readFileSync(path), audience]);
 	}
 	// Validate before creating anything, including oversized and non-UTF-8 inputs.
-	const decoded = artifacts.map(([kind, origin, bytes, audience = axes]) => ({
+	const decoded = artifacts.map(([kind, origin, bytes, audience = axes, mode]) => ({
 		kind,
 		origin,
 		bytes,
 		audience,
+		...(mode === undefined ? {} : { mode }),
 		content: text(bytes),
 	}));
 	let requiredCounts;
@@ -407,6 +408,7 @@ function writeBundle(directory, metadata, artifacts) {
 			kind: artifact.kind,
 			origin: artifact.origin,
 			audience: artifact.audience,
+			...(artifact.mode === undefined ? {} : { mode: artifact.mode }),
 			bytes: artifact.bytes.length,
 			sha256: hash(artifact.bytes),
 			pages,
@@ -646,6 +648,14 @@ function verify(directory, expected, version = formatVersion) {
 		}
 	}
 	const snapshots = entries.filter((entry) => entry.kind === "head-file");
+	if (version === 4) {
+		for (const snapshot of snapshots) {
+			const object = decoder.decode(git(manifest.repo, "ls-tree", "-z", manifest.head, "--", snapshot.origin));
+			if (!/^100(644|755) blob /.test(object) || snapshot.mode !== object.slice(0, 6)) {
+				fail(`invalid head-file mode: ${snapshot.origin}`);
+			}
+		}
+	}
 	const expectedSnapshots =
 		version === 4
 			? snapshots.map((entry) => [

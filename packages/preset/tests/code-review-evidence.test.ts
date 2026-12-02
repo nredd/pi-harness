@@ -512,6 +512,56 @@ test("v4 scales with small changes and binds context, snapshots, and versions", 
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
+test.each([
+	{ origin: "link", mode: "100755" },
+	{ origin: "regular", mode: "100755" },
+	{ origin: "executable", mode: "100644" },
+])("v4 binds snapshot mode and type for $origin", (replacement) => {
+	const { repo, git, run, anchor } = fixture();
+	commitFile(repo, git, "code", "base\n", "base");
+	writeFileSync(join(repo, "code"), "target");
+	writeFileSync(join(repo, "executable"), "target");
+	writeFileSync(join(repo, "regular"), "target");
+	chmodSync(join(repo, "executable"), 0o755);
+	symlinkSync("target", join(repo, "link"));
+	git("add", "code", "executable", "regular", "link");
+	git("commit", "-qm", "change");
+	// Review only code: other paths are unchanged from the review base.
+	const cleanBase = git("rev-parse", "HEAD");
+	commitFile(repo, git, "code", "changed\n", "change again");
+	const prepared = run("prepare", "--version", "4", "--snapshot", "executable", repo, cleanBase, anchor);
+	assert.equal(prepared.status, 0, prepared.stderr);
+	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+	const entry = readManifest(receipt).entries.find((item) => item.kind === "head-file");
+	assert.ok(entry);
+	const indexPath = join(receipt.directory, "index-000000.jsonl");
+	const originalIndex = readFileSync(indexPath, "utf8");
+	const originalManifest = JSON.parse(readFileSync(receipt.manifest, "utf8")) as ManifestData;
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	chmodSync(receipt.directory, 0o700);
+	chmodSync(indexPath, 0o600);
+	chmodSync(receipt.manifest, 0o600);
+	{
+		const lines = originalIndex.trimEnd().split("\n");
+		const idx = lines.findIndex((line) => line.includes('"kind":"head-file"'));
+		assert.ok(idx > 0);
+		lines[idx] = JSON.stringify({ ...JSON.parse(lines[idx] ?? ""), ...replacement });
+		const index = Buffer.from(`${lines.join("\n")}\n`);
+		writeFileSync(indexPath, index);
+		const manifest = {
+			...originalManifest,
+			index: { name: originalManifest.index.name, bytes: index.length, sha256: digest(index) },
+		};
+		const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+		writeFileSync(receipt.manifest, bytes);
+		assert.match(
+			run("verify", "--version", "4", receipt.directory, digest(bytes)).stderr,
+			/invalid head-file (mode|evidence)/,
+		);
+	}
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
 test("v4 rejects rehashed built-in audience changes and v3 manifests", () => {
 	const { repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "before\n", "base");
