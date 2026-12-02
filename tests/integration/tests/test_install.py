@@ -40,7 +40,7 @@ from urllib.error import HTTPError, URLError
 
 import pytest
 import yaml
-from pi_release import install, release, runtime_lock
+from pi_release import install, release, runtime_lock, stack_cli
 from pi_release.install import (
     ConsentError,
     ExitCode,
@@ -566,7 +566,13 @@ def test_fresh_install_reproduces_snapshot(tmp_path: Path, monkeypatch: pytest.M
         "themes": [],
     }
     assert {"source": "npm:@nredd/pi-computer-use@0.5.2", "extensions": []} in settings["packages"]
-    assert json.loads((layout.agent_dir / "subagents.json").read_text()) == {"packageAgents": False}
+    subagents = json.loads((layout.agent_dir / "subagents.json").read_text())
+    assert subagents == {"packageAgents": False}
+    summary = stack_cli._summarize(harness.snapshot, "0" * 64)
+    assert summary["settings"] == stack.settings
+    assert summary["disabled_extensions"] == stack.disabled_extensions
+    assert summary["declarations"] == settings["packages"]
+    assert summary["package_agents"] == subagents["packageAgents"]
     calls = harness.calls()
     assert [call[0] for call in calls] == harness.verified.sources
     assert {call[0] for call in calls if call[1] == "true"} == {"npm:@nredd/pi-computer-use@0.5.2"}
