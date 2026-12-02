@@ -17,26 +17,27 @@
  * #1334, #1356). The checker resolves the use to its declaration symbol, so scoping, shadowing, hoisting,
  * namespace merging (dotted `N.M` and repeated blocks) and exported members are the compiler's, not ours. The
  * name is followed only when that symbol has exactly one declaration, in the same file, which is a plain
- * `const name = ...` statement (not `let`, `var`, `using`, a `for` header, a destructured name, a parameter,
- * an import or anything ambient) with an initializer. A `const` fixes the binding, not its contents, so it is
+ * `const name = ...` statement (not `let`, `var`, `using`, a `for` header, a destructured name, a parameter or
+ * an import) with an initializer; an ambient `declare namespace` const that has one is followed like any other. A `const` fixes the binding, not its contents, so it is
  * also not followed when ANY write target in the file resolves, by symbol identity and never by spelling, to
  * it: an assignment, `++`/`--`, `delete`, a `for...in`/`for...of` target, a destructuring assignment target, or
  * the first argument of `Object.assign`, `defineProperty`, `defineProperties` or `fromEntries`, through
  * parentheses, `as`, `satisfies`, `!` and angle-bracket assertions, and through qualified access
- * (`N.M.expected.x = 1`, `N["expected"] = 1`, which follows the namespace exports and import aliases). A write
+ * (`N.M.expected.x = 1`, `N["expected"] = 1`, which follows the namespace exports and import aliases, also
+ * for a name written bare through an alias). A write
  * through a computed key that cannot be resolved (`N[key] = 1`) counts as a write to every export of that
  * namespace and the namespaces nested in it. A write whose base is any other expression (`(a || b).m = 1`)
  * counts as a write to every name inside it.
  *
  * Unknown or ambiguous means the guard stays: the checker finds no symbol, the symbol has several
- * declarations, a use sits inside a `with` statement that does not also hold the declaration (the object may
- * supply the name), `arguments` (every ordinary function binds it implicitly), and a whole file is left alone
+ * declarations, a use inside a `with` body (the object may supply the name, and the checker does not bind it;
+ * the `with` object expression is evaluated outside and is followed), `arguments` (every ordinary function binds it implicitly), and a whole file is left alone
  * when it holds a write inside a `with` body, a direct `eval(...)` or `Function(...)`/`new Function(...)` call,
  * a string-named `declare module` (it depends on modules the parse-only project cannot resolve), or, in sloppy
  * code (not an ES module, or `.cjs`/`.cts`), a block-level function declaration (Annex B also hoists it to its
- * function, which the checker does not model). A top-level `const` in a script file is also left alone when the
- * project has several script files, since they share one global scope and the other files' writes are not
- * scanned. The temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
+ * function, which the checker does not model). A top-level `const`, or an exported const of a top-level
+ * namespace, in a script file is also left alone when the project has several script files, since they share one
+ * global scope (global namespaces merge) and the other files' writes are not scanned. The temporal dead zone is not modeled: a `const` used in a different `switch` clause than its
  * initializer may be uninitialized at runtime, and the guard still reports it. A write through an alias or a
  * call is not tracked, so a regex later overwritten that way can still be reported. A regex reached through a
  * helper call, `new RegExp(...)` or another module is not seen. Each initializer is walked at most once per
@@ -105,7 +106,7 @@ import {
 	isVariableStatement,
 	isWithStatement,
 } from "typescript/unstable/ast/is";
-import type { Checker, Project, Symbol as TsSymbol } from "typescript/unstable/async";
+import type { Checker, NodeHandle, Project, Symbol as TsSymbol } from "typescript/unstable/async";
 import { API, SymbolFlags } from "typescript/unstable/async";
 import { listOwnedTestSources } from "./check-test-tempdirs.mjs";
 
@@ -149,7 +150,10 @@ interface Scan {
 	redeclared: Set<Node>;
 }
 
-/** Strip the wrappers that leave a value unchanged: parentheses, `as`, `satisfies`, `!` and `<T>x` assertions. */
+/**
+ * Strip the wrappers that leave a value unchanged: parentheses, `as`, `satisfies`, `!` and `<T>x` assertions.
+ * Shared by write targets and the expected-value walk so the two cannot drift.
+ */
 function unwrap(node: Expression): Expression {
 	while (
 		isParenthesizedExpression(node) ||
@@ -286,9 +290,7 @@ class Binder {
 
 	/** The node a symbol's single declaration handle points at. */
 	async declarationOf(symbol: TsSymbol): Promise<Node> {
-		return (await (symbol.declarations[0] as { resolve(project: Project): Promise<Node | undefined> }).resolve(
-			this.project,
-		)) as Node;
+		return (await (symbol.declarations[0] as NodeHandle).resolve(this.project)) as Node;
 	}
 
 	/** `symbol` with an import alias followed to what it names. */
@@ -328,7 +330,10 @@ class Binder {
 	private async markAll(node: Node, writes: Writes): Promise<void> {
 		for (const identifier of identifiersIn(node)) {
 			const symbol = await this.symbolAt(identifier);
-			if (symbol !== undefined) writes.symbols.add(symbol.id);
+			if (symbol === undefined) continue;
+			// An import alias writes what it names, so mark the target too.
+			writes.symbols.add(symbol.id);
+			writes.symbols.add((await this.follow(symbol)).id);
 		}
 	}
 
@@ -374,8 +379,8 @@ export async function findVacuousMatchers(
 ): Promise<string[]> {
 	const problems: string[] = [];
 	const binder = new Binder(project);
-	const scan = scanFile(file);
-	let writes: Promise<Writes> | undefined;
+	const facts = scanFile(file);
+	let pendingWrites: Promise<Writes> | undefined;
 	/**
 	 * Declarations already walked for the current matcher call, by stored mode (index 1 = stored). A revisit
 	 * reaches the same regex locations again, so skipping it loses no finding, breaks cycles
@@ -390,13 +395,17 @@ export async function findVacuousMatchers(
 
 	/**
 	 * The initializer `use` resolves to: the checker's symbol for it must have one declaration, a plain
-	 * `const` statement with an initializer in this file, that no `with` statement between could shadow and
-	 * no write target in the file resolves to (see the file header for what counts as a write and as opaque).
+	 * `const` statement with an initializer in this file, that no write target in the file resolves to (see the
+	 * file header for what counts as a write and as opaque). A use inside a `with` body is never followed, even
+	 * when the checker would resolve it (a shorthand property name does).
 	 */
 	async function constInitializer(
 		use: Identifier,
 	): Promise<{ declaration: Node; initializer: Expression } | undefined> {
-		if (use.text === "arguments" || scan.opaque) return undefined;
+		if (use.text === "arguments" || facts.opaque) return undefined;
+		for (let node: Node = use; !isSourceFile(node); node = node.parent) {
+			if (isWithStatement(node.parent) && node.parent.statement === node) return undefined;
+		}
 		const symbol = await binder.symbolAt(use);
 		if (symbol === undefined || symbol.declarations.length !== 1) return undefined;
 		const declaration = await binder.declarationOf(symbol);
@@ -408,13 +417,13 @@ export async function findVacuousMatchers(
 			(list.flags & NodeFlags.BlockScoped) !== NodeFlags.Const ||
 			!isVariableStatement(statement) ||
 			declaration.initializer === undefined ||
-			scan.redeclared.has(declaration) ||
-			(sharedGlobals && isSourceFile(statement.parent))
+			facts.redeclared.has(declaration) ||
+			(sharedGlobals && (isSourceFile(statement.parent) || isModuleBlock(statement.parent)))
 		) {
 			return undefined;
 		}
-		writes ??= binder.writes(scan.targets);
-		const { symbols, containers } = await writes;
+		pendingWrites ??= binder.writes(facts.targets);
+		const { symbols, containers } = await pendingWrites;
 		if (symbols.has(symbol.id)) return undefined;
 		if (isModuleBlock(statement.parent)) {
 			for (let parent = await symbol.getParent(); parent !== undefined; parent = await parent.getParent()) {
@@ -439,12 +448,10 @@ export async function findVacuousMatchers(
 			if (resolved === undefined || seen.has(resolved.declaration)) return;
 			seen.add(resolved.declaration);
 			await expected(resolved.initializer, stored, via ?? node);
-		} else if (
-			isParenthesizedExpression(node) ||
-			isAsExpression(node) ||
-			isSatisfiesExpression(node) ||
-			isSpreadElement(node)
-		) {
+		} else if (unwrap(node) !== node) {
+			await expected(unwrap(node), stored, via);
+		} else if (isSpreadElement(node)) {
+			// Not in `unwrap`: a spread is not a wrapper in a write target, where it is handled as a rest element.
 			await expected(node.expression, stored, via);
 		} else if (isConditionalExpression(node)) {
 			await expected(node.whenTrue, stored, via);
@@ -510,13 +517,15 @@ export async function checkFiles(cwd: string, files: readonly string[]): Promise
 				if (file === undefined) throw new Error(`tsgo did not load '${name}'`);
 				loaded.push(file);
 			}
-			// Script files share one global scope, so a top-level `const` in one can be written from another.
-			const sharedGlobals = loaded.filter((file) => file.externalModuleIndicator === undefined).length > 1;
+			// Script files share one global scope, so a global `const` or namespace in one can be written from another.
+			const scripts = loaded.filter((file) => file.externalModuleIndicator === undefined);
 			const problems: string[] = [];
 			for (const [index, name] of files.entries()) {
 				const path = join(cwd, name);
 				const file = loaded[index] as SourceFile;
-				problems.push(...(await findVacuousMatchers(file, name, project, sharedGlobals)));
+				problems.push(
+					...(await findVacuousMatchers(file, name, project, scripts.length > 1 && scripts.includes(file))),
+				);
 				for (const issue of await project.program.getSyntacticDiagnostics(path)) {
 					const { line, character } = file.getLineAndCharacterOfPosition(issue.pos);
 					problems.push(`${name}:${line + 1}:${character + 1}: syntax error: ${issue.text}`);

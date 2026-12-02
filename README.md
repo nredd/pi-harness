@@ -126,8 +126,8 @@ make help                    # every target
   inside a `with` body (the checker does not bind it), and a whole file that holds a write inside a `with`
   body, a direct `eval(...)`, `Function(...)` or `new Function(...)`, a string-named `declare module`, or in
   sloppy code (not an ES module, or `.cjs`/`.cts`) a block-level function declaration (Annex B also
-  hoists it). A top-level `const` in a script file is also left alone when the scan has several script
-  files, since they share one global scope. The temporal dead zone is not modeled: a `const` used in a
+  hoists it). A top-level `const`, or an exported const of a top-level namespace, in a script file is also left
+  alone when the scan has several script files, since they share one global scope. The temporal dead zone is not modeled: a `const` used in a
   different `switch` clause than its initializer may be uninitialized at runtime, and the guard still
   reports it. Mutation through aliases or calls is not tracked: this can still produce a finding for a
   value later overwritten; fix the test by naming the regex differently or asserting directly. Each

@@ -229,6 +229,16 @@ const REGIONS: Row[] = [
 		`const expected = /x/; class C { static { var @@expected|other@@ = 1; ${USE} } }`,
 		false,
 	],
+	[
+		"a non-null assertion in the expected value is followed",
+		`const expected = /x/; expect(x).toMatchObject({ m: expected! });`,
+		true,
+	],
+	[
+		"an angle-bracket assertion in the expected value is followed",
+		`const expected = /x/; expect(x).toMatchObject({ m: <RegExp>expected });`,
+		true,
+	],
 	["let is not followed", `@@let|const@@ expected = /x/; ${USE}`, false],
 	["var is not followed", `@@var|const@@ expected = /x/; ${USE}`, false],
 	["using is not followed", `@@using|const@@ expected = /x/; ${USE}`, false],
@@ -350,6 +360,16 @@ const WRITES: Row[] = [
 		false,
 	],
 	[
+		"a write through an import-equals alias of the const itself",
+		`namespace N { export const expected = { m: /x/ }; } import A = N.expected; @@Object.assign(A, { m: 'ok' });|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
+		"a write whose base is a conditional over an import-equals alias",
+		`namespace N { export const expected = { m: /x/ }; } import A = N.expected; const o = {}; @@(flag ? A : o).m = 1;|@@ namespace N { ${USE} }`,
+		false,
+	],
+	[
 		"a write through a quoted key",
 		`namespace N { export const expected = /x/; } @@N["expected"].m = 1;|@@ namespace N { ${USE} }`,
 		false,
@@ -390,6 +410,12 @@ const BAIL: Row[] = [
 	[
 		"a write inside a with body leaves the file alone",
 		`const expected = /x/; function f(expected) { with (o) { @@expected.m = 1;|@@ } } ${USE}`,
+		false,
+		"a.test.cjs",
+	],
+	[
+		"a shorthand property inside a with body is not followed",
+		`const expected = /x/; @@with (o) |@@{ expect(x).toMatchObject({ expected }); }`,
 		false,
 		"a.test.cjs",
 	],
@@ -480,4 +506,13 @@ test("script files share one global scope, so their top-level consts are left al
 	expect(await scanAll({ "a.test.ts": `{ ${regex}${USE} }`, "b.test.ts": "" })).toHaveLength(1);
 	expect(await scanAll({ "a.test.ts": `export {};\n${regex}${USE}`, "b.test.ts": "" })).toHaveLength(1);
 	expect(await scanAll({ "a.test.ts": `export {};\n${regex}${USE}`, "b.test.ts": "export {};" })).toHaveLength(1);
+	// A module file stays followed even when two script files share the global scope.
+	expect(await scanAll({ "a.test.ts": `export {};\n${regex}${USE}`, "b.test.ts": "", "c.test.ts": "" })).toHaveLength(
+		1,
+	);
+	// An exported const of a global namespace merges across script files as well.
+	const namespaced = `namespace N { export const expected = { m: /x/ }; ${USE} }`;
+	expect(await scanAll({ "a.test.ts": namespaced })).toHaveLength(1);
+	expect(await scanAll({ "a.test.ts": namespaced, "b.test.ts": "N.expected.m = 'ok';" })).toEqual([]);
+	expect(await scanAll({ "a.test.ts": `export {};\n${namespaced}`, "b.test.ts": "", "c.test.ts": "" })).toHaveLength(1);
 });

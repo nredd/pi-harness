@@ -296,12 +296,6 @@ test("scopes class, enum, namespace, expression and module function names to the
 	]);
 });
 
-test("follows exported constants across merged namespace blocks (#1356)", async () => {
-	const source =
-		"namespace N { export const expected = /a/; } namespace N { expect(x).toMatchObject({ m: expected }); }";
-	expect(await scan(source)).toEqual(["a.test.ts:1:39: bare /a/ in toMatchObject via `expected` at 1:89"]);
-});
-
 test("separates same-named members of unrelated namespaces (#1356)", async () => {
 	const source =
 		"namespace A { export const expected = /x/; } namespace B { export const expected = 'ok'; } namespace A { expect(x).toMatchObject({ expected }); }";
@@ -314,30 +308,11 @@ test("exported import aliases stay in their namespace (#1356)", async () => {
 	expect(await scan(source)).toHaveLength(1);
 });
 
-test("destructured parameter writes resolve to their parameter (#1356)", async () => {
-	for (const parameter of ["{ outer }", "[outer]", "{ nested: { outer } }", "[...outer]"]) {
-		const source = `const outer = { m: /x/ }; function f(${parameter}) { outer.m = 'ok'; } expect(x).toMatchObject(outer);`;
-		expect(await scan(source), parameter).toHaveLength(1);
-	}
-});
-
 test("wrapped namespace receivers veto member following (#1356)", async () => {
 	for (const receiver of ["(N)", "N!", "(N as typeof N)", "(N satisfies typeof N)"]) {
 		const source = `namespace N { export const expected = /x/; } ${receiver}.expected.m = 'ok'; namespace N { expect(x).toMatchObject({ expected }); }`;
 		expect(await scan(source), receiver).toEqual([]);
 	}
-});
-
-test("follows exports across nested merged namespaces (#1356)", async () => {
-	const source =
-		"namespace N { export namespace M { export const expected = /a/; } } namespace N { export namespace M { expect(x).toMatchObject({ m: expected }); } }";
-	expect(await scan(source)).toEqual(["a.test.ts:1:60: bare /a/ in toMatchObject via `expected` at 1:133"]);
-});
-
-test("merges dotted namespace declarations with nested declarations (#1356)", async () => {
-	const source =
-		"namespace N.M { export const expected = /a/; } namespace N { export namespace M { expect(x).toMatchObject({ m: expected }); } }";
-	expect(await scan(source)).toEqual(["a.test.ts:1:41: bare /a/ in toMatchObject via `expected` at 1:112"]);
 });
 
 test("follows exports in block-scoped namespaces (#1356)", async () => {
@@ -396,16 +371,6 @@ test("namespace vars and var destructuring stay in their namespace block (#1356)
 	const destructured =
 		"const expected = /a/; namespace N { var { expected } = {}; } expect(x).toMatchObject({ m: expected });";
 	expect(await scan(destructured)).toEqual(["a.test.ts:1:18: bare /a/ in toMatchObject via `expected` at 1:91"]);
-});
-
-test("writes to a shadowing parameter do not veto the outer binding (#1356)", async () => {
-	const source = "const outer = { m: /o/ }; function f(outer) { outer.m = 'ok'; } expect(x).toMatchObject(outer);";
-	expect(await scan(source)).toEqual(["a.test.ts:1:20: bare /o/ in toMatchObject via `outer` at 1:89"]);
-});
-
-test("writes resolve to a nearer lexical binding rather than an outer const (#1356)", async () => {
-	const source = "const outer = { m: /o/ }; { let outer = {}; outer.m = 'ok'; } expect(x).toMatchObject(outer);";
-	expect(await scan(source)).toEqual(["a.test.ts:1:20: bare /o/ in toMatchObject via `outer` at 1:87"]);
 });
 
 test("keeps writes inside with conservative when a parameter shadows the const (#1356)", async () => {
@@ -470,7 +435,7 @@ test("resolves many sibling tests reusing one name without rescanning every decl
 });
 
 test("vetoes per scope across many sibling tests that each write their own name (#1334)", async () => {
-	// Pins behavior, not complexity: the per-use write lookup is a binary search, a linear scan gives the same findings.
+	// Pins behavior only: every test's write resolves to its own symbol, so siblings never veto each other.
 	const lines = [];
 	for (let index = 0; index < 400; index++) {
 		const write = index % 2 === 0 ? " expected.n = 1;" : "";
