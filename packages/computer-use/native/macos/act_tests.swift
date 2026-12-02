@@ -872,10 +872,10 @@ private func runPIDAdmissionAssertions() throws {
     if observations != ["owner:42"] { failures.append("unresolved CG owner did not stop before capture: \(observations)") }
     for pid in [nil, NSNull(), 1234] as [Any?] {
         observations = []
-        try check("omitted, null or matching owner", code: "fixture_capture", message: "capture fixture") {
+        try check("omitted, null or matching owner", code: "root_not_found", message: "Root is not available through Accessibility") {
             try look(pid: pid, readText: "never")
         }
-        if observations != ["owner:42", "capture:42"] { failures.append("look did not resolve ownership before capture: \(observations)") }
+        if observations != ["owner:42"] { failures.append("look captured without an AX root: \(observations)") }
     }
     expect(failures.isEmpty, failures.joined(separator: "\n"))
 }

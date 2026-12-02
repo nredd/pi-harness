@@ -4,6 +4,10 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Mask protected rects seen in either AX walk around a macOS window capture before JPEG or OCR. Changed identity, protected state or geometry, or unconfirmed protection returns a text-only outline with `protected_ax_identity_changed` or `protected_ax_unconfirmed`. Sheet roots fail closed because visual rebinding only inventories `AXWindows`. AX capture limits: AX cannot detect a secure field that exists only between walks, a field that moves away and back to the same rectangle between walks, or a secure field the AX tree has not exposed yet, e.g. during Chromium or Electron tree initialization. Whole-display `desktop_screenshot` / `captureDisplay` does not mask secure fields (#1263).
+
 ## [0.8.0] - 2026-12-02
 
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
