@@ -402,6 +402,12 @@ def test_store_cached_removes_temp_file_on_failure(tmp_path: Path, monkeypatch: 
             1,
             1,
         ),
+        (
+            '{"vulnerabilities": {"JSONStream": {"severity": "high"}}, "metadata": '
+            '{"vulnerabilities": {"moderate": 0, "high": 1, "critical": 0}}}',
+            1,
+            1,
+        ),
         ("not-json-secret", 1, 3),
         ('{"error": "secret"}', 1, 3),
         (
@@ -443,6 +449,8 @@ def test_audit_fake_npm(
     result = main(["audit", "--agent-dir", str(prefix.parent)], os.environ | {"PATH": str(tmp_path)})
     output = capsys.readouterr()
     assert result == expected
+    if "JSONStream" in payload:
+        assert "JSONStream: high" in output.out
     assert "secret" not in output.out + output.err
     assert {p.name: p.read_bytes() for p in prefix.iterdir()} == before
     assert json.loads(args_file.read_text()) == [

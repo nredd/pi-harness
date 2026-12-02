@@ -584,7 +584,15 @@ def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
 
 
 def audit_prefix(agent_dir: Path, env: Mapping[str, str]) -> int:
-    """Audit the installed lock without changing the prefix or printing registry diagnostics."""
+    """Audit the installed lock without changing the prefix or printing registry diagnostics.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory containing the npm prefix.
+        env (Mapping[str, str]): process environment filtered for the npm child.
+
+    Returns:
+        int: `0` when clean, `1` for moderate or higher findings, `3` when unavailable.
+    """
     prefix = agent_dir / "npm"
     if not (prefix / "package-lock.json").is_file():
         sys.stderr.write("pi-stack: audit unavailable (missing lockfile)\n")
@@ -633,7 +641,8 @@ def audit_prefix(agent_dir: Path, env: Mapping[str, str]) -> int:
             (name, item["severity"]) for name, item in entries.items() if item["severity"] in severities
         ]
         if any(
-            not isinstance(name, str) or re.fullmatch(r"(?:@[a-z0-9._~-]+/)?[a-z0-9._~-]+", name) is None
+            not isinstance(name, str)
+            or re.fullmatch(r"(?:@[A-Za-z0-9._~-]+/)?[A-Za-z0-9._~-]+", name) is None
             for name, _ in findings
         ):
             raise ValueError
@@ -649,6 +658,11 @@ def audit_prefix(agent_dir: Path, env: Mapping[str, str]) -> int:
     return 1 if total else 0
 
 
+def _agent_dir(path: Path | None, env: Mapping[str, str]) -> Path:
+    """Resolve an explicit agent directory or the environment-dependent default."""
+    return path.resolve() if path is not None else enterprise_local.default_agent_dir(env)
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     """Run the `pi-stack` CLI.
 
@@ -657,8 +671,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors. Diagnostics never echo
-        fetched or parsed input values, and unexpected exceptions map to one fixed message.
+        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
+        For `audit`, `1` means moderate or higher findings and `3` means the audit could not run.
+        Usage errors exit `2`. Diagnostics never echo fetched or parsed input values, and
+        unexpected exceptions map to one fixed message.
     """
     parser = argparse.ArgumentParser(
         prog="pi-stack",
@@ -688,19 +704,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     try:
         if args.command == "audit":
             values = os.environ if env is None else env
-            agent_dir = (
-                args.agent_dir.resolve()
-                if args.agent_dir is not None
-                else enterprise_local.default_agent_dir(values)
-            )
-            return audit_prefix(agent_dir, values)
+            return audit_prefix(_agent_dir(args.agent_dir, values), values)
         if args.command == "overlay":
             values = os.environ if env is None else env
-            agent_dir = (
-                args.agent_dir.resolve()
-                if args.agent_dir is not None
-                else enterprise_local.default_agent_dir(values)
-            )
+            agent_dir = _agent_dir(args.agent_dir, values)
             try:
                 manifest = enterprise_local.load(agent_dir)
             except enterprise_local.EnterpriseLocalError as exc:
