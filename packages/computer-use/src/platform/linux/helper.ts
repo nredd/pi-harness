@@ -25,7 +25,7 @@ const SETUP_KILL_GRACE_MS = 2_000;
 export const HELPER_TERMINATE_GRACE_MS = 750;
 /**
  * Helper exit status when key or button releases stay unconfirmed at exit. The helper keeps that debt in
- * memory only, so a respawned helper would not know about it: the client refuses physical input instead.
+ * a journal as well; the client also refuses physical input for the rest of this session.
  */
 export const HELPER_EXIT_RELEASE_DEBT = 3;
 /** Stderr bytes kept per helper, newest last: enough for the exit report, bounded against a chatty helper. */
@@ -45,10 +45,10 @@ const MANUAL_SETUP_HINT = `Run \`PI_COMPUTER_USE_ALLOW_BUILD=1 node ${QUOTED_SET
 export const LINUX_HELPER_PROTOCOL_VERSION = 11;
 /**
  * Helper features the client requires beyond the protocol version, from `diagnostics.features`. Reject and
- * replace even a protocol-11 helper if it lacks `snapshot-deadline`. This marker ships with protocol 11,
- * the AT-SPI snapshot deadline (#1349, #1352); merged-main builds also include interpreter `blockAliases` (#1333).
+ * replace even a protocol-11 helper if it lacks `snapshot-deadline` or `release-journal`. The latter
+ * prevents an older helper from dispatching physical input without persistent release debt (#1256).
  */
-export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline"] as const;
+export const LINUX_REQUIRED_HELPER_FEATURES = ["snapshot-deadline", "release-journal"] as const;
 /**
  * How far ahead of the client's own timeout the helper's request deadline sits: past it the helper starts no press,
  * motion, activation or semantic mutation for the request (one already in flight completes). It also covers the time
@@ -295,6 +295,11 @@ export class LinuxHelperClient {
 
 	/** Latch the refusal for a helper that exited owing releases, keeping a named report over an unnamed one. */
 	private latchOwedInput(stderr: string): void {
+		const journal = /^linux-bridge: unresolved release journal: (.+)$/m.exec(stderr)?.[1];
+		if (journal !== undefined) {
+			this.inputUnsafe = journal;
+			return;
+		}
 		const owed = owedInputs(stderr);
 		if (owed !== undefined || this.inputUnsafe === undefined) this.inputUnsafe = owedInputMessage(owed);
 	}
@@ -307,9 +312,13 @@ export class LinuxHelperClient {
 			timer = setTimeout(() => resolve(true), DISCARDED_EXIT_WAIT_MS);
 		});
 		try {
-			const settled = Promise.all(this.unsettledExits).then(() => false);
-			if (await waitForShared(Promise.race([settled, timedOut]), signal))
-				this.refusePhysicalInput(UNSETTLED_EXIT_MESSAGE);
+			while (this.unsettledExits.size > 0) {
+				const settled = Promise.all(this.unsettledExits).then(() => false);
+				if (await waitForShared(Promise.race([settled, timedOut]), signal)) {
+					this.refusePhysicalInput(UNSETTLED_EXIT_MESSAGE);
+					break;
+				}
+			}
 		} finally {
 			clearTimeout(timer);
 		}
@@ -507,7 +516,17 @@ export class LinuxHelperClient {
 		// command respawns, and fail what is still pending once `close` says stdout is drained. Owed releases
 		// are latched on `exit` already, so no physical command can reach a respawned helper in between.
 		child.on("exit", (code, signalName) => {
-			if (code === HELPER_EXIT_RELEASE_DEBT) this.latchOwedInput(stderr.toString("utf8"));
+			if (code === HELPER_EXIT_RELEASE_DEBT) {
+				this.latchOwedInput(stderr.toString("utf8"));
+				// Exit can precede the stderr recovery report; disposal must await close, bounded by the same deadline.
+				const drained = new Promise<void>((resolve) =>
+					child.once("close", () => {
+						this.unsettledExits.delete(drained);
+						resolve();
+					}),
+				);
+				this.unsettledExits.add(drained);
+			}
 			// Killed by a signal, e.g. the SIGKILL backstop of a stalled helper: it skipped its cleanup and exit
 			// report, so after physical input to this helper nothing says what it left held.
 			else if (signalName && this.physicalChildren.has(child)) this.refusePhysicalInput(KILLED_AFTER_INPUT_MESSAGE);
@@ -580,7 +599,7 @@ export class LinuxHelperClient {
 		const signal = options?.signal;
 		// A signal that is already aborted never fires again: refuse before installing, spawning or sending.
 		throwIfAborted(signal);
-		// A respawned helper has no record of what an earlier one left held: only non-physical commands go on.
+		// A prior helper may have left input held: the session latch still blocks physical commands after respawn.
 		const physical = isPhysicalCommand(cmd, args);
 		// A predecessor still being disposed may yet report input left held: learn that before any physical write.
 		if (physical && this.predecessor) await waitForShared(this.predecessor, signal);

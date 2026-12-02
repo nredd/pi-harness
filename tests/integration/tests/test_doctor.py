@@ -1,0 +1,856 @@
+"""Tests for `pi_release.doctor` read-only harness health checks.
+
+References:
+- https://github.com/nredd/pi-harness/issues/1505
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import TYPE_CHECKING, Any
+
+import pytest
+from pi_release import doctor, stack_cli
+from pi_release.doctor import (
+    check_model_tiers,
+    check_owned_integrity,
+    check_router_startup,
+    check_settings_keys,
+    main,
+    npm_root,
+    run_doctor,
+)
+from pi_release.promotion import OwnedPackageEvidence
+
+from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+
+def write_json(path: Path, data: Any) -> Path:
+    """Write formatted JSON to `path`, creating parent directories."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
+def install_router(agent_dir: Path) -> None:
+    """Create a minimal installed `@nredd/pi-subscription-router` manifest."""
+    write_json(
+        npm_root(agent_dir) / "@nredd" / "pi-subscription-router" / "package.json",
+        {"name": "@nredd/pi-subscription-router", "version": "1.0.0"},
+    )
+
+
+def test_check_settings_keys_branches(tmp_path: Path) -> None:
+    """Cover skip, unreadable, non-object, empty-properties, unknown-keys, and pass."""
+    assert check_settings_keys({}, None).status == "skip"
+
+    assert check_settings_keys({}, tmp_path / "missing.json").status == "fail"
+
+    list_schema = write_json(tmp_path / "list.json", [])
+    assert check_settings_keys({}, list_schema).status == "fail"
+
+    empty_schema = write_json(tmp_path / "empty.json", {"properties": {}})
+    assert check_settings_keys({}, empty_schema).status == "fail"
+
+    schema = write_json(tmp_path / "schema.json", {"properties": {"packages": {}, "quietStartup": {}}})
+    bad = check_settings_keys({"packages": [], "bogus": True}, schema)
+    assert bad.status == "fail"
+    assert "bogus" in bad.reason
+
+    assert check_settings_keys({"packages": [], "quietStartup": "header"}, schema).status == "pass"
+
+
+def test_check_owned_integrity_branches(tmp_path: Path) -> None:
+    """Cover skip, bad packages, no owned, missing/bad lockfile, mismatches, unavailable, pass."""
+    summary = [
+        OwnedPackageEvidence(package="@nredd/pi-subagents@0.22.0-nredd.10", integrity=INTEGRITY_A),
+        OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B),
+    ]
+    assert check_owned_integrity(tmp_path, {}, None).status == "skip"
+    assert check_owned_integrity(tmp_path, {"packages": "nope"}, summary).status == "fail"
+    assert check_owned_integrity(tmp_path, {"packages": ["npm:other@1.0.0", 123]}, summary).status == "warn"
+
+    settings = {
+        "packages": [
+            "npm:@nredd/pi-subagents@0.22.0-nredd.10",
+            {"source": "npm:@nredd/pi-preset@1.0.0"},
+        ]
+    }
+    assert check_owned_integrity(tmp_path, settings, summary).status == "warn"
+
+    lock_path = npm_root(tmp_path) / ".package-lock.json"
+    lock_path.parent.mkdir(parents=True)
+    lock_path.write_text("{bad json", encoding="utf-8")
+    assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
+
+    write_json(lock_path, {"packages": "not-a-dict"})
+    assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
+
+    # Selected owned package absent from snapshot evidence.
+    write_json(lock_path, {"packages": {}})
+    unknown_pkg = {"packages": ["npm:@nredd/pi-unknown@1.0.0"]}
+    assert check_owned_integrity(tmp_path, unknown_pkg, summary).status == "fail"
+
+    # Package not installed in lockfile.
+    assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
+
+    # Version mismatch.
+    write_json(
+        lock_path,
+        {"packages": {"node_modules/@nredd/pi-subagents": {"version": "0.1.0", "integrity": INTEGRITY_A}}},
+    )
+    assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
+
+    # Integrity mismatch.
+    write_json(
+        lock_path,
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_B},
+            }
+        },
+    )
+    assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
+
+    # Missing integrity string yields warn.
+    write_json(
+        lock_path,
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10"},
+                "node_modules/@nredd/pi-preset": {"version": "1.0.0", "integrity": INTEGRITY_B},
+            }
+        },
+    )
+    warn = check_owned_integrity(tmp_path, settings, summary)
+    assert warn.status == "warn"
+    assert "1 of 2" in warn.reason
+
+    # Full match passes.
+    write_json(
+        lock_path,
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A},
+                "node_modules/@nredd/pi-preset": {"version": "1.0.0", "integrity": INTEGRITY_B},
+            }
+        },
+    )
+    assert check_owned_integrity(tmp_path, settings, summary).status == "pass"
+
+
+def test_check_router_startup_branches(tmp_path: Path) -> None:
+    """Cover skip, bad defaultModel, router uninstalled, enabledModels checks, and pass."""
+    assert check_router_startup(tmp_path, {"defaultProvider": "anthropic"}).status == "skip"
+    assert check_router_startup(tmp_path, {"defaultProvider": "router", "defaultModel": ""}).status == "fail"
+
+    base_settings: dict[str, Any] = {
+        "defaultProvider": "router",
+        "defaultModel": "default",
+        "packages": "not-a-list",
+    }
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    base_settings["packages"] = ["npm:@nredd/pi-subscription-router@1.0.0"]
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    install_router(tmp_path)
+    # Missing subscription-router.json fails even without subagents.json.
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    # Unknown startup profile fails.
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"other": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    assert check_router_startup(tmp_path, base_settings).status == "fail"
+
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    assert check_router_startup(tmp_path, base_settings).status == "pass"
+
+    assert check_router_startup(tmp_path, {**base_settings, "enabledModels": "bad"}).status == "fail"
+    assert (
+        check_router_startup(tmp_path, {**base_settings, "enabledModels": ["anthropic/claude"]}).status
+        == "fail"
+    )
+    assert (
+        check_router_startup(
+            tmp_path,
+            {**base_settings, "enabledModels": ["router/default", "anthropic/claude", "router/fast"]},
+        ).status
+        == "fail"
+    )
+    assert (
+        check_router_startup(
+            tmp_path,
+            {**base_settings, "enabledModels": ["router/default", "router/fast", "anthropic/claude"]},
+        ).status
+        == "pass"
+    )
+    assert (
+        check_router_startup(
+            tmp_path,
+            {**base_settings, "enabledModels": ["router/default"]},
+        ).status
+        == "pass"
+    )
+
+
+def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None:
+    """Cover subagents tiers, frontmatter refs, overlays, static warn, and every router profile check."""
+    settings: dict[str, Any] = {"packages": ["npm:@nredd/pi-subscription-router@1.0.0"]}
+    assert check_model_tiers(tmp_path, settings).status == "skip"
+
+    # Absent `subagents.json` still validates `agents/*.md` (BOM, CRLF, decode errors) and overlays.
+    agents_dir = tmp_path / "agents"
+    agents_dir.mkdir()
+    (agents_dir / "bom.md").write_bytes(b"\xef\xbb\xbf---\r\nmodel: '@review'\r\n---\r\nbody\r\n")
+    bom_unmapped = check_model_tiers(tmp_path, settings)
+    assert bom_unmapped.status == "fail"
+    assert "'@review'" in bom_unmapped.reason
+
+    overlay_only = write_json(
+        tmp_path / "overlay-only.json",
+        {"subagents": {"modelTiers": {"review": ["openai/gpt-5"]}}},
+    )
+    assert check_model_tiers(tmp_path, settings, overlay_only).status == "warn"
+
+    (agents_dir / "broken.md").write_bytes(b"\xff\xfe")
+    broken_res = check_model_tiers(tmp_path, settings)
+    assert broken_res.status == "fail"
+    assert "cannot read agent file" in broken_res.reason
+    (agents_dir / "broken.md").unlink()
+    (agents_dir / "bom.md").unlink()
+
+    subagents_path = tmp_path / "subagents.json"
+    subagents_path.write_text("{bad", encoding="utf-8")
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    write_json(subagents_path, {"modelTiers": "bad"})
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Overlay with non-dict `subagents` fails; a valid overlay merges (a missing one fails, see below).
+    write_json(subagents_path, {"modelTiers": {}, "agentModels": {"*": "@fast"}})
+    bad_overlay = write_json(tmp_path / "bad-overlay.json", {"subagents": []})
+    assert check_model_tiers(tmp_path, settings, bad_overlay).status == "fail"
+    # Frontmatter `@tier` detection (plus non-frontmatter and non-`@` md files).
+    (agents_dir / "plain.md").write_text("no frontmatter here\n", encoding="utf-8")
+    (agents_dir / "literal.md").write_text("---\nmodel: anthropic/claude\n---\nbody\n", encoding="utf-8")
+    (agents_dir / "tiered.md").write_text("---\nmodel: '@review'\n---\nbody\n", encoding="utf-8")
+
+    # Static tier passes with warning when all requested tiers are mapped.
+    valid_overlay = write_json(
+        tmp_path / "overlay.json",
+        {"subagents": {"modelTiers": {"fast": ["anthropic/haiku"], "review": ["openai/gpt-5"]}}},
+    )
+    assert check_model_tiers(tmp_path, settings, valid_overlay).status == "warn"
+
+    # Invalid tier name / member shape.
+    write_json(subagents_path, {"modelTiers": {"BAD!": ["anthropic/haiku"]}, "agentModels": {}})
+    (agents_dir / "tiered.md").unlink()
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Mixed router + static members fails.
+    write_json(
+        subagents_path,
+        {"modelTiers": {"default": ["router/main", "anthropic/sonnet"]}, "agentModels": {}},
+    )
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Routed tier without installed router fails.
+    write_json(
+        subagents_path,
+        {"modelTiers": {"default": ["router/main"], "fast": ["router/fast"]}, "agentModels": {}},
+    )
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Install router; missing subscription-router.json fails.
+    install_router(tmp_path)
+    assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Exercise every invalid router profile branch.
+    invalid_configs: list[dict[str, Any]] = [
+        {"profiles": "not-a-dict"},
+        {"profiles": {"BAD!": {"chain": [{"model": "a/b"}]}}},
+        {"profiles": {"main": "not-a-dict"}},
+        {"profiles": {"main": {"name": 123, "chain": [{"model": "a/b"}]}}},
+        {"profiles": {"main": {"chain": []}}},
+        {"profiles": {"main": {"chain": ["not-a-dict"]}}},
+        {"profiles": {"main": {"chain": [{"model": "router/loop"}]}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}, {"model": "a/b"}]}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b", "thinking": "bogus"}]}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "strategy": "bogus"}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "exhaustionPolicy": "bogus"}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "maxWaitMinutes": True}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "maxWaitMinutes": 0}}},
+        {
+            "profiles": {
+                "main": {
+                    "chain": [{"model": "a/b"}],
+                    "strategy": "ordered",
+                    "policy": {"version": 1, "kind": "strict-priority"},
+                }
+            }
+        },
+        {
+            "profiles": {
+                "main": {
+                    "chain": [{"model": "a/b"}],
+                    "policy": {"version": 1, "kind": "strict-priority"},
+                    "policyByCaller": {},
+                }
+            }
+        },
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "policy": "bad"}}},
+        {
+            "profiles": {
+                "main": {"chain": [{"model": "a/b"}], "policy": {"version": 2, "kind": "strict-priority"}}
+            }
+        },
+        {"profiles": {"main": {"chain": [{"model": "a/b"}], "policy": {"version": 1, "kind": "unknown"}}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": "not-a-dict"},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": {"bad/id": {}}},
+        {"profiles": {"main": {"chain": [{"model": "a/b"}]}}, "providers": {"anthropic": {"unknownKey": 1}}},
+    ]
+    for bad_cfg in invalid_configs:
+        write_json(tmp_path / "subscription-router.json", bad_cfg)
+        assert check_model_tiers(tmp_path, settings).status == "fail"
+
+    # Unknown referenced profile fails.
+    write_json(
+        tmp_path / "subscription-router.json",
+        {
+            "profiles": {
+                "main": {"name": "Main", "chain": [{"model": "anthropic/sonnet", "thinking": "high"}]}
+            }
+        },
+    )
+    unknown_res = check_model_tiers(tmp_path, settings)
+    assert unknown_res.status == "fail"
+    assert "unknown profile 'fast'" in unknown_res.reason
+
+    # All routed tiers valid (including policy v1 and providers) -> pass.
+    write_json(
+        tmp_path / "subscription-router.json",
+        {
+            "providers": {"anthropic": {"quotaGroup": "claude"}},
+            "profiles": {
+                "main": {
+                    "name": "Main",
+                    "chain": [{"model": "anthropic/sonnet", "thinking": "high"}],
+                    "policy": {"version": 1, "kind": "strict-priority"},
+                    "exhaustionPolicy": "wait",
+                    "maxWaitMinutes": 5,
+                },
+                "fast": {
+                    "chain": [{"model": "anthropic/haiku"}],
+                    "strategy": "balanced",
+                    "exhaustionPolicy": "fail",
+                },
+            },
+        },
+    )
+    assert check_model_tiers(tmp_path, settings).status == "pass"
+
+
+def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Exercise `run_doctor` and `main` with text/JSON output, pin failures, and env defaults."""
+    # Missing settings.json returns single fail check and exit code 1.
+    assert main(["--agent-dir", str(tmp_path)]) == 1
+    assert "FAIL  settings:" in capsys.readouterr().out
+
+    # Valid settings + cached pin + schema -> exit code 0 in both text and JSON modes.
+    raw, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache_dir = tmp_path / "cache"
+    cache_dir.mkdir()
+    (cache_dir / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    env = {"PI_STACK_CACHE": str(cache_dir), "PI_CODING_AGENT_DIR": str(tmp_path / "agent")}
+
+    agent_dir = tmp_path / "agent"
+    write_json(agent_dir / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    write_json(
+        npm_root(agent_dir) / ".package-lock.json",
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A}
+            }
+        },
+    )
+    schema = write_json(tmp_path / "schema.json", {"properties": {"packages": {}}})
+
+    assert main(["--agent-dir", str(agent_dir)], env) == 0
+    assert "SKIP  owned-integrity:" in capsys.readouterr().out
+
+    assert main(["--pin", str(pin_path), "--schema", str(schema), "--json"], env) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["ok"] is True
+    assert {item["name"]: item["status"] for item in report["checks"]} == {
+        "settings-keys": "pass",
+        "owned-integrity": "pass",
+        "router-startup": "skip",
+        "model-tiers": "skip",
+    }
+
+    # Uncached pin surfaces `stack-pin` failure and skips `owned-integrity`.
+    missing_cache_env = {"PI_STACK_CACHE": str(tmp_path / "empty-cache"), "HOME": str(tmp_path / "home")}
+    (tmp_path / "home" / ".pi" / "agent").mkdir(parents=True)
+    write_json(tmp_path / "home" / ".pi" / "agent" / "settings.json", {"packages": []})
+    results = run_doctor(tmp_path / "home" / ".pi" / "agent", pin_path=pin_path, env=missing_cache_env)
+    assert results[0].name == "stack-pin"
+    assert results[0].status == "fail"
+    assert main(["--pin", str(pin_path)], missing_cache_env) == 1
+    assert "FAIL  stack-pin:" in capsys.readouterr().out
+
+
+def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
+    """A base config that passes still fails when an explicit `--overlay` is missing or a directory."""
+    settings: dict[str, Any] = {"packages": []}
+    write_json(tmp_path / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    assert check_model_tiers(tmp_path, settings).status == "warn"
+
+    missing = check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json")
+    assert missing.status == "fail"
+    assert "overlay" in missing.reason
+    assert check_model_tiers(tmp_path, settings, tmp_path).status == "fail"
+
+    present = write_json(tmp_path / "overlay.json", {"subagents": {}})
+    assert check_model_tiers(tmp_path, settings, present).status == "warn"
+
+
+def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+    """Build an agent dir where every required check verifies items: (agent, pin, schema, env)."""
+    raw, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    agent = tmp_path / "agent"
+    write_json(agent / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    write_json(
+        npm_root(agent) / ".package-lock.json",
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A}
+            }
+        },
+    )
+    write_json(agent / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    schema = write_json(tmp_path / "schema.json", {"properties": {"packages": {}}})
+    return agent, pin_path, schema, {"PI_STACK_CACHE": str(cache)}
+
+
+def _statuses(results: list[Any]) -> dict[str, str]:
+    return {item.name: item.status for item in results}
+
+
+def test_strict_turns_skipped_required_checks_into_failures(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Default mode skips checks without inputs; `--strict` fails them; full inputs stay green."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    (agent / "subagents.json").unlink()
+
+    default = _statuses(run_doctor(agent, env=env))
+    assert default["settings-keys"] == default["owned-integrity"] == default["model-tiers"] == "skip"
+    assert main(["--agent-dir", str(agent)], env) == 0
+    capsys.readouterr()
+
+    strict = {item.name: item for item in run_doctor(agent, env=env, strict=True)}
+    for name in ("settings-keys", "owned-integrity", "model-tiers"):
+        assert strict[name].status == "fail"
+        assert "--strict" in strict[name].reason
+    assert strict["router-startup"].status == "skip"
+    assert main(["--agent-dir", str(agent), "--strict"], env) == 1
+    assert "FAIL  settings-keys:" in capsys.readouterr().out
+
+    # Missing `subagents.json` alone fails strict even when an overlay supplies valid tiers.
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    kwargs: dict[str, Any] = {
+        "pin_path": pin_path,
+        "schema_path": schema,
+        "overlay_path": overlay,
+        "env": env,
+    }
+    assert _statuses(run_doctor(agent, **kwargs))["model-tiers"] == "warn"
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
+
+    # An uncached pin cannot satisfy the integrity check: `stack-pin` fails and the skip is promoted.
+    write_json(agent / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
+    bad_env = {"PI_STACK_CACHE": str(tmp_path / "empty")}
+    broken = _statuses(run_doctor(agent, pin_path=pin_path, env=bad_env, strict=True))
+    assert broken["stack-pin"] == broken["owned-integrity"] == "fail"
+
+
+def test_strict_overlay_tiers_never_make_model_tiers_verified(tmp_path: Path) -> None:
+    """An overlay tier cannot satisfy `--strict` over an empty `subagents.json`."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "subagents.json", {})
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    kwargs: dict[str, Any] = {
+        "pin_path": pin_path,
+        "schema_path": schema,
+        "overlay_path": overlay,
+        "env": env,
+    }
+    assert _statuses(run_doctor(agent, **kwargs))["model-tiers"] == "warn"
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
+
+    # An overlay that replaces the file's own tiers leaves nothing of the file verified either.
+    write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
+
+
+def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> None:
+    """A non-object file `modelTiers` replaced by a valid overlay leaves no verified file tiers."""
+    agent = _strict_agent(tmp_path)[0]
+    write_json(agent / "subagents.json", {"modelTiers": "bad"})
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    result = check_model_tiers(agent, {}, overlay)
+    assert (result.status, result.verified) == ("warn", 0)
+
+    # File tiers still count when the overlay leaves `modelTiers` alone.
+    write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
+    other = write_json(tmp_path / "other.json", {"subagents": {"agentModels": {}}})
+    assert check_model_tiers(agent, {}, other).verified == 1
+
+
+OWNED_SPELLINGS: list[Any] = [
+    "npm:@nredd/pi-preset",
+    {"source": "npm:@nredd/pi-preset"},
+    "git:github.com/nredd/pi-subagents@v0.1.0",
+    {"source": "git:github.com/nredd/rpiv-todo", "skills": []},
+    "git:github.com/nredd/pi-subagents.git@v0.1.0",
+    "https://github.com/nredd/pi-subagents@v0.1.0",
+    "git:github.com/NREDD/rpiv-todo@v1",
+    "git:github.com/nredd/pi-subscription-router@v1.0.0",
+    "npm:@NREDD/pi-preset@1.0.0",
+    {"source": "https://github.com/Nredd/x.git", "extensions": []},
+    "npm:@nredd/pi-preset@latest",
+    "npm:@nredd/pi-preset@^0.22.0",
+    "npm:@nredd/pi-preset@*",
+    {"source": "npm:@nredd/pi-preset@~1", "skills": []},
+    "npm:@nredd/pi-preset@",
+]
+
+
+@pytest.mark.parametrize("extra", OWNED_SPELLINGS)
+def test_strict_fails_owned_entry_without_snapshot_pin(tmp_path: Path, extra: Any) -> None:
+    """Any spelling mentioning `nredd` is owned and must be a snapshot-backed npm pin."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", extra]},
+    )
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+    for strict in (False, True):
+        results = {item.name: item for item in run_doctor(agent, strict=strict, **kwargs)}
+        result = results["owned-integrity"]
+        assert result.status == "fail"
+        assert "not pinned to an exact snapshot version" in result.reason
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "git:github.com/nredd/x\n-injected",
+        "npm:@nredd/\x1b[31mred",
+        "npm:@nredd/\x1b[31mred@1.0.0",
+    ],
+)
+def test_owned_identity_in_every_failure_is_escaped(tmp_path: Path, source: str) -> None:
+    """Control characters inside the identity appear escaped in shape and evidence failures."""
+    result = check_owned_integrity(tmp_path, {"packages": [source]}, [])
+    assert result.status == "fail"
+    assert "\n" not in result.reason
+    assert "\x1b" not in result.reason
+    assert ("\\n-injected" in result.reason) or ("\\x1b[31mred" in result.reason)
+
+
+def test_owned_identity_in_failure_is_capped(tmp_path: Path) -> None:
+    """A very long owned identity is capped in the failure text."""
+    long_name = "npm:@nredd/" + "x" * 500
+    for source in (long_name, long_name + "@1.0.0"):
+        result = check_owned_integrity(tmp_path, {"packages": [source]}, [])
+        assert result.status == "fail"
+        assert len(result.reason) < 200
+
+
+def test_owned_identity_in_install_failures_is_escaped(tmp_path: Path) -> None:
+    """Not-installed, version and integrity failures use the same capped, escaped label."""
+    name = "@nredd/\x1b[31mred"
+    # `model_construct` skips the snapshot schema, which would reject the control character.
+    evidence = [OwnedPackageEvidence.model_construct(package=f"{name}@1.0.0", integrity=INTEGRITY_A)]
+    settings = {"packages": [f"npm:{name}@1.0.0"]}
+    lock = _lockfile(tmp_path)
+    for packages in (
+        {},
+        {f"node_modules/{name}": {"version": "9.9.9", "integrity": INTEGRITY_A}},
+        {f"node_modules/{name}": {"version": "1.0.0", "integrity": INTEGRITY_B}},
+    ):
+        write_json(lock, {"packages": packages})
+        result = check_owned_integrity(tmp_path, settings, evidence)
+        assert result.status == "fail"
+        assert "\x1b" not in result.reason
+        assert "\\x1b[31mred" in result.reason
+
+
+@pytest.mark.parametrize("extra", OWNED_SPELLINGS)
+def test_owned_entry_shape_fails_without_a_pin(tmp_path: Path, extra: Any) -> None:
+    """The exact-pin shape check needs no snapshot, so it fails closed even when `--pin` is absent."""
+    agent, _pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "settings.json", {"packages": [extra]})
+    for strict in (False, True):
+        results = {item.name: item for item in run_doctor(agent, schema_path=schema, env=env, strict=strict)}
+        assert results["owned-integrity"].status == "fail"
+        assert "not pinned to an exact snapshot version" in results["owned-integrity"].reason
+
+    # Well-formed owned pins without a snapshot still only skip.
+    write_json(agent / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    assert _statuses(run_doctor(agent, schema_path=schema, env=env))["owned-integrity"] == "skip"
+
+
+@pytest.mark.parametrize(
+    "version",
+    [
+        "^1.0.0",
+        "~1",
+        "latest",
+        "1.x",
+        ">=1",
+        "*",
+        "",
+        "1.2",
+        "01.2.3",
+        "v1.2.3",
+        "1\u0660.0.0",
+        "1.0.0-\u0661a",
+    ],
+)
+def test_non_exact_owned_version_fails_without_a_snapshot(tmp_path: Path, version: str) -> None:
+    """Ranges, tags, wildcards and empty versions fail the shape check with and without evidence."""
+    settings = {"packages": [f"npm:@nredd/pi-preset@{version}"]}
+    evidence = [OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B)]
+    for owned_evidence in (None, evidence):
+        result = check_owned_integrity(tmp_path, settings, owned_evidence)
+        assert result.status == "fail"
+        assert "not pinned to an exact snapshot version" in result.reason
+
+
+@pytest.mark.parametrize("version", ["0.22.0-nredd.10", "1.2.3+build", "1.0.0", "2.0.0-rc.1+sha.5114f85"])
+def test_exact_owned_versions_pass_the_shape_check(tmp_path: Path, version: str) -> None:
+    """Full semver (prerelease and build metadata) is an exact pin: skip without, warn with evidence."""
+    settings = {"packages": [f"npm:@nredd/pi-preset@{version}"]}
+    assert check_owned_integrity(tmp_path, settings, None).status == "skip"
+    # `model_construct`: the snapshot schema itself does not accept build metadata in evidence ids.
+    evidence = [
+        OwnedPackageEvidence.model_construct(package=f"@nredd/pi-preset@{version}", integrity=INTEGRITY_B)
+    ]
+    assert check_owned_integrity(tmp_path, settings, evidence).status == "warn"  # no npm lockfile
+
+
+def test_missing_packages_key_is_empty_but_non_list_fails(tmp_path: Path) -> None:
+    """No `packages` key means no owned packages; a present non-list value is malformed."""
+    evidence: list[OwnedPackageEvidence] = []
+    assert check_owned_integrity(tmp_path, {}, evidence).status == "warn"
+    assert check_owned_integrity(tmp_path, {"packages": []}, evidence).status == "warn"
+    assert check_owned_integrity(tmp_path, {"packages": "x"}, evidence).status == "fail"
+    # A present non-list value is malformed even without a snapshot (no `--pin`).
+    for bad in ("x", {"a": 1}, 3, None):
+        assert check_owned_integrity(tmp_path, {"packages": bad}, None).status == "fail"
+    assert check_owned_integrity(tmp_path, {}, None).status == "skip"
+
+
+def test_non_owned_lookalike_is_ignored(tmp_path: Path) -> None:
+    """Entries that do not mention `nredd` are never owned, next to a verified owned package."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@acme/x", "npm:@acme/y@1.0.0"]},
+    )
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results)["owned-integrity"] == "pass"
+
+
+def test_missing_lockfile_still_checks_snapshot_evidence(tmp_path: Path) -> None:
+    """An owned id absent from the snapshot fails even without an npm lockfile; present ids only warn."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    _no_lockfile(agent)
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+    assert _statuses(run_doctor(agent, **kwargs))["owned-integrity"] == "warn"
+
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@nredd/pi-unknown@1.0.0"]},
+    )
+    result = {item.name: item for item in run_doctor(agent, **kwargs)}["owned-integrity"]
+    assert result.status == "fail"
+    assert "no snapshot evidence" in result.reason
+
+
+def test_owned_integrity_only_retired_entries_is_not_reported_as_unselected(tmp_path: Path) -> None:
+    """Retired-only owned entries fail instead of the misleading 'no owned npm packages selected'."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "settings.json", {"packages": ["git:github.com/nredd/pi-plan-mode@v1.0.0"]})
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env)
+    result = {item.name: item for item in results}["owned-integrity"]
+    assert result.status == "fail"
+    assert "no owned npm packages" not in result.reason
+
+
+def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -> None:
+    """With schema, pin, lockfile and tiers all present, strict passes and reports verified counts."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results) == {
+        "settings-keys": "pass",
+        "owned-integrity": "pass",
+        "router-startup": "skip",
+        "model-tiers": "warn",
+    }
+    assert {item.name: item.verified for item in results}["owned-integrity"] == 1
+    argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema), "--strict"]
+    assert main(argv, env) == 0
+
+
+def _lockfile(agent: Path) -> Path:
+    return npm_root(agent) / ".package-lock.json"
+
+
+def _no_selection(agent: Path) -> None:
+    write_json(agent / "settings.json", {"packages": ["npm:third-party@1.0.0"]})
+
+
+def _no_lockfile(agent: Path) -> None:
+    _lockfile(agent).unlink()
+
+
+def _integrity_unavailable(agent: Path) -> None:
+    write_json(
+        _lockfile(agent), {"packages": {"node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10"}}}
+    )
+
+
+def _empty_subagents(agent: Path) -> None:
+    write_json(agent / "subagents.json", {})
+
+
+def _empty_model_tiers(agent: Path) -> None:
+    write_json(agent / "subagents.json", {"modelTiers": {}, "agentModels": {}})
+
+
+@pytest.mark.parametrize(
+    ("mutate", "check", "default_status"),
+    [
+        (_no_selection, "owned-integrity", "warn"),
+        (_no_lockfile, "owned-integrity", "warn"),
+        (_integrity_unavailable, "owned-integrity", "warn"),
+        (_empty_subagents, "model-tiers", "pass"),
+        (_empty_model_tiers, "model-tiers", "pass"),
+    ],
+)
+def test_strict_fails_zero_verification_paths(
+    tmp_path: Path, mutate: Any, check: str, default_status: str
+) -> None:
+    """Each zero-verification path keeps its default status but fails under `--strict`."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    mutate(agent)
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+
+    assert _statuses(run_doctor(agent, **kwargs))[check] == default_status
+    strict = {item.name: item for item in run_doctor(agent, strict=True, **kwargs)}
+    assert strict[check].status == "fail"
+    assert "--strict" in strict[check].reason
+
+
+def test_strict_critic_scenario_returns_nonzero(tmp_path: Path) -> None:
+    """Valid pin and schema, no npm lockfile and an empty `subagents.json` must not exit 0 strictly."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    _no_lockfile(agent)
+    _empty_subagents(agent)
+    argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema)]
+    assert main(argv, env) == 0
+    assert main([*argv, "--strict"], env) == 1
+
+
+def test_partially_unavailable_integrity_still_warns_under_strict(tmp_path: Path) -> None:
+    """One verified package out of two satisfies strict; the warn stays."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@nredd/pi-preset@1.0.0"]},
+    )
+    write_json(
+        _lockfile(agent),
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A},
+                "node_modules/@nredd/pi-preset": {"version": "1.0.0"},
+            }
+        },
+    )
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results)["owned-integrity"] == "warn"
+
+
+def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A cached snapshot carrying a sentinel value fails without the sentinel reaching output."""
+    raw, pin = make_snapshot_bytes()
+    document = json.loads(raw)
+    document["schema_version"] = "SENTINEL-do-not-echo"
+    poisoned = json.dumps(document).encode()
+    pin = pin.model_copy(update={"snapshot_sha256": hashlib.sha256(poisoned).hexdigest()})
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(poisoned)
+    agent = tmp_path / "agent"
+    write_json(agent / "settings.json", {"packages": []})
+
+    env = {"PI_STACK_CACHE": str(cache)}
+    assert main(["--agent-dir", str(agent), "--pin", str(pin_path), "--json"], env) == 1
+    captured = capsys.readouterr()
+    assert "stack-pin" in captured.out
+    assert "SENTINEL" not in captured.out + captured.err
+
+
+def test_main_maps_unexpected_exceptions_to_fixed_message(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Unexpected failures exit nonzero with one fixed message and no detail."""
+
+    def explode(*_args: Any, **_kwargs: Any) -> Any:
+        raise KeyError("SENTINEL-do-not-echo")
+
+    monkeypatch.setattr(doctor, "run_doctor", explode)
+    assert main(["--agent-dir", str(tmp_path)]) == 1
+    captured = capsys.readouterr()
+    assert captured.err == f"pi-doctor: {stack_cli.UNEXPECTED_ERROR_MESSAGE}\n"
+    assert captured.out == ""
+
+
+def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
+    """A non-UTF-8 config yields a fixed `cannot read` reason with no byte content."""
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
+    (result,) = run_doctor(agent)
+    assert (result.name, result.status, result.reason) == ("settings", "fail", "cannot read settings.json")
+
+
+def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
+    """A non-UTF-8 agent file fails with its file name only, never the offending bytes."""
+    (tmp_path / "agents").mkdir()
+    (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
+    result = check_model_tiers(tmp_path, {})
+    assert result.status == "fail"
+    assert result.reason == "cannot read agent file 'bad.md'"
