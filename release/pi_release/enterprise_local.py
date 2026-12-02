@@ -13,12 +13,13 @@ from __future__ import annotations
 import json
 import os
 import stat
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 if TYPE_CHECKING:
-    from pathlib import Path
+    from collections.abc import Mapping
 
 MANIFEST_NAME = "enterprise.local.json"
 MANIFEST_VERSION = 1
@@ -238,6 +239,14 @@ def validate(path: Path) -> Manifest:
     if text is None:
         _refuse(_UNREADABLE)
     return _parse(text)
+
+
+def default_agent_dir(env: Mapping[str, str]) -> Path:
+    """Resolve the Pi agent directory from the environment or home."""
+    configured = env.get("PI_CODING_AGENT_DIR")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return (Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent").resolve()
 
 
 def load(agent_dir: Path) -> Manifest | None:
