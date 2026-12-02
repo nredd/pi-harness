@@ -1069,7 +1069,20 @@ At `session_start`, after extension factories register models and canonical disc
 }
 ```
 
-Alias candidates are resolved in order against authenticated models. Agent records retain the requested input and selection outcome alongside the selected model; schedules retain the explicit request and resolve it again at fire time. Missing, malformed, group-readable, or unsupported manifests are ignored with a safe path-and-reason warning. Aliases may not contain `/`; candidates must be canonical IDs, so aliases cannot recurse. Legacy aliases are exact static tiers with admission and skip disclosure, not fuzzy shortcuts. An unavailable alias follows `modelResolution.onUnavailable`, never exposing credential data.
+Alias candidates are resolved in order against authenticated models. Agent records retain the requested input and selection outcome alongside the selected model; schedules retain the explicit request and resolve it again at fire time. A missing manifest is ignored silently; a malformed, group-readable, symlinked or unsupported one is ignored with a safe path-and-fixed-reason warning. Aliases may not contain `/`; candidates must be canonical IDs, so aliases cannot recurse. Legacy aliases are exact static tiers with admission and skip disclosure, not fuzzy shortcuts. An unavailable alias follows `modelResolution.onUnavailable`, never exposing credential data.
+
+### `enterprise.local.json` format
+
+The one definition of the manifest; `release/pi_release/enterprise_local.py` (`load` / `validate`) is the reference validator, and `pi-subagents`, `pi-session-kit` (title aliases) and the validator agree on every case in `tests/lib/tests/fixtures/enterprise-local/` (`cases.json` maps each case to its mode bits and verdict). A manifest is accepted only when all hold:
+
+- It is a regular file at `<agentDir>/enterprise.local.json`: a symlink (even to a valid file) is refused (opened with `O_NOFOLLOW`; where that flag is unavailable, an explicit `lstat` refuses it first), and absence is not an error
+- Its mode has no group or other bits (`0600`; `0644`, `0640` and `0604` are refused)
+- It is a JSON object (no `NaN` / `Infinity`) with `version` equal to `1`; `0`, `2`, `"1"`, `true` and a missing `version` are refused
+- `settings`, `models` and `subagents`, when present, are objects (`null` and arrays are refused), and so is `models.providers` when present
+- The bytes are valid UTF-8 without a BOM (a Latin-1 `\xe9` or a BOM is refused, never replaced)
+- Unknown top-level keys are allowed
+
+A refused manifest is ignored whole. Diagnostics name a fixed reason only (no excerpt, no errno text) and never quote the file, because providers can carry command-backed credentials. The Python validator maps parser recursion errors to a fixed refusal; nesting limits depend on the Python version. It also refuses integers over 4300 digits and a lone surrogate (`\ud800`) in an unknown key, which the TypeScript readers accept. These runtime-dependent cases are outside the shared corpus, which requires every reader to agree.
 
 ## Per-agent models
 

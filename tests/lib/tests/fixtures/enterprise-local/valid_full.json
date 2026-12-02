@@ -1,0 +1,16 @@
+{
+	"version": 1,
+	"settings": { "defaultProvider": "example-provider", "defaultModel": "example-model" },
+	"models": {
+		"providers": {
+			"example-provider": { "baseUrl": "https://example.invalid/v1", "apiKey": "!example-credential-command" }
+		}
+	},
+	"subagents": {
+		"modelAliases": {
+			"Fast": ["example-provider/example-model", " example-provider/example-model "],
+			"bad": ["no-slash"]
+		},
+		"maxConcurrent": 2
+	}
+}

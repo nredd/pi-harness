@@ -30,8 +30,9 @@ export const TITLE_ALIAS_NAMES = ["claude-haiku-5-5", "claude-haiku-4-5"] as con
 
 /**
  * Extract `subagents.modelAliases` from the machine-local manifest text. Mirrors pi-subagents:
- * rejects group/other-accessible files, a non-object or wrong-version manifest, and ignores
- * invalid alias entries. Silent on any problem; no other manifest field is read.
+ * rejects group/other-accessible files, a non-object or wrong-version manifest, a non-object
+ * `settings` / `models` / `models.providers` section (the shape rules `pi_release.enterprise_local`
+ * enforces), and ignores invalid alias entries. Silent on any problem; no other manifest field is read.
  */
 export function parseModelAliases(text: string, mode: number): ModelAliases {
 	if ((mode & 0o077) !== 0) return {};
@@ -42,6 +43,10 @@ export function parseModelAliases(text: string, mode: number): ModelAliases {
 		return {};
 	}
 	if (!isRecord(raw) || raw.version !== ALIAS_MANIFEST_VERSION) return {};
+	for (const section of ["settings", "models"] as const) {
+		if (raw[section] !== undefined && !isRecord(raw[section])) return {};
+	}
+	if (isRecord(raw.models) && raw.models.providers !== undefined && !isRecord(raw.models.providers)) return {};
 	const subagents = raw.subagents;
 	if (subagents === undefined || !isRecord(subagents)) return {};
 	const rawAliases = subagents.modelAliases;
