@@ -166,6 +166,12 @@ make help                    # every target
   per-file shell/PowerShell coverage decisions under #695 remain unchanged. No kcov/Pester policy is added.
 - `check-scripts-python` clears stale coverage, renders both Python LCOV reports when fresh data
   exists, and preserves pytest failures. A successful pytest run without coverage fails the gate.
+  The gate requires 100% line and branch coverage; native-lint unit tests use fake executables in
+  temporary isolated tool prefixes. Real-tool smoke tests use worktree-local `.native-lint`, never
+  `PATH`. Run `make install-lint-tools` to install the pinned tools. If a required executable is
+  absent, smoke tests name it and skip only when both `CI` and `GITHUB_ACTIONS` are unset. The
+  Windows bootstrap receipt smoke test needs only `pwsh`. `make check-native-lint` always requires
+  the pinned tools and fails if they are absent.
 - `check-scripts` enforces package layout with a shrinking allowlist. Retired sync markers are denied in
   script commands and code even under renamed entry points; repeated occurrences of an allowlisted
   import escape cannot grow versus the merge base. Shared `tests/inprocess` and `tests/lib` also

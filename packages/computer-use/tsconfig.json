@@ -10,7 +10,10 @@
   },
   // Expand incrementally until every test and its fixtures pass checkJs (#1374).
   "include": [
-    "src", "test/**/*.ts", "*.ts", "scripts/make-signing-cert.mjs",
+    "src",
+    "test/**/*.ts",
+    "*.ts",
+    "scripts/make-signing-cert.mjs",
     "tests/configuration-reference-docs.test.ts",
     "tests/desktop-input-stop.test.ts",
     "tests/linux-kill-grace.test.ts",
