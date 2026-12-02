@@ -76,7 +76,9 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`
   reference a tier, the selected npm or local subagents package manifest must be strict UTF-8 JSON
   and resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
-  release line at revision 10 or later. Agent frontmatter alone does not trigger `tier-runtime`. By default a check without its input
+  release line at revision 10 or later. Relative local paths resolve against the agent directory,
+  including names containing colons. Agent frontmatter alone does not trigger `tier-runtime`, and
+  malformed `modelTiers` are reported by `model-tiers` independently. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
   key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a

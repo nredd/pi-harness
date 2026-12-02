@@ -105,6 +105,53 @@ def test_tier_runtime_relative_and_absolute_paths(tmp_path: Path, source: str) -
     assert _statuses(run_doctor(agent))["tier-runtime"] == "pass"
 
 
+def test_tier_runtime_skips_unexpandable_path_and_checks_next_package(tmp_path: Path) -> None:
+    """An unknown home directory cannot hide a valid later npm package."""
+    write_json(
+        tmp_path / "settings.json",
+        {"packages": ["~nosuchuser_pi_doctor_1519/pi-subagents", "npm:@nredd/pi-subagents@0.22.0-nredd.10"]},
+    )
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    write_json(
+        npm_root(tmp_path) / "@nredd/pi-subagents/package.json",
+        {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"},
+    )
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+
+
+def test_tier_runtime_ignores_malformed_model_tiers(tmp_path: Path) -> None:
+    """Malformed modelTiers fail their own check, not the unrelated runtime check."""
+    write_json(tmp_path / "settings.json", {"packages": []})
+    write_json(tmp_path / "subagents.json", {"agentModels": {}, "modelTiers": None})
+    statuses = _statuses(run_doctor(tmp_path))
+    assert statuses["model-tiers"] == "fail"
+    assert statuses["tier-runtime"] == "skip"
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}, "modelTiers": None})
+    write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    write_json(
+        npm_root(tmp_path) / "@nredd/pi-subagents/package.json",
+        {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"},
+    )
+    statuses = _statuses(run_doctor(tmp_path))
+    assert (statuses["model-tiers"], statuses["tier-runtime"]) == ("fail", "pass")
+
+
+def test_tier_runtime_colon_local_path_and_git_scheme(tmp_path: Path) -> None:
+    """Colon-bearing local paths resolve while git package sources are not local."""
+    write_json(
+        tmp_path / "dev:subagents/package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
+    )
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    write_json(tmp_path / "settings.json", {"packages": ["dev:subagents"]})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+    write_json(
+        tmp_path / "git:github.com/x/y/package.json",
+        {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"},
+    )
+    write_json(tmp_path / "settings.json", {"packages": ["git:github.com/x/y"]})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+
+
 def test_tier_runtime_accepts_unpinned_npm_entry(tmp_path: Path) -> None:
     """Runtime detection uses the installed manifest even for an unpinned npm entry."""
     write_json(tmp_path / "settings.json", {"packages": ["npm:@nredd/pi-subagents"]})

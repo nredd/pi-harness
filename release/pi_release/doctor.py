@@ -78,7 +78,10 @@ TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
 MANIFEST_MAX_BYTES = 1024 * 1024
-PACKAGE_SOURCE_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*:")
+PACKAGE_SOURCE_SCHEME = re.compile(
+    r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
+    re.IGNORECASE,
+)
 
 
 class _Finding(Exception):
@@ -597,8 +600,7 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
         _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
         effective = base | subagents
     _require(
-        isinstance(effective.get("modelTiers", {}), dict)
-        and isinstance(effective.get("agentModels", {}), dict),
+        isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
     )
     return base, effective
@@ -629,6 +631,7 @@ def check_model_tiers(
         file_tiers = base.get("modelTiers", {})
         tiers = effective.get("modelTiers", {})
         models = effective.get("agentModels", {})
+        _require(isinstance(tiers, dict), "`modelTiers` and `agentModels` must be objects")
         requested = _requested_tiers(agent_dir, models)
         if not has_subagents and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
@@ -717,12 +720,12 @@ def check_tier_runtime(
                 manifest = _read_package_manifest(npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json")
                 _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
             elif not PACKAGE_SOURCE_SCHEME.match(source):
-                path = Path(source).expanduser()
-                if not path.is_absolute():
-                    path = agent_dir / path
                 try:
+                    path = Path(source).expanduser()
+                    if not path.is_absolute():
+                        path = agent_dir / path
                     manifest = _read_package_manifest(path / "package.json")
-                except _Finding:
+                except (_Finding, RuntimeError, ValueError, OSError):
                     continue
                 if manifest.get("name") != SUBAGENTS_PACKAGE:
                     continue
