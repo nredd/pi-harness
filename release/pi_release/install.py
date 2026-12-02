@@ -20,6 +20,11 @@ Credentials, models, sessions, memory and every other file are never read or wri
 `--packages-only` manages just the agent package trees for a caller that owns core and
 `settings.json` itself: no core, no `pi` link, no `settings.json`/`subagents.json` access.
 
+`--packages-only --dev-bundle DIR` replaces steps 2-3 with a local `pi-dev-bundle` output:
+the stack copy it carries and its owned tarballs, checked only against the bundle's own
+manifest (stack digest, tarball SHA-512). It is UNATTESTED, for local developer machines only,
+and records its own install mode so a pinned run never mistakes it for a verified install.
+
 References:
 - https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/packages.md
 - https://docs.github.com/rest/users/attestations
@@ -30,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import logging
 import os
@@ -57,6 +63,7 @@ try:
 except ModuleNotFoundError:
     fcntl = None
 
+from pi_release.dev_bundle import bundle_file, read_bundle
 from pi_release.files import NonRegularFileError, entry_kind
 from pi_release.files import read_regular as read_regular_file
 from pi_release.install_paths import AnchoredStore, anchoring
@@ -67,6 +74,7 @@ from pi_release.promotion import (
     SNAPSHOT_REPO,
     SNAPSHOT_SIGNER_WORKFLOW,
     SNAPSHOT_SOURCE_REF,
+    OwnedPackageEvidence,
     PromotionError,
     StackSnapshot,
     load_promoted_snapshot,
@@ -93,7 +101,11 @@ from pi_release.runtime_lock import (
     RuntimeLockError,
     acquire,
     audit_install,
+    check_sri,
     install_graph,
+    npm_env,
+    root_manifest,
+    run_npm,
     selected_graphs,
 )
 from pi_release.settings import deep_merge
@@ -101,6 +113,7 @@ from pi_release.stack import (
     CORE_TAG,
     SHA256_HEX,
     installed_identities,
+    npm_identity,
     package_agents_policy,
     package_declarations,
     source_string,
@@ -137,6 +150,8 @@ VERSION_TIMEOUT = 60
 STATE_FILE = "installed.json"
 MODE_FULL = "full"
 MODE_PACKAGES_ONLY = "packages-only"
+MODE_DEV = "dev-packages-only"
+OWNED_SCOPE = "@nredd/"
 JOURNAL_FILE = "transaction.json"
 # Only the owner may write or read the journal: it names every path a restore deletes.
 JOURNAL_MODE = 0o600
@@ -296,10 +311,27 @@ class Layout:
 
 
 @dataclass(frozen=True)
-class Verified:
-    """A snapshot whose attestation, schema, pin and core release all verified."""
+class DevSnapshot:
+    """An UNATTESTED stack from a local `pi-dev-bundle`, for developer machines only.
 
-    snapshot: StackSnapshot
+    Only the bundle's internal consistency was checked: its stack digest and the SHA-512 of
+    each owned tarball. No release gate, attestation or registry evidence stands behind it.
+    """
+
+    source_sha: str
+    stack_sha256: str
+    stack: Stack
+    # Integrity of the bundle tarballs the stack's owned sources install from.
+    owned: list[OwnedPackageEvidence]
+    # Every owned bundle package -> its checked tarball, so owned dependencies resolve to it too.
+    tarballs: dict[str, Path]
+
+
+@dataclass(frozen=True)
+class Verified:
+    """A snapshot whose attestation, schema, pin and core release all verified, or a dev bundle."""
+
+    snapshot: StackSnapshot | DevSnapshot
     sources: list[str]
     # Release URL -> SHA-256 the staged core download must match. Every asset the snapshot
     # records carries the snapshot's digest, so the installed bytes are the verified ones.
@@ -311,6 +343,17 @@ class Verified:
     def stack(self) -> Stack:
         """The promoted stack."""
         return self.snapshot.stack
+
+    @property
+    def dev(self) -> bool:
+        """Whether this is an unattested development bundle."""
+        return isinstance(self.snapshot, DevSnapshot)
+
+    @property
+    def label(self) -> str:
+        """Name the install source in messages, flagging a dev bundle as unattested."""
+        sha = self.snapshot.source_sha
+        return f"DEV bundle `{sha}` (UNATTESTED)" if self.dev else f"`stack/{sha}`"
 
 
 @dataclass
@@ -633,6 +676,71 @@ def verify_snapshot(source_sha: str, workdir: Path, *, gh_bin: str | None = None
     return snapshot
 
 
+def verify_dev_bundle(directory: Path) -> Verified:
+    """Load a local `pi-dev-bundle` output as UNATTESTED install input (developer machines only).
+
+    The stack is the bundle's copy of `release/stacks/personal.json`, checked against the
+    manifest's canonical digest and the shipped-stack rules. Each stack source owned by the
+    harness installs from the bundle tarball, checked against its recorded SHA-512, at the
+    tarball's own version. Nothing is downloaded or attested.
+
+    Parameters:
+        directory (Path): bundle directory, a real directory.
+
+    Returns:
+        Verified: dev input with owned sources at their tarball versions.
+
+    Raises:
+        VerificationError: the bundle, its stack or a tarball is invalid or inconsistent.
+    """
+    try:
+        bundle, stack = read_bundle(directory)
+        validate_shipped_stack(stack)
+        root = directory.resolve()
+        tarballs: dict[str, Path] = {}
+        evidence: dict[str, OwnedPackageEvidence] = {}
+        for name, packed in bundle.packages.items():
+            if not name.startswith(OWNED_SCOPE):
+                continue
+            path, contents = bundle_file(root, packed.tarball)
+            check_sri(contents, packed.integrity)
+            with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
+                member = archive.extractfile("package/package.json")
+                if member is None:
+                    raise ValueError(f"Bundle tarball for '{name}' has no `package.json` file")
+                manifest = json.load(member)
+            if manifest.get("name") != name:
+                raise ValueError(f"Bundle tarball for '{name}' is another package")
+            tarballs[name] = path
+            evidence[name] = OwnedPackageEvidence(
+                package=f"{name}@{manifest.get('version')}", integrity=packed.integrity
+            )
+        sources, owned = [], []
+        for package in stack.sources:
+            source = source_string(package)
+            name = npm_identity(source)
+            if name is None:
+                raise ValueError(f"Dev installs support exact npm sources only: '{source}'")
+            if name.startswith(OWNED_SCOPE):
+                if name not in evidence:
+                    raise ValueError(f"Dev bundle has no tarball for owned source '{source}'")
+                owned.append(evidence[name])
+                source = f"npm:{evidence[name].package}"
+            sources.append(source)
+    except (OSError, ValueError, KeyError, RuntimeLockError, tarfile.TarError) as error:
+        failure = detached_exception(VerificationError(f"Dev bundle rejected: {error}"), error)
+    else:
+        failure = None
+    if failure is not None:
+        raise failure from failure.__cause__
+    snapshot = DevSnapshot(bundle.source.sha, bundle.stack_sha256, stack, owned, tarballs)
+    LOGGER.warning(
+        f"DEV bundle '{root}' built from `{snapshot.source_sha}`: UNATTESTED, for local developer "
+        "machines only. No release gate, attestation or registry evidence stands behind it"
+    )
+    return Verified(snapshot, sources, {})
+
+
 def verify_release(
     snapshot: StackSnapshot, node: str, workdir: Path, *, gh_bin: str | None = None
 ) -> Verified:
@@ -951,15 +1059,18 @@ def read_regular(path: Path, *, follow: bool) -> str | None:
         raise UnsupportedError(str(error)) from error
 
 
-def install_mode(packages_only: bool) -> str:
+def install_mode(packages_only: bool, *, dev: bool = False) -> str:
     """Name the install mode a run requests.
 
     Parameters:
         packages_only (bool): `--packages-only` was passed.
+        dev (bool): the input is an unattested dev bundle (always packages-only).
 
     Returns:
-        str: `packages-only` or `full`.
+        str: `dev-packages-only`, `packages-only` or `full`.
     """
+    if dev:
+        return MODE_DEV
     return MODE_PACKAGES_ONLY if packages_only else MODE_FULL
 
 
@@ -990,12 +1101,14 @@ def state_ready(state: object, layout: Layout, verified: Verified, *, packages_o
     """
     if not isinstance(state, dict) or state.get("stack_sha256") != verified.snapshot.stack_sha256:
         return False
-    if state_mode(state) != install_mode(packages_only):
+    if state_mode(state) != install_mode(packages_only, dev=verified.dev):
         return False
     try:
         installed_identities(verified.stack, verified.sources, layout.agent_dir)
         verify_owned_integrity(verified.snapshot, layout.agent_dir)
-        audit_runtime(verified, "agent", layout.agent_dir / "npm")
+        if not verified.dev:
+            # A dev bundle has no authenticated graph; owned tarball integrity is all it carries.
+            audit_runtime(verified, "agent", layout.agent_dir / "npm")
     except (OSError, ValueError, InstallError):
         return False
     return True
@@ -1090,7 +1203,7 @@ def plan_packages(layout: Layout, verified: Verified, plan: Plan) -> None:
         if (layout.agent_dir / tree).exists(follow_symlinks=False):
             plan.overwrites.append(f"replace package tree '{layout.agent_dir / tree}'{note}")
     plan.creates.append(f"install {len(verified.sources)} packages in stack order into '{layout.agent_dir}'")
-    recorded, mode = state_mode(state), install_mode(plan.packages_only)
+    recorded, mode = state_mode(state), install_mode(plan.packages_only, dev=verified.dev)
     if recorded not in {None, mode}:
         plan.overwrites.append(f"switch install mode '{recorded}' -> '{mode}' in '{layout.state}'")
         if plan.packages_only:
@@ -1412,18 +1525,21 @@ def owned_lock_entries(agent_dir: Path) -> dict[str, Any]:
     return packages
 
 
-def verify_owned_integrity(snapshot: StackSnapshot, agent_dir: Path) -> None:
+def verify_owned_integrity(snapshot: StackSnapshot | DevSnapshot, agent_dir: Path) -> None:
     """Require every owned package npm installed to carry the integrity the promotion verified.
 
+    For a dev bundle that is the SHA-512 of the bundle tarball it installed from.
+
     Parameters:
-        snapshot (StackSnapshot): verified snapshot.
+        snapshot (StackSnapshot | DevSnapshot): verified snapshot or dev bundle.
         agent_dir (Path): agent tree holding the installed packages.
 
     Raises:
         InstallError: an owned package is missing or its integrity differs.
     """
     entries = owned_lock_entries(agent_dir)
-    for owned in snapshot.gates.owned_packages:
+    owned_packages = snapshot.owned if isinstance(snapshot, DevSnapshot) else snapshot.gates.owned_packages
+    for owned in owned_packages:
         name, version = owned.package.rsplit("@", 1)
         entry = entries.get(f"node_modules/{name}")
         if not isinstance(entry, dict):
@@ -1444,7 +1560,7 @@ def report_plan(plan: Plan, verified: Verified) -> None:
         verified (Verified): verified installation input.
     """
     stack = verified.stack
-    LOGGER.info(f"Stack `stack/{verified.snapshot.source_sha}`: core '{stack.core.tag}', packages in order:")
+    LOGGER.info(f"Stack {verified.label}: core '{stack.core.tag}', packages in order:")
     for package, source in zip(stack.sources, verified.sources, strict=True):
         filters = (
             ""
@@ -2763,6 +2879,8 @@ def install_packages(verified: Verified, npm: str, staging: Path, *, anchors: An
         VerificationError: complete runtime evidence is absent.
     """
     agent = staging / "agent"
+    if isinstance(verified.snapshot, DevSnapshot):
+        return install_dev_packages(verified, verified.snapshot, npm, staging, anchors=anchors)
     graph = selected_graphs(require_runtime(verified).runtime)["agent"]
     for source in verified.sources:
         LOGGER.info(f"Stage authenticated package '{source}' (scripts disabled)")
@@ -2789,6 +2907,62 @@ def install_packages(verified: Verified, npm: str, staging: Path, *, anchors: An
         raise InstallError(f"Staged packages do not match the snapshot: {error}") from error
     anchors.check()
     verify_owned_integrity(verified.snapshot, agent)
+    anchors.check()
+    return agent
+
+
+def install_dev_packages(
+    verified: Verified, snapshot: DevSnapshot, npm: str, staging: Path, *, anchors: AnchoredStore
+) -> Path:
+    """Install a dev bundle's stack with native npm: owned packages from its tarballs, the rest online.
+
+    Third-party sources resolve from the public registry at their exact stack versions, with
+    scripts disabled and private npm config, so the result is NOT a reproduction of any
+    promoted runtime graph. Every owned package npm installed must carry its tarball's SHA-512.
+
+    Parameters:
+        verified (Verified): the dev bundle input, with owned sources at their tarball versions.
+        snapshot (DevSnapshot): `verified.snapshot`, already narrowed.
+        npm (str): absolute preflight-selected native npm executable.
+        staging (Path): private transaction scratch.
+        anchors (AnchoredStore): transaction parents, extended with the new agent tree.
+
+    Returns:
+        Path: staged agent tree.
+
+    Raises:
+        InstallError: npm failed, or installed identities or owned integrity disagree.
+    """
+    agent = staging / "agent"
+    manifest = root_manifest(verified.stack, "agent")
+    local = {name: f"file:{path}" for name, path in snapshot.tarballs.items()}
+    manifest["dependencies"] |= {
+        name: spec for name, spec in local.items() if name in manifest["dependencies"]
+    }
+    manifest["overrides"] = manifest.get("overrides", {}) | local
+    for source in verified.sources:
+        LOGGER.info(f"Stage DEV package '{source}' (scripts disabled, UNATTESTED)")
+    anchors.directory(agent / "npm", create=True)
+    try:
+        write_atomic(agent / "npm" / "package.json", json.dumps(manifest), anchors=anchors)
+        run_npm(
+            npm,
+            ["install", "--ignore-scripts", "--include=optional", "--include=peer"],
+            agent / "npm",
+            npm_env(staging / "agent-npm"),
+        )
+    except (OSError, RuntimeLockError) as error:
+        failure = detached_exception(InstallError(f"Dev package staging failed: {error}"), error)
+    else:
+        failure = None
+    if failure is not None:
+        raise failure from failure.__cause__
+    anchors.check()
+    try:
+        installed_identities(verified.stack, verified.sources, agent)
+    except (OSError, ValueError) as error:
+        raise InstallError(f"Staged packages do not match the dev bundle: {error}") from error
+    verify_owned_integrity(snapshot, agent)
     anchors.check()
     return agent
 
@@ -2939,7 +3113,7 @@ def switch_anchored(
         "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     if plan.packages_only:
-        state["mode"] = MODE_PACKAGES_ONLY
+        state["mode"] = install_mode(True, dev=verified.dev)
     else:
         state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
     replace_file(journal, layout.state, STATE_FILE, json.dumps(state, indent=2) + "\n")
@@ -3292,11 +3466,12 @@ def report_pending(layout: Layout, restoring: bool) -> None:
 class Options:
     """Parsed command-line options."""
 
-    source_sha: str
+    source_sha: str | None
     assume_yes: bool
     plan_only: bool
     bin_dir: Path | None
     packages_only: bool = False
+    dev_bundle: Path | None = None
 
 
 def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None) -> ExitCode:
@@ -3314,7 +3489,7 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
         InstallError: any refused or failed step, typed by outcome.
     """
     require_unix_runtime()
-    if SHA_PATTERN.fullmatch(opts.source_sha) is None:
+    if opts.source_sha is not None and SHA_PATTERN.fullmatch(opts.source_sha) is None:
         raise UnsupportedError(f"Stack SHA must be 40 lowercase hex characters, got '{opts.source_sha}'")
     layout = Layout.from_env(env, Path.home(), opts.bin_dir)
     missing_before_lock = missing_permanent_directories(layout)
@@ -3363,12 +3538,19 @@ def run_preflighted(
     require_one_filesystem(layout, packages_only=opts.packages_only)
     with tempfile.TemporaryDirectory(prefix="pi-stack-verify-") as temporary:
         workdir = Path(temporary)
-        verified = verify_release(
-            verify_snapshot(opts.source_sha, workdir, gh_bin=tools.get("gh")),
-            tools["node"],
-            workdir,
-            gh_bin=tools.get("gh"),
-        )
+        if opts.dev_bundle is not None and opts.packages_only and opts.source_sha is None:
+            verified = verify_dev_bundle(opts.dev_bundle)
+        elif opts.dev_bundle is None and opts.source_sha is not None:
+            verified = verify_release(
+                verify_snapshot(opts.source_sha, workdir, gh_bin=tools.get("gh")),
+                tools["node"],
+                workdir,
+                gh_bin=tools.get("gh"),
+            )
+        else:
+            raise UnsupportedError(
+                "Pass a stack SHA, or `--packages-only --dev-bundle DIR` without one; nothing changed"
+            )
         # Verified archives are paths under this directory, needed by planning,
         # staging and the no-op audit. Keep them alive through the entire run.
         return run_verified(
@@ -3427,25 +3609,25 @@ def run_verified(
             except InstallError as error:
                 failure = detached_exception(
                     InstallError(
-                        f"`stack/{opts.source_sha}` matches the snapshot but is not healthy, "
+                        f"{verified.label} matches the snapshot but is not healthy, "
                         f"nothing was changed: {error}"
                     ),
                     error,
                 )
             else:
-                LOGGER.info(f"Already installed: `stack/{opts.source_sha}`: {version}, nothing to do")
+                LOGGER.info(f"Already installed: {verified.label}: {version}, nothing to do")
                 return ExitCode.OK
             raise failure from failure.__cause__
         consent(plan, opts.assume_yes, ask)
         backups, version = apply(layout, verified, plan, tools=tools, anchors=anchors)
     if opts.packages_only:
         LOGGER.info(
-            f"Installed `stack/{opts.source_sha}` packages into '{layout.agent_dir}' "
+            f"Installed {verified.label} packages into '{layout.agent_dir}' "
             f"(caller-owned core {core_version})"
         )
         report_backups(backups)
         return ExitCode.OK
-    LOGGER.info(f"Installed `stack/{opts.source_sha}`: {version} at '{layout.link}'")
+    LOGGER.info(f"Installed {verified.label}: {version} at '{layout.link}'")
     report_backups(backups)
     if not any(
         Path(entry).resolve() == layout.bin_dir.resolve()
@@ -3483,7 +3665,9 @@ def parse(argv: list[str] | None) -> Options:
     parser = argparse.ArgumentParser(
         prog="pi-stack-install", description="Install one attested promoted pi-harness stack (`stack/<sha>`)."
     )
-    parser.add_argument("source_sha", help="exact promoted commit, the `<sha>` of a `stack/<sha>` release")
+    parser.add_argument(
+        "source_sha", nargs="?", help="exact promoted commit, the `<sha>` of a `stack/<sha>` release"
+    )
     parser.add_argument(
         "--yes", action="store_true", help="agree to overwrite existing state (backed up first)"
     )
@@ -3494,10 +3678,20 @@ def parse(argv: list[str] | None) -> Options:
         action="store_true",
         help="install only the attested agent package trees; the caller owns core and settings",
     )
+    parser.add_argument(
+        "--dev-bundle",
+        type=Path,
+        help="DEV ONLY, UNATTESTED: install the package trees from this `pi-dev-bundle` output "
+        "instead of a release (needs `--packages-only`, no stack SHA)",
+    )
     args = parser.parse_args(argv)
     if args.packages_only and args.bin_dir is not None:
         parser.error("`--bin-dir` cannot be combined with `--packages-only` (no `pi` link is managed)")
-    return Options(args.source_sha, args.yes, args.plan, args.bin_dir, args.packages_only)
+    if args.dev_bundle is not None and (args.source_sha is not None or not args.packages_only):
+        parser.error("`--dev-bundle` needs `--packages-only` and no stack SHA")
+    if args.dev_bundle is None and args.source_sha is None:
+        parser.error("a stack SHA is required unless `--packages-only --dev-bundle DIR` is given")
+    return Options(args.source_sha, args.yes, args.plan, args.bin_dir, args.packages_only, args.dev_bundle)
 
 
 def main(argv: list[str] | None = None) -> int:

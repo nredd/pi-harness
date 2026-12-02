@@ -14,6 +14,7 @@ name: Installer
       - release/pi_release/install_paths.py
       - release/pi_release/credentials.py
       - release/pi_release/files.py
+      - release/pi_release/dev_bundle.py
       - .github/workflows/installer.yml
       - .node-version
       - tests/integration/Makefile
@@ -47,6 +48,7 @@ name: Installer
       - release/pi_release/install_paths.py
       - release/pi_release/credentials.py
       - release/pi_release/files.py
+      - release/pi_release/dev_bundle.py
       - .github/workflows/installer.yml
       - .node-version
       - tests/integration/Makefile

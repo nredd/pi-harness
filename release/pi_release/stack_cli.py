@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from pi_release import enterprise_local
+from pi_release.files import read_regular_bytes
 from pi_release.promotion import (
     GIT_SHA_LENGTH,
     SHA256_HEX_LENGTH,
@@ -41,7 +42,14 @@ from pi_release.promotion import (
     snapshot_url,
 )
 from pi_release.release import FetchError, child_environment, fetch_bytes, verify_public_attestation
-from pi_release.stack import package_agents_policy, package_declarations, source_string
+from pi_release.stack import (
+    Stack,
+    canonical_stack_bytes,
+    package_agents_policy,
+    package_declarations,
+    source_string,
+    validate_shipped_stack,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -220,27 +228,68 @@ def _verified_snapshot(contents: bytes, pin: StackPin) -> StackSnapshot:
 
 def _summarize(snapshot: StackSnapshot, snapshot_sha256: str) -> dict[str, Any]:
     """Return the consumer-ready JSON summary of a verified snapshot."""
-    sources = [source_string(entry) for entry in snapshot.stack.sources]
+    return _summarize_stack(
+        snapshot.stack,
+        snapshot.source_sha,
+        snapshot_sha256,
+        [item.model_dump(mode="json") for item in snapshot.gates.owned_packages],
+    )
+
+
+def _summarize_stack(
+    stack: Stack, source_sha: str | None, digest: str, owned_packages: list[dict[str, str]]
+) -> dict[str, Any]:
+    """Return the consumer-ready JSON summary of one stack and its identity."""
+    sources = [source_string(entry) for entry in stack.sources]
     pins = {source_identity(source): source for source in sources}
-    policy = package_agents_policy(snapshot.stack)
+    policy = package_agents_policy(stack)
     return {
-        "source_sha": snapshot.source_sha,
-        "snapshot_sha256": snapshot_sha256,
+        "source_sha": source_sha,
+        "snapshot_sha256": digest,
         "core": {
-            "tag": snapshot.stack.core.tag,
-            "integrity": dict(snapshot.stack.core.integrity),
+            "tag": stack.core.tag,
+            "integrity": dict(stack.core.integrity),
         },
         "sources": [
             entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
-            for entry in snapshot.stack.sources
+            for entry in stack.sources
         ],
         "pins": pins,
-        "settings": snapshot.stack.settings,
-        "disabled_extensions": snapshot.stack.disabled_extensions,
-        "declarations": package_declarations(snapshot.stack, sources),
+        "settings": stack.settings,
+        "disabled_extensions": stack.disabled_extensions,
+        "declarations": package_declarations(stack, sources),
         **({"package_agents": policy["packageAgents"]} if policy else {}),
-        "owned_packages": [item.model_dump(mode="json") for item in snapshot.gates.owned_packages],
+        "owned_packages": owned_packages,
     }
+
+
+def load_dev_stack(stack_path: Path) -> dict[str, Any]:
+    """Summarize a source-tree stack file for a local developer machine, WITHOUT attestation.
+
+    The summary has the pinned `show` shape plus `"mode": "dev"`. `source_sha` is `null` (no
+    promoted commit; a `pi-dev-bundle` manifest records the built one), `snapshot_sha256` is the
+    canonical stack digest (`stack_digest`) and `owned_packages` is empty: no gate verified any
+    owned package. Nothing here can satisfy a pinned verification.
+
+    Parameters:
+        stack_path (Path): `release/stacks/personal.json`, or a bundle's copy; a regular file,
+            never a symlink.
+
+    Returns:
+        dict[str, Any]: the labelled development summary.
+
+    Raises:
+        StackCliError: the path is not a regular file, or the stack is invalid or not shippable.
+    """
+    try:
+        stack = Stack.model_validate_json(read_regular_bytes(stack_path))
+        validate_shipped_stack(stack)
+    except (OSError, ValueError) as exc:
+        raise StackCliError(
+            f"Invalid dev stack '{stack_path}': {type(exc).__name__} (details withheld)"
+        ) from exc
+    digest = hashlib.sha256(canonical_stack_bytes(stack)).hexdigest()
+    return {"mode": "dev", **_summarize_stack(stack, None, digest, [])}
 
 
 def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
@@ -669,26 +718,22 @@ def _agent_dir(path: Path | None, env: Mapping[str, str]) -> Path:
     return path.resolve() if path is not None else enterprise_local.default_agent_dir(env)
 
 
-def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
-    """Run the `pi-stack` CLI.
-
-    Parameters:
-        argv (Sequence[str] | None): CLI arguments, or `None` for `sys.argv[1:]`.
-        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
-
-    Returns:
-        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
-        For `audit`, `1` means moderate or higher findings and `3` means the audit could not run.
-        Usage errors exit `2`. Diagnostics never echo fetched or parsed input values, and
-        unexpected exceptions map to one fixed message.
-    """
+def _parser() -> argparse.ArgumentParser:
+    """Build the `pi-stack` argument parser."""
     parser = argparse.ArgumentParser(
         prog="pi-stack",
         description="Sync, verify, cache and inspect promoted Pi stack snapshots.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
+    show_parser = sub.add_parser("show", help="Print the verified cached stack snapshot as JSON")
+    show_source = show_parser.add_mutually_exclusive_group(required=True)
+    show_source.add_argument("--pin", type=Path, help="Path to stack pin JSON file")
+    show_source.add_argument(
+        "--stack",
+        type=Path,
+        help='DEV ONLY, UNATTESTED: summarize a source-tree stack file (`"mode": "dev"`)',
+    )
     for name, help_text in (
-        ("show", "Print the verified cached stack snapshot as JSON"),
         ("sync", "Download, attest and cache the pinned stack snapshot"),
         ("repin", "Read a JSON packages array from stdin and repin it to the cached stack"),
     ):
@@ -707,8 +752,23 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
 
     audit_parser = sub.add_parser("audit", help="Audit the installed npm prefix without modifying it")
     audit_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
+    return parser
 
-    args = parser.parse_args(argv)
+
+def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
+    """Run the `pi-stack` CLI.
+
+    Parameters:
+        argv (Sequence[str] | None): CLI arguments, or `None` for `sys.argv[1:]`.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
+        For `audit`, `1` means moderate or higher findings and `3` means the audit could not run.
+        Usage errors exit `2`. Diagnostics never echo fetched or parsed input values, and
+        unexpected exceptions map to one fixed message.
+    """
+    args = _parser().parse_args(argv)
     try:
         if args.command == "audit":
             values = os.environ if env is None else env
@@ -729,7 +789,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             )
             sys.stdout.write(json.dumps(section) + "\n")
         elif args.command == "show":
-            sys.stdout.write(json.dumps(load_cached_stack(args.pin, env)) + "\n")
+            summary = load_dev_stack(args.stack) if args.pin is None else load_cached_stack(args.pin, env)
+            sys.stdout.write(json.dumps(summary) + "\n")
         elif args.command == "sync":
             status = sync_stack(args.pin, env)
             pin = read_pin(args.pin)

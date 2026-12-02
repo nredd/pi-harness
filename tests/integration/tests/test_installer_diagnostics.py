@@ -83,6 +83,7 @@ RAW_CHAIN_ALLOWLIST = {
         "check_restore_step": (2, "Local restore identity and missing-backup checks"),
         "rollback": (2, "Local filesystem parent admission and rollback failures"),
         "install_packages": (1, "Staged local manifest/identity validation AFTER subprocesses"),
+        "install_dev_packages": (1, "Staged local manifest/identity validation AFTER npm"),
         "locked": (3, "Local filesystem/lock admission"),
     },
     "release.py": {
@@ -506,8 +507,8 @@ def test_new_test_classes_fixtures_and_nested_helpers_have_contracts(module: str
         ),
         (
             install,
-            "node_version verify_snapshot verify_release install_packages stage apply post_check "
-            "checked_version run_preflighted run_verified main",
+            "node_version verify_snapshot verify_dev_bundle verify_release install_packages "
+            "install_dev_packages stage apply post_check checked_version run_preflighted run_verified main",
         ),
         (
             runtime_lock,

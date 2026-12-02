@@ -15,7 +15,21 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from pi_release.dev_bundle import Bundle, build_bundle, main, pack_package, relative_entry, run
+from pi_release.dev_bundle import (
+    STACK_FILE,
+    Bundle,
+    build_bundle,
+    main,
+    pack_package,
+    read_bundle,
+    relative_entry,
+    run,
+)
+from pi_release.runtime_lock import sri
+from pi_release.stack import stack_digest
+
+RELEASE = Path(__file__).resolve().parents[3] / "release"
+HARNESS_SHA = "c" * 40
 
 
 def test_pack_checks_declared_entries(tmp_path: Path) -> None:
@@ -88,6 +102,21 @@ class Toolchain:
         self.fail = False
         self.prebuilts = {arch: f"{arch} bridge".encode() for arch in ("arm64", "x64")}
         self.shadow_app = False
+        project = root / "release"
+        (project / "stacks").mkdir(parents=True)
+        (project / "pi_release" / "__pycache__").mkdir(parents=True)
+        (project / ".venv" / "bin").mkdir(parents=True)
+        for name in (
+            "pyproject.toml",
+            "uv.lock",
+            "README.md",
+            "stacks/personal.json",
+            "stacks/runtime-locks.json",
+        ):
+            (project / name).write_bytes((RELEASE / name).read_bytes())
+        (project / "pi_release" / "__init__.py").write_text("")
+        (project / "pi_release" / "__pycache__" / "x.pyc").write_bytes(b"cache")
+        (project / ".venv" / "bin" / "python").write_text("venv")
         for directory, name in [
             ("packages/computer-use", "@nredd/pi-computer-use"),
             ("packages/preset", "@nredd/pi-preset"),
@@ -110,7 +139,7 @@ class Toolchain:
         if args[:2] == ["ls-tree", "HEAD"]:
             return self.gitlink
         if args == ["rev-parse", "HEAD"]:
-            return self.core_sha if cwd.name == "pi" else "harness-sha"
+            return self.core_sha if cwd.name == "pi" else HARNESS_SHA
         if args == ["status", "--porcelain"]:
             return self.dirty
         if self.fail:
@@ -168,7 +197,19 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
     output = tmp_path / "bundle"
     bundle = build_bundle(toolchain.root, output)
     assert Bundle.model_validate_json((output / "manifest.json").read_text()) == bundle
-    assert bundle.source_sha == "harness-sha"
+    assert bundle.source_sha == HARNESS_SHA
+    assert manifest_source(output) == {"sha": HARNESS_SHA}
+    release = output / "release"
+    for name in ("pyproject.toml", "uv.lock", "stacks/personal.json", "stacks/runtime-locks.json"):
+        assert (release / name).read_bytes() == (toolchain.root / "release" / name).read_bytes()
+    assert not (release / ".venv").exists()
+    assert not (release / "pi_release" / "__pycache__").exists()
+    assert bundle.stack_sha256 == stack_digest(output / STACK_FILE)
+    assert read_bundle(output) == (bundle, read_bundle(output)[1])
+    assert all(
+        package.integrity == sri((output / package.tarball).read_bytes())
+        for package in bundle.packages.values()
+    )
     assert bundle.core_sha == "abc"
     assert set(bundle.packages) == {
         "@nredd/pi-preset",
@@ -306,3 +347,57 @@ def test_command_failure(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> No
     """The CLI returns a nonzero status for a rejected destination."""
     assert main(["--output", str(tmp_path)]) == 1
     assert "Dev bundle failed" in caplog.text
+
+
+def manifest_source(output: Path) -> object:
+    """Read the raw `source` object consumers key on, not the parsed model."""
+    return json.loads((output / "manifest.json").read_text())["source"]
+
+
+def test_short_source_sha_refuses_bundle(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`source.sha` is the full commit; an abbreviated or odd HEAD never publishes a manifest."""
+    real = toolchain.__call__
+
+    def short(cmd: list[str], **kwargs: Any) -> str:
+        """Answer the harness HEAD with an abbreviated SHA."""
+        return (
+            "abc1234"
+            if cmd[1:] == ["rev-parse", "HEAD"] and kwargs["cwd"].name != "pi"
+            else real(cmd, **kwargs)
+        )
+
+    monkeypatch.setattr(subprocess, "check_output", short)
+    with pytest.raises(ValueError, match="sha"):
+        build_bundle(toolchain.root, tmp_path / "bundle")
+    assert not (tmp_path / "bundle").exists()
+
+
+@pytest.mark.parametrize("case", ["link", "file", "escape", "stack-link", "digest", "manifest"])
+def test_read_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str) -> None:
+    """A bundle consumer refuses links, escapes, special files and a stack that differs from its digest."""
+    output = tmp_path / "bundle"
+    build_bundle(toolchain.root, output)
+    target = output
+    stack = output / STACK_FILE
+    if case == "link":
+        target = tmp_path / "link"
+        target.symlink_to(output)
+    elif case == "file":
+        target = output / "manifest.json"
+    elif case == "escape":
+        outside = tmp_path / "outside"
+        (output / "release").rename(outside)
+        (output / "release").symlink_to(outside)
+    elif case == "stack-link":
+        moved = tmp_path / "personal.json"
+        stack.rename(moved)
+        stack.symlink_to(moved)
+    elif case == "digest":
+        stack.write_text(stack.read_text().replace('"quietStartup": true', '"quietStartup": false'))
+    else:
+        (output / "manifest.json").unlink()
+        (output / "manifest.json").mkdir()
+    with pytest.raises((ValueError, OSError)):
+        read_bundle(target)

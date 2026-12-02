@@ -371,6 +371,18 @@ def run_npm(npm: str, args: list[str], root: Path, env: dict[str, str]) -> None:
     raise failure from failure.__cause__
 
 
+def sri(contents: bytes) -> str:
+    """Return the standard npm SHA-512 SRI of exact tarball bytes.
+
+    Parameters:
+        contents (bytes): tarball bytes.
+
+    Returns:
+        str: `sha512-<base64>`, the form npm records in `package-lock.json`.
+    """
+    return "sha512-" + base64.b64encode(hashlib.sha512(contents).digest()).decode("ascii")
+
+
 def check_sri(contents: bytes, integrity: str) -> None:
     """Compare exact downloaded bytes with authenticated standard npm SHA-512 SRI.
 
@@ -384,8 +396,7 @@ def check_sri(contents: bytes, integrity: str) -> None:
     Raises:
         RuntimeLockError: the tarball was replaced or truncated.
     """
-    actual = "sha512-" + base64.b64encode(hashlib.sha512(contents).digest()).decode("ascii")
-    if actual != integrity:
+    if sri(contents) != integrity:
         raise RuntimeLockError("Runtime tarball bytes do not match authenticated npm SRI")
 
 
