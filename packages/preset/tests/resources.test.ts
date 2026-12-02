@@ -749,6 +749,27 @@ test("valid corrective evidence can authorize a fix but never admission", () => 
 	assert.ok(!admission.includes("stale, corrective-only"));
 });
 
+test("selected round is validated before critic and admission requirements follow adjudication", () => {
+	const policy = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	const validOrder = (text: string) => {
+		const critic = text.indexOf("Run or reuse the parent critic regardless");
+		const selected = text.indexOf("selected mode, original base, review base and exact HEAD");
+		const adjudicate = text.indexOf("adjudicate all three reports together");
+		const admission = text.indexOf("all admission receipts are present");
+		const ci = text.indexOf("Confirm normal required checks are green");
+		return (
+			selected >= 0 &&
+			selected < critic &&
+			critic < adjudicate &&
+			adjudicate < admission &&
+			admission < ci &&
+			!text.slice(0, critic).includes("whole-PR range")
+		);
+	};
+	assert.ok(validOrder(policy));
+	assert.ok(!validOrder(policy.replace("selected mode, original base, review base and exact HEAD", "whole-PR range")));
+});
+
 test("parent critic runs before findings are adjudicated or admission is tested", () => {
 	const admission = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
 	const critic = admission.indexOf("Run or reuse the parent critic regardless of findings in valid axis reports");
