@@ -20,7 +20,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from pi_release.promotion import OwnedPackageEvidence
 from pi_release.stack_cli import (
+    NPM_SCHEME,
     OWNED_NPM_SCOPE,
     UNEXPECTED_ERROR_MESSAGE,
     StackCliError,
@@ -35,7 +37,7 @@ if TYPE_CHECKING:
 
 Status = Literal["pass", "warn", "fail", "skip"]
 
-NPM_PIN = re.compile(r"^npm:((?:@[^/@\s]+/)?[^/@\s]+)@(\S+)$")
+NPM_PIN = re.compile(rf"^{re.escape(NPM_SCHEME)}((?:@[^/@\s]+/)?[^/@\s]+)@(\S+)$")
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 PROVIDER_ID = re.compile(r"^[^\s/]+$")
 MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
@@ -49,7 +51,7 @@ VALID_PROVIDER_KEYS = frozenset(
     {"label", "quotaGroup", "evidence", "fallbackOnReadError", "failure", "windows", "collector"}
 )
 ROUTER_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subscription-router"
-ROUTER_PREFIX = f"npm:{ROUTER_PACKAGE}@"
+ROUTER_PREFIX = f"{NPM_SCHEME}{ROUTER_PACKAGE}@"
 IDENTITY_DISPLAY_LIMIT = 80
 SETTINGS_KEYS = "settings-keys"
 OWNED_INTEGRITY = "owned-integrity"
@@ -110,6 +112,16 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     return parsed
 
 
+def _npm_root(agent_dir: Path) -> Path:
+    """Return the agent directory's npm `node_modules` install root."""
+    return agent_dir / "npm" / "node_modules"
+
+
+def _label(name: str) -> str:
+    """Return a package identity safe to print: capped to `IDENTITY_DISPLAY_LIMIT` and ASCII-escaped."""
+    return ascii(name[:IDENTITY_DISPLAY_LIMIT])
+
+
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
@@ -126,7 +138,7 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     registered = any(
         (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
     )
-    manifest = agent_dir / "npm" / "node_modules" / ROUTER_PACKAGE / "package.json"
+    manifest = _npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
     return registered and manifest.is_file()
 
 
@@ -178,13 +190,15 @@ def _verify_owned_entries(
         name, version = package_id.rsplit("@", 1)
         installed = lock_entries.get(f"node_modules/{name}")
         if not isinstance(installed, dict):
-            raise _Finding(f"owned npm package '{name}' is not installed")
-        _require(installed.get("version") == version, f"owned npm version differs for '{name}'")
+            raise _Finding(f"owned npm package {_label(name)} is not installed")
+        _require(installed.get("version") == version, f"owned npm version differs for {_label(name)}")
         actual_integrity = installed.get("integrity")
         if not isinstance(actual_integrity, str):
             unavailable += 1
         else:
-            _require(actual_integrity == expected_integrity, f"owned npm integrity differs for '{name}'")
+            _require(
+                actual_integrity == expected_integrity, f"owned npm integrity differs for {_label(name)}"
+            )
     return unavailable
 
 
@@ -211,8 +225,9 @@ def _owned_package_ids(packages: list[Any]) -> list[str]:
             continue
         match = NPM_PIN.fullmatch(source)
         if match is None or not match.group(1).startswith(OWNED_NPM_SCOPE):
-            identity = ascii(source_identity(source)[:IDENTITY_DISPLAY_LIMIT])
-            raise _Finding(f"owned package {identity} is not pinned to an exact snapshot version")
+            raise _Finding(
+                f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
+            )
         ids.append(f"{match.group(1)}@{match.group(2)}")
     return ids
 
@@ -220,36 +235,41 @@ def _owned_package_ids(packages: list[Any]) -> list[str]:
 def check_owned_integrity(
     agent_dir: Path,
     settings: Mapping[str, Any],
-    stack_summary: Mapping[str, Any] | None,
+    owned_evidence: Sequence[OwnedPackageEvidence] | None,
 ) -> CheckResult:
     """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
+
+    The exact-pin shape of every owned `packages` entry needs no snapshot and is checked
+    (fail closed) even when `owned_evidence` is `None`; only the evidence comparison is skipped.
 
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
-        stack_summary (Mapping[str, Any] | None): verified stack summary from `stack_cli`.
+        owned_evidence (Sequence[OwnedPackageEvidence] | None): snapshot evidence, or `None` when no
+            verified snapshot was supplied.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts packages whose installed
             integrity matched the snapshot.
     """
-    if stack_summary is None:
-        return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
     try:
         packages = settings.get("packages")
-        if not isinstance(packages, list):
+        selected_ids = _owned_package_ids(packages) if isinstance(packages, list) else None
+        if owned_evidence is None:
+            return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
+        if selected_ids is None:
             raise _Finding("`packages` must be an array")
-        selected_ids = _owned_package_ids(packages)
         if not selected_ids:
             return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
 
-        evidence = {item["package"]: item["integrity"] for item in stack_summary["owned_packages"]}
+        evidence = {item.package: item.integrity for item in owned_evidence}
         for package_id in selected_ids:
             _require(
-                package_id in evidence, f"selected owned package '{package_id}' has no snapshot evidence"
+                package_id in evidence,
+                f"selected owned package {_label(package_id)} has no snapshot evidence",
             )
 
-        lock_path = agent_dir / "npm" / "node_modules" / ".package-lock.json"
+        lock_path = _npm_root(agent_dir) / ".package-lock.json"
         if not lock_path.is_file():
             return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
         lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
@@ -607,17 +627,18 @@ def run_doctor(
         return [CheckResult("settings", "fail", str(exc))]
 
     results: list[CheckResult] = []
-    stack_summary: dict[str, Any] | None = None
+    owned_evidence: list[OwnedPackageEvidence] | None = None
     if pin_path is not None:
         try:
-            stack_summary = load_cached_stack(pin_path, env)
+            summary = load_cached_stack(pin_path, env)
+            owned_evidence = [OwnedPackageEvidence.model_validate(item) for item in summary["owned_packages"]]
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 
     results.extend(
         [
             check_settings_keys(settings, schema_path),
-            check_owned_integrity(agent_dir, settings, stack_summary),
+            check_owned_integrity(agent_dir, settings, owned_evidence),
             check_router_startup(agent_dir, settings),
             check_model_tiers(agent_dir, settings, overlay_path),
         ]

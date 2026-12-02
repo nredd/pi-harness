@@ -69,8 +69,9 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
 - `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
-  treated as owned and must be an exact-version npm pin with snapshot evidence, otherwise `fail`,
-  with or without `--strict`), `@nredd/pi-subscription-router` startup ordering and profile config,
+  treated as owned and must be an exact-version npm pin, otherwise `fail`, with or without
+  `--strict` and even without `--pin`; only the snapshot-evidence and installed-integrity
+  comparison needs `--pin` and the pin shape check does not), `@nredd/pi-subscription-router` startup ordering and profile config,
   and `@nredd/pi-subagents` model-tier bindings. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings

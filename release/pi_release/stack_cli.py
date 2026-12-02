@@ -44,13 +44,16 @@ if TYPE_CHECKING:
 CACHE_MISS_EXIT_CODE = 3
 OWNED_MARKER = "nredd"
 OWNED_NPM_SCOPE = f"@{OWNED_MARKER}/"
-OWNED_NPM_PREFIX = f"npm:{OWNED_NPM_SCOPE}"
+NPM_SCHEME = "npm:"
+GIT_SCHEME = "git:"
+OWNED_NPM_PREFIX = f"{NPM_SCHEME}{OWNED_NPM_SCOPE}"
 UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
+_RETIRED_GIT_PREFIX = f"{GIT_SCHEME}github.com/{OWNED_MARKER}/"
 RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
-    "git:github.com/nredd/pi-subagents": "npm:@nredd/pi-subagents",
-    "git:github.com/nredd/pi-plan-mode": "npm:@nredd/pi-plan-mode",
-    "git:github.com/nredd/rpiv-todo": "npm:@nredd/pi-todo",
-    "git:github.com/nredd/pi-computer-use": "npm:@nredd/pi-computer-use",
+    f"{_RETIRED_GIT_PREFIX}pi-subagents": f"{OWNED_NPM_PREFIX}pi-subagents",
+    f"{_RETIRED_GIT_PREFIX}pi-plan-mode": f"{OWNED_NPM_PREFIX}pi-plan-mode",
+    f"{_RETIRED_GIT_PREFIX}rpiv-todo": f"{OWNED_NPM_PREFIX}pi-todo",
+    f"{_RETIRED_GIT_PREFIX}pi-computer-use": f"{OWNED_NPM_PREFIX}pi-computer-use",
 }
 
 
@@ -190,7 +193,7 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
         raise StackCliError(f"Invalid promoted snapshot: {type(exc).__name__} (details withheld)") from exc
 
     owned_sources = [
-        source.removeprefix("npm:")
+        source.removeprefix(NPM_SCHEME)
         for entry in snapshot.stack.sources
         if (source := source_string(entry)).startswith(OWNED_NPM_PREFIX)
     ]

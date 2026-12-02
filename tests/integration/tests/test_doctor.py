@@ -20,6 +20,7 @@ from pi_release.doctor import (
     main,
     run_doctor,
 )
+from pi_release.promotion import OwnedPackageEvidence
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 
@@ -64,12 +65,10 @@ def test_check_settings_keys_branches(tmp_path: Path) -> None:
 
 def test_check_owned_integrity_branches(tmp_path: Path) -> None:
     """Cover skip, bad packages, no owned, missing/bad lockfile, mismatches, unavailable, pass."""
-    summary = {
-        "owned_packages": [
-            {"package": "@nredd/pi-subagents@0.22.0-nredd.10", "integrity": INTEGRITY_A},
-            {"package": "@nredd/pi-preset@1.0.0", "integrity": INTEGRITY_B},
-        ]
-    }
+    summary = [
+        OwnedPackageEvidence(package="@nredd/pi-subagents@0.22.0-nredd.10", integrity=INTEGRITY_A),
+        OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B),
+    ]
     assert check_owned_integrity(tmp_path, {}, None).status == "skip"
     assert check_owned_integrity(tmp_path, {"packages": "nope"}, summary).status == "fail"
     assert check_owned_integrity(tmp_path, {"packages": ["npm:other@1.0.0", 123]}, summary).status == "warn"
@@ -552,14 +551,64 @@ def test_strict_fails_owned_entry_without_snapshot_pin(tmp_path: Path, extra: An
         assert "not pinned to an exact snapshot version" in result.reason
 
 
-def test_owned_entry_identity_in_failure_is_capped_and_escaped(tmp_path: Path) -> None:
-    """The failure names the identity as written, capped and escaped, never more."""
-    long_name = "npm:@nredd/" + "x" * 500 + "\n-injected"
-    result = check_owned_integrity(tmp_path, {"packages": [long_name]}, {"owned_packages": []})
+@pytest.mark.parametrize(
+    "source",
+    [
+        "git:github.com/nredd/x\n-injected",
+        "npm:@nredd/\x1b[31mred",
+        "npm:@nredd/\x1b[31mred@1.0.0",
+    ],
+)
+def test_owned_identity_in_every_failure_is_escaped(tmp_path: Path, source: str) -> None:
+    """Control characters inside the identity appear escaped in shape and evidence failures."""
+    result = check_owned_integrity(tmp_path, {"packages": [source]}, [])
     assert result.status == "fail"
-    assert len(result.reason) < 200
     assert "\n" not in result.reason
-    assert "-injected" not in result.reason
+    assert "\x1b" not in result.reason
+    assert ("\\n-injected" in result.reason) or ("\\x1b[31mred" in result.reason)
+
+
+def test_owned_identity_in_failure_is_capped(tmp_path: Path) -> None:
+    """A very long owned identity is capped in the failure text."""
+    long_name = "npm:@nredd/" + "x" * 500
+    for source in (long_name, long_name + "@1.0.0"):
+        result = check_owned_integrity(tmp_path, {"packages": [source]}, [])
+        assert result.status == "fail"
+        assert len(result.reason) < 200
+
+
+def test_owned_identity_in_install_failures_is_escaped(tmp_path: Path) -> None:
+    """Not-installed, version and integrity failures use the same capped, escaped label."""
+    name = "@nredd/\x1b[31mred"
+    # `model_construct` skips the snapshot schema, which would reject the control character.
+    evidence = [OwnedPackageEvidence.model_construct(package=f"{name}@1.0.0", integrity=INTEGRITY_A)]
+    settings = {"packages": [f"npm:{name}@1.0.0"]}
+    lock = _lockfile(tmp_path)
+    for packages in (
+        {},
+        {f"node_modules/{name}": {"version": "9.9.9", "integrity": INTEGRITY_A}},
+        {f"node_modules/{name}": {"version": "1.0.0", "integrity": INTEGRITY_B}},
+    ):
+        write_json(lock, {"packages": packages})
+        result = check_owned_integrity(tmp_path, settings, evidence)
+        assert result.status == "fail"
+        assert "\x1b" not in result.reason
+        assert "\\x1b[31mred" in result.reason
+
+
+@pytest.mark.parametrize("extra", OWNED_SPELLINGS)
+def test_owned_entry_shape_fails_without_a_pin(tmp_path: Path, extra: Any) -> None:
+    """The exact-pin shape check needs no snapshot, so it fails closed even when `--pin` is absent."""
+    agent, _pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "settings.json", {"packages": [extra]})
+    for strict in (False, True):
+        results = {item.name: item for item in run_doctor(agent, schema_path=schema, env=env, strict=strict)}
+        assert results["owned-integrity"].status == "fail"
+        assert "not pinned to an exact snapshot version" in results["owned-integrity"].reason
+
+    # Well-formed owned pins without a snapshot still only skip.
+    write_json(agent / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
+    assert _statuses(run_doctor(agent, schema_path=schema, env=env))["owned-integrity"] == "skip"
 
 
 def test_non_owned_lookalike_is_ignored(tmp_path: Path) -> None:
