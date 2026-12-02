@@ -61,13 +61,30 @@ def test_stack_shape_snapshot_contract(tmp_path: Path) -> None:
         write_json(agent / "settings.json", {"packages": packages})
         assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
     write_json(agent / "settings.json", settings)
-    for value in (False, [], ["pi-preset", "pi-preset"]):
+    for value in (
+        False,
+        [],
+        ["pi-preset", "pi-preset"],
+        ["@nredd/pi-preset"],
+        ["PI-PRESET"],
+        ["npm:@nredd/pi-preset@1.0.0"],
+        "pi-preset",
+    ):
         write_json(agent / "subagents.json", {"packageAgents": value})
         assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
     for value in (True, ["other"], ["pi-preset", "other"], [{}]):
         write_json(agent / "subagents.json", {"packageAgents": value})
         assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
     assert _statuses(run_doctor(agent))["stack-shape"] == "skip"
+    write_json(agent / "subagents.json", {"packageAgents": ["pi-preset"]})
+    manifest = write_json(
+        agent / "enterprise.local.json", {"version": 1, "subagents": {"packageAgents": True}}
+    )
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env, overlay_path=manifest))["stack-shape"] == "fail"
+    write_json(manifest, {"version": 1, "subagents": {"packageAgents": False}})
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env, overlay_path=manifest))["stack-shape"] == "pass"
 
 
 def test_stack_shape_unfiltered_and_failures(tmp_path: Path) -> None:

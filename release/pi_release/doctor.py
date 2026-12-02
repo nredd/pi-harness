@@ -855,7 +855,10 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
 
 
 def check_stack_shape(
-    agent_dir: Path, settings: Mapping[str, Any], snapshot: StackSnapshot | None
+    agent_dir: Path,
+    settings: Mapping[str, Any],
+    snapshot: StackSnapshot | None,
+    overlay_path: Path | None = None,
 ) -> CheckResult:
     """Compare filtered installed declarations with the verified snapshot."""
     if snapshot is None:
@@ -878,19 +881,25 @@ def check_stack_shape(
                 f"filtered source {_label(identity)} differs from snapshot",
             )
         if package_agents_policy(stack):
-            path = agent_dir / "subagents.json"
-            subagents = _read_json_object(path, "subagents.json") if path.is_file() else {}
+            fixed_manifest = agent_dir / enterprise_local.MANIFEST_NAME
+            effective_overlay = overlay_path
+            if effective_overlay is None and os.path.lexists(fixed_manifest):
+                effective_overlay = fixed_manifest
+            _, subagents = _effective_subagents(agent_dir, effective_overlay)
             value = subagents.get("packageAgents", True)
-            preset_names = {
-                source_identity(source_string(entry)).removeprefix(f"{NPM_SCHEME}{OWNED_NPM_SCOPE}")
-                for entry in stack.sources
-                if source_identity(source_string(entry)) == f"{NPM_SCHEME}{OWNED_NPM_SCOPE}pi-preset"
-            }
+            preset_names: set[str] = set()
+            for entry in stack.sources:
+                source = source_string(entry)
+                identity = source_identity(source)
+                if identity == f"{NPM_SCHEME}{OWNED_NPM_SCOPE}pi-preset":
+                    full_name = identity.removeprefix(NPM_SCHEME)
+                    preset_names |= {source.lower(), full_name.lower(), full_name.rsplit("/", 1)[-1].lower()}
+            values = [value] if isinstance(value, str) else value
             _require(
                 value is False
                 or (
-                    isinstance(value, list)
-                    and all(isinstance(item, str) and item in preset_names for item in value)
+                    isinstance(values, list)
+                    and all(isinstance(item, str) and item.strip().lower() in preset_names for item in values)
                 ),
                 "`packageAgents` must be false or allow only the snapshot preset",
             )
@@ -904,10 +913,7 @@ def check_retired_sources(settings: Mapping[str, Any]) -> CheckResult:
     packages = settings.get("packages", [])
     if not isinstance(packages, list):
         return CheckResult("retired-sources", "fail", "`packages` must be an array")
-    retired = set(RETIRED_SOURCE_IDENTITIES) | {
-        # Core transcript rendering replaced the third-party renderer.
-        "npm:@vanillagreen/pi-tool-renderer"
-    }
+    retired = RETIRED_SOURCE_IDENTITIES
     for entry in packages:
         source = entry_source(entry)
         if source is not None and (
@@ -963,7 +969,7 @@ def run_doctor(
 
     results.extend(
         [
-            check_stack_shape(agent_dir, settings, snapshot),
+            check_stack_shape(agent_dir, settings, snapshot, overlay_path),
             check_retired_sources(settings),
             check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
