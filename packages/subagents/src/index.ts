@@ -2969,6 +2969,10 @@ Terse command-style prompts produce shallow, generic work.
 							`Use steer_subagent to send it a message mid-run, or get_subagent_result to wait for it.`,
 					);
 				}
+				// First of three resume checks, each answering a different caller before the next layer can
+				// act: this one returns the refusal as the tool result with nothing touched, `startBackgroundResume`
+				// guards record mutation for the `@handle` and mention callers, and `resumeAgent` is the last-resort
+				// check for every other `manager.resume` caller (nested, RPC).
 				const resumeToolRefusal = validateResumeTools({
 					type: existing.type,
 					agentConfig: getAgentConfig(existing.type),

@@ -668,7 +668,7 @@ When the effective built-in set lacks `bash` (including `disallowed_tools: bash`
 
 `required_tools` (an optional list of tool names on `Agent`, top-level or nested, and `requiredTools` on RPC spawns) refuses a spawn or resume before the child starts work if any named tool is unavailable to that child. It is strictly a precondition check and never grants tools.
 
-- Refused up front, before a worktree, queue slot or session exists: a built-in the agent's `tools:`/`disallowed_tools:` leave out, a workflow tool (`SubagentWorkflow`, `Workflow`, `workflow`), an orchestration tool the agent cannot receive (`Agent` and its siblings need `allowed_subagents`; `list_agents` needs BOTH `tools: list_agents` and `allowed_subagents`), and any non-built-in tool when extensions are off (`isolated` or `extensions: false`).
+- Refused up front, before any session exists (and before a worktree or queue slot, except the depth-dependent nesting case below, which the runner decides once the cap is known): a built-in the agent's `tools:`/`disallowed_tools:` leave out, a workflow tool (`SubagentWorkflow`, `Workflow`, `workflow`), an orchestration tool the agent cannot receive (`Agent` and its siblings need `allowed_subagents` and nesting to be possible for this child: not at the depth cap, `maxSubagentDepth` above 1 and at least one enabled allowed type; `list_agents` needs BOTH `tools: list_agents` and `allowed_subagents`), and any non-built-in tool when extensions are off (`isolated` or `extensions: false`).
 - Extension tools are checked on the bound session, after `session_start` and before the first prompt, against the live `ext:` scope. **Contract: a required extension tool must be registered by the end of `session_start`.** A tool that registers later (e.g. in `before_agent_start`, or after a `session_start` connect the extension does not await) is refused even if the child would have had it by its first turn. The refused session gets the normal `session_shutdown` and disposal, so nothing armed in `session_start` outlives it.
 - A resume checks the live session's registered tools and the definition's `tools:` the same way; a typo'd `tools:` entry refuses both, including an `@handle` resume (answered as a `Could not resume` notice).
 - Cannot be combined with `schedule`, and a quota-blocked background spawn that sets it fails instead of parking (a parked job cannot carry it).
@@ -1500,6 +1500,7 @@ src/
   # Execution
   agent-runner.ts     # Session creation, execution, graceful max_turns, steer/resume
   required-tools.ts   # `required_tools` pre-flight and post-bind checks, unknown built-in refusal
+  memory-tools.ts     # Memory tool-name expansion shared by the runner and the required-tools checks
   required-tools-input.ts # Shape check for a caller-supplied `required_tools` value (no host SDK imports)
   child-shutdown.ts   # session_shutdown emit + dispose shared by eviction and refused spawns
   agent-manager.ts    # Agent lifecycle, concurrency queue, completion notifications

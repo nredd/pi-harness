@@ -841,6 +841,7 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/launch/activity.ts",
         "src/launch/request.ts",
         "src/launch/top-level.ts",
+        "src/memory-tools.ts",
         "src/memory.ts",
         "src/mention-clone.ts",
         "src/mention.ts",

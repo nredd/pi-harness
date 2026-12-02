@@ -222,19 +222,17 @@ describe("top-level Agent tool required_tools wiring (#1453)", () => {
 			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
 		});
 
-		const result = await reopenEvicted(
-			ctx(),
-			{
-				id: "evicted-1",
-				type: "Explore",
-				handle: "explore-1",
-				description: "old explore",
-				sessionFile,
-				completedAt: Date.now() - 10_000,
-			},
-			"reopen needing bash",
-			{ requiredTools: ["bash"] },
-		);
+		const entry = {
+			id: "evicted-1",
+			type: "Explore",
+			handle: "explore-1",
+			description: "old explore",
+			sessionFile,
+			completedAt: Date.now() - 10_000,
+		};
+		manager.rememberTombstone(entry);
+		expect(manager.tombstoneById("evicted-1")).toBeDefined();
+		const result = await reopenEvicted(ctx(), entry, "reopen needing bash", { requiredTools: ["bash"] });
 		expect(result).toEqual({
 			ok: false,
 			failure: {
@@ -243,6 +241,7 @@ describe("top-level Agent tool required_tools wiring (#1453)", () => {
 			},
 		});
 		expect(runAgent).not.toHaveBeenCalled();
+		expect(manager.tombstoneById("evicted-1")).toBeDefined();
 		manager.dispose();
 	});
 });
@@ -352,7 +351,7 @@ describe("top-level launch requiredTools enforcement (#1453)", () => {
 
 		await expect(
 			startBackgroundResume(ctx(), record, "next", { outputTranscript: false, requiredTools: ["bash"] }),
-		).rejects.toThrow('Refused to start agent "Explore": missing required tool "bash".');
+		).rejects.toThrow('Refused to resume agent "Explore": missing required tool "bash".');
 		expect(manager.getRecord(id)?.status).toBe("completed");
 		expect(resumeAgent).not.toHaveBeenCalled();
 		manager.dispose();

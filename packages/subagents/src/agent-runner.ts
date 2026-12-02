@@ -23,7 +23,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
-import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType, withMemoryTools } from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
@@ -32,6 +32,7 @@ import { detectEnv } from "./env.ts";
 import { normalizeHomePath, resolveAgentDir } from "./home-paths.ts";
 import { resolveTurnCap } from "./invocation-config.ts";
 import { buildMemoryBlock, buildReadOnlyMemoryBlock } from "./memory.ts";
+import { withMemoryTools } from "./memory-tools.ts";
 import type { ModelCallEvent } from "./model-call.ts";
 import type { ModelFallback } from "./model-resolver.ts";
 import type { ModelSelection } from "./model-selection.ts";
@@ -1151,6 +1152,19 @@ async function runClaimedAgent(
 	const agentAvailable = nestingPossible && !agentConfig?.disallowedTools?.includes("Agent");
 	if (agentConfig?.allowedSubagents && !agentAvailable) extras.nestingDisabled = true;
 
+	// Now that the depth cap and the allowlist are resolved, refuse a required `Agent` (or sibling)
+	// this child will not receive BEFORE any session exists, so no extension has started.
+	const nestingToolRefusal = validateStaticChildTools({
+		type,
+		agentConfig,
+		fallbackConfig: config,
+		isolated: options.isolated,
+		requiredTools: options.requiredTools,
+		hasStructuredOutput: options.structuredOutput !== undefined,
+		nestingPossible,
+	});
+	if (nestingToolRefusal !== undefined) throw new Error(nestingToolRefusal);
+
 	// Build system prompt from agent config
 	let systemPrompt: string;
 	if (agentConfig) {
@@ -1706,6 +1720,7 @@ export async function resumeAgent(
 		type: SubagentType;
 	},
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
+	// The choke point: every resume reaches here, so callers that skipped an earlier check are still refused.
 	const resumeToolRefusal = validateResumeTools({
 		type: options.type,
 		agentConfig: getAgentConfig(options.type),

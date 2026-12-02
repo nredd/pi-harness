@@ -305,6 +305,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 		prompt: string,
 		opts: { outputTranscript: boolean; maxTurns?: number; toolCallId?: string; requiredTools?: string[] },
 	): Promise<AgentRecord | undefined> {
+		// Before any record state changes (see the Agent tool and `resumeAgent` for the other two layers).
 		const resumeToolRefusal = validateResumeTools({
 			type: existing.type,
 			agentConfig: getAgentConfig(existing.type),

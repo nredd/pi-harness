@@ -364,6 +364,51 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 		);
 	});
 
+	it("omits the late-registration hint for orchestration tools and for casing typos of built-ins", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "read" }] as any),
+			getActiveToolNames: vi.fn(() => ["read"]),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["Agent", "list_agents"] })).toBe(
+			'Refused to start agent "worker": missing required tools "Agent", "list_agents".',
+		);
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["Bash"] })).toBe(
+			'Refused to start agent "worker": missing required tool "Bash".',
+		);
+		// A genuine unknown name next to them still gets the hint.
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["Bash", "mcp_search"] })).toMatch(
+			/registered by the end of session_start\.$/,
+		);
+	});
+
+	it("words a refused resume as a resume", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "read" }] as any),
+			getActiveToolNames: vi.fn(() => ["read"]),
+		};
+		expect(validateResumeTools({ type: "worker", agentConfig: undefined, session, requiredTools: ["bash"] })).toBe(
+			'Refused to resume agent "worker": missing required tool "bash".',
+		);
+		expect(
+			validateResumeTools({
+				type: "broken",
+				agentConfig: makeConfig({ builtinToolNames: ["nonexistent"] }),
+				session,
+			}),
+		).toBe('Refused to resume agent "broken": tool "nonexistent" in its definition is not a known built-in.');
+		expect(formatMissingRequiredToolsError("w", ["bash"], "resume")).toBe(
+			'Refused to resume agent "w": missing required tool "bash".',
+		);
+	});
+
+	it("refuses delegation tools when the runtime reports nesting unavailable", () => {
+		const config = makeConfig({ allowedSubagents: "all", extensions: false });
+		expect(validateStaticChildTools({ type: "p", agentConfig: config, requiredTools: ["Agent"] })).toBeUndefined();
+		expect(
+			validateStaticChildTools({ type: "p", agentConfig: config, requiredTools: ["Agent"], nestingPossible: false }),
+		).toBe('Refused to start agent "p": missing required tool "Agent".');
+	});
+
 	it("validateResumeTools refuses unknown built-ins in definition and missing required tools on session", () => {
 		const session = {
 			getAllTools: vi.fn(() => [{ name: "read" }] as any),
@@ -375,7 +420,7 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 				agentConfig: makeConfig({ builtinToolNames: ["read", "nonexistent"] }),
 				session,
 			}),
-		).toBe('Refused to start agent "broken": tool "nonexistent" in its definition is not a known built-in.');
+		).toBe('Refused to resume agent "broken": tool "nonexistent" in its definition is not a known built-in.');
 
 		expect(
 			validateResumeTools({
@@ -384,7 +429,7 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 				session,
 				requiredTools: ["bash"],
 			}),
-		).toBe('Refused to start agent "Explore": missing required tool "bash".');
+		).toBe('Refused to resume agent "Explore": missing required tool "bash".');
 
 		expect(
 			validateResumeTools({

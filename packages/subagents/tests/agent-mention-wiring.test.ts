@@ -229,7 +229,7 @@ describe("messaging a finished agent", () => {
 		expect(result).toEqual({ action: "handled" });
 		expect(resumeAgent).not.toHaveBeenCalled();
 		expect(uiCtx.ui.notify).toHaveBeenCalledWith(
-			expect.stringContaining('Could not resume @scout: Refused to start agent "scout"'),
+			expect.stringContaining('Could not resume @scout: Refused to resume agent "scout"'),
 			"warning",
 		);
 	});

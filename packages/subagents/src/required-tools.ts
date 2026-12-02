@@ -10,7 +10,8 @@
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { LIST_AGENTS } from "./agent-roster.ts";
-import { BUILTIN_TOOL_NAMES, withMemoryTools } from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
+import { withMemoryTools } from "./memory-tools.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
 import type { AgentConfig } from "./types.ts";
@@ -61,18 +62,29 @@ export function findUnknownBuiltinTools(config: Pick<AgentConfig, "builtinToolNa
 	return unknown;
 }
 
-export function formatUnknownBuiltinToolsError(type: string, unknown: readonly string[]): string {
+/** What the refused launch was: a fresh `start` or a `resume` of a live session. */
+export type RefusalVerb = "start" | "resume";
+
+export function formatUnknownBuiltinToolsError(
+	type: string,
+	unknown: readonly string[],
+	verb: RefusalVerb = "start",
+): string {
 	const list = unknown.map((name) => `"${name}"`).join(", ");
 	return unknown.length === 1
-		? `Refused to start agent "${type}": tool ${list} in its definition is not a known built-in.`
-		: `Refused to start agent "${type}": tools ${list} in its definition are not known built-ins.`;
+		? `Refused to ${verb} agent "${type}": tool ${list} in its definition is not a known built-in.`
+		: `Refused to ${verb} agent "${type}": tools ${list} in its definition are not known built-ins.`;
 }
 
-export function formatMissingRequiredToolsError(type: string, missing: readonly string[]): string {
+export function formatMissingRequiredToolsError(
+	type: string,
+	missing: readonly string[],
+	verb: RefusalVerb = "start",
+): string {
 	const list = missing.map((name) => `"${name}"`).join(", ");
 	return missing.length === 1
-		? `Refused to start agent "${type}": missing required tool ${list}.`
-		: `Refused to start agent "${type}": missing required tools ${list}.`;
+		? `Refused to ${verb} agent "${type}": missing required tool ${list}.`
+		: `Refused to ${verb} agent "${type}": missing required tools ${list}.`;
 }
 
 /**
@@ -84,7 +96,8 @@ export function formatMissingRequiredToolsError(type: string, missing: readonly 
  *   - a required tool is on `disallowedTools` (except `StructuredOutput` when a schema is active);
  *   - a required built-in tool is absent from the agent's effective built-in set (including memory additions);
  *   - a required orchestration tool cannot be injected for this agent (`list_agents` needs both the
- *     `tools: list_agents` entry and `allowed_subagents`);
+ *     `tools: list_agents` entry and `allowed_subagents`; `Agent` and its siblings also need nesting to
+ *     be possible at this depth, which the runner passes as `nestingPossible`);
  *   - `extensions` are off (`isolated` or `extensions: false`) and a required tool is non-built-in.
  *
  * When extensions load, non-built-in required tools are deferred to {@link validateSessionRequiredTools}
@@ -97,6 +110,11 @@ export function validateStaticChildTools(input: {
 	isolated?: boolean;
 	requiredTools?: readonly string[];
 	hasStructuredOutput?: boolean;
+	/**
+	 * Whether the runtime will inject the nested delegation tools (`Agent` and siblings). The runner
+	 * knows after the depth cap and `hasNestableTypes`; callers that cannot know leave it unset.
+	 */
+	nestingPossible?: boolean;
 }): string | undefined {
 	const unknown = findUnknownBuiltinTools(input.agentConfig);
 	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown);
@@ -123,7 +141,7 @@ export function validateStaticChildTools(input: {
 			input.agentConfig?.allowedSubagents !== undefined &&
 			input.agentConfig.builtinToolNames?.includes(LIST_AGENTS) === true;
 		if (wantsRoster && !disallowed.has(LIST_AGENTS)) possibleInjected.add(LIST_AGENTS);
-		if (input.agentConfig?.allowedSubagents !== undefined) {
+		if (input.agentConfig?.allowedSubagents !== undefined && input.nestingPossible !== false) {
 			for (const name of NESTED_DELEGATION_TOOL_NAMES) {
 				if (!disallowed.has(name)) possibleInjected.add(name);
 			}
@@ -170,6 +188,7 @@ export function validateSessionRequiredTools(input: {
 	type: string;
 	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
 	requiredTools?: readonly string[];
+	verb?: RefusalVerb;
 }): string | undefined {
 	const required = normalizeRequiredTools(input.requiredTools);
 	if (!required) return undefined;
@@ -187,10 +206,17 @@ export function validateSessionRequiredTools(input: {
 	);
 	if (missing.length === 0) return undefined;
 	const knownBuiltins = new Set<string>(BUILTIN_TOOL_NAMES);
-	const message = formatMissingRequiredToolsError(input.type, missing);
-	// Only a tool that simply is not registered (yet) can be a late registrant.
+	const message = formatMissingRequiredToolsError(input.type, missing, input.verb);
+	// Only an extension tool that simply is not registered (yet) can be a late registrant: never a
+	// built-in (even a casing typo like "Bash"), a workflow tool or one of our own orchestration tools.
+	const builtinsLower = new Set([...knownBuiltins].map((name) => name.toLowerCase()));
 	const mayBeLate = missing.some(
-		(name) => !registered.has(name) && !knownBuiltins.has(name) && !BLOCKED_WORKFLOW_TOOL_NAMES.has(name),
+		(name) =>
+			!registered.has(name) &&
+			!knownBuiltins.has(name) &&
+			!builtinsLower.has(name.toLowerCase()) &&
+			!BLOCKED_WORKFLOW_TOOL_NAMES.has(name) &&
+			!EXCLUDED_ORCHESTRATION_TOOL_NAMES.has(name),
 	);
 	return mayBeLate ? `${message} ${LATE_REGISTRATION_HINT}` : message;
 }
@@ -203,6 +229,6 @@ export function validateResumeTools(input: {
 	requiredTools?: readonly string[];
 }): string | undefined {
 	const unknown = findUnknownBuiltinTools(input.agentConfig);
-	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown);
-	return validateSessionRequiredTools(input);
+	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown, "resume");
+	return validateSessionRequiredTools({ ...input, verb: "resume" });
 }
