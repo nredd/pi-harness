@@ -448,6 +448,7 @@ export class UsageService {
 				options.signal?.aborted ? "Usage request was cancelled." : "Usage request timed out.",
 			);
 		}
+		if (!refresh.newer && snapshot === refresh.snapshot) return this.observed(snapshot);
 		const selected = select();
 		if (selected) return this.observed(selected);
 		if (snapshot.status === "available" && isFreshReading(snapshot, this.transport.now()) && !eligible(snapshot))

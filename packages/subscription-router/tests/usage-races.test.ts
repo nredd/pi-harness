@@ -61,6 +61,16 @@ async function overlappingRollback<T>(
 }
 
 describe("usage read ownership", () => {
+	it("returns its own unsuperseded fresh read below a timestamp floor", async () => {
+		const service = new UsageService({
+			now: () => T0,
+			getAccessToken: async () => "synthetic",
+			fetch: async () => body(10),
+		});
+		expect((await service.get(ctx, "anthropic", { fresh: true, notBefore: T0 + 1000 })).windows[0]?.usedPercent).toBe(
+			10,
+		);
+	});
 	it("returns an error when both superseded and successor reads fail", async () => {
 		const pending: ((response: Response) => void)[] = [];
 		const service = new UsageService({
