@@ -686,7 +686,7 @@ When the effective built-in set lacks `bash` (including `disallowed_tools: bash`
 - A resume checks the live session's registered tools and the definition's `tools:` the same way; a typo'd `tools:` entry refuses both, including an `@handle` resume (answered as a `Could not resume` notice).
 - Cannot be combined with `schedule`, and a quota-blocked background spawn that sets it fails instead of parking (a parked job cannot carry it).
 - A `deferred` or `codemode`-exposed tool must already be active or have an active `codemode` or `tool_search` bridge in scope. `model-only` tools are directly callable.
-- Known exception ([#1535](https://github.com/nredd/pi-harness/issues/1535)): the Plan gate is not consulted. Under `pi-plan-mode`, `required_tools: ["edit"]` passes both checks and every `edit` call is then refused at call time.
+- Under `pi-plan-mode`, a required tool the run's Plan gate refuses on every call (e.g. `edit`) is refused at spawn and at resume, judged by the gate that run will get: a resume after the parent left Plan is not held to the last run's gate. `bash`, `powershell` and `ssh_exec` pass, since Plan judges them per command, and each call stays gated.
 - Workflow `agent()` calls cannot declare required tools: that is out of scope here and left as a follow-up. Agent-definition checks (unknown `tools:` built-ins) still apply to workflow children.
 
 The last two rows are separate because zero built-ins is not zero tools: `tools: none` alongside `extensions:` still surfaces every extension tool, so calling it `none` would understate what the agent can do. Without the `+ extension tools` flag, a custom agent configured to search the web through an extension would read as web-less.

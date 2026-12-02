@@ -45,9 +45,10 @@ import {
 	NESTED_WORKFLOW_NO_AGENT_ERROR,
 	type NestedAgentManager,
 } from "./nested-tools.ts";
-import { type PlanGate, planGateReason } from "./plan-mode-children.ts";
+import { type PlanGate, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { buildAgentPrompt, type PromptExtras } from "./prompts.ts";
 import {
+	registerSessionPlanScope,
 	registerSessionToolScope,
 	validateResumeTools,
 	validateSessionRequiredTools,
@@ -1623,10 +1624,15 @@ async function runClaimedAgent(
 	// Verify caller-declared required tools against the actual bound session
 	// (including extension-registered tools and live scope narrowing) before
 	// announcing the session or sending the first prompt.
+	// Plan (#437) exempts the tools this extension injects; computed here so the required-tools
+	// check judges a tool exactly as the call-time hook below will.
+	const planExemptToolNames = new Set([...readmitToolNames].filter((name) => name !== LIST_AGENTS));
+	registerSessionPlanScope(session, { cwd: effectiveCwd, exempt: planExemptToolNames });
 	const sessionToolRefusal = validateSessionRequiredTools({
 		type,
 		session,
 		requiredTools: options.requiredTools,
+		planPolicy: options.planGate?.policy,
 	});
 	if (sessionToolRefusal !== undefined) {
 		// Same teardown as eviction: `bindExtensions` already fired `session_start`, so the
@@ -1638,8 +1644,7 @@ async function runClaimedAgent(
 	// Plan mode (#437): outermost, so a call Plan refuses reaches no other hook.
 	// Read per call, because the manager decides the gate per run (spawn, resume).
 	const planGate = options.planGate;
-	// Discovery is never exempt from Plan, even though it is read-only and re-admitted.
-	const planExemptToolNames = new Set([...readmitToolNames].filter((name) => name !== LIST_AGENTS));
+	// Discovery is never exempt from Plan, even though it is read-only and re-admitted (see above).
 	if (planGate) {
 		const planReason = (toolName: string, input: unknown, cwd: string) =>
 			planGateReason(planGate, { toolName, input, cwd }, () => session.getAllTools(), planExemptToolNames);
@@ -1773,6 +1778,8 @@ export async function resumeAgent(
 	> & {
 		/** The agent's type, for its own `max_turns`. */
 		type: SubagentType;
+		/** The Plan policy the manager decided for this run; required tools it blocks are refused. */
+		planPolicy?: PlanToolPolicy;
 	},
 ): Promise<{ text: string; failure?: string } & Pick<RunResult, "aborted" | "steered">> {
 	// The choke point: every resume reaches here, so callers that skipped an earlier check are still refused.
@@ -1781,6 +1788,7 @@ export async function resumeAgent(
 		agentConfig: getAgentConfig(options.type),
 		session,
 		requiredTools: options.requiredTools,
+		planPolicy: options.planPolicy,
 	});
 	if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 	// A persisted session is written only under its writer claim (#1247), held for this run.

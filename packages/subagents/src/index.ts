@@ -3010,6 +3010,7 @@ Terse command-style prompts produce shallow, generic work.
 					agentConfig: getAgentConfig(existing.type),
 					session: existing.session,
 					requiredTools,
+					planPolicy: manager.resumePlanPolicy(existing),
 				});
 				if (resumeToolRefusal !== undefined) return errorResult(`${continued}${resumeToolRefusal}`);
 

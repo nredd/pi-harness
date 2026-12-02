@@ -1,9 +1,10 @@
 /**
  * required-tools.ts — Pre-flight and post-bind tool-availability checks for child spawns and resumes.
  *
- * Keeps two failure modes from starting a child that cannot do its job:
+ * Keeps three failure modes from starting a child that cannot do its job:
  *   1. An agent definition whose `tools:` frontmatter names an unknown built-in.
  *   2. A dispatcher's `required_tools` list naming any tool the child will not have.
+ *   3. A required tool the run's Plan gate refuses on every call (#1535).
  *
  * Strictly a precondition check — never grants tools to a restricted agent.
  */
@@ -12,6 +13,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
 import { withMemoryTools } from "./memory-tools.ts";
+import { PLAN_INPUT_GATED_TOOL_NAMES, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
 import type { AgentConfig } from "./types.ts";
@@ -31,6 +33,19 @@ const sessionScopeCheckers = new WeakMap<AgentSession, () => Set<string>>();
 
 export function registerSessionToolScope(session: AgentSession, inScope: () => Set<string>): void {
 	sessionScopeCheckers.set(session, inScope);
+}
+
+/** How the child's Plan hook judges a call: its working directory and the tools Plan never gates. */
+export interface SessionPlanScope {
+	cwd: string;
+	exempt: ReadonlySet<string>;
+}
+
+/** Plan hook inputs registered by the runner, read when a required tool is checked against a Plan policy. */
+const sessionPlanScopes = new WeakMap<AgentSession, SessionPlanScope>();
+
+export function registerSessionPlanScope(session: AgentSession, scope: SessionPlanScope): void {
+	sessionPlanScopes.set(session, scope);
 }
 
 /** Trim, drop blanks, and deduplicate while preserving caller order. Throws on a malformed shape. */
@@ -85,6 +100,16 @@ export function formatMissingRequiredToolsError(
 	return missing.length === 1
 		? `Refused to ${verb} agent "${type}": missing required tool ${list}.`
 		: `Refused to ${verb} agent "${type}": missing required tools ${list}.`;
+}
+
+export function formatPlanBlockedRequiredToolsError(
+	type: string,
+	blocked: readonly string[],
+	verb: RefusalVerb = "start",
+): string {
+	const list = blocked.map((name) => `"${name}"`).join(", ");
+	const what = blocked.length === 1 ? `required tool ${list}` : `required tools ${list}`;
+	return `Refused to ${verb} agent "${type}": Plan mode blocks ${what} on every call. Drop it from required_tools or leave Plan mode (/plan exit) first.`;
 }
 
 /**
@@ -179,7 +204,11 @@ export function validateStaticChildTools(input: {
  * Verify every required tool against a bound session (post-bind spawn or live resume).
  *
  * A tool counts as available iff it is registered on the session, allowed by the
- * session's live extension scope (when installed), and not blocked in subagents.
+ * session's live extension scope (when installed), and not blocked in subagents. A
+ * `deferred` or `codemode`-exposed tool must also be active, or have an active
+ * `codemode`/`tool_search` bridge in scope. With a `planPolicy` (the run's Plan gate), a
+ * tool the policy refuses on an empty call is refused too; shell tools are judged per
+ * command, so they pass here and stay gated on every call.
  * For a spawn this runs after `bindExtensions` and before the first prompt, so an extension
  * tool must be registered by the end of `session_start`; one that registers later (e.g. in
  * `before_agent_start`) is refused.
@@ -189,6 +218,8 @@ export function validateSessionRequiredTools(input: {
 	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
 	requiredTools?: readonly string[];
 	verb?: RefusalVerb;
+	/** The Plan policy this run will be under; unset when it is not planning. */
+	planPolicy?: PlanToolPolicy;
 }): string | undefined {
 	const required = normalizeRequiredTools(input.requiredTools);
 	if (!required) return undefined;
@@ -211,7 +242,7 @@ export function validateSessionRequiredTools(input: {
 			!inScope(name) ||
 			(deferred.has(name) && !active.has(name) && !bridgeAvailable),
 	);
-	if (missing.length === 0) return undefined;
+	if (missing.length === 0) return planBlockedRefusal(input, required, tools);
 	const knownBuiltins = new Set<string>(BUILTIN_TOOL_NAMES);
 	const message = formatMissingRequiredToolsError(input.type, missing, input.verb);
 	// Only an extension tool that simply is not registered (yet) can be a late registrant: never a
@@ -228,12 +259,37 @@ export function validateSessionRequiredTools(input: {
 	return mayBeLate ? `${message} ${LATE_REGISTRATION_HINT}` : message;
 }
 
+/** Required tools the run's Plan gate refuses whatever the input, as a refusal message. */
+function planBlockedRefusal(
+	input: {
+		type: string;
+		session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
+		verb?: RefusalVerb;
+		planPolicy?: PlanToolPolicy;
+	},
+	required: readonly string[],
+	tools: ReturnType<AgentSession["getAllTools"]>,
+): string | undefined {
+	if (!input.planPolicy) return undefined;
+	const scope = sessionPlanScopes.get(input.session as AgentSession);
+	const gate = { policy: input.planPolicy };
+	const exempt = scope?.exempt ?? new Set<string>();
+	const blocked = required.filter(
+		(toolName) =>
+			!PLAN_INPUT_GATED_TOOL_NAMES.has(toolName) &&
+			planGateReason(gate, { toolName, input: {}, cwd: scope?.cwd ?? "" }, () => tools, exempt) !== undefined,
+	);
+	return blocked.length > 0 ? formatPlanBlockedRequiredToolsError(input.type, blocked, input.verb) : undefined;
+}
+
 /** Validate a live resume before touching record state or prompting the session. */
 export function validateResumeTools(input: {
 	type: string;
 	agentConfig: AgentConfig | undefined;
 	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
 	requiredTools?: readonly string[];
+	/** The Plan policy the resumed run will be under; unset when it is not planning. */
+	planPolicy?: PlanToolPolicy;
 }): string | undefined {
 	const unknown = findUnknownBuiltinTools(input.agentConfig);
 	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown, "resume");

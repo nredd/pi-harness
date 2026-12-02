@@ -61,6 +61,12 @@ export interface PlanGate {
 	policy?: PlanToolPolicy;
 }
 
+/**
+ * Shell tools Plan judges per command (reviewed read-only commands run), so no single call
+ * shows whether the tool is usable at all. Mirrors the names `blockedShellCallReason` matches.
+ */
+export const PLAN_INPUT_GATED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "powershell", "ssh_exec"]);
+
 /** Tools a child keeps without asking: safe built-ins only. */
 const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
 

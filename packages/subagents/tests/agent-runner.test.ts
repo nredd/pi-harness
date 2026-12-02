@@ -3010,6 +3010,22 @@ describe("agent-runner requiredTools", () => {
 		expect(ok.text).toBe("OK");
 		expect(session.prompt).toHaveBeenCalledTimes(1);
 	});
+
+	it("resumeAgent refuses a required tool the run's Plan policy blocks, before prompting (#1535)", async () => {
+		const { session } = createSession("OK");
+		session.getAllTools.mockReturnValue([{ name: "read" }, { name: "edit" }]);
+		const planPolicy = ({ toolName }: { toolName: string }) => (toolName === "edit" ? "Plan blocks edit" : undefined);
+
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ builtinToolNames: ["read", "edit"] }));
+		await expect(
+			resumeAgent(session as any, "follow up", { type: "Explore", requiredTools: ["edit"], planPolicy }),
+		).rejects.toThrow('Refused to resume agent "Explore": Plan mode blocks required tool "edit" on every call.');
+		expect(session.prompt).not.toHaveBeenCalled();
+
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ builtinToolNames: ["read", "edit"] }));
+		await resumeAgent(session as any, "follow up", { type: "Explore", requiredTools: ["read"], planPolicy });
+		expect(session.prompt).toHaveBeenCalledTimes(1);
+	});
 });
 
 // ─── ext: tool selectors in `tools:` (opt-in flip) ──────────────────────
