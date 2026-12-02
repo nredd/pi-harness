@@ -20,10 +20,7 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
-`make check-scripts-python` skips native-lint integration tests locally with a named reason
-when isolated `shellcheck` or `pwsh` is missing. Run `make install-lint-tools` to install the
-pinned tools and exercise them. With `CI` or `GITHUB_ACTIONS` set, missing tools still fail;
-`make check-native-lint` always fails closed regardless of environment.
+See the [scripts gate](../scripts/README.md) for native-lint smoke test prerequisites.
 
 ## Stack settings contract
 
