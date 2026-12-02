@@ -142,14 +142,14 @@ describe("parkPlan", () => {
 
 	it("adds the restart grace to both the persisted reset and the relative wait", () => {
 		expect(parkPlan(block({ resetAt: 10_000, waitMs: 4_000 }), 0)).toEqual({
-			resetAt: 10_000 + QUOTA_RESTART_GRACE_MS,
+			startAt: 10_000 + QUOTA_RESTART_GRACE_MS,
 			waitMs: 4_000 + QUOTA_RESTART_GRACE_MS,
 		});
 	});
 
 	it("falls back to resetAt - now for a router without waitMs", () => {
 		expect(parkPlan(block({ resetAt: 10_000 }), 3_000)).toEqual({
-			resetAt: 10_000 + QUOTA_RESTART_GRACE_MS,
+			startAt: 10_000 + QUOTA_RESTART_GRACE_MS,
 			waitMs: 7_000 + QUOTA_RESTART_GRACE_MS,
 		});
 	});
@@ -727,6 +727,47 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 			local.stop();
 		});
 
+		it("re-admits an edited live park whose elapsed wait ran out under a monotonic jump", async () => {
+			const fake = new FakeClock();
+			let slept = 0;
+			const requests: unknown[] = [];
+			const local = new SubagentScheduler({
+				clock: {
+					now: fake.now,
+					monotonicNow: () => fake.monotonicNow() + slept,
+					setTimeout: (cb, ms) => fake.setTimeout(cb, ms),
+					setInterval: (cb, ms) => fake.setInterval(cb, ms),
+				},
+			});
+			const bus = routerBus((_model, req) => {
+				requests.push(req);
+				return { ok: true };
+			});
+			const c = {
+				cwd: "/tmp",
+				model: MODEL,
+				modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+				sessionManager: { getSessionId: () => "sess-1" },
+			} as any;
+			local.start({ events: bus.events } as any, c, manager, store);
+			const job = parkOn(local, fake, 5 * 60_000);
+			fake.advance(4 * 60_000);
+			slept = 2 * 60_000;
+			local.updateJob(job.id, { description: "renamed" });
+			fake.advance(PARKED_RESUME_DELAY_MS - 1);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(requests).toEqual([]);
+			fake.advance(1);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(requests).toEqual([expect.objectContaining({ refresh: true })]);
+			// The wall clock never moved, so the saved target (1m ahead) is still a floor for the revalidation.
+			expect(manager.spawn).not.toHaveBeenCalled();
+			fake.advance(60_000);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(manager.spawn).toHaveBeenCalledTimes(1);
+			local.stop();
+		});
+
 		it("falls back to the timer step on a clock without monotonicNow", async () => {
 			const fake = new FakeClock();
 			const local = startOn({
@@ -809,6 +850,60 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 		expect(scheduled.filter((e) => e.type === "error")).toEqual([]);
 		await vi.advanceTimersByTimeAsync(target - Date.now() + 1_000);
 		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a restored park with no resolvable model waiting for its saved target", async () => {
+		const target = savedPark("modelless", 3_600_000);
+		const bus = routerBus(() => ({ ok: true }));
+		const c = {
+			cwd: "/tmp",
+			model: undefined,
+			modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+			sessionManager: { getSessionId: () => "sess-1" },
+		} as any;
+		bus.events.on("subagents:scheduled", (e) => scheduled.push(e as { type: string; error?: string }));
+		scheduler.start({ events: bus.events } as any, c, manager, store);
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + 1_000);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		expect(scheduled.filter((e) => e.type === "error")).toEqual([]);
+		await vi.advanceTimersByTimeAsync(target - Date.now() + 1_000);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("re-admits, never errors, a quota park re-enabled after its saved target passed", async () => {
+		const bus = start(() => ({ ok: true }));
+		savedPark("expired", -60_000, { enabled: false });
+		scheduler.updateJob("expired", { enabled: true });
+		expect(scheduled.filter((e) => e.type === "error")).toEqual([]);
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS - 1);
+		expect(bus.requests).toEqual([]);
+		await vi.advanceTimersByTimeAsync(1);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+		expect(store.get("expired")?.lastStatus).not.toBe("error");
+	});
+
+	it("re-admits a re-enabled quota park whose carried wait ran out while it was disabled", async () => {
+		const bus = start(() => ({ ok: true }));
+		const job = scheduler.addJob(
+			{
+				name: "lapsed",
+				description: "lapsed",
+				schedule: new Date(Date.now() + 5 * 60_000).toISOString(),
+				subagent_type: "general-purpose",
+				prompt: "go",
+				quotaParked: true,
+			},
+			{ kind: "wait", waitMs: 5 * 60_000 },
+		);
+		await vi.advanceTimersByTimeAsync(60_000);
+		scheduler.updateJob(job.id, { enabled: false });
+		await vi.advanceTimersByTimeAsync(10 * 60_000);
+		scheduler.updateJob(job.id, { enabled: true });
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+		expect(scheduled.filter((e) => e.type === "error")).toEqual([]);
 	});
 
 	it("keeps a saved future tier park waiting for its target after restart, revalidating with refresh: true", async () => {

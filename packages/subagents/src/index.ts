@@ -3060,7 +3060,7 @@ Terse command-style prompts produce shallow, generic work.
 					{
 						name: `${params.description} (quota ${nanoid(4)})`,
 						description: params.description as string,
-						schedule: new Date(plan.resetAt).toISOString(),
+						schedule: new Date(plan.startAt).toISOString(),
 						subagent_type: requestedType,
 						prompt: params.prompt as string,
 						// Keep the request, not today's configured/parent pick. Fire-time

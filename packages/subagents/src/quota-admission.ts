@@ -6,9 +6,12 @@
  * emit `router:rpc:admit` `{ requestId, model, refresh? }`, reply on
  * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted physical model; `waitMs` carries the relative wait budget).
  *
- * Admission fails open. No router installed, a slow router, a malformed reply
- * or a router error all admit the dispatch: quota is advisory here, and the
- * router still routes (or fails) each request inside the child.
+ * Admission fails open for FRESH dispatches. No router installed, a slow router,
+ * a malformed reply or a router error all admit the dispatch: quota is advisory
+ * here, and the router still routes (or fails) each request inside the child.
+ * The restart revalidation of a persisted quota park deliberately does not: an
+ * admit (or no answer) there never starts the job while its saved target is
+ * still ahead; see `SubagentScheduler`.
  */
 
 import { nanoid } from "nanoid";
@@ -50,8 +53,8 @@ export interface QuotaBlock {
 
 /** When and how long a refused dispatch parks; both include `QUOTA_RESTART_GRACE_MS`. */
 export interface ParkPlan {
-	/** Epoch ms the parked job is scheduled to start at (the persisted one-shot timestamp). */
-	resetAt: number;
+	/** Epoch ms the parked job is scheduled to start at: the reset plus the restart grace (the persisted one-shot timestamp). */
+	startAt: number;
 	/** Relative wait in ms for arming a live timer against elapsed time, so a wall rollback cannot stretch it. */
 	waitMs: number;
 }
@@ -64,7 +67,7 @@ export function parkPlan(block: QuotaBlock, now: number): ParkPlan | undefined {
 	if (block.resetAt === undefined || block.wait === false) return undefined;
 	const waitMs = block.waitMs ?? block.resetAt - now;
 	if (waitMs <= 0) return undefined;
-	return { resetAt: block.resetAt + QUOTA_RESTART_GRACE_MS, waitMs: waitMs + QUOTA_RESTART_GRACE_MS };
+	return { startAt: block.resetAt + QUOTA_RESTART_GRACE_MS, waitMs: waitMs + QUOTA_RESTART_GRACE_MS };
 }
 
 /** `provider/id` for a model, the key the router expects. */
@@ -80,7 +83,10 @@ export interface AdmissionOptions {
 	refresh?: boolean;
 }
 
-/** Resolve to the block when the router refuses `model`, else undefined. */
+/**
+ * Resolve to the block when the router refuses `model`, else undefined. Undefined also covers
+ * "no signal" (fail-open): callers revalidating a persisted park must not treat it as proof of quota.
+ */
 export async function checkAdmission(
 	events: AdmissionEvents,
 	model: string,
