@@ -23,6 +23,7 @@ func runLookAssertions() throws {
     var trace: [String] = []
     let secure = AXUIElementCreateApplication(absentPid - 2)
     let ordinary = AXUIElementCreateApplication(absentPid - 3)
+    let secure2 = AXUIElementCreateApplication(absentPid - 5)
     let upper = CGRect(x: 110.25, y: 60.25, width: 30, height: 20)
     let lower = CGRect(x: 210.25, y: 105.25, width: 30, height: 20)
     var before: [AXUIElement: CGRect] = [:]
@@ -32,6 +33,7 @@ func runLookAssertions() throws {
     var changedTree = false
     var changedFrame = false
     var checkedOCR = false
+    var capturedBitmap = bitmap
     func look(_ request: [String: Any]) throws -> [String: Any] {
         var full = request
         full["cmd"] = "look"
@@ -40,7 +42,7 @@ func runLookAssertions() throws {
             return absentPid
         }, lookCapture: { id in
             trace.append("capture:\(id)")
-            return CapturedWindowImage(image: bitmap, windowId: id, frame: frame)
+            return CapturedWindowImage(image: capturedBitmap, windowId: id, frame: frame)
         }, lookProtectionWalk: { element, pid, id, _ in
             expect(CFEqual(element, root) && pid == absentPid && id == 42, "protection scans the full resolved window")
             let isAfter = trace.contains("capture:42")
@@ -182,24 +184,31 @@ func runLookAssertions() throws {
     try checkMask("stable field", upper, upper, upperMasked: true, lowerMasked: false)
     try checkMask("appears after capture", nil, lower, upperMasked: false, lowerMasked: true)
     try checkMask("disappears after capture", upper, nil, upperMasked: true, lowerMasked: false)
-    try checkMask("moves across capture", upper, lower, upperMasked: true, lowerMasked: true)
     try checkMask("no protected fields", nil, nil, upperMasked: false, lowerMasked: false)
     try checkMask("off-window field", upper.offsetBy(dx: 500, dy: 0), nil, upperMasked: false, lowerMasked: false)
 
     trace = []
     before = [secure: upper]
-    after = [secure: lower]
+    after = [secure2: lower]
     let ocr = try look(["windowId": 42, "windowRef": rootRef, "includeImage": false, "readText": "always"])
     expect(checkedOCR && trace == ["owner:42", "before", "capture:42", "after", "ocr"], "OCR-only uses the same protected capture")
     expect(ocr["image"] == nil && (ocr["readText"] as? [String: Any])?["executed"] as? Bool == true, "OCR-only emits no JPEG")
     before = [:]
     after = [:]
 
+    before = [:]
+    after = [:]
+    trace = []
+    let base = try look(visualRequest)
+    let baseId = base["lookId"] as? String ?? ""
+    expect(bridge.lookRecord(for: baseId)?.hasImage == true, "refusal test starts from a retained image look")
+
     func checkWithheld(_ code: String, trace expected: [String] = ["owner:42", "before", "capture:42", "after"]) throws {
         trace = []
         var request = visualRequest
         request["readText"] = "always"
-        request["baseLookId"] = "look_3"
+        request["baseLookId"] = baseId
+        expect(bridge.lookRecord(for: baseId)?.hasImage == true, "refusal base remains retained and image-bearing")
         let reply = try look(request)
         expect(trace == expected, "\(code): wrong capture ordering \(trace)")
         expect(reply["outline"] != nil && reply["image"] == nil, "\(code): semantic outline only")
@@ -207,6 +216,19 @@ func runLookAssertions() throws {
         expect((reply["readText"] as? [String: Any])?["executed"] as? Bool == false, "\(code): do not OCR unconfirmed pixels")
         expect(bridge.lookRecord(for: reply["lookId"] as? String ?? "")?.hasImage == false, "\(code): no coordinate image basis")
     }
+    before = [secure: upper]
+    after = [secure: lower]
+    try checkWithheld("protected_ax_identity_changed")
+    // A bright secret at a third position, outside both endpoint rects, must never reach JPEG or OCR.
+    guard let third = lookBitmap(width: 400, height: 200, secret: CGRect(x: 175, y: 85, width: 30, height: 20)) else {
+        expect(false, "third-position fixture builds")
+        return
+    }
+    capturedBitmap = third
+    try checkWithheld("protected_ax_identity_changed")
+    capturedBitmap = bitmap
+    before = [:]
+    after = [:]
     changedTree = true
     try checkWithheld("protected_ax_identity_changed")
     changedTree = false
@@ -225,7 +247,9 @@ func runLookAssertions() throws {
     func checkInvalidWalk(_ label: String, limit: Int = 2000, expired: Bool = false, children: [Int]?) {
         do {
             _ = try ProtectionWalk.read(root: 0, frame: frame, nodeLimit: limit, expired: { expired },
-                children: { $0 == 0 ? children : [] }, isProtected: { _ in false }, rect: { _ in nil })
+                children: { $0 == 0 ? children : [] },
+                isProtected: { _ in classifyProtection { $0 == kAXRoleAttribute ? .value("AXGroup") : .absent } },
+                rect: { _ in nil })
             expect(false, "\(label): the walk must fail closed")
         } catch {
             expect(error as? VisualWithheld == .unconfirmed, "\(label): must report unconfirmed protection")
@@ -235,6 +259,29 @@ func runLookAssertions() throws {
     checkInvalidWalk("child cycle", children: [0])
     checkInvalidWalk("node budget", limit: 1, children: [1])
     checkInvalidWalk("time budget", expired: true, children: [])
+
+    func classifyWalk(role: AXStringRead, subrole: AXStringRead, children: [Int]? = []) throws -> ProtectionWalk<Int> {
+        try ProtectionWalk.read(root: 0, frame: frame, expired: { false }, children: { _ in children },
+            isProtected: { _ in classifyProtection { $0 == kAXRoleAttribute ? role : subrole } }, rect: { _ in upper })
+    }
+    do {
+        _ = try protectionWindowMatch(root: 2, matches: [1], cgWindowIds: [42], id: 42)
+        expect(false, "a sheet absent from AXWindows must withhold")
+    } catch { expect(error as? VisualWithheld == .identityChanged, "sheet is withheld as identity changed") }
+    let secureWalk = try classifyWalk(role: .value("AXTextField"), subrole: .value("AXSecureTextField"))
+    expect(secureWalk.protectedRects[0] == upper, "real classifier finds a secure subrole")
+    expect(protectionStringRead(status: .success, value: 42) == .failed, "malformed successful AX read fails closed")
+    expect(protectionStringRead(status: .cannotComplete, value: nil) == .failed, "failed AX read fails closed")
+    for bad in [protectionStringRead(status: .success, value: 42), protectionStringRead(status: .cannotComplete, value: nil), .absent, .value("")] {
+        do {
+            _ = try classifyWalk(role: bad, subrole: .absent)
+            expect(false, "unclassifiable role must fail closed")
+        } catch { expect(error as? VisualWithheld == .unconfirmed, "bad role is unconfirmed") }
+    }
+    do {
+        _ = try classifyWalk(role: .value("AXTextField"), subrole: .failed)
+        expect(false, "failed subrole must fail closed")
+    } catch { expect(error as? VisualWithheld == .unconfirmed, "bad subrole is unconfirmed") }
     print("macos look assertions passed")
 }
 
@@ -267,12 +314,16 @@ private func lookBlue(_ image: CGImage, x: Int, y: Int) -> Bool? {
     }
 }
 
-private func lookBitmap(width: Int, height: Int) -> CGImage? {
+private func lookBitmap(width: Int, height: Int, secret: CGRect? = nil) -> CGImage? {
     guard let context = CGContext(
         data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
     ) else { return nil }
     context.setFillColor(red: 0, green: 0, blue: 1, alpha: 1)
     context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+    if let secret {
+        context.setFillColor(red: 1, green: 0, blue: 0, alpha: 1)
+        context.fill(secret)
+    }
     return context.makeImage()
 }

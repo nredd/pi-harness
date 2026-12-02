@@ -419,8 +419,8 @@ caller is refused. `native/macos/image_encoding_tests.swift` downscales and JPEG
 a noise bitmap must encode larger at quality 1.0 than at 0.1. `native/macos/look_tests.swift` runs
 `look` past ownership on a stored root ref for such a PID, with an injected owner and an in-memory
 capture: root and scope-ref resolution, downscaled JPEG and frame-sized image spaces, the scale factor,
-the truncated outline root, the stored look record and base-look ref transfer across eviction. It
-never requests `readText: always`, so Vision OCR stays unexecuted.
+the truncated outline root, the stored look record and base-look ref transfer across eviction. The
+protection walk and OCR reader are injected; `readText: always` exercises the masked pixels without invoking Vision.
 `native/macos/act_tests.swift` also drives `act` through its edge branches on the injected `ActWorld`:
 stale look ids, a missing or half target, missing keys, text, start or action name, a refound cached
 handle, a frameless ref, AX value, range and action refusals with their single refind retry, ref paste
@@ -1320,8 +1320,8 @@ The runtime is state-scoped and outline-first:
   - `@o` pages a state produced before a graft saw protection stay readable (#1279).
   - Session restore reads the outline saved by `observe_ui`/`act_ui`; a scoped graft is not persisted, so a restart restores the pre-graft text under the same `stateId` (#1279).
   - Windows password edits carry no protection signal on the wire, so none of the above triggers for them (#1263).
-  - macOS window looks walk the full AX window before and after capture. The updated helper masks the union of protected rectangles before JPEG encoding or OCR. Changed window or non-protected tree identity returns a semantic outline with `protected_ax_identity_changed`; an incomplete walk, unclassifiable node or unknown protected geometry returns `protected_ax_unconfirmed`. Neither reply includes pixels or runs OCR. The code appears as `details.imageReason` and in the tool text.
-  - **AX capture ABA limit (#1263):** Accessibility cannot detect a secure field that exists only between the two walks. Masking also depends on the app reporting accurate AX roles and geometry. This applies to macOS window looks, not whole-display screenshots. Use semantic mode when pixels must not leave the helper.
+  - macOS window looks walk the full AX window before and after capture. The updated helper masks the union of protected rectangles before JPEG encoding or OCR. Changed window, non-protected tree identity or protected field geometry returns a semantic outline with `protected_ax_identity_changed`; an incomplete walk, unclassifiable node or unknown protected geometry returns `protected_ax_unconfirmed`. Neither reply includes pixels or runs OCR. The code appears as `details.imageReason` and in the tool text.
+  - Sheet roots: the visual rebind checks only `AXWindows`, not sheets. A sheet look fails closed with `protected_ax_identity_changed` even when unchanged; use semantic mode.\n  - **AX capture ABA limit (#1263):** Accessibility cannot detect a secure field that exists only between the two walks. Masking also depends on the app reporting accurate AX roles and geometry. This applies to macOS window looks, not whole-display screenshots. Use semantic mode when pixels must not leave the helper.
   - `read_text` reads live text from the helper, independent of retained outlines, and error `@o` pages are not tied to a state.
 - `act_ui` is the state-scoped desktop action entrypoint. The carried macOS `desktop_input` tool is a separately gated physical fallback with a shared transaction lock.
 - UI observations are immutable records; request-local hydration replaces global current state.
@@ -2846,7 +2846,7 @@ Visual observation of an unpaired root fails with `root_not_capturable`; use sem
 
 ## Fallback capture
 
-If ScreenCaptureKit times out or fails, the helper invokes `/usr/sbin/screencapture -x -l <window-id>` and reads an owner-only temporary PNG. This is a fallback implementation detail, not a guarantee that capture will work after a ScreenCaptureKit failure.
+If ScreenCaptureKit times out or fails, the helper invokes `/usr/sbin/screencapture -x -o -l <window-id>` and reads an owner-only temporary PNG. This is a fallback implementation detail, not a guarantee that capture will work after a ScreenCaptureKit failure.
 
 ## OCR and picture-only nodes
 
@@ -2927,7 +2927,7 @@ When an image is requested, the helper:
 3. sets `showsCursor = false` and `ignoreShadowsSingleWindow = true`;
 4. captures one frame with `SCScreenshotManager.captureImage` ([Apple: capture one image](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager/captureimage%28contentfilter%3Aconfiguration%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3202)).
 
-If ScreenCaptureKit times out or fails, the helper tries `/usr/sbin/screencapture -x -l <window-id>` and reads the temporary PNG with owner-only file permissions ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3277)). The fallback is an implementation detail, not a guarantee that capture succeeds when ScreenCaptureKit fails. Unpaired roots fail visual observation with `root_not_capturable` instead of capturing another window ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1367)).
+If ScreenCaptureKit times out or fails, the helper tries `/usr/sbin/screencapture -x -o -l <window-id>` and reads the temporary PNG with owner-only file permissions ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3277)). The fallback is an implementation detail, not a guarantee that capture succeeds when ScreenCaptureKit fails. Unpaired roots fail visual observation with `root_not_capturable` instead of capturing another window ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1367)).
 
 Forced visual text recognition uses Vision's accurate `VNRecognizeTextRequest`, disables language correction, and attaches nonduplicate text boxes to the Accessibility outline. Apple defines that request as finding and recognizing text in an image ([Apple: `VNRecognizeTextRequest`](https://developer.apple.com/documentation/vision/vnrecognizetextrequest), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1637)). OCR-only nodes are marked `pictureOnly` and cannot receive ref-targeted Accessibility actions.
 

@@ -890,6 +890,9 @@ struct ProtectionWalk<Element: Hashable> {
 		guard capture.windowId == windowId, root == after.root, frame == after.frame, frame == capture.frame,
 			edges.filter({ !secure.contains($0.element) }) == after.edges.filter({ !secure.contains($0.element) })
 		else { throw VisualWithheld.identityChanged }
+		for (element, rect) in protectedRects {
+			if let later = after.protectedRects[element], rect != later { throw VisualWithheld.identityChanged }
+		}
 		if secure.isEmpty { return capture }
 		let image = capture.image
 		let width = CGFloat(image.width), height = CGFloat(image.height)
@@ -913,6 +916,31 @@ struct ProtectionWalk<Element: Hashable> {
 		guard let masked = context.makeImage() else { throw VisualWithheld.unconfirmed }
 		return CapturedWindowImage(image: masked, windowId: windowId, frame: frame)
 	}
+}
+
+/// Classify only authoritative role and subrole reads; malformed and failed reads remain undecided.
+/// Interpret the real AX status and payload without treating malformed success as absence.
+func protectionStringRead(status: AXError, value: Any?) -> AXStringRead {
+	switch status {
+	case .success: return (value as? String).map(AXStringRead.value) ?? .failed
+	case .attributeUnsupported, .noValue: return .absent
+	default: return .failed
+	}
+}
+
+func classifyProtection(read: (String) -> AXStringRead) -> Bool? {
+	guard case .value(let role) = read(kAXRoleAttribute), !role.isEmpty else { return nil }
+	switch read(kAXSubroleAttribute) {
+	case .value(let subrole): return role == "AXSecureTextField" || subrole == "AXSecureTextField"
+	case .absent: return role == "AXSecureTextField"
+	case .failed: return nil
+	}
+}
+
+/// An AX root absent from the window inventory (including a sheet) cannot be rebound safely.
+func protectionWindowMatch<Element: Equatable>(root: Element, matches: [Element], cgWindowIds: [UInt32], id: UInt32) throws -> Element {
+	guard matches.count == 1, matches[0] == root, cgWindowIds == [id] else { throw VisualWithheld.identityChanged }
+	return matches[0]
 }
 
 private func usableProtectionFrame(_ frame: CGRect) -> Bool {
@@ -3270,31 +3298,23 @@ final class Bridge {
 				let bounds = entry[kCGWindowBounds as String] as? [String: Any] else { return false }
 			return CGRect(dictionaryRepresentation: bounds as CFDictionary) == info.bounds
 		}
-		guard matches.count == 1, CFEqual(matches[0], window), cgMatches.count == 1,
-			(cgMatches[0][kCGWindowNumber as String] as? NSNumber)?.uint32Value == id
-		else { throw VisualWithheld.identityChanged }
-		return try ProtectionWalk.read(root: matches[0], frame: info.bounds, expired: expired,
+		let ids = cgMatches.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
+		guard ids.count == cgMatches.count else { throw VisualWithheld.identityChanged }
+		let paired = try protectionWindowMatch(root: window, matches: matches, cgWindowIds: ids, id: id)
+		return try ProtectionWalk.read(root: paired, frame: info.bounds, expired: expired,
 			children: { self.protectionElements($0, kAXChildrenAttribute) },
 			isProtected: protectionClassification, rect: frameForElement)
 	}
 
 	private func protectionClassification(_ element: AXUIElement) -> Bool? {
-		guard case .value(let role) = protectionString(element, kAXRoleAttribute), !role.isEmpty else { return nil }
-		switch protectionString(element, kAXSubroleAttribute) {
-		case .value(let subrole): return isSecureTextElement(role: role, subrole: subrole)
-		case .absent: return isSecureTextElement(role: role, subrole: "")
-		case .failed: return nil
-		}
+		classifyProtection { self.protectionString(element, $0) }
 	}
 
 	// Unlike outline reads, an invalid element or a malformed success is not evidence of absence.
 	private func protectionString(_ element: AXUIElement, _ attribute: String) -> AXStringRead {
 		var value: CFTypeRef?
-		switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
-		case .success: return (value as? String).map(AXStringRead.value) ?? .failed
-		case .attributeUnsupported, .noValue: return .absent
-		default: return .failed
-		}
+		let status = AXUIElementCopyAttributeValue(element, attribute as CFString, &value)
+		return protectionStringRead(status: status, value: value)
 	}
 
 	private func protectionElements(_ element: AXUIElement, _ attribute: String) -> [AXUIElement]? {
@@ -6172,7 +6192,7 @@ Visual observation of an unpaired root fails with `root_not_capturable`; use sem
 
 ## Fallback capture
 
-If ScreenCaptureKit times out or fails, the helper invokes `/usr/sbin/screencapture -x -l <window-id>` and reads an owner-only temporary PNG. This is a fallback implementation detail, not a guarantee that capture will work after a ScreenCaptureKit failure.
+If ScreenCaptureKit times out or fails, the helper invokes `/usr/sbin/screencapture -x -o -l <window-id>` and reads an owner-only temporary PNG. This is a fallback implementation detail, not a guarantee that capture will work after a ScreenCaptureKit failure.
 
 ## OCR and picture-only nodes
 
@@ -6394,7 +6414,7 @@ When an image is requested, the helper:
 3. sets `showsCursor = false` and `ignoreShadowsSingleWindow = true`;
 4. captures one frame with `SCScreenshotManager.captureImage` ([Apple: capture one image](https://developer.apple.com/documentation/screencapturekit/scscreenshotmanager/captureimage%28contentfilter%3Aconfiguration%3Acompletionhandler%3A%29), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3202)).
 
-If ScreenCaptureKit times out or fails, the helper tries `/usr/sbin/screencapture -x -l <window-id>` and reads the temporary PNG with owner-only file permissions ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3277)). The fallback is an implementation detail, not a guarantee that capture succeeds when ScreenCaptureKit fails. Unpaired roots fail visual observation with `root_not_capturable` instead of capturing another window ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1367)).
+If ScreenCaptureKit times out or fails, the helper tries `/usr/sbin/screencapture -x -o -l <window-id>` and reads the temporary PNG with owner-only file permissions ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L3277)). The fallback is an implementation detail, not a guarantee that capture succeeds when ScreenCaptureKit fails. Unpaired roots fail visual observation with `root_not_capturable` instead of capturing another window ([bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1367)).
 
 Forced visual text recognition uses Vision's accurate `VNRecognizeTextRequest`, disables language correction, and attaches nonduplicate text boxes to the Accessibility outline. Apple defines that request as finding and recognizing text in an image ([Apple: `VNRecognizeTextRequest`](https://developer.apple.com/documentation/vision/vnrecognizetextrequest), [bridge.swift](https://github.com/injaneity/pi-computer-use/blob/main/native/macos/bridge.swift#L1637)). OCR-only nodes are marked `pictureOnly` and cannot receive ref-targeted Accessibility actions.
 
