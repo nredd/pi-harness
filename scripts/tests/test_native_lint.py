@@ -35,7 +35,16 @@ GIT = "/usr/bin/git"
 def test_missing_native_tool_skips_locally_but_not_in_ci(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str, missing: str
 ) -> None:
-    """Missing isolated tools skip locally but remain hard failures in CI."""
+    """Missing isolated tools skip locally but remain hard failures in CI.
+
+    Parameters:
+        tmp_path (Path): Isolated tool prefix.
+        monkeypatch (pytest.MonkeyPatch): Scoped environment overrides.
+        ci (str): CI environment variable to set.
+        missing (str): Tool to omit.
+    Returns:
+        None.
+    """
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     for name in native_lint.VERSIONS:
@@ -59,7 +68,15 @@ def test_missing_native_tool_skips_locally_but_not_in_ci(
 def test_present_native_tools_do_not_skip_locally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str | None
 ) -> None:
-    """Available isolated prerequisites leave the real tests enabled."""
+    """Available isolated prerequisites leave the real tests enabled.
+
+    Parameters:
+        tmp_path (Path): Isolated tool prefix.
+        monkeypatch (pytest.MonkeyPatch): Scoped environment overrides.
+        ci (str | None): CI environment variable to set, if any.
+    Returns:
+        None.
+    """
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     if ci is not None:
@@ -72,7 +89,14 @@ def test_present_native_tools_do_not_skip_locally(
 
 
 def test_ambiguous_tool_does_not_skip_locally(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An ambiguous isolated installation is broken, not absent."""
+    """An ambiguous isolated installation is broken, not absent.
+
+    Parameters:
+        tmp_path (Path): Isolated tool prefix.
+        monkeypatch (pytest.MonkeyPatch): Scoped environment overrides.
+    Returns:
+        None.
+    """
     monkeypatch.delenv("CI", raising=False)
     monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
     for variant in ("one", "two"):
@@ -106,13 +130,25 @@ def repository(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def real_tools() -> None:
-    """Require the isolated tools for analyzer integration tests."""
+    """Require the isolated tools for analyzer integration tests.
+
+    Parameters:
+        None.
+    Returns:
+        None.
+    """
     require_native_tools(PREFIX, tuple(native_lint.VERSIONS))
 
 
 @pytest.fixture
 def fake_tools(tmp_path: Path) -> Path:
-    """Install executable doubles that report input without interpreting it."""
+    """Install executable doubles that report input without interpreting it.
+
+    Parameters:
+        tmp_path (Path): Disposable tool prefix parent.
+    Returns:
+        Path: Isolated prefix containing the fake executables.
+    """
     prefix = tmp_path / "fake-tools"
     commands = {
         "shellcheck": ("--version", "version: 0.11.0", '/bin/cat "$@"'),
@@ -209,6 +245,8 @@ def test_composite_shells(
     Parameters:
         repository (Path): Real tracked repository.
         shell (str): Composite shell declaration.
+        fake_tools (Path): Isolated fake tool prefix.
+        caplog (pytest.LogCaptureFixture): Captured analyzer input.
     Returns:
         None.
     """
@@ -238,6 +276,7 @@ def test_empty_inventory_refusal(repository: Path, missing: str, fake_tools: Pat
     Parameters:
         repository (Path): Source repository.
         missing (str): Source to untrack.
+        fake_tools (Path): Isolated fake tool prefix.
     Returns:
         None.
     """
@@ -339,6 +378,8 @@ def test_resolved_expression_bash_is_linted_not_executed(
         repository (Path): Disposable tracked repository.
         origin (str): Location of the shell declaration.
         declaration (str): Statically classifiable shell expression.
+        fake_tools (Path): Isolated fake tool prefix.
+        caplog (pytest.LogCaptureFixture): Captured analyzer input.
     Returns:
         None.
     """
@@ -380,6 +421,7 @@ def test_unclassifiable_expression_refuses_named_workflow_job(
     Parameters:
         repository (Path): Disposable tracked repository.
         declaration (str): Valid GitHub expression with no provable Bash-only result.
+        fake_tools (Path): Isolated fake tool prefix.
     Returns:
         None.
     """
@@ -405,6 +447,7 @@ def test_expression_shell_cli_refusal(repository: Path, fake_tools: Path) -> Non
 
     Parameters:
         repository (Path): Disposable tracked repository.
+        fake_tools (Path): Isolated fake tool prefix.
     Returns:
         None.
     """
@@ -443,6 +486,8 @@ def test_step_shell_overrides_defaults(
 
     Parameters:
         repository (Path): Disposable tracked repository.
+        fake_tools (Path): Isolated fake tool prefix.
+        caplog (pytest.LogCaptureFixture): Captured analyzer input.
     Returns:
         None.
     """
@@ -459,7 +504,15 @@ def test_step_shell_overrides_defaults(
 def test_windows_matrix_routes_inline_source_to_powershell(
     repository: Path, fake_tools: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """Send implicit Windows matrix scripts to the PowerShell analyzer."""
+    """Send implicit Windows matrix scripts to the PowerShell analyzer.
+
+    Parameters:
+        repository (Path): Disposable tracked repository.
+        fake_tools (Path): Isolated fake tool prefix.
+        caplog (pytest.LogCaptureFixture): Captured analyzer input.
+    Returns:
+        None.
+    """
     workflow = repository / ".github/workflows/valid.yml"
     workflow.write_text(
         "on: push\njobs:\n  test:\n    runs-on: '${{ matrix.os }}'\n"
@@ -475,7 +528,14 @@ def test_windows_matrix_routes_inline_source_to_powershell(
 
 
 def test_cli_reports_failed_native_command(repository: Path, fake_tools: Path) -> None:
-    """Preserve native diagnostics and fail the CLI when a tool rejects its input."""
+    """Preserve native diagnostics and fail the CLI when a tool rejects its input.
+
+    Parameters:
+        repository (Path): Disposable tracked repository.
+        fake_tools (Path): Isolated fake tool prefix.
+    Returns:
+        None.
+    """
     shellcheck = fake_tools / "shellcheck/shellcheck"
     shellcheck.write_text(
         "#!/bin/sh\nif [ \"$1\" = '--version' ]; then\n"
