@@ -193,16 +193,23 @@ export function validateSessionRequiredTools(input: {
 	const required = normalizeRequiredTools(input.requiredTools);
 	if (!required) return undefined;
 
-	const registered =
-		typeof input.session.getAllTools === "function"
-			? new Set(input.session.getAllTools().map((t) => t.name))
-			: new Set(input.session.getActiveToolNames?.() ?? []);
+	const tools = typeof input.session.getAllTools === "function" ? input.session.getAllTools() : [];
+	const active = new Set(input.session.getActiveToolNames?.() ?? []);
+	const registered = new Set(typeof input.session.getAllTools === "function" ? tools.map((t) => t.name) : active);
 	const scopeFn = sessionScopeCheckers.get(input.session as AgentSession);
 	const scope = scopeFn ? scopeFn() : undefined;
+	const inScope = (name: string) => scope === undefined || scope.has(name);
+	const bridgeAvailable = ["codemode", "tool_search"].some((name) => active.has(name) && inScope(name));
+	const deferred = new Set(
+		tools.filter((tool) => tool.exposure === "deferred" || tool.exposure === "codemode").map((tool) => tool.name),
+	);
 
 	const missing = required.filter(
 		(name) =>
-			BLOCKED_WORKFLOW_TOOL_NAMES.has(name) || !registered.has(name) || (scope !== undefined && !scope.has(name)),
+			BLOCKED_WORKFLOW_TOOL_NAMES.has(name) ||
+			!registered.has(name) ||
+			!inScope(name) ||
+			(deferred.has(name) && !active.has(name) && !bridgeAvailable),
 	);
 	if (missing.length === 0) return undefined;
 	const knownBuiltins = new Set<string>(BUILTIN_TOOL_NAMES);

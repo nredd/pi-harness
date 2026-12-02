@@ -297,6 +297,31 @@ describe("validateStaticChildTools", () => {
 });
 
 describe("validateSessionRequiredTools and validateResumeTools", () => {
+	it("refuses deferred tools without an active bridge", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__srv__lookup", exposure: "deferred" }] as any),
+			getActiveToolNames: vi.fn(() => []),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] })).toContain(
+			'missing required tool "mcp__srv__lookup"',
+		);
+	});
+
+	it.each(["codemode", "tool_search"])("accepts deferred tools with an active %s bridge in scope", (bridge) => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__srv__lookup", exposure: "codemode" }, { name: bridge }] as any),
+			getActiveToolNames: vi.fn(() => [bridge]),
+		};
+		registerSessionToolScope(session as unknown as AgentSession, () => new Set(["mcp__srv__lookup", bridge]));
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] }),
+		).toBeUndefined();
+		registerSessionToolScope(session as unknown as AgentSession, () => new Set(["mcp__srv__lookup"]));
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] })).toContain(
+			"missing required tool",
+		);
+	});
+
 	it("returns undefined when requiredTools is empty", () => {
 		const session = { getAllTools: vi.fn(() => []), getActiveToolNames: vi.fn(() => []) };
 		expect(validateSessionRequiredTools({ type: "worker", session })).toBeUndefined();
