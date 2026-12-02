@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -85,6 +85,25 @@ test.skipIf(process.platform !== "darwin")(
 		mkdirSync(root);
 		cpSync(path.join(packageRoot, "native", "macos"), path.join(root, "native", "macos"), { recursive: true });
 		cpSync(path.join(packageRoot, "package.json"), path.join(root, "package.json"));
+		mkdirSync(path.join(root, "scripts"));
+		copyFileSync(path.join(packageRoot, "scripts/setup-helper.mjs"), path.join(root, "scripts/setup-helper.mjs"));
+		cpSync(path.join(packageRoot, "src/platform/macos"), path.join(root, "src/platform/macos"), { recursive: true });
+		const bin = path.join(dir, "bin");
+		const home = path.join(dir, "home");
+		mkdirSync(bin);
+		mkdirSync(home);
+		const codesignShim = path.join(bin, "codesign");
+		writeFileSync(codesignShim, '#!/bin/sh\nexec /usr/bin/codesign --keychain "$FIXTURE_KEYCHAIN" "$@"\n');
+		chmodSync(codesignShim, 0o755);
+		const app = path.join(home, "Applications/pi-computer-use.app");
+		const prebuilt = path.join(root, "prebuilt/macos", process.arch, "bridge");
+		mkdirSync(path.dirname(prebuilt), { recursive: true });
+		const requirement = (output: string) =>
+			execFileSync("codesign", ["-dr", "-", output], {
+				encoding: "utf8",
+				stdio: ["ignore", "pipe", "pipe"],
+			}).trim();
+		const appRequirements: string[] = [];
 		const signingRun = async (name: string, args: string[]) =>
 			run(name, name === "codesign" ? ["--keychain", keychain, ...args] : args);
 		const outputs = [path.join(dir, "old-bridge"), path.join(dir, "new-bridge")];
@@ -101,13 +120,26 @@ test.skipIf(process.platform !== "darwin")(
 				run: signingRun,
 			});
 			command("codesign", ["--verify", "--strict", output]);
-		}
-		const requirement = (output: string) => {
-			return execFileSync("codesign", ["-dr", "-", output], {
+			copyFileSync(output, prebuilt);
+			const result = execFileSync(process.execPath, [path.join(root, "scripts/setup-helper.mjs"), "--postinstall"], {
 				encoding: "utf8",
-				stdio: ["ignore", "pipe", "pipe"],
-			}).trim();
-		};
+				env: {
+					HOME: home,
+					TMPDIR: dir,
+					PATH: `${bin}:/usr/bin:/bin:/usr/sbin:/sbin`,
+					FIXTURE_KEYCHAIN: keychain,
+					PI_COMPUTER_USE_HELPER_APP_PATH: app,
+					PI_COMPUTER_USE_CODESIGN_IDENTITY: fingerprint,
+				},
+			});
+			assert.match(result, /installed helper app/);
+			command("codesign", ["--verify", "--strict", app]);
+			appRequirements.push(requirement(app));
+		}
+		assert.notDeepEqual(readFileSync(outputs[0]), readFileSync(outputs[1]));
+		assert.match(appRequirements[0], /^designated => /);
+		assert.equal(appRequirements[1], appRequirements[0]);
+		command("codesign", ["--verify", "-R", `=${appRequirements[0].slice("designated => ".length)}`, app]);
 		const oldRequirement = requirement(outputs[0]);
 		assert.match(oldRequirement, /^designated => /);
 		assert.equal(requirement(outputs[1]), oldRequirement);
@@ -129,5 +161,5 @@ test.skipIf(process.platform !== "darwin")(
 		assert.notEqual(requirement(changedIdentifier), oldRequirement);
 		assert.throws(() => command("codesign", ["--verify", "-R", expression, changedIdentifier]));
 	},
-	600_000,
+	900_000,
 );

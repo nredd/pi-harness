@@ -4,7 +4,7 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
-- Test macOS helper designated requirements across upgrades using a disposable signing identity (#1541).
+- Test macOS helper executable and installed app designated requirements across upgrades using a disposable signing identity (#1541).
 
 - Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
 

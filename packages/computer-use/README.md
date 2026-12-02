@@ -21,9 +21,11 @@ If permissions stop working, check the resolved app path and grant Accessibility
 to that canonical app in System Settings, then restart the helper and recheck. Existing writable system
 installs use `/Applications/pi-computer-use.app` instead. Preserve the local signing identity across
 upgrades; a transition between local and release signing can change the designated requirement and
-require new grants. A headless macOS test builds two helper versions with one disposable self-signed
-identity and checks their designated requirements using `codesign`; it does not prove TCC grants survive
-or cover transitions to release signing. Passive status checks do not probe ScreenCaptureKit after a denied preflight;
+require new grants. A headless macOS test builds two helper versions, installs each as a temporary app
+through `setup-helper.mjs` with one disposable self-signed identity, and compares their `codesign`
+designated requirements. It does not cover transitions to release signing. Whether TCC grants survive
+an upgrade cannot be proven headlessly: it needs a real TCC database and a signed app on a live desktop.
+That live permission check is owner-only. Passive status checks do not probe ScreenCaptureKit after a denied preflight;
 a successful preflight and capture readiness are reported separately.
 
 Headless Vitest runs use a fake helper path and refuse to launch a helper without
