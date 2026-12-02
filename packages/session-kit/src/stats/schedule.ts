@@ -255,7 +255,7 @@ function defaultManager(command: string, args: string[]): boolean {
 }
 
 export const VERSIONED_NODE_ERROR =
-	"node path is not stable; use --node <absolute path> or PI_STATS_NODE. Accepted aliases: /usr/bin, /usr/local/bin, /opt/homebrew/bin, /opt/homebrew/opt/*/bin, /home/linuxbrew/.linuxbrew/bin, ~/.local/bin, /run/current-system/sw/bin; PATH is not consulted";
+	"node path is not stable; use --node <absolute path> or PI_STATS_NODE. Accepted aliases: /usr/bin, /usr/local/bin, /opt/homebrew/bin, /home/linuxbrew/.linuxbrew/bin, ~/.local/bin, /run/current-system/sw/bin; PATH is not consulted";
 export const MIGRATION_ERROR = "usage scheduler migration not applied; rerun install";
 export const SERVICE_PATH =
 	"/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
@@ -379,28 +379,19 @@ export function installSchedule({
 		}
 		if (loaded && unchanged) return true;
 		const target = `${domain}/${label}`;
-		if (loaded && !run("launchctl", ["disable", target])) return false;
-		let success = false;
-		let failure: unknown;
-		try {
-			if (loaded && jobRunning(target)) throw new Error(DEFERRED_JOB_ERROR);
-			if (!loaded || run("launchctl", ["bootout", target])) {
-				writeAtomic(plist, text);
-				for (let attempt = 0; attempt < 3; attempt++) {
-					if (run("launchctl", ["bootstrap", domain, plist])) {
-						success = true;
-						break;
-					}
-					if (attempt < 2) retryDelay();
-				}
-				if (!success) throw new Error(UNLOADED_JOB_ERROR);
-			}
-		} catch (error) {
-			failure = error;
+		if (loaded && jobRunning(target)) {
+			if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+			throw new Error(DEFERRED_JOB_ERROR);
 		}
-		if (loaded && !run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
-		if (failure) throw failure;
-		return success;
+		const stopped = !loaded || run("launchctl", ["bootout", target]);
+		if (!run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+		if (!stopped) return false;
+		writeAtomic(plist, text);
+		for (let attempt = 0; attempt < 3; attempt++) {
+			if (run("launchctl", ["bootstrap", domain, plist])) return true;
+			if (attempt < 2) retryDelay();
+		}
+		throw new Error(UNLOADED_JOB_ERROR);
 	}
 
 	if (platform === "linux") {

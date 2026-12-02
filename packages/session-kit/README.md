@@ -552,7 +552,7 @@ node ARTIFACT restore --agent-dir DIR --input SRC --output OUT
 node ARTIFACT clean-recovery --agent-dir DIR --output OUT
 node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
-node ARTIFACT schedule install [--harness pi,claude,codex,opencode]
+node ARTIFACT schedule install [--harness pi,claude,codex,opencode] [--node PATH]
 node ARTIFACT schedule run
 node ARTIFACT schedule status
 node ARTIFACT schedule reset
@@ -676,10 +676,13 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   service-safe `PATH`, without an external wrapper. Install chooses a stable Node alias matching the running
   binary and refuses other Node paths without one. `--node /absolute/path` or `PI_STATS_NODE` explicitly
   selects an executable Node path; this override is trusted to remain available. `PATH` is not searched.
-  Reinstall disables a changed LaunchAgent before checking whether it is running; running jobs are deferred
-  and re-enabled for a later install. The job is re-enabled after every migration attempt. After bootout it
-  retries bootstrap three times; if all attempts fail the job is unloaded and install reports that it must be rerun.
-  Failed manager operations return a nonzero exit rather than claiming migration succeeded.
+  Reinstall checks whether a changed LaunchAgent is running and defers when it is. A run can still start
+  between that check and bootout and be terminated. The next tick retries, but an interrupted export can leave
+  `.export.lock` behind: no operation reclaims it by age, so stop writers, verify none is running and remove
+  the lock as described above. Refusal latches retain their normal `schedule status`/`reset` behavior.
+  Install enables the job before bootstrapping and retries bootstrap three times; if all attempts fail the job
+  is unloaded and install reports that it must be rerun. Failed manager operations return a nonzero exit.
+  A script path inside a versioned manager directory warns that reinstall may be needed after an upgrade.
   `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.

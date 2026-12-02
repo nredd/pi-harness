@@ -32,7 +32,7 @@ const USAGE =
 	"restore --agent-dir DIR --input SRC --output OUT | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
-	"schedule install [--harness pi,claude,codex,opencode] | schedule run | schedule status | schedule reset\n" +
+	"schedule install [--harness pi,claude,codex,opencode] [--node PATH] | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -99,6 +99,13 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			const harnessesArg = flags.get("--harness");
 			const entrypoint = resolve(process.argv[1] ?? "");
 			if (!statSync(entrypoint).isFile()) throw new Error("Invalid exporter entrypoint");
+			if (
+				/\/(?:Cellar|\.nvm|\.fnm|\.volta|\.asdf|\.nodenv|\.bun|\.nvs|\.nix-profile|nix\/store|mise\/installs|pnpm)\//.test(
+					entrypoint,
+				)
+			) {
+				console.error("WARNING: exporter path may be version-pinned; reinstall the schedule after upgrading it.");
+			}
 			const nodeOverride = flags.get("--node") ?? process.env.PI_STATS_NODE;
 			if (
 				!installSchedule({

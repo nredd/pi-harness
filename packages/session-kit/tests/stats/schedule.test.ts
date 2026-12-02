@@ -214,7 +214,8 @@ describe("installSchedule and transportWarning", () => {
 		};
 		expect(() => installSchedule(base)).toThrow(DEFERRED_JOB_ERROR);
 		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
-		expect(calls).toEqual(["print", "print", "disable", "enable"]);
+		expect(calls).toEqual(["print", "print", "enable"]);
+		expect(() => installSchedule({ ...base, run: (_cmd, args) => args[0] !== "enable" })).toThrow(MIGRATION_ERROR);
 		let attempts = 0;
 		let delays = 0;
 		const retry = {
@@ -268,7 +269,7 @@ describe("installSchedule and transportWarning", () => {
 			expect(job).toContain("pi-stats-export.mjs");
 			expect(job).toContain("PATH");
 			if (platform === "darwin")
-				expect(calls.map((args) => args[0])).toEqual(["print", "print", "disable", "bootout", "bootstrap", "enable"]);
+				expect(calls.map((args) => args[0])).toEqual(["print", "print", "bootout", "enable", "bootstrap"]);
 		}
 	});
 
@@ -289,14 +290,68 @@ describe("installSchedule and transportWarning", () => {
 		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
 	});
 
-	it("reports launchd disable and re-enable failures", () => {
+	it("migrates with a stateful launchd manager and recovers disabled jobs", () => {
+		for (const scenario of ["loaded", "disabled", "retry", "enable-fails"]) {
+			const home = join(dir, `stateful-${scenario}`);
+			const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+			mkdirSync(join(plist, ".."), { recursive: true });
+			writeFileSync(plist, "old wrapper");
+			let loaded = scenario !== "disabled";
+			let disabled = scenario === "disabled";
+			let attempts = 0;
+			const actions: string[] = [];
+			const run = (_command: string, args: string[]): boolean => {
+				const action = args[0] ?? "";
+				actions.push(action);
+				if (action === "print") return args[1]?.includes(SCHEDULE_LABEL) ? loaded : true;
+				if (action === "disable") {
+					disabled = true;
+					return true;
+				}
+				if (action === "bootout") {
+					loaded = false;
+					return true;
+				}
+				if (action === "enable") {
+					if (scenario === "enable-fails") return false;
+					disabled = false;
+					return true;
+				}
+				if (action === "bootstrap") {
+					attempts++;
+					if (disabled || scenario === "retry") return false;
+					loaded = true;
+					return true;
+				}
+				return false;
+			};
+			const options = {
+				home,
+				platform: "darwin",
+				source: "/tmp/source",
+				run,
+				jobRunning: () => false,
+				retryDelay: () => {},
+			};
+			if (scenario === "retry") {
+				expect(() => installSchedule(options)).toThrow(UNLOADED_JOB_ERROR);
+				expect(attempts).toBe(3);
+			} else if (scenario === "enable-fails") expect(() => installSchedule(options)).toThrow(MIGRATION_ERROR);
+			else {
+				expect(installSchedule(options)).toBe(true);
+				expect(loaded).toBe(true);
+				expect(disabled).toBe(false);
+			}
+			expect(actions).not.toContain("disable");
+		}
+	});
+
+	it("reports launchd enable failures", () => {
 		const home = join(dir, "failed-toggle");
 		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
 		mkdirSync(join(plist, ".."), { recursive: true });
 		writeFileSync(plist, "old wrapper");
 		const base = { home, platform: "darwin", source: "/tmp/source", jobRunning: () => false };
-		expect(installSchedule({ ...base, run: (_cmd, args) => args[0] !== "disable" })).toBe(false);
-		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
 		expect(() => installSchedule({ ...base, run: (_cmd, args) => args[0] !== "enable" })).toThrow(MIGRATION_ERROR);
 	});
 
@@ -327,7 +382,7 @@ describe("installSchedule and transportWarning", () => {
 		const plist = readFileSync(join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`), "utf8");
 		expect(plist).toContain(`<string>${SCHEDULE_LABEL}</string>`);
 		expect(plist).toContain("<integer>900</integer>");
-		expect(calls.map((c) => c[1][0])).toEqual(["print", "print", "bootstrap"]);
+		expect(calls.map((c) => c[1][0])).toEqual(["print", "print", "enable", "bootstrap"]);
 
 		// Second install with already-loaded job preserves harnesses & roots and skips bootstrap.
 		calls.length = 0;
@@ -679,6 +734,14 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		if (process.platform === "darwin" || process.platform === "linux")
 			expect(readFileSync(installed, "utf8")).toContain(exporter);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("example.com"));
+		const pinnedExporter = join(dir, ".nvm/versions/node/v1/exporter.mjs");
+		mkdirSync(join(pinnedExporter, ".."), { recursive: true });
+		writeFileSync(pinnedExporter, "");
+		process.argv = ["node", pinnedExporter, "schedule", "install"];
+		await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
+		expect(error).toHaveBeenCalledWith(
+			"WARNING: exporter path may be version-pinned; reinstall the schedule after upgrading it.",
+		);
 
 		// The no-override path resolves a stable alias without depending on the host Node install.
 		const localNode = join(cliHome, ".local/bin/node");
