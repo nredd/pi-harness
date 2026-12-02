@@ -212,6 +212,7 @@ interface Confirmation {
 /** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
 export function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
 	const read: UsageRead = {
+		requireBoundary: true,
 		get: (provider, options) => usage.get(ctx, provider, options),
 		followsBoundary: (snapshot, boundary) => usage.followsBoundary?.(snapshot, boundary) === true,
 		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
@@ -223,7 +224,6 @@ export function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declaration
 		},
 		refresh: (model, signal, notBefore, failed) => {
 			const boundary = failureBoundary(usage, failed);
-			if (!boundary) return Promise.resolve(undefined);
 			const declared = Object.hasOwn(declarations, model.provider) ? declarations[model.provider] : undefined;
 			return confirmEvidence(
 				read,

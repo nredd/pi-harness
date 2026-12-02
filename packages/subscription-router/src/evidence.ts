@@ -98,6 +98,8 @@ export function neverMarks({ message, failedAt }: FailureContext, settings?: Pro
 
 /** The read the `read` adapter needs: an exact snapshot plus the per-model decision on it. */
 export interface UsageRead {
+	/** Router confirmations require initiation-order evidence, not a wall-only fallback. */
+	requireBoundary?: boolean;
 	get(
 		provider: string,
 		options: { fresh: true; notBefore: number; boundary?: FailureBoundary; signal?: AbortSignal },
@@ -118,6 +120,7 @@ export function readEvidence(usage: UsageRead, fallbackOnReadError = false): Con
 	return {
 		name: "read",
 		async decide({ model, failedAt, boundary, signal }) {
+			if (usage.requireBoundary && !boundary) return fallbackOnReadError ? ABSTAIN : CLEAR;
 			const snapshot = await usage.get(model.provider, { fresh: true, notBefore: failedAt, boundary, signal });
 			if (NO_USAGE_SOURCE in snapshot) return ABSTAIN;
 			if (
