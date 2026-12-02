@@ -90,6 +90,7 @@ it("retains confirmed marks after divergence until a fresh matching reading", as
 	expect(router.admit("anthropic/claude-sonnet-5", new Map(), env).ok).toBe(false);
 	const fresh = await usage.get(ctx, SONNET.provider, { revalidate: true });
 	const window = fresh.windows[0] as (typeof fresh.windows)[number];
+	tracker.revalidate({ ...fresh, provider: "other" });
 	tracker.revalidate({ ...fresh, windows: [{ ...window, scope: "model", families: ["other"] }] });
 	expect(tracker.active()).toHaveLength(2);
 	tracker.revalidate(fresh);

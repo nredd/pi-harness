@@ -273,6 +273,7 @@ and confirmed blocks advertise the remaining wait in the current wall clock with
 the provider timestamp. A forward wall-clock step can shorten that wait while the elapsed-time
 difference remains within 200 ms plus 0.1% of elapsed time; stepping back cannot extend or revive it.
 
+Each reset observation returns its projection and verification together from one monotonic sample.
 An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
 time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
 unverified reset is not evidence of refill. Cached eligibility ignores that reset and confirmation

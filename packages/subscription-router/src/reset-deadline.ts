@@ -1,8 +1,8 @@
-/**
- * Remaining milliseconds projected into a caller's current wall-clock frame. A collected reset anchor
- * also reports whether the wall and monotonic clocks diverged since the read.
- */
-export type ResetDeadline = ((wallNow: number) => number) & { unverified?(wallNow: number): boolean };
+/** A relative deadline projected into a caller's current wall-clock frame. */
+export type ResetDeadline = (wallNow: number) => number;
+
+/** A collected reset returns its projection and verification from the same clock observation. */
+export type ResetAnchor = (wallNow: number) => { at: number; unverified: boolean };
 
 /** Sampling jitter tolerated between the wall and monotonic clocks. */
 const CLOCK_SLACK_MS = 200;
@@ -18,17 +18,17 @@ export function trackClockDivergence(
 	monotonicAtRead: number,
 	monotonicNow: () => number,
 ): (wallNow: number) => boolean {
+	const check = divergenceCheck(wallAtRead, monotonicAtRead);
+	return (wallNow) => check(wallNow, monotonicNow());
+}
+
+function divergenceCheck(wallAtRead: number, monotonicAtRead: number): (wallNow: number, monotonic: number) => boolean {
 	let unverified = false;
-	return (wallNow) => {
-		const elapsed = monotonicNow() - monotonicAtRead;
+	return (wallNow, monotonic) => {
+		const elapsed = monotonic - monotonicAtRead;
 		unverified ||= Math.abs(wallNow - wallAtRead - elapsed) > CLOCK_SLACK_MS + elapsed * CLOCK_DRIFT;
 		return unverified;
 	};
-}
-
-/** Whether `deadline` is a collected reset whose clocks diverged by `wallNow`. Observing latches it. */
-export function unverifiedReset(deadline: ResetDeadline | undefined, wallNow: number): boolean {
-	return deadline?.unverified?.(wallNow) === true;
 }
 
 /** A relative budget ignores wall-clock corrections and never increases after observation. */
@@ -46,15 +46,15 @@ export function anchorReset(
 	wallAtRead: number,
 	monotonicAtRead: number,
 	monotonicNow: () => number,
-): ResetDeadline & { unverified(wallNow: number): boolean } {
+): ResetAnchor {
 	let resetBudgetMs = resetAt - wallAtRead;
-	const unverified = trackClockDivergence(wallAtRead, monotonicAtRead, monotonicNow);
-	const deadline = (wallNow: number) => {
-		unverified(wallNow);
-		const elapsed = Math.floor(monotonicNow() - monotonicAtRead);
+	const check = divergenceCheck(wallAtRead, monotonicAtRead);
+	return (wallNow) => {
+		const monotonic = monotonicNow();
+		const unverified = check(wallNow, monotonic);
+		const elapsed = Math.floor(monotonic - monotonicAtRead);
 		// A forward step may shorten or expire the block. A later rollback cannot undo that.
 		resetBudgetMs = Math.min(resetBudgetMs, elapsed + (resetAt - wallNow));
-		return wallNow + (resetBudgetMs - elapsed);
+		return { at: wallNow + (resetBudgetMs - elapsed), unverified };
 	};
-	return Object.assign(deadline, { unverified });
 }

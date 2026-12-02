@@ -29,7 +29,7 @@ import type { ProviderConfig } from "./config.ts";
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { anchorElapsed, anchorReset, type ResetDeadline, unverifiedReset } from "./reset-deadline.ts";
+import { anchorElapsed, anchorReset, type ResetAnchor, type ResetDeadline } from "./reset-deadline.ts";
 
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
@@ -179,7 +179,7 @@ export const COLLECTOR_FRESHNESS = Symbol.for("pi-subscription-router.collector-
 /** Whether a model must not be dispatched on included quota right now, and why. */
 export interface UsageDecision {
 	[COLLECTOR_EVIDENCE]?: AbortSignal;
-	[COLLECTOR_RESET]?: ResetDeadline;
+	[COLLECTOR_RESET]?: ResetAnchor;
 	[COLLECTOR_FRESHNESS]?: ResetDeadline;
 	block: boolean;
 	message?: string;
@@ -300,7 +300,7 @@ export class UsageService {
 	private readonly revoked = new Set<string>();
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
 	// Stale snapshots retain the same normalized window objects and their original reset budgets.
-	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
+	private readonly resets = new WeakMap<UsageWindow, ResetAnchor>();
 	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
 	private nextReadOrder = 0;
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
@@ -476,7 +476,7 @@ export class UsageService {
 
 	/** Whether any collected reset in `snapshot` latched wall/monotonic divergence, so it needs a new read. */
 	private diverged(snapshot: UsageSnapshot, now: number): boolean {
-		return snapshot.windows.some((window) => unverifiedReset(this.resets.get(window), now));
+		return snapshot.windows.some((window) => this.resets.get(window)?.(now).unverified === true);
 	}
 
 	/** Observe cached reset budgets even when a confirmed mark takes precedence. */
@@ -505,9 +505,15 @@ export class UsageService {
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
-			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt };
+			const observation = deadline?.(now);
+			return {
+				window,
+				deadline,
+				resetAt: observation?.at ?? window.resetAt,
+				unverified: observation?.unverified === true,
+			};
 		});
-		for (const { window, deadline, resetAt } of projected) {
+		for (const { window, deadline, resetAt, unverified } of projected) {
 			if (
 				!(window.usedPercent >= 100) ||
 				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
@@ -515,7 +521,7 @@ export class UsageService {
 				continue;
 			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
 			// A diverged anchor is unverified: fail open until a new read revalidates the reset.
-			if (unverifiedReset(deadline, now)) continue;
+			if (unverified) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
 				block: true,
