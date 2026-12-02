@@ -14,17 +14,22 @@ References:
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
 import stat
 import sys
+import tarfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
+from pi_release.dev_bundle import PackedPackage, relative_entry
+from pi_release.files import read_regular_bytes
+from pi_release.runtime_lock import sri
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
     NPM_SCHEME,
@@ -187,7 +192,29 @@ def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
     _require(package.get("name") == name, f"dev package name differs for {_label(name)}")
     if not isinstance(version, str) or EXACT_VERSION.fullmatch(version) is None:
         raise _Finding(f"dev package version invalid for {_label(name)}")
-    _require(isinstance(packages, dict) and name in packages, f"dev bundle missing {_label(name)}")
+    if not isinstance(packages, dict) or name not in packages:
+        raise _Finding(f"dev bundle missing {_label(name)}")
+    try:
+        record = PackedPackage.model_validate(packages[name])
+        archive_path = _bundle_path(root, root / relative_entry(record.tarball))
+        content = read_regular_bytes(archive_path)
+        _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as archive:
+            members = [member for member in archive if member.name == "package/package.json"]
+            _require(
+                len(members) == 1 and members[0].isfile() and members[0].size <= MANIFEST_MAX_BYTES,
+                "dev archive package manifest invalid",
+            )
+            stream = archive.extractfile(members[0])
+            if stream is None:
+                raise _Finding("dev archive package manifest invalid")
+            packed = json.load(stream)
+        _require(
+            isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
+            f"dev archive identity differs for {_label(name)}",
+        )
+    except (OSError, ValueError, tarfile.TarError, UnicodeDecodeError) as exc:
+        raise _Finding(f"dev archive invalid for {_label(name)}") from exc
     installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
     _require(
         isinstance(installed, dict) and installed.get("version") == version,

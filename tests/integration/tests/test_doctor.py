@@ -8,10 +8,12 @@ References:
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,7 @@ from pi_release.doctor import (
     run_doctor,
 )
 from pi_release.promotion import OwnedPackageEvidence
+from pi_release.runtime_lock import sri
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 from tests.test_enterprise_local import CASES, materialize
@@ -940,6 +943,24 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     assert check_model_tiers(agent, {}, other).verified == 1
 
 
+def write_dev_archive(root: Path, name: str, version: str) -> None:
+    """Create a synthetic packed package and matching bundle record."""
+    data = json.dumps({"name": name, "version": version}).encode()
+    archive = root / "package.tgz"
+    with tarfile.open(archive, "w:gz") as output:
+        member = tarfile.TarInfo("package/package.json")
+        member.size = len(data)
+        output.addfile(member, io.BytesIO(data))
+    write_json(
+        root / "manifest.json",
+        {
+            "packages": {
+                name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+            }
+        },
+    )
+
+
 def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> None:
     """Unattested paths validate both the package identity and the bundle lock version."""
     root = tmp_path / "bundle"
@@ -952,6 +973,10 @@ def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> No
     write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     settings = {"packages": [str(package)]}
     assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_dev_archive(root, name, "2.0.0")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_dev_archive(root, name, "1.0.0")
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "warn"
     write_json(manifest, {"name": "@nredd/other", "version": "1.0.0"})
     assert check_owned_integrity(tmp_path, settings, None).status == "fail"
@@ -973,7 +998,7 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     write_json(manifest, {"name": name, "version": "1.0.0"})
     bundle = root / "manifest.json"
     lock = root / "package-lock.json"
-    write_json(bundle, {"packages": {name: {}}})
+    write_dev_archive(root, name, "1.0.0")
     write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     source = str(package.relative_to(tmp_path))
     assert not doctor._router_installed(tmp_path, {"packages": [source]})
