@@ -4603,11 +4603,23 @@ def check_macos_helper_runtime(
                 stdin_text=request,
             )
         except subprocess.TimeoutExpired as e:
+            for line in (e.stdout or b"").splitlines():
+                try:
+                    response = json.loads(line)
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    continue
+                if isinstance(response, dict) and response.get("id") == MACOS_HELPER_PROBE_ID:
+                    raise ContractError(
+                        f"{name} answered but did not exit on stdin EOF within {timeout}s"
+                    ) from e
             raise ContractError(f"{name} did not answer `diagnostics` within {timeout}s") from e
         except PermissionError as e:
-            raise ContractError(
-                f"{name} timed out and its process group could not be killed; it may still be running: {e}"
-            ) from e
+            if isinstance(e.__context__, subprocess.TimeoutExpired):
+                raise ContractError(
+                    f"{name} timed out and its process group could not be killed; "
+                    f"it may still be running: {e}"
+                ) from e
+            raise ContractError(f"{name} cannot be executed here: {e}") from e
         except OSError as e:
             raise ContractError(f"{name} cannot be executed here: {e}") from e
     if not done.stdout:

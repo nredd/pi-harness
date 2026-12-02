@@ -807,12 +807,46 @@ def test_packed_helper_runtime_names_a_group_that_could_not_be_killed(
     """
 
     def refuse(*_args: object, **_kwargs: object) -> object:
-        raise PermissionError("live member")
+        try:
+            raise subprocess.TimeoutExpired("helper", 1)
+        except subprocess.TimeoutExpired as e:
+            raise PermissionError("live member") from e
 
     monkeypatch.setattr(pc, "run_own_group", refuse)
     tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
     with pytest.raises(pc.ContractError, match="could not be killed; it may still be running: live member"):
         pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[])
+
+
+def test_packed_helper_runtime_reports_exec_permission_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A permission error starting the executable is not a failed group cleanup."""
+
+    def refuse(*_args: object, **_kwargs: object) -> object:
+        raise PermissionError("no execute permission")
+
+    monkeypatch.setattr(pc, "run_own_group", refuse)
+    tarball = runtime_tarball(tmp_path, reply(RUNTIME_BUILD))
+    with pytest.raises(pc.ContractError, match="cannot be executed here: no execute permission"):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[])
+
+
+@pytest.mark.parametrize(
+    ("output", "message"),
+    [
+        (reply(RUNTIME_BUILD), "answered but did not exit on stdin EOF"),
+        ("print('bad json', flush=True)", "did not answer `diagnostics`"),
+        ("print('[]', flush=True)", "did not answer `diagnostics`"),
+        (reply(RUNTIME_BUILD, id="other"), "did not answer `diagnostics`"),
+        ("os.write(1, b'\\xff\\n')", "did not answer `diagnostics`"),
+    ],
+)
+def test_packed_helper_runtime_reports_reply_then_stall(tmp_path: Path, output: str, message: str) -> None:
+    """Distinguish a matching reply followed by a stall from absent or malformed replies."""
+    tarball = runtime_tarball(tmp_path, output + "\nimport time; time.sleep(60)")
+    with pytest.raises(pc.ContractError, match=message):
+        pc.check_macos_helper_runtime(tarball, "arm64", RUNTIME_BUILD, launcher=[], timeout=1)
 
 
 @pytest.mark.parametrize(
