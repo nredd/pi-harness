@@ -47,7 +47,7 @@ Run each tool from the bundle's own `release/` copy (#1583):
 ```sh
 uv run --locked --project <bundle>/release pi-stack show --stack <bundle>/release/stacks/personal.json
 uv run --locked --project <bundle>/release pi-stack-install --packages-only --dev-bundle <bundle>
-uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays optional
+uv run --locked --project <bundle>/release pi-doctor --dev-bundle
 ```
 
 - `pi-stack show --stack FILE` prints the pinned `show` JSON shape plus `"mode": "dev"`.
