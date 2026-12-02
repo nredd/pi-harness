@@ -15,6 +15,7 @@ import {
 	nativeTasks,
 	nextPageEnd,
 	type PrepareReceipt,
+	prepare,
 	reconcile,
 	validateReport,
 	verify,
@@ -433,17 +434,184 @@ for (const mutation of [
 	});
 }
 
+test("v4 scales with small changes and binds context, snapshots, and versions", () => {
+	const { repo, git, run, anchor } = fixture();
+	const lines = Array.from({ length: 100000 }, (_, i) => `${i}: ${"a".repeat(48)}\n`);
+	const base = commitFile(repo, git, "large", lines.join(""), "base");
+	lines[50000] = "changed\n";
+	writeFileSync(join(repo, "new"), "new content\n");
+	commitFile(repo, git, "large", lines.join(""), "change");
+	const prepared = run(
+		"prepare",
+		"--version",
+		"4",
+		"--context-lines",
+		"20",
+		"--snapshot",
+		"optional:large",
+		"--pr",
+		repo,
+		base,
+		anchor,
+	);
+	assert.equal(prepared.status, 0, prepared.stderr);
+	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+	const manifest = readManifest(receipt);
+	for (const axis of ["Standards", "Spec", "critic"] as const) assert.ok(manifest.required[axis].length <= 5);
+	assert.deepEqual(
+		manifest.entries.filter((entry) => entry.kind === "head-file").map((entry) => entry.origin),
+		["large"],
+	);
+	assert.ok(readArtifact(receipt, "diff").contents.includes("+new content"));
+	const expected = execFileSync(
+		"git",
+		[
+			"-C",
+			repo,
+			"--literal-pathspecs",
+			"diff",
+			"--no-ext-diff",
+			"--no-textconv",
+			"--no-relative",
+			"--ignore-submodules=none",
+			"--no-color",
+			"--full-index",
+			"--binary",
+			"--find-renames",
+			"-U20",
+			base,
+			receipt.head,
+			"--",
+		],
+		{ encoding: "utf8" },
+	);
+	assert.equal(readArtifact(receipt, "context").contents, expected);
+	assert.notEqual(run("verify", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	const raw = JSON.parse(readFileSync(receipt.manifest, "utf8")) as Record<string, unknown>;
+	const invalidCounts = { ...raw, required: { Standards: 0, Spec: 0, critic: 0 } };
+	const invalidBytes = Buffer.from(`${JSON.stringify(invalidCounts, null, 2)}\n`);
+	chmodSync(receipt.directory, 0o700);
+	chmodSync(receipt.manifest, 0o600);
+	writeFileSync(receipt.manifest, invalidBytes);
+	assert.match(
+		run("verify", "--version", "4", receipt.directory, digest(invalidBytes)).stderr,
+		/invalid required page counts/,
+	);
+	raw.contextLines = 21;
+	const bytes = Buffer.from(`${JSON.stringify(raw, null, 2)}\n`);
+	chmodSync(receipt.directory, 0o700);
+	chmodSync(receipt.manifest, 0o600);
+	writeFileSync(receipt.manifest, bytes);
+	assert.match(
+		run("verify", "--version", "4", receipt.directory, digest(bytes)).stderr,
+		/invalid context range evidence/,
+	);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+});
+
+test("v4 validates object kinds, snapshot requests, and file shape changes", () => {
+	const { repo, git, run, anchor, tasks } = fixture();
+	writeFileSync(join(repo, "old"), "rename\n");
+	writeFileSync(join(repo, "replace"), "old file\n");
+	writeFileSync(join(repo, "delete"), "delete\n");
+	git("add", ".");
+	git("commit", "-qm", "base");
+	const base = git("rev-parse", "HEAD");
+	git("mv", "old", "renamed");
+	rmSync(join(repo, "replace"));
+	mkdirSync(join(repo, "replace"));
+	writeFileSync(join(repo, "replace", "child"), "child\n");
+	rmSync(join(repo, "delete"));
+	chmodSync(join(repo, "renamed"), 0o755);
+	git("add", "-A");
+	git("commit", "-qm", "change");
+	const result = run("prepare", "--version", "4", "--snapshot", "Spec:renamed", "--pr", repo, base, anchor);
+	assert.equal(result.status, 0, result.stderr);
+	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
+	const inventory = readArtifact(receipt, "inventory").contents;
+	for (const path of ["old", "renamed", "replace", "replace/child", "delete"])
+		assert.ok(inventory.includes(`"${path}"`));
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+	for (const request of ["Bad:renamed", "../escape", "delete"])
+		assert.notEqual(run("prepare", "--version", "4", "--snapshot", request, "--pr", repo, base, anchor).status, 0);
+	const prior = git("rev-parse", "HEAD");
+	symlinkSync("renamed", join(repo, "link"));
+	git("add", "link");
+	git("commit", "-qm", "symlink");
+	assert.match(run("prepare", "--version", "4", repo, prior, anchor).stderr, /unsupported changed object/);
+	git("checkout", "-q", "--detach", prior);
+	git("update-index", "--add", "--cacheinfo", `160000,${base},module`);
+	git("commit", "-qm", "gitlink");
+	assert.match(run("prepare", "--version", "4", repo, prior, anchor).stderr, /submodule/);
+	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
+});
+
+test("v4 merges overlapping context hunks and rejects tampered snapshots and binary changes", () => {
+	const { repo, git, run, anchor } = fixture();
+	const lines = Array.from({ length: 120 }, (_, index) => `line ${index}\n`);
+	const base = commitFile(repo, git, "code", lines.join(""), "base");
+	lines[40] = "first\n";
+	lines[60] = "second\n";
+	commitFile(repo, git, "code", lines.join(""), "change");
+	const result = run("prepare", "--version", "4", "--snapshot", "code", repo, base, anchor);
+	assert.equal(result.status, 0, result.stderr);
+	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
+	assert.equal((readArtifact(receipt, "context").contents.match(/^@@ /gm) ?? []).length, 1);
+	const page = readArtifact(receipt, "head-file").entry.pages[0];
+	assert.ok(page);
+	chmodSync(receipt.directory, 0o700);
+	chmodSync(join(receipt.directory, page.name), 0o600);
+	writeFileSync(join(receipt.directory, page.name), '"tampered"\n');
+	assert.match(run("verify", "--version", "4", receipt.directory, receipt.sha256).stderr, /page mismatch/);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+	const prior = git("rev-parse", "HEAD");
+	writeFileSync(join(repo, "binary"), Buffer.from([0, 1, 2]));
+	git("add", "binary");
+	git("commit", "-qm", "binary");
+	assert.match(run("prepare", "--version", "4", repo, prior, anchor).stderr, /binary/);
+});
+
 test("v4 refuses over-cap artifacts before creating a bundle", () => {
 	const { root, repo, git, run, anchor, tasks } = fixture();
 	const base = commitFile(repo, git, "code", "before\n", "base");
 	commitFile(repo, git, "code", "after\n", "change");
 	const source = join(root, "large.txt");
 	writeFileSync(source, "x".repeat(30000));
+	for (const args of [
+		["--version", "2"],
+		["--version", "4", "--snapshot"],
+		["--version", "4", "--max-pages", "97"],
+		["--version", "4", "--context-lines", "-1"],
+		["--max-pages", "2"],
+	])
+		assert.notEqual(run("prepare", ...args, repo, base, anchor).status, 0);
 	const result = run("prepare", "--version", "4", "--max-pages", "3", "--pr", repo, base, anchor, `rules=${source}`);
 	assert.notEqual(result.status, 0);
 	assert.match(result.stderr, /rules.*3 pages/s);
 	assert.match(result.stderr, /split.*code/i);
 	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
+});
+
+test("v4 rejects invalid options, mode-only changes remain inventoried, and legacy prepare remains callable", () => {
+	const { root, repo, git, run, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	chmodSync(join(repo, "code"), 0o755);
+	git("add", "code");
+	git("commit", "-qm", "mode");
+	assert.match(run("prepare", "--version", "4", "--snapshot").stderr, /missing value/);
+	const empty = join(root, "empty");
+	writeFileSync(empty, "");
+	const prepared = run("prepare", "--version", "4", repo, base, anchor, `empty=${empty}`);
+	assert.equal(prepared.status, 0, prepared.stderr);
+	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+	assert.match(readArtifact(receipt, "inventory").contents, /"hunks": 0/);
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () => prepare(repo, base, anchor, [], false, null));
+	assert.equal(run("verify", legacy.directory, legacy.sha256).status, 0);
+	assert.equal(run("cleanup", anchor, legacy.directory, legacy.cleanupReceipt).status, 0);
 });
 
 test("v4 records change-scaled evidence without implicit snapshots", () => {
