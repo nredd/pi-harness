@@ -414,6 +414,30 @@ describe("watchdog runtime", () => {
 		expect(clock.pending).toBe(0);
 	});
 
+	it("clears a cap stall on a later material event and keeps counting only answered nudges", async () => {
+		const session = await start();
+		session.setResponses([
+			// Several dispatches reconciled in one turn answer no nudge and never count toward the cap.
+			...reconcileTurn("actionable"),
+			...reconcileTurn("actionable"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 1"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 2"),
+			...reconcileTurn("actionable"),
+			fauxAssistantMessage("yield 3"),
+			fauxAssistantMessage("after event"),
+			fauxAssistantMessage("unexpected"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3"]);
+		expect(notify.mock.calls.filter(([m]) => m.includes("stalled"))).toHaveLength(1);
+		expect(clock.pending).toBe(0);
+		events.emit("subagents:completed", { id: "w1", wakesParent: true, settleSeq: 1 });
+		await advanceBy();
+		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3", "after event"]);
+	});
+
 	it("does not nudge from a wake that fires while a turn is running", async () => {
 		const session = await start();
 		session.setResponses([
@@ -625,11 +649,7 @@ describe("watchdog runtime", () => {
 		expect(spoken(session)).toEqual(["waiting"]);
 
 		// Child session ignores watchdog commands and cannot arm or call checkpoint.
-		await session.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
-		session.cleanup();
-		h = undefined;
-		cleanup?.();
-		cleanup = undefined;
+		await teardown();
 
 		const child = await start({ sessionName: "worker#deadbeef" });
 		child.setResponses([

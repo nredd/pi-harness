@@ -130,29 +130,46 @@ describe("orchestrator watchdog state", () => {
 		expect(resume(stalled).deferrals).toBe(0);
 	});
 
-	it("stalls a root that keeps reporting actionable with no material event in between", () => {
+	it("does not count actionable receipts that answer no nudge", () => {
+		let state = startAssignment("assignment");
+		for (let i = 0; i < 3; i++) {
+			state = reconcile(state, { assignment: "assignment", epoch: 0, result: "actionable" });
+			expect(decide(state)).toBe("nudge");
+		}
+		expect(state.actionables).toBe(0);
+	});
+
+	it("stalls after the cap of nudges answered with actionable, and a material event clears that stall", () => {
 		const report = (state: ReturnType<typeof startAssignment>) =>
 			reconcile(state, { assignment: "assignment", epoch: state.epoch, result: "actionable" });
-		let state = startAssignment("assignment");
-		for (let i = 1; i < ACTIONABLE_CAP; i++) {
-			state = report(state);
+		let state = report(startAssignment("assignment"));
+		for (let i = 0; i < ACTIONABLE_CAP; i++) {
 			expect(decide(state)).toBe("nudge");
-			state = recordDecision(state, "nudge");
+			state = report(recordDecision(state, "nudge"));
 		}
-		state = report(state);
 		expect(decide(state)).toBe("stall");
 		state = recordDecision(state, "stall");
+		expect(state.capStalled).toBe(true);
 		expect(decide(state)).toBe("quiet");
-		// A material event resets the count but a surfaced stall stays quiet; human input and resume clear it.
-		expect(materialEvent(state, "w:1").actionables).toBe(0);
-		expect(decide(materialEvent(state, "w:1"))).toBe("quiet");
+		const changed = materialEvent(state, "w:1");
+		expect(changed.stalled).toBe(false);
+		expect(decide(changed)).toBe("nudge");
 		expect(decide(humanInput(state, eventId.input(1)))).toBe("nudge");
 		expect(decide(report(resume(state)))).toBe("nudge");
-		// A wait receipt in between resets the run of actionable reports.
-		let waiting = report(startAssignment("assignment"));
+		// A wait receipt in between resets the run of answered nudges.
+		let waiting = report(recordDecision(report(startAssignment("assignment")), "nudge"));
 		waiting = reconcile(waiting, { assignment: "assignment", epoch: 0, result: "owner_wait" });
-		for (let i = 1; i < ACTIONABLE_CAP; i++) waiting = report(waiting);
-		expect(decide(waiting)).toBe("nudge");
+		expect(waiting.actionables).toBe(0);
+	});
+
+	it("keeps an ignored-nudge stall through later material events", () => {
+		let state = recordDecision(materialEvent(startAssignment("assignment"), "w:1"), "nudge");
+		expect(decide(state)).toBe("stall");
+		state = recordDecision(state, "stall");
+		expect(state.capStalled).toBe(false);
+		const later = materialEvent(state, "w:2");
+		expect(later.stalled).toBe(true);
+		expect(decide(later)).toBe("quiet");
 	});
 
 	it("ignores empty events or quiet decisions", () => {

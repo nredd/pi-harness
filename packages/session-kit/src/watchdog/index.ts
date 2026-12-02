@@ -108,10 +108,6 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				reschedule();
 			}
 		};
-	/** Grant a fresh bounded re-check budget; callers `reschedule` afterwards. */
-	const grantRecheckBudget = (): void => {
-		if (state) state = unblock(state);
-	};
 	const disarm = (): void => {
 		state = undefined;
 		wasParked = false;
@@ -145,7 +141,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				queueMicrotask(
 					scheduled(() => {
 						const parked = coordination(pi).quotaParked.size > 0;
-						if (wasParked && !parked) grantRecheckBudget();
+						if (wasParked && !parked && state) state = unblock(state);
 						wasParked = parked;
 					}),
 				);

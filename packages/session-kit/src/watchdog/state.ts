@@ -20,9 +20,11 @@ export interface WatchdogState {
 	nudges: number;
 	/** Blocked wake checks (Plan mode, parked quota) since the root was last unblocked; see `DEFER_LIMIT`. */
 	deferrals: number;
-	/** Consecutive `actionable` receipts with no material event, human input or wait receipt between. */
+	/** `actionable` receipts that answered a nudge with no material event, human input or wait receipt between. */
 	actionables: number;
 	stalled: boolean;
+	/** The stall came from `ACTIONABLE_CAP` (not an ignored nudge), so a material event clears it. */
+	capStalled: boolean;
 }
 
 /** The only place material-event identities are spelled; duplicates are ignored by identity. */
@@ -44,6 +46,7 @@ export function startAssignment(assignment: string): WatchdogState {
 		deferrals: 0,
 		actionables: 0,
 		stalled: false,
+		capStalled: false,
 	};
 }
 
@@ -58,24 +61,28 @@ export function materialEvent(state: WatchdogState, id: string): WatchdogState {
 		nudges: 0,
 		deferrals: 0,
 		actionables: 0,
+		// A material event ends a cap stall but never an ignored-nudge stall.
+		stalled: state.capStalled ? false : state.stalled,
+		capStalled: false,
 	};
 }
 
 /** Human input is a material event that also gives a stalled assignment a fresh nudge budget. */
 export function humanInput(state: WatchdogState, id: string): WatchdogState {
 	const next = materialEvent(state, id);
-	return next === state ? state : { ...next, stalled: false };
+	return next === state ? state : { ...next, stalled: false, capStalled: false };
 }
 
 /** A receipt applies only to exactly the assignment and epoch the root reconciled. */
 export function reconcile(state: WatchdogState, receipt: Receipt): WatchdogState {
 	if (state.status !== "active" || receipt.assignment !== state.assignment || receipt.epoch !== state.epoch)
 		return state;
-	// A fresh receipt for the current epoch answers the outstanding nudge.
-	const actionables = receipt.result === "actionable" ? state.actionables + 1 : 0;
-	if (receipt.result === "complete")
-		return { ...state, receipt, status: "stopped", nudges: 0, actionables, stalled: false };
-	return { ...state, receipt, nudges: 0, actionables, stalled: false };
+	// A fresh receipt for the current epoch answers the outstanding nudge; only an `actionable` answer
+	// to a nudge counts toward the cap, so reconciling several dispatches in one turn never does.
+	const answered = state.nudges > 0 ? state.actionables + 1 : state.actionables;
+	const actionables = receipt.result === "actionable" ? answered : 0;
+	const cleared = { ...state, receipt, nudges: 0, actionables, stalled: false, capStalled: false };
+	return receipt.result === "complete" ? { ...cleared, status: "stopped" } : cleared;
 }
 
 /** Provider errors and aborts suspend automatic wakes until the owner explicitly resumes. */
@@ -85,15 +92,15 @@ export function suspend(state: WatchdogState): WatchdogState {
 
 export function resume(state: WatchdogState): WatchdogState {
 	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
-	return { ...state, status: "active", stalled: false, nudges: 0, deferrals: 0, actionables: 0 };
+	return { ...state, status: "active", stalled: false, capStalled: false, nudges: 0, deferrals: 0, actionables: 0 };
 }
 
 export function stop(state: WatchdogState): WatchdogState {
 	return { ...state, status: "stopped", stalled: false };
 }
 
-/** Consecutive `actionable` receipts without any other change before the root is flagged as stalled. */
-export const ACTIONABLE_CAP = 3;
+/** Nudges the root may answer with `actionable` on an unchanged state; the next yield stalls instead. */
+export const ACTIONABLE_CAP = 2;
 
 export type Decision = "quiet" | "nudge" | "stall";
 
@@ -110,7 +117,7 @@ export function decide(state: WatchdogState): Decision {
 
 export function recordDecision(state: WatchdogState, decision: Decision): WatchdogState {
 	if (decision === "nudge") return { ...state, nudges: state.nudges + 1 };
-	if (decision === "stall") return { ...state, stalled: true };
+	if (decision === "stall") return { ...state, stalled: true, capStalled: state.nudges === 0 };
 	return state;
 }
 
