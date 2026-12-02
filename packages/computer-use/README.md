@@ -351,7 +351,7 @@ Vitest coverage thresholds; accounting enforces zero uncovered lines, functions,
 statements over the complete primary inventory on macOS and Linux instead (#645).
 Vitest reports native and live suites off their platform or opt-in as skipped. Never run
 `test/macos-helper-live.test.mjs` on an occupied desktop: it manipulates fixture windows, apps, and the clipboard. It
-starts, restarts and stops its own helper instance on the test home's socket, never the shared daemon.
+starts the helper executable as a directly owned child on a private socket, restarts that child, and stops it and removes its socket in teardown; it never stops the shared daemon.
 `test/macos-helper-live.test.mjs` and the TCC-granted smoke are owner-only and NOT RUN in CI.
 
 `npm run coverage:rust` needs Rust `1.97.1` with `llvm-tools-preview` and `cargo-llvm-cov` `0.9.1`, with
