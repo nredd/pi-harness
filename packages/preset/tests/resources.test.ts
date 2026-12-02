@@ -367,10 +367,10 @@ function presetFiles(dir = ""): string[] {
 }
 
 test("all preset source files reject the retired contract path", () => {
-	const forbidden = ["contracts", "shipping"].join("/");
+	const forbidden = ["~", ".agents", "contracts", ""].join("/");
 	const containsRetiredPath = (text: string) => text.includes(forbidden);
 	for (const rel of presetFiles()) assert.ok(!containsRetiredPath(readText(rel)), rel);
-	assert.ok(containsRetiredPath(`prefix ${forbidden}.md suffix`));
+	assert.ok(containsRetiredPath(`prefix ${forbidden}any.md suffix`));
 	assert.ok(!containsRetiredPath("shipping-contract"));
 });
 
@@ -908,13 +908,31 @@ test("code-review binds both axes to one immutable whole-PR range", () => {
 	assert.equal(review.match(promptBinding)?.length, 2, "both axis prompts carry the immutable range");
 });
 
+test("shipping policy pins role ownership, no-wake waits and artifact hygiene", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const merge = readText("skills/get-it-merged/SKILL.md");
+	const readme = readText("README.md");
+	assert.ok(ship.includes("worker records only PROPOSED dispositions"));
+	assert.ok(ship.includes("parent records final dispositions"));
+	for (const policy of [ship, merge]) {
+		assert.ok(policy.includes("no-wake lanes from heartbeat polling"));
+		assert.ok(policy.includes("continuation: none armed"));
+		assert.ok(policy.includes("verified disposable artifacts by exact path"));
+		assert.ok(policy.includes("fresh review receipts for every new HEAD"));
+	}
+	assert.ok(readme.includes("verified disposable artifacts by exact path"));
+	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
+	assert.ok(merge.includes("guard remains keep-only") || merge.includes("keep-only"));
+});
+
 test("single-issue parents retain terminal ownership", () => {
 	const ship = readText("skills/ship-issue/SKILL.md");
 	const retainsOwner = (policy: string) => {
 		const handoff = section(policy, "9. Handoff and cleanup");
 		return (
 			/Parent completion: continue until this PR is `MERGED`/.test(handoff) &&
-			/genuine external blocker has a named owner and an armed continuation monitor/.test(handoff)
+			/remove owner-decision and other no-wake lanes from heartbeat polling/.test(handoff) &&
+			handoff.includes("continuation: none armed")
 		);
 	};
 	assert.ok(retainsOwner(ship));

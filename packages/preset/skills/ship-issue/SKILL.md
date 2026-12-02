@@ -69,8 +69,7 @@ walk check; earlier keeps remain unchanged. An unusable root adds a reason to ev
 verdict. A
 clean walk proves nothing, the unknown-scope reason always stays, and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means
 the scan produced verdicts, not permission to delete; unreadable inventory or no matching worktree exits `1`.
-Report holds and claimed scratch, and keep the worktree. Do not delete even a single claimed
-scratch file. See the [preset README](../../README.md) for the local holds.
+Report holds and claimed scratch, and keep the worktree. The keep-only guard authorizes no deletion; separately follow the `Workspace hygiene` rule in `/skill:shipping-contract` for verified task-created disposable artifacts. See the [preset README](../../README.md) for the local holds.
 
 ## 3. Read the repo's rules
 
@@ -147,9 +146,9 @@ the parent-owned final critic. A parent driver consumes its own final-HEAD criti
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
 - A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
-- Every change to HEAD invalidates the critic and both review axes. Renew both axes and every permitted critic on the final SHA; a restricted worker leaves the parent critic explicitly PENDING
-- Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata, native output, and each finding disposition
-- Document a concrete rationale for any retained judgement finding
+- Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew both whole axes and the parent critic on the final SHA for admission. A restricted worker leaves the parent critic explicitly PENDING
+- Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
+- A worker records only PROPOSED dispositions and proposed fixes; the parent records final dispositions and a concrete rationale for any retained judgement finding after validating the complete round
 
 ## 8. Open the PR
 
@@ -163,7 +162,7 @@ Body, in order:
   dotted module path
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
-- Exact-HEAD Standards and Spec receipts with `Checked:`/`Findings:`, plus the permitted critic's original SHA-bound invocation, tool-routing metadata, native output, and finding dispositions; otherwise `Parent critic: PENDING` with concrete review handles
+- Exact-HEAD Standards and Spec receipts with `Checked:`/`Findings:`, plus the permitted critic's original SHA-bound invocation, tool-routing metadata, native output, and role-appropriate dispositions (worker proposals only; parent final dispositions and retention rationale); otherwise `Parent critic: PENDING` with concrete review handles
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The `🤖 Generated with [Claude Code](https://claude.com/claude-code)` footer
 
@@ -179,19 +178,16 @@ it is waiting on.
 Which role are you? A PARENT driver is the agent the user asked directly; a DELEGATED worker was
 spawned by a parent for this issue. Never hand off to yourself.
 
-- Before changing the PR HEAD, disable any armed auto-merge with `gh pr merge --disable-auto <N>` and verify it is off. Renew the critic and both axes after any HEAD change
+- Before changing the PR HEAD, disable any armed auto-merge with `gh pr merge --disable-auto <N>` and verify it is off. Each HEAD change invalidates merge receipts; select the next round per the contract's `Parent` rule
 - Do not require a rebase merely because the base advanced. Update only for a functional dependency or actual conflict; release/deploy work separately requires the frozen combined gate
 - Never delegate passive watching or waiting to a watcher agent
-- Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
-- Parent completion: continue until this PR is `MERGED`, or a genuine external blocker has a named owner and an armed continuation monitor linked to its todo (without native monitors: the exact resume command). If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
+- Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
+- Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
 - Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
   force-remove a worktree or discard another worker's changes
-- Before handback, leave scratch in place. Claim only scratch you created, with its path, type,
-  and reason it remains. Record the creation SHA-256 of regular file bytes or raw symlink
-  `readlink` bytes (no added newline). The record identifies scratch; it does not authorize
-  deletion. Report other changes separately; do not claim them.
+- Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and removes only verified task-created content; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
   owner. Leave the worktree and both branches in place

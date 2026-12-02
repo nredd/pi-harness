@@ -1,6 +1,6 @@
 ---
 name: get-it-merged
-description: "Land a requested set of open PRs as a dependency-aware merge train: the parent reviews, arms protected auto-merge, watches each terminal outcome with a native monitor, and advances until the list is merged or genuinely blocked. Use when multiple PRs are open in one repo and the user wants them merged."
+description: "Land a requested set of open PRs as a dependency-aware merge train: the parent reviews, arms auto-merge only with non-bypassable checks enforcing fresh review receipts for every new HEAD, watches each terminal outcome with a native monitor, and advances until the list is merged or genuinely blocked. Use when multiple PRs are open in one repo and the user wants them merged."
 argument-hint: "[pr-numbers-or-repo] [extra instructions]"
 ---
 
@@ -13,7 +13,7 @@ Land a requested set of PRs as a serialized merge train. The repository's `CLAUD
 
 Two roles, never confused:
 
-- PARENT driver: the agent the user asked, running this skill itself. It owns the FULL requested list, the dependency/conflict order, exact-HEAD review and gate checks, arming protected auto-merge, the native monitors, and the terminal report. It never hands the merge to "the parent": it IS the parent
+- PARENT driver: the agent the user asked, running this skill itself. It owns the FULL requested list, the dependency/conflict order, exact-HEAD review and gate checks, arming auto-merge only with non-bypassable checks enforcing fresh review receipts for every new HEAD, the native monitors, and the terminal report. It never hands the merge to "the parent": it IS the parent
 - DELEGATED worker: an agent spawned to implement or fix one PR. It has no merge authority. After substantive work it returns concrete handles (PR URL, full HEAD SHA, review handles, CI run IDs, monitor command) once, and never claims the overall task is complete. It does not run this loop
 
 A worker that was handed this skill reads only the Survey and returns handles. Everything below
@@ -63,9 +63,9 @@ For the next unblocked PR in the order:
 - Start `monitor_start` (discover via `search_tools` if deferred) to watch complete exact-HEAD workflow runs. Use `monitor_start` around `timeout 1500 gh run watch <run-id> --interval 60 --exit-status`. Early check rollups may contain only classification jobs and are not terminal workflow evidence. Use a native poller (interval of at least 120 s) around `gh pr view <N> --json state,mergedAt,mergeCommit` until the PR is `MERGED`, closed, or has a failed required check; one status query is not a watcher
 - On `MERGED`: record the merge commit, apply the "Before stopping" cleanup below, then return to step 3 for the next unblocked PR. A PR that depended on it is now unblocked; update it only if there is a real conflict (disable auto-merge before any HEAD change and renew all reviews)
 - On failure: diagnose the real cause. Fix through a delegated worker or inline, renew reviews on the new HEAD, and continue. Rerun only per the repository's flake policy
-- Keep a heartbeat monitor linked to the tracked todos (`todo: [<id>, ...]`) while any PR remains so the loop continues unprompted. Without native monitors, keep CI waits pending with a named owner and exact resume action (step 1); do not poll in the foreground
-- Before stopping, apply the "Guarded merged-worktree sweep" below. Any scratch deletion, even one claimed file, requires a verdict that proves a closed borrower scope. A `keep` verdict, including `untracked or ignored paths`, never authorizes deletion. An exact `??` path and hash match identifies a file, not whether another repository depends on it. With the shipped guard, do not delete scratch: report it and keep the worktree.
-- Stop only when every requested PR is merged, or the remaining ones have a genuine external blocker (e.g. required human approval, an outage) with a named owner and a continuation monitor armed and linked to its todo (without native monitors: the exact resume command). Ordinary docs, test, or conflict work is not a blocker
+- Keep a heartbeat monitor linked to tracked todos (`todo: [<id>, ...]`) only for monitorable waits. Remove owner-decision and other no-wake lanes from heartbeat polling; never invent a wake source. Without native monitors, keep CI waits pending with a named owner and exact resume action (step 1); do not poll in the foreground
+- Before stopping, apply the "Guarded merged-worktree sweep" below. A `keep` verdict never authorizes deletion. Separately, workers remove only their own verified disposable artifacts by exact path when no longer needed; the parent verifies handback and removes only verified task-created content. Never remove worktrees, others' files or unknown scratch under this hygiene rule; never follow links to delete targets. List created, removed and retained paths and explain retention per `Workspace hygiene` in `/skill:shipping-contract`.
+- Stop when every requested PR is merged, or yield unfinished for blocked lanes with blocker, owner, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; otherwise report `continuation: none armed`. Ordinary docs, test, or conflict work is not a blocker
 - If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor
 
 A release or deployment is different: run the repository's frozen combined gate immediately before
@@ -83,11 +83,11 @@ resolves them, then rerun the guard. Do not bypass a keep verdict.
 
 This rollout is keep-only: the shipped CLI cannot prove a closed borrower scope and never emits
 `eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do
-not remove worktrees, branches or scratch. No automatic prune and no call to the legacy mutating
+not remove worktrees or branches through the guard. The separate verified task-artifact hygiene rule above still applies. No automatic prune and no call to the legacy mutating
 helper from this skill.
 
 ## 5. Report
 
 - Order and the real dependency/conflict reason
 - Per PR: exact HEAD, review receipts, CI IDs, terminal outcome and merge commit
-- Anything still open: the blocker, its owner, and the armed continuation
+- Anything still open: the blocker, its owner, exact resume action and actual continuation, or `continuation: none armed`
