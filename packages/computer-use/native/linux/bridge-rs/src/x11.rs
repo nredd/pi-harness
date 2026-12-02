@@ -2317,19 +2317,43 @@ fn server_id_of(conn: &RustConnection) -> Result<String, ProtocolError> {
         .first()
         .ok_or_else(|| err("X11 screen 0 is missing", ErrorCode::CapabilityDeferred))?
         .root;
-    let atom = intern(conn, SERVER_ID_ATOM)?;
-    let utf8 = intern(conn, "UTF8_STRING")?;
-    if let Some(existing) = read_server_id(conn, root0, atom, utf8)? {
-        return Ok(existing);
-    }
-    // Only grab during first initialization. Different home directories do not
-    // share the filesystem lock but must agree on the server token.
+    // Atoms persist until the X server resets even if a client deletes a property.
+    // Serialize initialization with every other client, including older helpers.
     conn.grab_server().map_err(xerr)?.check().map_err(xerr)?;
     let result = (|| {
-        if let Some(existing) = read_server_id(conn, root0, atom, utf8)? {
+        let atom = conn
+            .intern_atom(true, SERVER_ID_ATOM.as_bytes())
+            .map_err(xerr)?
+            .reply()
+            .map_err(xerr)?
+            .atom;
+        let utf8 = intern(conn, "UTF8_STRING")?;
+        if atom != x11rb::NONE {
+            let existing = read_server_id(conn, root0, atom, utf8)?.ok_or_else(|| {
+                err(
+                    "X11 server identity was lost; manual recovery required",
+                    ErrorCode::InputUnsafe,
+                )
+            })?;
+            let witness = format!("{SERVER_ID_ATOM}_{existing}");
+            let witness_atom = conn
+                .intern_atom(true, witness.as_bytes())
+                .map_err(xerr)?
+                .reply()
+                .map_err(xerr)?
+                .atom;
+            if witness_atom == x11rb::NONE {
+                return Err(err(
+                    "X11 server identity cannot be verified; manual recovery required",
+                    ErrorCode::InputUnsafe,
+                ));
+            }
             return Ok(existing);
         }
+        let atom = intern(conn, SERVER_ID_ATOM)?;
         let fresh = random_hex_128();
+        let witness = format!("{SERVER_ID_ATOM}_{fresh}");
+        intern(conn, &witness)?;
         conn.change_property(
             PropMode::REPLACE,
             root0,
@@ -3173,14 +3197,9 @@ mod tests {
         );
         let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap());
         let (conn, root) = connect_xtest().expect("connect to live XTEST server");
+        let binding = live_binding(&conn).expect("initialize root-window server token");
         let atom = intern(&conn, SERVER_ID_ATOM).unwrap();
         let utf8 = intern(&conn, "UTF8_STRING").unwrap();
-        assert_eq!(
-            read_server_id(&conn, root, atom, utf8).unwrap(),
-            None,
-            "fresh Xvfb must not have a server token"
-        );
-        let binding = live_binding(&conn).expect("initialize root-window server token");
         assert_eq!(
             read_server_id(&conn, root, atom, utf8).unwrap(),
             Some(binding.server_id.clone())
@@ -3327,6 +3346,17 @@ mod tests {
             retained,
             "focus refusal must retain debt"
         );
+        reconnected
+            .delete_property(root, atom)
+            .unwrap()
+            .check()
+            .unwrap();
+        let error = match Input::open_journaled(target, Arc::new(InputState::default()), false) {
+            Ok(_) => panic!("lost server token must refuse input"),
+            Err(error) => error,
+        };
+        assert_eq!(error.code, ErrorCode::InputUnsafe);
+        assert_eq!(std::fs::read(&path).unwrap(), retained);
     }
 
     fn journal_fixture() -> (tempfile::TempDir, Binding, Journal) {
