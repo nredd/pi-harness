@@ -978,6 +978,12 @@ def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
     source = str(package.relative_to(tmp_path))
     assert not doctor._router_installed(tmp_path, {"packages": [source]})
     assert doctor._router_installed(tmp_path, {"packages": [None, "npm:other@1.0.0", source]}, True)
+    outside = tmp_path / "outside"
+    package.rename(outside)
+    package.symlink_to(outside, target_is_directory=True)
+    assert not doctor._router_installed(tmp_path, {"packages": [source]}, True)
+    package.unlink()
+    outside.rename(package)
     assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]})
     mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
     assert check_owned_integrity(tmp_path, mixed, None).status == "fail"

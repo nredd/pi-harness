@@ -154,6 +154,17 @@ def _label(name: str) -> str:
     return ascii(name[:IDENTITY_DISPLAY_LIMIT])
 
 
+def _bundle_path(root: Path, path: Path) -> Path:
+    """Resolve a bundle member and reject links or traversal escaping its real root."""
+    try:
+        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        resolved = path.resolve(strict=True)
+        _require(resolved.is_relative_to(root.resolve(strict=True)), "dev bundle path escapes root")
+        return resolved
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _Finding("dev bundle path unavailable") from exc
+
+
 def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
     """Validate an unattested bundle package path against its manifest and lockfile."""
     if PACKAGE_SOURCE_SCHEME.match(source):
@@ -166,9 +177,10 @@ def _dev_package(agent_dir: Path, source: str) -> _OwnedPin | None:
         return None
     name = f"@nredd/{path.name}"
     root = path.parent.parent.parent
-    package = _read_package_manifest(path / "package.json")
-    bundle = _read_json_object(root / "manifest.json", "dev bundle manifest")
-    lock = _read_json_object(root / "package-lock.json", "dev bundle lockfile")
+    _bundle_path(root, path)
+    package = _read_package_manifest(_bundle_path(root, path / "package.json"))
+    bundle = _read_json_object(_bundle_path(root, root / "manifest.json"), "dev bundle manifest")
+    lock = _read_json_object(_bundle_path(root, root / "package-lock.json"), "dev bundle lockfile")
     entries = lock.get("packages")
     packages = bundle.get("packages")
     version = package.get("version")
