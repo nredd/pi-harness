@@ -1198,7 +1198,7 @@ def gitdir_links(gitdir: Path, cwd: Path) -> list[Link]:
 
 
 def check_scanned(path: Path, admin: Path, common: Path, links: list[Link]) -> None:
-    """Keep if any link found in the declared scan roots reaches the candidate.
+    """Keep for a borrower or recorded Git config-read error, prioritizing borrowers.
 
     Targets are compared to the candidate, its metadata and the store by device
     and inode of the target and its ancestors, so a differently cased spelling on a
@@ -1213,7 +1213,8 @@ def check_scanned(path: Path, admin: Path, common: Path, links: list[Link]) -> N
     Returns:
         None.
     Raises:
-        KeepError: A scanned repository borrows from the candidate or its store.
+        KeepError: A scanned repository borrows from the candidate or its store,
+            or no borrower was found and a Git config read failed.
     """
     anchors = {
         "path": identity_of(path),
