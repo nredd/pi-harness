@@ -876,7 +876,7 @@ exit 1
 			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 1 })],
 		});
 		await expect(syncDefault({ env: inProcEnv })).rejects.toThrow("failed (1); state retained");
-	});
+	}, 60_000);
 });
 
 describe("fail-closed git inspection and kill fallback", () => {

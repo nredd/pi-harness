@@ -70,6 +70,7 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
     "packages/plan-mode/tests/blocked-token-explainer-failure.test.ts": frozenset({"user"}),
     "packages/plan-mode/tests/blocked-token.test.ts": frozenset({"user"}),
     "packages/plan-mode/tests/child-policy.test.ts": frozenset({"u"}),
+    "packages/session-kit/src/stats/schedule.ts": frozenset({"linuxbrew"}),
     "packages/subagents/README.md": frozenset({"me"}),
     "packages/subagents/src/output-file.ts": frozenset({"user"}),
     "packages/subagents/tests/manager-registry-guard.test.ts": frozenset({"victim"}),

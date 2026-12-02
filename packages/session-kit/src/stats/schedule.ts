@@ -1,12 +1,33 @@
 /** Native per-user scheduling for the bounded usage transport. No daemon. */
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import {
+	lstatSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	rmSync,
+	type Stats,
+	writeFileSync,
+} from "node:fs";
 import { join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
-import type { RefusalCode } from "./snapshot.ts";
-import { hasPathControls, type RefusalRetryPolicy, refusalRetryPolicy, SYNC_OUTPUT_LIMIT_BYTES } from "./sync.ts";
-import { hasErrnoCode } from "./sync-lock.ts";
+import {
+	EXPORT_REFUSAL_HINTS,
+	type ExportRefusalCode,
+	GIT_FAILURE_RE,
+	hasPathControls,
+	type RefusalRetryPolicy,
+	refusalMessage,
+	refusalRetryPolicy,
+	resolveSyncAgentDir,
+	SYNC_ERROR_PREFIX,
+	SYNC_OUTPUT_LIMIT_BYTES,
+	syncOutboxDir,
+	syncStateDir,
+} from "./sync.ts";
+import { hasErrnoCode, LOCKED_ERROR_MESSAGE } from "./sync-lock.ts";
 
 export const SCHEDULE_LABEL = "io.github.nredd.pi-usage-sync";
 
@@ -53,13 +74,23 @@ export interface SynchronizeOptions {
 	spawn?: typeof spawnSync;
 }
 
+/** What a failed scheduled sync is classified as; empty means unclassified. */
+export type SyncErrorClass =
+	| "export-refused"
+	| "sync-locked"
+	| "git-index-locked"
+	| "git-permission-denied"
+	| "git-not-repository"
+	| "git-error"
+	| "";
+
 export interface LastRunRecord {
 	startedAt: string;
 	finishedAt: string;
 	status: "success" | "failed" | "skipped";
 	exitCode: number;
-	errorClass?: string;
-	refusal?: string;
+	errorClass?: SyncErrorClass;
+	refusal?: ExportRefusalCode;
 	retry?: RefusalRetryPolicy;
 	fingerprint?: string;
 	/** Outbox signature after the refused run; the latch holds only while it is unchanged. */
@@ -68,12 +99,10 @@ export interface LastRunRecord {
 
 const CONFIG_KEYS = new Set(["source", "harnesses", "roots"]);
 const ROOT_KEY_SET = new Set<string>(HARNESS_ROOT_ENV_KEYS);
-const REFUSAL_LINE_RE = /^pi-usage-sync: Export refused \(([a-z-]+)\): [^\r\n]+; state retained \[export-refused\]$/;
-const LOCKED_LINE = "pi-usage-sync: Sync locked; inspect owner before manual recovery [sync-locked]";
-// Joined from parts so no literal Linux home path sits in tracked text (scripts/tests/test_private_probe_addresses.py).
-const LINUXBREW_BIN = ["", "home", "linuxbrew", ".linuxbrew", "bin"].join("/");
-const GIT_LINE_RE =
-	/^pi-usage-sync: git [a-z-]+ failed \((?:\d+|null)\); state retained; [^\r\n]+ \[(git-index-locked|git-permission-denied|git-not-repository|git-error)\]$/;
+/** The exact final stderr line (after `SYNC_ERROR_PREFIX`) of each refused export, by code. */
+const REFUSAL_BY_MESSAGE = new Map<string, ExportRefusalCode>(
+	(Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]).map((code) => [refusalMessage(code), code]),
+);
 
 const xmlEscape = (value: string): string =>
 	value
@@ -331,21 +360,25 @@ export function transportWarning(source: string, environment: NodeJS.ProcessEnv 
 	} catch {
 		// Malformed URLs may embed credentials; report no detail.
 	}
-	return `WARNING: pi-usage source origin (${host}) is not SSH; scheduled syncs disable credential helpers and will fail. Switch origin to SSH (https://github.com/nredd/* is routed automatically) or run pi-usage-sync manually.`;
+	return `WARNING: pi-usage source origin (${host}) is not SSH; scheduled syncs disable credential helpers and will fail. Switch origin to SSH (https://github.com/nredd/* is routed automatically) or run "pi-stats-export sync" manually.`;
 }
 
-/** Classify only the final structured `pi-usage-sync:` stderr line from a failed scheduled run. */
-export function classifySyncStderr(stderr: string | undefined): { errorClass: string; refusal: string } {
+/** Classify only the final structured `sync` stderr line (see `SYNC_ERROR_PREFIX`) from a failed scheduled run. */
+export function classifySyncStderr(stderr: string | undefined): {
+	errorClass: SyncErrorClass;
+	refusal: ExportRefusalCode | "";
+} {
 	const finalLine =
 		stderr
 			?.replace(/\r?\n$/, "")
 			.split(/\r?\n/)
 			.at(-1) ?? "";
-	const refusal = REFUSAL_LINE_RE.exec(finalLine)?.[1] ?? "";
+	const message = finalLine.startsWith(SYNC_ERROR_PREFIX) ? finalLine.slice(SYNC_ERROR_PREFIX.length) : "";
+	const refusal = REFUSAL_BY_MESSAGE.get(message);
 	if (refusal) return { errorClass: "export-refused", refusal };
-	if (finalLine === LOCKED_LINE) return { errorClass: "sync-locked", refusal: "" };
-	const gitClass = GIT_LINE_RE.exec(finalLine)?.[1] ?? "";
-	return { errorClass: gitClass, refusal: "" };
+	if (message === LOCKED_ERROR_MESSAGE) return { errorClass: "sync-locked", refusal: "" };
+	const gitClass = GIT_FAILURE_RE.exec(message)?.[1] as SyncErrorClass | undefined;
+	return { errorClass: gitClass ?? "", refusal: "" };
 }
 
 function scheduleFingerprint(config: ScheduleConfiguration, entrypoint: string, prefix: readonly string[]): string {
@@ -355,40 +388,103 @@ function scheduleFingerprint(config: ScheduleConfiguration, entrypoint: string, 
 }
 
 /**
- * Cheap deterministic signature of the exporter outbox the scheduled sync publishes from (names, sizes and
- * mtimes under `~/.pi/agent/pi-session-kit/sync-outbox`). Every `never-until-changed` refusal depends on that
- * published history, manifest or export state (or on the harness set, which the config fingerprint covers),
- * so repairing it changes the signature and clears the latch. An unreadable entry is part of the signature.
+ * Cheap deterministic signature of every local file a `never-until-changed` refusal depends on, under one
+ * agent directory: the sync outbox (published history, manifest, shards), `export-state.json` and the
+ * per-outbox bookkeeping in `outboxes/` (both outside the outbox). Per entry: type, permission bits, size,
+ * mtime and ctime, so rewriting a file, restoring read access to a denied manifest (chmod changes mode and
+ * ctime) or fixing the bookkeeping all change it. The harness set is covered by the config fingerprint. The
+ * function never throws: an entry that vanished mid-walk (a concurrent lock or temp file) is absent, and any
+ * other failure (e.g. `EACCES` on a non-searchable directory) contributes its error code.
  */
-export function outboxSignature(home: string): string {
+export function outboxSignature(agentDir: string, stat: (path: string) => Stats = lstatSync): string {
 	const hash = createHash("sha256");
-	const walk = (directory: string, prefix: string): void => {
-		let names: string[];
+	const failed = (label: string, error: unknown): void => {
+		hash.update(`!${label}:${String((error as NodeJS.ErrnoException).code)}\n`);
+	};
+	const visit = (path: string, label: string): void => {
+		let info: Stats;
 		try {
-			names = readdirSync(directory).sort();
+			info = stat(path);
 		} catch (error) {
-			hash.update(`!${prefix}:${String((error as NodeJS.ErrnoException).code)}\n`);
+			if (!hasErrnoCode(error, "ENOENT")) failed(label, error);
 			return;
 		}
-		for (const name of names) {
-			const path = join(directory, name);
-			const info = lstatSync(path);
-			hash.update(`${prefix}${name}\0${info.isDirectory() ? "d" : "f"}\0${info.size}\0${info.mtimeMs}\n`);
-			if (info.isDirectory()) walk(path, `${prefix}${name}/`);
+		hash.update(
+			`${label}\0${info.isDirectory() ? "d" : "f"}\0${info.mode}\0${info.size}\0${info.mtimeMs}\0${info.ctimeMs}\n`,
+		);
+		if (!info.isDirectory()) return;
+		let names: string[];
+		try {
+			names = readdirSync(path).sort();
+		} catch (error) {
+			failed(`${label}/`, error);
+			return;
 		}
+		for (const name of names) visit(join(path, name), `${label}/${name}`);
 	};
-	walk(join(home, ".pi/agent/pi-session-kit/sync-outbox"), "");
+	const state = syncStateDir(agentDir);
+	visit(syncOutboxDir(agentDir), "sync-outbox");
+	visit(join(state, "export-state.json"), "export-state.json");
+	visit(join(state, "outboxes"), "outboxes");
 	return hash.digest("hex");
 }
 
-/** The refusal code a `never-until-changed` latch holds for the current fingerprint and outbox, else `""`. */
-function latchedRefusal(previous: LastRunRecord | undefined, fingerprint: string, data: string): string {
+/** The refusal code a `never-until-changed` latch holds for the current fingerprint and outbox data. */
+function latchedRefusal(
+	previous: LastRunRecord | undefined,
+	fingerprint: string,
+	data: string,
+): ExportRefusalCode | undefined {
 	return previous?.errorClass === "export-refused" &&
 		previous.retry === "never-until-changed" &&
 		previous.fingerprint === fingerprint &&
 		previous.data === data
-		? (previous.refusal as string)
-		: "";
+		? previous.refusal
+		: undefined;
+}
+
+interface PreparedSchedule {
+	config: ScheduleConfiguration;
+	entrypoint: string;
+	prefix: readonly string[];
+	fingerprint: string;
+	/** The minimal environment a scheduled sync runs with. */
+	env: NodeJS.ProcessEnv;
+	/** The agent directory that scheduled sync resolves from `env`. */
+	agentDir: string;
+}
+
+/** Everything `schedule run` and `schedule status` must agree on: configuration, fingerprint, environment, agent dir. */
+function prepareSchedule(options: SynchronizeOptions, state: string): PreparedSchedule {
+	const config = readScheduleConfiguration(state);
+	if (!config) throw new Error("Missing usage scheduler configuration");
+	const { home } = options;
+	const parentEnv = options.environment ?? process.env;
+	const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
+	const prefix = options.syncPrefixArgs ?? ["sync"];
+	const env: NodeJS.ProcessEnv = {
+		HOME: home,
+		PATH: `${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+		TMPDIR: "/tmp",
+		PI_USAGE_SOURCE_DIR: config.source,
+		GIT_TERMINAL_PROMPT: "0",
+		GIT_ASKPASS: "/usr/bin/false",
+		SSH_ASKPASS: "/usr/bin/false",
+		SSH_ASKPASS_REQUIRE: "never",
+		GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10",
+		...gitConfigEnv,
+	};
+	for (const key of ["USER", "LOGNAME", "SSH_AUTH_SOCK"]) {
+		if (parentEnv[key]) env[key] = parentEnv[key];
+	}
+	return {
+		config,
+		entrypoint,
+		prefix,
+		fingerprint: scheduleFingerprint(config, entrypoint, prefix),
+		env,
+		agentDir: resolveSyncAgentDir(env, home),
+	};
 }
 
 function readLastRun(state: string): LastRunRecord | undefined {
@@ -411,27 +507,22 @@ function readLastRun(state: string): LastRunRecord | undefined {
  */
 export function synchronizeSchedule(options: SynchronizeOptions): number {
 	const home = options.home;
-	const parentEnv = options.environment ?? process.env;
 	const runSpawn = options.spawn ?? spawnSync;
 	let state = "";
 	const startedAt = new Date().toISOString();
 	let code = 1;
 	let status: LastRunRecord["status"] = "failed";
-	let errorClass = "";
-	let refusal = "";
+	let errorClass: SyncErrorClass = "";
+	let refusal: ExportRefusalCode | "" = "";
 	let retry: RefusalRetryPolicy | undefined;
 	let fingerprint: string | undefined;
 	let data: string | undefined;
 	try {
 		state = scheduleStateDirectory(home);
-		const config = readScheduleConfiguration(state);
-		if (!config) throw new Error("Missing usage scheduler configuration");
-		const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
-		const prefix = options.syncPrefixArgs ?? ["sync"];
-		fingerprint = scheduleFingerprint(config, entrypoint, prefix);
-		const previous = readLastRun(state);
-		const outbox = outboxSignature(home);
-		const latched = latchedRefusal(previous, fingerprint, outbox);
+		const prepared = prepareSchedule(options, state);
+		fingerprint = prepared.fingerprint;
+		const outbox = outboxSignature(prepared.agentDir);
+		const latched = latchedRefusal(readLastRun(state), fingerprint, outbox);
 		if (latched) {
 			status = "skipped";
 			errorClass = "export-refused";
@@ -439,36 +530,27 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 			retry = "never-until-changed";
 			data = outbox;
 		} else {
-			const env: NodeJS.ProcessEnv = {
-				HOME: home,
-				PATH: `${home}/.local/bin:/opt/homebrew/bin:${LINUXBREW_BIN}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
-				TMPDIR: "/tmp",
-				PI_USAGE_SOURCE_DIR: config.source,
-				GIT_TERMINAL_PROMPT: "0",
-				GIT_ASKPASS: "/usr/bin/false",
-				SSH_ASKPASS: "/usr/bin/false",
-				SSH_ASKPASS_REQUIRE: "never",
-				GIT_SSH_COMMAND: "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10",
-				...gitConfigEnv,
-			};
-			for (const key of ["USER", "LOGNAME", "SSH_AUTH_SOCK"]) {
-				if (parentEnv[key]) env[key] = parentEnv[key];
-			}
-			const result = runSpawn(process.execPath, [entrypoint, ...prefix, ...scheduleExportArguments(config)], {
-				env,
-				stdio: ["ignore", "ignore", "pipe"],
-				encoding: "utf8",
-				maxBuffer: SYNC_OUTPUT_LIMIT_BYTES,
-			});
+			const result = runSpawn(
+				process.execPath,
+				[prepared.entrypoint, ...prepared.prefix, ...scheduleExportArguments(prepared.config)],
+				{
+					env: prepared.env,
+					stdio: ["ignore", "ignore", "pipe"],
+					encoding: "utf8",
+					maxBuffer: SYNC_OUTPUT_LIMIT_BYTES,
+				},
+			);
 			code = result.status ?? 1;
 			status = code === 0 ? "success" : "failed";
 			if (code !== 0) {
 				const classified = classifySyncStderr(typeof result.stderr === "string" ? result.stderr : "");
 				errorClass = classified.errorClass;
 				refusal = classified.refusal;
-				if (refusal) retry = refusalRetryPolicy(refusal as RefusalCode);
-				// Taken after the run so anything the refused run itself touched is part of the baseline.
-				if (retry === "never-until-changed") data = outboxSignature(home);
+				const policy = refusal ? refusalRetryPolicy(refusal) : undefined;
+				// Taken after the run so anything the refused run itself touched is part of the baseline. The
+				// data is recorded before the retry class, so a latch is never recorded without its baseline.
+				if (policy === "never-until-changed") data = outboxSignature(prepared.agentDir);
+				retry = policy;
 			}
 		}
 	} catch {
@@ -491,30 +573,26 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 	return code;
 }
 
-/** `schedule status`: one line, `not latched` or `latched: <refusal code>`. */
+/**
+ * `schedule status`: one line, `not latched` or `latched: <refusal code>`. Any error (missing or corrupt
+ * configuration, unsafe state directory) propagates, exactly as it fails every `schedule run` tick.
+ */
 export function scheduleStatus(options: SynchronizeOptions): string {
-	try {
-		const state = scheduleStateDirectory(options.home);
-		const config = readScheduleConfiguration(state);
-		if (!config) return "not latched";
-		const entrypoint = options.syncEntrypoint ?? join(options.home, ".local/lib/pi-stats-export.mjs");
-		const fingerprint = scheduleFingerprint(config, entrypoint, options.syncPrefixArgs ?? ["sync"]);
-		const latched = latchedRefusal(readLastRun(state), fingerprint, outboxSignature(options.home));
-		return latched ? `latched: ${latched}` : "not latched";
-	} catch {
-		return "not latched";
-	}
+	const state = scheduleStateDirectory(options.home);
+	const prepared = prepareSchedule(options, state);
+	const latched = latchedRefusal(readLastRun(state), prepared.fingerprint, outboxSignature(prepared.agentDir));
+	return latched ? `latched: ${latched}` : "not latched";
 }
 
 /**
  * `schedule reset`: the owner escape hatch. Removes `last-run.json` only when it records a
  * `never-until-changed` refusal (whatever the fingerprint), so the next tick retries; nothing else is touched.
- * Returns the cleared refusal code, or `""` when there was no latch.
+ * Returns the cleared refusal code, or `undefined` when there was no latch.
  */
-export function resetSchedule(home: string): string {
+export function resetSchedule(home: string): ExportRefusalCode | undefined {
 	const state = scheduleStateDirectory(home);
 	const previous = readLastRun(state);
-	if (previous?.errorClass !== "export-refused" || previous.retry !== "never-until-changed") return "";
+	if (previous?.errorClass !== "export-refused" || previous.retry !== "never-until-changed") return undefined;
 	rmSync(join(state, "last-run.json"), { force: true });
-	return previous.refusal as string;
+	return previous.refusal;
 }

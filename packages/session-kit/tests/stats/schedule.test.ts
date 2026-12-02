@@ -1,5 +1,5 @@
 import { execFileSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,9 +20,19 @@ import {
 	unitQuote,
 	validateScheduleConfiguration,
 } from "../../src/stats/schedule.ts";
-import { EXPORT_REFUSAL_HINTS } from "../../src/stats/sync.ts";
+import {
+	EXPORT_REFUSAL_HINTS,
+	type ExportRefusalCode,
+	refusalMessage,
+	refusalRetryPolicy,
+	SYNC_ERROR_PREFIX,
+	syncOutboxDir,
+	syncStateDir,
+} from "../../src/stats/sync.ts";
+import { LOCKED_ERROR_MESSAGE } from "../../src/stats/sync-lock.ts";
 
 let dir: string;
+const refusedLine = (code: ExportRefusalCode): string => `${SYNC_ERROR_PREFIX}${refusalMessage(code)}\n`;
 const origArgv = process.argv;
 const origExitCode = process.exitCode;
 const origEnv = { ...process.env };
@@ -110,14 +120,14 @@ describe("schedule config, export args, quoting and stderr classification", () =
 
 	it("quotes systemd unit arguments and classifies structured sync stderr lines", () => {
 		expect(unitQuote('/srv/u/a"b\\c%d$e')).toBe('"/srv/u/a\\"b\\\\c%%d$$e"');
-		expect(
-			classifySyncStderr(
-				"noise\npi-usage-sync: Export refused (watermark-ahead): fixed; state retained [export-refused]\n",
-			),
-		).toEqual({ errorClass: "export-refused", refusal: "watermark-ahead" });
-		expect(
-			classifySyncStderr("pi-usage-sync: Sync locked; inspect owner before manual recovery [sync-locked]\n"),
-		).toEqual({ errorClass: "sync-locked", refusal: "" });
+		expect(classifySyncStderr(`noise\n${refusedLine("watermark-ahead")}`)).toEqual({
+			errorClass: "export-refused",
+			refusal: "watermark-ahead",
+		});
+		expect(classifySyncStderr(`${SYNC_ERROR_PREFIX}${LOCKED_ERROR_MESSAGE}\n`)).toEqual({
+			errorClass: "sync-locked",
+			refusal: "",
+		});
 		expect(
 			classifySyncStderr("pi-usage-sync: git add failed (128); state retained; details [git-index-locked]\n"),
 		).toEqual({ errorClass: "git-index-locked", refusal: "" });
@@ -352,7 +362,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 			expect(
 				synchronizeSchedule({
 					home,
-					spawn: fakeSpawn(1, `pi-usage-sync: Export refused (${code}): fixed; state retained [export-refused]\n`),
+					spawn: fakeSpawn(1, refusedLine(code as ExportRefusalCode)),
 				}),
 			).toBe(1);
 			expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({
@@ -378,10 +388,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		expect(
 			synchronizeSchedule({
 				home,
-				spawn: countingSpawn(
-					1,
-					"pi-usage-sync: Export refused (harness-set-narrowed): fixed; state retained [export-refused]\n",
-				),
+				spawn: countingSpawn(1, refusedLine("harness-set-narrowed")),
 			}),
 		).toBe(1);
 		expect(spawnCalls).toBe(1);
@@ -417,10 +424,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		expect(
 			synchronizeSchedule({
 				home,
-				spawn: countingSpawn(
-					1,
-					"pi-usage-sync: Export refused (watermark-ahead): fixed; state retained [export-refused]\n",
-				),
+				spawn: countingSpawn(1, refusedLine("watermark-ahead")),
 			}),
 		).toBe(1);
 		expect(spawnCalls).toBe(3);
@@ -474,7 +478,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		await run();
 		expect(process.exitCode).toBe(1);
 		expect(error).toHaveBeenLastCalledWith(
-			"pi-usage scheduler failed; inspect installation and retry pi-usage-sync manually.",
+			"pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.",
 		);
 
 		// schedule install with HTTP origin prints transportWarning; with existing config omits --harness.
@@ -536,7 +540,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		// schedule install with unavailable scheduler prints warning.
 		process.argv = ["node", "pi-stats-export", "schedule", "install"];
 		await main(cliHome, () => false);
-		expect(error).toHaveBeenCalledWith("WARNING: pi-usage scheduler unavailable; run pi-usage-sync manually.");
+		expect(error).toHaveBeenCalledWith("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
 
 		// sync success path via cli.ts main() prints JSON to stdout.
 		const syncSource = join(dir, "cli-sync-src");
@@ -572,21 +576,18 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 });
 
 describe("refusal latch self-clearing, status and reset", () => {
-	const refusedLine = (code: string): string =>
-		`pi-usage-sync: Export refused (${code}): fixed; state retained [export-refused]\n`;
-
-	function setup(): {
+	function setup(name = "latch-home"): {
 		home: string;
 		state: string;
-		outbox: string;
+		agent: string;
 		spawnCount: () => number;
-		tick: (code: string) => number;
+		tick: (code: ExportRefusalCode | "") => number;
 	} {
-		const home = join(dir, "latch-home");
+		const home = join(dir, name);
 		const state = scheduleStateDirectory(home);
 		writeFileSync(join(state, "config.json"), JSON.stringify({ source: "/tmp/source" }), { mode: 0o600 });
 		let calls = 0;
-		const tick = (code: string): number =>
+		const tick = (code: ExportRefusalCode | ""): number =>
 			synchronizeSchedule({
 				home,
 				spawn: (() => {
@@ -594,60 +595,140 @@ describe("refusal latch self-clearing, status and reset", () => {
 					return { status: code ? 1 : 0, stderr: code ? refusedLine(code) : "" };
 				}) as unknown as typeof import("node:child_process").spawnSync,
 			});
-		return { home, state, outbox: join(home, ".pi/agent/pi-session-kit/sync-outbox"), spawnCount: () => calls, tick };
+		return { home, state, agent: join(home, ".pi/agent"), spawnCount: () => calls, tick };
 	}
 
-	it("holds while the outbox is unchanged and clears exactly when its data changes", () => {
-		const { home, state, outbox, spawnCount, tick } = setup();
-		expect(scheduleStatus({ home })).toBe("not latched");
-		expect(tick("history-unreadable")).toBe(1);
-		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8")).data).toMatch(/^[0-9a-f]{64}$/);
-		expect(scheduleStatus({ home })).toBe("latched: history-unreadable");
-		// Unchanged data: skipped without spawning, status unchanged.
-		expect(tick("")).toBe(1);
-		expect(tick("")).toBe(1);
-		expect(spawnCount()).toBe(1);
-		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "skipped" });
+	/** Every kind of local file a `never-until-changed` refusal depends on, and how to repair it. */
+	const dependencies: [string, (agent: string) => void][] = [
+		[
+			"a sync-outbox shard or manifest",
+			(agent) => {
+				const machine = join(syncOutboxDir(agent), "machines/m");
+				mkdirSync(machine, { recursive: true });
+				writeFileSync(join(machine, "manifest.json"), '{"repaired":true}');
+			},
+		],
+		[
+			"export-state.json",
+			(agent) => {
+				mkdirSync(syncStateDir(agent), { recursive: true });
+				writeFileSync(join(syncStateDir(agent), "export-state.json"), '{"salt":"repaired"}');
+			},
+		],
+		[
+			"per-outbox bookkeeping in outboxes/",
+			(agent) => {
+				mkdirSync(join(syncStateDir(agent), "outboxes"), { recursive: true });
+				writeFileSync(join(syncStateDir(agent), "outboxes/x.json"), '{"repaired":true}');
+			},
+		],
+	];
 
-		// Repairing the outbox (a new file) changes the signature: the next tick retries and succeeds.
-		mkdirSync(join(outbox, "machines/m"), { recursive: true });
-		writeFileSync(join(outbox, "machines/m/manifest.json"), "{}");
+	it("holds while the data is unchanged, and every refusal code clears when any file it depends on is repaired", () => {
+		const codes = (Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]).filter(
+			(code) => refusalRetryPolicy(code) === "never-until-changed",
+		);
+		expect(codes).toHaveLength(Object.keys(EXPORT_REFUSAL_HINTS).length - 1);
+		for (const code of codes) {
+			for (const [index, [, repair]] of dependencies.entries()) {
+				const { home, state, agent, spawnCount, tick } = setup(`latch-${code}-${index}`);
+				expect(tick(code)).toBe(1);
+				expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8")).data).toMatch(/^[0-9a-f]{64}$/);
+				expect(scheduleStatus({ home })).toBe(`latched: ${code}`);
+				// Unchanged data: skipped without spawning.
+				expect(tick("")).toBe(1);
+				expect(tick("")).toBe(1);
+				expect(spawnCount()).toBe(1);
+				expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "skipped" });
+				// Repairing the file changes the signature: the next tick retries and succeeds.
+				repair(agent);
+				expect(scheduleStatus({ home })).toBe("not latched");
+				expect(tick("")).toBe(0);
+				expect(spawnCount()).toBe(2);
+			}
+		}
+	});
+
+	it("clears when export-state is rewritten in place and when a denied manifest regains read access", () => {
+		const { home, agent, spawnCount, tick } = setup();
+		const bookkeeping = join(syncStateDir(agent), "outboxes/x.json");
+		mkdirSync(join(syncStateDir(agent), "outboxes"), { recursive: true });
+		writeFileSync(bookkeeping, '{"bad":true}');
+		expect(tick("export-state-invalid")).toBe(1);
+		expect(scheduleStatus({ home })).toBe("latched: export-state-invalid");
+		writeFileSync(bookkeeping, '{"fixed":1}');
 		expect(scheduleStatus({ home })).toBe("not latched");
 		expect(tick("")).toBe(0);
-		expect(spawnCount()).toBe(2);
-		expect(scheduleStatus({ home })).toBe("not latched");
 
-		// A refusal latches against the new baseline; editing a file in place (size change) clears it again.
-		expect(tick("manifest-missing")).toBe(1);
+		// history-unreadable repaired by chmod alone: contents, size and mtime are unchanged.
+		const manifest = join(syncOutboxDir(agent), "machines/m/manifest.json");
+		mkdirSync(join(syncOutboxDir(agent), "machines/m"), { recursive: true });
+		writeFileSync(manifest, "{}");
+		chmodSync(manifest, 0o000);
+		expect(tick("history-unreadable")).toBe(1);
+		expect(scheduleStatus({ home })).toBe("latched: history-unreadable");
 		expect(tick("")).toBe(1);
-		expect(spawnCount()).toBe(3);
-		writeFileSync(join(outbox, "machines/m/manifest.json"), '{"repaired":true}');
+		chmodSync(manifest, 0o600);
+		expect(scheduleStatus({ home })).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(4);
 	});
 
-	it("never latches watermark-ahead and fingerprints an unreadable outbox", () => {
-		const { home, outbox, spawnCount, tick } = setup();
+	it("never latches watermark-ahead", () => {
+		const { home, spawnCount, tick } = setup();
 		expect(tick("watermark-ahead")).toBe(1);
 		expect(scheduleStatus({ home })).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(2);
-
-		// An outbox that is not a directory still has a stable signature (readdir error), distinct from a missing one.
-		const missing = outboxSignature(home);
-		mkdirSync(join(home, ".pi/agent/pi-session-kit"), { recursive: true });
-		writeFileSync(outbox, "not a directory");
-		expect(outboxSignature(home)).toMatch(/^[0-9a-f]{64}$/);
-		expect(outboxSignature(home)).not.toBe(missing);
-		expect(outboxSignature(home)).toBe(outboxSignature(home));
 	});
 
-	it("reset clears only a latch, and status reports not latched for missing or unsafe state", () => {
+	it("builds a total signature: vanished entries are absent and other stat or readdir failures are hashed", () => {
+		const { agent } = setup();
+		const outbox = syncOutboxDir(agent);
+		mkdirSync(join(outbox, "machines/m"), { recursive: true });
+		writeFileSync(join(outbox, "machines/m/manifest.json"), "{}");
+		writeFileSync(join(outbox, "machines/m/.export.lock"), "");
+		const base = outboxSignature(agent);
+		expect(base).toMatch(/^[0-9a-f]{64}$/);
+		expect(outboxSignature(agent)).toBe(base);
+
+		const errno = (code: string) => Object.assign(new Error(code), { code });
+		const failing =
+			(path: string, code: string): ((p: string) => Stats) =>
+			(p) => {
+				if (p.endsWith(path)) throw errno(code);
+				return lstatSync(p) as Stats;
+			};
+		// An entry that vanishes between readdir and lstat is skipped as absent: no throw, and unlike any other
+		// failure it adds nothing to the hash.
+		const vanished = outboxSignature(agent, failing(".export.lock", "ENOENT"));
+		expect(vanished).toMatch(/^[0-9a-f]{64}$/);
+		expect(vanished).not.toBe(base);
+		expect(outboxSignature(agent, failing(".export.lock", "EACCES"))).not.toBe(vanished);
+		// Any other stat failure never throws and changes the signature.
+		const denied = outboxSignature(agent, failing("manifest.json", "EACCES"));
+		expect(denied).toMatch(/^[0-9a-f]{64}$/);
+		expect(denied).not.toBe(base);
+		// A directory that cannot be searched contributes its error code instead of throwing.
+		const machine = join(outbox, "machines/m");
+		chmodSync(machine, 0o000);
+		try {
+			expect(outboxSignature(agent)).toMatch(/^[0-9a-f]{64}$/);
+			expect(outboxSignature(agent)).not.toBe(base);
+		} finally {
+			chmodSync(machine, 0o755);
+		}
+		// A missing outbox, export state and bookkeeping hash to one stable value.
+		const empty = outboxSignature(join(dir, "empty-agent"));
+		expect(empty).toBe(outboxSignature(join(dir, "empty-agent")));
+	});
+
+	it("reset clears only a latch", () => {
 		const { home, state, spawnCount, tick } = setup();
-		expect(resetSchedule(home)).toBe("");
+		expect(resetSchedule(home)).toBeUndefined();
 		expect(tick("")).toBe(0);
 		// A success record is not a latch and survives reset.
-		expect(resetSchedule(home)).toBe("");
+		expect(resetSchedule(home)).toBeUndefined();
 		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "success" });
 
 		expect(tick("harness-set-unknown")).toBe(1);
@@ -656,17 +737,25 @@ describe("refusal latch self-clearing, status and reset", () => {
 		expect(scheduleStatus({ home })).toBe("not latched");
 		expect(tick("")).toBe(0);
 		expect(spawnCount()).toBe(3);
+	});
 
-		// No scheduler configuration, or an unsafe state directory, is simply not latched.
-		expect(scheduleStatus({ home: join(dir, "no-config-home") })).toBe("not latched");
+	it("lets scheduler errors reach the caller instead of reporting `not latched`", () => {
+		// No scheduler configuration, a corrupt one, and an unsafe state directory all fail every `schedule run` tick.
+		expect(() => scheduleStatus({ home: join(dir, "no-config-home") })).toThrow(
+			"Missing usage scheduler configuration",
+		);
+		const { home, state } = setup("corrupt-home");
+		writeFileSync(join(state, "config.json"), "{broken", { mode: 0o600 });
+		expect(() => scheduleStatus({ home })).toThrow();
 		const unsafe = join(dir, "unsafe-home");
 		mkdirSync(unsafe, { recursive: true });
 		symlinkSync(dir, join(unsafe, ".local"));
-		expect(scheduleStatus({ home: unsafe })).toBe("not latched");
+		expect(() => scheduleStatus({ home: unsafe })).toThrow("Unsafe usage scheduler state");
 	});
 
 	it("exposes `schedule status` and `schedule reset` through the CLI", async () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { home, tick } = setup();
 		expect(tick("history-over-budget")).toBe(1);
 		process.argv = ["node", join(dir, "nonexistent-cli"), "schedule", "status"];
@@ -682,5 +771,13 @@ describe("refusal latch self-clearing, status and reset", () => {
 		expect(log).toHaveBeenLastCalledWith("not latched");
 		process.argv = ["node", "pi-stats-export", "schedule", "reset", "extra"];
 		await expect(main(home)).rejects.toThrow(/^usage: /);
+
+		// A scheduler error makes `status` fail like `run`: the fixed failure line and exit status 1.
+		writeFileSync(join(scheduleStateDirectory(home), "config.json"), "{broken", { mode: 0o600 });
+		process.argv = ["node", "pi-stats-export", "schedule", "status"];
+		process.exitCode = 0;
+		await run();
+		expect(process.exitCode).toBe(1);
+		expect(error).toHaveBeenLastCalledWith(expect.stringContaining("pi-usage scheduler failed"));
 	});
 });

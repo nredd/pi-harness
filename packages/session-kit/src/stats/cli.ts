@@ -16,7 +16,7 @@ import {
 } from "./schedule.ts";
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
-import { syncUsage } from "./sync.ts";
+import { SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
 
 const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
@@ -92,7 +92,7 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
 				})
 			) {
-				console.error("WARNING: pi-usage scheduler unavailable; run pi-usage-sync manually.");
+				console.error("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
 			}
 			const warning = transportWarning(source);
 			if (warning) console.error(warning);
@@ -216,9 +216,9 @@ export async function run(): Promise<void> {
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Stats operation failed";
 		if (command === "sync") {
-			console.error(`pi-usage-sync: ${oneLine(message)}`);
+			console.error(`${SYNC_ERROR_PREFIX}${oneLine(message)}`);
 		} else if (command === "schedule" && message !== USAGE) {
-			console.error("pi-usage scheduler failed; inspect installation and retry pi-usage-sync manually.");
+			console.error("pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.");
 		} else {
 			console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
 			if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);

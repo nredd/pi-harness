@@ -136,9 +136,10 @@ export function staleReason(
 	return "";
 }
 
-async function lstatIfPresent(path: string, ops: SyncLockOps): Promise<Stats | undefined> {
+/** `lstat`, with a missing path reported as `undefined`; any other failure propagates. */
+export async function lstatIfPresent(path: string, lstatFn: SyncLockOps["lstat"] = lstat): Promise<Stats | undefined> {
 	try {
-		return await ops.lstat(path);
+		return await lstatFn(path);
 	} catch (error) {
 		if (hasErrnoCode(error, "ENOENT")) return undefined;
 		throw error;
@@ -181,7 +182,7 @@ function sameSnapshot(left: OwnerSnapshot, right: OwnerSnapshot): boolean {
  * (`ENOTEMPTY`/`EEXIST`), and an existing empty directory is refused up front.
  */
 async function createLock(path: string, record: string, ops: SyncLockOps): Promise<boolean> {
-	if (await lstatIfPresent(path, ops)) return false;
+	if (await lstatIfPresent(path, ops.lstat)) return false;
 	const temp = `${path}.new-${ops.pid}-${ops.randomHex(6)}`;
 	try {
 		await ops.mkdir(temp);
@@ -287,7 +288,7 @@ async function reclaimStale(path: string, ops: SyncLockOps): Promise<boolean> {
 	if (!held) return false;
 	try {
 		const before = await snapshotOwner(path, ops);
-		if (!before) return !(await lstatIfPresent(path, ops));
+		if (!before) return !(await lstatIfPresent(path, ops.lstat));
 		let parsed: unknown;
 		try {
 			parsed = JSON.parse(before.raw);

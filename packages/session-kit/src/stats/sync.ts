@@ -8,16 +8,20 @@ import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
 import { HARNESSES, type Harness } from "./load.ts";
 import type { RefusalCode } from "./snapshot.ts";
-import { acquireLock, type HeldLock, hasErrnoCode, releaseLock, type SyncLockOps } from "./sync-lock.ts";
+import {
+	acquireLock,
+	type HeldLock,
+	hasErrnoCode,
+	lstatIfPresent,
+	releaseLock,
+	type SyncLockOps,
+} from "./sync-lock.ts";
 
-export type ExportRefusalCode =
-	| "history-unreadable"
-	| "history-over-budget"
-	| "manifest-missing"
-	| "harness-set-narrowed"
-	| "harness-set-unknown"
-	| "watermark-ahead"
-	| "export-state-invalid";
+/** The refusal codes an export can report (every code except `cleanRecovery`'s `recovery-` ones). */
+export type ExportRefusalCode = Exclude<RefusalCode, `recovery-${string}`>;
+
+/** Prefix of every line `sync` reports on stderr; the scheduler classifies only lines carrying it. */
+export const SYNC_ERROR_PREFIX = "pi-usage-sync: ";
 
 export type RefusalRetryPolicy = "never-until-changed" | "after-time";
 
@@ -37,11 +41,33 @@ export function refusalRetryPolicy(code: RefusalCode): RefusalRetryPolicy {
 	return code === "watermark-ahead" ? "after-time" : "never-until-changed";
 }
 
+/** The one fixed message for an export refusal; `classifySyncStderr` matches it exactly. */
+export const refusalMessage = (code: ExportRefusalCode): string =>
+	`Export refused (${code}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`;
+
+/** The message for a failed subprocess: only a corroborated, fixed Git diagnostic is ever appended. */
+export const failureMessage = (label: string, code: number | null, diagnostic = ""): string =>
+	`${label} failed (${code}); state retained${diagnostic ? `; ${diagnostic}` : ""}`;
+
+/** A `failureMessage` for a Git command that carries a corroborated diagnostic class. */
+export const GIT_FAILURE_RE =
+	/^git [a-z-]+ failed \((?:\d+|null)\); state retained; [^\r\n]+ \[(git-index-locked|git-permission-denied|git-not-repository|git-error)\]$/;
+
+/** Agent directory a sync runs against: `PI_USAGE_AGENT_DIR`, then `PI_CODING_AGENT_DIR`, then `<home>/.pi/agent`. */
+export const resolveSyncAgentDir = (env: NodeJS.ProcessEnv, home: string): string =>
+	resolve(env.PI_USAGE_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(home, ".pi/agent"));
+
+/** Local state directory of one agent directory (export state, bookkeeping, sync outbox). */
+export const syncStateDir = (agentDir: string): string => join(agentDir, "pi-session-kit");
+
+/** The outbox `sync` exports into and publishes from. */
+export const syncOutboxDir = (agentDir: string): string => join(syncStateDir(agentDir), "sync-outbox");
+
 export class RefusedExport extends Error {
 	readonly code: ExportRefusalCode;
 	readonly retry: RefusalRetryPolicy;
 	constructor(code: ExportRefusalCode) {
-		super(`Export refused (${code}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`);
+		super(refusalMessage(code));
 		this.name = "RefusedExport";
 		this.code = code;
 		this.retry = refusalRetryPolicy(code);
@@ -204,15 +230,6 @@ export function forwardScanDiagnostics(
 		}
 	}
 	return count;
-}
-
-async function lstatIfPresent(path: string): Promise<Stats | undefined> {
-	try {
-		return await lstat(path);
-	} catch (error) {
-		if (hasErrnoCode(error, "ENOENT")) return undefined;
-		throw error;
-	}
 }
 
 async function exists(path: string): Promise<boolean> {
@@ -414,15 +431,16 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			process.stderr.write(text);
 		});
 	const checkout = resolve(env.PI_USAGE_CHECKOUT || join(home, "code/pi-usage-data"));
-	const agentDir = resolve(env.PI_USAGE_AGENT_DIR || env.PI_CODING_AGENT_DIR || join(home, ".pi/agent"));
+	const agentDir = resolveSyncAgentDir(env, home);
 	const exporter = env.PI_USAGE_EXPORTER
 		? resolve(env.PI_USAGE_EXPORTER)
 		: (options.entry ?? fileURLToPath(import.meta.url));
-	const state = join(agentDir, "pi-session-kit");
-	const outbox = join(state, "sync-outbox");
+	const state = syncStateDir(agentDir);
+	const outbox = syncOutboxDir(agentDir);
 	let networkLeft = Number(env.PI_USAGE_DEADLINE_MS || SYNC_DEADLINE_MS);
 	let usageIndex = "";
 	const commitIdentity: Record<string, string> = {};
+	const lockOps = { stderr, ...options.lockOps };
 	const locks: HeldLock[] = [];
 
 	const run = async (
@@ -511,13 +529,11 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			const refusal = parseRefusalTrailer(rawStderr, result.code);
 			if (refusal) throw new RefusedExport(refusal);
 			if (rawStderr.startsWith("usage:")) {
-				throw new ExportUsageError(`${command} ${args[0]} failed (${result.code}); state retained`);
+				throw new ExportUsageError(failureMessage(`${command} ${args[0]}`, result.code));
 			}
 		}
 		if (result.code !== 0 && !allowFailure) {
-			throw new Error(
-				`${command} ${args[0]} failed (${result.code}); state retained${result.diagnostic ? `; ${result.diagnostic}` : ""}`,
-			);
+			throw new Error(failureMessage(`${command} ${args[0]}`, result.code, result.diagnostic));
 		}
 		return result;
 	};
@@ -577,7 +593,6 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			env.PI_USAGE_REMOTE ||
 			(await run("git", ["config", "--get-all", "remote.origin.url"], { cwd: source })).output.split("\n", 1)[0];
 
-		const lockOps = { stderr, ...options.lockOps };
 		locks.push(await acquireLock(join(state, "usage-sync.lock"), lockOps));
 		locks.push(await acquireLock(`${checkoutPath}.lock`, lockOps));
 		await mkdir(outbox, { recursive: true, mode: 0o700 });
@@ -743,7 +758,6 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		);
 		return { machineId: exported.machineId, checkout, imported };
 	} finally {
-		const lockOps = { stderr, ...options.lockOps };
 		for (const held of locks.reverse()) await releaseLock(held, lockOps);
 	}
 }

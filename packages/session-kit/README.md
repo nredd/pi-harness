@@ -517,6 +517,8 @@ node ARTIFACT sync [--harness pi,claude,codex,opencode]
   [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE]
 node ARTIFACT schedule install [--harness pi,claude,codex,opencode]
 node ARTIFACT schedule run
+node ARTIFACT schedule status
+node ARTIFACT schedule reset
 ```
 
 `--replace-harnesses` publishes this scan as a replacement generation. It bypasses the
@@ -606,13 +608,20 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `errorClass`, `refusal`, `retry`, and config `fingerprint` atomically in
   `~/.local/state/pi-usage-sync/last-run.json`. When `retry` is `"never-until-changed"`, later
   `schedule run` ticks record `status: "skipped"` without respawning `sync` while the latch holds. The latch
-  clears by itself when the scheduler configuration fingerprint (config, entrypoint, arguments) changes or when
-  the exporter outbox changes: the record stores `data`, a SHA-256 over the names, sizes and mtimes under
-  `~/.pi/agent/pi-session-kit/sync-outbox` taken after the refused run, and every `never-until-changed` refusal
-  depends on that published history, manifest or export state (or on the harness set, which the fingerprint
-  covers), so repairing it releases the latch on the next tick. Changes under a harness's own root do not
-  clear it. `"after-time"` (`watermark-ahead`) is never latched and retries on the next tick.
-  `schedule status` prints `latched: <refusal code>` or `not latched`; `schedule reset` removes
+  clears by itself when the scheduler configuration fingerprint (config, entrypoint, arguments) changes or
+  when the data it depends on changes: the record stores `data`, a SHA-256 taken after the refused run over every
+  local file a `never-until-changed` refusal depends on, under the agent directory the scheduled sync resolves
+  (`PI_USAGE_AGENT_DIR`, then `PI_CODING_AGENT_DIR`, then `~/.pi/agent`; scheduled runs set neither): the sync
+  outbox `pi-session-kit/sync-outbox` (history, manifest, shards), `pi-session-kit/export-state.json` and the
+  per-outbox bookkeeping in `pi-session-kit/outboxes/`. Each entry contributes its type, permission bits, size,
+  mtime and ctime, so rewriting a file, repairing export state, or restoring read access to a denied manifest
+  (`chmod` changes mode and ctime only) releases the latch on the next tick. An entry that vanishes mid-walk
+  is absent; any other stat or directory-read failure contributes its error code, so the signature never
+  throws. The harness set is covered by the fingerprint; changes under a harness's own root do not clear the
+  latch. `"after-time"` (`watermark-ahead`) is never latched and retries on the next tick.
+  `schedule status` prints `latched: <refusal code>` or `not latched`, and fails like `schedule run`
+  (fixed failure line, exit 1) when the configuration is missing or corrupt or the state directory is unsafe;
+  `schedule reset` removes
   `last-run.json` only when it records a `never-until-changed` refusal (printing `latch cleared: <code>`, else
   `no latch`) so the next tick retries.
 - Thin launchd/systemd invocation contract: `schedule install [--harness ...]` records
