@@ -48,8 +48,8 @@ succeeds; failures discard staging output. Its version-1 contract is:
 - Each package has `tarball` (bundle-relative), `extensions` (normalized package-relative
   `pi.extensions` entries read from the actual tarball), and `filter_mapping` (legacy selector
   -> current extension path). Every extension must be a packed regular file or a directory
-  with a packed `index.ts`; absent, unsafe and malformed entries fail closed
-- `prebuilt_sha256`: package-relative paths to SHA-256 hashes of the packed computer-use
+  with a packed `index.ts`; absent, unsafe and malformed entries fail closed. Each package also
+  has `prebuilt_sha256`: package-relative paths to SHA-256 hashes of the packed computer-use
   macOS arm64 and x64 bridge files. Both must be regular files in the tarball; missing helpers
   or prebuilt apps that would shadow them fail the bundle before postinstall can fetch a release
   helper. Other packages have an empty mapping. On non-macOS hosts the bridge build is a no-op,
