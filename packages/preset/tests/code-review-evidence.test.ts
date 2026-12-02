@@ -510,6 +510,33 @@ test("v4 scales with small changes and binds context, snapshots, and versions", 
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
+test("v4 rejects rehashed built-in audience changes and v3 manifests", () => {
+	const { repo, git, run, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const v3 = JSON.parse(run("prepare", repo, base, anchor).stdout) as PrepareReceipt;
+	assert.match(run("verify", "--version", "4", v3.directory, v3.sha256).stderr, /invalid manifest/);
+	assert.equal(run("cleanup", anchor, v3.directory, v3.cleanupReceipt).status, 0);
+	const v4 = JSON.parse(run("prepare", "--version", "4", repo, base, anchor).stdout) as PrepareReceipt;
+	const manifest = JSON.parse(readFileSync(v4.manifest, "utf8")) as ManifestData;
+	const indexPath = join(v4.directory, manifest.index.name);
+	const lines = readFileSync(indexPath, "utf8").trimEnd().split("\n");
+	const diff = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
+	assert.equal(diff.kind, "diff");
+	diff.audience = ["Standards", "Spec", "critic"];
+	lines[1] = JSON.stringify(diff);
+	const index = Buffer.from(`${lines.join("\n")}\n`);
+	chmodSync(v4.directory, 0o700);
+	chmodSync(indexPath, 0o600);
+	writeFileSync(indexPath, index);
+	manifest.index = { name: manifest.index.name, bytes: index.length, sha256: digest(index) };
+	const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
+	chmodSync(v4.manifest, 0o600);
+	writeFileSync(v4.manifest, bytes);
+	assert.match(run("verify", "--version", "4", v4.directory, digest(bytes)).stderr, /shared artifact missing audience/);
+	assert.equal(run("cleanup", anchor, v4.directory, v4.cleanupReceipt).status, 0);
+});
+
 test("v4 validates object kinds, snapshot requests, and file shape changes", () => {
 	const { repo, git, run, anchor, tasks } = fixture();
 	writeFileSync(join(repo, "old"), "rename\n");
