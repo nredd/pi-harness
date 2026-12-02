@@ -1320,8 +1320,9 @@ The runtime is state-scoped and outline-first:
   - `@o` pages a state produced before a graft saw protection stay readable (#1279).
   - Session restore reads the outline saved by `observe_ui`/`act_ui`; a scoped graft is not persisted, so a restart restores the pre-graft text under the same `stateId` (#1279).
   - Windows password edits carry no protection signal on the wire, so none of the above triggers for them (#1263).
-  - macOS window looks walk the full AX window before and after capture. The updated helper masks the union of protected rectangles before JPEG encoding or OCR. Changed window, non-protected tree identity or protected field geometry returns a semantic outline with `protected_ax_identity_changed`; an incomplete walk, unclassifiable node or unknown protected geometry returns `protected_ax_unconfirmed`. Neither reply includes pixels or runs OCR. The code appears as `details.imageReason` and in the tool text.
-  - Sheet roots: the visual rebind checks only `AXWindows`, not sheets. A sheet look fails closed with `protected_ax_identity_changed` even when unchanged; use semantic mode.\n  - **AX capture ABA limit (#1263):** Accessibility cannot detect a secure field that exists only between the two walks. Masking also depends on the app reporting accurate AX roles and geometry. This applies to macOS window looks, not whole-display screenshots. Use semantic mode when pixels must not leave the helper.
+  - macOS window looks walk the full AX window before and after capture and mask the union of protected rectangles before JPEG or OCR. A protected node present in both walks must stay protected and retain the same rectangle. A protected node present in only one walk is accepted only if the surrounding non-protected tree is unchanged. Changed window, surrounding tree, protection state or protected geometry returns a semantic outline with `protected_ax_identity_changed`; an incomplete walk, unclassifiable node or unknown protected geometry returns `protected_ax_unconfirmed`. Neither reply includes pixels or runs OCR. The code appears as `details.imageReason` and in the tool text.
+  - Sheet roots: the visual rebind checks only `AXWindows`, not sheets. A sheet look fails closed with `protected_ax_identity_changed` even when unchanged; use semantic mode.
+  - **AX capture ABA limit (#1263):** Accessibility cannot detect a secure field that exists only between the two walks. Masking also depends on the app reporting accurate AX roles and geometry. This applies to macOS window looks, not whole-display screenshots. Use semantic mode when pixels must not leave the helper.
   - `read_text` reads live text from the helper, independent of retained outlines, and error `@o` pages are not tied to a state.
 - `act_ui` is the state-scoped desktop action entrypoint. The carried macOS `desktop_input` tool is a separately gated physical fallback with a shared transaction lock.
 - UI observations are immutable records; request-local hydration replaces global current state.
@@ -2842,6 +2843,8 @@ For a requested image, the helper:
 
 `SCScreenshotManager` requires macOS 14, which is why the helper's deployment target is macOS 14 or newer.
 
+Before and after capturing, the helper walks the full AX window. It masks the union of protected rectangles before JPEG encoding and OCR. If a protected node exists in both walks, its protection status and rectangle must be unchanged; a node present in only one walk is allowed only if the surrounding non-protected tree is unchanged. A changed identity or protected state or geometry withholds visual output with `protected_ax_identity_changed`. An incomplete or unclassifiable walk or unknown protected geometry withholds it with `protected_ax_unconfirmed`. The reply contains the semantic outline but no image or OCR.
+
 Visual observation of an unpaired root fails with `root_not_capturable`; use semantic observation (`image: never`). No other window is captured in its place.
 
 ## Fallback capture
@@ -2857,6 +2860,7 @@ OCR-derived nodes are marked `pictureOnly`. They can provide text and geometry e
 ## Failure boundaries
 
 - A successful permission readiness check does not guarantee capture of every window.
+- AX capture ABA limit: a secure field present only between the walks cannot be detected. A lone protected field present in only one walk can move unseen while the surrounding tree stays unchanged. AX roles and geometry must be accurate.
 - Protected, remote, transient, or rapidly closing surfaces may not produce an image.
 - AX-to-Core-Graphics pairing can be uncertain, and unpaired roots are never capturable.
 - OCR recognizes pixels, not control semantics.

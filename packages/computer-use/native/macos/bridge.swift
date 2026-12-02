@@ -854,6 +854,7 @@ struct ProtectionWalk<Element: Hashable> {
 	let frame: CGRect
 	let edges: [Edge]
 	let protectedRects: [Element: CGRect]
+	let nodeRects: [Element: CGRect]
 
 	static func read(
 		root: Element, frame: CGRect, nodeLimit: Int = 2000, expired: () -> Bool,
@@ -863,14 +864,17 @@ struct ProtectionWalk<Element: Hashable> {
 		var edges = [Edge(element: root, parent: nil)]
 		var seen: Set<Element> = [root]
 		var protectedRects: [Element: CGRect] = [:]
+		var nodeRects: [Element: CGRect] = [:]
 		var index = 0
 		while index < edges.count {
 			let element = edges[index].element
 			guard !expired(), let secure = isProtected(element), let descendants = children(element),
 				descendants.count <= nodeLimit - edges.count
 			else { throw VisualWithheld.unconfirmed }
+			let bounds = rect(element)
+			if let bounds, usableProtectionFrame(bounds) { nodeRects[element] = bounds }
 			if secure {
-				guard let bounds = rect(element), usableProtectionFrame(bounds) else { throw VisualWithheld.unconfirmed }
+				guard let bounds = nodeRects[element] else { throw VisualWithheld.unconfirmed }
 				protectedRects[element] = bounds
 			}
 			for child in descendants {
@@ -880,18 +884,21 @@ struct ProtectionWalk<Element: Hashable> {
 			index += 1
 		}
 		guard !expired() else { throw VisualWithheld.unconfirmed }
-		return Self(root: root, frame: frame, edges: edges, protectedRects: protectedRects)
+		return Self(root: root, frame: frame, edges: edges, protectedRects: protectedRects, nodeRects: nodeRects)
 	}
 
-	/// Ignore secure nodes on either side when comparing topology: their insertion, removal or
-	/// role transition is exactly what the union is for. A change to any other edge fails closed.
+	/// Allow a lone protected node to appear or disappear only when the surrounding tree is stable.
+	/// A protected node present on both walks must remain protected and stationary.
 	func mask(_ capture: CapturedWindowImage, after: Self, windowId: UInt32) throws -> CapturedWindowImage {
 		let secure = Set(protectedRects.keys).union(after.protectedRects.keys)
 		guard capture.windowId == windowId, root == after.root, frame == after.frame, frame == capture.frame,
 			edges.filter({ !secure.contains($0.element) }) == after.edges.filter({ !secure.contains($0.element) })
 		else { throw VisualWithheld.identityChanged }
-		for (element, rect) in protectedRects {
-			if let later = after.protectedRects[element], rect != later { throw VisualWithheld.identityChanged }
+		let beforeNodes = Set(edges.map(\.element)), afterNodes = Set(after.edges.map(\.element))
+		for element in secure where beforeNodes.contains(element) && afterNodes.contains(element) {
+			guard protectedRects[element] != nil, after.protectedRects[element] != nil,
+				let beforeRect = nodeRects[element], let afterRect = after.nodeRects[element], beforeRect == afterRect
+			else { throw VisualWithheld.identityChanged }
 		}
 		if secure.isEmpty { return capture }
 		let image = capture.image
@@ -6188,6 +6195,8 @@ For a requested image, the helper:
 
 `SCScreenshotManager` requires macOS 14, which is why the helper's deployment target is macOS 14 or newer.
 
+Before and after capturing, the helper walks the full AX window. It masks the union of protected rectangles before JPEG encoding and OCR. If a protected node exists in both walks, its protection status and rectangle must be unchanged; a node present in only one walk is allowed only if the surrounding non-protected tree is unchanged. A changed identity or protected state or geometry withholds visual output with `protected_ax_identity_changed`. An incomplete or unclassifiable walk or unknown protected geometry withholds it with `protected_ax_unconfirmed`. The reply contains the semantic outline but no image or OCR.
+
 Visual observation of an unpaired root fails with `root_not_capturable`; use semantic observation (`image: never`). No other window is captured in its place.
 
 ## Fallback capture
@@ -6203,6 +6212,7 @@ OCR-derived nodes are marked `pictureOnly`. They can provide text and geometry e
 ## Failure boundaries
 
 - A successful permission readiness check does not guarantee capture of every window.
+- AX capture ABA limit: a secure field present only between the walks cannot be detected. A lone protected field present in only one walk can move unseen while the surrounding tree stays unchanged. AX roles and geometry must be accurate.
 - Protected, remote, transient, or rapidly closing surfaces may not produce an image.
 - AX-to-Core-Graphics pairing can be uncertain, and unpaired roots are never capturable.
 - OCR recognizes pixels, not control semantics.

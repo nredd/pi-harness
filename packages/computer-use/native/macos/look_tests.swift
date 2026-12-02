@@ -28,6 +28,8 @@ func runLookAssertions() throws {
     let lower = CGRect(x: 210.25, y: 105.25, width: 30, height: 20)
     var before: [AXUIElement: CGRect] = [:]
     var after: [AXUIElement: CGRect] = [:]
+    var beforeReadable: [AXUIElement: CGRect] = [:]
+    var afterReadable: [AXUIElement: CGRect] = [:]
     var unreadAfter = false
     var unreadBefore = false
     var changedTree = false
@@ -48,10 +50,11 @@ func runLookAssertions() throws {
             let isAfter = trace.contains("capture:42")
             trace.append(isAfter ? "after" : "before")
             let rects = isAfter ? after : before
+            let readable = isAfter ? afterReadable : beforeReadable
             let extra = isAfter && changedTree ? [ordinary] : []
             return try ProtectionWalk.read(root: element, frame: isAfter && changedFrame ? frame.offsetBy(dx: 1, dy: 0) : frame,
-                expired: { false }, children: { CFEqual($0, element) ? Array(rects.keys) + extra : [] },
-                isProtected: { (isAfter ? unreadAfter : unreadBefore) ? nil : rects[$0] != nil }, rect: { rects[$0] })
+                expired: { false }, children: { CFEqual($0, element) ? Array(rects.keys) + Array(readable.keys) + extra : [] },
+                isProtected: { (isAfter ? unreadAfter : unreadBefore) ? nil : rects[$0] != nil }, rect: { rects[$0] ?? readable[$0] })
         }, lookOCR: { image, width, height in
             trace.append("ocr")
             checkedOCR = true
@@ -186,6 +189,30 @@ func runLookAssertions() throws {
     try checkMask("disappears after capture", upper, nil, upperMasked: true, lowerMasked: false)
     try checkMask("no protected fields", nil, nil, upperMasked: false, lowerMasked: false)
     try checkMask("off-window field", upper.offsetBy(dx: 500, dy: 0), nil, upperMasked: false, lowerMasked: false)
+
+    func transition(_ firstSecure: CGRect?, _ firstReadable: CGRect?, _ lastSecure: CGRect?, _ lastReadable: CGRect?) throws {
+        before = firstSecure.map { [secure: $0] } ?? [:]
+        beforeReadable = firstReadable.map { [secure: $0] } ?? [:]
+        after = lastSecure.map { [secure: $0] } ?? [:]
+        afterReadable = lastReadable.map { [secure: $0] } ?? [:]
+        trace = []
+        var request = visualRequest
+        request["readText"] = "always"
+        let reply = try look(request)
+        expect(lookWithheldReason(reply) == "protected_ax_identity_changed", "security transition must withhold")
+        expect(reply["image"] == nil && (reply["readText"] as? [String: Any])?["executed"] as? Bool == false,
+            "security transition must not emit JPEG or OCR")
+        expect(!trace.contains("ocr"), "security transition must not call OCR")
+        beforeReadable = [:]
+        afterReadable = [:]
+    }
+    try transition(upper, nil, nil, lower)
+    try transition(nil, lower, upper, nil)
+    try transition(upper, nil, nil, upper)
+    changedTree = true
+    try transition(upper, nil, nil, nil)
+    changedTree = false
+    try checkMask("stationary protected control", upper, upper, upperMasked: true, lowerMasked: false)
 
     trace = []
     before = [secure: upper]
