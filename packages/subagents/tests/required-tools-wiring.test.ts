@@ -66,6 +66,23 @@ const runAgentTool = (tools: Map<string, any>, params: Record<string, unknown>) 
 			ctx(),
 		);
 
+/** `createTopLevelLaunch` over inert collaborators, for tests that only exercise its refusals. */
+function launchFor(pi: ReturnType<typeof bootPi>["pi"], manager: AgentManager) {
+	return createTopLevelLaunch({
+		pi,
+		manager,
+		clock: realClock,
+		agentActivity: new Map(),
+		reloadCustomAgents: () => {},
+		savedSessionChecker: () => (_note, file) => ({ file }),
+		getDefaultJoinMode: () => "async",
+		joinTurnGroup: () => {},
+		eventFields: () => ({}),
+		widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
+		fleet: { ensureTimer: vi.fn(), update: vi.fn() },
+	});
+}
+
 describe("top-level Agent tool required_tools wiring (#1453)", () => {
 	it("refuses background and foreground spawns when required_tools names a missing built-in", async () => {
 		const { tools } = boot();
@@ -208,19 +225,7 @@ describe("top-level Agent tool required_tools wiring (#1453)", () => {
 		const sessionFile = join(hermetic.dir, "saved-explore.jsonl");
 		writeFileSync(sessionFile, '{"type":"session"}\n');
 		const manager = new AgentManager();
-		const { reopenEvicted } = createTopLevelLaunch({
-			pi,
-			manager,
-			clock: realClock,
-			agentActivity: new Map(),
-			reloadCustomAgents: () => {},
-			savedSessionChecker: () => (_note, file) => ({ file }),
-			getDefaultJoinMode: () => "async",
-			joinTurnGroup: () => {},
-			eventFields: () => ({}),
-			widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
-			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
-		});
+		const { reopenEvicted } = launchFor(pi, manager);
 
 		const entry = {
 			id: "evicted-1",
@@ -251,19 +256,7 @@ describe("top-level launch requiredTools enforcement (#1453)", () => {
 		hermetic = hermeticDir({ settings: { outputTranscript: false } });
 		const { pi } = bootPi();
 		const manager = new AgentManager();
-		const { spawnTopLevel } = createTopLevelLaunch({
-			pi,
-			manager,
-			clock: realClock,
-			agentActivity: new Map(),
-			reloadCustomAgents: () => {},
-			savedSessionChecker: () => (_note, file) => ({ file }),
-			getDefaultJoinMode: () => "async",
-			joinTurnGroup: () => {},
-			eventFields: () => ({}),
-			widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
-			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
-		});
+		const { spawnTopLevel } = launchFor(pi, manager);
 
 		expect(() => spawnTopLevel(pi, ctx(), "Explore", "run", { description: "run", requiredTools: ["bash"] })).toThrow(
 			'Refused to start agent "Explore": missing required tool "bash".',
@@ -302,19 +295,7 @@ describe("top-level launch requiredTools enforcement (#1453)", () => {
 		hermetic = hermeticDir({ settings: { outputTranscript: false } });
 		const { pi } = bootPi();
 		const manager = new AgentManager();
-		const { spawnTopLevel } = createTopLevelLaunch({
-			pi,
-			manager,
-			clock: realClock,
-			agentActivity: new Map(),
-			reloadCustomAgents: () => {},
-			savedSessionChecker: () => (_note, file) => ({ file }),
-			getDefaultJoinMode: () => "async",
-			joinTurnGroup: () => {},
-			eventFields: () => ({}),
-			widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
-			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
-		});
+		const { spawnTopLevel } = launchFor(pi, manager);
 		const message = "required_tools must be an array of tool name strings.";
 		expect(() => spawnTopLevel(pi, ctx(), "Explore", "run", { description: "run", requiredTools })).toThrow(message);
 		// The manager (registry) entry point validates on its own.
@@ -335,19 +316,7 @@ describe("top-level launch requiredTools enforcement (#1453)", () => {
 		});
 		const manager = new AgentManager();
 		const { id, record } = await manager.spawnAndWait(pi, ctx(), "Explore", "init", { description: "init" });
-		const { startBackgroundResume } = createTopLevelLaunch({
-			pi,
-			manager,
-			clock: realClock,
-			agentActivity: new Map(),
-			reloadCustomAgents: () => {},
-			savedSessionChecker: () => (_note, file) => ({ file }),
-			getDefaultJoinMode: () => "async",
-			joinTurnGroup: () => {},
-			eventFields: () => ({}),
-			widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
-			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
-		});
+		const { startBackgroundResume } = launchFor(pi, manager);
 
 		await expect(
 			startBackgroundResume(ctx(), record, "next", { outputTranscript: false, requiredTools: ["bash"] }),
