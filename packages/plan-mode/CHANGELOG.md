@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.59.3-nredd.5] - 2026-12-02
+
 ### Added
 
 - Limited Bash rejections add an `Offending token: <token> (<reason>)` line naming the redirection,
@@ -50,6 +52,7 @@
   restore and canonical confirmation choices, headless gate guidance and finalize settlement,
   all seven allowed/eleven blocked shell rows, and real terminal disclosure clicks/Escape.
   Run the new scenarios on Bun as part of `check`; retain the full Vitest gate.
+- Test against the pinned core `v1.3.0-nredd.13` release tarballs. ([#1041](https://github.com/nredd/pi-harness/issues/1041))
 
 ### Fixed
 
@@ -68,6 +71,7 @@
   `declinedPlans`, Escape/Stay, restore, ready-plan review, and custom-message wakes remain intact.
 - Implementing a saved plan re-checks it is still current after the model auth preflight returns.
   A tree move, session switch or Plan start in that gap no longer hands off the stale saved plan.
+- Keep Plan Mode build fixtures portable: they allocate under the package root through a documented `baseDir` option of the shared test temp-dir helper instead of a relative-prefix trick, and an explicit `baseDir` refuses prefixes that escape it. ([#1133](https://github.com/nredd/pi-harness/issues/1133))
 
 ## 0.59.2-nredd.3
 
