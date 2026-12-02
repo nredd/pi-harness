@@ -10,7 +10,8 @@ import hashlib
 import json
 from typing import TYPE_CHECKING, Any
 
-from pi_release import doctor
+import pytest
+from pi_release import doctor, stack_cli
 from pi_release.doctor import (
     check_model_tiers,
     check_owned_integrity,
@@ -24,8 +25,6 @@ from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, 
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 
 def write_json(path: Path, data: Any) -> Path:
@@ -427,7 +426,7 @@ def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
 
 
 def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
-    """Build an agent dir where every required input exists, returning (agent, pin, schema, env)."""
+    """Build an agent dir where every required check verifies items: (agent, pin, schema, env)."""
     raw, pin = make_snapshot_bytes()
     pin_path = write_pin(tmp_path / "pin.json", pin)
     cache = tmp_path / "cache"
@@ -448,6 +447,10 @@ def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
     return agent, pin_path, schema, {"PI_STACK_CACHE": str(cache)}
 
 
+def _statuses(results: list[Any]) -> dict[str, str]:
+    return {item.name: item.status for item in results}
+
+
 def test_strict_turns_skipped_required_checks_into_failures(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -455,7 +458,7 @@ def test_strict_turns_skipped_required_checks_into_failures(
     agent, pin_path, schema, env = _strict_agent(tmp_path)
     (agent / "subagents.json").unlink()
 
-    default = {item.name: item.status for item in run_doctor(agent, env=env)}
+    default = _statuses(run_doctor(agent, env=env))
     assert default["settings-keys"] == default["owned-integrity"] == default["model-tiers"] == "skip"
     assert main(["--agent-dir", str(agent)], env) == 0
     capsys.readouterr()
@@ -468,32 +471,117 @@ def test_strict_turns_skipped_required_checks_into_failures(
     assert main(["--agent-dir", str(agent), "--strict"], env) == 1
     assert "FAIL  settings-keys:" in capsys.readouterr().out
 
-    # Missing `subagents.json` alone fails strict even when an overlay is supplied.
+    # Missing `subagents.json` alone fails strict even when an overlay supplies valid tiers.
     overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
-    only_missing = run_doctor(agent, pin_path=pin_path, schema_path=schema, overlay_path=overlay, env=env)
-    assert {item.name: item.status for item in only_missing}["model-tiers"] == "warn"
-    strict_missing = run_doctor(
-        agent, pin_path=pin_path, schema_path=schema, overlay_path=overlay, env=env, strict=True
-    )
-    assert {item.name: item.status for item in strict_missing}["model-tiers"] == "fail"
+    kwargs: dict[str, Any] = {
+        "pin_path": pin_path,
+        "schema_path": schema,
+        "overlay_path": overlay,
+        "env": env,
+    }
+    assert _statuses(run_doctor(agent, **kwargs))["model-tiers"] == "warn"
+    assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
 
     # An uncached pin cannot satisfy the integrity check: `stack-pin` fails and the skip is promoted.
     write_json(agent / "subagents.json", {"modelTiers": {"fast": ["anthropic/haiku"]}, "agentModels": {}})
     bad_env = {"PI_STACK_CACHE": str(tmp_path / "empty")}
-    broken = {
-        item.name: item.status for item in run_doctor(agent, pin_path=pin_path, env=bad_env, strict=True)
-    }
+    broken = _statuses(run_doctor(agent, pin_path=pin_path, env=bad_env, strict=True))
     assert broken["stack-pin"] == broken["owned-integrity"] == "fail"
 
-    complete = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
-    assert {item.name: item.status for item in complete} == {
+
+def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -> None:
+    """With schema, pin, lockfile and tiers all present, strict passes and reports verified counts."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results) == {
         "settings-keys": "pass",
         "owned-integrity": "pass",
         "router-startup": "skip",
         "model-tiers": "warn",
     }
+    assert {item.name: item.verified for item in results}["owned-integrity"] == 1
     argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema), "--strict"]
     assert main(argv, env) == 0
+
+
+def _lockfile(agent: Path) -> Path:
+    return agent / "npm" / "node_modules" / ".package-lock.json"
+
+
+def _no_selection(agent: Path) -> None:
+    write_json(agent / "settings.json", {"packages": ["npm:third-party@1.0.0"]})
+
+
+def _no_lockfile(agent: Path) -> None:
+    _lockfile(agent).unlink()
+
+
+def _integrity_unavailable(agent: Path) -> None:
+    write_json(
+        _lockfile(agent), {"packages": {"node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10"}}}
+    )
+
+
+def _empty_subagents(agent: Path) -> None:
+    write_json(agent / "subagents.json", {})
+
+
+def _empty_model_tiers(agent: Path) -> None:
+    write_json(agent / "subagents.json", {"modelTiers": {}, "agentModels": {}})
+
+
+@pytest.mark.parametrize(
+    ("mutate", "check", "default_status"),
+    [
+        (_no_selection, "owned-integrity", "warn"),
+        (_no_lockfile, "owned-integrity", "warn"),
+        (_integrity_unavailable, "owned-integrity", "warn"),
+        (_empty_subagents, "model-tiers", "pass"),
+        (_empty_model_tiers, "model-tiers", "pass"),
+    ],
+)
+def test_strict_fails_zero_verification_paths(
+    tmp_path: Path, mutate: Any, check: str, default_status: str
+) -> None:
+    """Each zero-verification path keeps its default status but fails under `--strict`."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    mutate(agent)
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+
+    assert _statuses(run_doctor(agent, **kwargs))[check] == default_status
+    strict = {item.name: item for item in run_doctor(agent, strict=True, **kwargs)}
+    assert strict[check].status == "fail"
+    assert "--strict" in strict[check].reason
+
+
+def test_strict_critic_scenario_returns_nonzero(tmp_path: Path) -> None:
+    """Valid pin and schema, no npm lockfile and an empty `subagents.json` must not exit 0 strictly."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    _no_lockfile(agent)
+    _empty_subagents(agent)
+    argv = ["--agent-dir", str(agent), "--pin", str(pin_path), "--schema", str(schema)]
+    assert main(argv, env) == 0
+    assert main([*argv, "--strict"], env) == 1
+
+
+def test_partially_unavailable_integrity_still_warns_under_strict(tmp_path: Path) -> None:
+    """One verified package out of two satisfies strict; the warn stays."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", "npm:@nredd/pi-preset@1.0.0"]},
+    )
+    write_json(
+        _lockfile(agent),
+        {
+            "packages": {
+                "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A},
+                "node_modules/@nredd/pi-preset": {"version": "1.0.0"},
+            }
+        },
+    )
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
+    assert _statuses(results)["owned-integrity"] == "warn"
 
 
 def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
@@ -530,7 +618,7 @@ def test_main_maps_unexpected_exceptions_to_fixed_message(
     monkeypatch.setattr(doctor, "run_doctor", explode)
     assert main(["--agent-dir", str(tmp_path)]) == 1
     captured = capsys.readouterr()
-    assert captured.err == f"pi-doctor: {doctor.UNEXPECTED_ERROR_MESSAGE}\n"
+    assert captured.err == f"pi-doctor: {stack_cli.UNEXPECTED_ERROR_MESSAGE}\n"
     assert captured.out == ""
 
 

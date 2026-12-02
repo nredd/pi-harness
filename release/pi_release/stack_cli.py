@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -48,6 +49,15 @@ RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
     "git:github.com/nredd/rpiv-todo": "npm:@nredd/pi-todo",
     "git:github.com/nredd/pi-computer-use": "npm:@nredd/pi-computer-use",
 }
+
+
+@dataclass(frozen=True)
+class _Repinned:
+    """One repinned `packages` entry with its managed identity and retired-source replacement."""
+
+    pkg: Any
+    identity: str | None
+    replacement: str | None
 
 
 class StackCliError(Exception):
@@ -387,23 +397,23 @@ def _resource_filter(pkg: object) -> str | None:
     return json.dumps(filters, sort_keys=True, separators=(",", ":")) if filters else None
 
 
-def _collapsed_entry(entries: list[dict[str, Any]], identity: str) -> dict[str, Any]:
+def _collapsed_entry(entries: list[_Repinned], identity: str) -> _Repinned:
     """Select the single surviving entry when collapsing a retired package with its replacement.
 
     Parameters:
-        entries (list[dict[str, Any]]): repinned entries sharing `identity`.
+        entries (list[_Repinned]): repinned entries sharing `identity`.
         identity (str): managed package identity.
 
     Returns:
-        dict[str, Any]: winning entry.
+        _Repinned: winning entry.
 
     Raises:
         StackCliError: conflicting resource filters exist across entries for `identity`.
     """
-    filtered = [entry for entry in entries if _resource_filter(entry["pkg"]) is not None]
+    filtered = [entry for entry in entries if _resource_filter(entry.pkg) is not None]
     if not filtered:
-        return next((entry for entry in entries if isinstance(entry["pkg"], dict)), entries[0])
-    distinct = {_resource_filter(entry["pkg"]) for entry in filtered}
+        return next((entry for entry in entries if isinstance(entry.pkg, dict)), entries[0])
+    distinct = {_resource_filter(entry.pkg) for entry in filtered}
     if len(distinct) > 1:
         raise StackCliError(
             f"Conflicting resource filters for retired package '{identity}'; "
@@ -432,7 +442,7 @@ def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
     if not isinstance(packages, list):
         return packages
 
-    repinned: list[dict[str, Any]] = []
+    repinned: list[_Repinned] = []
     for pkg in packages:
         source = entry_source(pkg)
         identity = None if source is None else source_identity(source)
@@ -451,23 +461,23 @@ def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
         else:
             next_pkg = {**pkg, "source": pinned}
         repinned.append(
-            {
-                "pkg": next_pkg,
-                "identity": None if next_source is None else source_identity(next_source),
-                "replacement": replacement,
-            }
+            _Repinned(
+                pkg=next_pkg,
+                identity=None if next_source is None else source_identity(next_source),
+                replacement=replacement,
+            )
         )
 
-    retired_targets = {entry["replacement"] for entry in repinned if entry["replacement"] is not None}
+    retired_targets = {entry.replacement for entry in repinned if entry.replacement is not None}
     result: list[Any] = []
     for entry in repinned:
-        identity = entry["identity"]
-        if identity is None or (entry["replacement"] is None and identity not in retired_targets):
-            result.append(entry["pkg"])
+        identity = entry.identity
+        if identity is None or (entry.replacement is None and identity not in retired_targets):
+            result.append(entry.pkg)
             continue
-        same = [other for other in repinned if other["identity"] == identity]
+        same = [other for other in repinned if other.identity == identity]
         if entry is _collapsed_entry(same, identity):
-            result.append(entry["pkg"])
+            result.append(entry.pkg)
     return result
 
 
@@ -510,7 +520,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         elif args.command == "repin":
             try:
                 packages = json.loads(sys.stdin.read())
-            except json.JSONDecodeError as exc:
+            except (json.JSONDecodeError, UnicodeDecodeError) as exc:
                 raise StackCliError("Invalid JSON on stdin (details withheld)") from exc
             stack = load_cached_stack(args.pin, env)
             sys.stdout.write(json.dumps(repin_packages(packages, stack["pins"])) + "\n")

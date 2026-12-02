@@ -439,3 +439,14 @@ def test_cli_maps_unexpected_exceptions_to_fixed_message(
     captured = capsys.readouterr()
     assert captured.err == f"pi-stack: {stack_cli.UNEXPECTED_ERROR_MESSAGE}\n"
     assert captured.out == ""
+
+
+def test_repin_stdin_rejects_non_utf8_with_fixed_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Undecodable stdin gets the fixed invalid-JSON error, not the unexpected-error message."""
+    _, pin = make_snapshot_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(b"\xff["), encoding="utf-8"))
+    assert main(["repin", "--pin", str(pin_path)], {}) == 1
+    assert capsys.readouterr().err == "pi-stack: Invalid JSON on stdin (details withheld)\n"

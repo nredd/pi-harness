@@ -20,7 +20,12 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pi_release.stack_cli import StackCliError, entry_source, load_cached_stack
+from pi_release.stack_cli import (
+    UNEXPECTED_ERROR_MESSAGE,
+    StackCliError,
+    entry_source,
+    load_cached_stack,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -43,7 +48,6 @@ VALID_PROVIDER_KEYS = frozenset(
 ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
 ROUTER_PACKAGE = "@nredd/pi-subscription-router"
 STRICT_REQUIRED_CHECKS = frozenset({"settings-keys", "owned-integrity", "model-tiers"})
-UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 
 
 class _Finding(Exception):
@@ -57,6 +61,7 @@ class CheckResult:
     name: str
     status: Status
     reason: str
+    verified: int = 0
 
 
 def _require(condition: bool, reason: str) -> None:
@@ -124,7 +129,7 @@ def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -
         schema_path (Path | None): path to `schemas/settings.schema.json`.
 
     Returns:
-        CheckResult: `skip`, `pass`, or `fail`.
+        CheckResult: `skip`, `pass`, or `fail`; `verified` counts the settings keys checked.
     """
     if schema_path is None:
         return CheckResult("settings-keys", "skip", "no settings schema supplied")
@@ -137,7 +142,7 @@ def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -
         _require(not unknown, f"unknown settings keys: {', '.join(unknown)}")
     except _Finding as exc:
         return CheckResult("settings-keys", "fail", str(exc))
-    return CheckResult("settings-keys", "pass", "all settings keys match schema")
+    return CheckResult("settings-keys", "pass", "all settings keys match schema", len(settings))
 
 
 def _verify_owned_entries(
@@ -191,7 +196,8 @@ def check_owned_integrity(
         stack_summary (Mapping[str, Any] | None): verified stack summary from `stack_cli`.
 
     Returns:
-        CheckResult: `skip`, `warn`, `pass`, or `fail`.
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts packages whose installed
+            integrity matched the snapshot.
     """
     if stack_summary is None:
         return CheckResult("owned-integrity", "skip", "no verified stack snapshot supplied")
@@ -226,8 +232,14 @@ def check_owned_integrity(
             "owned-integrity",
             "warn",
             f"installed integrity unavailable for {unavailable} of {len(selected_ids)} owned packages",
+            len(selected_ids) - unavailable,
         )
-    return CheckResult("owned-integrity", "pass", f"verified integrity of {len(selected_ids)} owned packages")
+    return CheckResult(
+        "owned-integrity",
+        "pass",
+        f"verified integrity of {len(selected_ids)} owned packages",
+        len(selected_ids),
+    )
 
 
 def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckResult:
@@ -480,8 +492,6 @@ def check_model_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
     overlay_path: Path | None = None,
-    *,
-    strict: bool = False,
 ) -> CheckResult:
     """Validate `subagents.json` model-tier bindings and any referenced router profiles.
 
@@ -489,18 +499,16 @@ def check_model_tiers(
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
         overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
-        strict (bool): fail when `subagents.json` is missing instead of skipping.
 
     Returns:
-        CheckResult: `skip`, `warn`, `pass`, or `fail`.
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers of an existing
+            `subagents.json` (plus overlay) that were validated, and is `0` when it is missing.
     """
     subagents_path = agent_dir / "subagents.json"
     has_subagents = subagents_path.is_file()
     has_overlay = overlay_path is not None and overlay_path.is_file()
     if overlay_path is not None and not has_overlay:
         return CheckResult("model-tiers", "fail", "explicit overlay is missing or not a regular file")
-    if strict and not has_subagents:
-        return CheckResult("model-tiers", "fail", "`subagents.json` is missing (required by --strict)")
     try:
         effective = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
         if has_overlay and overlay_path is not None:
@@ -520,14 +528,16 @@ def check_model_tiers(
         has_static = _validate_tiers(agent_dir, settings, tiers, requested)
     except _Finding as exc:
         return CheckResult("model-tiers", "fail", str(exc))
+    verified = len(tiers) if has_subagents else 0
 
     if has_static:
         return CheckResult(
             "model-tiers",
             "warn",
             "static tier credential availability requires a Pi dispatch; doctor never runs resolvers",
+            verified,
         )
-    return CheckResult("model-tiers", "pass", "all configured model tiers are valid")
+    return CheckResult("model-tiers", "pass", "all configured model tiers are valid", verified)
 
 
 def run_doctor(
@@ -547,8 +557,10 @@ def run_doctor(
         schema_path (Path | None): optional `settings.schema.json` for settings key validation.
         overlay_path (Path | None): optional JSON file carrying a `subagents` overlay section.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
-        strict (bool): turn any skipped required check (missing schema, pin or `subagents.json`)
-            into `fail` so a green run cannot silently check nothing.
+        strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
+            item. A required check that skipped, or passed/warned having verified nothing (no
+            schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
+            Nothing else is guaranteed: `router-startup` stays conditional.
 
     Returns:
         list[CheckResult]: ordered check outcomes.
@@ -571,13 +583,13 @@ def run_doctor(
             check_settings_keys(settings, schema_path),
             check_owned_integrity(agent_dir, settings, stack_summary),
             check_router_startup(agent_dir, settings),
-            check_model_tiers(agent_dir, settings, overlay_path, strict=strict),
+            check_model_tiers(agent_dir, settings, overlay_path),
         ]
     )
     if strict:
         results = [
-            CheckResult(result.name, "fail", f"{result.reason} (required by --strict)")
-            if result.status == "skip" and result.name in STRICT_REQUIRED_CHECKS
+            CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
+            if result.name in STRICT_REQUIRED_CHECKS and result.status != "fail" and result.verified == 0
             else result
             for result in results
         ]

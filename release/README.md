@@ -70,8 +70,11 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot, `@nredd/pi-subscription-router` startup ordering and profile config,
   and `@nredd/pi-subagents` model-tier bindings. By default a check without its input
-  (`--schema`, `--pin`, `subagents.json`) is `skip`; `--strict` turns those skips into `fail`
-  so a green run cannot check nothing (router startup stays conditional). An explicit
+  (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
+  `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
+  key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a
+  zero-verification result (no schema, pin, npm lockfile, owned selection, integrity evidence,
+  `subagents.json` or tier) is a `fail`. `router-startup` stays conditional. An explicit
   `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
   `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
   download, attestation or validation exception text (only the error class); unexpected errors
