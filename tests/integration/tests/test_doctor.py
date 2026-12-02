@@ -618,7 +618,21 @@ def test_owned_entry_shape_fails_without_a_pin(tmp_path: Path, extra: Any) -> No
 
 
 @pytest.mark.parametrize(
-    "version", ["^1.0.0", "~1", "latest", "1.x", ">=1", "*", "", "1.2", "01.2.3", "v1.2.3"]
+    "version",
+    [
+        "^1.0.0",
+        "~1",
+        "latest",
+        "1.x",
+        ">=1",
+        "*",
+        "",
+        "1.2",
+        "01.2.3",
+        "v1.2.3",
+        "1\u0660.0.0",
+        "1.0.0-\u0661a",
+    ],
 )
 def test_non_exact_owned_version_fails_without_a_snapshot(tmp_path: Path, version: str) -> None:
     """Ranges, tags, wildcards and empty versions fail the shape check with and without evidence."""
@@ -648,6 +662,10 @@ def test_missing_packages_key_is_empty_but_non_list_fails(tmp_path: Path) -> Non
     assert check_owned_integrity(tmp_path, {}, evidence).status == "warn"
     assert check_owned_integrity(tmp_path, {"packages": []}, evidence).status == "warn"
     assert check_owned_integrity(tmp_path, {"packages": "x"}, evidence).status == "fail"
+    # A present non-list value is malformed even without a snapshot (no `--pin`).
+    for bad in ("x", {"a": 1}, 3, None):
+        assert check_owned_integrity(tmp_path, {"packages": bad}, None).status == "fail"
+    assert check_owned_integrity(tmp_path, {}, None).status == "skip"
 
 
 def test_non_owned_lookalike_is_ignored(tmp_path: Path) -> None:

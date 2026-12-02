@@ -18,6 +18,7 @@ import json
 import os
 import sys
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -39,10 +40,12 @@ from pi_release.release import FetchError, fetch_bytes, verify_public_attestatio
 from pi_release.stack import source_string
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from pi_release.promotion import StackSnapshot
 
+FetchFn = Callable[[str], bytes]
+VerifyFn = Callable[[Path, str, str, str], None]
 CACHE_MISS_EXIT_CODE = 3
 OWNED_MARKER = "nredd"
 OWNED_NPM_SCOPE = f"@{OWNED_MARKER}/"
@@ -240,21 +243,20 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
     return _summarize(_verified_snapshot(contents, pin), pin.snapshot_sha256)
 
 
-def _load_cached(pin_path: Path, env: Mapping[str, str] | None) -> tuple[StackPin, StackSnapshot]:
-    """Read the pin and re-verify its cached snapshot without touching the network.
+def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot:
+    """Re-verify the cached snapshot for `pin` without touching the network.
 
     Parameters:
-        pin_path (Path): path to the pin JSON document.
+        pin (StackPin): validated pin record.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        tuple[StackPin, StackSnapshot]: the pin and its verified snapshot.
+        StackSnapshot: the verified snapshot.
 
     Raises:
-        StackCliError: the pin is invalid or the cache file cannot be read.
+        StackCliError: the cache file cannot be read.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    pin = read_pin(pin_path)
     cached = cache_dir(env) / f"{pin.snapshot_sha256}.json"
     if not cached.is_file():
         raise CacheMissError("Pinned stack is not cached; run `pi-stack sync`")
@@ -263,7 +265,7 @@ def _load_cached(pin_path: Path, env: Mapping[str, str] | None) -> tuple[StackPi
     except OSError as exc:
         raise StackCliError(f"Cannot read cached snapshot '{cached}': {exc}") from exc
     try:
-        return pin, _verified_snapshot(contents, pin)
+        return _verified_snapshot(contents, pin)
     except StackCliError as exc:
         raise CacheMissError(f"Cached stack rejected: {exc}") from exc
 
@@ -282,7 +284,7 @@ def load_cached_snapshot(pin_path: Path, env: Mapping[str, str] | None = None) -
         StackCliError: the pin is invalid or the cache file cannot be read.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    return _load_cached(pin_path, env)[1]
+    return _load_cached(read_pin(pin_path), env)
 
 
 def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -299,24 +301,21 @@ def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> d
         StackCliError: the pin is invalid or the cache file cannot be read.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    pin, snapshot = _load_cached(pin_path, env)
-    return _summarize(snapshot, pin.snapshot_sha256)
+    pin = read_pin(pin_path)
+    return _summarize(_load_cached(pin, env), pin.snapshot_sha256)
 
 
 def _download_and_verify(
     source_sha: str,
     expected_digest: str | None,
-    *,
-    fetch: Callable[[str], bytes],
-    verify: Callable[[Path, str, str, str], None],
+    network: _Network,
 ) -> tuple[bytes, StackPin]:
     """Download, validate and verify public attestation for one promoted snapshot.
 
     Parameters:
         source_sha (str): promoted `main` commit SHA.
         expected_digest (str | None): pinned SHA-256 digest, or `None` when recording a new pin.
-        fetch (Callable[[str], bytes]): URL byte fetcher.
-        verify (Callable[[Path, str, str, str], None]): public attestation verifier.
+        network (_Network): URL byte fetcher and public attestation verifier.
 
     Returns:
         tuple[bytes, StackPin]: verified snapshot bytes and matching `StackPin`.
@@ -325,7 +324,7 @@ def _download_and_verify(
         StackCliError: download, digest, schema or attestation verification fails.
     """
     try:
-        contents = fetch(snapshot_url(source_sha))
+        contents = network.fetch(snapshot_url(source_sha))
     except (FetchError, OSError) as exc:
         raise StackCliError(
             f"Cannot download snapshot for '{source_sha}': {type(exc).__name__} (details withheld)"
@@ -333,7 +332,7 @@ def _download_and_verify(
 
     digest = hashlib.sha256(contents).hexdigest()
     pin = StackPin(schema_version=1, source_sha=source_sha, snapshot_sha256=expected_digest or digest)
-    parse_cached_snapshot(contents, pin)
+    _verified_snapshot(contents, pin)
 
     with tempfile.TemporaryDirectory(prefix="pi-stack-") as temp_dir:
         verified_file = Path(temp_dir) / f"verified-{SNAPSHOT_ASSET}"
@@ -341,7 +340,7 @@ def _download_and_verify(
         with os.fdopen(fd, "wb") as handle:
             handle.write(contents)
         try:
-            verify(verified_file, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF)
+            network.verify(verified_file, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF)
         except (FileNotFoundError, RuntimeError, OSError) as exc:
             raise StackCliError(
                 f"Snapshot attestation verification failed: {type(exc).__name__} (details withheld)"
@@ -383,13 +382,11 @@ def _store_cached(contents: bytes, pin: StackPin, env: Mapping[str, str] | None)
 class _Network(NamedTuple):
     """The snapshot fetcher and attestation verifier used for one operation."""
 
-    fetch: Callable[[str], bytes]
-    verify: Callable[[Path, str, str, str], None]
+    fetch: FetchFn
+    verify: VerifyFn
 
 
-def _resolve_network(
-    fetch: Callable[[str], bytes] | None, verify: Callable[[Path, str, str, str], None] | None
-) -> _Network:
+def _resolve_network(fetch: FetchFn | None, verify: VerifyFn | None) -> _Network:
     """Return the `fetch`/`verify` pair with the real implementations as defaults."""
     return _Network(
         fetch_bytes if fetch is None else fetch,
@@ -401,16 +398,16 @@ def sync_stack(
     pin_path: Path,
     env: Mapping[str, str] | None = None,
     *,
-    fetch: Callable[[str], bytes] | None = None,
-    verify: Callable[[Path, str, str, str], None] | None = None,
+    fetch: FetchFn | None = None,
+    verify: VerifyFn | None = None,
 ) -> Literal["cached", "fetched"]:
     """Verify and cache the snapshot referenced by `pin_path`.
 
     Parameters:
         pin_path (Path): path to the pin JSON document.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
-        fetch (Callable[[str], bytes] | None): URL byte fetcher, default `fetch_bytes`.
-        verify (Callable[[Path, str, str, str], None] | None): public attestation verifier.
+        fetch (FetchFn | None): URL byte fetcher, default `fetch_bytes`.
+        verify (VerifyFn | None): public attestation verifier.
 
     Returns:
         Literal["cached", "fetched"]: whether a valid cache entry was reused or fetched anew.
@@ -420,7 +417,7 @@ def sync_stack(
     """
     pin = read_pin(pin_path)
     try:
-        load_cached_stack(pin_path, env)
+        _load_cached(pin, env)
     except CacheMissError:
         pass
     else:
@@ -430,8 +427,7 @@ def sync_stack(
     contents, verified_pin = _download_and_verify(
         pin.source_sha,
         pin.snapshot_sha256,
-        fetch=network.fetch,
-        verify=network.verify,
+        network,
     )
     _store_cached(contents, verified_pin, env)
     return "fetched"
@@ -442,8 +438,8 @@ def record_pin(
     source_sha: str,
     env: Mapping[str, str] | None = None,
     *,
-    fetch: Callable[[str], bytes] | None = None,
-    verify: Callable[[Path, str, str, str], None] | None = None,
+    fetch: FetchFn | None = None,
+    verify: VerifyFn | None = None,
 ) -> StackPin:
     """Download, attest, cache and record a new promoted stack pin.
 
@@ -451,8 +447,8 @@ def record_pin(
         pin_path (Path): destination path for the pin JSON file.
         source_sha (str): exact 40-character lowercase hex commit SHA.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
-        fetch (Callable[[str], bytes] | None): URL byte fetcher, default `fetch_bytes`.
-        verify (Callable[[Path, str, str, str], None] | None): public attestation verifier.
+        fetch (FetchFn | None): URL byte fetcher, default `fetch_bytes`.
+        verify (VerifyFn | None): public attestation verifier.
 
     Returns:
         StackPin: recorded pin.
@@ -467,8 +463,7 @@ def record_pin(
     contents, pin = _download_and_verify(
         source_sha,
         None,
-        fetch=network.fetch,
-        verify=network.verify,
+        network,
     )
     _store_cached(contents, pin, env)
     try:

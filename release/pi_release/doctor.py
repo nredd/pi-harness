@@ -18,7 +18,7 @@ import re
 import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pi_release.stack_cli import (
     NPM_SCHEME,
@@ -39,12 +39,13 @@ if TYPE_CHECKING:
 Status = Literal["pass", "warn", "fail", "skip"]
 
 NPM_PIN = re.compile(rf"^{re.escape(NPM_SCHEME)}((?:@[^/@\s]+/)?[^/@\s]+)@(\S*)$")
-_NUMERIC = r"0|[1-9]\d*"
-_PRERELEASE_ID = rf"(?:{_NUMERIC}|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+_NUMERIC = r"0|[1-9][0-9]*"
+_PRERELEASE_ID = rf"(?:{_NUMERIC}|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)"
 EXACT_VERSION = re.compile(
     rf"^(?:{_NUMERIC})\.(?:{_NUMERIC})\.(?:{_NUMERIC})"
     rf"(?:-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
-    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
+    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$",
+    re.ASCII,
 )
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 PROVIDER_ID = re.compile(r"^[^\s/]+$")
@@ -174,15 +175,27 @@ def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -
     return CheckResult(SETTINGS_KEYS, "pass", "all settings keys match schema", len(settings))
 
 
+class _OwnedPin(NamedTuple):
+    """An exact owned npm pin: package name and version."""
+
+    name: str
+    version: str
+
+    @property
+    def id(self) -> str:
+        """Return the `name@version` id used by snapshot evidence."""
+        return f"{self.name}@{self.version}"
+
+
 def _verify_owned_entries(
-    selected_ids: list[str],
+    selected: list[_OwnedPin],
     lock_entries: Mapping[str, Any],
     evidence: Mapping[str, str],
 ) -> int:
     """Validate installed lockfile entries against snapshot integrity evidence.
 
     Parameters:
-        selected_ids (list[str]): selected `@nredd/<pkg>@<version>` identifiers.
+        selected (list[_OwnedPin]): selected exact owned pins.
         lock_entries (Mapping[str, Any]): `packages` map from `.package-lock.json`.
         evidence (Mapping[str, str]): `package -> sha512-...` map from the snapshot.
 
@@ -193,9 +206,8 @@ def _verify_owned_entries(
         _Finding: package is uninstalled, or version/integrity differs.
     """
     unavailable = 0
-    for package_id in selected_ids:
-        expected_integrity = evidence[package_id]
-        name, version = package_id.rsplit("@", 1)
+    for name, version in selected:
+        expected_integrity = evidence[f"{name}@{version}"]
         installed = lock_entries.get(f"node_modules/{name}")
         if not isinstance(installed, dict):
             raise _Finding(f"owned npm package {_label(name)} is not installed")
@@ -210,8 +222,8 @@ def _verify_owned_entries(
     return unavailable
 
 
-def _owned_package_ids(packages: list[Any]) -> list[str]:
-    """Select every owned package entry as an exact `@nredd/<pkg>@<version>` id.
+def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
+    """Select every owned package entry as an exact `(name, version)` pin.
 
     Ownership is fail-closed (`is_owned_source`): every spelling that mentions the owner marker
     must be an exact-version npm pin; the failure names the identity as written (capped, escaped).
@@ -220,13 +232,12 @@ def _owned_package_ids(packages: list[Any]) -> list[str]:
         packages (list[Any]): raw `packages` array from `settings.json`.
 
     Returns:
-        list[str]: exact ids of owned npm entries (a range yields an id without snapshot
-            evidence, which later fails).
+        list[_OwnedPin]: exact pins of owned npm entries.
 
     Raises:
         _Finding: an owned entry is not an exact-version npm pin.
     """
-    ids: list[str] = []
+    pins: list[_OwnedPin] = []
     for entry in packages:
         source = entry_source(entry)
         if source is None or not is_owned_source(source):
@@ -240,8 +251,8 @@ def _owned_package_ids(packages: list[Any]) -> list[str]:
             raise _Finding(
                 f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
             )
-        ids.append(f"{match.group(1)}@{match.group(2)}")
-    return ids
+        pins.append(_OwnedPin(match.group(1), match.group(2)))
+    return pins
 
 
 def check_owned_integrity(
@@ -266,19 +277,19 @@ def check_owned_integrity(
     """
     try:
         packages = settings.get("packages", [])
-        selected_ids = _owned_package_ids(packages) if isinstance(packages, list) else None
+        if not isinstance(packages, list):
+            raise _Finding("`packages` must be an array")
+        selected = _owned_package_pins(packages)
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
-        if selected_ids is None:
-            raise _Finding("`packages` must be an array")
-        if not selected_ids:
+        if not selected:
             return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
 
         evidence = {item.package: item.integrity for item in owned_evidence}
-        for package_id in selected_ids:
+        for pin in selected:
             _require(
-                package_id in evidence,
-                f"selected owned package {_label(package_id)} has no snapshot evidence",
+                pin.id in evidence,
+                f"selected owned package {_label(pin.id)} has no snapshot evidence",
             )
 
         lock_path = npm_root(agent_dir) / ".package-lock.json"
@@ -288,7 +299,7 @@ def check_owned_integrity(
         lock_entries = lock_doc.get("packages")
         if not isinstance(lock_entries, dict):
             raise _Finding("npm hidden lockfile has no `packages` object")
-        unavailable = _verify_owned_entries(selected_ids, lock_entries, evidence)
+        unavailable = _verify_owned_entries(selected, lock_entries, evidence)
     except _Finding as exc:
         return CheckResult(OWNED_INTEGRITY, "fail", str(exc))
 
@@ -296,14 +307,14 @@ def check_owned_integrity(
         return CheckResult(
             OWNED_INTEGRITY,
             "warn",
-            f"installed integrity unavailable for {unavailable} of {len(selected_ids)} owned packages",
-            len(selected_ids) - unavailable,
+            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages",
+            len(selected) - unavailable,
         )
     return CheckResult(
         OWNED_INTEGRITY,
         "pass",
-        f"verified integrity of {len(selected_ids)} owned packages",
-        len(selected_ids),
+        f"verified integrity of {len(selected)} owned packages",
+        len(selected),
     )
 
 

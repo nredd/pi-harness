@@ -83,4 +83,4 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
   download, attestation or validation exception text (only the error class); unexpected errors
   print one fixed message and exit `1`. Doctor results do list unknown settings keys, model
-  tier, router profile and package names taken from the local configuration being checked
+  tier, router profile and package names taken from the local configuration being checked.
