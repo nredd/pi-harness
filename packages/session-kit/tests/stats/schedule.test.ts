@@ -497,7 +497,14 @@ describe("installSchedule and transportWarning", () => {
 		// writeAtomic throws non-ENOENT when destination is a directory (plist path).
 		const plistDirHome = join(dir, "plist-dir-home");
 		mkdirSync(join(plistDirHome, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`), { recursive: true });
-		expect(() => installSchedule({ home: plistDirHome, platform: "darwin", source: "/tmp/source" })).toThrow();
+		expect(() =>
+			installSchedule({
+				home: plistDirHome,
+				platform: "darwin",
+				source: "/tmp/source",
+				run: (_command, args) => (args[1]?.startsWith("gui/") ?? false) && !args[1]?.includes(SCHEDULE_LABEL),
+			}),
+		).toThrow();
 
 		// Unreadable root (non-ENOENT) throws during validateScheduleConfiguration.
 		const blockedParent = join(dir, "blocked-parent");
