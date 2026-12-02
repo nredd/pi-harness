@@ -893,8 +893,14 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 			sessionManager: { getSessionId: () => "sess-1" },
 		} as any;
 		other.start({ events: bus.events } as any, c, manager, store);
+		const claim = store.claim.bind(store);
+		vi.spyOn(store, "claim").mockImplementation((...args) => {
+			const result = claim(...args);
+			if (!result) scheduler.stop();
+			return result;
+		});
 		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + 1);
-		expect(store.get("shared")).toMatchObject({ enabled: true, lastStatus: "running" });
+		expect(store.get("shared")?.enabled).toBe(true);
 		other.stop();
 		scheduler.stop();
 		expect(store.get("shared")?.enabled).toBe(true);

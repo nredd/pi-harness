@@ -217,19 +217,51 @@ export class ScheduleStore {
 		now: number,
 		slot: FireSlot,
 		recoverPark = false,
+		onLoss?: (outcome: "live-owner" | "other") => void,
+		localOwnerLive = false,
 	): { job: ScheduledSubagent; prior: ScheduledSubagent["lastStatus"] } | undefined {
 		return this.withLock(() => {
 			const job = this.jobs.get(id);
 			if (!job?.enabled) return undefined;
 			if (job.until !== undefined && now >= new Date(job.until).getTime()) return undefined;
 			if (job.schedule !== slot.schedule) return undefined;
-			if (job.lastStatus === "running" && foreignOwnerLive(job.runOwner, now)) return undefined;
+			if (job.lastStatus === "running" && foreignOwnerLive(job.runOwner, now)) {
+				onLoss?.("live-owner");
+				return undefined;
+			}
 			const recover = recoverPark && job.quotaParked && job.lastStatus === "running" && job.lastSlot === slot.at;
-			if (job.lastSlot !== undefined && slot.at <= job.lastSlot && !recover) return undefined;
+			if (job.lastSlot !== undefined && slot.at <= job.lastSlot && !recover) {
+				onLoss?.(job.lastStatus === "running" && localOwnerLive ? "live-owner" : "other");
+				return undefined;
+			}
 			const claimed: ScheduledSubagent = { ...job, lastStatus: "running", runOwner: owner, lastSlot: slot.at };
 			this.jobs.set(id, claimed);
 			return { job: claimed, prior: job.lastStatus };
 		});
+	}
+
+	/** Claim and retain the reason for a lost fire as observed under the claim lock. */
+	claimWithOutcome(
+		id: string,
+		owner: RunOwner,
+		now: number,
+		slot: FireSlot,
+		recoverPark: boolean,
+		localOwnerLive: boolean,
+	): { outcome: "claimed"; prior: ScheduledSubagent["lastStatus"] } | { outcome: "live-owner" | "other" } {
+		let outcome: "live-owner" | "other" = "other";
+		const claim = this.claim(
+			id,
+			owner,
+			now,
+			slot,
+			recoverPark,
+			(loss) => {
+				outcome = loss;
+			},
+			localOwnerLive,
+		);
+		return claim ? { outcome: "claimed", prior: claim.prior } : { outcome };
 	}
 
 	/** Extend this process's claim; a claim lost to another owner or removed is left alone. */

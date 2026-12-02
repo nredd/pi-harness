@@ -14,7 +14,7 @@
  * - `advanced` / `stopped` acknowledging `advance <ms>` / `stop` once their effects settled
  */
 import { EventEmitter } from "node:events";
-import { writeSync } from "node:fs";
+import { existsSync, writeSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { ADMIT_CHANNEL } from "../../src/quota-admission.ts";
@@ -63,12 +63,30 @@ const ctx = {
 	ui: { notify: () => {} },
 };
 const scheduler = new SubagentScheduler({ clock, homeDir: process.cwd() });
-scheduler.start({ events } as never, ctx as never, manager as never, new ScheduleStore(storePath));
+const store = new ScheduleStore(storePath);
+let pauseLost = false;
+const claim = store.claim.bind(store);
+store.claim = (...args) => {
+	const result = claim(...args);
+	if (!result && pauseLost) {
+		report("claim-lost");
+		const until = Date.now() + 20_000;
+		while (!existsSync(`${storePath}.continue`) && Date.now() < until) {
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+		}
+		if (!existsSync(`${storePath}.continue`)) throw new Error("claim continuation timed out");
+	}
+	return result;
+};
+scheduler.start({ events } as never, ctx as never, manager as never, store);
 report(`ready ${process.pid}`);
 
 createInterface({ input: process.stdin }).on("line", async (line) => {
 	const [command, arg] = line.split(" ");
-	if (command === "advance") {
+	if (command === "pause-lost") {
+		pauseLost = true;
+		report("paused-ready");
+	} else if (command === "advance") {
 		clock.advance(Number(arg));
 		await settle();
 		report("advanced");

@@ -181,12 +181,16 @@ it("keeps a park enabled when a second process fires while the first is revalida
 	expect(await first.advance(PARKED_RESUME_DELAY_MS)).toEqual(["admission refresh=true"]);
 	expect(read()).toMatchObject({ enabled: true, lastStatus: "running", runOwner: { pid: first.child.pid } });
 
-	// The second's claim is refused by the first's live lease, and its fire must not disable the park.
-	expect(await second.advance(PARKED_RESUME_DELAY_MS)).toEqual([]);
-	expect(read()).toMatchObject({ enabled: true, lastStatus: "running", runOwner: { pid: first.child.pid } });
+	// Stop the owner after the rejected claim, before the loser's one-shot update.
+	second.send("pause-lost");
+	expect(await second.next()).toBe("paused-ready");
+	second.send(`advance ${PARKED_RESUME_DELAY_MS}`);
+	expect(await second.next()).toBe("claim-lost");
+	await first.stop();
+	writeFileSync(`${storePath}.continue`, "continue");
+	expect(await second.next()).toBe("advanced");
 
 	// Quitting the first cancels its revalidation and frees the slot for the next session.
-	await first.stop();
 	const after = read();
 	expect(after.enabled).toBe(true);
 	expect(after.lastStatus).toBeUndefined();
