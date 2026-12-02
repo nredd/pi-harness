@@ -200,6 +200,42 @@ test.each(["captureDisplay", "desktopInput", "glow"])(
 	},
 );
 
+test("aborting during resident verification never sends the command after verification completes", async () => {
+	const { client, commands } = await rig(current);
+	await client.ensureProtocol();
+	let release!: () => void;
+	let entered!: () => void;
+	const checking = new Promise<void>((resolve) => {
+		entered = resolve;
+	});
+	const gate = new Promise<void>((resolve) => {
+		release = resolve;
+	});
+	const verified = vi.spyOn(client, "verifyResident").mockImplementation(async () => {
+		entered();
+		await gate;
+	});
+	const controller = new AbortController();
+	const pending = client.command("captureDisplay", {}, { signal: controller.signal });
+	await checking;
+	controller.abort();
+	await assert.rejects(pending, /aborted/);
+	const before = commands().slice();
+	release();
+	await verified.mock.results[0]?.value;
+	await new Promise<void>((resolve) => setImmediate(resolve));
+	assert.deepEqual(commands(), before);
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
+test("refuses keyboard commands when the managed helper has no uptime clock", async () => {
+	const { client, fake, commands } = await rig(current);
+	await client.ensureProtocol();
+	fake.diagnostics.uptimeMs = undefined;
+	await assert.rejects(client.command("desktopInput"), { code: "helper_protocol" });
+	assert.ok(commands().every((cmd: string) => cmd === "diagnostics"));
+});
+
 test("restart propagates a managed executable mismatch without sending shutdown", async () => {
 	const { client, fake, commands } = await rig(current);
 	fake.diagnostics.executableId = "0:1";
