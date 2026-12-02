@@ -7,6 +7,7 @@ import {
 	createTestUiContext,
 	fauxAssistantMessage,
 	fauxToolCall,
+	getMessageText,
 	type Harness,
 } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
@@ -229,12 +230,28 @@ describe("watchdog runtime", () => {
 		session.setResponses([
 			...reconcileTurn("actionable"),
 			fauxAssistantMessage("actionable yield"),
+			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
 			fauxAssistantMessage("ignored nudge"),
 			fauxAssistantMessage("resumed"),
 		]);
 		await session.session.prompt("/orchestrator queue");
 		expect(spoken(session)).toEqual(["actionable yield", "ignored nudge"]);
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("orchestrator watchdog stalled"), "warning");
+		const nudge = session.session.messages.find(
+			(message) => message.role === "custom" && message.customType === "session-kit:orchestrator-watchdog",
+		);
+		expect(nudge).toMatchObject({
+			content: expect.stringContaining("every nudge requires a fresh reconcile, even at the same epoch"),
+		});
+		const statusResult = session.eventsOfType("tool_execution_end").at(-1);
+		expect(statusResult?.isError).toBe(false);
+		expect(JSON.parse(getMessageText(statusResult?.result as never))).toMatchObject({
+			epoch: 0,
+			receipt: { epoch: 0, result: "actionable" },
+		});
+		expect(notify).toHaveBeenCalledWith(
+			"orchestrator watchdog stalled: reconciliation was not completed; /orchestrator-watchdog resume or stop",
+			"warning",
+		);
 
 		await session.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0, stalled", "info");
@@ -417,7 +434,10 @@ describe("watchdog runtime", () => {
 		]);
 		await session.session.prompt("/orchestrator queue");
 		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3"]);
-		expect(notify.mock.calls.filter(([m]) => m.includes("stalled"))).toHaveLength(1);
+		expect(notify).toHaveBeenCalledExactlyOnceWith(
+			"orchestrator watchdog stalled: actionable retry limit reached with no material change; /orchestrator-watchdog resume or stop",
+			"warning",
+		);
 		expect(clock.pending).toBe(0);
 	});
 
@@ -619,6 +639,76 @@ describe("watchdog runtime", () => {
 			expect(clock.pending).toBe(0);
 			await teardown();
 		}
+	});
+
+	it("recovers in the same turn when an event makes a checkpoint stale", async () => {
+		const session = await start();
+		let staleError = "";
+		session.setResponses([
+			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
+			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
+				const status = ctx.messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+					.at(-1);
+				const { assignment, epoch } = JSON.parse(getMessageText(status as never)) as {
+					assignment: string;
+					epoch: number;
+				};
+				events.emit("subagents:completed", { id: "racing-worker", wakesParent: true, settleSeq: 1 });
+				return fauxAssistantMessage(
+					[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result: "owner_wait" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
+				const result = ctx.messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+					.at(-1);
+				staleError = getMessageText(result as never);
+				return fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], {
+					stopReason: "toolUse",
+				});
+			},
+			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
+				const status = ctx.messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+					.at(-1);
+				const { assignment, epoch } = JSON.parse(getMessageText(status as never)) as {
+					assignment: string;
+					epoch: number;
+				};
+				expect(epoch).toBe(1);
+				return fauxAssistantMessage(
+					[fauxToolCall("orchestrator_checkpoint", { action: "reconcile", assignment, epoch, result: "owner_wait" })],
+					{ stopReason: "toolUse" },
+				);
+			},
+			fauxAssistantMessage("recovered"),
+		]);
+		await session.session.prompt("/orchestrator queue");
+		expect(staleError).toContain("re-read status and reconcile the current assignment and epoch in the same turn");
+		expect(staleError).not.toContain("resume");
+		expect(spoken(session)).toEqual(["recovered"]);
+		expect(session.eventsOfType("tool_execution_end").at(-1)?.isError).toBe(false);
+	});
+
+	it("requires explicit resume for a suspended assignment", async () => {
+		const session = await start();
+		session.setResponses([fauxAssistantMessage("failed", { stopReason: "error", errorMessage: "boom" })]);
+		await session.session.prompt("/orchestrator queue");
+		let error = "";
+		session.setResponses([
+			...reconcileTurn("owner_wait"),
+			(ctx: { messages: readonly { role: string; toolName?: string }[] }) => {
+				const result = ctx.messages
+					.filter((m) => m.role === "toolResult" && m.toolName === "orchestrator_checkpoint")
+					.at(-1);
+				error = getMessageText(result as never);
+				return fauxAssistantMessage("suspended");
+			},
+		]);
+		await session.session.prompt("check");
+		expect(error).toBe("Suspended assignment; request explicit resume");
 	});
 
 	it("rejects checkpoint calls without an active assignment or for a stale assignment", async () => {
