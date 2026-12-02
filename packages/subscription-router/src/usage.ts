@@ -29,7 +29,7 @@ import type { ProviderConfig } from "./config.ts";
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, anchorReset, type ResetDeadline, unverifiedReset } from "./reset-deadline.ts";
 
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
@@ -351,7 +351,7 @@ export class UsageService {
 		const generation = this.generations.get(provider) ?? 0;
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
-		if (!force && cached?.status === "available") {
+		if (!force && cached?.status === "available" && !this.diverged(cached, now)) {
 			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
 			const reusable =
 				options.notBefore === undefined ||
@@ -461,9 +461,22 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		const now = this.transport.now();
-		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
-			? cached
-			: this.withStale(cached, provider, now, "Cached usage data is stale.");
+		if (!((cached[READING_FRESHNESS] as ResetDeadline)(now) > now))
+			return this.withStale(cached, provider, now, "Cached usage data is stale.");
+		return this.diverged(cached, now)
+			? this.withStale(cached, provider, now, "Cached reset diverged from elapsed time; the next read revalidates it.")
+			: cached;
+	}
+
+	/** Whether `provider`'s cached reading holds a diverged reset anchor, so admission must read it again. */
+	needsRevalidation(provider: string): boolean {
+		const cached = this.cache.get(provider);
+		return cached !== undefined && this.diverged(cached, this.transport.now());
+	}
+
+	/** Whether any collected reset in `snapshot` latched wall/monotonic divergence, so it needs a new read. */
+	private diverged(snapshot: UsageSnapshot, now: number): boolean {
+		return snapshot.windows.some((window) => unverifiedReset(this.resets.get(window), now));
 	}
 
 	/** Observe cached reset budgets even when a confirmed mark takes precedence. */
@@ -479,7 +492,8 @@ export class UsageService {
 	 * Whether `model` is blocked on included quota, from cached data only. Blocks
 	 * when a matching window is exhausted in fresh data, or in stale data whose
 	 * known reset is still ahead (staleness cannot refill a window early). Stale
-	 * data with an unknown or past reset, missing data, and failed reads fail open.
+	 * data with an unknown or past reset, a reset whose anchor's clocks diverged (unverified until
+	 * a new read), missing data, and failed reads fail open.
 	 * An unlimited plan never blocks; a credit balance never bypasses a window.
 	 */
 	decisionFor(model: ModelRef, snapshot = this.peek(model.provider)): UsageDecision {
@@ -500,6 +514,8 @@ export class UsageService {
 			)
 				continue;
 			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
+			// A diverged anchor is unverified: fail open until a new read revalidates the reset.
+			if (unverifiedReset(deadline, now)) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
 				block: true,

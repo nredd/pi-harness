@@ -437,13 +437,17 @@ describe("antigravity balanced routing", () => {
 	});
 
 	it.each(["cached", "confirmed", "stale"] as const)(
-		"does not extend or revive a %s reset after rollback",
+		"treats a %s reset as unverified after a paused clock, then revalidates it",
 		async (source) => {
 			let wall = T0;
 			let elapsed = 0;
 			let fail = false;
+			let reads = 0;
 			const transport = {
-				fetch: async () => (fail ? new Response(null, { status: 503 }) : Response.json(summary(0, 0.9))),
+				fetch: async () => {
+					reads++;
+					return fail ? new Response(null, { status: 503 }) : Response.json(summary(0, 0.9));
+				},
 				now: () => wall,
 				monotonicNow: () => elapsed,
 				getAccessToken: async () => CREDENTIAL,
@@ -469,15 +473,37 @@ describe("antigravity balanced routing", () => {
 				expect((await usage.get(ctx, GEMINI.provider, { force: true })).status).toBe("stale");
 			}
 			expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
-			wall = T0 - HOUR;
-			elapsed = HOUR / 2;
-			expect(admit()).toEqual({ ok: false, resetAt: T0 + HOUR / 2, wait: true });
-			elapsed = 2 * HOUR;
+			// The wall clock kept ticking through a suspend the monotonic clock missed.
+			wall = T0 + HOUR;
+			elapsed = 60_000;
+			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+			expect(tracker.active()).toEqual([]);
+			if (source === "confirmed") expect(usage.peek(GEMINI.provider)).toBeUndefined();
+			else
+				expect(usage.peek(GEMINI.provider)).toMatchObject({
+					status: "stale",
+					message: expect.stringContaining("diverged"),
+				});
+			expect(usage.needsRevalidation(GEMINI.provider)).toBe(source !== "confirmed");
+			const before = reads;
+			const revalidated = await usage.get(ctx, GEMINI.provider);
+			expect(reads).toBe(before + 1);
+			if (source === "stale") {
+				// A failed revalidation confirms nothing: the unverified reset keeps failing open.
+				expect(revalidated.status).toBe("stale");
+				expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+				return;
+			}
+			expect(revalidated.status).toBe("available");
+			expect(usage.needsRevalidation(GEMINI.provider)).toBe(false);
+			expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
+			wall = T0 + 2 * HOUR;
+			elapsed += HOUR;
 			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
 		},
 	);
 
-	it("shortens admission on a forward step without restoring the wait on rollback", async () => {
+	it("shortens admission on a forward step within the slack without restoring the wait on rollback", async () => {
 		let wall = T0;
 		let elapsed = 0;
 		const transport = {
@@ -498,16 +524,44 @@ describe("antigravity balanced routing", () => {
 		};
 		const admit = () => router.admit(refKey(GEMINI), new Map(), env);
 		expect(await router.confirm(model(GEMINI), env, undefined, T0)).toBe(true);
-		wall = T0 + HOUR;
+		wall = T0 + 200;
 		expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
 		wall = T0;
-		expect(admit()).toEqual({ ok: false, resetAt: T0 + HOUR, wait: true });
-		elapsed = HOUR;
+		expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR - 200, wait: true });
+		elapsed = 2 * HOUR - 200;
+		wall = T0 + elapsed;
 		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
 	});
 
+	it("lifts a confirmed reset after a forward wall step beyond the slack and never revives it", async () => {
+		let wall = T0;
+		const elapsed = 0;
+		const usage = new UsageService({
+			fetch: async () => Response.json(summary(0, 0.9)),
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => CREDENTIAL,
+		});
+		const tracker = new ExhaustionTracker(
+			() => wall,
+			() => elapsed,
+		);
+		const router = new Router(usage, tracker, () => wall);
+		const env: RouteEnv = {
+			resolve: model,
+			refresh: async (target) => usage.decisionFor(target, await usage.get(ctx, target.provider, { fresh: true })),
+		};
+		const admit = () => router.admit(refKey(GEMINI), new Map(), env);
+		expect(await router.confirm(model(GEMINI), env, undefined, T0)).toBe(true);
+		wall = T0 + HOUR;
+		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+		wall = T0;
+		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+		expect(tracker.active()).toEqual([]);
+	});
+
 	it.each(["cached", "confirmed", "both"] as const)(
-		"expires overlapping %s resets hidden behind an earlier block",
+		"lifts overlapping %s resets hidden behind an earlier block once the clocks diverge",
 		async (source) => {
 			let wall = T0;
 			let elapsed = 0;
@@ -549,7 +603,8 @@ describe("antigravity balanced routing", () => {
 				}
 			}
 			wall = T0 + 3 * HOUR;
-			expect(admit()).toEqual({ ok: false, resetAt: T0 + 4 * HOUR, wait: true });
+			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
+			// Latched: rolling back cannot revive an earlier or an overlapping block.
 			wall = T0;
 			elapsed += HOUR;
 			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(SONNET) });

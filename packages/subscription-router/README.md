@@ -270,8 +270,17 @@ cached usage already shows its window exhausted, or when it has no credentials. 
 usage fails open, except stale data whose known reset is still ahead. Each fresh read anchors
 accepted reset timestamps to monotonic time. Cached reads (including after failed refreshes)
 and confirmed blocks advertise the remaining wait in the current wall clock without rewriting
-the provider timestamp. A wall-clock step forward can shorten that wait; stepping back cannot
-extend or revive it.
+the provider timestamp. A wall-clock step forward within 200 ms can shorten that wait; stepping
+back cannot extend or revive it.
+
+An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
+time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
+unverified reset is not evidence, so every admission path fails open on it until a new read
+revalidates it: cached eligibility ignores that window, a confirmed block lifts (a later rollback
+cannot revive it), and confirmation records nothing. `get` and `peek` stop serving the reading as
+available, and the `router:rpc:admit` RPC reads the provider again before deciding, even without
+`refresh`, so a still-exhausted window blocks again on a fresh anchor
+([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 
 Limits:
 
@@ -283,11 +292,11 @@ Limits:
   a read from before the failure can be credited. A rollback within the slack can misorder likewise
   ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
-  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
-  also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
-  are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
-  Reset anchors detect and latch wall/monotonic divergence beyond 200 ms, but admission does not yet
-  consume this signal or revalidate the reset; it does not identify whether sleep or a wall step caused it.
+  freshness and no-reset backoff can outlast their nominal real-time durations. `performance.now()`
+  and `process.hrtime()` are not verified suspend-inclusive on macOS. Known resets detect this through
+  divergence (above) and fail open; route-path admission without the RPC revalidates only through the
+  background warm-up or a confirmed failure. A suspend shorter than the drift allowance (0.1% of
+  elapsed time) goes unnoticed and can block that long past real expiry.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for

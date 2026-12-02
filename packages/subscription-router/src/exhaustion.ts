@@ -6,13 +6,14 @@
  * read-confirmed mark carries no `evidence` field; a failure-inferred one says
  * `inferred`, how it expires and why. A transient per-minute 429 never removes a
  * model from its chain. A mark with a known collector reset uses a
- * monotonic-projected deadline. A mark without a reset backs off exponentially,
+ * monotonic-projected deadline and lifts once that anchor's clocks diverge
+ * (unverified until a new read). A mark without a reset backs off exponentially,
  * 5 minutes doubling up to 60, keyed on how often the same scope was re-confirmed.
  */
 
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
-import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, type ResetDeadline, unverifiedReset } from "./reset-deadline.ts";
 import {
 	COLLECTOR_EVIDENCE,
 	COLLECTOR_FRESHNESS,
@@ -78,6 +79,8 @@ export class ExhaustionTracker {
 		if (freshness && freshness(now) <= now) return undefined;
 		const anchor = decision[COLLECTOR_RESET];
 		const resetAt = anchor?.(now) ?? decision.resetAt;
+		// A diverged anchor is no longer evidence of when the window resets: confirm nothing.
+		if (unverifiedReset(anchor, now)) return undefined;
 		if ((anchor || decision.expiry === "hinted" || decision.expiry === "window-reset") && (resetAt ?? -Infinity) <= now)
 			return undefined;
 		return this.write(model, decision, now, resetAt);
@@ -148,9 +151,13 @@ export class ExhaustionTracker {
 		return mark;
 	}
 
-	/** Project a read-confirmed deadline without changing the stored mark or its evidence. */
+	/**
+	 * Project a read-confirmed deadline without changing the stored mark or its evidence. A diverged reset
+	 * anchor lifts the block now: it is unverified until a new read confirms it again.
+	 */
 	private project({ mark, deadline }: { mark: ExhaustionMark; deadline?: ResetDeadline }, now: number): ExhaustionMark {
-		const until = deadline?.(now) ?? mark.until;
+		const projected = deadline?.(now) ?? mark.until;
+		const until = unverifiedReset(deadline, now) ? Math.min(projected, now) : projected;
 		return until === mark.until ? mark : { ...mark, until };
 	}
 

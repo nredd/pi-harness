@@ -1,7 +1,18 @@
-/** Remaining milliseconds projected into a caller's current wall-clock frame. */
-export type ResetDeadline = (wallNow: number) => number;
+/**
+ * Remaining milliseconds projected into a caller's current wall-clock frame. A collected reset anchor
+ * also reports whether the wall and monotonic clocks diverged since the read.
+ */
+export type ResetDeadline = ((wallNow: number) => number) & { unverified?(wallNow: number): boolean };
 
-/** Latch when wall and monotonic elapsed times differ by more than sampling jitter. */
+/** Sampling jitter tolerated between the wall and monotonic clocks. */
+const CLOCK_SLACK_MS = 200;
+/** Rate drift tolerated between the two clocks (0.1%), so NTP slewing over a long reset is not a divergence. */
+const CLOCK_DRIFT = 0.001;
+
+/**
+ * Latch when wall and monotonic elapsed times differ by more than jitter plus rate drift. A latched anchor
+ * cannot tell a suspended monotonic clock from a wall step, so its projection is no longer evidence.
+ */
 export function trackClockDivergence(
 	wallAtRead: number,
 	monotonicAtRead: number,
@@ -9,9 +20,15 @@ export function trackClockDivergence(
 ): (wallNow: number) => boolean {
 	let unverified = false;
 	return (wallNow) => {
-		unverified ||= Math.abs(wallNow - wallAtRead - (monotonicNow() - monotonicAtRead)) > 200;
+		const elapsed = monotonicNow() - monotonicAtRead;
+		unverified ||= Math.abs(wallNow - wallAtRead - elapsed) > CLOCK_SLACK_MS + elapsed * CLOCK_DRIFT;
 		return unverified;
 	};
+}
+
+/** Whether `deadline` is a collected reset whose clocks diverged by `wallNow`. Observing latches it. */
+export function unverifiedReset(deadline: ResetDeadline | undefined, wallNow: number): boolean {
+	return deadline?.unverified?.(wallNow) === true;
 }
 
 /** A relative budget ignores wall-clock corrections and never increases after observation. */

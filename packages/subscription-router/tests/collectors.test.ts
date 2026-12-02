@@ -44,7 +44,11 @@ function harness() {
 	vi.useFakeTimers();
 	const fetch = vi.fn(async (_url: string, _init: RequestInit) => Response.json({ percent: 100 }));
 	const getAccessToken = vi.fn(async () => "fake-token");
-	return { fetch, getAccessToken, usage: new UsageService({ fetch, getAccessToken, now: () => T0 }) };
+	return {
+		fetch,
+		getAccessToken,
+		usage: new UsageService({ fetch, getAccessToken, now: () => T0, monotonicNow: () => 0 }),
+	};
 }
 
 afterEach(() => {
