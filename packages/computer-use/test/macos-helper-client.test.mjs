@@ -178,6 +178,8 @@ describe("daemon commands over the socket", () => {
 			await assert.rejects(client.command(cmd, {}, { timeoutMs: 60 }), (error) => {
 				assert.ok(error instanceof HelperTransportError, cmd);
 				assert.equal(error.name, "HelperTransportError");
+				assert.equal(error.code, "reply_lost", `${cmd}: the request was written, so delivery is unknown (#1379)`);
+				assert.equal(error.cause.code, "helper_timeout");
 				assert.match(error.message, new RegExp(`Daemon command '${cmd}' timed out after 60ms\\.`));
 				return true;
 			});
@@ -195,7 +197,8 @@ describe("daemon commands over the socket", () => {
 		const started = Date.now();
 		await assert.rejects(client.command("crash", {}, { timeoutMs }), (error) => {
 			assert.ok(error instanceof HelperTransportError);
-			assert.equal(error.code, "helper_disconnected");
+			assert.equal(error.code, "reply_lost");
+			assert.equal(error.cause.code, "helper_disconnected");
 			assert.match(error.message, /disconnected before replying to 'crash'/);
 			assert.doesNotMatch(error.message, /timed out/);
 			return true;
@@ -214,7 +217,7 @@ describe("daemon commands over the socket", () => {
 		const client = new MacosHelperClient();
 		await assert.rejects(
 			client.command("half", {}, { timeoutMs: 30_000 }),
-			(error) => error.code === "helper_disconnected",
+			(error) => error.code === "reply_lost" && error.cause.code === "helper_disconnected",
 		);
 		assert.equal(client.daemonAvailable, false);
 		assert.equal((await client.command("diagnostics")).protocolVersion, 8);
@@ -241,7 +244,7 @@ describe("daemon commands over the socket", () => {
 		const removed = vi.spyOn(controller.signal, "removeEventListener");
 		await assert.rejects(
 			client.command("crash", {}, { signal: controller.signal, timeoutMs: 30_000 }),
-			(error) => error.code === "helper_disconnected",
+			(error) => error.code === "reply_lost" && error.cause.code === "helper_disconnected",
 		);
 		assert.ok(
 			removed.mock.calls.some(([type]) => type === "abort"),
@@ -258,7 +261,50 @@ describe("daemon commands over the socket", () => {
 		const pending = client.command("hang", {}, { signal: controller.signal, timeoutMs: 5_000 });
 		await vi.waitFor(() => assert.ok(fake.requests.some((request) => request.cmd === "hang")));
 		controller.abort();
-		await assert.rejects(pending, /Operation aborted\./);
+		await assert.rejects(pending, (error) => {
+			assert.match(error.message, /^Operation aborted\.$/);
+			assert.equal(error.code, "reply_lost", "the request was written, so delivery is unknown (#1379)");
+			return true;
+		});
+	});
+
+	describe("before the command is written (#1379)", () => {
+		test("a timeout or abort during the build probe stays a plain transport error", async () => {
+			const fake = await fakeOn();
+			const { MacosHelperClient } = await load({ external: true, fake });
+			const client = new MacosHelperClient();
+			await client.command("diagnostics");
+			fake.script("diagnostics", silent());
+			await assert.rejects(client.daemonCommand("act", {}, 60), (error) => {
+				assert.equal(error.code, "helper_timeout");
+				return true;
+			});
+			const controller = new AbortController();
+			const pending = client.daemonCommand("act", {}, 5_000, controller.signal);
+			await vi.waitFor(() => assert.ok(fake.requests.filter((request) => request.cmd === "diagnostics").length >= 3));
+			controller.abort();
+			await assert.rejects(pending, (error) => error.message === "Operation aborted." && error.code === undefined);
+			assert.ok(!fake.requests.some((request) => request.cmd === "act"), "the command was never written");
+		});
+
+		test("a build probe that drops the socket is a plain disconnect", async () => {
+			const fake = await fakeOn();
+			const { MacosHelperClient } = await load({ external: true, fake });
+			const client = new MacosHelperClient();
+			await client.command("diagnostics");
+			fake.script("diagnostics", drop());
+			await assert.rejects(client.daemonCommand("act", {}, 5_000), (error) => error.code === "helper_disconnected");
+			assert.ok(!fake.requests.some((request) => request.cmd === "act"));
+		});
+
+		test("a diagnostics timeout keeps helper_timeout for the resident probe", async () => {
+			const fake = await fakeOn({ handlers: { diagnostics: silent() } });
+			const { MacosHelperClient } = await load({ external: true, fake });
+			await assert.rejects(new MacosHelperClient().daemonCommand("diagnostics", {}, 60), (error) => {
+				assert.equal(error.code, "helper_timeout");
+				return true;
+			});
+		});
 	});
 
 	test("an already aborted signal rejects at once and no request reaches the helper (#735)", async () => {

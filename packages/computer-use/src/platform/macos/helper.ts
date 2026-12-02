@@ -163,6 +163,15 @@ export class HelperTransportError extends Error {
 	}
 }
 
+/**
+ * A command line already written whose reply will never be read: timed out, aborted or orphaned by a disconnect.
+ * The helper may have executed it, so callers must treat its effect as unknown, never replay it. The original error
+ * stays reachable as `cause` (`helper_timeout`, `helper_disconnected`).
+ */
+function replyLost(error: Error): HelperTransportError {
+	return Object.assign(new HelperTransportError(error.message, "reply_lost"), { cause: error });
+}
+
 export class HelperCommandError extends Error {
 	readonly code?: string;
 	readonly evidence?: Record<string, unknown>;
@@ -494,6 +503,10 @@ export class MacosHelperClient {
 			let managed = true;
 			let settled = false;
 			let connected = false;
+			// Whether the command line itself, not the build probe, was written; only then is delivery unknown.
+			let written = false;
+			// `diagnostics` is read-only and `probeResident` retries it on `helper_timeout`: it never reads as lost.
+			const lostAfterWrite = (error: Error): Error => (written && cmd !== "diagnostics" ? replyLost(error) : error);
 			// First outcome wins: the `close` that follows a reply, timeout, abort or error must not settle again.
 			// Socket listeners die with the socket; the timer and the abort listener are released here.
 			const settle = (finish: () => void) => {
@@ -508,7 +521,9 @@ export class MacosHelperClient {
 					settle(() => {
 						socket.destroy();
 						reject(
-							new HelperTransportError(`Daemon command '${cmd}' timed out after ${timeoutMs}ms.`, "helper_timeout"),
+							lostAfterWrite(
+								new HelperTransportError(`Daemon command '${cmd}' timed out after ${timeoutMs}ms.`, "helper_timeout"),
+							),
 						);
 					}),
 				timeoutMs,
@@ -516,11 +531,15 @@ export class MacosHelperClient {
 			const onAbort = () =>
 				settle(() => {
 					socket.destroy();
-					reject(new Error("Operation aborted."));
+					reject(lostAfterWrite(new Error("Operation aborted.")));
 				});
 			// Set from this connection's own build probe, which every keyboard command waits for.
 			let keyboardDeadlineUptimeMs: number | undefined;
-			const sendCommand = () => socket.write(`${JSON.stringify({ id, cmd, ...args, keyboardDeadlineUptimeMs })}\n`);
+			const sendCommand = () => {
+				const line = `${JSON.stringify({ id, cmd, ...args, keyboardDeadlineUptimeMs })}\n`;
+				written = true;
+				socket.write(line);
+			};
 			const onConnect = (managedAtConnect: boolean) => {
 				connected = true;
 				managed = managedAtConnect;
@@ -584,7 +603,11 @@ export class MacosHelperClient {
 			const onDisconnect = () =>
 				settle(() => {
 					socket.destroy();
-					reject(new HelperTransportError(`Helper disconnected before replying to '${cmd}'.`, "helper_disconnected"));
+					reject(
+						lostAfterWrite(
+							new HelperTransportError(`Helper disconnected before replying to '${cmd}'.`, "helper_disconnected"),
+						),
+					);
 				});
 			signal?.addEventListener("abort", onAbort, { once: true });
 			socket.setEncoding("utf8");

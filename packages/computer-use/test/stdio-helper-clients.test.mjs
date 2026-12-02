@@ -411,7 +411,10 @@ describe("Windows helper client", () => {
 		children[0].exit(1);
 		await assert.rejects(
 			pending,
-			(error) => error.code === "helper_disconnected" && /exited before replying/.test(error.message),
+			(error) =>
+				error.code === "reply_lost" &&
+				error.cause.code === "helper_disconnected" &&
+				/exited before replying/.test(error.message),
 		);
 	});
 

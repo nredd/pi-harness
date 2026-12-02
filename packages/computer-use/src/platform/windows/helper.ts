@@ -23,6 +23,15 @@ interface Pending<T> {
 	child: ChildProcessWithoutNullStreams;
 }
 
+/**
+ * A request already written whose reply will never be read: aborted or orphaned by a helper exit. The helper may have
+ * executed it, or part of it, so callers must treat its effect as unknown, never replay it. The original error stays
+ * reachable as `cause`.
+ */
+function replyLost(error: Error): Error & { code: string } {
+	return Object.assign(new Error(error.message, { cause: error }), { code: "reply_lost" });
+}
+
 function throwIfAborted(signal?: AbortSignal): void {
 	if (signal?.aborted) throw new Error("Operation aborted.");
 }
@@ -153,9 +162,10 @@ export class WindowsHelperClient {
 			if (pending.child !== child) continue;
 			this.pending.delete(id);
 			clearTimeout(pending.timer);
+			// Every pending request was written: `command` registers it, then writes in the same tick.
 			const error = new Error("Windows helper exited before replying.") as Error & { code?: string };
 			error.code = "helper_disconnected";
-			pending.reject(error);
+			pending.reject(replyLost(error));
 		}
 	}
 
@@ -219,7 +229,8 @@ export class WindowsHelperClient {
 				cleanup();
 				reject(error);
 			};
-			const onAbort = () => fail(new Error("Operation aborted."));
+			// Registered right before the write, which runs in the same tick, so an abort always follows the write.
+			const onAbort = () => fail(replyLost(new Error("Operation aborted.")));
 			// The write below was attempted before this timer can fire, so when no reply arrives by the deadline delivery
 			// is unknown: `reply_lost`. `act_ui` then stops that step as `unknown` and advises against replaying it;
 			// that is guidance to the caller, not enforcement.
