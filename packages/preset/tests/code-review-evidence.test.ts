@@ -322,6 +322,7 @@ for (const mutation of [
 	"relabel",
 	"content-diff",
 	"content-commits",
+	"v4-content-context",
 	"missing-diff",
 	"missing-commits",
 	"duplicate-diff",
@@ -337,7 +338,8 @@ for (const mutation of [
 		const base = commitFile(repo, git, "code", "base\n", "base");
 		const prior = commitFile(repo, git, "code", "prior\n", "prior");
 		const head = commitFile(repo, git, "code", "head\n", "head");
-		const prepared = run("prepare", "--corrective", prior, repo, base, anchor);
+		const v4 = mutation.startsWith("v4-");
+		const prepared = run("prepare", ...(v4 ? ["--version", "4"] : []), "--corrective", prior, repo, base, anchor);
 		assert.equal(prepared.status, 0, prepared.stderr);
 		const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
 		const expanded = readManifest(receipt);
@@ -367,8 +369,8 @@ for (const mutation of [
 			assert.ok(diffEntry && commitsEntry);
 			diffEntry.origin = `${base}..${head}`;
 			commitsEntry.origin = `${base}..${head}`;
-		} else if (mutation.startsWith("content-")) {
-			const entry = entries.find((item) => item.kind === mutation.slice(8));
+		} else if (mutation.startsWith("content-") || mutation === "v4-content-context") {
+			const entry = entries.find((item) => item.kind === (v4 ? "context" : mutation.slice(8)));
 			assert.ok(entry);
 			assert.equal(entry.pages.length, 1);
 			const page = entry.pages[0];
@@ -421,13 +423,13 @@ for (const mutation of [
 		const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
 		chmodSync(receipt.manifest, 0o600);
 		writeFileSync(receipt.manifest, bytes);
-		const verified = run("verify", receipt.directory, digest(bytes));
+		const verified = run("verify", ...(v4 ? ["--version", "4"] : []), receipt.directory, digest(bytes));
 		assert.notEqual(verified.status, 0, mutation);
 		assert.match(
 			verified.stderr,
 			mutation.endsWith("head-file")
 				? /invalid head-file (inventory|evidence)/
-				: /invalid (diff|commits) range evidence/,
+				: /invalid (diff|commits|context) range evidence/,
 			mutation,
 		);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
@@ -598,6 +600,21 @@ test("v4 merges overlapping context hunks and rejects tampered snapshots and bin
 	git("add", "binary");
 	git("commit", "-qm", "binary");
 	assert.match(run("prepare", "--version", "4", repo, prior, anchor).stderr, /binary/);
+});
+
+test("v4 preserves ancestry, HEAD, and manifest hash guards", () => {
+	const { repo, git, run, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "base\n", "base");
+	const head = commitFile(repo, git, "code", "head\n", "head");
+	git("checkout", "-qb", "diverged", base);
+	const diverged = commitFile(repo, git, "other", "other\n", "other");
+	git("checkout", "-q", "--detach", head);
+	assert.match(run("prepare", "--version", "4", "--pr", repo, diverged, anchor).stderr, /not an ancestor/);
+	const receipt = JSON.parse(run("prepare", "--version", "4", "--pr", repo, base, anchor).stdout) as PrepareReceipt;
+	assert.match(run("verify", "--version", "4", receipt.directory, "0".repeat(64)).stderr, /manifest hash mismatch/);
+	commitFile(repo, git, "other", "moved\n", "moved");
+	assert.match(run("verify", "--version", "4", receipt.directory, receipt.sha256).stderr, /HEAD moved/);
+	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
 test("v4 refuses over-cap artifacts before creating a bundle", () => {
