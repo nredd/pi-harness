@@ -1016,6 +1016,30 @@ def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.Mo
     assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
 
 
+def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A package manifest replaced after path validation cannot escape the bundle."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    manifest = write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    external = write_json(tmp_path / "external.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    original = doctor._bundle_path
+
+    def swap(base: Path, path: Path) -> Path:
+        resolved = original(base, path)
+        if path == manifest:
+            manifest.unlink()
+            manifest.symlink_to(external)
+        return resolved
+
+    monkeypatch.setattr(doctor, "_bundle_path", swap)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
     """An unresolvable tilde is reported as a check failure, not an unexpected exception."""
     settings = {"packages": ["~pi_doctor_nonexistent_nredd_user/node_modules/@nredd/pi-preset"]}

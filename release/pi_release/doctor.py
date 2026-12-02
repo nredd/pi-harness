@@ -21,6 +21,7 @@ import re
 import stat
 import sys
 import tarfile
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -28,7 +29,6 @@ from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
 from pi_release.dev_bundle import PackedPackage, relative_entry
-from pi_release.files import read_regular_bytes
 from pi_release.runtime_lock import sri
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
@@ -170,6 +170,45 @@ def _bundle_path(root: Path, path: Path) -> Path:
         raise _Finding("dev bundle path unavailable") from exc
 
 
+@contextmanager
+def _bundle_root(root: Path):
+    """Hold a real bundle directory open while its members are inspected."""
+    try:
+        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _Finding("dev bundle root unavailable") from exc
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _bundle_read(root: Path, root_fd: int, path: Path) -> bytes:
+    """Read a regular bundle member by walking no-follow directory descriptors."""
+    _bundle_path(root, path)
+    try:
+        parts = path.relative_to(root).parts
+        _require(bool(parts) and all(part not in {"", ".", ".."} for part in parts), "invalid bundle path")
+        fd = os.dup(root_fd)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            child = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _require(stat.S_ISREG(os.fstat(child).st_mode), "dev bundle member is not regular")
+                with os.fdopen(child, "rb", closefd=False) as stream:
+                    return stream.read()
+            finally:
+                os.close(child)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise _Finding("dev bundle member unavailable") from exc
+
+
 @dataclass(frozen=True)
 class _DevPackage:
     """An unattested bundle package whose archive identity was checked."""
@@ -194,7 +233,17 @@ def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
     name = f"@nredd/{path.name}"
     root = path.parent.parent.parent
     _bundle_path(root, path)
-    package = _read_package_manifest(_bundle_path(root, path / "package.json"))
+    with _bundle_root(root) as root_fd:
+        return _inspect_dev_package(root, root_fd, path, name)
+
+
+def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _DevPackage:
+    """Validate a selected package using its held bundle directory."""
+    try:
+        package = json.loads(_bundle_read(root, root_fd, path / "package.json"))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise _Finding("dev package manifest invalid") from exc
+    _require(isinstance(package, dict), "dev package manifest invalid")
     bundle = _read_json_object(_bundle_path(root, root / "manifest.json"), "dev bundle manifest")
     lock = _read_json_object(_bundle_path(root, root / "package-lock.json"), "dev bundle lockfile")
     entries = lock.get("packages")
@@ -207,8 +256,7 @@ def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
         raise _Finding(f"dev bundle missing {_label(name)}")
     try:
         record = PackedPackage.model_validate(packages[name])
-        archive_path = _bundle_path(root, root / relative_entry(record.tarball))
-        content = read_regular_bytes(archive_path)
+        content = _bundle_read(root, root_fd, root / relative_entry(record.tarball))
         _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as archive:
             members = [member for member in archive if member.name == "package/package.json"]
