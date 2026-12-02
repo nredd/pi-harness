@@ -272,8 +272,10 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- Wall-clock rollback during overlapping reads can make their timestamps disagree with initiation order,
-  limiting causal freshness checks ([#1462](https://github.com/nredd/pi-harness/issues/1462)).
+- Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
+  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). A smaller rollback
+  can still misorder a read within that slack; a larger one costs an extra read, never a false confirmation
+  ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
@@ -293,8 +295,13 @@ surface-scoped cap is not enforced (fail-open): a 429 against it still falls thr
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
 confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
 and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
-they cannot be revived by a clock rollback. No-reset evidence must still be fresh when its block is recorded;
-its freshness deadline is separate from the new block's backoff. Failed refreshes still make cached usage stale.
+they cannot be revived by a clock rollback. One pure verdict (`isFreshReading`) decides freshness at every
+exit: cache reuse, a read that completes (one that resolves after its budget is returned `stale`, never
+`available`), the deadline fallback, the commit of a no-reset block (its freshness deadline is separate from the
+new block's backoff), and scoring. The verdict travels with the snapshot, so another loaded copy of the module
+agrees across a wall-only step; only timestamp-only snapshots fall back to `wallFresh`. Scorers
+(`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take the caller's captured observation (`fresh`) and
+never read a clock for it. Failed refreshes still make cached usage stale.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or

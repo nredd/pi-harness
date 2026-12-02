@@ -1,11 +1,21 @@
 import { describe, expect, it, vi } from "vitest";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
+import type { ModelRef } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { STALE_GRACE_MS, scoreQuota, selectCandidate } from "../src/selection.ts";
-import { modelMatchesFamily, UsageService, type UsageTransport } from "../src/usage.ts";
+import { scoreQuota as observedScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
+import {
+	isFreshReading,
+	modelMatchesFamily,
+	UsageService,
+	type UsageSnapshot,
+	type UsageTransport,
+} from "../src/usage.ts";
 
 const T0 = 1_700_000_000_000;
 const MINUTE = 60_000;
+/** Observes freshness once, as a caller boundary does (`isFreshReading` falls back to wall time for standalone snapshots). */
+const scoreQuota = (target: ModelRef, data: UsageSnapshot | undefined, now: number) =>
+	observedScore(target, data, now, data ? isFreshReading(data, now) : false);
 const FUTURE_RESET = "2023-11-15T00:00:00Z"; // ~1.5 days after T0
 const FUTURE_RESET_MS = Date.parse(FUTURE_RESET);
 const PAST_RESET = "2023-11-14T00:00:00Z"; // before T0
@@ -55,10 +65,8 @@ describe("UsageService", () => {
 		clock.now += 10 * MINUTE;
 		expect(other.isFreshReading(snapshot, clock.now)).toBe(true);
 		snapshot.credits = { available: true, unlimited: true };
-		expect(scoreQuota(SONNET, snapshot, clock.now, other.isFreshReading(snapshot, clock.now))).toEqual({
-			kind: "unlimited",
-		});
-		expect(scoreQuota(SONNET, snapshot, clock.now).kind).not.toBe("unlimited");
+		expect(scoreQuota(SONNET, snapshot, clock.now)).toEqual({ kind: "unlimited" });
+		expect(observedScore(SONNET, snapshot, clock.now, false).kind).not.toBe("unlimited");
 		elapsed = 5 * MINUTE;
 		expect(other.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
@@ -76,6 +84,160 @@ describe("UsageService", () => {
 		expect(tracker.record(SONNET, decision)).toBeUndefined();
 		expect(tracker.active()).toEqual([]);
 	});
+	it("returns a read that resolved after its elapsed budget as stale, never available", async () => {
+		let elapsed = 0;
+		const service = new UsageService({
+			now: () => T0,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "token",
+			fetch: async () => {
+				elapsed = 5 * MINUTE;
+				return new Response(JSON.stringify({ five_hour: { utilization: 100 } }));
+			},
+		});
+		const result = await service.get(ctx, "anthropic");
+		expect(result.status).toBe("stale");
+		expect(service.decisionFor(SONNET, result).block).toBe(false);
+		expect(service.peek("anthropic")?.status).toBe("stale");
+		expect(service.cachedSnapshots().map((entry) => entry.status)).toEqual(["stale"]);
+	});
+
+	it("returns a superseded caller's expired available result as stale", async () => {
+		let elapsed = 0;
+		let wall = T0;
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "token",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const early = service.get(ctx, "anthropic", { force: true });
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		wall = T0 + 1;
+		const late = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		const body = () => new Response(JSON.stringify({ five_hour: { utilization: 100 } }));
+		pending[1]?.(body());
+		await late;
+		elapsed = 5 * MINUTE;
+		pending[0]?.(body());
+		expect((await early).status).toBe("stale");
+	});
+
+	it("does not reuse a cached reading from before a wall rollback to confirm a later failure", async () => {
+		let elapsed = 0;
+		const { service, clock, requests } = harness(
+			[{ body: { five_hour: { utilization: 100 } } }],
+			"token",
+			() => elapsed,
+		);
+		await service.get(ctx, "anthropic");
+		elapsed = 30_000;
+		clock.now = T0 - 30_000; // wall stepped back a minute; the failure happened after the cached read
+		const read = await service.get(ctx, "anthropic", { fresh: true, notBefore: clock.now });
+		expect(requests).toHaveLength(2);
+		expect(read.retrievedAt).toBe(clock.now);
+	});
+
+	it("keeps reusing a cached reading that followed the failure when the wall clock stayed consistent", async () => {
+		let elapsed = 0;
+		const { service, clock, requests } = harness(
+			[{ body: { five_hour: { utilization: 100 } } }],
+			"token",
+			() => elapsed,
+		);
+		await service.get(ctx, "anthropic");
+		elapsed = 30_000;
+		clock.now = T0 + 30_000;
+		await service.get(ctx, "anthropic", { fresh: true, notBefore: T0 });
+		await service.get(ctx, "anthropic", { notBefore: T0 });
+		expect(requests).toHaveLength(1);
+		await service.get(ctx, "anthropic", { notBefore: T0 + 1 });
+		expect(requests).toHaveLength(2);
+	});
+
+	it("does not join an in-flight read that began before a wall rollback to confirm a later failure", async () => {
+		let elapsed = 0;
+		let wall = T0;
+		const pending: ((response: Response) => void)[] = [];
+		const service = new UsageService({
+			now: () => wall,
+			monotonicNow: () => elapsed,
+			getAccessToken: async () => "token",
+			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+		});
+		const first = service.get(ctx, "anthropic");
+		await vi.waitFor(() => expect(pending).toHaveLength(1));
+		elapsed = 30_000;
+		wall = T0 - 30_000;
+		const second = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+		await vi.waitFor(() => expect(pending).toHaveLength(2));
+		for (const resolve of pending) resolve(new Response(JSON.stringify({ five_hour: { utilization: 10 } })));
+		await Promise.all([first, second]);
+	});
+
+	it("Router.confirm writes nothing when no-reset evidence expires before commit", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);
+		const tracker = new ExhaustionTracker(
+			() => clock.now,
+			() => elapsed,
+		);
+		const router = new Router(service, tracker, () => clock.now);
+		const decision = service.decisionFor(SONNET, await service.get(ctx, "anthropic"));
+		const env: RouteEnv = {
+			resolve: () => undefined,
+			refresh: async () => {
+				elapsed = 5 * MINUTE;
+				return decision;
+			},
+		};
+		expect(await router.confirm({ ...SONNET, api: "test" } as never, env, undefined, T0)).toBe(false);
+		expect(tracker.active()).toEqual([]);
+	});
+
+	it("scores and ranks a shared snapshot identically in another module copy across a wall-only step", async () => {
+		let elapsed = 0;
+		const { service, clock } = harness([{ body: { five_hour: { utilization: 10 } } }], "token", () => elapsed);
+		const snapshot = await service.get(ctx, "anthropic");
+		snapshot.credits = { available: true, unlimited: true };
+		vi.resetModules();
+		const [usageB, selectionB, policyB, exhaustionB] = await Promise.all([
+			import("../src/usage.ts"),
+			import("../src/selection.ts"),
+			import("../src/policy.ts"),
+			import("../src/exhaustion.ts"),
+		]);
+		clock.now += 10 * MINUTE; // wall-only forward step
+		const fresh = usageB.isFreshReading(snapshot, clock.now);
+		expect(fresh).toBe(true);
+		const profile = {
+			id: "p",
+			name: "p",
+			chain: [SONNET],
+			policy: { version: 1, kind: "remaining-balanced" },
+		} as never;
+		const row = policyB.evaluatePolicy(
+			policyB.compilePolicy(profile),
+			[{ ref: SONNET, index: 0, filters: [], snapshot, fresh }],
+			clock.now,
+			{ reason: "user" },
+		).members[0];
+		expect(row?.legacyScore).toEqual({ kind: "unlimited" });
+		expect(row?.metric).toEqual({ kind: "unlimited" });
+		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({ kind: "unlimited" });
+		const tracker = new exhaustionB.ExhaustionTracker(
+			() => clock.now,
+			() => elapsed,
+		);
+		tracker.mark(SONNET, { block: true, window: "five_hour" });
+		tracker.reconcile(snapshot);
+		expect(tracker.active()).toEqual([]);
+		elapsed = 5 * MINUTE;
+		expect(usageB.isFreshReading(snapshot, clock.now)).toBe(false);
+	});
+
 	it("expires cached no-reset admission by elapsed time despite wall rollback", async () => {
 		let elapsed = 0;
 		const { service, clock } = harness([{ body: { five_hour: { utilization: 100 } } }], "token", () => elapsed);

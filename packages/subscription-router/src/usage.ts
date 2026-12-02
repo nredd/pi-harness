@@ -42,6 +42,8 @@ const FRESH_REUSE_WINDOW_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 10_000;
 /** Maximum decoded HTTP response bytes retained by a quota read. */
 const MAX_USAGE_RESPONSE_BYTES = 256 * 1024;
+/** Monotonic-over-wall slack (slew, rounding) tolerated before a wall rollback is assumed. */
+const WALL_SKEW_TOLERANCE_MS = 200;
 /** Failure backoff steps; the last entry is the cap. Reset on the next success. */
 const FAILURE_BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000] as const;
 /**
@@ -143,9 +145,22 @@ export interface UsageTransport {
 /** Lifetime of the collector registration that produced a decision. */
 export const COLLECTOR_EVIDENCE = Symbol.for("pi-subscription-router.collector-evidence");
 
-/** Service readings use their elapsed budget; standalone snapshots use their wall timestamp. */
+/**
+ * The wall-time adapter for standalone, timestamp-only snapshots: available and not past `expiresAt`.
+ * Wall steps move it, so it is the fallback of `isFreshReading`, never a second verdict.
+ */
+export function wallFresh(snapshot: UsageSnapshot, now: number): boolean {
+	return snapshot.status === "available" && snapshot.expiresAt > now;
+}
+
+/**
+ * The one freshness verdict. A service reading carries its elapsed budget, which crosses module copies
+ * with the snapshot; only timestamp-only snapshots fall back to `wallFresh`. Observing the budget latches
+ * it, so capture the verdict once at a caller boundary and pass that boolean to scorers.
+ */
 export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
-	return snapshot.status === "available" && (snapshot[READING_FRESHNESS]?.(now) ?? snapshot.expiresAt) > now;
+	const budget = snapshot[READING_FRESHNESS];
+	return budget ? snapshot.status === "available" && budget(now) > now : wallFresh(snapshot, now);
 }
 
 /** Projects a known collector reset into the current wall clock for confirmed blocks. */
@@ -235,11 +250,23 @@ export interface UsageGetOptions {
 
 /** Initiation-ordered reads retain local evidence without publishing superseded results. */
 interface UsageRead {
+	/** Causal initiation sequence: immune to wall steps, unlike `startedAt`. */
 	order: number;
 	startedAt: number;
+	/** Monotonic reading at initiation, to detect a wall step since. */
+	startedMono: number;
 	read: Promise<UsageSnapshot>;
 	snapshot?: UsageSnapshot;
 	newer?: UsageRead;
+}
+
+/**
+ * Whether a read begun at wall `startedAt`, `elapsedMs` of monotonic time ago, can have followed a failure
+ * stamped `notBefore`. The wall stamps agree only if the wall clock advanced at least as far as the monotonic
+ * one since the read; a rollback in between makes the stamps incomparable, so the read is not credited.
+ */
+function followsFailure(startedAt: number, elapsedMs: number, notBefore: number, now: number): boolean {
+	return startedAt >= notBefore && now - startedAt >= elapsedMs - WALL_SKEW_TOLERANCE_MS;
 }
 
 /** Resolve adapter IDs without changing the provider whose credentials are read. */
@@ -318,9 +345,10 @@ export class UsageService {
 		const force = options.force === true;
 		if (!force && cached?.status === "available") {
 			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
-			if (!options.fresh && remaining > 0) return cached;
-			const reusable = options.notBefore === undefined || cached.retrievedAt >= options.notBefore;
-			if (options.fresh && reusable && remaining > CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS) return cached;
+			const reusable =
+				options.notBefore === undefined ||
+				followsFailure(cached.retrievedAt, CACHE_TTL_MS - remaining, options.notBefore, now);
+			if (reusable && remaining > (options.fresh ? CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS : 0)) return cached;
 		}
 		const backoff = this.backoff.get(provider);
 		if (backoff && backoff.until > now) {
@@ -344,7 +372,7 @@ export class UsageService {
 					candidate &&
 					isFreshReading(candidate, this.transport.now()) &&
 					candidate.retrievedAt >= Math.max(refresh.startedAt, options.notBefore ?? refresh.startedAt) &&
-					(this.readOrder.get(candidate) ?? -1) >= refresh.order &&
+					(this.readOrder.get(candidate) as number) >= refresh.order &&
 					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
 				)
 					fallback = candidate;
@@ -375,7 +403,16 @@ export class UsageService {
 				options.signal?.aborted ? "Usage request was cancelled." : "Usage request timed out.",
 			);
 		}
-		return snapshot;
+		return this.observed(snapshot);
+	}
+
+	/** Applies the freshness verdict to a reading about to leave `get`: an expired one is stale, never available. */
+	private observed(snapshot: UsageSnapshot): UsageSnapshot {
+		if (snapshot.status !== "available") return snapshot;
+		const now = this.transport.now();
+		return isFreshReading(snapshot, now)
+			? snapshot
+			: this.stale(snapshot, now, "Usage read outlived its freshness before it was returned.");
 	}
 
 	/** Discard only this provider's cached evidence and prior read ownership after verified server mutation. */
@@ -563,9 +600,15 @@ export class UsageService {
 		notBefore?: number,
 	): UsageRead {
 		const existing = this.inFlight.get(provider);
-		if (existing && (notBefore === undefined || existing.startedAt >= notBefore)) return existing;
+		if (
+			existing &&
+			(notBefore === undefined ||
+				followsFailure(existing.startedAt, this.monotonicNow() - existing.startedMono, notBefore, now))
+		)
+			return existing;
 		const retired = () => errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		const order = ++this.nextReadOrder;
+		const startedMono = this.monotonicNow();
 		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
 			.then(async (outcome) => {
 				if (registration.signal.aborted) return retired();
@@ -582,6 +625,7 @@ export class UsageService {
 					const freshEnough = (snapshot: UsageSnapshot | undefined): snapshot is UsageSnapshot =>
 						snapshot !== undefined &&
 						isFreshReading(snapshot, this.transport.now()) &&
+						(this.readOrder.get(snapshot) as number) >= order &&
 						snapshot.retrievedAt >= Math.max(now, notBefore ?? now);
 					if (freshEnough(latest)) return latest;
 					// This caller can use its exact live result, but must not overwrite
@@ -594,6 +638,17 @@ export class UsageService {
 						this.transport.now(),
 						"Usage request was superseded by a newer read.",
 					);
+				}
+				if (outcome.snapshot.status === "available" && !isFreshReading(outcome.snapshot, this.transport.now())) {
+					// The fetch resolved after the reading's elapsed budget: keep the data, never as available.
+					const expired = this.stale(
+						outcome.snapshot,
+						this.transport.now(),
+						"Usage read completed after its freshness expired.",
+					);
+					this.cache.set(provider, expired);
+					this.notify();
+					return expired;
 				}
 				if (outcome.snapshot.status === "available") {
 					this.cache.set(provider, outcome.snapshot);
@@ -614,7 +669,7 @@ export class UsageService {
 			.finally(() => {
 				if (this.inFlight.get(provider)?.read === refresh) this.inFlight.delete(provider);
 			});
-		const entry: UsageRead = { order, startedAt: now, read: refresh };
+		const entry: UsageRead = { order, startedAt: now, startedMono, read: refresh };
 		if (existing) existing.newer = entry;
 		this.inFlight.set(provider, entry);
 		return entry;

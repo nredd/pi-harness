@@ -29,6 +29,29 @@ describe("usage read ownership", () => {
 			vi.useRealTimers();
 		}
 	});
+	it("a cache older than a failure is not timeout evidence on the 30-second reuse path", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		let calls = 0;
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => (++calls === 1 ? Promise.resolve(body(100)) : new Promise(() => {})),
+			});
+			await service.get(ctx, "anthropic");
+			elapsed = 30_000;
+			wall = T0 - 30_000;
+			const result = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(calls).toBe(2);
+			expect((await result).status).not.toBe("available");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it.each(["deadline", "timely", "abort", "stopped-abort", "too-old"] as const)(
 		"handles overlapping lookup/fetch at the outer deadline: %s",
 		async (ending) => {

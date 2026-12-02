@@ -22,12 +22,16 @@ type MeasuredScore = Extract<QuotaScore, { kind: "measured" }>;
  */
 export const STALE_GRACE_MS = 15 * 60_000;
 
-/** Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`. */
+/**
+ * Rank applicable windows by the tightest remaining quota per time left; fresh, or stale within `STALE_GRACE_MS`.
+ * `fresh` is the caller's freshness observation (`isFreshReading`, or `wallFresh` for standalone timestamp-only
+ * snapshots), captured once at its boundary; scoring never consults a clock for it.
+ */
 export function scoreQuota(
 	model: ModelRef,
 	snapshot: UsageSnapshot | undefined,
 	now: number,
-	fresh = snapshot?.status === "available" && snapshot.expiresAt > now,
+	fresh: boolean,
 ): QuotaScore {
 	if (!snapshot) return { kind: "fallback", reason: "usage missing" };
 	if (snapshot.status !== "available" && snapshot.status !== "stale") {

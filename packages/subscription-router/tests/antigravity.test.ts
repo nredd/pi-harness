@@ -7,13 +7,17 @@ import { BUILTIN_COLLECTORS, parseAntigravity } from "../src/builtin-collectors.
 import { collectedProviders, collectorFor, registerCollector } from "../src/collectors.ts";
 import type { ChainEntry, Profile } from "../src/config.ts";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
-import { refKey } from "../src/model-ref.ts";
+import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
-import { scoreQuota } from "../src/selection.ts";
-import { UsageService, type UsageTransport } from "../src/usage.ts";
+import { scoreQuota as observedScore } from "../src/selection.ts";
+import { isFreshReading, UsageService, type UsageSnapshot, type UsageTransport } from "../src/usage.ts";
 import { describe as describeViews } from "../src/view.ts";
 
 const T0 = 1_700_000_000_000;
+
+/** Observes freshness once, as a caller boundary does. */
+const scoreQuota = (target: ModelRef, data: UsageSnapshot | undefined, now: number) =>
+	observedScore(target, data, now, data ? isFreshReading(data, now) : false);
 const HOUR = 3_600_000;
 const RESET_5H = new Date(T0 + 2 * HOUR).toISOString();
 const RESET_WEEK = new Date(T0 + 72 * HOUR).toISOString();

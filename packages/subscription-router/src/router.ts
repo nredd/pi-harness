@@ -276,7 +276,7 @@ export class Router {
 		const now = this.now();
 		for (const [index, entry] of profile.chain.entries()) {
 			const filters: SafetyFilter[] = [];
-			const member: PolicyMember = { ref: entry, index, filters };
+			const member: PolicyMember = { ref: entry, index, filters, fresh: false };
 			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
 			members.push(member);
 			const model = env.resolve(entry);
@@ -312,7 +312,7 @@ export class Router {
 			}
 		}
 		for (const member of members) {
-			if (member.snapshot) member.fresh = isFreshReading(member.snapshot, now);
+			member.fresh = member.snapshot ? isFreshReading(member.snapshot, now) : false;
 		}
 		const evaluation = evaluatePolicy(compilePolicy(profile), members, now, {
 			...context,
