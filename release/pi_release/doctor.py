@@ -20,7 +20,6 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pi_release.promotion import OwnedPackageEvidence
 from pi_release.stack_cli import (
     NPM_SCHEME,
     OWNED_NPM_SCOPE,
@@ -28,16 +27,25 @@ from pi_release.stack_cli import (
     StackCliError,
     entry_source,
     is_owned_source,
-    load_cached_stack,
+    load_cached_snapshot,
     source_identity,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
+    from pi_release.promotion import OwnedPackageEvidence
+
 Status = Literal["pass", "warn", "fail", "skip"]
 
-NPM_PIN = re.compile(rf"^{re.escape(NPM_SCHEME)}((?:@[^/@\s]+/)?[^/@\s]+)@(\S+)$")
+NPM_PIN = re.compile(rf"^{re.escape(NPM_SCHEME)}((?:@[^/@\s]+/)?[^/@\s]+)@(\S*)$")
+_NUMERIC = r"0|[1-9]\d*"
+_PRERELEASE_ID = rf"(?:{_NUMERIC}|\d*[a-zA-Z-][0-9a-zA-Z-]*)"
+EXACT_VERSION = re.compile(
+    rf"^(?:{_NUMERIC})\.(?:{_NUMERIC})\.(?:{_NUMERIC})"
+    rf"(?:-{_PRERELEASE_ID}(?:\.{_PRERELEASE_ID})*)?"
+    r"(?:\+[0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*)?$"
+)
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 PROVIDER_ID = re.compile(r"^[^\s/]+$")
 MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
@@ -112,7 +120,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     return parsed
 
 
-def _npm_root(agent_dir: Path) -> Path:
+def npm_root(agent_dir: Path) -> Path:
     """Return the agent directory's npm `node_modules` install root."""
     return agent_dir / "npm" / "node_modules"
 
@@ -138,7 +146,7 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
     registered = any(
         (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
     )
-    manifest = _npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
+    manifest = npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
     return registered and manifest.is_file()
 
 
@@ -224,7 +232,11 @@ def _owned_package_ids(packages: list[Any]) -> list[str]:
         if source is None or not is_owned_source(source):
             continue
         match = NPM_PIN.fullmatch(source)
-        if match is None or not match.group(1).startswith(OWNED_NPM_SCOPE):
+        if (
+            match is None
+            or not match.group(1).startswith(OWNED_NPM_SCOPE)
+            or EXACT_VERSION.fullmatch(match.group(2)) is None
+        ):
             raise _Finding(
                 f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
             )
@@ -253,7 +265,7 @@ def check_owned_integrity(
             integrity matched the snapshot.
     """
     try:
-        packages = settings.get("packages")
+        packages = settings.get("packages", [])
         selected_ids = _owned_package_ids(packages) if isinstance(packages, list) else None
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
@@ -269,7 +281,7 @@ def check_owned_integrity(
                 f"selected owned package {_label(package_id)} has no snapshot evidence",
             )
 
-        lock_path = _npm_root(agent_dir) / ".package-lock.json"
+        lock_path = npm_root(agent_dir) / ".package-lock.json"
         if not lock_path.is_file():
             return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
         lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
@@ -627,11 +639,10 @@ def run_doctor(
         return [CheckResult("settings", "fail", str(exc))]
 
     results: list[CheckResult] = []
-    owned_evidence: list[OwnedPackageEvidence] | None = None
+    owned_evidence: Sequence[OwnedPackageEvidence] | None = None
     if pin_path is not None:
         try:
-            summary = load_cached_stack(pin_path, env)
-            owned_evidence = [OwnedPackageEvidence.model_validate(item) for item in summary["owned_packages"]]
+            owned_evidence = load_cached_snapshot(pin_path, env).gates.owned_packages
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 

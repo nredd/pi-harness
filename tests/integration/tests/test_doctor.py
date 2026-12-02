@@ -18,6 +18,7 @@ from pi_release.doctor import (
     check_router_startup,
     check_settings_keys,
     main,
+    npm_root,
     run_doctor,
 )
 from pi_release.promotion import OwnedPackageEvidence
@@ -38,7 +39,7 @@ def write_json(path: Path, data: Any) -> Path:
 def install_router(agent_dir: Path) -> None:
     """Create a minimal installed `@nredd/pi-subscription-router` manifest."""
     write_json(
-        agent_dir / "npm" / "node_modules" / "@nredd" / "pi-subscription-router" / "package.json",
+        npm_root(agent_dir) / "@nredd" / "pi-subscription-router" / "package.json",
         {"name": "@nredd/pi-subscription-router", "version": "1.0.0"},
     )
 
@@ -81,7 +82,7 @@ def test_check_owned_integrity_branches(tmp_path: Path) -> None:
     }
     assert check_owned_integrity(tmp_path, settings, summary).status == "warn"
 
-    lock_path = tmp_path / "npm" / "node_modules" / ".package-lock.json"
+    lock_path = npm_root(tmp_path) / ".package-lock.json"
     lock_path.parent.mkdir(parents=True)
     lock_path.write_text("{bad json", encoding="utf-8")
     assert check_owned_integrity(tmp_path, settings, summary).status == "fail"
@@ -376,7 +377,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     agent_dir = tmp_path / "agent"
     write_json(agent_dir / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
     write_json(
-        agent_dir / "npm" / "node_modules" / ".package-lock.json",
+        npm_root(agent_dir) / ".package-lock.json",
         {
             "packages": {
                 "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A}
@@ -434,7 +435,7 @@ def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
     agent = tmp_path / "agent"
     write_json(agent / "settings.json", {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10"]})
     write_json(
-        agent / "npm" / "node_modules" / ".package-lock.json",
+        npm_root(agent) / ".package-lock.json",
         {
             "packages": {
                 "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A}
@@ -532,6 +533,11 @@ OWNED_SPELLINGS: list[Any] = [
     "git:github.com/nredd/pi-subscription-router@v1.0.0",
     "npm:@NREDD/pi-preset@1.0.0",
     {"source": "https://github.com/Nredd/x.git", "extensions": []},
+    "npm:@nredd/pi-preset@latest",
+    "npm:@nredd/pi-preset@^0.22.0",
+    "npm:@nredd/pi-preset@*",
+    {"source": "npm:@nredd/pi-preset@~1", "skills": []},
+    "npm:@nredd/pi-preset@",
 ]
 
 
@@ -611,6 +617,39 @@ def test_owned_entry_shape_fails_without_a_pin(tmp_path: Path, extra: Any) -> No
     assert _statuses(run_doctor(agent, schema_path=schema, env=env))["owned-integrity"] == "skip"
 
 
+@pytest.mark.parametrize(
+    "version", ["^1.0.0", "~1", "latest", "1.x", ">=1", "*", "", "1.2", "01.2.3", "v1.2.3"]
+)
+def test_non_exact_owned_version_fails_without_a_snapshot(tmp_path: Path, version: str) -> None:
+    """Ranges, tags, wildcards and empty versions fail the shape check with and without evidence."""
+    settings = {"packages": [f"npm:@nredd/pi-preset@{version}"]}
+    evidence = [OwnedPackageEvidence(package="@nredd/pi-preset@1.0.0", integrity=INTEGRITY_B)]
+    for owned_evidence in (None, evidence):
+        result = check_owned_integrity(tmp_path, settings, owned_evidence)
+        assert result.status == "fail"
+        assert "not pinned to an exact snapshot version" in result.reason
+
+
+@pytest.mark.parametrize("version", ["0.22.0-nredd.10", "1.2.3+build", "1.0.0", "2.0.0-rc.1+sha.5114f85"])
+def test_exact_owned_versions_pass_the_shape_check(tmp_path: Path, version: str) -> None:
+    """Full semver (prerelease and build metadata) is an exact pin: skip without, warn with evidence."""
+    settings = {"packages": [f"npm:@nredd/pi-preset@{version}"]}
+    assert check_owned_integrity(tmp_path, settings, None).status == "skip"
+    # `model_construct`: the snapshot schema itself does not accept build metadata in evidence ids.
+    evidence = [
+        OwnedPackageEvidence.model_construct(package=f"@nredd/pi-preset@{version}", integrity=INTEGRITY_B)
+    ]
+    assert check_owned_integrity(tmp_path, settings, evidence).status == "warn"  # no npm lockfile
+
+
+def test_missing_packages_key_is_empty_but_non_list_fails(tmp_path: Path) -> None:
+    """No `packages` key means no owned packages; a present non-list value is malformed."""
+    evidence: list[OwnedPackageEvidence] = []
+    assert check_owned_integrity(tmp_path, {}, evidence).status == "warn"
+    assert check_owned_integrity(tmp_path, {"packages": []}, evidence).status == "warn"
+    assert check_owned_integrity(tmp_path, {"packages": "x"}, evidence).status == "fail"
+
+
 def test_non_owned_lookalike_is_ignored(tmp_path: Path) -> None:
     """Entries that do not mention `nredd` are never owned, next to a verified owned package."""
     agent, pin_path, schema, env = _strict_agent(tmp_path)
@@ -664,7 +703,7 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
 
 
 def _lockfile(agent: Path) -> Path:
-    return agent / "npm" / "node_modules" / ".package-lock.json"
+    return npm_root(agent) / ".package-lock.json"
 
 
 def _no_selection(agent: Path) -> None:

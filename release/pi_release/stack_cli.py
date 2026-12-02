@@ -20,7 +20,7 @@ import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -40,6 +40,8 @@ from pi_release.stack import source_string
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
+
+    from pi_release.promotion import StackSnapshot
 
 CACHE_MISS_EXIT_CODE = 3
 OWNED_MARKER = "nredd"
@@ -172,15 +174,15 @@ def entry_source(entry: object) -> str | None:
     return None
 
 
-def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
-    """Validate snapshot bytes against `pin` and return the consumer summary.
+def _verified_snapshot(contents: bytes, pin: StackPin) -> StackSnapshot:
+    """Validate snapshot bytes against `pin` and return the typed snapshot.
 
     Parameters:
         contents (bytes): raw `stack-snapshot.json` bytes.
         pin (StackPin): expected commit and digest pin.
 
     Returns:
-        dict[str, Any]: consumer-ready stack summary including `pins` and `owned_packages`.
+        StackSnapshot: validated promoted snapshot.
 
     Raises:
         StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
@@ -200,11 +202,15 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
     owned_evidence = {item.package for item in snapshot.gates.owned_packages}
     if len(owned_sources) != len(owned_evidence) or set(owned_sources) != owned_evidence:
         raise StackCliError("Owned package gate evidence does not cover exactly the stack owned packages")
+    return snapshot
 
+
+def _summarize(snapshot: StackSnapshot, snapshot_sha256: str) -> dict[str, Any]:
+    """Return the consumer-ready JSON summary of a verified snapshot."""
     pins = {source_identity(source_string(entry)): source_string(entry) for entry in snapshot.stack.sources}
     return {
         "source_sha": snapshot.source_sha,
-        "snapshot_sha256": pin.snapshot_sha256,
+        "snapshot_sha256": snapshot_sha256,
         "core": {
             "tag": snapshot.stack.core.tag,
             "integrity": dict(snapshot.stack.core.integrity),
@@ -216,6 +222,67 @@ def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
         "pins": pins,
         "owned_packages": [item.model_dump(mode="json") for item in snapshot.gates.owned_packages],
     }
+
+
+def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
+    """Validate snapshot bytes against `pin` and return the consumer summary.
+
+    Parameters:
+        contents (bytes): raw `stack-snapshot.json` bytes.
+        pin (StackPin): expected commit and digest pin.
+
+    Returns:
+        dict[str, Any]: consumer-ready stack summary including `pins` and `owned_packages`.
+
+    Raises:
+        StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
+    """
+    return _summarize(_verified_snapshot(contents, pin), pin.snapshot_sha256)
+
+
+def _load_cached(pin_path: Path, env: Mapping[str, str] | None) -> tuple[StackPin, StackSnapshot]:
+    """Read the pin and re-verify its cached snapshot without touching the network.
+
+    Parameters:
+        pin_path (Path): path to the pin JSON document.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        tuple[StackPin, StackSnapshot]: the pin and its verified snapshot.
+
+    Raises:
+        StackCliError: the pin is invalid or the cache file cannot be read.
+        CacheMissError: the cached snapshot is missing or rejected.
+    """
+    pin = read_pin(pin_path)
+    cached = cache_dir(env) / f"{pin.snapshot_sha256}.json"
+    if not cached.is_file():
+        raise CacheMissError("Pinned stack is not cached; run `pi-stack sync`")
+    try:
+        contents = cached.read_bytes()
+    except OSError as exc:
+        raise StackCliError(f"Cannot read cached snapshot '{cached}': {exc}") from exc
+    try:
+        return pin, _verified_snapshot(contents, pin)
+    except StackCliError as exc:
+        raise CacheMissError(f"Cached stack rejected: {exc}") from exc
+
+
+def load_cached_snapshot(pin_path: Path, env: Mapping[str, str] | None = None) -> StackSnapshot:
+    """Return the typed, re-verified cached snapshot for `pin_path`.
+
+    Parameters:
+        pin_path (Path): path to the pin JSON document.
+        env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+
+    Returns:
+        StackSnapshot: validated promoted snapshot.
+
+    Raises:
+        StackCliError: the pin is invalid or the cache file cannot be read.
+        CacheMissError: the cached snapshot is missing or rejected.
+    """
+    return _load_cached(pin_path, env)[1]
 
 
 def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
@@ -232,18 +299,8 @@ def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> d
         StackCliError: the pin is invalid or the cache file cannot be read.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    pin = read_pin(pin_path)
-    cached = cache_dir(env) / f"{pin.snapshot_sha256}.json"
-    if not cached.is_file():
-        raise CacheMissError("Pinned stack is not cached; run `pi-stack sync`")
-    try:
-        contents = cached.read_bytes()
-    except OSError as exc:
-        raise StackCliError(f"Cannot read cached snapshot '{cached}': {exc}") from exc
-    try:
-        return parse_cached_snapshot(contents, pin)
-    except StackCliError as exc:
-        raise CacheMissError(f"Cached stack rejected: {exc}") from exc
+    pin, snapshot = _load_cached(pin_path, env)
+    return _summarize(snapshot, pin.snapshot_sha256)
 
 
 def _download_and_verify(
@@ -323,14 +380,21 @@ def _store_cached(contents: bytes, pin: StackPin, env: Mapping[str, str] | None)
     return target
 
 
-def _network_defaults(
+class _Network(NamedTuple):
+    """The snapshot fetcher and attestation verifier used for one operation."""
+
+    fetch: Callable[[str], bytes]
+    verify: Callable[[Path, str, str, str], None]
+
+
+def _resolve_network(
     fetch: Callable[[str], bytes] | None, verify: Callable[[Path, str, str, str], None] | None
-) -> dict[str, Any]:
-    """Return `fetch`/`verify` keyword arguments with the real implementations as defaults."""
-    return {
-        "fetch": fetch_bytes if fetch is None else fetch,
-        "verify": verify_public_attestation if verify is None else verify,
-    }
+) -> _Network:
+    """Return the `fetch`/`verify` pair with the real implementations as defaults."""
+    return _Network(
+        fetch_bytes if fetch is None else fetch,
+        verify_public_attestation if verify is None else verify,
+    )
 
 
 def sync_stack(
@@ -362,10 +426,12 @@ def sync_stack(
     else:
         return "cached"
 
+    network = _resolve_network(fetch, verify)
     contents, verified_pin = _download_and_verify(
         pin.source_sha,
         pin.snapshot_sha256,
-        **_network_defaults(fetch, verify),
+        fetch=network.fetch,
+        verify=network.verify,
     )
     _store_cached(contents, verified_pin, env)
     return "fetched"
@@ -397,10 +463,12 @@ def record_pin(
     if SHA_PATTERN.fullmatch(source_sha) is None:
         raise StackCliError("Pin needs an exact 40-character lowercase source SHA")
 
+    network = _resolve_network(fetch, verify)
     contents, pin = _download_and_verify(
         source_sha,
         None,
-        **_network_defaults(fetch, verify),
+        fetch=network.fetch,
+        verify=network.verify,
     )
     _store_cached(contents, pin, env)
     try:
