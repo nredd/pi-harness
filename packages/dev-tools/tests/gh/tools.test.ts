@@ -114,6 +114,12 @@ describe("defaults", () => {
 });
 
 describe("mutation refusal", () => {
+	it("ignores an unexpected repo field for gh_api", async () => {
+		use("ok");
+		const r = await mock.call("gh_api", { path: "rate_limit", repo: "o/r" }, work);
+		expect(r.isError).toBe(false);
+		expect(argv()).toEqual(["api --method GET -- rate_limit"]);
+	});
 	it.each(["POST", "PATCH", "DELETE", "PUT", "post"])("gh_api refuses method %s without running gh", async (method) => {
 		use("ok");
 		const r = await mock.call("gh_api", { path: "repos/o/r/issues/1", method }, work);

@@ -107,12 +107,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		});
 	}
 
-	const filters = (p: {
-		label?: string;
-		search?: string;
-		author?: string;
-		base?: string;
-	}): string | { flags: string[] } => {
+	const filters = (p: Pick<ListParams, "label" | "search" | "author" | "base">): string | { flags: string[] } => {
 		const flags: string[] = [];
 		for (const [flag, value] of [
 			["label", p.label],
@@ -352,7 +347,7 @@ export function registerGhTools(pi: ExtensionAPI, options: GhToolOptions = {}): 
 		async execute(_id, p, signal, _u, ctx) {
 			const refusal = assertGetMethod(p.method) ?? assertApiPath(p.path);
 			if (refusal) return failed(`gh api: ${refusal}`);
-			return exec({ what: "gh api", args: apiArgs(p.path) }, p, signal, ctx.cwd);
+			return exec({ what: "gh api", args: apiArgs(p.path) }, { cwd: p.cwd, timeout_s: p.timeout_s }, signal, ctx.cwd);
 		},
 	});
 }

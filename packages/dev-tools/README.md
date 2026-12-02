@@ -194,7 +194,7 @@ agents; see the [preset README](../preset/README.md#github-reads-for-read-only-a
 - `gh_pr_diff {number, files_only?}`: the unified diff, or only the changed file names
 - `gh_pr_checks {number}`: the check JSON, read once. Pending checks (exit 8) and failing checks (exit 1 with the check JSON on stdout and no recognised error on stderr) are results. Any other exit 1 (404, 403/429, auth, network, "no checks reported") is a failure with its named state. Never poll
 - `gh_run_view {run_id, job?, log_failed?}`: run JSON with jobs, or the failed-step log. Never poll
-- `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`
+- `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`; an unexpected `repo` field is ignored
 
 Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO`,
 default: the repo of `cwd`).
