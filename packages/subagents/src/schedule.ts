@@ -27,12 +27,10 @@ import { admitModelSelection, type ModelSelection, selectModel } from "./model-s
 import {
 	checkAdmission,
 	describeBlock,
-	mayPark,
 	modelRef,
 	PARKED_RESUME_DELAY_MS,
-	parkWaitMs,
-	QUOTA_RESTART_GRACE_MS,
-	type QuotaBlock,
+	type ParkPlan,
+	parkPlan,
 } from "./quota-admission.ts";
 import { type FireSlot, foreignOwnerLive, LEASE_MS, LEASE_RENEW_MS, type ScheduleStore } from "./schedule-store.ts";
 import type { IsolationMode, ScheduledSubagent, SubagentType, ThinkingLevel } from "./types.ts";
@@ -59,8 +57,22 @@ export interface NewJobInput {
 	isolation?: IsolationMode;
 	/** Set by quota admission; see `ScheduledSubagent.quotaParked`. */
 	quotaParked?: boolean;
-	/** Ephemeral relative wait budget (ms) for arming a live quota-park timer against elapsed time. */
-	quotaWaitMs?: number;
+}
+
+/**
+ * How a quota-parked one-shot is armed, instead of trusting its persisted wall-clock timestamp:
+ * `restored` revalidates with the router after the warm-up delay (a restart); `wait` counts a
+ * relative budget against elapsed time.
+ */
+export type ParkTiming = { kind: "restored" } | { kind: "wait"; waitMs: number };
+
+/** A quota park's arming, kept so an edit or disable/enable of the job carries the remaining wait. */
+interface ParkBudget {
+	/** The one-shot timestamp this budget belongs to; an edited schedule invalidates it. */
+	schedule: string;
+	timing: ParkTiming;
+	/** Elapsed-time stamp (`stamp()`) when `timing` was armed. */
+	armedAt: number;
 }
 
 /** The first interval slot after `now` on the `anchor + k * intervalMs` grid; never slot 0, whatever the clock. */
@@ -159,6 +171,7 @@ export class SubagentScheduler {
 	private intervals = new Map<string, TimerHandle>();
 	private deadlines = new Map<string, TimerHandle>();
 	private scheduled = new Map<string, object>();
+	private parkBudgets = new Map<string, ParkBudget>();
 	private admissions = new Map<string, Set<AbortController>>();
 	/** Newest pending admission per job that wrote "running", with the status it replaced. */
 	private pendingRuns = new Map<string, { token: AbortController; prior: ScheduledSubagent["lastStatus"] }>();
@@ -183,7 +196,7 @@ export class SubagentScheduler {
 		this.store = store;
 
 		for (const job of store.list()) {
-			if (job.enabled) this.scheduleJob(job, { restored: true });
+			if (job.enabled) this.scheduleJob(job, { kind: "restored" });
 			this.reapOrphan(store, { ...job, ...store.get(job.id) });
 		}
 	}
@@ -226,6 +239,7 @@ export class SubagentScheduler {
 		this.admissions.clear();
 		this.pendingRuns.clear();
 		this.scheduled.clear();
+		this.parkBudgets.clear();
 		this.store = undefined;
 		this.pi = undefined;
 		this.ctx = undefined;
@@ -269,8 +283,8 @@ export class SubagentScheduler {
 		};
 	}
 
-	/** Add a job, persist, and arm if enabled. Returns the stored job. */
-	addJob(input: NewJobInput): ScheduledSubagent {
+	/** Add a job, persist, and arm if enabled. `timing` arms a quota park against elapsed time. Returns the stored job. */
+	addJob(input: NewJobInput, timing?: ParkTiming): ScheduledSubagent {
 		const store = this.requireStore();
 		// A run finalized by a pre-re-bind scheduler wrote through its own store.
 		store.reload();
@@ -283,7 +297,7 @@ export class SubagentScheduler {
 		// A finished job only holds its name for display; the new job takes it over.
 		for (const old of sameName) this.removeJob(old.id);
 		store.add(job);
-		this.scheduleJob(job, input.quotaWaitMs !== undefined ? { waitMs: input.quotaWaitMs } : undefined); // buildJob always creates an enabled job
+		this.scheduleJob(job, timing); // buildJob always creates an enabled job
 		this.emit({ type: "added", job });
 		return job;
 	}
@@ -292,17 +306,18 @@ export class SubagentScheduler {
 		const store = this.requireStore();
 		if (!store.get(id)) return false;
 		this.unscheduleJob(id);
+		this.parkBudgets.delete(id);
 		const ok = store.remove(id);
 		if (ok) this.emit({ type: "removed", jobId: id });
 		return ok;
 	}
 
-	/** Toggle / mutate a job. Re-arms based on the new `enabled` state. */
-	updateJob(
-		id: string,
-		patch: Partial<ScheduledSubagent>,
-		options?: { waitMs?: number },
-	): ScheduledSubagent | undefined {
+	/**
+	 * Toggle / mutate a job. Re-arms based on the new `enabled` state. A quota park keeps the
+	 * wait it has left (or its restart revalidation) unless `timing` replaces it, so editing or
+	 * disabling and re-enabling it cannot fall back to a wall-clock subtraction.
+	 */
+	updateJob(id: string, patch: Partial<ScheduledSubagent>, timing?: ParkTiming): ScheduledSubagent | undefined {
 		const store = this.requireStore();
 		// A new schedule restarts slot numbering; the old one's last slot would block it.
 		const updated = store.update(id, (job) =>
@@ -310,9 +325,22 @@ export class SubagentScheduler {
 		);
 		if (!updated) return undefined;
 		this.unscheduleJob(id);
-		if (updated.enabled) this.scheduleJob(updated, options);
+		if (updated.enabled) this.scheduleJob(updated, timing ?? this.carriedTiming(updated));
 		this.emit({ type: "updated", job: updated });
 		return updated;
+	}
+
+	/** Elapsed-time stamp: monotonic when the host provides it, else wall time. */
+	private stamp(): number {
+		return this.clock.monotonicNow?.() ?? this.clock.now();
+	}
+
+	/** The timing a quota park still owes, from its last arming; undefined once its schedule was edited. */
+	private carriedTiming(job: ScheduledSubagent): ParkTiming | undefined {
+		const budget = this.parkBudgets.get(job.id);
+		if (!job.quotaParked || !budget || budget.schedule !== job.schedule) return undefined;
+		if (budget.timing.kind === "restored") return budget.timing;
+		return { kind: "wait", waitMs: budget.timing.waitMs - Math.max(0, this.stamp() - budget.armedAt) };
 	}
 
 	/**
@@ -354,7 +382,7 @@ export class SubagentScheduler {
 
 	// ── Scheduling primitives ────────────────────────────────────────────
 
-	private scheduleJob(job: ScheduledSubagent, options?: { restored?: boolean; waitMs?: number }): void {
+	private scheduleJob(job: ScheduledSubagent, parkTiming?: ParkTiming): void {
 		const store = this.requireStore();
 		if (this.pastDeadline(job)) {
 			this.expireJob(job);
@@ -374,17 +402,20 @@ export class SubagentScheduler {
 					const updated = store.get(job.id);
 					if (updated) this.emit({ type: "updated", job: updated });
 				};
-				if (job.quotaParked && options?.restored) {
+				const timing = job.quotaParked ? parkTiming : undefined;
+				if (timing?.kind === "restored") {
 					// A persisted quota park cannot trust its wall-clock timestamp after restart:
 					// a rollback could inflate the wait, and firing before quota warm-up can fail open.
 					// Revalidate with the router after the warm-up delay before dispatching or re-parking.
+					this.parkBudgets.set(job.id, { schedule: job.schedule, timing, armedAt: this.stamp() });
 					this.intervals.set(
 						job.id,
 						this.armRelative(PARKED_RESUME_DELAY_MS, () => fire(true)),
 					);
 				} else {
-					const delay = job.quotaParked && options?.waitMs !== undefined ? options.waitMs : target - this.clock.now();
+					const delay = timing?.kind === "wait" ? timing.waitMs : target - this.clock.now();
 					if (delay > 0) {
+						if (timing) this.parkBudgets.set(job.id, { schedule: job.schedule, timing, armedAt: this.stamp() });
 						this.intervals.set(
 							job.id,
 							this.armRelative(delay, () => fire(false)),
@@ -420,10 +451,12 @@ export class SubagentScheduler {
 		let current!: TimerHandle;
 		const arm = (): void => {
 			const step = Math.min(remaining, MAX_TIMER_MS);
-			const monotonic = this.clock.monotonicNow;
-			const startedAt = monotonic ? monotonic() : undefined;
+			const startedAt = this.clock.monotonicNow?.();
 			current = this.clock.setTimeout(() => {
-				const elapsed = monotonic ? Math.max(step, Math.floor(monotonic() - (startedAt as number))) : step;
+				const monotonic = this.clock.monotonicNow?.();
+				// A late wake (suspend) still counts the monotonic time that passed, never less than the step.
+				const elapsed =
+					startedAt !== undefined && monotonic !== undefined ? Math.max(step, Math.floor(monotonic - startedAt)) : step;
 				remaining -= elapsed;
 				if (remaining > 0) {
 					arm();
@@ -654,8 +687,16 @@ export class SubagentScheduler {
 				{ once: true },
 			);
 			const admission = selection.tierBinding
-				? admitModelSelection(selection, ctx.modelRegistry, pi.events, this.clock, controller.signal, refresh)
-				: checkAdmission(pi.events, modelRef(admissionModel), undefined, this.clock, controller.signal, refresh);
+				? admitModelSelection(selection, ctx.modelRegistry, pi.events, {
+						clock: this.clock,
+						signal: controller.signal,
+						refresh,
+					})
+				: checkAdmission(pi.events, modelRef(admissionModel), {
+						clock: this.clock,
+						signal: controller.signal,
+						refresh,
+					});
 			const settle = (): void => {
 				if (this.pendingRuns.get(id)?.token === controller) this.pendingRuns.delete(id);
 			};
@@ -663,10 +704,15 @@ export class SubagentScheduler {
 				.then((block) => {
 					if (this.store !== store || this.ctx !== ctx || this.scheduled.get(id) !== scheduled) return;
 					settle();
+					const plan = block ? parkPlan(block, this.clock.now()) : undefined;
 					if (!block) {
-						this.spawnJob({ store, pi, ctx, manager }, id, selection, token);
-					} else if (mayPark(block) && parkWaitMs(block, this.clock.now()) > 0) {
-						this.repark(store, id, block, token);
+						// A restart revalidation has no proof its `ok` is fresh (inferred marks are memory-only, a
+						// warm-up read can fail open), so the saved target stays a floor while it is still ahead.
+						const floor = refresh ? this.savedFloor(job) : undefined;
+						if (floor) this.repark(store, id, floor, token);
+						else this.spawnJob({ store, pi, ctx, manager }, id, selection, token);
+					} else if (plan) {
+						this.repark(store, id, plan, token);
 					} else {
 						// Refused and it cannot wait (`wait: false`, no reset, or a reset
 						// already past): only an explicit admission may spawn, so persist the
@@ -690,25 +736,31 @@ export class SubagentScheduler {
 		this.spawnJob({ store, pi, ctx, manager }, id, selection, token);
 	}
 
+	/** A fired quota park's saved target while it is still ahead, as the plan to keep waiting for it. */
+	private savedFloor(job: ScheduledSubagent): ParkPlan | undefined {
+		const resetAt = new Date(job.schedule).getTime();
+		const waitMs = resetAt - this.clock.now();
+		return waitMs > 0 ? { resetAt, waitMs } : undefined;
+	}
+
 	/**
-	 * Re-arm a quota-parked one-shot at a later reset instead of starting it.
+	 * Re-arm a quota-parked one-shot at `plan` instead of starting it.
 	 * A job removed while admission was pending stays removed: `updateJob` is a
 	 * no-op for an unknown id.
 	 */
-	private repark(store: ScheduleStore, id: string, block: QuotaBlock & { resetAt: number }, token: string): void {
-		const waitMs = parkWaitMs(block, this.clock.now()) + QUOTA_RESTART_GRACE_MS;
+	private repark(store: ScheduleStore, id: string, plan: ParkPlan, token: string): void {
 		releaseFire(store, id, token);
 		this.updateJob(
 			id,
 			{
 				enabled: true,
-				schedule: new Date(block.resetAt + QUOTA_RESTART_GRACE_MS).toISOString(),
+				schedule: new Date(plan.resetAt).toISOString(),
 				lastStatus: undefined,
 				lastSlot: undefined,
 				runOwner: undefined,
 				quotaParked: true,
 			},
-			{ waitMs },
+			{ kind: "wait", waitMs: plan.waitMs },
 		);
 	}
 
@@ -719,6 +771,7 @@ export class SubagentScheduler {
 		selection: ModelSelection,
 		token: string,
 	): void {
+		this.parkBudgets.delete(id);
 		const job = store.get(id);
 		if (!job) {
 			releaseFire(store, id, token);
@@ -814,6 +867,7 @@ export class SubagentScheduler {
 		token: string,
 		patch: Partial<ScheduledSubagent> & { lastRun: string },
 	): void {
+		this.parkBudgets.delete(id);
 		const { fires } = releaseFire(store, id, token);
 		store.update(id, (job) => {
 			// A claim another process took after our lease lapsed keeps its status and owner.

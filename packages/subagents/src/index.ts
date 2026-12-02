@@ -180,14 +180,7 @@ import {
 } from "./package-resources.ts";
 import { answerPlanGateQueries, PLAN_PARK_REFUSAL, PLAN_SCHEDULE_REFUSAL, planningNow } from "./plan-mode-children.ts";
 import { getBudgetPolicy, setBudgetPolicy } from "./process-budget.ts";
-import {
-	checkAdmission,
-	describeBlock,
-	mayPark,
-	modelRef,
-	parkWaitMs,
-	QUOTA_RESTART_GRACE_MS,
-} from "./quota-admission.ts";
+import { checkAdmission, describeBlock, modelRef, parkPlan } from "./quota-admission.ts";
 import { savedAgentNote } from "./saved-agent-record.ts";
 import { canonicalChildPath, canonicalPaths, checkSavedChild, sameSavedChild } from "./saved-child-session.ts";
 import { SubagentScheduler } from "./schedule.ts";
@@ -3050,41 +3043,37 @@ Terse command-style prompts produce shallow, generic work.
 			const quotaBlock = selection?.tierBinding
 				? tierBlock
 				: dispatchModel
-					? await checkAdmission(pi.events, modelRef(dispatchModel), undefined, clock)
+					? await checkAdmission(pi.events, modelRef(dispatchModel), { clock })
 					: undefined;
 			if (quotaBlock) {
 				// A parked job is a scheduled job, which has no `cwd` to carry.
-				const waitMs = mayPark(quotaBlock) ? parkWaitMs(quotaBlock, clock.now()) : undefined;
+				const plan = parkPlan(quotaBlock, clock.now());
 				const canPark =
-					runInBackground &&
-					!inheritContext &&
-					cwd === undefined &&
-					waitMs !== undefined &&
-					waitMs > 0 &&
-					isSchedulingEnabled() &&
-					scheduler.isActive();
-				if (!canPark) {
+					runInBackground && !inheritContext && cwd === undefined && isSchedulingEnabled() && scheduler.isActive();
+				if (!plan || !canPark) {
 					throw new Error(
 						`${selection?.tier ? `${modelNoteOf(undefined)}\n` : ""}${describeBlock(quotaBlock)} The agent was not started.`,
 					);
 				}
 				if (planningNow(pi.events)) throw new Error(`${describeBlock(quotaBlock)} ${PLAN_PARK_REFUSAL}`);
-				const job = scheduler.addJob({
-					name: `${params.description} (quota ${nanoid(4)})`,
-					description: params.description as string,
-					schedule: new Date((quotaBlock.resetAt as number) + QUOTA_RESTART_GRACE_MS).toISOString(),
-					subagent_type: requestedType,
-					prompt: params.prompt as string,
-					// Keep the request, not today's configured/parent pick. Fire-time
-					// selection must still apply agentModels and aliases.
-					model: selection?.requested?.startsWith("@") ? selection.requested : params.model,
-					thinking,
-					max_turns: params.max_turns,
-					isolated,
-					isolation,
-					quotaParked: true,
-					quotaWaitMs: (waitMs as number) + QUOTA_RESTART_GRACE_MS,
-				});
+				const job = scheduler.addJob(
+					{
+						name: `${params.description} (quota ${nanoid(4)})`,
+						description: params.description as string,
+						schedule: new Date(plan.resetAt).toISOString(),
+						subagent_type: requestedType,
+						prompt: params.prompt as string,
+						// Keep the request, not today's configured/parent pick. Fire-time
+						// selection must still apply agentModels and aliases.
+						model: selection?.requested?.startsWith("@") ? selection.requested : params.model,
+						thinking,
+						max_turns: params.max_turns,
+						isolated,
+						isolation,
+						quotaParked: true,
+					},
+					{ kind: "wait", waitMs: plan.waitMs },
+				);
 				return textResult(
 					`${fallbackNoteFor(undefined)}${describeBlock(quotaBlock)} Queued "${job.name}" (id: ${job.id}) to start at ` +
 						`${job.schedule}. Manage via /agents → Scheduled jobs.`,

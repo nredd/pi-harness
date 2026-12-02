@@ -36,7 +36,7 @@ import { compilePolicy } from "./policy.ts";
 import { SettleRecovery } from "./recovery.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import { formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -214,6 +214,13 @@ function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, hist
 	};
 }
 
+/** Keep only providers a usage collector exists for; the rest have nothing to read or warm. */
+function collectedOnly(providers: Iterable<string>, declarations: Readonly<Record<string, ProviderConfig>>): string[] {
+	return [...new Set(providers)].filter(
+		(provider) => collectorFor(collectorIdFor(provider, declarations)) !== undefined,
+	);
+}
+
 /** Collected providers relevant to this session: chains, scoped models and the selection. */
 function sessionProviders(
 	ctx: ExtensionContext,
@@ -223,7 +230,7 @@ function sessionProviders(
 	const providers = new Set<string>(profiles.flatMap((profile) => profile.chain.map((entry) => entry.provider)));
 	for (const { model } of ctx.scopedModels) providers.add(model.provider);
 	if (ctx.model) providers.add(ctx.model.provider);
-	return [...providers].filter((provider) => collectorFor(collectorIdFor(provider, declarations)) !== undefined);
+	return collectedOnly(providers, declarations);
 }
 
 /** Name the usage tool only when this session can call it or discover it through tool search. */
@@ -231,6 +238,12 @@ function usageGuidance(selectedTools: readonly string[]): string[] {
 	const reachable = selectedTools.includes("subscription_usage") || selectedTools.includes("search_tools");
 	return reachable ? [USAGE_GUIDANCE, USAGE_TOOL_GUIDANCE] : [USAGE_GUIDANCE];
 }
+
+/** `router:rpc:admit` reply: the admission plus the relative wait the RPC derives from `resetAt`. */
+type AdmitReply = Admission & {
+	/** Milliseconds until `resetAt`, so callers can arm live timers against elapsed time instead of wall subtraction. */
+	waitMs?: number;
+};
 
 /** Collected providers that can affect admission for `ref` ("provider/id" or "router/<profile>"). */
 function admitProviders(
@@ -244,7 +257,7 @@ function admitProviders(
 		parsed.provider === ROUTER_PROVIDER
 			? (profiles.get(parsed.id)?.chain.map((entry) => entry.provider) ?? [])
 			: [parsed.provider];
-	return [...new Set(raw)].filter((provider) => collectorFor(collectorIdFor(provider, declarations)) !== undefined);
+	return collectedOnly(raw, declarations);
 }
 
 /** Warm cold usage caches in the background; never awaited on the hot path. */
@@ -571,7 +584,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
 		// session_start there is no context to read usage through, so everything is admitted.
-		handleRpc(pi, RPC_ADMIT, async (params) => {
+		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
 			if (!ctx) return { ok: true };

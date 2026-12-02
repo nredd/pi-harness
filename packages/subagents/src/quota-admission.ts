@@ -48,14 +48,23 @@ export interface QuotaBlock {
 	wait?: boolean;
 }
 
-/** Whether a refused background dispatch may be parked until the block's reset. */
-export function mayPark(block: QuotaBlock): block is QuotaBlock & { resetAt: number } {
-	return block.resetAt !== undefined && block.wait !== false;
+/** When and how long a refused dispatch parks; both include `QUOTA_RESTART_GRACE_MS`. */
+export interface ParkPlan {
+	/** Epoch ms the parked job is scheduled to start at (the persisted one-shot timestamp). */
+	resetAt: number;
+	/** Relative wait in ms for arming a live timer against elapsed time, so a wall rollback cannot stretch it. */
+	waitMs: number;
 }
 
-/** Remaining wait in milliseconds until the block's reset, preferring the router's relative budget. */
-export function parkWaitMs(block: QuotaBlock & { resetAt: number }, now: number): number {
-	return block.waitMs ?? block.resetAt - now;
+/**
+ * The validated park for a refused dispatch, or undefined when it cannot wait: `wait: false`,
+ * no reset, or a reset already past. Prefers the router's relative `waitMs` over `resetAt - now`.
+ */
+export function parkPlan(block: QuotaBlock, now: number): ParkPlan | undefined {
+	if (block.resetAt === undefined || block.wait === false) return undefined;
+	const waitMs = block.waitMs ?? block.resetAt - now;
+	if (waitMs <= 0) return undefined;
+	return { resetAt: block.resetAt + QUOTA_RESTART_GRACE_MS, waitMs: waitMs + QUOTA_RESTART_GRACE_MS };
 }
 
 /** `provider/id` for a model, the key the router expects. */
@@ -63,29 +72,31 @@ export function modelRef(model: { provider: string; id: string }): string {
 	return `${model.provider}/${model.id}`;
 }
 
+/** Per-request admission settings. */
+export interface AdmissionOptions {
+	clock?: Clock;
+	signal?: AbortSignal;
+	/** Ask the router to warm its usage cache first; waits up to `ADMIT_REFRESH_TIMEOUT_MS`. */
+	refresh?: boolean;
+}
+
 /** Resolve to the block when the router refuses `model`, else undefined. */
 export async function checkAdmission(
 	events: AdmissionEvents,
 	model: string,
-	timeoutMs?: number,
-	clock: Clock = realClock,
-	signal?: AbortSignal,
-	refresh = false,
+	options: AdmissionOptions = {},
 ): Promise<QuotaBlock | undefined> {
-	return (await admissionOutcome(events, model, timeoutMs, clock, signal, refresh)).block;
+	return (await admissionOutcome(events, model, options)).block;
 }
 
 /** Retain the physical admission label and whether the router supplied a signal. */
 export function admissionOutcome(
 	events: AdmissionEvents,
 	model: string,
-	timeoutMs?: number,
-	clock: Clock = realClock,
-	signal?: AbortSignal,
-	refresh = false,
+	{ clock = realClock, signal, refresh = false }: AdmissionOptions = {},
 ): Promise<TierAdmission> {
 	if (signal?.aborted) return Promise.reject(new DOMException("Admission cancelled", "AbortError"));
-	const effectiveTimeout = timeoutMs ?? (refresh ? ADMIT_REFRESH_TIMEOUT_MS : ADMIT_TIMEOUT_MS);
+	const effectiveTimeout = refresh ? ADMIT_REFRESH_TIMEOUT_MS : ADMIT_TIMEOUT_MS;
 	const requestId = nanoid();
 	return new Promise((resolve, reject) => {
 		// Every step is idempotent and a promise settles once, so no `done` latch is needed.

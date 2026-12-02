@@ -276,9 +276,9 @@ Limits:
   real expiry. `performance.now()` and `process.hrtime()` are not verified suspend-inclusive on
   macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
-  budget and revalidates persisted quota parks with `refresh: true` on restart before dispatching or
-  re-parking. A clock already skewed across a restart still depends on the provider's fresh reset
-  read.
+  budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
+  proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
+  the saved target while that is still ahead; only a fresh refusal re-parks from `waitMs`.
 - Without `resetAt`, rollback across the five-minute freshness boundary can revive an exhausted
   reading, and confirmed backoff is still wall-only
   ([#1445](https://github.com/nredd/pi-harness/issues/1445)).

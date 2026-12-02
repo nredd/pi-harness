@@ -25,6 +25,7 @@ export class FakeClock {
 	/** Delay of every one-shot timer ever scheduled, so a test can tell which sleep was armed. */
 	readonly timeoutDelays: number[] = [];
 	private time: number;
+	private mono = 0;
 	private nextId = 0;
 	private readonly timers = new Map<number, Timer>();
 
@@ -34,6 +35,18 @@ export class FakeClock {
 
 	/** Arrow property so `{ now: clock.now }` works unbound. */
 	readonly now = (): number => this.time;
+
+	/** Monotonic elapsed ms: advances with `advance()` but never moves when `rollBackWall` is used. */
+	readonly monotonicNow = (): number => this.mono;
+
+	/**
+	 * Set the wall clock back by `ms` without any elapsed time passing: pending timers keep their
+	 * remaining delay (like native timers) and `monotonicNow` does not move.
+	 */
+	rollBackWall(ms: number): void {
+		this.time -= ms;
+		for (const timer of this.timers.values()) timer.at -= ms;
+	}
 
 	setTimeout(callback: () => void, ms: number): TimerHandle {
 		this.timeoutDelays.push(ms);
@@ -56,12 +69,14 @@ export class FakeClock {
 			const due = [...this.timers].filter(([, timer]) => timer.at <= end).sort((a, b) => a[1].at - b[1].at)[0];
 			if (!due) break;
 			const [id, timer] = due;
+			this.mono += timer.at - this.time;
 			this.time = timer.at;
 			if (timer.interval === undefined) this.timers.delete(id);
 			else timer.at += timer.interval;
 			this.fired.push(id);
 			timer.callback();
 		}
+		this.mono += end - this.time;
 		this.time = end;
 	}
 
