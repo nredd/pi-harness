@@ -490,8 +490,11 @@ export class MacosHelperClient {
 			// `onConnect` is declared below; `connectHelper` calls it only after this executor has returned.
 			const socket = connectHelper((managedAtConnect) => onConnect(managedAtConnect));
 			let buffer = "";
+			// `diagnostics` is the read-only resident probe, which `probeResident` retries on `helper_timeout`: it is
+			// neither build-checked first nor ever read as lost.
+			const notResidentProbe = cmd !== "diagnostics";
 			// Every effect connection is checked first: a replacement daemon gets no command before its own check.
-			let checkingBuild = cmd !== "diagnostics";
+			let checkingBuild = notResidentProbe;
 			let managed = true;
 			let settled = false;
 			let connected = false;
@@ -499,11 +502,9 @@ export class MacosHelperClient {
 			let written = false;
 			// A write that failed outright proves the command was not delivered.
 			let writeFailed = false;
-			// `diagnostics` is read-only and `probeResident` retries it on `helper_timeout`: it never reads as lost.
-			const delivers = cmd !== "diagnostics";
 			// The original error stays reachable as `cause` (`helper_timeout`, `helper_disconnected`, `helper_malformed`).
 			const lostAfterWrite = (error: Error): Error =>
-				written && delivers && !writeFailed
+				written && notResidentProbe && !writeFailed
 					? replyLost(error, (message) => new HelperTransportError(message, REPLY_LOST))
 					: error;
 			// First outcome wins: the `close` that follows a reply, timeout, abort or error must not settle again.

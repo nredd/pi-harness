@@ -105,12 +105,23 @@ function assertUnknownStop(execution, text, at, cause) {
 	if (cause) assert.match(execution.error.message, cause);
 }
 
+/** Validate the error `act_ui` throws when an abort lands after step 2 was written: the unknown stop survives. */
+function isAbortStop(error) {
+	assert.equal(error.code, "reply_lost");
+	assert.match(error.message, /^Stopped at action 2 \(reply_lost\)\./);
+	assert.match(error.message, /Do not replay the transaction/);
+	assert.equal(error.execution.outcome, "unknown");
+	assert.equal(error.execution.stoppedAt, 1);
+	return true;
+}
+
 describe("macOS", () => {
 	test("an act whose reply never arrives after the write stops as unknown", async ({ onTestFinished }) => {
 		const tmp = makeTestTempDir("arl-", onTestFinished);
 		const { fake: helper, client } = await macos(tmp, { act: [worked, silent()] });
 		const { fake, act } = await transaction(onTestFinished, (request, options) =>
-			client.command("act", request, { ...options, timeoutMs: 100 }),
+			// Only the step meant to be lost gets the short deadline; the first needs connect, build probe and round trip.
+			client.command("act", request, { ...options, timeoutMs: fake.actCalls.length === 2 ? 100 : 5_000 }),
 		);
 		const result = await act([press, press, press]);
 		assert.equal(fake.actCalls.length, 2, "nothing after the lost reply is dispatched");
@@ -140,17 +151,7 @@ describe("macOS", () => {
 			}
 			return await pending;
 		});
-		await assert.rejects(
-			() => act([press, press], controller.signal),
-			(error) => {
-				assert.equal(error.code, "reply_lost");
-				assert.match(error.message, /^Stopped at action 2 \(reply_lost\)\./);
-				assert.match(error.message, /Do not replay the transaction/);
-				assert.equal(error.execution.outcome, "unknown");
-				assert.equal(error.execution.stoppedAt, 1);
-				return true;
-			},
-		);
+		await assert.rejects(() => act([press, press], controller.signal), isAbortStop);
 	});
 
 	test("a timeout during the build probe, before the act is written, still throws", async ({ onTestFinished }) => {
@@ -195,16 +196,6 @@ describe("Windows", () => {
 			}
 			return await pending;
 		});
-		await assert.rejects(
-			() => act([press, press], controller.signal),
-			(error) => {
-				assert.equal(error.code, "reply_lost");
-				assert.match(error.message, /^Stopped at action 2 \(reply_lost\)\./);
-				assert.match(error.message, /Do not replay the transaction/);
-				assert.equal(error.execution.outcome, "unknown");
-				assert.equal(error.execution.stoppedAt, 1);
-				return true;
-			},
-		);
+		await assert.rejects(() => act([press, press], controller.signal), isAbortStop);
 	});
 });

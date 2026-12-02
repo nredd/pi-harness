@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPlatformArchitecture } from "../architecture.ts";
-import { replyLost } from "../reply-lost.ts";
+import { REPLY_LOST, replyLost } from "../reply-lost.ts";
 import type { PlatformDiagnostics } from "../types.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -141,7 +141,7 @@ const DEADLINE_EXCEEDED = "deadline_exceeded";
 /** Whether `error` is a reply lost because the client's deadline expired with no reply. */
 export function isHelperDeadline(error: unknown): boolean {
 	const lost = error as { code?: unknown; cause?: { code?: unknown } } | undefined;
-	return lost?.code === "reply_lost" && lost.cause?.code === DEADLINE_EXCEEDED;
+	return lost?.code === REPLY_LOST && lost.cause?.code === DEADLINE_EXCEEDED;
 }
 
 /** Commands that can post XTEST input or move focus: everything but `act`/`actBatch` steps limited to `ax_only`. */
