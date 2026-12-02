@@ -1187,7 +1187,7 @@ def test_staged_gitlink_change_keeps(wt: Worktrees, change: str) -> None:
             GUARD_MODULE["check_staged"](wt.path)
 
 
-def test_known_owner_or_retained_empty_claim(wt: Worktrees) -> None:
+def test_known_owner_or_retained_empty_directory(wt: Worktrees) -> None:
     (wt.path / "retained-empty").mkdir()
     quiet(wt)
     assert git(wt.path, "status", "--porcelain", "--ignored") == b""
@@ -2050,13 +2050,13 @@ def test_inventory_requires_storage_oid_width(
         GUARD_MODULE["parse_inventory"](raw, wrong_width)
 
 
-def test_shipped_skills_keep_claimed_scratch_at_handback() -> None:
+def test_shipped_skills_keep_sweep_and_handback_separate() -> None:
     skills = GUARD.parent.parent
     worker = (GUARD.parent / "SKILL.md").read_text()
     parent = (skills / "get-it-merged/SKILL.md").read_text()
-    assert "Before handback, leave scratch in place" in worker
-    assert "Before handback, remove" not in worker
-    assert "With the shipped guard, do not delete scratch" in parent
+    assert "remove only your own verified disposable artifacts by exact path" in worker
+    assert "A `keep` verdict never authorizes deletion" in parent
+    assert "not remove worktrees or branches through the guard" in parent
 
     for skill, handback in (
         (worker, "report the path and only the guard's reasons and any status evidence it already collected"),
@@ -2066,7 +2066,7 @@ def test_shipped_skills_keep_claimed_scratch_at_handback() -> None:
         assert handback in prose
         warning = (
             "Never run a standalone git status (or git diff) on a retained worktree to fill in "
-            "evidence: it can run configured filters."
+            "sweep report evidence: it can run configured filters."
         )
         assert warning in prose
         remaining = prose.replace(warning, "")

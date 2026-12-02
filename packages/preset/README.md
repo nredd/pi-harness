@@ -427,8 +427,7 @@ Limits:
   true. It is a reason, never removal authority.
 - The guard omits `git status`. Attributes
   or driver configuration could change after an attribute scan and cause `git status` to run a
-  clean filter. Untracked and ignored paths are reported separately. Never run standalone
-  `git status` or `git diff` on a retained worktree to fill that gap.
+  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts; use filter-safe `git ls-files --others -z` without exclude rules for untracked and ignored paths, cached `diff-index` for staged changes, and the guard's raw tracked-content hash comparison. The guard can stop before collecting these; treat missing or unsafe evidence as incomplete, not clean.
 - The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,
   but does not close, the race window. Any future deletion must separately exclude writers through
   removal.

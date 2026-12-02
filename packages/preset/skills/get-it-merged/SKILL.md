@@ -77,9 +77,7 @@ Parent only. Use the [guard beside ship-issue](../ship-issue/SKILL.md#worktree-s
 for candidate decisions. Invoke it with `python3 -I -S` using a trusted interpreter. The guard
 requires Git 2.36+ to disable fsmonitor safely. Supply known ownership and retained directory holds. If anything
 is unverifiable, keep the worktree; report only the guard's reasons and any status evidence it already
-collected, not file contents. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in
-evidence: it can run configured filters. Keep disputed files and refs until the operator preserves or
-resolves them, then rerun the guard. Do not bypass a keep verdict.
+collected, not file contents. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts; use filter-safe `git ls-files --others -z` without exclude rules for untracked and ignored paths, cached `diff-index` for staged changes, and the guard's raw tracked-content hash comparison. The guard can stop before collecting these; treat missing or unsafe evidence as incomplete, not clean. Keep disputed files and refs until the operator preserves or resolves them, then rerun the guard. Do not bypass a keep verdict.
 
 This rollout is keep-only: the shipped CLI cannot prove a closed borrower scope and never emits
 `eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do

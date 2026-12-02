@@ -133,9 +133,7 @@ concurrency, persistence or wire format, auth), add a second
 `Agent(subagent_type: "critic", model: "@frontier")`. Name tiers, never model ids. If either route
 is quota-parked, wait; do not silently substitute a model or another tier.
 
-The shared skill selects parent background versus delegated blocking calls, supplies both full SHAs
-and the original whole-PR range, and renews it after a HEAD change. Pass the issue/spec and repo
-rules; do not use the ambiguous `/code-review` workflow command.
+The shared skill selects parent background versus delegated blocking calls and binds mode, original base, review base and HEAD. On non-admissible intermediate HEADs, corrective rounds review the prior reviewed HEAD to the intermediate HEAD; admission needs both whole axes and the parent critic on the final HEAD from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
 
 The critic is supplementary, never a substitute for either axis. It is read-only and already
 carries the refute-before-report rule; bind its invocation and evidence bundle per the `Critic` rule in `/skill:shipping-contract`. Its receipt preserves
@@ -197,8 +195,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 
 Short. Issue -> branch -> PR URL -> gate result -> review outcome -> guarded sweep report. For each
 retained worktree report the path and only the guard's reasons and any status evidence it already
-collected. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in
-evidence: it can run configured filters. No closing summary paragraph, no restating the plan back.
+collected. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts; use filter-safe `git ls-files --others -z` without exclude rules for untracked and ignored paths, cached `diff-index` for staged changes, and the guard's raw tracked-content hash comparison. The guard can stop before collecting these; treat missing or unsafe evidence as incomplete, not clean. No closing summary paragraph, no restating the plan back.
 
 ## Guardrails
 
