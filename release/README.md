@@ -20,6 +20,12 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+`pi-doctor` checks `tier-runtime` when effective `agentModels` in `subagents.json` and an
+optional `--overlay` reference a tier. The selected npm or local `@nredd/pi-subagents`
+package must have a readable manifest in the `0.22.0-nredd` release line at revision 10 or
+later. Without tier references the check skips, including under `--strict`. The doctor reads
+settings and manifests; it never writes `settings.json`.
+
 ## Development bundles
 
 From an initialized checkout with `make install-owned` completed:

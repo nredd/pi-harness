@@ -69,6 +69,12 @@ MODEL_TIERS = "model-tiers"
 STRICT_REQUIRED_CHECKS = frozenset({SETTINGS_KEYS, OWNED_INTEGRITY, MODEL_TIERS})
 INVALID_ROUTER_CONFIG = "routed model tier is unavailable: invalid router config"
 
+# Tiers first shipped in @nredd/pi-subagents 0.22.0-nredd.10.
+TIER_RUNTIME_FLOOR = 10
+TIER_RUNTIME_VERSION = re.compile(r"^0\.22\.0-nredd\.(0|[1-9][0-9]*)$", re.ASCII)
+TIER_RUNTIME = "tier-runtime"
+SUBAGENTS_PACKAGE = "@nredd/pi-subagents"
+
 
 class _Finding(Exception):
     """Internal fail-closed check failure converted into a `CheckResult`."""
@@ -619,6 +625,65 @@ def check_model_tiers(
     return CheckResult(MODEL_TIERS, "pass", "all configured model tiers are valid", verified)
 
 
+def check_tier_runtime(
+    agent_dir: Path, settings: Mapping[str, Any], overlay_path: Path | None = None
+) -> CheckResult:
+    """Check the installed subagents release when effective agent models reference tiers."""
+    try:
+        base_path = agent_dir / "subagents.json"
+        effective = _read_json_object(base_path, "subagents.json") if base_path.is_file() else {}
+        if overlay_path is not None:
+            overlay = _read_json_object(overlay_path, "subagents overlay")
+            subagents = overlay.get("subagents", {})
+            _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
+            effective = effective | subagents
+        models = effective.get("agentModels", {})
+        _require(isinstance(models, dict), "`agentModels` must be an object")
+        if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
+            return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
+        packages = settings.get("packages", [])
+        _require(isinstance(packages, list), "`packages` must be an array")
+        for entry in packages:
+            source = entry_source(entry)
+            if source is None:
+                continue
+            pin = NPM_PIN.fullmatch(source)
+            if source == f"{NPM_SCHEME}{SUBAGENTS_PACKAGE}" or (
+                pin is not None and pin.group(1) == SUBAGENTS_PACKAGE
+            ):
+                manifest = _read_json_object(
+                    npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json", "subagents package.json"
+                )
+            elif source.startswith(("/", "./", "../", "~/")):
+                path = Path(source).expanduser()
+                if not path.is_absolute():
+                    path = agent_dir / path
+                try:
+                    manifest = _read_json_object(path / "package.json", "local package.json")
+                except _Finding:
+                    continue
+                if manifest.get("name") != SUBAGENTS_PACKAGE:
+                    continue
+            else:
+                continue
+            _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
+            version = manifest.get("version")
+            match = TIER_RUNTIME_VERSION.fullmatch(version) if isinstance(version, str) else None
+            floor = str(TIER_RUNTIME_FLOOR)
+            _require(
+                match is not None
+                and (
+                    len(match.group(1)) > len(floor)
+                    or (len(match.group(1)) == len(floor) and match.group(1) >= floor)
+                ),
+                f"tier runtime requires `0.22.0-nredd.{TIER_RUNTIME_FLOOR}` or later in that release line",
+            )
+            return CheckResult(TIER_RUNTIME, "pass", "subagents runtime supports tiers", 1)
+        raise _Finding("subagents package is not registered or its package.json is unavailable")
+    except _Finding as exc:
+        return CheckResult(TIER_RUNTIME, "fail", str(exc))
+
+
 def run_doctor(
     agent_dir: Path,
     *,
@@ -663,12 +728,18 @@ def run_doctor(
             check_owned_integrity(agent_dir, settings, owned_evidence),
             check_router_startup(agent_dir, settings),
             check_model_tiers(agent_dir, settings, overlay_path),
+            check_tier_runtime(agent_dir, settings, overlay_path),
         ]
     )
     if strict:
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
-            if result.name in STRICT_REQUIRED_CHECKS and result.status != "fail" and result.verified == 0
+            if (
+                result.name in STRICT_REQUIRED_CHECKS
+                or (result.name == TIER_RUNTIME and result.status != "skip")
+            )
+            and result.status != "fail"
+            and result.verified == 0
             else result
             for result in results
         ]
