@@ -234,7 +234,14 @@ describe("watchdog runtime", () => {
 		]);
 		await session.session.prompt("/orchestrator queue");
 		expect(spoken(session)).toEqual(["actionable yield", "ignored nudge"]);
-		expect(notify).toHaveBeenCalledWith(expect.stringContaining("orchestrator watchdog stalled"), "warning");
+		const nudge = session.session.messages.find(
+			(message) => message.role === "custom" && message.customType === "session-kit:orchestrator-watchdog",
+		);
+		expect(nudge).toMatchObject({ content: expect.stringContaining("status only reads the previous receipt") });
+		expect(notify).toHaveBeenCalledWith(
+			"orchestrator watchdog stalled: reconciliation was not completed; /orchestrator-watchdog resume or stop",
+			"warning",
+		);
 
 		await session.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0, stalled", "info");
@@ -417,7 +424,10 @@ describe("watchdog runtime", () => {
 		]);
 		await session.session.prompt("/orchestrator queue");
 		expect(spoken(session)).toEqual(["yield 1", "yield 2", "yield 3"]);
-		expect(notify.mock.calls.filter(([m]) => m.includes("stalled"))).toHaveLength(1);
+		expect(notify).toHaveBeenCalledExactlyOnceWith(
+			"orchestrator watchdog stalled: actionable retry limit reached with no material change; /orchestrator-watchdog resume or stop",
+			"warning",
+		);
 		expect(clock.pending).toBe(0);
 	});
 

@@ -44,13 +44,14 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
 	const prompt = (): string =>
-		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} status then reconcile with its assignment and epoch. Do not infer readiness.`;
+		`Orchestrator watchdog: reconcile the current assignment and queue, respecting authority, capacity and dependencies. Call ${TOOL} with action "status", then "reconcile" with the returned assignment and integer epoch. Send a fresh reconcile even if the epoch is unchanged: status only reads the previous receipt. Use "actionable" only if you can act now, "owner_wait" or "external_wait" if blocked, or "complete" if done. Do not infer readiness.`;
 	const stall = (ctx: ExtensionContext, current: WatchdogState): void => {
 		state = recordDecision(current, "stall");
-		ctx.ui.notify(
-			"orchestrator watchdog stalled: reconciliation was not completed; /orchestrator-watchdog resume or stop",
-			"warning",
-		);
+		const reason =
+			state.stall === "cap"
+				? "actionable retry limit reached with no material change"
+				: "reconciliation was not completed";
+		ctx.ui.notify(`orchestrator watchdog stalled: ${reason}; /orchestrator-watchdog resume or stop`, "warning");
 	};
 	/** The one nudge sequence: a stall is surfaced, a nudge is recorded and reported as `true`. */
 	const evaluate = (ctx: ExtensionContext, current: WatchdogState): boolean => {
