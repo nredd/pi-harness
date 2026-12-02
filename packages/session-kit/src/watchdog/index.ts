@@ -7,6 +7,7 @@ import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
 import {
 	decide,
+	defer,
 	eventId,
 	humanInput,
 	materialEvent,
@@ -19,6 +20,7 @@ import {
 	startAssignment,
 	stop,
 	suspend,
+	unblock,
 	type WatchdogState,
 } from "./state.ts";
 
@@ -35,7 +37,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	let detach: (() => void)[] = [];
 	let pendingInvocation: string | undefined;
 	let inputSeq = 0;
-	let deferrals = 0;
+	/** Whether the pending timer was created at the slow blocked cadence. */
+	let timerSlow = false;
 	const eligible = (ctx: ExtensionContext): boolean =>
 		!isChildSession(pi) && !planModeActive(ctx) && coordination(pi).quotaParked.size === 0;
 	const prompt = (): string =>
@@ -61,29 +64,36 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		display: false,
 	});
 	/**
-	 * The only place the wake timer is created or cancelled: after every event it is made to match
-	 * `shouldBeArmed`, so nothing can drop a pending wake without re-evaluating it.
+	 * The only place the wake timer is created or cancelled (it otherwise only expires): after every
+	 * event it is made to match `shouldBeArmed`, so nothing can drop a pending wake without re-evaluating.
 	 */
 	const reschedule = (): void => {
-		if (!context || !shouldBeArmed(state, deferrals)) {
+		const current = state;
+		if (!context || !current || !shouldBeArmed(current)) {
 			timer?.cancel();
 			timer = undefined;
 			return;
 		}
+		// An unblocking event restarts a slow re-check at the prompt cadence.
+		if (timer && timerSlow && !current.deferrals) {
+			timer.cancel();
+			timer = undefined;
+		}
 		if (timer) return;
+		timerSlow = current.deferrals > 0;
 		timer = clock.setTimeout(
 			() => {
 				timer = undefined;
 				const ctx = context;
 				if (state && ctx && eligible(ctx)) {
-					deferrals = 0;
+					state = unblock(state);
 					// A running turn evaluates at its own yield; a wake never interrupts it.
 					if (ctx.isIdle() && !ctx.hasPendingMessages() && evaluate(ctx, state))
 						pi.sendMessage(nudgeMessage(), { triggerTurn: true, deliverAs: "followUp" });
-				} else deferrals++;
+				} else state = state && defer(state);
 				reschedule();
 			},
-			deferrals ? BLOCKED_RECHECK_MS : WAKE_MS,
+			timerSlow ? BLOCKED_RECHECK_MS : WAKE_MS,
 		);
 	};
 	/** Run an event handler, then re-evaluate the scheduler whatever path it took. */
@@ -96,13 +106,9 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 				reschedule();
 			}
 		};
-	/** An event that may unblock a deferred wake: give the bounded re-check a fresh budget. */
-	const refreshDeferrals = (): void => {
-		if (!deferrals) return;
-		deferrals = 0;
-		// Restart a slow re-check at the prompt cadence; every caller re-evaluates via `reschedule`.
-		timer?.cancel();
-		timer = undefined;
+	/** An event that may unblock a deferred wake: grant a fresh re-check budget (callers `reschedule`). */
+	const unblocked = (): void => {
+		if (state) state = unblock(state);
 	};
 	const disarm = (): void => {
 		state = undefined;
@@ -116,7 +122,6 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		const next = materialEvent(state, id);
 		if (next !== state) {
 			state = next;
-			refreshDeferrals();
 			reschedule();
 		}
 	};
@@ -131,7 +136,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			);
 		}
 		// A quota park only defers wakes; this event may be its unpark, so grant a fresh re-check budget.
-		detach.push(pi.events.on("subagents:scheduled", scheduled(refreshDeferrals)));
+		detach.push(pi.events.on("subagents:scheduled", scheduled(unblocked)));
 		detach.push(
 			pi.events.on("session-kit:monitor:stopped", (raw) => {
 				const data = raw as { id?: unknown; sessionId?: unknown } | null;
@@ -156,7 +161,6 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		scheduled((input, ctx) => {
 			if (isChildSession(pi) || input.source === "extension") return;
 			context = ctx;
-			refreshDeferrals();
 			if (state) state = humanInput(state, eventId.input(++inputSeq));
 			pendingInvocation =
 				(ctx.mode === "tui" || ctx.mode === "rpc") &&
@@ -282,8 +286,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			}
 			if (args.trim() === "resume") {
 				if (!eligible(ctx) || state.status === "stopped") return ctx.ui.notify("cannot resume watchdog", "error");
-				state = resume(state);
-				refreshDeferrals();
+				state = unblock(resume(state));
 				reschedule();
 				return ctx.ui.notify("orchestrator watchdog resumed", "info");
 			}

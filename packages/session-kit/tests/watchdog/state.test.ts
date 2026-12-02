@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	DEFER_LIMIT,
 	decide,
+	defer,
 	eventId,
 	humanInput,
 	materialEvent,
@@ -12,6 +13,7 @@ import {
 	startAssignment,
 	stop,
 	suspend,
+	unblock,
 } from "../../src/watchdog/state.ts";
 
 describe("orchestrator watchdog state", () => {
@@ -102,20 +104,29 @@ describe("orchestrator watchdog state", () => {
 		expect(decide(state)).toBe("stall");
 	});
 
-	it("is armed exactly while a nudge or stall decision is pending and deferrals remain", () => {
-		expect(shouldBeArmed(undefined, 0)).toBe(false);
+	it("is armed exactly while a nudge or stall is pending and the re-check budget remains", () => {
+		expect(shouldBeArmed(undefined)).toBe(false);
 		const fresh = startAssignment("assignment");
-		expect(shouldBeArmed(fresh, 0)).toBe(false);
+		expect(shouldBeArmed(fresh)).toBe(false);
 		const changed = materialEvent(fresh, "w:1");
-		expect(shouldBeArmed(changed, 0)).toBe(true);
-		expect(shouldBeArmed(changed, DEFER_LIMIT)).toBe(false);
-		expect(shouldBeArmed(recordDecision(changed, "nudge"), 0)).toBe(true);
-		expect(shouldBeArmed(recordDecision(changed, "stall"), 0)).toBe(false);
-		expect(shouldBeArmed(suspend(changed), 0)).toBe(false);
-		expect(shouldBeArmed(stop(changed), 0)).toBe(false);
-		expect(shouldBeArmed(reconcile(changed, { assignment: "assignment", epoch: 1, result: "owner_wait" }), 0)).toBe(
-			false,
-		);
+		expect(shouldBeArmed(changed)).toBe(true);
+		expect(shouldBeArmed(recordDecision(changed, "nudge"))).toBe(true);
+		expect(shouldBeArmed(recordDecision(changed, "stall"))).toBe(false);
+		expect(shouldBeArmed(suspend(changed))).toBe(false);
+		expect(shouldBeArmed(stop(changed))).toBe(false);
+		expect(shouldBeArmed(reconcile(changed, { assignment: "assignment", epoch: 1, result: "owner_wait" }))).toBe(false);
+	});
+
+	it("bounds blocked re-checks and restores the budget when unblocked", () => {
+		let state = materialEvent(startAssignment("assignment"), "w:1");
+		expect(unblock(state)).toBe(state);
+		for (let i = 0; i < DEFER_LIMIT; i++) state = defer(state);
+		expect(shouldBeArmed(state)).toBe(false);
+		state = unblock(state);
+		expect(state.deferrals).toBe(0);
+		expect(shouldBeArmed(state)).toBe(true);
+		const stalled = defer(recordDecision(recordDecision(state, "nudge"), "stall"));
+		expect(resume(stalled).deferrals).toBe(0);
 	});
 
 	it("ignores empty events or quiet decisions", () => {

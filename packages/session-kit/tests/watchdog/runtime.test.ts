@@ -97,7 +97,7 @@ describe("watchdog runtime", () => {
 		expect(notify).toHaveBeenLastCalledWith("no orchestrator assignment", "info");
 	});
 
-	it("does not arm an unknown command or non-interactive mode", async () => {
+	it("does not arm without an orchestrator template, and ignores events with no assignment", async () => {
 		const session = await start({ template: false });
 		// Material events, quota parking and provider errors with no active assignment are no-ops.
 		events.emit("subagents:completed", { id: "idle-worker", wakesParent: true, settleSeq: 1 });
@@ -427,7 +427,15 @@ describe("watchdog runtime", () => {
 		expect(clock.pending).toBe(0);
 	});
 
-	it("never leaves an unaddressed material change without exactly one pending wake or a stall", async () => {
+	it("never leaves an unaddressed material change without exactly one pending wake, a nudge or a stall", async () => {
+		const STATUS = /^orchestrator watchdog: (active|suspended), epoch (\d+)/;
+		const statusOf = async (session: Harness): Promise<{ text: string; epoch: number; stalled: boolean }> => {
+			await session.session.prompt("/orchestrator-watchdog");
+			const text = notify.mock.calls.at(-1)?.[0] ?? "";
+			const match = STATUS.exec(text);
+			expect(match, `status was not an armed assignment: ${text}`).not.toBeNull();
+			return { text, epoch: Number(match?.[2]), stalled: text.includes("stalled") };
+		};
 		for (let seed = 1; seed <= 12; seed++) {
 			const session = await start();
 			let rng = seed * 7919;
@@ -440,10 +448,28 @@ describe("watchdog runtime", () => {
 			let parked = false;
 			let plan = false;
 			let seq = 0;
+			let armedSteps = 0;
+			const emitCompletion = (step: number): void => {
+				events.emit("subagents:completed", { id: `w${seed}-${step}`, wakesParent: true, settleSeq: ++seq });
+			};
+			const setParked = (value: boolean): void => {
+				parked = value;
+				events.emit(
+					"subagents:scheduled",
+					parked
+						? { type: "added", job: { id: "q", quotaParked: true, enabled: true, lastStatus: "pending" } }
+						: { type: "removed", jobId: "q" },
+				);
+			};
+			const setPlan = (value: boolean): void => {
+				plan = value;
+				extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: plan });
+			};
 			for (let step = 0; step < 30; step++) {
-				switch (next(8)) {
+				// Step 0 is always a worker completion so every seed exercises the armed branch.
+				switch (step === 0 ? 0 : next(8)) {
 					case 0:
-						events.emit("subagents:completed", { id: `w${seed}-${step}`, wakesParent: true, settleSeq: ++seq });
+						emitCompletion(step);
 						break;
 					case 1:
 						events.emit("session-kit:monitor:stopped", {
@@ -452,17 +478,10 @@ describe("watchdog runtime", () => {
 						});
 						break;
 					case 2:
-						parked = !parked;
-						events.emit(
-							"subagents:scheduled",
-							parked
-								? { type: "added", job: { id: "q", quotaParked: true, enabled: true, lastStatus: "pending" } }
-								: { type: "removed", jobId: "q" },
-						);
+						setParked(!parked);
 						break;
 					case 3:
-						plan = !plan;
-						extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: plan });
+						setPlan(!plan);
 						break;
 					case 4:
 						await session.session.prompt(`human ${step}`);
@@ -474,14 +493,21 @@ describe("watchdog runtime", () => {
 						await advanceBy(next(2) ? 4_000 : 30_000);
 				}
 				await session.session.waitForIdle();
-				await session.session.prompt("/orchestrator-watchdog");
-				const status = notify.mock.calls.at(-1)?.[0] ?? "";
-				const stalled = status.includes("stalled");
-				const epoch = Number(/epoch (\d+)/.exec(status)?.[1]);
+				const { text, epoch, stalled } = await statusOf(session);
 				// No reconciliation ever happens here, so any epoch above 0 is an unaddressed change.
-				if (epoch > 0 && !stalled) expect(clock.pending, `seed ${seed} step ${step}: ${status}`).toBe(1);
-				else expect(clock.pending, `seed ${seed} step ${step}: ${status}`).toBe(0);
+				const armed = epoch > 0 && !stalled;
+				if (armed) armedSteps++;
+				expect(clock.pending, `seed ${seed} step ${step}: ${text}`).toBe(armed ? 1 : 0);
 			}
+			expect(armedSteps, `seed ${seed} never exercised the armed branch`).toBeGreaterThanOrEqual(1);
+			// Unblock the root: the unaddressed change must now turn into a nudge and then a stall.
+			if (parked) setParked(false);
+			if (plan) setPlan(false);
+			await advanceBy(30_000);
+			await advanceBy(30_000);
+			const final = await statusOf(session);
+			expect(final.stalled, `seed ${seed} ended unnudged: ${final.text}`).toBe(true);
+			expect(clock.pending).toBe(0);
 			await h?.session.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 			expect(clock.pending).toBe(0);
 			h?.cleanup();
@@ -491,7 +517,7 @@ describe("watchdog runtime", () => {
 		}
 	});
 
-	it("rejects checkpoint calls without an active assignment or with stale/suspended state", async () => {
+	it("rejects checkpoint calls without an active assignment or for a stale assignment", async () => {
 		const session = await start();
 		session.setResponses([
 			fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], { stopReason: "toolUse" }),
@@ -521,12 +547,12 @@ describe("watchdog runtime", () => {
 		expect(stale?.isError).toBe(true);
 	});
 
-	it("handles array user message content, skips wake when already reconciled, and stays inactive in child sessions", async () => {
+	it("defers a wake in Plan mode, handles array user message content, and stays inactive in child sessions", async () => {
 		const session = await start();
 		session.setResponses([...reconcileTurn("owner_wait"), fauxAssistantMessage("waiting")]);
 		await session.session.prompt("/orchestrator queue");
 
-		// Arm timer via material event, then enter plan mode before timer fires so wake() skips.
+		// Arm timer via material event, then enter Plan mode before it fires so the wake defers without nudging.
 		events.emit("subagents:completed", { id: "w2", wakesParent: true, settleSeq: 2 });
 		extensionApi.appendEntry(PLAN_STATE_ENTRY, { enabled: true });
 		await advanceBy();

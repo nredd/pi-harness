@@ -18,6 +18,8 @@ export interface WatchdogState {
 	receipt?: Receipt;
 	/** Nudges sent since the last material event, resume or fresh receipt: the nudge debt. */
 	nudges: number;
+	/** Blocked wake checks (Plan mode, parked quota) since the root was last unblocked; see `DEFER_LIMIT`. */
+	deferrals: number;
 	stalled: boolean;
 }
 
@@ -31,13 +33,20 @@ export const eventId = {
 };
 
 export function startAssignment(assignment: string): WatchdogState {
-	return { assignment, status: "active", epoch: 0, events: [], nudges: 0, stalled: false };
+	return { assignment, status: "active", epoch: 0, events: [], nudges: 0, deferrals: 0, stalled: false };
 }
 
 /** Duplicate notifications do not create another nudge budget. */
 export function materialEvent(state: WatchdogState, id: string): WatchdogState {
 	if (state.status === "stopped" || !id || state.events.includes(id)) return state;
-	return { ...state, epoch: state.epoch + 1, events: [...state.events, id], receipt: undefined, nudges: 0 };
+	return {
+		...state,
+		epoch: state.epoch + 1,
+		events: [...state.events, id],
+		receipt: undefined,
+		nudges: 0,
+		deferrals: 0,
+	};
 }
 
 /** Human input is a material event that also gives a stalled assignment a fresh nudge budget. */
@@ -62,7 +71,7 @@ export function suspend(state: WatchdogState): WatchdogState {
 
 export function resume(state: WatchdogState): WatchdogState {
 	if (state.status === "stopped" || (state.status === "active" && !state.stalled)) return state;
-	return { ...state, status: "active", stalled: false, nudges: 0 };
+	return { ...state, status: "active", stalled: false, nudges: 0, deferrals: 0 };
 }
 
 export function stop(state: WatchdogState): WatchdogState {
@@ -88,14 +97,23 @@ export function recordDecision(state: WatchdogState, decision: Decision): Watchd
 	return state;
 }
 
-/** Consecutive wake checks that found the root blocked (Plan mode or parked quota) before giving up. */
+/** Blocked wake checks before the re-check polling gives up until the next unblocking event. */
 export const DEFER_LIMIT = 120;
+
+/** A wake found the root blocked (Plan mode or parked quota): spend one re-check. */
+export function defer(state: WatchdogState): WatchdogState {
+	return { ...state, deferrals: state.deferrals + 1 };
+}
+
+/** The root may be unblocked (an unpark, a wake that ran): restore the full re-check budget. */
+export function unblock(state: WatchdogState): WatchdogState {
+	return state.deferrals ? { ...state, deferrals: 0 } : state;
+}
 
 /**
  * The wake timer is a function of state only: exactly one wake is pending iff this is true.
- * It holds while a nudge or a stall still has to be evaluated, so every event re-evaluates it.
- * `deferrals` bounds the polling used while blocked; the next material event resets it.
+ * It holds while a nudge or a stall still has to be evaluated and the re-check budget remains.
  */
-export function shouldBeArmed(state: WatchdogState | undefined, deferrals: number): boolean {
-	return state !== undefined && decide(state) !== "quiet" && deferrals < DEFER_LIMIT;
+export function shouldBeArmed(state: WatchdogState | undefined): boolean {
+	return state !== undefined && decide(state) !== "quiet" && state.deferrals < DEFER_LIMIT;
 }
