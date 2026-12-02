@@ -76,6 +76,7 @@ RAW_CHAIN_ALLOWLIST = {
         "require_restorable_kind": (1, "Local restore-layout admission"),
         "hash_original": (1, "Local original-tree hashing bounds and reads"),
         "require_hashable_original": (1, "Local planning-time original hash admission"),
+        "plan_retire": (1, "Local retirement identity and original-tree hashing"),
         "consent": (1, "Prompt EOF conversion"),
         "read_journal": (2, "Local journal open and JSON parsing"),
         "load_journal": (1, "Local journal validation"),
@@ -191,6 +192,7 @@ def prepare_boundary(
         monkeypatch.setattr(install, "checked_version", failed_operation)
         return FailureBoundary(harness.run, install.InstallError)
     monkeypatch.setattr(subprocess, "check_output", failed_child)
+    monkeypatch.setattr(subprocess, "run", failed_child)
     tarball = shim_core_tarball()
     monkeypatch.setattr(release, "fetch_bytes", lambda request: tarball)
     checksums = {
