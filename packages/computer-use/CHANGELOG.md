@@ -4,6 +4,8 @@ All notable changes to `@nredd/pi-computer-use` are documented here.
 
 ## [Unreleased]
 
+- Test X11 shutdown during journal publication by counting cleanup work instead of measuring wall-clock time (#1545).
+
 - Move the entry to `src/index.ts`, retire the inherited website/media/workflows, preserve prose, and build native payloads instead of committing them (#870).
 - Tests: move the five `managed-browser-*` suites from `test/*.test.mjs` to `tests/*.test.ts`, unchanged apart from fixture paths and type-only `let` annotations (#871). `tests/` is outside the `tsconfig.json` `include`, so they are not typechecked yet (#1374).
 - Tests: delete the unused `guard::deliver_to_live_target` and point the Windows live-target guard cases at `validate_live_target` and `deliver_path`, the functions `coordinate_fallback` calls; the README states what they cover (#1386).

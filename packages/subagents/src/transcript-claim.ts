@@ -384,10 +384,9 @@ function processAlive(pid: number): boolean {
 
 /** Whether a live PID in the same verified domain and time namespace is provably a reused PID. */
 function isReusedPid(holder: ClaimHolder, domain: string | undefined): boolean {
-	if (holder.pid === process.pid) return false;
 	if (domain === undefined || holder.domain !== domain) return false;
 	if (holder.timeNs === undefined || holder.startTime === undefined) return false;
-	const current = claimHost.processStartTime(holder.pid);
+	const current = holder.pid === process.pid ? claimHost.reuseIdentity() : claimHost.processStartTime(holder.pid);
 	return current !== undefined && current.timeNs === holder.timeNs && current.startTime !== holder.startTime;
 }
 
@@ -405,7 +404,7 @@ function holderReason(raw: string, claimPath: string, networkFs: boolean): strin
 	}
 	if (processAlive(holder.pid)) {
 		if (!isReusedPid(holder, domain)) {
-			return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}`;
+			return `writer claim held by pid ${holder.pid}${holder.pid === process.pid ? " (this process)" : ""}; remove ${claimPath} once it has exited`;
 		}
 		if (networkFs) {
 			return networkFsRefusal(holder.pid, claimPath);
