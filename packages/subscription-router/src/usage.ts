@@ -246,6 +246,8 @@ export interface UsageGetOptions {
 	force?: boolean;
 	/** Bypass the TTL, but reuse a read from the last minute. */
 	fresh?: boolean;
+	/** Start a new read even when cached or in-flight evidence is recent. Failure backoff still applies. */
+	revalidate?: boolean;
 	/**
 	 * Epoch ms. Reuse a cached or in-flight read only if it started at or after
 	 * this, e.g. the failure a confirmation is about. Concurrent confirmations of
@@ -351,7 +353,7 @@ export class UsageService {
 		const generation = this.generations.get(provider) ?? 0;
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
-		if (!force && cached?.status === "available" && !this.diverged(cached, now)) {
+		if (!force && !options.revalidate && cached?.status === "available" && !this.diverged(cached, now)) {
 			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
 			const reusable =
 				options.notBefore === undefined ||
@@ -369,7 +371,7 @@ export class UsageService {
 			}
 			this.lastManualRefreshAt.set(provider, now);
 		}
-		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore);
+		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore, options.revalidate);
 		const failed = () => errorSnapshot(provider, "error", now, "Usage request failed.");
 		const snapshot = await waitForCaller(refresh.read, options.signal, failed, () => {
 			// The one outer deadline owns fallback selection. Inner waits must not
@@ -623,9 +625,11 @@ export class UsageService {
 		registration: CollectorRegistration,
 		now: number,
 		notBefore?: number,
+		revalidate = false,
 	): UsageRead {
 		const existing = this.inFlight.get(provider);
 		if (
+			!revalidate &&
 			existing &&
 			(notBefore === undefined ||
 				followsFailure(existing.startedAt, this.monotonicNow() - existing.startedMono, notBefore, now))

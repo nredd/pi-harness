@@ -628,7 +628,8 @@ describe("inferred marks", () => {
 		});
 		clock.now -= MINUTE;
 		elapsed = 20 * MINUTE;
-		expect(tracker.blocking(CARBON)).toBeUndefined();
+		expect(tracker.blocking(CARBON)).toBeDefined();
+		expect(tracker.needsRevalidation(CARBON.provider)).toBe(true);
 	});
 
 	it("counts an older, shorter confirmation but never shortens the live mark", () => {

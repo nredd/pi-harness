@@ -6,8 +6,8 @@
  * read-confirmed mark carries no `evidence` field; a failure-inferred one says
  * `inferred`, how it expires and why. A transient per-minute 429 never removes a
  * model from its chain. A mark with a known collector reset uses a
- * monotonic-projected deadline and lifts once that anchor's clocks diverge
- * (unverified until a new read). A mark without a reset backs off exponentially,
+ * monotonic-projected deadline and stays blocked after its anchor diverges
+ * until a new read revalidates the affected window. A mark without a reset backs off exponentially,
  * 5 minutes doubling up to 60, keyed on how often the same scope was re-confirmed.
  */
 
@@ -152,13 +152,13 @@ export class ExhaustionTracker {
 	}
 
 	/**
-	 * Project a read-confirmed deadline without changing the stored mark or its evidence. A diverged reset
-	 * anchor lifts the block now: it is unverified until a new read confirms it again.
+	 * An unverified reset is not evidence of a refill. Keep a short rolling retry deadline until
+	 * a fresh matching window revalidates it; an eligible alternative can still be selected.
 	 */
 	private project({ mark, deadline }: { mark: ExhaustionMark; deadline?: ResetDeadline }, now: number): ExhaustionMark {
 		const projected = deadline?.(now) ?? mark.until;
-		const until = unverifiedReset(deadline, now) ? Math.min(projected, now) : projected;
-		return until === mark.until ? mark : { ...mark, until };
+		if (unverifiedReset(deadline, now)) return { ...mark, until: now + BACKOFF_BASE_MS, resetKnown: false };
+		return projected === mark.until ? mark : { ...mark, until: projected };
 	}
 
 	/** The live mark covering `model`, if any. Expired marks are kept so a quick re-confirmation grows the backoff. */
@@ -173,6 +173,32 @@ export class ExhaustionTracker {
 			if (!mark.families || mark.families.some((family) => modelMatchesFamily(model.id, family))) first = mark;
 		}
 		return first;
+	}
+
+	/** Whether a read-confirmed mark needs an authoritative new reading. */
+	needsRevalidation(provider: string): boolean {
+		const now = this.now();
+		return [...this.marks.values()].some(
+			({ mark, deadline }) => mark.provider === provider && !mark.evidence && unverifiedReset(deadline, now),
+		);
+	}
+
+	/** Clear only unverified read-confirmed marks covered by a new authoritative reading. */
+	revalidate(snapshot: UsageSnapshot): void {
+		const now = this.now();
+		if (!isFreshReading(snapshot, now)) return;
+		for (const [key, { mark, deadline }] of this.marks) {
+			if (mark.provider !== snapshot.provider || mark.evidence || !unverifiedReset(deadline, now)) continue;
+			if (
+				snapshot.windows.some(
+					(window) =>
+						window.name === mark.window &&
+						window.scope === (mark.families?.length ? "model" : "provider") &&
+						scopeKey(snapshot.provider, window.scope === "model" ? window.families : undefined) === key,
+				)
+			)
+				this.remove(key);
+		}
 	}
 
 	/** Live marks, for status output. */

@@ -275,12 +275,13 @@ difference remains within 200 ms plus 0.1% of elapsed time; stepping back cannot
 
 An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
 time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
-unverified reset is not evidence, so every admission path fails open on it until a new read
-revalidates it: cached eligibility ignores that window, a confirmed block lifts (a later rollback
-cannot revive it), and confirmation records nothing. `get` stops reusing the reading, while `peek`
-retains its independent freshness status so unrelated fresh no-reset windows still block. The
-`router:rpc:admit` RPC reads the provider again before deciding, even without
-`refresh`, so a still-exhausted window blocks again on a fresh anchor
+unverified reset is not evidence of refill. Cached eligibility ignores that reset and confirmation
+records nothing, but an existing confirmed block stays blocked until a new authoritative reading
+covers its window and scope. The router prefers an eligible alternative; otherwise it refuses dispatch
+and advertises a rolling five-minute retry, not a provider reset. A failed read cannot clear the block.
+`get` stops reusing the reading, while `peek` retains its independent freshness status so unrelated
+fresh no-reset windows still block. The `router:rpc:admit` RPC starts a new read for an unverified
+confirmed block, even without `refresh`, and rechecks the fresh window before deciding
 ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 
 Limits:
@@ -295,8 +296,8 @@ Limits:
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations. `performance.now()`
   and `process.hrtime()` are not verified suspend-inclusive on macOS. Known resets detect this through
-  divergence (above) and fail open; route-path admission without the RPC revalidates only through the
-  background warm-up or a confirmed failure. A suspend shorter than the drift allowance (0.1% of
+  divergence (above); confirmed blocks stay closed pending RPC revalidation. The synchronous route
+  path cannot read the network and may remain blocked until RPC revalidation or an explicit router reset. A suspend shorter than the drift allowance (0.1% of
   elapsed time) goes unnoticed and can block that long past real expiry. A wall rollback followed by
   an equal unobserved suspend also cancels in the net comparison, so a known reset can remain blocked
   past real expiry; no suspend-inclusive elapsed clock or resume event is verified here.

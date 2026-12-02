@@ -844,6 +844,34 @@ describe("router usage RPC", () => {
 		expect(h.fetch).toHaveBeenCalledOnce();
 	});
 
+	it("revalidates a diverged confirmed mark and keeps it on read failure", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		let fail = false;
+		let utilization = 100;
+		h.fetch.mockImplementation(async () =>
+			fail
+				? new Response(null, { status: 503 })
+				: new Response(
+						JSON.stringify({ five_hour: { utilization, resets_at: new Date(T0 + 10 * MINUTE).toISOString() } }),
+					),
+		);
+		const model = { provider: "anthropic", id: "sonnet" };
+		await h.usage.get({} as never, model.provider);
+		h.tracker.record(model, h.usage.decisionFor(model));
+		h.setWall(T0 + MINUTE);
+		vi.setSystemTime(T0 + MINUTE);
+		fail = true;
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		expect(h.tracker.blocking(model)).toBeDefined();
+		fail = false;
+		utilization = 0;
+		h.advance(2 * MINUTE);
+		vi.setSystemTime(T0 + 3 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+		expect(h.tracker.blocking(model)).toBeUndefined();
+	});
+
 	it("runs the admission RPC only after session context exists", async () => {
 		const profile: Profile = {
 			id: "default",

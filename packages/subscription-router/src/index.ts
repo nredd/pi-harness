@@ -591,9 +591,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const ref = typeof params.model === "string" ? params.model : "";
 			if (!ctx) return { ok: true };
 			const reads = admitProviders(ref, profileById, declarations).filter(
-				(provider) => params.refresh === true || usage.needsRevalidation?.(provider) === true,
+				(provider) =>
+					params.refresh === true ||
+					usage.needsRevalidation?.(provider) === true ||
+					tracker.needsRevalidation(provider),
 			);
-			await Promise.all(reads.map((provider) => usage.get(ctx, provider)));
+			await Promise.all(
+				reads.map(async (provider) => {
+					const revalidate = tracker.needsRevalidation(provider);
+					const snapshot = await usage.get(ctx, provider, { revalidate });
+					if (revalidate && usage.needsRevalidation?.(provider) === false) tracker.revalidate(snapshot);
+				}),
+			);
 			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };

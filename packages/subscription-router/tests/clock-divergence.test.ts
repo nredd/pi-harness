@@ -75,22 +75,27 @@ it("never records a confirmation from a diverged anchor", async () => {
 	expect(tracker.active()).toEqual([]);
 });
 
-it("lifts a confirmed mark once its anchor diverges, and a rollback cannot revive it", async () => {
-	const { tracker, router, decision, env, suspend } = await setup();
+it("retains confirmed marks after divergence until a fresh matching reading", async () => {
+	const { tracker, router, usage, decision, env, suspend } = await setup();
 	expect(await router.confirm(SONNET as never, env, undefined, T0)).toBe(true);
 	// An overlapping model-scoped mark sharing the same anchor (the spread drops the symbol).
 	const scoped = { ...decision, scope: "model" as const, families: ["sonnet"] };
 	tracker.mark(SONNET, Object.defineProperty(scoped, COLLECTOR_RESET, { value: decision[COLLECTOR_RESET] }));
 	expect(tracker.active()).toHaveLength(2);
 	suspend(5 * MINUTE);
-	expect(tracker.blocking(SONNET)).toBeUndefined();
-	expect(tracker.active()).toEqual([]);
+	expect(tracker.blocking(SONNET)).toBeDefined();
+	expect(tracker.active()).toHaveLength(2);
 	suspend(-5 * MINUTE);
-	expect(tracker.blocking(SONNET)).toBeUndefined();
-	expect(router.admit("anthropic/claude-sonnet-5", new Map(), env)).toEqual({
-		ok: true,
-		resolvedModel: "anthropic/claude-sonnet-5",
-	});
+	expect(tracker.blocking(SONNET)).toBeDefined();
+	expect(router.admit("anthropic/claude-sonnet-5", new Map(), env).ok).toBe(false);
+	const fresh = await usage.get(ctx, SONNET.provider, { revalidate: true });
+	const window = fresh.windows[0] as (typeof fresh.windows)[number];
+	tracker.revalidate({ ...fresh, windows: [{ ...window, scope: "model", families: ["other"] }] });
+	expect(tracker.active()).toHaveLength(2);
+	tracker.revalidate(fresh);
+	expect(tracker.active()).toHaveLength(1);
+	tracker.revalidate({ ...fresh, windows: [{ ...window, scope: "model", families: ["sonnet"] }] });
+	expect(tracker.active()).toEqual([]);
 });
 
 it("retains an unrelated fresh no-reset block when another reset diverges", async () => {

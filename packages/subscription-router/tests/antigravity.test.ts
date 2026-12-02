@@ -476,8 +476,8 @@ describe("antigravity balanced routing", () => {
 			// The wall clock kept ticking through a suspend the monotonic clock missed.
 			wall = T0 + HOUR;
 			elapsed = 60_000;
-			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
-			expect(tracker.active()).toEqual([]);
+			expect(admit().ok).toBe(source !== "confirmed");
+			expect(tracker.active()).toHaveLength(source === "confirmed" ? 1 : 0);
 			if (source === "confirmed") expect(usage.peek(GEMINI.provider)).toBeUndefined();
 			else expect(usage.peek(GEMINI.provider)?.status).toBe(source === "stale" ? "stale" : "available");
 			expect(usage.needsRevalidation(GEMINI.provider)).toBe(source !== "confirmed");
@@ -491,6 +491,7 @@ describe("antigravity balanced routing", () => {
 				return;
 			}
 			expect(revalidated.status).toBe("available");
+			tracker.revalidate(revalidated);
 			expect(usage.needsRevalidation(GEMINI.provider)).toBe(false);
 			expect(admit()).toEqual({ ok: false, resetAt: T0 + 2 * HOUR, wait: true });
 			wall = T0 + 2 * HOUR;
@@ -529,7 +530,7 @@ describe("antigravity balanced routing", () => {
 		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
 	});
 
-	it("lifts a confirmed reset after a forward wall step beyond the slack and never revives it", async () => {
+	it("keeps a confirmed reset blocked after a forward wall step until fresh revalidation", async () => {
 		let wall = T0;
 		const elapsed = 0;
 		const usage = new UsageService({
@@ -550,14 +551,51 @@ describe("antigravity balanced routing", () => {
 		const admit = () => router.admit(refKey(GEMINI), new Map(), env);
 		expect(await router.confirm(model(GEMINI), env, undefined, T0)).toBe(true);
 		wall = T0 + HOUR;
-		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
+		expect(admit().ok).toBe(false);
+		expect(tracker.needsRevalidation(GEMINI.provider)).toBe(true);
 		wall = T0;
-		expect(admit()).toEqual({ ok: true, resolvedModel: refKey(GEMINI) });
-		expect(tracker.active()).toEqual([]);
+		expect(admit().ok).toBe(false);
+	});
+
+	it("prefers an alternative and retains the mark on a failed revalidation", async () => {
+		let wall = T0;
+		let fail = false;
+		let remaining = 0;
+		const usage = new UsageService({
+			fetch: async () => (fail ? new Response(null, { status: 503 }) : Response.json(summary(remaining, 0.9))),
+			now: () => wall,
+			monotonicNow: () => 0,
+			getAccessToken: async () => CREDENTIAL,
+		});
+		const tracker = new ExhaustionTracker(
+			() => wall,
+			() => 0,
+		);
+		const router = new Router(usage, tracker, () => wall);
+		const env: RouteEnv = {
+			resolve: model,
+			refresh: async (target) => usage.decisionFor(target, await usage.get(ctx, target.provider)),
+		};
+		await router.confirm(model(GEMINI), env, undefined, T0);
+		wall += 1000;
+		const profile: Profile = { id: "fallback", name: "Fallback", chain: [GEMINI, SONNET] };
+		expect(router.admit("router/fallback", new Map([[profile.id, profile]]), env)).toMatchObject({
+			ok: true,
+			resolvedModel: refKey(SONNET),
+		});
+		fail = true;
+		tracker.revalidate(await usage.get(ctx, GEMINI.provider, { revalidate: true }));
+		expect(tracker.blocking(GEMINI)).toBeDefined();
+		fail = false;
+		remaining = 1;
+		wall += 61_000;
+		tracker.revalidate(await usage.get(ctx, GEMINI.provider, { revalidate: true }));
+		expect(tracker.blocking(GEMINI)).toBeUndefined();
+		expect(router.admit(refKey(GEMINI), new Map(), env).ok).toBe(true);
 	});
 
 	it.each(["cached", "confirmed", "both"] as const)(
-		"lifts overlapping %s resets hidden behind an earlier block once the clocks diverge",
+		"handles overlapping %s resets hidden behind an earlier block once the clocks diverge",
 		async (source) => {
 			let wall = T0;
 			let elapsed = 0;
@@ -599,11 +637,11 @@ describe("antigravity balanced routing", () => {
 				}
 			}
 			wall = T0 + 3 * HOUR;
-			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
-			// Latched: rolling back cannot revive an earlier or an overlapping block.
+			expect(admit().ok).toBe(source === "cached");
+			// A rollback cannot undo the revalidation requirement.
 			wall = T0;
 			elapsed += HOUR;
-			expect(admit()).toEqual({ ok: true, resolvedModel: refKey(SONNET) });
+			expect(admit().ok).toBe(source === "cached");
 		},
 	);
 
