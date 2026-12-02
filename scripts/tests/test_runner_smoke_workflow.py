@@ -26,26 +26,36 @@ def private_step(job: str) -> str:
     return match.group(1)
 
 
-def test_both_loops_hand_the_repo_variable_to_the_measured_script() -> None:
-    """Linux and macOS pass `vars.SMOKE_EXTRA_TARGETS` to `ci_runner_smoke.py` with their own connector."""
-    for job, connector in (("pi-linux", "tcp"), ("pi-macos", "nc")):
-        step = private_step(job)
-        assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step, job
-        assert f"run: python3 scripts/ci_runner_smoke.py networks --connector {connector}\n" in step, job
+def test_linux_loop_hands_the_repo_variable_to_the_measured_script() -> None:
+    """Linux passes `vars.SMOKE_EXTRA_TARGETS` to `ci_runner_smoke.py`, checked out without credentials."""
+    block = job_block("pi-linux")
+    step = private_step("pi-linux")
+    assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step
+    assert "run: python3 scripts/ci_runner_smoke.py\n" in step
+    assert "/dev/tcp" not in block
+    assert "actions/checkout@" in block
+    assert "persist-credentials: false" in block
+
+
+def test_macos_loop_keeps_its_inline_probe_for_the_hosted_move() -> None:
+    """The `pi-macos` job is untouched here (#1533 moves it); its loop still appends the repo variable."""
+    step = private_step("pi-macos")
+    assert "SMOKE_EXTRA_TARGETS: ${{ vars.SMOKE_EXTRA_TARGETS }}" in step
+    assert re.search(r"for target in [^\n]*\$SMOKE_EXTRA_TARGETS; do", step)
+    assert "::error::malformed target" in step
+    assert re.search(r'\[\[ "\$target" =~ \^\[[^\]]+\]\+:\[0-9\]\+\$ \]\]', step)
 
 
 def test_owner_home_probe_comes_from_a_repo_variable() -> None:
-    """The home probe reads `vars.SMOKE_OWNER_HOME` and runs the measured script."""
+    """The home-directory probe reads `vars.SMOKE_OWNER_HOME` and skips with a note when unset."""
     block = job_block("pi-macos")
     assert "SMOKE_OWNER_HOME: ${{ vars.SMOKE_OWNER_HOME }}" in block
-    assert "run: python3 scripts/ci_runner_smoke.py home\n" in block
+    assert re.search(r'ls "\$SMOKE_OWNER_HOME"', block)
+    assert re.search(r'-z "\$\{?SMOKE_OWNER_HOME\}?"', block)
 
 
-def test_no_step_keeps_inline_probe_logic() -> None:
-    """Keep the workflow to argv wiring: no multi-line probe block and no checkout with credentials."""
-    text = WORKFLOW.read_text(encoding="utf-8")
-    assert "/dev/tcp" not in text
-    assert "nc -z" not in text
-    assert text.count("persist-credentials: false") == 2
-    for job in ("pi-linux", "pi-macos"):
-        assert "actions/checkout@" in job_block(job), job
+def test_missing_owner_home_fails_loudly() -> None:
+    """A set but nonexistent `SMOKE_OWNER_HOME` is an error, not a pass."""
+    block = job_block("pi-macos")
+    assert re.search(r'\[ ! -d "\$SMOKE_OWNER_HOME" \]', block)
+    assert "::error::SMOKE_OWNER_HOME is not a directory" in block

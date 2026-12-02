@@ -9,11 +9,13 @@ from __future__ import annotations
 import contextlib
 import io
 import os
-import shutil
+import runpy
 import socket
 import subprocess
 import sys
-from collections.abc import Iterator
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing, contextmanager
 from pathlib import Path
 from unittest import mock
@@ -27,7 +29,20 @@ import ci_runner_smoke
 SCRIPT = Path(ci_runner_smoke.__file__).resolve()
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BASH = "/bin/bash"
-needs_timeout = pytest.mark.skipif(shutil.which("timeout") is None, reason="GNU `timeout` is not installed")
+# The oracle runs the original loop under a `timeout` stand-in, so it needs no GNU coreutils.
+ORACLE_PATH: list[str] = []
+
+
+@pytest.fixture(autouse=True, scope="module")
+def timeout_stand_in(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Put a `timeout` that just runs its command (no deadline) first on the oracle `PATH`."""
+    shim = tmp_path_factory.mktemp("timeout-shim")
+    script = shim / "timeout"
+    script.write_text('#!/bin/sh\nshift\nexec "$@"\n')
+    script.chmod(0o755)
+    ORACLE_PATH[:] = [f"{shim}{os.pathsep}{os.environ['PATH']}"]
+    yield
+    ORACLE_PATH.clear()
 
 
 def run(cmd: list[str], env: dict[str, str]) -> tuple[int, str, str]:
@@ -59,19 +74,20 @@ def closed_target() -> Iterator[str]:
 
 def networks(neutral: list[str], extra: str) -> tuple[int, str, str]:
     """Run the Python `networks` probe in-process against loopback targets, as `run` would report it."""
-    out = io.StringIO()
-    with mock.patch.dict(os.environ, {"SMOKE_EXTRA_TARGETS": extra}), contextlib.redirect_stdout(out):
-        status = ci_runner_smoke.main(["networks", "--connector", "tcp"], neutral=neutral)
-    return status, out.getvalue(), ""
+    out, err = io.StringIO(), io.StringIO()
+    env = {"SMOKE_EXTRA_TARGETS": extra}
+    with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        status = ci_runner_smoke.main(neutral=neutral)
+    return status, out.getvalue(), err.getvalue()
 
 
 def oracle(neutral: list[str], extra: str) -> tuple[int, str, str]:
     """Run the original Bash loop against the same loopback targets."""
     cmd = [BASH, "-e", str(FIXTURES / "runner-smoke-probe.bash.txt")]
-    return run(cmd, {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral), "TCP_TIMEOUT": "60"})
+    env = {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral), "TCP_TIMEOUT": "60"}
+    return run(cmd, env | {"PATH": ORACLE_PATH[0]})
 
 
-@needs_timeout
 def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
     """Match Bash on status, streams and per-target order for every verdict."""
     with listener() as open_target, closed_target() as closed:
@@ -84,17 +100,41 @@ def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
             assert networks(neutral, extra) == oracle(neutral, extra), (neutral, extra)
 
 
-@needs_timeout
 def test_tcp_parity_for_unresolvable_and_out_of_range_targets() -> None:
-    """Treat a name that cannot resolve and a port above 65535 as blocked, like Bash."""
-    extra = "no-such-host.invalid:80 127.0.0.1:99999"
+    """Treat a name that cannot resolve as blocked, like Bash."""
+    extra = "no-such-host.invalid:80"
     with closed_target() as closed:
         neutral = [closed]
         assert networks(neutral, extra) == oracle(neutral, extra)
         assert networks(neutral, extra)[0] == 0
 
 
-def test_extra_targets_are_split_on_any_whitespace_without_globbing() -> None:
+@pytest.mark.parametrize("port", ["0", "65536", "99999", "100000"])
+def test_out_of_range_ports_are_refused_before_any_connection(
+    port: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """glibc truncates 99999 to 34463; never connect, report the target as malformed (a deliberate change)."""
+
+    attempts: list[ci_runner_smoke.Target] = []
+    assert ci_runner_smoke.parse_target(f"127.0.0.1:{port}") is None
+    assert probe(monkeypatch, f"127.0.0.1:{port}", lambda target: attempts.append(target) or False, []) == 1
+    assert attempts == []
+    assert f"::error::malformed target (want host:port): 127.0.0.1:{port}" in capsys.readouterr().out
+
+
+def probe(
+    monkeypatch: pytest.MonkeyPatch,
+    extra: str,
+    connect: Callable[[ci_runner_smoke.Target], bool],
+    neutral: Sequence[str] | None = None,
+) -> int:
+    """Run `main` with a stand-in connector and the given `SMOKE_EXTRA_TARGETS`."""
+    monkeypatch.setattr(ci_runner_smoke, "connect_tcp", connect)
+    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", extra)
+    return ci_runner_smoke.main() if neutral is None else ci_runner_smoke.main(neutral=neutral)
+
+
+def test_extra_targets_are_split_on_any_whitespace_without_globbing(monkeypatch: pytest.MonkeyPatch) -> None:
     """Probe each whitespace-separated entry and treat `*` as a malformed literal."""
     seen: list[tuple[str, int]] = []
 
@@ -102,20 +142,16 @@ def test_extra_targets_are_split_on_any_whitespace_without_globbing() -> None:
         seen.append(tuple(target))
         return False
 
-    assert ci_runner_smoke.probe_networks(["h1:1"], "h2:2\n h3:3\t*:4", connect) == 1
+    assert probe(monkeypatch, "h2:2\n h3:3\t*:4", connect, neutral=["h1:1"]) == 1
     assert seen == [("h1", 1), ("h2", 2), ("h3", 3)]
 
 
 def test_default_neutral_targets_are_probed_and_empty_extra_is_noted(
-    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Probe every neutral target once and print the note only when the extras are empty."""
     seen: list[str] = []
-    status = ci_runner_smoke.probe_networks(
-        ci_runner_smoke.NEUTRAL_TARGETS,
-        "",
-        lambda target: seen.append(f"{target.host}:{target.port}") or False,
-    )
+    status = probe(monkeypatch, "", lambda target: seen.append(f"{target.host}:{target.port}") or False)
     out = capsys.readouterr().out
     assert status == 0
     assert seen == list(ci_runner_smoke.NEUTRAL_TARGETS)
@@ -124,10 +160,10 @@ def test_default_neutral_targets_are_probed_and_empty_extra_is_noted(
 
 
 def test_one_reachable_target_fails_the_whole_probe_but_keeps_probing(
-    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Report every target even after the first reachable one."""
-    status = ci_runner_smoke.probe_networks(["a:1", "b:2", "c:3"], "d:4", lambda target: target.host == "b")
+    status = probe(monkeypatch, "d:4", lambda target: target.host == "b", neutral=["a:1", "b:2", "c:3"])
     assert status == 1
     assert capsys.readouterr().out.splitlines() == [
         "blocked: a:1",
@@ -162,14 +198,13 @@ def test_connect_tcp_reads_a_refusing_port_as_blocked() -> None:
 @pytest.mark.parametrize(
     "target",
     [
-        ci_runner_smoke.Target("127.0.0.1", 99999),
         ci_runner_smoke.Target("no-such-host.invalid", 80),
         ci_runner_smoke.Target("a" * 64 + ".invalid", 80),
     ],
-    ids=["port-out-of-range", "unresolvable", "overlong-label"],
+    ids=["unresolvable", "overlong-label"],
 )
 def test_connect_tcp_reads_unusable_targets_as_blocked(target: ci_runner_smoke.Target) -> None:
-    """An out-of-range port, an unresolvable name and an invalid hostname reach nothing."""
+    """An unresolvable name and an invalid hostname reach nothing."""
     assert ci_runner_smoke.connect_tcp(target) is False
 
 
@@ -186,72 +221,107 @@ def test_connect_tcp_reads_a_timeout_as_blocked(monkeypatch: pytest.MonkeyPatch)
     assert deadlines == [5]
 
 
+def test_a_slow_resolver_is_cut_off_at_the_wall_clock_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Resolution counts against the 5 second deadline: a resolver sleeping 6 seconds reads as blocked."""
+
+    def slow(*_args: object, **_kwargs: object) -> list[object]:
+        time.sleep(6)
+        return []
+
+    monkeypatch.setattr(ci_runner_smoke.socket, "getaddrinfo", slow)
+    start = time.monotonic()
+    assert ci_runner_smoke.connect_tcp(HOST9) is False
+    elapsed = time.monotonic() - start
+    assert 4.5 < elapsed < 5.9, elapsed
+
+
+def test_many_resolved_addresses_share_one_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three addresses that each stall 3 seconds must not add up to 9: the deadline is per target."""
+    release = threading.Event()
+    answers = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.0.2.1", 9))] * 3
+
+    class Stalled:
+        """Socket stand-in whose connect never completes before the release."""
+
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def settimeout(self, _seconds: float) -> None:
+            pass
+
+        def connect(self, _address: object) -> None:
+            release.wait(3)
+            raise OSError("stalled")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(ci_runner_smoke.socket, "getaddrinfo", lambda *_a, **_k: answers)
+    monkeypatch.setattr(ci_runner_smoke.socket, "socket", Stalled)
+    start = time.monotonic()
+    try:
+        assert ci_runner_smoke.connect_tcp(HOST9) is False
+    finally:
+        release.set()
+    assert time.monotonic() - start < 8
+
+
+def test_a_short_deadline_is_honoured_and_a_fast_answer_returns_early(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The deadline argument bounds the wait; a listener answers without using it."""
+    release = threading.Event()
+    with monkeypatch.context() as hang:
+        hang.setattr(ci_runner_smoke.socket, "getaddrinfo", lambda *_a, **_k: release.wait(60) and [])
+        start = time.monotonic()
+        assert ci_runner_smoke.connect_tcp(HOST9, deadline=0.2) is False
+        assert time.monotonic() - start < 2
+    release.set()
+    with listener() as open_target:
+        assert ci_runner_smoke.connect_tcp(parse(open_target), deadline=30) is True
+
+
+def test_a_huge_port_is_malformed_and_later_targets_are_still_probed(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """More than 4,300 digits must not raise out of the loop (Python 3.11+ int-string limit)."""
+    seen: list[ci_runner_smoke.Target] = []
+    extra = "localhost:" + "9" * 5000 + " later:80 zeros:000080"
+    assert probe(monkeypatch, extra, lambda target: seen.append(target) or False, neutral=[]) == 1
+    assert seen == [("later", 80), ("zeros", 80)]
+    assert "::error::malformed target" in capsys.readouterr().out
+
+
+def test_unicode_whitespace_is_not_a_separator_like_bash() -> None:
+    """A lone NBSP is a malformed target for Bash (status 1), not skipped as whitespace."""
+    for extra in ("\u00a0", "a:1\u00a0b:2", "\u2003"):
+        python = networks([], extra)
+        assert python[0] == 1, extra
+        assert "::error::malformed target" in python[1], extra
+        assert python == oracle([], extra), extra
+
+
 def test_parse_target_splits_once_and_rejects_malformed_text() -> None:
     """Return `(host, port)` for `host:port` and None for everything else."""
     assert ci_runner_smoke.parse_target("h.example:80") == ("h.example", 80)
-    for bad in ("nocolon", "a:b:1", ":80", "host:", "bad_target:x", "*:4"):
+    assert ci_runner_smoke.parse_target("h:65535") == ("h", 65535)
+    assert ci_runner_smoke.parse_target("h:1") == ("h", 1)
+    for bad in ("nocolon", "a:b:1", ":80", "host:", "bad_target:x", "*:4", "h:0", "h:65536"):
         assert ci_runner_smoke.parse_target(bad) is None, bad
 
 
-def test_connect_nc_uses_exit_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Read `nc -z` success as reachable and any failure as blocked, with the macOS timeout flag."""
-    calls: list[list[str]] = []
+def test_running_the_file_exits_with_the_probe_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`python3 scripts/ci_runner_smoke.py` is the workflow's argv: exit 1 on a malformed extra target."""
 
-    def fake(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, 0 if len(calls) == 1 else 1)
+    def refused(*_args: object, **_kwargs: object) -> None:
+        raise ConnectionRefusedError
 
-    monkeypatch.setattr(ci_runner_smoke.subprocess, "run", fake)
-    assert ci_runner_smoke.connect_nc(HOST9) is True
-    assert ci_runner_smoke.connect_nc(HOST9) is False
-    assert calls[0] == ["/usr/bin/nc", "-z", "-G", "3", "h", "9"]
-
-
-def test_missing_nc_reads_as_blocked_like_the_original_bash(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the original verdict when `nc` cannot run (`if nc ...; then` was false)."""
-    monkeypatch.setattr(ci_runner_smoke, "NC", "/nonexistent/nc")
-    assert ci_runner_smoke.connect_nc(HOST9) is False
-
-
-def test_main_defaults_use_the_neutral_targets(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a `neutral` argument, the built-in list is what gets probed."""
-    seen: list[str] = []
-    monkeypatch.setitem(
-        ci_runner_smoke.CONNECTORS, "tcp", lambda target: seen.append(f"{target.host}:{target.port}") or False
-    )
-    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "x:1")
-    assert ci_runner_smoke.main(["networks", "--connector", "tcp"]) == 0
-    assert seen == [*ci_runner_smoke.NEUTRAL_TARGETS, "x:1"]
-
-
-def home(env_home: str | None) -> tuple[int, str, str]:
-    """Run the Python home probe."""
-    env = {} if env_home is None else {"SMOKE_OWNER_HOME": env_home}
-    return run([sys.executable, str(SCRIPT), "home"], env)
-
-
-def home_oracle(env_home: str | None) -> tuple[int, str, str]:
-    """Run the original Bash home probe, which expects the variable to be defined."""
-    return run(
-        [BASH, "-e", str(FIXTURES / "runner-smoke-home.bash.txt")], {"SMOKE_OWNER_HOME": env_home or ""}
-    )
-
-
-def test_home_parity_for_unset_missing_and_readable(tmp_path: Path) -> None:
-    """Match Bash for the skip, missing-directory and readable-directory verdicts."""
-    (tmp_path / "file").write_text("x")
-    for value in (None, "", str(tmp_path / "missing"), str(tmp_path / "file"), str(tmp_path)):
-        assert home(value) == home_oracle(value), value
-
-
-@pytest.mark.skipif(os.geteuid() == 0, reason="root can read a mode 000 directory")
-def test_home_parity_for_unreadable_directory(tmp_path: Path) -> None:
-    """Report `blocked` for a directory that cannot be listed, as `ls` failing did."""
-    locked = tmp_path / "locked"
-    locked.mkdir()
-    locked.chmod(0)
-    try:
-        assert home(str(locked)) == home_oracle(str(locked))
-        assert home(str(locked))[1] == "blocked: owner home\n"
-    finally:
-        locked.chmod(0o700)
+    monkeypatch.setattr(socket, "create_connection", refused)
+    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "malformed")
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert exited.value.code == 1
+    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "ok.example:80")
+    with pytest.raises(SystemExit) as exited:
+        runpy.run_path(str(SCRIPT), run_name="__main__")
+    assert exited.value.code == 0
