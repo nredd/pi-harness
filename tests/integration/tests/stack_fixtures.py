@@ -33,6 +33,8 @@ def make_snapshot_bytes(
     *,
     source_sha: str = SOURCE_SHA,
     extra_owned_evidence: bool = False,
+    filtered: bool = True,
+    quiet_startup: str | bool = "header",
 ) -> tuple[bytes, StackPin]:
     """Build valid canonical snapshot bytes and their matching `StackPin`."""
     stack = Stack(
@@ -41,11 +43,15 @@ def make_snapshot_bytes(
         core=CoreRelease(tag="v1.0.0-nredd.1", integrity={"pi-coding-agent.tgz": CORE_SHA256}),
         sources=[
             "npm:@nredd/pi-subagents@0.22.0-nredd.10",
-            PackageSource(source="npm:@nredd/pi-preset@1.0.0", extensions=["src/index.ts"]),
-            PackageSource(source="npm:@nredd/pi-todo@1.0.0", skills=[]),
+            PackageSource(source="npm:@nredd/pi-preset@1.0.0", extensions=["src/index.ts"])
+            if filtered
+            else "npm:@nredd/pi-preset@1.0.0",
+            PackageSource(source="npm:@nredd/pi-todo@1.0.0", skills=[])
+            if filtered
+            else "npm:@nredd/pi-todo@1.0.0",
             "git:github.com/example/other@v1.0.0",
         ],
-        settings={"quietStartup": "header"},
+        settings={"quietStartup": quiet_startup},
         disabled_extensions={},
     )
     owned = [

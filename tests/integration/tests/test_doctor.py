@@ -48,6 +48,65 @@ def install_router(agent_dir: Path) -> None:
     )
 
 
+def test_stack_shape_snapshot_contract(tmp_path: Path) -> None:
+    """Filtered snapshot declarations and the preset agent allowlist are enforced."""
+    agent, pin, _schema, env = _strict_agent(tmp_path, filtered=True)
+    preset = {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]}
+    todo = {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []}
+    settings = {"packages": [preset, todo], "quietStartup": "header"}
+    write_json(agent / "settings.json", settings)
+    write_json(agent / "subagents.json", {"packageAgents": ["pi-preset"]})
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
+    for packages in ([todo], [preset, preset, todo], [{**preset, "extensions": []}, todo]):
+        write_json(agent / "settings.json", {"packages": packages})
+        assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
+    write_json(agent / "settings.json", settings)
+    for value in (
+        False,
+        [],
+        ["pi-preset", "pi-preset"],
+        ["@nredd/pi-preset"],
+        ["PI-PRESET"],
+        ["npm:@nredd/pi-preset@1.0.0"],
+        "pi-preset",
+    ):
+        write_json(agent / "subagents.json", {"packageAgents": value})
+        assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
+    for value in (True, ["other"], ["pi-preset", "other"], [{}]):
+        write_json(agent / "subagents.json", {"packageAgents": value})
+        assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
+    assert _statuses(run_doctor(agent))["stack-shape"] == "skip"
+    write_json(agent / "subagents.json", {"packageAgents": ["pi-preset"]})
+    manifest = write_json(
+        agent / "enterprise.local.json", {"version": 1, "subagents": {"packageAgents": True}}
+    )
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env, overlay_path=manifest))["stack-shape"] == "fail"
+    write_json(manifest, {"version": 1, "subagents": {"packageAgents": False}})
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env, overlay_path=manifest))["stack-shape"] == "pass"
+
+
+def test_stack_shape_unfiltered_and_failures(tmp_path: Path) -> None:
+    """Unfiltered stacks allow agents; malformed declarations and policy fail closed."""
+    agent, pin, _schema, env = _strict_agent(tmp_path)
+    write_json(agent / "subagents.json", {"packageAgents": True})
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "pass"
+    write_json(agent / "settings.json", {"packages": "bad"})
+    assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
+    assert _statuses(run_doctor(agent))["retired-sources"] == "fail"
+
+
+@pytest.mark.parametrize(
+    "source", [*stack_cli.RETIRED_SOURCE_IDENTITIES, "npm:@vanillagreen/pi-tool-renderer"]
+)
+def test_retired_sources_fail(source: str) -> None:
+    """Each retired source is rejected in both string and object declarations."""
+    for entry in (source + "@1.0.0", {"source": source}):
+        assert doctor.check_retired_sources({"packages": [entry]}).status == "fail"
+    assert doctor.check_retired_sources({"packages": [123, "npm:other@1.0.0"]}).status == "pass"
+
+
 def test_tier_runtime_is_skipped_without_tier_bindings(tmp_path: Path) -> None:
     """A strict run does not require a runtime when no agent model uses a tier."""
     write_json(tmp_path / "settings.json", {"packages": []})
@@ -703,7 +762,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert "FAIL  settings:" in capsys.readouterr().out
 
     # Valid settings + cached pin + schema -> exit code 0 in both text and JSON modes.
-    raw, pin = make_snapshot_bytes()
+    raw, pin = make_snapshot_bytes(filtered=False)
     pin_path = write_pin(tmp_path / "pin.json", pin)
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
@@ -729,6 +788,8 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     report = json.loads(capsys.readouterr().out)
     assert report["ok"] is True
     assert {item["name"]: item["status"] for item in report["checks"]} == {
+        "stack-shape": "pass",
+        "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
         "owned-integrity": "pass",
@@ -764,9 +825,9 @@ def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
     assert check_model_tiers(tmp_path, settings, present).status == "warn"
 
 
-def _strict_agent(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, str]]:
+def _strict_agent(tmp_path: Path, *, filtered: bool = False) -> tuple[Path, Path, Path, dict[str, str]]:
     """Build an agent dir where every required check verifies items: (agent, pin, schema, env)."""
-    raw, pin = make_snapshot_bytes()
+    raw, pin = make_snapshot_bytes(filtered=filtered, quiet_startup=True)
     pin_path = write_pin(tmp_path / "pin.json", pin)
     cache = tmp_path / "cache"
     cache.mkdir()
@@ -1055,6 +1116,8 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
     agent, pin_path, schema, env = _strict_agent(tmp_path)
     results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
     assert _statuses(results) == {
+        "stack-shape": "pass",
+        "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
         "owned-integrity": "pass",

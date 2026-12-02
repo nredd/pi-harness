@@ -58,11 +58,17 @@ GIT_SCHEME = "git:"
 OWNED_NPM_PREFIX = f"{NPM_SCHEME}{OWNED_NPM_SCOPE}"
 UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 _RETIRED_GIT_PREFIX = f"{GIT_SCHEME}github.com/{OWNED_MARKER}/"
-RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
+RETIRED_SOURCE_IDENTITIES: dict[str, str | None] = {
+    # npm migration: issue/PR unknown (commit 2778013e).
     f"{_RETIRED_GIT_PREFIX}pi-subagents": f"{OWNED_NPM_PREFIX}pi-subagents",
+    # npm migration: issue/PR unknown (commit 2778013e).
     f"{_RETIRED_GIT_PREFIX}pi-plan-mode": f"{OWNED_NPM_PREFIX}pi-plan-mode",
+    # npm migration: issue/PR unknown (commit 2778013e).
     f"{_RETIRED_GIT_PREFIX}rpiv-todo": f"{OWNED_NPM_PREFIX}pi-todo",
+    # npm migration: issue/PR unknown (commit 2778013e).
     f"{_RETIRED_GIT_PREFIX}pi-computer-use": f"{OWNED_NPM_PREFIX}pi-computer-use",
+    # Core rendering replaced this renderer: issue/PR unknown (dotfiles commit 13137371).
+    "npm:@vanillagreen/pi-tool-renderer": None,
 }
 
 
