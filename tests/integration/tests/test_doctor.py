@@ -1097,7 +1097,8 @@ def test_dev_bundle_metadata_fifo_fails_without_blocking(tmp_path: Path, member:
     os.mkfifo(root / member)
     script = (
         "from pi_release.doctor import check_owned_integrity; import pathlib,sys; "
-        "p=pathlib.Path(sys.argv[1]); print(check_owned_integrity(p, {'packages':[sys.argv[2]]}, None, dev_bundle=True).status)"
+        "p=pathlib.Path(sys.argv[1]); "
+        "print(check_owned_integrity(p, {'packages':[sys.argv[2]]}, None, dev_bundle=True).status)"
     )
     result = subprocess.run(
         [sys.executable, "-c", script, str(tmp_path), str(package)],
