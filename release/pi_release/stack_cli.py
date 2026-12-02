@@ -16,6 +16,9 @@ import contextlib
 import hashlib
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 from collections.abc import Callable
@@ -37,7 +40,7 @@ from pi_release.promotion import (
     load_promoted_snapshot,
     snapshot_url,
 )
-from pi_release.release import FetchError, fetch_bytes, verify_public_attestation
+from pi_release.release import FetchError, child_environment, fetch_bytes, verify_public_attestation
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 
 if TYPE_CHECKING:
@@ -580,6 +583,86 @@ def repin_packages(packages: object, pins: Mapping[str, str]) -> object:
     return result
 
 
+def audit_prefix(agent_dir: Path, env: Mapping[str, str]) -> int:
+    """Audit the installed lock without changing the prefix or printing registry diagnostics.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory containing the npm prefix.
+        env (Mapping[str, str]): process environment filtered for the npm child.
+
+    Returns:
+        int: `0` when clean, `1` for moderate or higher findings, `3` when unavailable.
+    """
+    prefix = agent_dir / "npm"
+    if not (prefix / "package-lock.json").is_file():
+        sys.stderr.write("pi-stack: audit unavailable (missing lockfile)\n")
+        return 3
+    npm = shutil.which("npm", path=env.get("PATH", os.defpath))
+    if npm is None:
+        sys.stderr.write("pi-stack: audit unavailable (npm not found)\n")
+        return 3
+    try:
+        with tempfile.TemporaryDirectory(prefix="pi-stack-audit-") as scratch:
+            root = Path(scratch)
+            child_env = child_environment(
+                env,
+                overrides={
+                    "npm_config_userconfig": str(root / "user.npmrc"),
+                    "npm_config_globalconfig": str(root / "global.npmrc"),
+                    "npm_config_cache": str(root / "cache"),
+                    "npm_config_ignore_scripts": "true",
+                },
+            )
+            result = subprocess.run(
+                [
+                    str(Path(npm).absolute()),
+                    "audit",
+                    "--json",
+                    "--audit-level=moderate",
+                    "--prefix",
+                    str(prefix),
+                ],
+                cwd=root,
+                env=child_env,
+                capture_output=True,
+                text=True,
+                timeout=120,
+                check=False,
+            )
+        data = json.loads(result.stdout)
+        counts = data["metadata"]["vulnerabilities"]
+        entries = data["vulnerabilities"]
+        severities = ("moderate", "high", "critical")
+        if not isinstance(entries, dict) or any(
+            type(counts[s]) is not int or counts[s] < 0 for s in severities
+        ):
+            raise ValueError
+        findings = [
+            (name, item["severity"]) for name, item in entries.items() if item["severity"] in severities
+        ]
+        if any(
+            not isinstance(name, str)
+            or re.fullmatch(r"(?:@[A-Za-z0-9._~-]+/)?[A-Za-z0-9._~-]+", name) is None
+            for name, _ in findings
+        ):
+            raise ValueError
+        total = sum(counts[s] for s in severities)
+        if result.returncode != (1 if total else 0) or len(findings) != total:
+            raise ValueError
+    except (OSError, subprocess.SubprocessError, UnicodeError, ValueError, KeyError, TypeError) as exc:
+        sys.stderr.write(f"pi-stack: audit unavailable ({type(exc).__name__})\n")
+        return 3
+    for name, severity in sorted(findings):
+        sys.stdout.write(f"{name}: {severity}\n")
+    sys.stdout.write(" ".join(f"{s}: {counts[s]}" for s in severities) + "\n")
+    return 1 if total else 0
+
+
+def _agent_dir(path: Path | None, env: Mapping[str, str]) -> Path:
+    """Resolve an explicit agent directory or the environment-dependent default."""
+    return path.resolve() if path is not None else enterprise_local.default_agent_dir(env)
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     """Run the `pi-stack` CLI.
 
@@ -588,8 +671,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors. Diagnostics never echo
-        fetched or parsed input values, and unexpected exceptions map to one fixed message.
+        int: `0` on success, `3` on cache miss for `show`/`repin`, `1` on other errors.
+        For `audit`, `1` means moderate or higher findings and `3` means the audit could not run.
+        Usage errors exit `2`. Diagnostics never echo fetched or parsed input values, and
+        unexpected exceptions map to one fixed message.
     """
     parser = argparse.ArgumentParser(
         prog="pi-stack",
@@ -612,15 +697,17 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     overlay_parser.add_argument("section", choices=("settings", "models", "subagents"))
     overlay_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
 
+    audit_parser = sub.add_parser("audit", help="Audit the installed npm prefix without modifying it")
+    audit_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
+
     args = parser.parse_args(argv)
     try:
+        if args.command == "audit":
+            values = os.environ if env is None else env
+            return audit_prefix(_agent_dir(args.agent_dir, values), values)
         if args.command == "overlay":
             values = os.environ if env is None else env
-            agent_dir = (
-                args.agent_dir.resolve()
-                if args.agent_dir is not None
-                else enterprise_local.default_agent_dir(values)
-            )
+            agent_dir = _agent_dir(args.agent_dir, values)
             try:
                 manifest = enterprise_local.load(agent_dir)
             except enterprise_local.EnterpriseLocalError as exc:
