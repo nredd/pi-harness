@@ -9,7 +9,7 @@ of this package.
 
 The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
 
-Typed pi tools for the workflows agents otherwise drive through raw Bash: git, ssh, Python
+Typed pi tools for the workflows agents otherwise drive through raw Bash: git, GitHub reads, ssh, Python
 (uv, ruff, ty, pytest) and Rust (cargo). Each tool spawns the real binary with an argv array,
 maps exit codes to named states, bounds output, and returns `structuredContent` alongside the
 compact text the model reads.
@@ -20,6 +20,7 @@ Tool groups land one per PR. Current state is in the table below.
 | --- | --- | --- |
 | core | `run`, `bound`, `withLock`, `withFileLock`, `toolResult` (shared, not model-visible) | done |
 | git | `git_status`, `git_diff`, `git_log`, `git_show`, `git_commit`, `git_worktree_list`, `git_worktree_add`, `git_worktree_remove`, `git_worktree_prune`, Bash guard | done |
+| gh | `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`, `gh_pr_checks`, `gh_run_view`, `gh_api` (all read-only) | done |
 | ssh | `ssh_exec`, `ssh_pull`, `ssh_push` | done |
 | py | `py_lint`, `py_format`, `py_typecheck`, `py_test`, `py_uv` | done |
 | cargo | `cargo_check`, `cargo_clippy`, `cargo_fmt`, `cargo_test`, `cargo_build`, `cargo_run`, `cargo_doc`, `cargo_bench`, `cargo_add` | done |
@@ -180,6 +181,50 @@ States: `branch checked out elsewhere`, `branch exists`, `path exists`, `path un
 `dirty worktree`, `locked worktree`, `main worktree`, `lock-timeout`, `lock-failed`, `head-unreadable`, plus the shared `not a git repository`, `unknown revision`.
 The Bash guard does not steer raw `git worktree ...`; it only blocks hook-skipping and force
 pushes, as for every other git command.
+
+## gh
+
+Eight read-only GitHub tools over the user's own `gh`, annotated `readOnlyHint: true` (and
+`openWorldHint: true`: they reach the network) so Plan mode admits them. They are in the preset's read-only
+agents; see the [preset README](../preset/README.md#github-reads-for-read-only-agents) for who gets which.
+
+- `gh_issue_view {number, comments?}`, `gh_pr_view {number, comments?, reviews?, files?}`: one `--json` object.
+  `gh` answers `--json` with a single GraphQL query, so these spare the shared REST core limit
+- `gh_issue_list`, `gh_pr_list {state?, label?, author?, search?, base?, limit? <= 100}`: `--json` lists
+- `gh_pr_diff {number, files_only?}`: the unified diff, or only the changed file names
+- `gh_pr_checks {number}`: the check JSON, read once. Pending checks (exit 8) and failing checks (exit 1 with the check JSON on stdout and no recognised error on stderr) are results. Any other exit 1 (404, 403/429, auth, network, "no checks reported") is a failure with its named state. Never poll
+- `gh_run_view {run_id, job?, log_failed?}`: run JSON with jobs, or the failed-step log. Never poll
+- `gh_api {path, method?}`: one GET of a REST path such as `repos/OWNER/REPO/pulls/1/comments?per_page=50`; an unexpected `repo` field is ignored
+
+Every tool takes `cwd`, `timeout_s` (default 60, max 300) and, except `gh_api`, `repo` (`OWNER/REPO`,
+default: the repo of `cwd`).
+
+No mutation path, by construction:
+
+- No tool accepts a subcommand or raw argv. Each builds argv from a fixed read subcommand, and the single
+  `gh()` runner re-checks the final argv against an allowlist (`issue|pr view|list`, `pr diff|checks`,
+  `run view`, and `api --method GET -- <path>`) and a flag allowlist before spawning. `pr merge`,
+  `issue close`, `run rerun`, `--web`, `-f`/`--input` and every other command or flag are refused without running `gh`
+- `gh_api` accepts `method` only to refuse it: anything but `GET` (POST, PATCH, PUT, DELETE) is an error.
+  The path is validated: no host or scheme, no `..` or `//`, no leading `-`, no placeholders, no `graphql`
+  (it is POST only). Free-text filters (`label`, `search`, `author`, `base`) travel as `--flag=value`, so a
+  value that looks like a flag stays inert
+- `gh` is spawned with `GH_PROMPT_DISABLED`, `NO_COLOR`, `GH_PAGER=cat` and `GH_DEBUG`/`DEBUG` unset (debug logging
+  would echo request headers). The token stays with `gh`; GitHub token shapes (`ghp_`, `github_pat_`, ...), `Bearer`
+  values and the literal `GH_TOKEN`/`GITHUB_TOKEN` are blanked from output, the spill file and errors
+
+Output is capped like every other tool (50 KiB / 2000 lines; the rest spills to a temp file). `structuredContent`
+is `{ output, truncated, fullOutputPath? }`, the same bounded text, not the unbounded stream.
+
+Failures are fixed text: `<tool>: not found | not authenticated | forbidden | rate limited | gh not installed | failed (exit N)`,
+plus an excerpt of stderr that is capped at 200 characters, control-escaped and token-redacted, never raw bytes.
+`gh not installed` means an ENOENT that names the `gh` binary with a working directory that exists; a missing
+`cwd` or an EACCES is `<tool>: could not start: <escaped spawn error>`. Nothing retries. On `rate limited` the tool asks
+`gh api rate_limit` once (that endpoint does not count against the limit) and appends the `core`/`graphql` reset
+time and `remaining/limit`; wait for it. On `forbidden` (a 403 can be permissions, SAML or scope) it asks the same
+once but appends the note only when a resource shows `remaining` 0. The hint costs one extra `gh` call, only on
+those two states. SDK callers can inject the binary with
+`createDevTools({ gh: { ghBin } })`.
 
 ## ssh
 

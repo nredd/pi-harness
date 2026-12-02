@@ -315,7 +315,28 @@ class Harness:
         self.fetched: list[Mapping[str, str] | None] = []
         self.env = {"PATH": str(self.home / ".local" / "bin")}
         monkeypatch.setattr(install.Path, "home", classmethod(lambda cls: self.home))
-        monkeypatch.setattr(install, "preflight", lambda system, machine: {"node": "node"})
+        real_preflight = install.preflight
+
+        def preflight(
+            system: str, machine: str, which: Callable[[str], str | None] = shutil.which, **kwargs: Any
+        ) -> dict[str, str]:
+            """Run the real admission with fake `gh`/`node`/`npm`, but the caller's real `pi` lookup.
+
+            Parameters:
+                system (str): modeled system.
+                machine (str): modeled machine.
+                which (Callable[[str], str | None]): the run's tool lookup.
+                **kwargs (Any): `packages_only`.
+
+            Returns:
+                dict[str, str]: fake `node` plus the looked-up `pi` when required.
+            """
+            tools = real_preflight(
+                system, machine, lambda name: which(name) if name == "pi" else name, wsl=False, **kwargs
+            )
+            return tools | {"node": "node"}
+
+        monkeypatch.setattr(install, "preflight", preflight)
         monkeypatch.setattr(install, "verify_snapshot", lambda sha, workdir, **kwargs: self.snapshot)
         monkeypatch.setattr(
             install, "verify_release", lambda snapshot, node, workdir, **kwargs: self.verified
@@ -447,17 +468,26 @@ class Harness:
         binary.chmod(0o755)
         return binary
 
-    def run(self, *, yes: bool = False, ask: Callable[[str], str] | None = None) -> ExitCode:
+    def run(
+        self,
+        *,
+        yes: bool = False,
+        ask: Callable[[str], str] | None = None,
+        packages_only: bool = False,
+        plan_only: bool = False,
+    ) -> ExitCode:
         """Run the installer for the real snapshot.
 
         Parameters:
             yes (bool): `--yes`.
             ask (Callable[[str], str] | None): prompt, `None` for a non-interactive run.
+            packages_only (bool): `--packages-only`.
+            plan_only (bool): `--plan`.
 
         Returns:
             ExitCode: the outcome.
         """
-        return install.run(Options(SHA, yes, False, None), self.env, ask)
+        return install.run(Options(SHA, yes, plan_only, None, packages_only), self.env, ask)
 
     def calls(self) -> list[list[Any]]:
         """Return every recorded `pi install`.
@@ -1824,7 +1854,20 @@ def test_github_tokens_reach_no_child_but_gh(
         captured.append((argv, kwargs["env"]))
         return "v22.19.0\n"
 
+    def run(argv: list[str], **kwargs: Any) -> SimpleNamespace:
+        """Record one `pi --version` launch.
+
+        Parameters:
+            argv (list[str]): command.
+            **kwargs (Any): subprocess options.
+
+        Returns:
+            SimpleNamespace: a completed process answering `--version`.
+        """
+        return SimpleNamespace(stdout=record(argv, **kwargs))
+
     monkeypatch.setattr(install.subprocess, "check_output", record)
+    monkeypatch.setattr(install.subprocess, "run", run)
     assert install.node_version("/usr/bin/node") == (22, 19, 0)
     assert install.post_check(harness.layout) == "v22.19.0"
     assert len(captured) == 2
@@ -3177,7 +3220,7 @@ def test_lock_keeps_bytes_and_excludes_contenders(tmp_path: Path, monkeypatch: p
 def test_rerun_manifest_read_race_is_bounded(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, race: str
 ) -> None:
-    """Reject a static FIFO, and a swap after lookup, on the real packages_ready rerun path."""
+    """Reject a static FIFO, and a swap after lookup, on the real `state_ready` rerun path."""
     harness = Harness(tmp_path, monkeypatch)
     assert harness.run() == ExitCode.OK
     script = dedent(
@@ -3211,7 +3254,9 @@ def test_rerun_manifest_read_race_is_bounded(
             path = original(sources[0], layout.agent_dir) / "package.json"
             path.unlink()
             os.mkfifo(path)
-        assert not install.packages_ready(layout, install.Verified(snapshot, sources, {}))
+        verified = install.Verified(snapshot, sources, {})
+        state = install.read_marker(layout.state)
+        assert not install.state_ready(state, layout, verified, packages_only=False)
         """
     )
     subprocess.run(
@@ -3741,7 +3786,9 @@ def test_malformed_live_manifest_plans_repair_without_mutation(
     manifest = harness.layout.agent_dir / "npm" / "node_modules" / "pi-memory" / "package.json"
     manifest.write_text(MALFORMED_MANIFESTS[case])
     before = tree(harness.home)
-    assert not install.packages_ready(harness.layout, harness.verified)
+    assert not install.state_ready(
+        install.read_marker(harness.layout.state), harness.layout, harness.verified, packages_only=False
+    )
     assert plan_install(harness.layout, harness.verified).install_packages
     with pytest.raises(ConsentError):
         harness.run()
@@ -3765,7 +3812,9 @@ def test_malformed_lock_entry_plans_repair_without_mutation(
     with pytest.raises(InstallError, match="pi-todo") as raised:
         install.verify_owned_integrity(harness.snapshot, harness.layout.agent_dir)
     assert "`packages`" in str(raised.value)
-    assert not install.packages_ready(harness.layout, harness.verified)
+    assert not install.state_ready(
+        install.read_marker(harness.layout.state), harness.layout, harness.verified, packages_only=False
+    )
     with pytest.raises(ConsentError):
         harness.run()
     assert tree(harness.home) == before
@@ -7965,3 +8014,641 @@ def test_module_entry_point_runs_main(
         runpy.run_path(str(Path(install.__file__)), run_name="__main__")
     assert raised.value.code == 0
     assert "usage: pi-stack-install" in capsys.readouterr().out
+
+
+def fake_pi(directory: Path, monkeypatch: pytest.MonkeyPatch, version: str | None = "1.3.0") -> Path:
+    """Put a caller-owned `pi` printing `version` first on `PATH`, or none at all.
+
+    Parameters:
+        directory (Path): directory to create.
+        monkeypatch (pytest.MonkeyPatch): module patcher.
+        version (str | None): printed by `--version`; `None` leaves `pi` off `PATH`.
+
+    Returns:
+        Path: the directory.
+    """
+    directory.mkdir(parents=True, exist_ok=True)
+    if version is not None:
+        binary = directory / "pi"
+        binary.write_text(f"#!/bin/sh\necho {version}\n")
+        binary.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+    return directory
+
+
+def test_packages_only_plan_has_no_core_link_settings_or_subagents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The plan touches package trees and state only, and prints the declarations the caller writes."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    plan = plan_install(harness.layout, harness.verified, packages_only=True)
+    before = tree(harness.home)
+    text = "\n".join([*plan.creates, *plan.overwrites])
+    assert plan.install_packages
+    assert not plan.install_core
+    assert plan.link is None
+    assert plan.settings is None
+    assert plan.subagents is None
+    for forbidden in ("core", "settings.json", "subagents.json", str(harness.layout.link)):
+        assert forbidden not in text
+    assert "foreign files" in text
+    stack = harness.snapshot.stack
+    fake_pi(tmp_path / "bin", monkeypatch)
+    caplog.set_level("INFO")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    for declaration in package_declarations(stack, harness.verified.sources):
+        assert json.dumps(declaration) in caplog.text
+    assert "NOT touched" in caplog.text
+    for source in stack.disabled_extensions:
+        assert f"note: `{source}` is declared with `extensions: []` (installed, never loaded)" in caplog.text
+    assert "install your own extra packages AFTER this installer" in caplog.text
+    assert tree(harness.home) == before
+
+
+def test_packages_only_run_leaves_core_link_and_settings_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Settings bytes and mtimes survive; trees come from the stack; the state records the mode."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    layout = harness.layout
+    guarded = (layout.agent_dir / "settings.json", layout.agent_dir / "subagents.json", layout.link)
+    before = {path: (path.read_bytes(), path.lstat().st_mtime_ns) for path in guarded}
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert {path: (path.read_bytes(), path.lstat().st_mtime_ns) for path in guarded} == before
+    assert not (layout.root / "core").exists()
+    assert not (layout.agent_dir / "npm" / "node_modules" / "mine").exists()
+    assert (layout.agent_dir / "npm" / "node_modules" / "pi-memory" / "package.json").is_file()
+    state = json.loads(layout.state.read_text())
+    assert state["mode"] == "packages-only"
+    assert "core" not in state
+    assert "link" not in state
+    assert not layout.journal.exists()
+    calls = len(harness.calls())
+    assert harness.run(packages_only=True) == ExitCode.OK
+    assert len(harness.calls()) == calls
+
+
+def test_packages_only_never_reads_settings_or_subagents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A corrupt `settings.json` is the caller's business in this mode."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    (harness.layout.agent_dir / "settings.json").write_text("{not json")
+    (harness.layout.agent_dir / "subagents.json").write_text("[")
+    fake_pi(tmp_path / "bin", monkeypatch)
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert (harness.layout.agent_dir / "settings.json").read_text() == "{not json"
+
+
+@pytest.mark.parametrize("version", ["1.2.9", "1.3.0-nredd.7", None])
+def test_packages_only_refuses_incompatible_or_missing_pi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str | None
+) -> None:
+    """A `pi` that is absent or not the stack core's base version refuses before anything changes."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    # Drop any real `pi` so the "missing" case is deterministic.
+    clean = tmp_path / "clean-path"
+    clean.mkdir()
+    monkeypatch.setenv("PATH", str(clean))
+    fake_pi(tmp_path / "bin", monkeypatch, version)
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match="pi"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+    monkeypatch.setenv("HOME", str(harness.home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    assert install.main([SHA, "--packages-only", "--yes"]) == ExitCode.UNSUPPORTED
+
+
+def test_packages_only_retires_by_construction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A source dropped between two snapshots, a stale git checkout and foreign files move to the backup."""
+    harness = Harness(tmp_path, monkeypatch)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    layout, first = harness.layout, harness.snapshot
+    owned = {item.package.rsplit("@", 1)[0] for item in first.gates.owned_packages}
+    dropped_source = next(
+        source
+        for source in harness.verified.sources
+        if source.removeprefix("npm:").rsplit("@", 1)[0] not in owned
+        and source not in first.stack.disabled_extensions
+    )
+    dropped = (
+        layout.agent_dir / "npm" / "node_modules" / dropped_source.removeprefix("npm:").rsplit("@", 1)[0]
+    )
+    assert dropped.is_dir()
+    sources = [
+        item
+        for item in zip(first.stack.sources, harness.verified.sources, strict=True)
+        if item[1] != dropped_source
+    ]
+    assert len(sources) == len(harness.verified.sources) - 1
+    second = first.model_copy(
+        update={
+            "stack": first.stack.model_copy(update={"sources": [package for package, _ in sources]}),
+            "stack_sha256": "1" * 64,
+        }
+    )
+    harness.snapshot = second
+    harness.verified = Verified(second, [source for _, source in sources], {})
+    (layout.agent_dir / "npm" / ".npmrc").write_text("foreign=1\n")
+    stale = layout.agent_dir / "git" / "github.com" / "me" / "stale"
+    stale.mkdir(parents=True)
+    (stale / "index.ts").write_text("stale")
+    with pytest.raises(ConsentError):
+        harness.run(packages_only=True)
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not dropped.exists()
+    assert not (layout.agent_dir / "npm" / ".npmrc").exists()
+    assert not (layout.agent_dir / "git").exists()
+    backups = layout.root / "backups"
+    (kept_stale,) = backups.glob("*/git/github.com/me/stale/index.ts")
+    assert kept_stale.read_text() == "stale"
+    assert list(
+        backups.glob(f"*/npm/node_modules/{dropped.relative_to(layout.agent_dir / 'npm' / 'node_modules')}")
+    )
+    assert list(backups.glob("*/npm/.npmrc"))
+
+
+@pytest.mark.parametrize("first", ["full", "packages-only"])
+def test_mode_switch_is_an_overwrite_needing_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first: str
+) -> None:
+    """Moving between modes on the same stack plans an `OVERWRITE` and refuses without consent."""
+    harness = Harness(tmp_path, monkeypatch)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    layout = harness.layout
+    if first == "full":
+        assert harness.run() == ExitCode.OK
+        plan = plan_install(layout, harness.verified, packages_only=True)
+        assert any("switch install mode 'full' -> 'packages-only'" in line for line in plan.overwrites)
+        with pytest.raises(ConsentError):
+            harness.run(packages_only=True)
+        assert "mode" not in json.loads(layout.state.read_text())
+        assert any("retire installer core" in line for line in plan.overwrites)
+        assert any("remove installer link" in line for line in plan.overwrites)
+        core = layout.core(harness.snapshot.stack.core.tag)
+        assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+        assert json.loads(layout.state.read_text())["mode"] == "packages-only"
+        assert not layout.link.exists()
+        assert not layout.link.is_symlink()
+        assert not core.exists()
+        assert list((layout.root / "backups").glob(f"*/core-{core.name}/bin/pi"))
+        assert list((layout.root / "backups").glob("*/bin-pi"))
+    else:
+        assert harness.run(packages_only=True) == ExitCode.OK
+        plan = plan_install(layout, harness.verified)
+        assert any("switch install mode 'packages-only' -> 'full'" in line for line in plan.overwrites)
+        with pytest.raises(ConsentError):
+            harness.run()
+        assert json.loads(layout.state.read_text())["mode"] == "packages-only"
+        assert harness.run(yes=True) == ExitCode.OK
+        assert "mode" not in json.loads(layout.state.read_text())
+        assert layout.link.is_symlink()
+
+
+def test_interrupted_packages_only_switch_recovers_with_yes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A kill after the trees moved restores the originals, then the rerun installs."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    layout = harness.layout
+    mine = layout.agent_dir / "npm" / "node_modules" / "mine" / "package.json"
+    original = mine.read_bytes()
+    plan = plan_install(layout, harness.verified, packages_only=True)
+    layout.root.mkdir(parents=True, exist_ok=True)
+    staged = install.stage(layout, harness.verified, plan, layout.root / "staging" / "x")
+
+    class Killed(BaseException):
+        """Stands in for SIGKILL."""
+
+    def kill(*args: object, **kwargs: object) -> None:
+        """Die when the state record would be written.
+
+        Parameters:
+            *args (object): ignored.
+            **kwargs (object): ignored.
+
+        Raises:
+            Killed: always.
+        """
+        raise Killed
+
+    with monkeypatch.context() as patch, AnchoredStore() as anchors:
+        patch.setattr(install, "replace_file", kill)
+        with pytest.raises(Killed):
+            switch(
+                layout,
+                harness.verified,
+                plan,
+                staged,
+                Journal(layout, layout.root / "backups" / "b", anchors=anchors, packages_only=True),
+            )
+    assert layout.journal.exists()
+    assert not (layout.root / "core").exists()
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert layout.journal.exists()
+    with pytest.raises(ConsentError):
+        harness.run(packages_only=True)
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not layout.journal.exists()
+    assert json.loads(layout.state.read_text())["mode"] == "packages-only"
+    assert not mine.exists()
+    kept = list((layout.root / "backups").glob("*/npm/node_modules/mine/package.json"))
+    assert [path.read_bytes() for path in kept] == [original]
+
+
+def test_packages_only_rejects_bin_dir(capsys: pytest.CaptureFixture[str]) -> None:
+    """No `pi` link is managed, so `--bin-dir` is a usage error (exit 2)."""
+    with pytest.raises(SystemExit) as raised:
+        install.parse([SHA, "--packages-only", "--bin-dir", "/tmp/x"])
+    assert raised.value.code == 2
+    assert "--bin-dir" in capsys.readouterr().err
+    assert install.parse([SHA, "--packages-only"]).packages_only is True
+    assert install.parse([SHA]).packages_only is False
+
+
+def test_packages_only_ignores_a_split_link_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the paths the mode writes must share a filesystem."""
+    harness = Harness(tmp_path, monkeypatch)
+    layout = harness.layout
+    real = install.device
+
+    def device(path: Path) -> int:
+        """Put only the link directory on another device.
+
+        Parameters:
+            path (Path): queried path.
+
+        Returns:
+            int: modeled device.
+        """
+        return 99 if path == layout.bin_dir or path == layout.root / "core" else real(path)
+
+    monkeypatch.setattr(install, "device", device)
+    install.require_one_filesystem(layout, packages_only=True)
+    with pytest.raises(UnsupportedError, match="one filesystem"):
+        install.require_one_filesystem(layout)
+
+
+def test_core_base_version_requires_a_semver_tag() -> None:
+    """A tag without `major.minor.patch` cannot name a compatible `pi`."""
+    assert install.core_base_version("v1.3.0-nredd.13") == "1.3.0"
+    with pytest.raises(UnsupportedError, match="no base version"):
+        install.core_base_version("latest")
+
+
+def test_packages_only_refuses_a_pi_that_does_not_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A broken caller-owned `pi` is a refusal with nothing changed, not a traceback."""
+    harness = Harness(tmp_path, monkeypatch)
+    directory = fake_pi(tmp_path / "bin", monkeypatch)
+    (directory / "pi").write_text("#!/bin/sh\nexit 3\n")
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match=r"`pi --version` failed.*Caller-owned"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+
+
+def test_preflight_reports_a_missing_pi_with_the_other_problems() -> None:
+    """`--packages-only` folds `pi` into the one all-at-once prerequisite report."""
+    with pytest.raises(UnsupportedError) as raised:
+        preflight(
+            "Linux",
+            "x86_64",
+            lambda name: "/bin/" + name if name == "node" else None,
+            wsl=False,
+            packages_only=True,
+        )
+    message = str(raised.value)
+    assert "`pi` not found on PATH" in message
+    assert "`gh` not found on PATH" in message
+    assert "`pi` not found" not in str(
+        _prerequisite_error(lambda name: None if name == "gh" else "/bin/" + name)
+    )
+
+
+def _prerequisite_error(which: Callable[[str], str | None]) -> UnsupportedError:
+    """Return the full-mode prerequisite refusal for a lookup.
+
+    Parameters:
+        which (Callable[[str], str | None]): executable lookup.
+
+    Returns:
+        UnsupportedError: the raised refusal.
+    """
+    with pytest.raises(UnsupportedError) as raised:
+        preflight("Linux", "x86_64", which, wsl=False)
+    return raised.value
+
+
+def test_leftover_installer_link_never_stands_in_for_the_callers_pi(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A full install's `pi` link is skipped on `PATH`, with `shutil.which` semantics for the rest."""
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    layout = harness.layout
+    owner = fake_pi(tmp_path / "owner", monkeypatch, "1.2.9")
+    find = install.which_skipping_installer_link
+    monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}{os.environ['PATH']}")
+    assert find(layout, "pi") == str(owner / "pi")
+    assert find(layout, "sh") == shutil.which("sh")
+    # An empty entry is the working directory, even when it is the last entry left.
+    cwd = tmp_path / "cwd"
+    fake_pi(cwd, monkeypatch, "1.2.9")
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}")
+    assert Path(find(layout, "pi") or "").absolute() == cwd / "pi"
+    monkeypatch.setenv("PATH", str(layout.bin_dir))
+    assert find(layout, "pi") is None
+    monkeypatch.setenv("PATH", "")
+    assert find(layout, "pi") is None
+    monkeypatch.delenv("PATH")
+    assert find(layout, "definitely-not-a-tool") is None
+    monkeypatch.setenv("PATH", f"{layout.bin_dir}{os.pathsep}{owner}")
+    # The caller's core is stale (1.2.9), so the switch refuses and the installer's link stays.
+    with pytest.raises(UnsupportedError, match=r"reports '1\.2\.9'"):
+        harness.run(packages_only=True, yes=True)
+    assert layout.link.is_symlink()
+
+
+def test_retire_ignores_state_that_names_no_installer_core(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only a recorded `core/<tag>` the installer made and a link pointing at it are ever retired."""
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    layout = harness.layout
+    state = json.loads(layout.state.read_text())
+    state["core"] = str(tmp_path / "elsewhere")
+    layout.state.write_text(json.dumps(state))
+    plan = plan_install(layout, harness.verified, packages_only=True)
+    assert plan.retire_core is None
+    assert not plan.retire_link_target
+    state["core"] = str(layout.core(harness.snapshot.stack.core.tag))
+    layout.state.write_text(json.dumps(state))
+    layout.link.unlink()
+    layout.link.write_text("not ours\n")
+    shutil.rmtree(layout.core(harness.snapshot.stack.core.tag))
+    plan = plan_install(layout, harness.verified, packages_only=True)
+    assert plan.retire_core is None
+    assert not plan.retire_link_target
+    assert layout.link.read_text() == "not ours\n"
+
+
+def test_retire_path_tolerates_a_path_that_vanished(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A retirement of an already absent path journals intended absence and backs nothing up."""
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    layout = harness.layout
+    core = layout.core(harness.snapshot.stack.core.tag)
+    shutil.rmtree(core)
+    with AnchoredStore() as anchors:
+        journal = Journal(layout, layout.root / "backups" / "b", anchors=anchors, packages_only=True)
+        with journal.open_backups():
+            install.retire_path(journal, core, f"core-{core.name}")
+        assert [step["target"] for step in journal.steps] == [str(core)]
+        assert journal.steps[0]["backup"] is None
+
+
+def full_then_plan_packages_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> tuple[Harness, install.Plan]:
+    """Make a full install, put a matching caller `pi` on `PATH`, and plan the switch.
+
+    Parameters:
+        tmp_path (Path): private directory.
+        monkeypatch (pytest.MonkeyPatch): module patcher.
+
+    Returns:
+        tuple[Harness, install.Plan]: the harness and the packages-only plan.
+    """
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    fake_pi(tmp_path / "bin", monkeypatch)
+    return harness, plan_install(harness.layout, harness.verified, packages_only=True)
+
+
+def test_plan_says_core_and_link_are_retired_not_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """After a full install, `--plan` names the retirement and only claims the settings files untouched."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    caplog.set_level("INFO")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "OVERWRITE retire installer core" in caplog.text
+    assert "OVERWRITE remove installer link" in caplog.text
+    assert (
+        "RETIRED this run: the installer's core prefix and its `pi` link (see OVERWRITE above); "
+        "only 'settings.json' and 'subagents.json' are NOT touched"
+    ) in caplog.text
+    assert "core and the `pi` link are NOT touched" not in caplog.text
+    caplog.clear()
+    layout = harness.layout
+    shutil.rmtree(layout.core(harness.snapshot.stack.core.tag))
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "RETIRED this run: its `pi` link (see OVERWRITE above)" in caplog.text
+    caplog.clear()
+    layout.link.unlink()
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    assert "core and the `pi` link are NOT touched, and 'settings.json'" in caplog.text
+
+
+@pytest.mark.parametrize("changed", ["link", "core", "directory", "missing", "reused_inode"])
+def test_retire_rechecks_what_is_still_ours_before_the_switch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
+) -> None:
+    """A link or core the caller replaced during staging is never backed up or removed."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    layout = harness.layout
+    core = layout.core(harness.snapshot.stack.core.tag)
+    real_stage = install.stage
+
+    def stage_then_change(*args: Any, **kwargs: Any) -> Path | None:
+        """Stage, then replace the planned retirement behind the installer's back.
+
+        Parameters:
+            *args (Any): `install.stage` arguments.
+            **kwargs (Any): `install.stage` keyword arguments.
+
+        Returns:
+            Path | None: the staged agent tree.
+        """
+        staged = real_stage(*args, **kwargs)
+        if changed == "link":
+            layout.link.unlink()
+            layout.link.write_text("caller file\n")
+        else:
+            shutil.rmtree(core)
+            if changed in {"directory", "reused_inode"}:
+                core.mkdir()
+                (core / "caller").write_text("caller file\n")
+            elif changed == "core":
+                core.write_text("caller file\n")
+        return staged
+
+    monkeypatch.setattr(install, "stage", stage_then_change)
+    if changed == "reused_inode":
+        identity = install.retirement_identity(core)
+        monkeypatch.setattr(install, "retirement_identity", lambda path: identity)
+    before = json.loads(layout.state.read_text())
+    with pytest.raises(InstallError, match="changed since planning"):
+        harness.run(packages_only=True, yes=True)
+    if changed == "missing":
+        assert not core.exists()
+    else:
+        caller = (
+            layout.link
+            if changed == "link"
+            else core / "caller"
+            if changed in {"directory", "reused_inode"}
+            else core
+        )
+        assert caller.read_text() == "caller file\n"
+    assert json.loads(layout.state.read_text()) == before
+    assert not layout.journal.exists()
+
+
+@pytest.mark.parametrize("plan_only", [False, True])
+@pytest.mark.parametrize("failure", ["limit", "changed"])
+def test_retire_core_hash_failure_is_a_clean_refusal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    plan_only: bool,
+    failure: str,
+) -> None:
+    """An unhashable or concurrently changed core refuses cleanly before any switch."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    before = tree(harness.home)
+    if failure == "limit":
+        monkeypatch.setattr(
+            install, "RestoreHasher", functools.partial(install.RestoreHasher, remaining_entries=1)
+        )
+    else:
+
+        def changed(target: Path) -> str:
+            """Simulate an original changing while its digest is computed.
+
+            Parameters:
+                target (Path): original being hashed.
+
+            Raises:
+                OSError: the modeled concurrent change.
+            """
+            raise OSError(f"Original '{target}' changed while hashing")
+
+        monkeypatch.setattr(install, "hash_original", changed)
+    with pytest.raises(InstallError, match="nothing was changed"):
+        harness.run(packages_only=True, yes=True, plan_only=plan_only)
+    assert tree(harness.home) == before
+    monkeypatch.setenv("HOME", str(harness.home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
+    args = [SHA, "--packages-only", "--yes", *(["--plan"] if plan_only else [])]
+    assert install.main(args) == ExitCode.FAILED
+    assert "nothing was changed" in caplog.text
+    assert "Traceback" not in caplog.text
+    assert tree(harness.home) == before
+
+
+def test_retire_special_core_refuses_before_hashing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A FIFO in the core's place is a kind refusal, not a hash failure or blocking read."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    core = harness.layout.core(harness.snapshot.stack.core.tag)
+    shutil.rmtree(core)
+    os.mkfifo(core)
+    with pytest.raises(UnsupportedError, match="Move it aside yourself"):
+        harness.run(packages_only=True, yes=True)
+    assert stat.S_ISFIFO(core.lstat().st_mode)
+
+
+def test_retire_is_refused_up_front_across_filesystems(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The retire renames into `backups/`, so a split layout is exit 2 before anything changes."""
+    harness, _ = full_then_plan_packages_only(tmp_path, monkeypatch)
+    layout = harness.layout
+    real = install.device
+    monkeypatch.setattr(install, "device", lambda path: 99 if path == layout.bin_dir else real(path))
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match="one filesystem"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+    # With the link gone only the core is renamed, so the link directory's device is irrelevant.
+    layout.link.unlink()
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not layout.core(harness.snapshot.stack.core.tag).exists()
+
+
+def test_bin_dir_full_install_refuses_the_switch_until_its_link_is_removed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link recorded outside the default `--bin-dir` blocks the switch; removing it lets the core retire."""
+    harness = Harness(tmp_path, monkeypatch)
+    elsewhere = tmp_path / "elsewhere"
+    assert install.run(Options(SHA, True, False, elsewhere, False), harness.env, None) == ExitCode.OK
+    layout = harness.layout
+    core = layout.core(harness.snapshot.stack.core.tag)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    before = tree(harness.home), tree(elsewhere)
+    with pytest.raises(
+        UnsupportedError, match=r"Remove that link yourself.*nothing changed and nothing recorded"
+    ):
+        harness.run(packages_only=True, yes=True)
+    assert (tree(harness.home), tree(elsewhere)) == before
+    assert "mode" not in json.loads(layout.state.read_text())
+    (elsewhere / "pi").unlink()
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not core.exists()
+    assert not (elsewhere / "pi").is_symlink()
+    assert json.loads(layout.state.read_text())["mode"] == "packages-only"
+
+
+def test_pi_version_ignores_stderr_noise_and_names_failures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A runtime warning on stderr cannot change the version; a failing `pi` shows its stderr."""
+    harness = Harness(tmp_path, monkeypatch)
+    directory = fake_pi(tmp_path / "bin", monkeypatch)
+    pi = directory / "pi"
+    pi.write_text("#!/bin/sh\necho '(node:1) Warning: deprecated' >&2\necho 1.3.0\n")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    pi.write_text("#!/bin/sh\necho launcher banner\necho 1.3.0\n")
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    pi.write_text("#!/bin/sh\nexit 0\n")
+    with pytest.raises(UnsupportedError, match="reports ''"):
+        harness.run(packages_only=True, plan_only=True)
+    pi.write_text("#!/bin/sh\necho 'boom: cannot load' >&2\nexit 3\n")
+    with pytest.raises(UnsupportedError, match="boom: cannot load"):
+        harness.run(packages_only=True, plan_only=True)
+
+
+def test_packages_only_refuses_old_installer_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default link to an older installer core must not survive a successful switch."""
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    layout = harness.layout
+    old_core = layout.core(harness.snapshot.stack.core.tag)
+    state = json.loads(layout.state.read_text())
+    state["core"] = str(layout.core("v1.3.0-nredd.99"))
+    state["link"] = str(tmp_path / "other" / "pi")
+    layout.state.write_text(json.dumps(state))
+    fake_pi(tmp_path / "bin", monkeypatch)
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match="different core"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+    assert old_core.exists()

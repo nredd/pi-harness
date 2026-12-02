@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from pi_release import enterprise_local
 from pi_release.promotion import (
     GIT_SHA_LENGTH,
     SHA256_HEX_LENGTH,
@@ -601,9 +602,30 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     pin_parser.add_argument("--pin", type=Path, required=True, help="Path to stack pin JSON file")
     pin_parser.add_argument("source_sha", help="Exact 40-character lowercase promoted commit SHA")
 
+    overlay_parser = sub.add_parser("overlay", help="Print a validated enterprise manifest section")
+    overlay_parser.add_argument("section", choices=("settings", "models", "subagents"))
+    overlay_parser.add_argument("--agent-dir", type=Path, help="Pi agent directory")
+
     args = parser.parse_args(argv)
     try:
-        if args.command == "show":
+        if args.command == "overlay":
+            values = os.environ if env is None else env
+            agent_dir = (
+                args.agent_dir.resolve()
+                if args.agent_dir is not None
+                else enterprise_local.default_agent_dir(values)
+            )
+            try:
+                manifest = enterprise_local.load(agent_dir)
+            except enterprise_local.EnterpriseLocalError as exc:
+                raise StackCliError("invalid enterprise manifest") from exc
+            section = (
+                {}
+                if manifest is None
+                else manifest.model_dump(mode="json", exclude_unset=True).get(args.section, {})
+            )
+            sys.stdout.write(json.dumps(section) + "\n")
+        elif args.command == "show":
             sys.stdout.write(json.dumps(load_cached_stack(args.pin, env)) + "\n")
         elif args.command == "sync":
             status = sync_stack(args.pin, env)

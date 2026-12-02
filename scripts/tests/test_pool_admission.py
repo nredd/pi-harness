@@ -6,7 +6,6 @@ References:
 
 from __future__ import annotations
 
-import heapq
 import subprocess
 import sys
 from pathlib import Path
@@ -22,11 +21,6 @@ import runner_rescue
 
 REPO = "example/project"
 NOW = 1_800_000_000
-# Replay inputs: observed hosted median start delay, assumed hosted executors, and the bounds to hold.
-HOSTED_MEDIAN_START_S = 215
-HOSTED_EXECUTORS = 9
-MAX_WAIT_S = 3000
-MAX_TOTAL_WAIT_S = 80000
 
 
 def census(count: int) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, Any]]]]:
@@ -46,77 +40,25 @@ def census(count: int) -> tuple[list[dict[str, Any]], dict[int, list[dict[str, A
     return runs, jobs
 
 
-def test_nine_run_burst_uses_both_pools_without_reusing_free_five() -> None:
-    """Replay incident free=5, with timestamps normalized and one working account.
-
-    Hosted simulation has nine executors and the observed 215-second median start delay. The old
-    planner sent 54 cells to one working account; this policy must not queue any of them there.
-    """
-    runs, jobs = census(9)
-    capacity = runner_pools.pool_capacity({"pi-macos": f"{NOW - 30}:5"}, NOW, trusted=True)
-    cells = [
-        key
-        for key in runner_pools.CELL_SECONDS
-        if key[1] == "macos-14" and key not in runner_pools.HOSTED_ONLY_CELLS
-    ]
-    pooled: list[runner_pools.CellKey] = []
-    hosted: list[runner_pools.CellKey] = []
-    # Even progressively visible snapshots cannot let a later classifier spend the same slot.
-    for run in runs:
-        prefix = runs[: run["id"]]
-        admitted = runner_pools.admit_capacity(capacity, prefix, jobs, run["id"], REPO)
-        chosen = runner_pools.assign_cells(cells, admitted)
-        pooled.extend(chosen)
-        hosted.extend(key for key in cells if key not in chosen)
-    assert pooled == [("stack", "macos-14", "local")]
-    assert len(hosted) == 53
-    lanes = [HOSTED_MEDIAN_START_S] * HOSTED_EXECUTORS
-    waits = []
-    for key in hosted:
-        start = heapq.heappop(lanes)
-        waits.append(start)
-        heapq.heappush(lanes, start + runner_pools.CELL_SECONDS[key])
-    assert max(waits) <= MAX_WAIT_S
-    assert sum(waits) <= MAX_TOTAL_WAIT_S
-
-
 def test_admission_accounts_for_jobs_and_unmaterialized_older_runs() -> None:
     """Running/queued pool jobs reserve capacity, but hosted jobs and forks do not."""
     runs, jobs = census(3)
     jobs[1] = [{"name": "owned", "status": "queued", "labels": ["pi-linux"]}]
-    jobs[2] = [{"name": "owned", "status": "in_progress", "labels": ["xcode-27"]}]
-    assert runner_pools.admit_capacity({"pi-linux": 2, "pi-macos": 1}, runs, jobs, 3, REPO) == {
+    jobs[2] = [{"name": "owned", "status": "in_progress", "labels": ["ubuntu-24.04"]}]
+    assert runner_pools.admit_capacity({"pi-linux": 2}, runs, jobs, 3, REPO) == {
         "pi-linux": 1,
-        "pi-macos": 1,
     }
     assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 3, REPO) == {"pi-linux": 1}
     jobs[1] = [{"name": "classify changed paths", "status": "completed", "labels": []}]
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 3, REPO) == {"pi-macos": 0}
-    jobs[1] = [{"name": "owned shard (macos-14, ts)", "status": "queued", "labels": []}]
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 3, REPO) == {"pi-macos": 0}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 3, REPO) == {"pi-linux": 0}
+    jobs[1] = [{"name": "owned shard (ubuntu-24.04, ts)", "status": "queued", "labels": []}]
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 3, REPO) == {"pi-linux": 0}
     jobs[1] = []
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 3, REPO) == {"pi-macos": 0}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 3, REPO) == {"pi-linux": 0}
     runs[0]["head_repository"] = {"full_name": "fork/project"}
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 3, REPO) == {"pi-macos": 1}
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, {}, 3, REPO) == {}
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 10, REPO) == {}
-
-
-@pytest.mark.parametrize("build_labels", [None, [], ["pi-macos"], ["xcode-27"]])
-def test_native_helper_reserves_only_macos_even_with_windows_sibling(build_labels: list[str] | None) -> None:
-    """A materializing native build is not invisible just because Windows started first."""
-    runs, jobs = census(2)
-    runs[0]["workflow_file"] = runner_pools.NATIVE_HELPER_WORKFLOW
-    jobs[1] = [
-        {"name": "route native helper", "status": "completed", "labels": ["ubuntu-24.04"]},
-        {"name": "windows-helper", "status": "in_progress", "labels": ["windows-2025"]},
-    ]
-    if build_labels is not None:
-        jobs[1].append({"name": "build", "status": "queued", "labels": build_labels})
-    assert runner_pools.admit_capacity({"pi-macos": 1, "pi-linux": 2}, runs, jobs, 2, REPO) == {
-        "pi-macos": int(build_labels == ["xcode-27"]),
-        "pi-linux": 2,
-    }
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 3, REPO) == {"pi-linux": 1}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, {}, 3, REPO) == {}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 10, REPO) == {}
 
 
 def fake_api(
@@ -133,21 +75,14 @@ def fake_api(
         list[str]: Paths read, in order.
     """
     runs, jobs = census(1)
-    native_runs, native_jobs = census(2)
-    native_runs = native_runs[1:]
-    native_jobs = {2: [{"name": "route native helper", "status": "in_progress", "labels": []}]}
     calls: list[str] = []
 
     def read(path: str) -> dict[str, Any]:
         calls.append(path)
         if "/attempts/" in path:
             return {"total_count": 100 if full == "previous" else 1, "jobs": previous or []}
-        if "/runs/2/jobs?" in path:
-            return {"total_count": 100 if full == "native-jobs" else 1, "jobs": native_jobs[2]}
         if "/jobs?" in path:
             return {"total_count": 100 if full == "jobs" else 1, "jobs": jobs[1]}
-        if "/workflows/native-helper.yml/" in path:
-            return {"total_count": 100 if full == "native-runs" else 1, "workflow_runs": native_runs}
         return {"total_count": 100 if full == "runs" else 1, "workflow_runs": runs}
 
     monkeypatch.setattr(runner_pools, "gh_read", read)
@@ -155,38 +90,21 @@ def fake_api(
 
 
 def test_live_census_and_retry_do_not_return_to_a_previous_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A rescued run never returns to a pool that stranded an earlier attempt."""
+    """A rescued run never returns to a pool used in an earlier attempt."""
     calls = fake_api(monkeypatch)
-    assert runner_pools.live_capacity({"pi-macos": 1}, REPO, 1) == {"pi-macos": 1}
-    assert len(calls) == 12
-    assert sum("/workflows/native-helper.yml/" in path for path in calls) == 5
-    assert any("/runs/2/jobs?" in path for path in calls)
-    fake_api(monkeypatch, previous=[{"labels": ["pi-macos"]}])
-    assert runner_pools.live_capacity({"pi-linux": 1, "pi-macos": 1}, REPO, 1, 2) == {
-        "pi-linux": 1,
-        "pi-macos": 0,
-    }
-    fake_api(monkeypatch, previous=[{"labels": ["xcode-27"]}])
-    assert runner_pools.live_capacity({"pi-macos": 1}, REPO, 1, 2) == {"pi-macos": 1}
-    assert runner_pools.live_capacity({}, REPO, 1) == {}
-    assert runner_pools.live_capacity({"pi-macos": 0}, REPO, 1) == {}
-
-
-def test_native_census_is_skipped_without_macos_capacity(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only a macOS slot needs the native-helper workflow's runs."""
-    calls = fake_api(monkeypatch)
-    assert runner_pools.live_capacity({"pi-linux": 1, "pi-macos": 0}, REPO, 1) == {
-        "pi-linux": 1,
-        "pi-macos": 0,
-    }
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1) == {"pi-linux": 1}
+    assert len(calls) == 6
     assert not any("native-helper.yml" in path for path in calls)
+    fake_api(monkeypatch, previous=[{"labels": ["pi-linux"]}])
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1, 2) == {"pi-linux": 0}
+    assert runner_pools.live_capacity({}, REPO, 1) == {}
 
 
-@pytest.mark.parametrize("full", ["runs", "jobs", "previous", "native-runs", "native-jobs"])
+@pytest.mark.parametrize("full", ["runs", "jobs", "previous"])
 def test_incomplete_census_fails_closed(monkeypatch: pytest.MonkeyPatch, full: str) -> None:
     """Unseen jobs or runs could own every slot."""
     fake_api(monkeypatch, full=full)
-    assert runner_pools.live_capacity({"pi-macos": 1}, REPO, 1, 2) == {}
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1, 2) == {}
 
 
 @pytest.mark.parametrize(
@@ -207,10 +125,10 @@ def test_unavailable_census_overflows_hosted(monkeypatch: pytest.MonkeyPatch, er
         raise error
 
     monkeypatch.setattr(runner_pools, "gh_read", fail)
-    assert runner_pools.live_capacity({"pi-macos": 1}, REPO, 1) == {}
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1) == {}
 
 
-@pytest.mark.parametrize("after", [1, 11])
+@pytest.mark.parametrize("after", [1, 6])
 def test_census_deadline_preserves_time_for_classification(
     monkeypatch: pytest.MonkeyPatch, after: int
 ) -> None:
@@ -218,7 +136,7 @@ def test_census_deadline_preserves_time_for_classification(
     fake_api(monkeypatch)
     ticks = iter([0] * after + [31])
     monkeypatch.setattr(runner_pools.time, "monotonic", lambda: next(ticks))
-    assert runner_pools.live_capacity({"pi-macos": 1}, REPO, 1) == {}
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1) == {}
 
 
 def test_api_reader_is_get_only(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,7 +159,7 @@ def test_cli_admits_capacity_at_the_real_plan_boundary(
     """The actual classify CLI forwards its identity and uses admitted capacity."""
 
     def live(capacity: dict[str, int], repo: str, ident: int, attempt: int) -> dict[str, int]:
-        assert capacity == {"pi-macos": 1}
+        assert capacity == {"pi-linux": 2}
         assert (repo, ident, attempt) == (REPO, 42, 2)
         return {}
 
@@ -256,7 +174,7 @@ def test_cli_admits_capacity_at_the_real_plan_boundary(
                 "--github-output",
                 str(tmp_path / "output"),
                 "--pool-heartbeat",
-                f"pi-macos={NOW}:5",
+                f"pi-linux={NOW}:2",
                 "--pool-run-id",
                 "42",
                 "--pool-attempt",
@@ -272,8 +190,8 @@ def test_cli_admits_capacity_at_the_real_plan_boundary(
 REAL_QUEUED = {
     # Real API shape: a queued job reports started_at == created_at, runner_id 0 and no runner name.
     "status": "queued",
-    "labels": ["pi-macos"],
-    "name": "owned shard (macos-14, ts)",
+    "labels": ["pi-linux"],
+    "name": "owned shard (ubuntu-24.04, ts)",
     "created_at": "2027-01-15T07:00:00Z",
     "started_at": "2027-01-15T07:00:00Z",
     "runner_id": 0,
@@ -292,13 +210,13 @@ def test_a_real_queued_job_is_rescuable_and_a_runner_assignment_is_not() -> None
     """Queued jobs carry a `started_at`; only a runner assignment means the job started."""
     assert runner_rescue.job_is_stranded(REAL_QUEUED, {}, NOW)
     assert runner_rescue.stranded_runs([RUN], {1: [REAL_QUEUED]}, {}, NOW, REPO) == [1]
-    for started in ({"runner_id": 7}, {"runner_name": "pi-macos-1"}):
+    for started in ({"runner_id": 7}, {"runner_name": "pi-linux-1"}):
         job = REAL_QUEUED | started
         assert not runner_rescue.job_is_stranded(job, {}, NOW)
         assert runner_rescue.stranded_runs([RUN], {1: [job]}, {}, NOW, REPO) == []
 
 
-def hosted_cell(name: str = "owned shard (macos-14, ts)") -> dict[str, Any]:
+def hosted_cell(name: str = "owned shard (ubuntu-24.04, ts)") -> dict[str, Any]:
     """Build a real-shape hosted queued cell.
 
     Parameters:
@@ -307,51 +225,41 @@ def hosted_cell(name: str = "owned shard (macos-14, ts)") -> dict[str, Any]:
     Returns:
         dict[str, Any]: A queued hosted job overdue for takeover.
     """
-    return REAL_QUEUED | {"labels": ["xcode-27"], "name": name}
+    return REAL_QUEUED | {"labels": ["ubuntu-24.04"], "name": name}
 
 
 def test_a_newer_run_that_finished_classify_reserves_before_an_older_rerun() -> None:
     """Reserve by classify completion, not run id order."""
     runs, jobs = census(2)
     jobs[2] = [{"name": "classify changed paths", "status": "completed", "labels": []}]
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 1, REPO) == {"pi-macos": 0}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 1, REPO) == {"pi-linux": 0}
     jobs[2] = [{"name": "classify changed paths", "status": "in_progress", "labels": []}]
-    assert runner_pools.admit_capacity({"pi-macos": 1}, runs, jobs, 1, REPO) == {"pi-macos": 1}
+    assert runner_pools.admit_capacity({"pi-linux": 1}, runs, jobs, 1, REPO) == {"pi-linux": 1}
 
 
-def test_burst_over_both_pools_never_exceeds_either_capacity() -> None:
-    """Replay nine runs reading linux free=2 and macOS free=5: both pools used, neither oversubscribed.
-
-    A replay of progressively visible snapshots, not a feedback simulation: placed cells do not re-enter the
-    census, and Linux has one listed cell per run, so its bound is the slot count.
-    """
-    runs, jobs = census(9)
-    beats = {"pi-linux": f"{NOW - 30}:2", "pi-macos": f"{NOW - 30}:5"}
-    capacity = runner_pools.pool_capacity(beats, NOW, trusted=True)
-    cells = [key for key in runner_pools.CELL_SECONDS if key[1] in {"macos-14", "ubuntu-24.04"}]
-    per_pool = {"pi-linux": 0, "pi-macos": 0}
-    for run in runs:
-        admitted = runner_pools.admit_capacity(capacity, runs[: run["id"]], jobs, run["id"], REPO)
-        for pool in runner_pools.assign_cells(cells, admitted).values():
-            per_pool[pool] += 1
-    assert per_pool["pi-macos"] == 1
-    assert 1 <= per_pool["pi-linux"] <= runner_pools.POOLS["pi-linux"].slots
-
-
-def test_a_classifying_run_reserves_only_the_pools_its_cells_target() -> None:
-    """An older run whose unlabeled cells are all macOS leaves the Linux pool free."""
-    runs, jobs = census(3)
-    for older in (1, 2):
-        jobs[older] = [{"name": "owned shard (macos-14, ts)", "status": "queued", "labels": []}]
-    got = runner_pools.admit_capacity({"pi-linux": 1, "pi-macos": 1}, runs, jobs, 3, REPO)
-    assert got == {"pi-linux": 1, "pi-macos": 0}
+@pytest.mark.parametrize(
+    ("names", "remaining"),
+    [
+        (["owned shard (macos-14, ts)"], 2),
+        (["contracts (macos-14)", "stack (macos-14, local)"], 2),
+        (["owned shard (macos-14, ts)", "owned shard (ubuntu-24.04, ts)"], 0),
+        (["owned shard (unknown, ts)"], 0),
+        (["owned shard (macos-14, scripts)"], 0),
+        (["owned shard (macos-14, ts)", "owned shard (unknown, ts)"], 2),
+    ],
+)
+def test_unlabeled_cells_reserve_only_relevant_capacity(names: list[str], remaining: int) -> None:
+    """Recognized targets retain the original reservations; unknown targets fail closed alone."""
+    runs, jobs = census(2)
+    jobs[1] = [{"name": name, "status": "queued", "labels": []} for name in names]
+    assert runner_pools.admit_capacity({"pi-linux": 2}, runs, jobs, 2, REPO) == {"pi-linux": remaining}
 
 
 def test_own_hosted_siblings_do_not_block_a_live_pool_rescue() -> None:
     """A cell queued 15 minutes on a fresh pool moves to hosted although its run has hosted siblings."""
     stuck = REAL_QUEUED | {"created_at": "2027-01-15T07:00:00Z"}
-    sibling = hosted_cell("owned shard (macos-14, python)")
-    beats = {"pi-macos": f"{NOW}:0"}
+    sibling = hosted_cell("owned shard (ubuntu-24.04, python)")
+    beats = {"pi-linux": f"{NOW}:0"}
     assert runner_rescue.stranded_runs([RUN], {1: [stuck, sibling]}, beats, NOW, REPO) == [1]
     other = RUN | {"id": 2}
     assert runner_rescue.stranded_runs([RUN, other], {1: [stuck], 2: [sibling]}, beats, NOW, REPO) == []
@@ -365,8 +273,8 @@ def test_a_dead_pool_cell_is_rescued_while_another_run_classifies() -> None:
 
 
 def test_every_earlier_attempts_pools_are_excluded(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Attempt 1 stranded on `pi-macos`, attempt 2 ran hosted: attempt 3 must still avoid `pi-macos`."""
-    attempts = {1: [{"labels": ["pi-macos"]}], 2: [{"labels": ["xcode-27"]}]}
+    """Attempt 1 stranded on `pi-linux`, attempt 2 ran hosted: attempt 3 must still avoid `pi-linux`."""
+    attempts = {1: [{"labels": ["pi-linux"]}], 2: [{"labels": ["ubuntu-24.04"]}]}
     runs, jobs = census(1)
 
     def read(path: str) -> dict[str, Any]:
@@ -378,9 +286,8 @@ def test_every_earlier_attempts_pools_are_excluded(monkeypatch: pytest.MonkeyPat
         return {"total_count": 1, "workflow_runs": runs}
 
     monkeypatch.setattr(runner_pools, "gh_read", read)
-    assert runner_pools.live_capacity({"pi-macos": 1, "pi-linux": 1}, REPO, 1, 3) == {
-        "pi-macos": 0,
-        "pi-linux": 1,
+    assert runner_pools.live_capacity({"pi-linux": 1}, REPO, 1, 3) == {
+        "pi-linux": 0,
     }
 
 
@@ -408,7 +315,7 @@ def test_a_changed_pre_cancel_snapshot_reads_only_the_picked_run(monkeypatch: py
 
 def test_a_hosted_queue_is_never_moved_into_a_pool() -> None:
     """Hosted->pool rescue is intentionally not implemented: planning at classify balances the pools."""
-    beats = {"pi-macos": f"{NOW}:5"}
+    beats = {"pi-linux": f"{NOW}:5"}
     assert not runner_rescue.job_is_stranded(hosted_cell(), beats, NOW)
     assert runner_rescue.stranded_runs([RUN], {1: [hosted_cell()]}, beats, NOW, REPO) == []
 
@@ -418,12 +325,12 @@ def test_only_unstarted_queued_pool_cells_are_moved() -> None:
     assert runner_rescue.job_is_stranded(REAL_QUEUED, {}, NOW)
     assert not runner_rescue.job_is_stranded(REAL_QUEUED | {"status": "in_progress"}, {}, NOW)
     assert not runner_rescue.job_is_stranded(REAL_QUEUED | {"labels": ["ubuntu-24.04"]}, {}, NOW)
-    live = {"pi-macos": f"{NOW}:5"}
+    live = {"pi-linux": f"{NOW}:5"}
     assert runner_rescue.job_is_stranded(REAL_QUEUED, live, NOW)
-    assert not runner_rescue.job_is_stranded(REAL_QUEUED, live, NOW, {"xcode-27"})
-    assert runner_rescue.job_is_stranded(REAL_QUEUED, {}, NOW, {"xcode-27"})
-    assert runner_pools.cell_pool("contracts (macos-14)") == "pi-macos"
-    assert runner_pools.cell_pool("stack (macos-14, local)") == "pi-macos"
+    assert not runner_rescue.job_is_stranded(REAL_QUEUED, live, NOW, {"ubuntu-24.04"})
+    assert runner_rescue.job_is_stranded(REAL_QUEUED, {}, NOW, {"ubuntu-24.04"})
+    assert runner_pools.cell_pool("owned shard (ubuntu-24.04, ts)") == "pi-linux"
+    assert runner_pools.cell_pool("contracts (ubuntu-24.04)") is None
 
 
 def test_an_unreadable_run_does_not_stop_the_dead_pool_rescue(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -505,7 +412,7 @@ def test_an_unreadable_run_blocks_live_pool_moves_but_not_dead_pool_moves(
     """Hosted load is unknown while a run is unreadable: a fresh pool keeps its cell, a dead one loses it."""
     runs = [RUN, RUN | {"id": 2, "created_at": "2027-01-15T07:30:00Z"}]
     restarted = jobs_fail_for(monkeypatch, {2}, runs)
-    assert runner_rescue.main(["--repo", REPO, "--pool-heartbeat", f"pi-macos={NOW}:5"]) == 1
+    assert runner_rescue.main(["--repo", REPO, "--pool-heartbeat", f"pi-linux={NOW}:2"]) == 1
     assert restarted == []
-    assert runner_rescue.main(["--repo", REPO, "--pool-heartbeat", "pi-macos=0"]) == 1
+    assert runner_rescue.main(["--repo", REPO, "--pool-heartbeat", "pi-linux=0"]) == 1
     assert restarted == [1]

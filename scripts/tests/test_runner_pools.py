@@ -62,7 +62,6 @@ def test_is_fresh(value: str, fresh: bool) -> None:
 
 
 LINUX = runner_pools.POOLS["pi-linux"]
-MACOS = runner_pools.POOLS["pi-macos"]
 
 
 @pytest.mark.parametrize(
@@ -71,13 +70,9 @@ MACOS = runner_pools.POOLS["pi-macos"]
         (f"{FRESH}:2", LINUX, 2),
         (f"{FRESH}:0", LINUX, 0),
         (f"{FRESH}:9", LINUX, LINUX.slots),
-        (f"{FRESH}:1", MACOS, 1),
         (FRESH, LINUX, 1),
-        (FRESH, MACOS, 1),
         (f"{FRESH}:-1", LINUX, -1),
-        (f"{FRESH}:-7", MACOS, -7),
         (f"{FRESH}:drain", LINUX, None),
-        (f"{FRESH}:drain", MACOS, None),
         (f"{FRESH}:x", LINUX, None),
         (f"{FRESH}:", LINUX, None),
         ("0", LINUX, None),
@@ -93,64 +88,12 @@ def test_free_slots(value: str, pool: runner_pools.Pool, free: int | None) -> No
 
 def test_pool_capacity_needs_a_live_beat_and_a_trusted_event() -> None:
     """Never offer a pool to a fork PR; a dead one is absent; a strict full pool maps to 0."""
-    beats = {"pi-linux": f"{FRESH}:2", "pi-macos": "0"}
+    beats = {"pi-linux": f"{FRESH}:2"}
     assert runner_pools.pool_capacity(beats, NOW, trusted=True) == {"pi-linux": 2}
     assert runner_pools.pool_capacity(beats, NOW, trusted=False) == {}
     assert runner_pools.pool_capacity({"pi-linux": f"{FRESH}:0"}, NOW, trusted=True) == {"pi-linux": 0}
     assert runner_pools.pool_capacity({}, NOW, trusted=True) == {}
     assert runner_pools.pool_capacity({"other": FRESH}, NOW, trusted=True) == {}
-
-
-@pytest.mark.parametrize(
-    ("beat", "capacity"),
-    [
-        (f"{FRESH}:3", 1),  # legacy configured slots cannot prove healthy accounts
-        (f"{FRESH}:1", 1),
-        (f"{FRESH}:0", 0),  # busy: overflow immediately
-        (f"{FRESH}:-2", 0),
-        (f"{FRESH}:-3", 0),  # deeper backlog
-        (f"{FRESH}:-9", 0),  # never negative
-        (FRESH, 1),  # a count-less beat is one free slot
-        (f"{FRESH}:drain", None),  # draining (also how low disk is published)
-        ("0", None),
-    ],
-)
-def test_macos_capacity_is_one_working_slot_without_a_queue(beat: str, capacity: int | None) -> None:
-    """Only measured free capacity is admitted; no speculative macOS queue."""
-    got = runner_pools.pool_capacity({"pi-macos": beat}, NOW, trusted=True)
-    assert got.get("pi-macos") == capacity
-
-
-@pytest.mark.usefixtures("table")
-def test_an_idle_run_keeps_hosted_macos_in_play() -> None:
-    """Only the longest cell takes the one proven account; hosted executes the rest."""
-    capacity = runner_pools.pool_capacity({"pi-macos": f"{FRESH}:3"}, NOW, trusted=True)
-    planned = plan_runners(full_plan(capacity=capacity))
-    assert planned[("owned", "macos-14", "ts")] == "pi-macos"
-    assert planned[("owned", "macos-14", "python")] == "xcode-27"
-    assert planned[("contracts", "macos-14", "")] == ""
-
-
-@pytest.mark.usefixtures("table")
-@pytest.mark.parametrize("beat", [f"{FRESH}:-3", f"{FRESH}:drain"])
-def test_a_saturated_or_draining_macos_pool_takes_nothing_from_a_run(beat: str) -> None:
-    """At the allowed backlog, or draining, no cell goes to the pool: all stay on `xcode-27`."""
-    capacity = runner_pools.pool_capacity({"pi-macos": beat}, NOW, trusted=True)
-    assert "pi-macos" not in set(plan_runners(full_plan(capacity=capacity)).values())
-
-
-def test_assign_cells_queues_the_longest_macos_cells_on_a_full_pool(table: dict[Any, int]) -> None:
-    """A full pool overflows hosted; explicit capacity still assigns longest first."""
-    running = [("owned", "macos-14", "ts"), ("owned", "macos-14", "python"), ("contracts", "macos-14", "")]
-    full = runner_pools.pool_capacity({"pi-macos": f"{FRESH}:-2"}, NOW, trusted=True)
-    assert runner_pools.assign_cells(running, full) == {}
-    two = {"pi-macos": 2}
-    assert set(runner_pools.assign_cells(running, two)) == {
-        ("owned", "macos-14", "python"),
-        ("owned", "macos-14", "ts"),
-    }
-    backlog = runner_pools.pool_capacity({"pi-macos": f"{FRESH}:-3"}, NOW, trusted=True)
-    assert runner_pools.assign_cells(running, backlog) == {}
 
 
 @pytest.mark.parametrize(
@@ -197,7 +140,7 @@ def test_pool_is_up_means_fresh_and_not_draining() -> None:
 
 def test_parse_heartbeats_accepts_values_and_rejects_typos() -> None:
     """An empty value is unset; a missing `=` or an unknown pool is an error, never a silent miss."""
-    assert runner_pools.parse_heartbeats(["pi-linux=1:2", "pi-macos="]) == {"pi-linux": "1:2", "pi-macos": ""}
+    assert runner_pools.parse_heartbeats(["pi-linux=1:2"]) == {"pi-linux": "1:2"}
     assert runner_pools.parse_heartbeats([]) == {}
     for bad in ("pi-linux", "pi-mac=1", "=1"):
         with pytest.raises(ValueError, match="known pool"):
@@ -208,15 +151,8 @@ def test_the_tables_name_real_pools_and_cells() -> None:
     """A typo in a table must not silently leave a cell hosted forever."""
     assert set(runner_pools.OS_POOLS.values()) <= set(runner_pools.POOLS)
     shards = {(os_name, s.name) for os_name, group in ci_paths.OWNED_SHARDS.items() for s in group}
-    for job, os_name, variant in runner_pools.CELL_SECONDS:
-        assert os_name in runner_pools.OS_POOLS
-        assert job in {"owned", "contracts", "stack"}
-        if job == "owned":
-            assert (os_name, variant) in shards
-        elif job == "stack":
-            assert variant in ci_paths.STACKS[os_name]
-        else:
-            assert variant == ""
+    assert set(runner_pools.CELL_SECONDS) == {("owned", "ubuntu-24.04", "ts")}
+    assert {(os_name, variant) for _, os_name, variant in runner_pools.CELL_SECONDS} <= shards
 
 
 TABLE = {
@@ -238,29 +174,23 @@ def table(monkeypatch: pytest.MonkeyPatch) -> dict[runner_pools.CellKey, int]:
 
 
 def test_assign_cells_gives_each_pool_its_longest_cells_up_to_its_free_slots(table: dict[Any, int]) -> None:
-    """Longest first per OS pool, bounded by free slots; short and unlisted cells stay hosted."""
+    """Longest first for Linux; macOS and short or unlisted cells stay hosted."""
     running = [*table, ("owned", "macos-14", "unlisted"), ("owned", "wsl2", "ts")]
-    chosen = runner_pools.assign_cells(running, {"pi-linux": 2, "pi-macos": 1})
-    assert chosen == {
-        ("owned", "macos-14", "ts"): "pi-macos",
+    assert runner_pools.assign_cells(running, {"pi-linux": 2}) == {
         ("stack", "ubuntu-24.04", "personal"): "pi-linux",
         ("owned", "ubuntu-24.04", "ts"): "pi-linux",
     }
-    assert runner_pools.assign_cells(running, {"pi-linux": 1, "pi-macos": 0}) == {
+    assert runner_pools.assign_cells(running, {"pi-linux": 1}) == {
         ("stack", "ubuntu-24.04", "personal"): "pi-linux"
-    }
-    assert runner_pools.assign_cells(running, {"pi-macos": 2}) == {
-        ("owned", "macos-14", "ts"): "pi-macos",
-        ("owned", "macos-14", "python"): "pi-macos",
     }
     assert runner_pools.assign_cells(running, {}) == {}
 
 
 def test_assign_cells_only_considers_cells_that_run(table: dict[Any, int]) -> None:
-    """A cell absent from `running` (bypass, NOT RUN) is never assigned; the next-longest takes the slot."""
-    running = [("owned", "macos-14", "python"), ("contracts", "macos-14", "")]
-    assert runner_pools.assign_cells(running, {"pi-macos": 1}) == {
-        ("owned", "macos-14", "python"): "pi-macos"
+    """Absent cells cannot consume a slot."""
+    running = [("owned", "ubuntu-24.04", "ts"), ("contracts", "ubuntu-24.04", "")]
+    assert runner_pools.assign_cells(running, {"pi-linux": 1}) == {
+        ("owned", "ubuntu-24.04", "ts"): "pi-linux"
     }
 
 
@@ -313,33 +243,26 @@ def test_no_capacity_means_the_plan_is_exactly_the_all_hosted_plan(table: dict[A
 
 
 def test_capacity_moves_only_the_chosen_cells_and_keeps_check_names(table: dict[Any, int]) -> None:
-    """Pool-routed shards and cells change runner; every check name and every other cell is untouched."""
+    """Linux cells route to the pool; macOS remains hosted with unchanged check names."""
     hosted = full_plan()
-    routed = full_plan(capacity={"pi-linux": 2, "pi-macos": 1})
+    routed = full_plan(capacity={"pi-linux": 2})
     assert routed.keys() == hosted.keys()
     runners = plan_runners(routed)
-    assert runners[("owned", "macos-14", "ts")] == "pi-macos"
+    assert runners[("owned", "macos-14", "ts")] == "xcode-27"
     assert runners[("stack", "ubuntu-24.04", "personal")] == "pi-linux"
     assert runners[("owned", "ubuntu-24.04", "ts")] == "pi-linux"
-    pooled = {k for k, v in runners.items() if v in {"pi-linux", "pi-macos"}}
-    assert pooled == {
-        ("owned", "macos-14", "ts"),
+    assert {k for k, v in runners.items() if v == "pi-linux"} == {
         ("stack", "ubuntu-24.04", "personal"),
         ("owned", "ubuntu-24.04", "ts"),
     }
     assert routed["stack (ubuntu-24.04, personal)"].to_output()["runner"] == "pi-linux"
-    assert all(
-        routed[n] == hosted[n]
-        for n in hosted
-        if n not in {"owned (macos-14)", "owned (ubuntu-24.04)", "stack (ubuntu-24.04, personal)"}
-    )
 
 
 def test_a_setup_only_stack_is_never_routed(table: dict[Any, int]) -> None:
     """The personal stack on a PR without stack inputs only runs setup, which is short."""
     inputs = dict.fromkeys(ci_paths.INPUT_CLASSES, False)
     result = ci_paths.ChangeClassification(paths=("README.md",), docs_only=False, inputs=inputs)
-    plan = ci_paths.plan_cells(result, "pull_request", capacity={"pi-linux": 2, "pi-macos": 1})
+    plan = ci_paths.plan_cells(result, "pull_request", capacity={"pi-linux": 2})
     assert plan["stack (ubuntu-24.04, personal)"].scenarios is False
     assert plan["stack (ubuntu-24.04, personal)"].runner == ""
 
@@ -403,22 +326,14 @@ def cell_runners(plan: dict[str, Any], cell: str) -> dict[str, str]:
 
 
 def test_main_routes_with_fresh_beats_and_never_with_no_pools(tmp_path: Path) -> None:
-    """Drive the real CLI: live pools with room route; `--no-pools`, stale and full pools do not."""
+    """Drive the real CLI with live, disabled, stale and full Linux pools."""
     beat = str(int(time.time()))
-    routed = plan_with(
-        tmp_path, "a", "--pool-heartbeat", f"pi-linux={beat}:2", "--pool-heartbeat", f"pi-macos={beat}:1"
-    )
+    routed = plan_with(tmp_path, "a", "--pool-heartbeat", f"pi-linux={beat}:2")
     assert cell_runners(routed, "owned (ubuntu-24.04)")["ts"] == "pi-linux"
-    assert cell_runners(routed, "owned (macos-14)")["subagents"] == "xcode-27"
-    assert cell_runners(routed, "owned (macos-14)")["scripts"] == "xcode-27"
-    assert routed["stack (macos-14, local)"]["runner"] == "pi-macos"
+    assert set(cell_runners(routed, "owned (macos-14)").values()) == {"xcode-27"}
     blocked = plan_with(tmp_path, "b", "--pool-heartbeat", f"pi-linux={beat}:2", "--no-pools")
-    assert set(cell_runners(blocked, "owned (ubuntu-24.04)").values()) == {"ubuntu-24.04"}
-    stale = plan_with(tmp_path, "c", "--pool-heartbeat", "pi-macos=0", "--pool-heartbeat", "pi-linux=")
-    assert set(cell_runners(stale, "owned (macos-14)").values()) == {"xcode-27"}
-    full = plan_with(
-        tmp_path, "e", "--pool-heartbeat", f"pi-linux={beat}:0", "--pool-heartbeat", f"pi-macos={beat}:-4"
-    )
+    stale = plan_with(tmp_path, "c", "--pool-heartbeat", "pi-linux=")
+    full = plan_with(tmp_path, "e", "--pool-heartbeat", f"pi-linux={beat}:0")
     assert full == stale == blocked == plan_with(tmp_path, "d")
 
 
@@ -428,13 +343,3 @@ def test_main_rejects_a_mistyped_heartbeat_argument(tmp_path: Path) -> None:
     out.write_text("")
     argv = ["--full", "--event", "push", "--github-output", str(out), "--pool-heartbeat", "pi-mac=1"]
     assert ci_paths.main(argv) == 2
-
-
-def test_macos_scripts_has_measured_duration_but_stays_hosted() -> None:
-    """A measured duration must not override the credential hold."""
-    scripts = ("owned", "macos-14", "scripts")
-    assert runner_pools.CELL_SECONDS[scripts] == 1420
-    assert runner_pools.cell_pool("owned shard (macos-14, scripts)") is None
-    assert runner_pools.assign_cells([scripts, ("stack", "macos-14", "local")], {"pi-macos": 1}) == {
-        ("stack", "macos-14", "local"): "pi-macos"
-    }

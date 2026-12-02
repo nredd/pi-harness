@@ -3,12 +3,17 @@
  *
  * Quota tracking lives in a separate extension (nredd/pi-subscription-router),
  * reached over `pi.events` with the same envelope as `cross-extension-rpc.ts`:
- * emit `router:rpc:admit` `{ requestId, model }`, reply on
- * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, wait? } }` (`resolvedModel` labels the admitted physical model).
+ * emit `router:rpc:admit` `{ requestId, model, refresh? }`, reply on
+ * `router:rpc:admit:reply:<requestId>` as `{ success, data?: { ok, resolvedModel?, resetAt?, waitMs?, wait? } }` (`resolvedModel` labels the admitted physical model; `waitMs` carries the relative wait budget).
  *
  * Admission fails open. No router installed, a slow router, a malformed reply
  * or a router error all admit the dispatch: quota is advisory here, and the
- * router still routes (or fails) each request inside the child.
+ * router still routes (or fails) each request inside the child. That holds for
+ * fresh dispatches, a live-wait fire, and a spent-wait revalidation
+ * (`floored: false`), which all start on silence, error or garbage.
+ * Only the revalidation of a persisted quota park after a restart
+ * (`floored: true`) deliberately does not: an admit (or no answer) there never
+ * starts the job while its saved target is still ahead; see `SubagentScheduler`.
  */
 
 import { nanoid } from "nanoid";
@@ -18,10 +23,16 @@ import type { TierAdmission } from "./model-tiers.ts";
 export const ADMIT_CHANNEL = "router:rpc:admit";
 
 /**
- * How long to wait for a reply. The router answers from cached state within
+ * How long to wait for a cached reply. The router answers from cached state within
  * the same macrotask, so this only bounds the cost when no router is installed.
  */
 const ADMIT_TIMEOUT_MS = 100;
+
+/**
+ * How long to wait when revalidating a persisted quota park with `refresh: true`.
+ * Exceeds the router's 20-second usage-read cap so warm-up finishes before deciding.
+ */
+export const ADMIT_REFRESH_TIMEOUT_MS = 25_000;
 
 /** Minimal `pi.events` surface. */
 export interface AdmissionEvents {
@@ -33,6 +44,8 @@ export interface AdmissionEvents {
 export interface QuotaBlock {
 	model: string;
 	resetAt?: number;
+	/** Relative wait budget in milliseconds until `resetAt`, when supplied by the router. */
+	waitMs?: number;
 	/**
 	 * False when the router's exhaustion policy says fail now instead of parking.
 	 * Absent (an older router) means the dispatch may park until `resetAt`.
@@ -40,9 +53,23 @@ export interface QuotaBlock {
 	wait?: boolean;
 }
 
-/** Whether a refused background dispatch may be parked until the block's reset. */
-export function mayPark(block: QuotaBlock): block is QuotaBlock & { resetAt: number } {
-	return block.resetAt !== undefined && block.wait !== false;
+/** When and how long a refused dispatch parks; both include `QUOTA_RESTART_GRACE_MS`. */
+export interface ParkPlan {
+	/** Epoch ms the parked job is scheduled to start at: the reset plus the restart grace (the persisted one-shot timestamp). */
+	startAt: number;
+	/** Relative wait in ms for arming a live timer against elapsed time, so a wall rollback cannot stretch it. */
+	waitMs: number;
+}
+
+/**
+ * The validated park for a refused dispatch, or undefined when it cannot wait: `wait: false`,
+ * no reset, or a reset already past. Prefers the router's relative `waitMs` over `resetAt - now`.
+ */
+export function parkPlan(block: QuotaBlock, now: number): ParkPlan | undefined {
+	if (block.resetAt === undefined || block.wait === false) return undefined;
+	const waitMs = block.waitMs ?? block.resetAt - now;
+	if (waitMs <= 0) return undefined;
+	return { startAt: block.resetAt + QUOTA_RESTART_GRACE_MS, waitMs: waitMs + QUOTA_RESTART_GRACE_MS };
 }
 
 /** `provider/id` for a model, the key the router expects. */
@@ -50,26 +77,34 @@ export function modelRef(model: { provider: string; id: string }): string {
 	return `${model.provider}/${model.id}`;
 }
 
-/** Resolve to the block when the router refuses `model`, else undefined. */
+/** Per-request admission settings. */
+export interface AdmissionOptions {
+	clock?: Clock;
+	signal?: AbortSignal;
+	/** Ask the router to warm its usage cache first; waits up to `ADMIT_REFRESH_TIMEOUT_MS`. */
+	refresh?: boolean;
+}
+
+/**
+ * Resolve to the block when the router refuses `model`, else undefined. Undefined also covers
+ * "no signal" (fail-open): callers revalidating a persisted park must not treat it as proof of quota.
+ */
 export async function checkAdmission(
 	events: AdmissionEvents,
 	model: string,
-	timeoutMs = ADMIT_TIMEOUT_MS,
-	clock: Clock = realClock,
-	signal?: AbortSignal,
+	options: AdmissionOptions = {},
 ): Promise<QuotaBlock | undefined> {
-	return (await admissionOutcome(events, model, timeoutMs, clock, signal)).block;
+	return (await admissionOutcome(events, model, options)).block;
 }
 
 /** Retain the physical admission label and whether the router supplied a signal. */
 export function admissionOutcome(
 	events: AdmissionEvents,
 	model: string,
-	timeoutMs = ADMIT_TIMEOUT_MS,
-	clock: Clock = realClock,
-	signal?: AbortSignal,
+	{ clock = realClock, signal, refresh = false }: AdmissionOptions = {},
 ): Promise<TierAdmission> {
 	if (signal?.aborted) return Promise.reject(new DOMException("Admission cancelled", "AbortError"));
+	const effectiveTimeout = refresh ? ADMIT_REFRESH_TIMEOUT_MS : ADMIT_TIMEOUT_MS;
 	const requestId = nanoid();
 	return new Promise((resolve, reject) => {
 		// Every step is idempotent and a promise settles once, so no `done` latch is needed.
@@ -88,7 +123,10 @@ export function admissionOutcome(
 		};
 		const unsubscribe = events.on(`${ADMIT_CHANNEL}:reply:${requestId}`, (raw) => {
 			const reply = raw as
-				| { success?: unknown; data?: { ok?: unknown; resolvedModel?: unknown; resetAt?: unknown; wait?: unknown } }
+				| {
+						success?: unknown;
+						data?: { ok?: unknown; resolvedModel?: unknown; resetAt?: unknown; waitMs?: unknown; wait?: unknown };
+				  }
 				| undefined;
 			if (reply?.success !== true || typeof reply.data?.ok !== "boolean") return finish({ quotaSignal: false });
 			if (reply.data.ok)
@@ -97,19 +135,21 @@ export function admissionOutcome(
 					resolvedModel: typeof reply.data.resolvedModel === "string" ? reply.data.resolvedModel : undefined,
 				});
 			const resetAt = reply.data.resetAt;
+			const waitMs = reply.data.waitMs;
 			const wait = reply.data.wait;
 			finish({
 				quotaSignal: true,
 				block: {
 					model,
 					resetAt: typeof resetAt === "number" && Number.isFinite(resetAt) ? resetAt : undefined,
+					...(typeof waitMs === "number" && Number.isFinite(waitMs) && waitMs >= 0 ? { waitMs } : {}),
 					...(typeof wait === "boolean" ? { wait } : {}),
 				},
 			});
 		});
-		const timer = clock.setTimeout(() => finish({ quotaSignal: false }), timeoutMs);
+		const timer = clock.setTimeout(() => finish({ quotaSignal: false }), effectiveTimeout);
 		signal?.addEventListener("abort", abort, { once: true });
-		events.emit(ADMIT_CHANNEL, { requestId, model });
+		events.emit(ADMIT_CHANNEL, refresh ? { requestId, model, refresh: true } : { requestId, model });
 	});
 }
 

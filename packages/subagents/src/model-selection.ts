@@ -1,6 +1,5 @@
 /** One selection policy for every dispatch, independent of its transport. */
 import type { Api, Model } from "@earendil-works/pi-ai";
-import { type Clock, realClock } from "./clock.ts";
 import {
 	describeModel,
 	describeVirtualModel,
@@ -26,7 +25,7 @@ import {
 	tierBinding,
 	tierNote,
 } from "./model-tiers.ts";
-import { type AdmissionEvents, admissionOutcome, type QuotaBlock } from "./quota-admission.ts";
+import { type AdmissionEvents, type AdmissionOptions, admissionOutcome, type QuotaBlock } from "./quota-admission.ts";
 
 const LEGACY_EXPLORE_ALIAS = "claude-haiku-4-5";
 
@@ -309,15 +308,14 @@ export async function admitModelSelection(
 	selection: ModelSelection,
 	registry: ModelRegistry,
 	events: AdmissionEvents,
-	clock: Clock = realClock,
-	signal?: AbortSignal,
+	options: AdmissionOptions = {},
 ): Promise<QuotaBlock | undefined> {
 	if (!selection.tierBinding || selection.tierAdmitted)
 		return selection.tier?.kind === "exhausted" ? selection.tier.block : undefined;
 	selection.tier = await resolveTier(selection.tierBinding.tier, {
 		registry,
 		binding: selection.tierBinding,
-		admit: (ref) => admissionOutcome(events, ref, undefined, clock, signal),
+		admit: (ref) => admissionOutcome(events, ref, options),
 	});
 	selection.tierAdmitted = true;
 	if (selection.tier.kind === "routed" || selection.tier.kind === "static") selection.model = selection.tier.model;

@@ -1,0 +1,1 @@
+{ "version": true, "subagents": { "modelAliases": { "fast": ["example-provider/example-model"] } } }

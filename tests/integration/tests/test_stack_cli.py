@@ -34,6 +34,38 @@ from pi_release.stack_cli import (
 )
 
 from tests.stack_fixtures import SOURCE_SHA, make_snapshot_bytes, write_pin
+from tests.test_enterprise_local import CASES, materialize
+
+
+@pytest.mark.parametrize("case", CASES, ids=lambda case: case["name"])
+@pytest.mark.parametrize("section", ["settings", "models", "subagents"])
+def test_overlay_corpus(
+    case: dict[str, Any], section: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each CLI section follows the shared manifest corpus."""
+    materialize(case, tmp_path)
+    result = main(["overlay", section], {"PI_CODING_AGENT_DIR": str(tmp_path)})
+    output = capsys.readouterr()
+    if case["verdict"] == "invalid":
+        assert result == 1
+        assert output.out == ""
+        assert output.err == "pi-stack: invalid enterprise manifest\n"
+    else:
+        assert result == 0
+        assert isinstance(json.loads(output.out), dict)
+        assert output.err == ""
+
+
+def test_overlay_sections(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Return exact present sections, preserve unknown keys and default missing sections to empty."""
+    manifest = tmp_path / "enterprise.local.json"
+    manifest.write_text(json.dumps({"version": 1, "models": {"future": 2}, "settings": {"x": 1}}))
+    manifest.chmod(0o600)
+    for section, expected in (("settings", {"x": 1}), ("models", {"future": 2}), ("subagents", {})):
+        assert main(["overlay", section, "--agent-dir", str(tmp_path)], {}) == 0
+        assert json.loads(capsys.readouterr().out) == expected
+    assert main(["overlay", "settings"], {"HOME": str(tmp_path)}) == 0
+    assert json.loads(capsys.readouterr().out) == {}
 
 
 def test_cache_dir_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

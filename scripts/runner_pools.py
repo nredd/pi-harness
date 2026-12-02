@@ -6,8 +6,8 @@ longest running cells to each live pool while it has free slots. Everything else
 pool's beat is missing, `0`, stale, garbled or from the future, stays on the hosted runner, which is also
 what an untrusted event always gets. The rescue workflow (`runner_rescue.py`) uses the same freshness
 rule to find pool cells stranded in a queue. CI also reads an unfinished-run census before admission:
-older classifiers reserve shared capacity before their cell jobs appear. Legacy macOS heartbeats are
-capped at one usable account, with no speculative queue. The remaining cells overflow immediately.
+older classifiers reserve shared capacity before their cell jobs appear. The remaining cells overflow
+immediately.
 GitHub read snapshots are not atomic leases; unseen jobs and API propagation remain a residual.
 
 A custom label alone is enough for `runs-on`: GitHub matches a runner that carries every listed label,
@@ -34,7 +34,6 @@ GH = "/usr/bin/gh"
 PAGE_SIZE = 100
 GH_TIMEOUT_S = 10
 CENSUS_TIMEOUT_S = 30
-NATIVE_HELPER_WORKFLOW = "native-helper.yml"
 ACTIVE_STATUSES = ("queued", "in_progress", "pending", "waiting", "requested")
 
 # A heartbeat is written every ~45 s; two minutes tolerates a missed write or two without routing long
@@ -55,7 +54,7 @@ class Pool:
         queue_depth (int): Cells beyond its free slots a run may queue on the pool. Zero (every pool today)
             keeps it strict: a busy pool overflows to hosted immediately.
         run_cap (int): Most cells one run may take, 0 for no cap. The rest of the run's heavy cells stay on
-            the hosted runner, so both pools work on the same run.
+            the hosted runner, so the pool and hosted runners work on the same run.
     """
 
     label: str
@@ -65,47 +64,35 @@ class Pool:
     run_cap: int = 0
 
 
-# Legacy heartbeats count configured slots, not healthy accounts. Until working-account counts are
-# published, macOS is conservatively one usable slot and no queue allowance. Admission below shares
-# these slots across runs instead of allowing every classifier to spend the same heartbeat again.
+# Admission shares slots across runs instead of allowing every classifier to spend the same heartbeat.
 POOLS = {
     "pi-linux": Pool("pi-linux", "PI_LINUX_HEARTBEAT", 2),
-    "pi-macos": Pool("pi-macos", "PI_MACOS_HEARTBEAT", 1, run_cap=1),
 }
 
 # Matrix OS to the pool that can run it.
-OS_POOLS = {"ubuntu-24.04": "pi-linux", "macos-14": "pi-macos"}
+OS_POOLS = {"ubuntu-24.04": "pi-linux"}
 
 # A cell's identity: `(job, matrix os, variant)` where variant is the owned shard or the stack name, and
 # empty for `contracts`.
 CellKey = tuple[str, str, str]
 
-# Seconds a cell runs on a hosted runner (the clean `main` run 41914882314, #463; the macOS `check-ts`
-# shards from run 42799667706, #660). Only a routable cell (`_routable`: listed, at least `MIN_HEAVY_S`
-# long, not hosted-only) is ever sent to a pool: a self-hosted job pays ~25 s to clone and boot a VM, so
-# short jobs lose. Listing is not proof: besides `owned shard (macos-14, ts)` and `owned shard (ubuntu-24.04,
-# ts)`, the pool-image behaviour of listed cells is unverified, and `native-helper.yml` is routed (outside
-# this table) without a pool-image pass. A failure there fails that required check; only a stranded queue is
-# moved to hosted by `runner_rescue.py`.
+# Hosted durations for cells eligible for the Linux pool, in seconds.
 CELL_SECONDS: dict[CellKey, int] = {
-    # Known macOS work, ranked by expected completion time so the longest admitted cell starts locally
-    # while shorter peers execute hosted. The `scripts` shard took 1420 s on hosted run 44119846540
-    # (run 44008954118 measured 1141 s for the gate before the split). No pool-image pass yet.
-    ("owned", "macos-14", "scripts"): 1420,
-    ("owned", "macos-14", "subagents"): 680,
-    ("owned", "macos-14", "computer-use"): 360,
-    ("owned", "macos-14", "ts"): 480,
-    ("stack", "macos-14", "local"): 711,
-    ("owned", "macos-14", "python"): 462,
-    ("contracts", "macos-14", ""): 331,
     ("owned", "ubuntu-24.04", "ts"): 428,
 }
 MIN_HEAVY_S = 240
-# `make install-owned` needs authenticated core provenance verification for the current pin.
-# Record the timing without moving the scripts shard or its existing GH_TOKEN step to the pool.
-# TODO(redd): make provenance verification work without a token, then drop this denylist.
-HOSTED_ONLY_CELLS: frozenset[CellKey] = frozenset({("owned", "macos-14", "scripts")})
-
+# Previously routable macOS cells remain recognizable in unfinished-run snapshots so they do not
+# reserve Linux slots. Unknown cell names retain the original conservative all-pools fallback.
+HOSTED_MACOS_CELLS = frozenset(
+    {
+        "owned shard (macos-14, subagents)",
+        "owned shard (macos-14, computer-use)",
+        "owned shard (macos-14, ts)",
+        "owned shard (macos-14, python)",
+        "contracts (macos-14)",
+        "stack (macos-14, local)",
+    }
+)
 
 DRAINING = "drain"
 
@@ -116,15 +103,15 @@ BEAT = re.compile(r"(?P<epoch>[0-9]+)(?::(?P<free>-?[0-9]+|drain))?", re.ASCII)
 
 
 def _routable(key: CellKey) -> bool:
-    """Return whether a cell may ever go to a pool: listed, long enough and not hosted-only."""
-    return key not in HOSTED_ONLY_CELLS and CELL_SECONDS.get(key, 0) >= MIN_HEAVY_S
+    """Return whether a cell may ever go to a pool: listed and long enough."""
+    return CELL_SECONDS.get(key, 0) >= MIN_HEAVY_S
 
 
 def cell_pool(name: str) -> str | None:
     """Return the pool a CI job can run on, from its check name.
 
     Parameters:
-        name (str): A job name such as `owned shard (macos-14, ts)` or `contracts (macos-14)`.
+        name (str): A job name such as `owned shard (ubuntu-24.04, ts)`.
 
     Returns:
         str | None: The pool for a listed cell at least `MIN_HEAVY_S` long, else None (never migrate an
@@ -135,7 +122,7 @@ def cell_pool(name: str) -> str | None:
         suffix = f", {variant}" if variant else ""
         label = f"owned shard ({os_name}, {variant})" if kind == "owned" else f"{kind} ({os_name}{suffix})"
         if name == label and _routable(key):
-            return OS_POOLS[os_name]
+            return OS_POOLS.get(os_name)
     return None
 
 
@@ -221,7 +208,7 @@ def parse_heartbeats(items: Sequence[str]) -> dict[str, str]:
     """Parse repeated `POOL=VALUE` command-line items.
 
     Parameters:
-        items (Sequence[str]): e.g. `["pi-linux=1799999990:2", "pi-macos="]`; an empty value means unset.
+        items (Sequence[str]): e.g. `["pi-linux=1799999990:2"]`; an empty value means unset.
 
     Returns:
         dict[str, str]: Pool name -> raw heartbeat value.
@@ -248,9 +235,8 @@ def pool_capacity(heartbeats: Mapping[str, str], now: float, *, trusted: bool) -
         trusted (bool): False for forks or the kill switch.
 
     Returns:
-        dict[str, int]: Nonnegative slots available before cross-run admission. Legacy macOS beats
-            cannot prove that more than one account works; positive free counts are capped at one.
-            Busy pools overflow immediately to hosted, with no speculative queue allowance.
+        dict[str, int]: Nonnegative slots available before cross-run admission. Busy pools overflow
+            immediately to hosted, with no speculative queue allowance.
     """
     if not trusted:
         return {}
@@ -294,12 +280,8 @@ def admit_capacity(
     for run in runs:
         if run["id"] == run_id or (run.get("head_repository") or {}).get("full_name") != repo:
             continue
-        native_helper = run.get("workflow_file") == NATIVE_HELPER_WORKFLOW
-        planner = "route native helper" if native_helper else "classify changed paths"
+        planner = "classify changed paths"
         jobs = jobs_by_run[run["id"]]
-        if native_helper:
-            # The independent Windows job must not mask a macOS build that has not materialized.
-            jobs = [job for job in jobs if job.get("name") != "windows-helper"]
         unfinished = [job for job in jobs if job["status"] != "completed"]
         classified = any(job.get("name") == planner and job["status"] == "completed" for job in jobs)
         planning = (
@@ -309,17 +291,23 @@ def admit_capacity(
                 job.get("name") == planner
                 or (
                     not job.get("labels")
-                    and (
-                        (native_helper and job.get("name") == "build")
-                        or job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
-                    )
+                    and (job.get("name", "").startswith(("owned shard (", "stack (", "contracts (")))
                 )
                 for job in unfinished
             )
         )
         # Cells without runner labels name the pools they target; a CI run with no cells yet could use any.
         named = {p for job in unfinished if not job.get("labels") and (p := cell_pool(job.get("name", "")))}
-        targeted = {"pi-macos"} if native_helper else named or set(used)
+        # Previously routable macOS names identify a hosted target and do not reserve Linux slots.
+        # Without any recognized target, retain the conservative all-pools fallback.
+        unlabeled_cells = [
+            job.get("name", "")
+            for job in unfinished
+            if not job.get("labels")
+            and job.get("name", "").startswith(("owned shard (", "stack (", "contracts ("))
+        ]
+        hosted_macos = any(name in HOSTED_MACOS_CELLS for name in unlabeled_cells)
+        targeted = named or (set() if hosted_macos else set(used))
         for pool, occupied_slots in used.items():
             # A run with no cells yet may materialise the pool's whole run-placeable room.
             reserve = _cap(POOLS[pool].slots, POOLS[pool].run_cap)
@@ -389,8 +377,7 @@ def live_capacity(capacity: Mapping[str, int], repo: str, run_id: int, attempt: 
         return {}
     deadline = time.monotonic() + CENSUS_TIMEOUT_S
     try:
-        workflows = ("ci.yml", NATIVE_HELPER_WORKFLOW) if capacity.get("pi-macos", 0) else ("ci.yml",)
-        runs = _active_runs(repo, workflows, deadline)
+        runs = _active_runs(repo, ("ci.yml",), deadline)
         jobs: dict[int, list[dict[str, Any]]] = {}
         for ident in runs:
             if time.monotonic() > deadline:

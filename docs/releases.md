@@ -367,8 +367,7 @@ Apple silicon still counts as arm64. `arm64` runs on an Apple silicon host; `x64
 silicon, through `/usr/bin/arch -x86_64`, which needs Rosetta 2 (a missing Rosetta fails with a named error and
 the `softwareupdate --install-rosetta` fix). An `arm64` helper on an Intel host, or any non-macOS host, fails
 instead of skipping. Both checks run only where the helpers are compiled: `native-helper.yml`'s `build` job
-(`runs-on` `pi-macos` with an `xcode-27` fallback; the `pi-macos` pool is decommissioned, so it runs on hosted
-`xcode-27`, macOS arm64, until #1533 retargets the workflow) and the release `verify` job for
+(hosted `xcode-27`, macOS arm64) and the release `verify` job for
 `@nredd/pi-computer-use` tags (`publish.yml`, `runs-on: xcode-27`, hosted macOS arm64). `verify` refuses a non-macOS host
 before compiling (`build_native_workspace`) and other packages pack no macOS helper, so it never passes without
 running them. Rosetta 2 on those images is NOT verified: no run on them has happened yet, so an absent Rosetta

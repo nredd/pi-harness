@@ -3477,7 +3477,8 @@ def test_computer_use_source_only_payload_is_explicitly_platform_scoped(
 def test_audit_files_computer_use_exact_payload() -> None:
     """The pinned payload passes; stray, missing and duplicated paths are each reported."""
     packed = list(pc.COMPUTER_USE_CONTRACT.packed_files)
-    assert len(packed) == 58
+    assert len(packed) == 59
+    assert "src/platform/reply-lost.ts" in packed
     assert "native/linux/bridge-rs/src/x11/release_journal.rs" in packed
     assert pc.audit_files(pc.COMPUTER_USE_CONTRACT, [*packed]) == []
     assert pc.audit_files(pc.COMPUTER_USE_CONTRACT, [*packed, "src/stray.ts"])

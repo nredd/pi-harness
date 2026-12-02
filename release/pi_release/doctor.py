@@ -2,12 +2,13 @@
 
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
 verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
-`@nredd/pi-subscription-router` config and startup-order checks) without touching credentials,
-network resources, or dotfiles-specific state. This doctor is POSIX-only.
+`@nredd/pi-subscription-router` config and startup-order checks, and memory-pins) without touching
+credentials, network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1505
 - https://github.com/nredd/pi-harness/issues/1519
+- https://github.com/nredd/pi-harness/issues/1520
 """
 
 from __future__ import annotations
@@ -21,7 +22,9 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from urllib.parse import unquote, urlparse
 
+from pi_release import enterprise_local
 from pi_release.stack_cli import (
     NPM_SCHEME,
     OWNED_NPM_SCOPE,
@@ -77,6 +80,10 @@ TIER_RUNTIME_LINE = "0.22.0-nredd"
 TIER_RUNTIME_VERSION = re.compile(rf"^{re.escape(TIER_RUNTIME_LINE)}\.(0|[1-9][0-9]*)$", re.ASCII)
 TIER_RUNTIME = "tier-runtime"
 SUBAGENTS_PACKAGE = f"{OWNED_NPM_SCOPE}pi-subagents"
+MEMORY_PINS = "memory-pins"
+ENTERPRISE_MANIFEST = "enterprise-manifest"
+# pi-memory 0.4.2 in release/stacks/personal.json.
+MEMORY_TOOLS = frozenset({"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"})
 MANIFEST_MAX_BYTES = 1024 * 1024
 PACKAGE_SOURCE_SCHEME = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
@@ -589,16 +596,15 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
-    if overlay_path is not None and not overlay_path.is_file():
-        raise _Finding("explicit overlay is missing or not a regular file")
     path = agent_dir / "subagents.json"
     base = _read_json_object(path, "subagents.json") if path.is_file() else {}
     effective = base
     if overlay_path is not None:
-        overlay = _read_json_object(overlay_path, "subagents overlay")
-        subagents = overlay.get("subagents", {})
-        _require(isinstance(subagents, dict), "overlay `subagents` section must be an object")
-        effective = base | subagents
+        try:
+            overlay = enterprise_local.validate(overlay_path)
+        except enterprise_local.EnterpriseLocalError as exc:
+            raise _Finding("invalid enterprise overlay") from exc
+        effective = base | (overlay.subagents or {})
     _require(
         isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
@@ -616,7 +622,8 @@ def check_model_tiers(
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by
@@ -697,7 +704,8 @@ def check_tier_runtime(
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
 
     Returns:
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
@@ -749,6 +757,101 @@ def check_tier_runtime(
         return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
+def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
+    """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does.
+
+    Parameters:
+        agent_dir (Path): default Pi agent directory.
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        Path: selected deferred-tools config path.
+    """
+    override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
+    if override:
+        return Path(override)
+    root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
+    if root:
+        nested = Path(root) / "agent" / "deferred-tools.json"
+        flat = Path(root) / "deferred-tools.json"
+        return nested if os.path.lexists(nested) or not os.path.lexists(flat) else flat
+    configured = env.get("PI_CODING_AGENT_DIR")
+    if configured:
+        if configured == "~" or configured.startswith("~/"):
+            configured = str(Path.home()) + configured[1:]
+        elif configured.startswith("file://"):
+            # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
+            configured = unquote(urlparse(configured).path)
+        return Path(configured) / "deferred-tools.json"
+    return agent_dir / "deferred-tools.json"
+
+
+def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping[str, str]) -> CheckResult:
+    """Verify the static deferred-tool invariants for selected memory and engine packages.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+        settings (Mapping[str, Any]): parsed settings.
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        CheckResult: `skip`, `fail`, or `pass`; `verified` counts pinned memory tools.
+    """
+    packages = settings.get("packages", [])
+    if not isinstance(packages, list):
+        return CheckResult(MEMORY_PINS, "skip", "packages are not an array")
+    selected = set()
+    for entry in packages:
+        source = entry_source(entry)
+        if source is not None:
+            match = NPM_PIN.fullmatch(source)
+            selected.add(match.group(1) if match else source.removeprefix(NPM_SCHEME))
+    if not {"pi-deferred-context-engine", "pi-memory"} <= selected:
+        return CheckResult(MEMORY_PINS, "skip", "memory and deferred engine are not both selected")
+    try:
+        path = _deferred_tools_path(agent_dir, env)
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+        try:
+            _require(stat.S_ISREG(os.fstat(fd).st_mode), "deferred-tools.json is not a regular file")
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                content = stream.read(MANIFEST_MAX_BYTES + 1)
+        finally:
+            os.close(fd)
+        _require(len(content) <= MANIFEST_MAX_BYTES, "deferred-tools.json exceeds size limit")
+        cfg = json.loads(content.decode("utf-8"))
+        _require(isinstance(cfg, dict), "deferred-tools.json must be a JSON object")
+        _require(cfg.get("promotionLifetime") == "session", "`promotionLifetime` must be session")
+        for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
+            values = cfg.get(key, [])
+            _require(
+                isinstance(values, list) and all(isinstance(v, str) for v in values),
+                f"`{key}` must be an array of strings",
+            )
+            if key in ("alwaysActive", "neverDefer"):
+                _require(set(values) >= MEMORY_TOOLS, f"`{key}` is missing memory pins")
+            elif key == "blockedTools":
+                _require(not MEMORY_TOOLS.intersection(values), "memory tool is blocked")
+            else:
+                _require(
+                    not any(tool.startswith(prefix) for prefix in values if prefix for tool in MEMORY_TOOLS),
+                    "memory tool matches blocked prefix",
+                )
+    except (_Finding, OSError, ValueError, RecursionError) as exc:
+        return CheckResult(MEMORY_PINS, "fail", str(exc))
+    return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
+
+
+def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
+    """Check the local manifest without disclosing its contents."""
+    try:
+        manifest = enterprise_local.load(agent_dir)
+    except enterprise_local.EnterpriseLocalError:
+        return CheckResult(ENTERPRISE_MANIFEST, "fail", "invalid enterprise manifest")
+    if manifest is None:
+        return CheckResult(ENTERPRISE_MANIFEST, "skip", "no enterprise manifest present")
+    return CheckResult(ENTERPRISE_MANIFEST, "pass", "enterprise manifest is valid", 1)
+
+
 def run_doctor(
     agent_dir: Path,
     *,
@@ -764,13 +867,15 @@ def run_doctor(
         agent_dir (Path): Pi agent directory containing `settings.json`.
         pin_path (Path | None): optional stack pin file for owned-package integrity verification.
         schema_path (Path | None): optional `settings.schema.json` for settings key validation.
-        overlay_path (Path | None): optional JSON file carrying a `subagents` overlay section.
+        overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
+            `enterprise.local.json` shape); loaded through the shared validator.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
             `tier-runtime` is required only when effective agent models reference a tier;
-            a skip remains legal.
+            `memory-pins` is required only when both memory and the deferred engine are selected.
+            Their skips remain legal.
             Nothing else is guaranteed: `router-startup` stays conditional.
 
     Returns:
@@ -791,17 +896,20 @@ def run_doctor(
 
     results.extend(
         [
+            check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
             check_owned_integrity(agent_dir, settings, owned_evidence),
             check_router_startup(agent_dir, settings),
             check_model_tiers(agent_dir, settings, overlay_path),
             check_tier_runtime(agent_dir, settings, overlay_path),
+            check_memory_pins(agent_dir, settings, os.environ if env is None else env),
         ]
     )
     if strict:
         required = STRICT_REQUIRED_CHECKS
-        if any(result.name == TIER_RUNTIME and result.status != "skip" for result in results):
-            required = required | {TIER_RUNTIME}
+        for conditional in (TIER_RUNTIME, MEMORY_PINS):
+            if any(result.name == conditional and result.status != "skip" for result in results):
+                required = required | {conditional}
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
             if result.name in required and result.status != "fail" and result.verified == 0
@@ -820,10 +928,7 @@ def _default_agent_dir(env: Mapping[str, str]) -> Path:
     Returns:
         Path: resolved agent directory path.
     """
-    configured = env.get("PI_CODING_AGENT_DIR")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return (Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent").resolve()
+    return enterprise_local.default_agent_dir(env)
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
@@ -845,13 +950,19 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     )
     parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
-    parser.add_argument("--overlay", type=Path, help="Optional local overlay JSON with a `subagents` section")
+    parser.add_argument(
+        "--overlay",
+        type=Path,
+        help="Optional local enterprise manifest (versioned, owner-only `enterprise.local.json` shape); "
+        "loaded through the shared validator",
+    )
     parser.add_argument("--json", action="store_true", dest="as_json", help="Emit structured JSON output")
     parser.add_argument(
         "--strict",
         action="store_true",
         help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
-        "owned package, subagents.json or tier); require tier-runtime for agent model tiers",
+        "owned package, subagents.json or tier); require tier-runtime for agent model tiers and "
+        "memory-pins when memory and the deferred engine are selected",
     )
     args = parser.parse_args(argv)
 

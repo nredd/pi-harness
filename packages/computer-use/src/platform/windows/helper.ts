@@ -5,6 +5,7 @@ import { access } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { replyLost } from "../reply-lost.ts";
 
 const PACKAGE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const SETUP_HELPER_SCRIPT = path.join(PACKAGE_ROOT, "scripts", "setup-helper.mjs");
@@ -153,9 +154,10 @@ export class WindowsHelperClient {
 			if (pending.child !== child) continue;
 			this.pending.delete(id);
 			clearTimeout(pending.timer);
+			// Every pending request was written: `command` registers it, then writes in the same tick.
 			const error = new Error("Windows helper exited before replying.") as Error & { code?: string };
 			error.code = "helper_disconnected";
-			pending.reject(error);
+			pending.reject(replyLost(error));
 		}
 	}
 
@@ -219,15 +221,13 @@ export class WindowsHelperClient {
 				cleanup();
 				reject(error);
 			};
-			const onAbort = () => fail(new Error("Operation aborted."));
+			// Registered right before the write, which runs in the same tick, so an abort always follows the write.
+			const onAbort = () => fail(replyLost(new Error("Operation aborted.")));
 			// The write below was attempted before this timer can fire, so when no reply arrives by the deadline delivery
 			// is unknown: `reply_lost`. `act_ui` then stops that step as `unknown` and advises against replaying it;
 			// that is guidance to the caller, not enforcement.
 			const timer = setTimeout(
-				() =>
-					fail(
-						Object.assign(new Error(`Helper command '${cmd}' timed out after ${timeoutMs}ms.`), { code: "reply_lost" }),
-					),
+				() => fail(replyLost(new Error(`Helper command '${cmd}' timed out after ${timeoutMs}ms.`))),
 				timeoutMs,
 			);
 			this.pending.set(id, {

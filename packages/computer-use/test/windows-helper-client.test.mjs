@@ -105,7 +105,10 @@ describe("Windows helper post-write cancellation (#750)", () => {
 					assert.match(result.error.message, /timed out after 30000ms/);
 					assert.equal(result.error.code, "reply_lost");
 				}
-				if (completion === "close") assert.equal(result.error.code, "helper_disconnected");
+				if (completion === "close") {
+					assert.equal(result.error.code, "reply_lost");
+					assert.equal(result.error.cause.code, "helper_disconnected");
+				}
 				if (completion === "dispose") assert.match(result.error.message, /session ended/);
 			}
 			assert.equal(client.pending.size, 0);
@@ -124,7 +127,9 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		const pending = client.command("b", {}, { signal: other.signal });
 		await vi.waitFor(() => assert.equal(engine.requests.length, 2));
 		controller.abort();
-		assert.equal((await aborted).message, "Operation aborted.");
+		const lost = await aborted;
+		assert.equal(lost.message, "Operation aborted.");
+		assert.equal(lost.code, "reply_lost", "an abort after the write leaves delivery unknown");
 		assert.equal(client.pending.size, 1);
 		assert.equal(getEventListeners(other.signal, "abort").length, 1);
 		children[0].stdout.write(
@@ -147,7 +152,9 @@ describe("Windows helper post-write cancellation (#750)", () => {
 		assert.equal(client.pending.size, 0, "post-write abort must remove the pending request immediately");
 		assert.equal(vi.getTimerCount(), 0);
 		assert.equal(getEventListeners(controller.signal, "abort").length, 0);
-		assert.equal((await outcome).message, "Operation aborted.");
+		const lost = await outcome;
+		assert.equal(lost.message, "Operation aborted.");
+		assert.equal(lost.code, "reply_lost");
 		const next = client.command("next", {}, { signal: new AbortController().signal });
 		children[0].stdout.write(
 			`${JSON.stringify({ protocolVersion: 6, id: engine.requests[0].id, ok: true, result: "late" })}\n`,
@@ -159,13 +166,29 @@ describe("Windows helper post-write cancellation (#750)", () => {
 	});
 });
 
+describe("Windows helper abort before the write (#1379)", () => {
+	test("an abort while the helper starts is a plain abort and nothing is written", async () => {
+		const { client, engine } = await clientFor({ request: silent() });
+		const controller = new AbortController();
+		vi.spyOn(client, "ensureInstalled").mockImplementation(async () => controller.abort());
+		await assert.rejects(client.command("request", {}, { signal: controller.signal }), (error) => {
+			assert.equal(error.message, "Operation aborted.");
+			assert.equal(error.code, undefined);
+			return true;
+		});
+		assert.equal(engine.requests.length, 0);
+	});
+});
+
 describe("Windows helper client disconnects (#725)", () => {
-	test("a helper that exits mid-command rejects at once with helper_disconnected", async () => {
+	test("a helper that exits mid-command rejects at once as reply_lost caused by helper_disconnected", async () => {
 		const { client } = await clientFor({ crash: drop() });
 		const timeoutMs = 30_000;
 		const started = Date.now();
 		await assert.rejects(client.command("crash", {}, { timeoutMs }), (error) => {
-			assert.equal(error.code, "helper_disconnected");
+			assert.equal(error.code, "reply_lost");
+			assert.equal(error.cause.code, "helper_disconnected");
+			assert.match(error.message, /exited before replying/);
 			assert.doesNotMatch(error.message, /timed out/);
 			return true;
 		});
@@ -179,7 +202,7 @@ describe("Windows helper client disconnects (#725)", () => {
 		const pending = client.command("hang", {}, { timeoutMs: 30_000 });
 		await vi.waitFor(() => assert.equal(client.pending.size, 1));
 		client.child.emit("close", 1, null);
-		await assert.rejects(pending, (error) => error.code === "helper_disconnected");
+		await assert.rejects(pending, (error) => error.code === "reply_lost" && error.cause.code === "helper_disconnected");
 		assert.equal(spawn.calls.length, 1);
 	});
 
@@ -198,7 +221,7 @@ describe("Windows helper client disconnects (#725)", () => {
 		assert.deepEqual(await client.command("second"), { fine: true });
 		assert.equal(children.length, 2);
 		children[0].emit("close", 1, null);
-		await assert.rejects(first, (error) => error.code === "helper_disconnected");
+		await assert.rejects(first, (error) => error.code === "reply_lost" && error.cause.code === "helper_disconnected");
 		assert.deepEqual(await client.command("second"), { fine: true });
 	});
 

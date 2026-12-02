@@ -8,6 +8,7 @@ References:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import shutil
@@ -22,12 +23,16 @@ from pydantic import BaseModel, ConfigDict, Field
 LOGGER = logging.getLogger(__name__)
 CORE_PACKAGES = ("coding-agent", "tui", "agent", "ai")
 PRESET_FILTERS = {"extensions/expanded-footer.ts": "src/index.ts"}
+COMPUTER_USE_PREBUILTS = tuple(f"prebuilt/macos/{arch}/bridge" for arch in ("arm64", "x64"))
 
 
 class PackedPackage(BaseModel):
     model_config = ConfigDict(extra="forbid")
     tarball: str = Field(description="Tarball path relative to bundle root")
     extensions: list[str] = Field(description="Validated pi.extensions paths relative to package root")
+    prebuilt_sha256: dict[str, str] = Field(
+        default_factory=dict, description="Packed prebuilt SHA-256 hashes"
+    )
     filter_mapping: dict[str, str] = Field(
         default_factory=dict, description="Legacy extension filter aliases"
     )
@@ -104,10 +109,26 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
         for entry in extensions:
             if f"package/{entry}" not in files and f"package/{entry}/index.ts" not in files:
                 raise ValueError(f"Packed `pi.extensions` entry absent: '{entry}'")
+        hashes: dict[str, str] = {}
+        if manifest["name"] == "@nredd/pi-computer-use":
+            for arch in ("universal", "arm64", "x64"):
+                app = f"package/prebuilt/macos/{arch}/pi-computer-use.app"
+                if any(item.name == app or item.name.startswith(f"{app}/") for item in archive.getmembers()):
+                    raise ValueError(f"Packed computer-use prebuilt app shadows built helper: '{app}'")
+            for entry in COMPUTER_USE_PREBUILTS:
+                members = [item for item in archive.getmembers() if item.name == f"package/{entry}"]
+                if len(members) != 1 or not members[0].isfile():
+                    raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
+                payload = archive.extractfile(members[0])
+                if payload is None:
+                    raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
+                hashes[entry] = hashlib.sha256(payload.read()).hexdigest()
     mapping = PRESET_FILTERS if manifest["name"] == "@nredd/pi-preset" else {}
     if any(entry not in extensions for entry in mapping.values()):
         raise ValueError("Preset filter mapping does not resolve to a packed extension")
-    return PackedPackage(tarball=tarball, extensions=extensions, filter_mapping=mapping)
+    return PackedPackage(
+        tarball=tarball, extensions=extensions, filter_mapping=mapping, prebuilt_sha256=hashes
+    )
 
 
 def build_core(core: Path, scratch: Path) -> None:
@@ -172,6 +193,8 @@ def build_bundle(root: Path, output: Path) -> Bundle:
     manifests = [(path, data) for path, data in manifests if data["name"].startswith("@nredd/")]
     if not manifests:
         raise ValueError("No owned packages found")
+    if not any(data["name"] == "@nredd/pi-computer-use" for _, data in manifests):
+        raise ValueError("Missing computer-use package")
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".dev-bundle-", dir=output.parent) as scratch:
         staging = Path(scratch) / "bundle"
