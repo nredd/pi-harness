@@ -39,8 +39,6 @@ def classify() -> int:
     args += [
         "--pool-heartbeat",
         f"pi-linux={env.get('PI_LINUX_HEARTBEAT', '')}",
-        "--pool-heartbeat",
-        f"pi-macos={env.get('PI_MACOS_HEARTBEAT', '')}",
     ]
     if env.get("UNTRUSTED") or env.get("PI_POOLS_DISABLED"):
         args.append("--no-pools")
