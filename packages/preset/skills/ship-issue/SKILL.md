@@ -191,7 +191,7 @@ spawned by a parent for this issue. Never hand off to yourself.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
   owner. Leave the worktree and both branches in place
-- Without native monitors, the parent follows `/skill:get-it-merged` step 1's bounded foreground fallback. Workers never poll. Report the next owner and exact resume command rather than claiming a continuation monitor exists
+- Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (no foreground waiting). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report
 
