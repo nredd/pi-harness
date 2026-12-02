@@ -72,8 +72,8 @@ def closed_target() -> Iterator[str]:
         yield f"127.0.0.1:{probe.getsockname()[1]}"
 
 
-def networks(neutral: list[str], extra: str) -> tuple[int, str, str]:
-    """Run the Python `networks` probe in-process against loopback targets, as `run` would report it."""
+def python_probe(neutral: list[str], extra: str) -> tuple[int, str, str]:
+    """Run the Python probe in-process and capture its status and streams."""
     out, err = io.StringIO(), io.StringIO()
     env = {"SMOKE_EXTRA_TARGETS": extra}
     with mock.patch.dict(os.environ, env), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -97,16 +97,16 @@ def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
             ([closed], f"{open_target} bad_target:x nocolon {closed}"),
             ([closed, open_target], "a:b:1 :80 host:"),
         ):
-            assert networks(neutral, extra) == oracle(neutral, extra), (neutral, extra)
+            assert python_probe(neutral, extra) == oracle(neutral, extra), (neutral, extra)
 
 
-def test_tcp_parity_for_unresolvable_and_out_of_range_targets() -> None:
+def test_tcp_parity_for_unresolvable_target() -> None:
     """Treat a name that cannot resolve as blocked, like Bash."""
     extra = "no-such-host.invalid:80"
     with closed_target() as closed:
         neutral = [closed]
-        assert networks(neutral, extra) == oracle(neutral, extra)
-        assert networks(neutral, extra)[0] == 0
+        assert python_probe(neutral, extra) == oracle(neutral, extra)
+        assert python_probe(neutral, extra)[0] == 0
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "99999", "100000"])
@@ -134,8 +134,8 @@ def probe(
     return ci_runner_smoke.main() if neutral is None else ci_runner_smoke.main(neutral=neutral)
 
 
-def test_extra_targets_are_split_on_any_whitespace_without_globbing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Probe each whitespace-separated entry and treat `*` as a malformed literal."""
+def test_extra_targets_split_on_bash_ifs_without_globbing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Split on space, tab and newline, and treat `*` as a malformed literal."""
     seen: list[tuple[str, int]] = []
 
     def connect(target: ci_runner_smoke.Target) -> bool:
@@ -206,6 +206,31 @@ def test_connect_tcp_reads_a_refusing_port_as_blocked() -> None:
 def test_connect_tcp_reads_unusable_targets_as_blocked(target: ci_runner_smoke.Target) -> None:
     """An unresolvable name and an invalid hostname reach nothing."""
     assert ci_runner_smoke.connect_tcp(target) is False
+
+
+def test_unicode_error_is_blocked_without_thread_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A UnicodeError is an expected blocked result, not an unhandled thread error."""
+    errors: list[threading.ExceptHookArgs] = []
+
+    def invalid(_address: object, timeout: float) -> None:
+        raise UnicodeError("invalid hostname")
+
+    monkeypatch.setattr(socket, "create_connection", invalid)
+    monkeypatch.setattr(threading, "excepthook", errors.append)
+    assert ci_runner_smoke.connect_tcp(HOST9) is False
+    assert errors == []
+
+
+def test_unexpected_exception_propagates_from_probe(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Unexpected worker failures must fail the probe, not report a target blocked."""
+
+    def broken(_address: object, timeout: float) -> None:
+        raise RuntimeError("unexpected failure")
+
+    monkeypatch.setattr(socket, "create_connection", broken)
+    monkeypatch.setenv("SMOKE_EXTRA_TARGETS", "")
+    with pytest.raises(RuntimeError, match="unexpected failure"):
+        ci_runner_smoke.main(neutral=["h:9"])
 
 
 def test_connect_tcp_reads_a_timeout_as_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -295,7 +320,7 @@ def test_a_huge_port_is_malformed_and_later_targets_are_still_probed(
 def test_unicode_whitespace_is_not_a_separator_like_bash() -> None:
     """A lone NBSP is a malformed target for Bash (status 1), not skipped as whitespace."""
     for extra in ("\u00a0", "a:1\u00a0b:2", "\u2003"):
-        python = networks([], extra)
+        python = python_probe([], extra)
         assert python[0] == 1, extra
         assert "::error::malformed target" in python[1], extra
         assert python == oracle([], extra), extra

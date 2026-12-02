@@ -74,6 +74,7 @@ def connect_tcp(target: Target, deadline: float = TCP_TIMEOUT_SECONDS) -> bool:
         bool: True when the connection was accepted in time.
     """
     accepted: list[bool] = []
+    errors: list[BaseException] = []
 
     def attempt() -> None:
         try:
@@ -81,12 +82,16 @@ def connect_tcp(target: Target, deadline: float = TCP_TIMEOUT_SECONDS) -> bool:
         except (OSError, UnicodeError):
             # Refused, filtered, unresolvable or an invalid hostname: nothing was reached.
             accepted.append(False)
+        except BaseException as error:
+            errors.append(error)
         else:
             accepted.append(True)
 
     worker = threading.Thread(target=attempt, daemon=True)
     worker.start()
     worker.join(deadline)
+    if errors:
+        raise errors[0]
     return accepted == [True]
 
 
