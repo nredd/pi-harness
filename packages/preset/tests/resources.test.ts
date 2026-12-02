@@ -742,6 +742,19 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+test("restricted workers do not treat unreconciled axes as receipts", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	for (const clause of [
+		"mark each unreconciled axis `PENDING`",
+		"never present inline reports as receipts",
+		"hand back the pinned round and prerequisites for root dispatch",
+		"authorize no review fixes until the whole round reconciles",
+	]) {
+		assert.ok(ship.includes(clause), clause);
+		assert.ok(!ship.replace(clause, "").includes(clause));
+	}
+});
+
 test("architect accepts both grill entry routes", () => {
 	const architect = readText("agents/architect.md");
 	for (const route of ["resume with `grill <n>`", "start a fresh agent with the card"]) {

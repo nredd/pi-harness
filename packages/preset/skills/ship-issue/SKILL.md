@@ -133,7 +133,7 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 Before dispatching the first review round, pin and record the original base against the intended target per the `Original base` rule in `/skill:code-review` step 1, and carry it into the PR receipts and handback. After the gate, use `/skill:code-review` for the separate Standards and Spec axes. Run one dedicated
 `critic` only when your actual allowed-subagent list permits it. A delegated worker restricted to
 `code-reviewer` opens the PR and returns the original axis reports and concrete handles with
-`Parent critic: PENDING`. Keep permissions unchanged. The parent must run its independent
+`Parent critic: PENDING`. If a restricted worker receives axis output without reconcilable native transcript handles, mark each unreconciled axis `PENDING`, distinct from `Parent critic: PENDING`; never present inline reports as receipts. Preserve them verbatim, hand back the pinned round and prerequisites for root dispatch, and authorize no review fixes until the whole round reconciles. Keep permissions unchanged. The parent must run its independent
 final-HEAD critic BEFORE merge admission, even if a permitted worker ran one.
 
 Whoever runs a critic spawns `Agent(subagent_type: "critic")` with no `model`; its `agentModels`
