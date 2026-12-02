@@ -56,9 +56,13 @@ OWNED_NPM_PREFIX = f"{NPM_SCHEME}{OWNED_NPM_SCOPE}"
 UNEXPECTED_ERROR_MESSAGE = "unexpected internal error; details withheld"
 _RETIRED_GIT_PREFIX = f"{GIT_SCHEME}github.com/{OWNED_MARKER}/"
 RETIRED_SOURCE_IDENTITIES: dict[str, str] = {
+    # The owned subagents fork moved from Git to npm.
     f"{_RETIRED_GIT_PREFIX}pi-subagents": f"{OWNED_NPM_PREFIX}pi-subagents",
+    # The owned plan-mode fork moved from Git to npm.
     f"{_RETIRED_GIT_PREFIX}pi-plan-mode": f"{OWNED_NPM_PREFIX}pi-plan-mode",
+    # The owned todo fork moved from Git to npm.
     f"{_RETIRED_GIT_PREFIX}rpiv-todo": f"{OWNED_NPM_PREFIX}pi-todo",
+    # The owned computer-use fork moved from Git to npm.
     f"{_RETIRED_GIT_PREFIX}pi-computer-use": f"{OWNED_NPM_PREFIX}pi-computer-use",
 }
 
