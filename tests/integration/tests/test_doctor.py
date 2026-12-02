@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -56,6 +57,9 @@ def test_tier_runtime_is_skipped_without_tier_bindings(tmp_path: Path) -> None:
     [
         ("0.22.0-nredd.10", "pass"),
         ("0.22.0-nredd.11", "pass"),
+        ("0.22.0-nredd.100", "pass"),
+        ("0.22.0-nredd." + "9" * 5000, "pass"),
+        ("0.22.0-nredd.10+build", "fail"),
         ("0.22.0-nredd.9", "fail"),
         ("1.0.0", "fail"),
         ("0.22.0-nredd.010", "fail"),
@@ -119,6 +123,32 @@ def test_tier_runtime_invalid_inputs_and_paths(tmp_path: Path) -> None:
     assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
         "tier-runtime"
     ] == "fail"
+
+
+def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path) -> None:
+    """Both checks reject missing and nonregular overlay paths before reading them."""
+    fifo = tmp_path / "fifo"
+    os.mkfifo(fifo)
+    write_json(tmp_path / "settings.json", {"packages": []})
+    for overlay in (tmp_path / "missing", tmp_path, fifo):
+        results = {item.name: item for item in run_doctor(tmp_path, overlay_path=overlay)}
+        for name in ("model-tiers", "tier-runtime"):
+            assert (results[name].status, results[name].reason) == (
+                "fail",
+                "explicit overlay is missing or not a regular file",
+            )
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {}})
+    assert {item.name: item.status for item in run_doctor(tmp_path, overlay_path=overlay)}[
+        "tier-runtime"
+    ] == "skip"
+
+
+def test_tier_runtime_nul_source_and_strict(tmp_path: Path) -> None:
+    """Malformed local sources fail as results, while strict permits an unused runtime."""
+    write_json(tmp_path / "settings.json", {"packages": ["./a\u0000b"]})
+    assert {item.name: item.status for item in run_doctor(tmp_path, strict=True)}["tier-runtime"] == "skip"
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    assert {item.name: item.status for item in run_doctor(tmp_path, strict=True)}["tier-runtime"] == "fail"
 
 
 def test_check_settings_keys_branches(tmp_path: Path) -> None:
