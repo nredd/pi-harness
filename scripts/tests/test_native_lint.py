@@ -22,10 +22,44 @@ import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from native_lint_test_helpers import require_native_tools
+
 import native_lint
 
 PREFIX = native_lint.ROOT / ".native-lint"
 GIT = "/usr/bin/git"
+
+
+@pytest.mark.parametrize("ci", ["CI", "GITHUB_ACTIONS"])
+@pytest.mark.parametrize("missing", ["shellcheck", "pwsh"])
+def test_missing_native_tool_skips_locally_but_not_in_ci(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ci: str, missing: str
+) -> None:
+    """Missing isolated tools skip locally but remain hard failures in CI."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    for name in native_lint.VERSIONS:
+        if name != missing:
+            binary = tmp_path / name / name
+            binary.parent.mkdir()
+            binary.touch()
+    with pytest.raises(pytest.skip.Exception, match=missing):
+        require_native_tools(tmp_path, ("shellcheck", "pwsh"))
+    monkeypatch.setenv(ci, "true")
+    require_native_tools(tmp_path, ("shellcheck", "pwsh"))
+    with pytest.raises(FileNotFoundError, match=missing):
+        native_lint.verify(tmp_path)
+
+
+def test_present_native_tools_do_not_skip_locally(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Available isolated prerequisites leave the real tests enabled."""
+    monkeypatch.delenv("CI", raising=False)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    for name in ("shellcheck", "pwsh"):
+        binary = tmp_path / name / name
+        binary.parent.mkdir()
+        binary.touch()
+    require_native_tools(tmp_path, ("shellcheck", "pwsh"))
 
 
 @pytest.fixture
@@ -37,6 +71,7 @@ def repository(tmp_path: Path) -> Path:
     Returns:
         Path: Minimal valid repository.
     """
+    require_native_tools(PREFIX, ("shellcheck", "pwsh"))
     subprocess.check_output([GIT, "init", "-q", str(tmp_path)], text=True, stderr=subprocess.STDOUT)
     (tmp_path / "script.sh").write_text("#!/bin/sh\nprintf '%s\\n' hello\n")
     (tmp_path / "script.ps1").write_text("Write-Output 'hello'\n")
