@@ -143,6 +143,7 @@ def test_preset_resource_selection(sandbox: Sandbox) -> None:
             f"skills/{skill}/SKILL.md"
             for skill in ("code-review", "coding-like-redd", "get-it-merged", "ship-issue")
         ]
+        expected["prompts"] = ["prompts/orchestrator.md"]
         expected["themes"] = ["themes/belafonte-day.json", "themes/tokyonight-storm.json"]
     else:
         assert name == "personal", name
@@ -161,6 +162,7 @@ def test_preset_resource_selection(sandbox: Sandbox) -> None:
         "code-reviewer",
         "critic",
         "debugger",
+        "orchestrator",
         "principal-investigator",
         "researcher",
         "verifier",

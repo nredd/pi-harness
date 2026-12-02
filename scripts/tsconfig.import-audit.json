@@ -13,6 +13,8 @@
   },
   "files": [
     "check-test-matchers.ts",
+    "tests/check-test-matchers-symbols.test.ts",
+    "tests/matcher-fixture.ts",
     "tests/check-test-matchers.test.ts",
     "merge-pr.ts",
     "merge-pr.test.ts",
