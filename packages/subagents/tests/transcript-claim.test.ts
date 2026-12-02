@@ -191,6 +191,25 @@ describe("Linux PID-reuse and filesystem probes", () => {
 });
 
 describe("claimTranscript", () => {
+	it("records the reuse identity in the claim only when this host can verify one", () => {
+		// Pinned both ways: the real probe is Linux-only, so each host would cover one side alone.
+		const reuse = vi.spyOn(claimHost, "reuseIdentity");
+		onTestFinished(() => reuse.mockRestore());
+		const { file, claimPath } = transcript();
+		reuse.mockReturnValue(undefined);
+		const bare = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).not.toHaveProperty("timeNs");
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).not.toHaveProperty("startTime");
+		bare.release();
+		reuse.mockReturnValue({ timeNs: "time:[4026531834]", startTime: "500" });
+		const verified = claimTranscript(file);
+		expect(JSON.parse(readFileSync(claimPath, "utf8"))).toMatchObject({
+			timeNs: "time:[4026531834]",
+			startTime: "500",
+		});
+		verified.release();
+	});
+
 	it("holds the transcript for one writer at a time, in this process too", () => {
 		const { file, claimPath } = transcript();
 		const claim = claimTranscript(file);
