@@ -496,6 +496,8 @@ export function makeSnapshot(
 	lastGoodAt: Manifest["lastGoodAt"] = {},
 	/** Wall clock for quota expiry; `exportedAt` can run ahead of it. */
 	now = exportedAt,
+	/** Sessions that already published a legacy row: their occupants stay recorded even when dedup discards every row. */
+	publishedLegacySessions: ReadonlySet<string> = new Set(),
 ): Omit<MachineSnapshot, "shards"> & { shards: CompactShard[] } {
 	checkEntryIds(loaded.calls);
 	const shards = new Map<string, CompactShard>();
@@ -527,11 +529,12 @@ export function makeSnapshot(
 		cost: c.cost,
 	});
 	// Every observed legacy row occupies its position, counted or not. Only sessions that count a legacy row can
-	// ever anchor or lose a row, so a session whose rows dedup discarded whole (a fork copy) records nothing:
-	// the record grows with the transcripts that publish rows, not with every copy of them.
-	const lineageSessions = new Set(
-		loaded.calls.filter((c) => c.entryId === undefined).map((c) => snapshotSessionId(c.session)),
-	);
+	// ever anchor or lose a row, so a session that never published one and whose rows dedup discarded whole (a
+	// fork copy) records nothing: the record grows with the transcripts that publish rows, not with every copy.
+	const lineageSessions = new Set([
+		...publishedLegacySessions,
+		...loaded.calls.filter((c) => c.entryId === undefined).map((c) => snapshotSessionId(c.session)),
+	]);
 	const occupied = new Set<string>();
 	for (const c of loaded.observed ?? loaded.calls) {
 		if (c.origin === undefined || !lineageSessions.has(snapshotSessionId(c.session))) continue;
@@ -704,15 +707,15 @@ function expandWithinBudget(bytes: Buffer, remaining: number): { text: string; e
 }
 
 /** `chargeExpansion` for a publication: a spent budget is a coded refusal, since retrying the scan never helps. */
-function chargePublication(expandedBytes: number, remaining: number): number {
+function chargePublication(expandedBytes: number, remaining: number, replacing: boolean): number {
 	try {
 		return chargeExpansion(expandedBytes, remaining);
 	} catch (error) {
 		throw new ExportRefusal(
 			"history-over-budget",
 			"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
-				"does not fit, and retrying it unchanged will not. Prune transcripts, or pass --replace-harnesses to " +
-				"publish the scan alone",
+				"does not fit, and retrying it unchanged will not. Prune transcripts" +
+				(replacing ? "" : ", or pass --replace-harnesses to publish the scan alone"),
 			{ cause: error },
 		);
 	}
@@ -2060,7 +2063,19 @@ async function publishStats(
 		sessionMetadata.push(...use.sessions);
 		quota.push(...use.quota);
 	}
-	const snapshot = makeSnapshot({ ...loaded, calls, sessionMetadata }, identity, exportedAt, quota, lastGoodAt, now);
+	const publishedLegacy = new Set<string>();
+	if (previous !== null && previous !== "unreadable" && !options.replaceHarnesses)
+		for (const shard of previous.shards)
+			for (const e of [...shard.events, ...(shard.retired ?? [])]) if (legacyPi(e)) publishedLegacy.add(e.sessionId);
+	const snapshot = makeSnapshot(
+		{ ...loaded, calls, sessionMetadata },
+		identity,
+		exportedAt,
+		quota,
+		lastGoodAt,
+		now,
+		publishedLegacy,
+	);
 	validateSnapshot(snapshot);
 	const reportedLost = EXTERNAL_HARNESSES.filter((h) => report[h]?.failed === "lost");
 	const lostHarnesses = options.replaceHarnesses
@@ -2185,7 +2200,7 @@ async function publishStats(
 		validateShard(shard, snapshot.manifest, month);
 		// Charge the canonical text first: one oversized shard is the same machine-budget failure.
 		const text = compactJson(shard);
-		const expandedBytes = chargePublication(Buffer.byteLength(text), remaining);
+		const expandedBytes = chargePublication(Buffer.byteLength(text), remaining, options.replaceHarnesses === true);
 		const bytes = gzipCanonical(text);
 		if (bytes.length > MAX_BYTES) throw new Error("Shard exceeds 128 MiB");
 		remaining -= expandedBytes;
@@ -2221,7 +2236,7 @@ async function publishStats(
 				publish(month, kept.shard);
 				continue;
 			}
-			remaining -= chargePublication(kept.expandedBytes, remaining);
+			remaining -= chargePublication(kept.expandedBytes, remaining, options.replaceHarnesses === true);
 			snapshot.manifest.shards.push(kept.ref);
 			publishedShards.push(kept.shard);
 		}

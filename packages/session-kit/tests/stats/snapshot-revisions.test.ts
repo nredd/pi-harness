@@ -1386,6 +1386,21 @@ it.each([
 	}
 });
 
+it("omits the replacement advice from an over-budget refusal that already replaces", async () => {
+	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+		startMs: utc("2026-10-01"),
+		lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
+	});
+	const measure = Buffer.byteLength;
+	vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
+		typeof value === "string" && value.startsWith('{"v":') ? 128 * 1024 * 1024 + 1 : measure(value, encoding),
+	);
+	const refusal = await exportStats(agent, out, undefined, { replaceHarnesses: true }).catch((error: unknown) => error);
+	expect(refusal).toMatchObject({ refusal: "history-over-budget" });
+	expect((refusal as Error).message).toContain("Prune transcripts");
+	expect((refusal as Error).message).not.toContain("--replace-harnesses");
+});
+
 it.each([1, 2])("refuses a retired v%i manifest with a code, and replaces it only on request", async (version) => {
 	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
 		startMs: utc("2026-10-01"),

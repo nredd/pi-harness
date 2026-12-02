@@ -411,6 +411,26 @@ describe("row lineage", () => {
 		expect(new Set(shards().flatMap((s) => (s.occupancy ?? []).map((o) => o.sessionId))).size).toBe(1);
 	});
 
+	it("records occupants of a session whose rows dedup discards whole once it has published legacy rows", async () => {
+		const lost = { ms: utc("2026-10-05") };
+		const kept = { ms: utc("2026-10-05", 1), input: 300 };
+		const hidden = { ms: utc("2026-11-02"), input: 200 };
+		// G1: a publishes sealed L at a:0 and R at a:1.
+		transcript("a.jsonl", "a", [lost, kept]);
+		clock("2026-11-02");
+		await exportStats(agent, out);
+		// G2: identified copies in c shadow both rows of a, so none of a's rows is counted.
+		identified("c.jsonl", "c", [hidden, kept]);
+		transcript("a.jsonl", "a", [hidden, kept]);
+		await exportStats(agent, out);
+		// G3: c is gone and the hidden call leaves a:0 for an October-dated one.
+		rmSync(join(agent, "sessions", "c.jsonl"));
+		transcript("a.jsonl", "a", [{ ...hidden, ms: utc("2026-10-06") }, kept]);
+		rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+		await exportStats(agent, out);
+		expect(retired()).toEqual([]);
+	});
+
 	it("refuses a lost position hidden by an identified copy in another session", async () => {
 		const sealed = { ms: utc("2026-10-05") };
 		const hidden = { ms: utc("2026-11-02"), input: 200 };

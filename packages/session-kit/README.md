@@ -955,8 +955,9 @@ transcripts of one session share is published as `null`, never guessed.
 
 The occupancy record (`occupancy`, wire key `o`) is what makes that provable: at every publication each
 shard records, for the month of the row, every legacy row the scan observed at a `(session, origin)`
-position as `(session, origin, fingerprint)`, counted or not, for every session that counts a legacy row (a
-session whose rows dedup discarded whole, such as a fork copy, records nothing). That includes copies a cross-session
+position as `(session, origin, fingerprint)`, counted or not, for every session that counts a legacy row or
+already published one (a session that never published a legacy row and whose rows dedup discarded whole, such
+as a fork copy, records nothing). That includes copies a cross-session
 fingerprint dedup discarded before the snapshot was built (e.g. when an identified copy of the call sits in
 another session), which are otherwise invisible to a later export. The previous generation alone then
 proves who ever occupied a position, with no inference from the current scan. The record is only ever
@@ -1143,8 +1144,8 @@ as `reset, no newer reading`; it never beats a live one however fresh its clock.
 returns the merged `quota`, evaluated at its `now` argument.
 
 Compatibility: only v3 manifests are read. A machine still publishing v1 or v2 (expanded `.json`
-shards) imports as an incomplete snapshot and keeps the viewer's last-good copy until it exports again with
-this kit. An exporter whose outbox holds a v1 or v2 manifest refuses with `manifest-retired-format` and
+shards) imports as an incomplete snapshot: its retired-format copy in the viewer cache is dropped and the machine
+shows as incomplete until it exports again with this kit. An exporter whose outbox holds a v1 or v2 manifest refuses with `manifest-retired-format` and
 publishes nothing; `--replace-harnesses` publishes a fresh generation and drops that history. There is no
 migration. `exportedAt` ordering and atomic last-good imports are unchanged. Update viewers before producers:
 older kits cannot read v3 manifests, nor version 4 lineage shards (only producers with legacy
