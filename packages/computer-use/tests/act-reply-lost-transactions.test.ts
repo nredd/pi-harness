@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, test, vi } from "vitest";
 import { macosHelperBuild } from "../src/platform/macos/helper-build.mjs";
-import { installFakeDesktop } from "./support/fake-desktop.mjs";
+import { installFakeDesktop } from "../test/support/fake-desktop.mjs";
 import {
 	createFakeChild,
 	createFakeSpawn,
@@ -18,7 +18,7 @@ import {
 	shortSocketPath,
 	silent,
 	startFakeHelper,
-} from "./support/fake-helper.mjs";
+} from "../test/support/fake-helper.mjs";
 
 const matchingBuild = macosHelperBuild(fileURLToPath(new URL("../", import.meta.url)));
 const press = { action: "press", ref: "@e2" };
