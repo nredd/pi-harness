@@ -7,11 +7,20 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [2.16.0] - 2026-12-02
+
 - Move the extension and locales to `src/`, and tests to `tests/`. Upstream updates are manual ports; the manifest owns the new entry path.
 
 ### Changed
 
 - First CI-attested release; no code change.
+- Cover every branch of the extension on the primary and Bun signals, deleting fallbacks that no caller could reach; no behavior change ([#414](https://github.com/nredd/pi-harness/issues/414)).
+- A todo with a running `session-kit` monitor started for it (`monitor_start` with `todo: <id>`) is reported at a settle as `waiting on a monitor, which wakes the parent` (info, shown once) instead of `held by the parent`, and falls back to the warning when the monitor stops or expires with the todo still `in_progress`. A linked monitor arms only its todo and the notice reads `armed: monitor for #<id>`; a monitor without a link now arms no todo (it used to arm the whole session, so an unrelated long monitor silenced every held todo and the held-work reminder), and `todo clear` drops links to cleared todos ([#522](https://github.com/nredd/pi-harness/issues/522))
+- `renderCall` reads the fork-only `probe` render-context field structurally, so it compiles and behaves the same on upstream 1.5 cores that omit it ([#918](https://github.com/nredd/pi-harness/issues/918))
+- Test against the pinned core `v1.3.0-nredd.13` release tarballs. ([#1041](https://github.com/nredd/pi-harness/issues/1041))
+- Record the spent stale- and empty-list nudge budget in a versioned `rpiv-todo-nudge-budget` custom entry and restore it on resume or `/reload` from a valid entry only, not from the transcript marker. Sessions from before this entry can nudge once more after upgrading. ([#1161](https://github.com/nredd/pi-harness/issues/1161))
+- List the previous same-cwd session's open todos in fresh parent RPC sessions too, not only TUI; one-shot print and JSON runs still get no list ([#1321](https://github.com/nredd/pi-harness/issues/1321)).
+- Warn delegated child sessions in `todo` tool results when deferring a non-plan task todo that deferring does not end the task (continue now or hand back with a named blocker), while keeping parent sessions and plan-item deferrals unchanged ([#1475](https://github.com/nredd/pi-harness/issues/1475)).
 
 ### Added
 
@@ -20,6 +29,10 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Keep clickable headings, wheel scrolling over every task, atomic `ops` batches, whole-list counts, and duplicate-of-plan-item guards.
 - Seed verbatim approved Plan tasks, require completion evidence and deferral reasons, and remind once before wrapping up with open Plan work.
 - Collapse the Todos panel on resume by default, configurable with `collapseOnResume`.
+- Warn when a run settles with `in_progress` todos outside Plan mode, naming them with an armed clause that says todos arm no wake ([#292](https://github.com/nredd/pi-harness/issues/292)).
+- Show a todo's `owner` on the overlay and in `/todos` as `@owner`, plus the live state of the top-level `pi-subagents` agent it names (`queued`, `running`, `done`, `failed`, `stopped`), matched within the current session by slugged id, `handle`, `name`, `nameBase` or a reopened agent's `previousId` from `subagents:created` / `started` / `completed` / `failed`, so `Auth Audit` matches `auth-audit`, a retry under the same name takes over only when spawned after the first try settled (by pi-subagents' `spawnSeq`/`settleSeq`), so a concurrent or queued sibling never masks the owner, and a settled retry outranks an owner still `queued` ([owner match rule](./docs/overlay.md#owner-match-rule)), and `/new` never shows an old session's agent. An `in_progress` todo whose agent failed or stopped is marked `✗ failed` or `✗ stopped` and named in the run-settle warning; the todo stays `in_progress` until the parent completes it with evidence ([#444](https://github.com/nredd/pi-harness/issues/444)).
+- Nudge the parent once per human prompt when open todos go stale, even with a background agent armed (`staleAfterSettles`, default 10), or when it works without a list in the TUI (`emptyAfterToolCalls` and `emptyReminderCooldownSettles`, both default 10), and list the open todos once on the first request after a compaction ([#1082](https://github.com/nredd/pi-harness/issues/1082)).
+- List the previous same-cwd session's open todos once, read-only, on the first request of a fresh parent TUI session started by `/new` (its live branch at shutdown) or at startup ([#1267](https://github.com/nredd/pi-harness/issues/1267)); headless parents follow in [#1321](https://github.com/nredd/pi-harness/issues/1321).
 
 ### Fixed
 
@@ -34,6 +47,9 @@ Versioning: [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Suspend implementation reminders during replanning, preserve foreground ownership across stale child shutdowns, and skip malformed snapshots.
 - Rebase the seven fork patches onto released `2.13.9`. Persist atomic mutations and Plan approvals with an explicit persistence marker; replay legacy Plan snapshots plus later tool results without rolling completed work back, while rejecting stale outer results after nested mutations.
 - Convert fork-only imports to `.ts` and use public Pi 1.1.0 mouse and settlement types.
+- Group the run-settle `in_progress` report by why each todo is open, `owner agent failed or stopped`, `held by the parent`, `blocked` and `agent running`. A todo counts as `blocked` only on a live dependency (`in_progress` and not abandoned, or `pending` with a running owner agent whose completion notice is verified); one whose open blockers are all `deferred`, unowned or abandoned is `held`. An `Agent`-tool background spawn heard at `subagents:created` shows `queued` and counts with `agent running` until it starts; a queued resume includes the preceding settle and a new queue sequence, so it is shown as queued without letting a stale `created` overwrite a later state. Abandoned and parent-held work warns on every settle; a report where everything waits on a running agent or a live dependency is info and shown once until a todo's group, owner, owner agent state or blockers change, or a person prompts. Each displayed todo names its owner alongside any blocker details, including free-text owners with no agent state. Running or queued owners without an explicitly verified completion notice warn rather than suppressing repeated reports; foreground handoffs carry their run identity to update eligibility safely. The armed clause now reads `armed: no todo-owned wake (agent notices list session wakes; unlinked monitors arm no todo)` so it no longer reads as nothing being armed ([#448](https://github.com/nredd/pi-harness/issues/448)).
+- Restrict stale-list todo nudges to parent TUI sessions, restore their prompt budget on resume or `/reload`, and expand stale- and empty-list guidance only on the follow-up request. Count empty-list work from tool-result `message_end` events in assistant source order, so an extension that delays a parallel `todo` completion can no longer make its reset land after a later call and miss the nudge. The tool name and `isError` come from the matching `tool_execution_end`, so an earlier extension's `message_end` replacement cannot rename a `todo` result or flip an `Agent` result's outcome; an earlier `tool_result` handler still can. ([#1161](https://github.com/nredd/pi-harness/issues/1161))
+- Replace the parent-oriented held-work settle reminder in delegated child activations with a child-specific `rpiv-todo-child-reminder` once per prompt ([#1474](https://github.com/nredd/pi-harness/issues/1474)).
 
 ## [2.13.9] - 2026-10-17
 

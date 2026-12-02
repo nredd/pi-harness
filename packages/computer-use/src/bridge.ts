@@ -235,6 +235,8 @@ interface ComputerUseDetails {
 	/** Recent browser console messages/exceptions; only present when CDP is active. */
 	console?: CdpConsoleEntry[];
 	imageReason?:
+		| "protected_ax_identity_changed"
+		| "protected_ax_unconfirmed"
 		| "fallback_recovery"
 		| "browser_ax_window_unavailable"
 		| "no_ax_targets"
@@ -692,6 +694,10 @@ function imageFallbackReason(
 	result: CaptureResult,
 	imageMode: ImageMode,
 ): { reason: NonNullable<ComputerUseDetails["imageReason"]>; message: string } | undefined {
+	const withheld = result.look.window.metadata?.visualWithheldReason;
+	if (withheld === "protected_ax_identity_changed" || withheld === "protected_ax_unconfirmed") {
+		return { reason: withheld, message: `Visual output withheld (${withheld}).` };
+	}
 	if (imageMode === "never") return undefined;
 	if (imageMode === "always")
 		return { reason: "fallback_recovery", message: "An image was requested explicitly for visual verification." };
@@ -1557,7 +1563,8 @@ async function helperAct(
 		if (failure?.code !== "timeout") throw error;
 		return { outcome: "unknown", error: { code: "timeout", message: failure.message } };
 	};
-	const textTimeout = "text" in action.params ? action.params.text.length * TEXT_MS_PER_CHARACTER + 4_000 : COMMAND_TIMEOUT_MS;
+	const textTimeout =
+		"text" in action.params ? action.params.text.length * TEXT_MS_PER_CHARACTER + 4_000 : COMMAND_TIMEOUT_MS;
 	const timeoutMs = Math.max(COMMAND_TIMEOUT_MS, textTimeout);
 	// Only foreground delivery posts real cursor/keyboard events; it alone takes the desktop lock shared with
 	// desktop_input / desktop_screenshot, held to the end of the act_ui transaction once taken.

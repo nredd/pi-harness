@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-02
+
 - Publish bounded cached quota views for `/stats` without changing the v1 RPC or letting a cold process erase another process's view (Refs #1407)
 
 - Confirm quota failures through a per-provider evidence chain: a fresh usage read stays authoritative for collected providers, and failure-inferred marks now fail over metered providers (e.g. `google`) and collected IDs used with an API key. Daily tokens, 402 or affirmative payment exhaustion, and hints of at least `minHintSeconds` (default 60s) mark on the first failure; a bare quota status, or affirmative statusless window exhaustion such as Anthropic's `You have reached your weekly usage limit` or `5-hour limit reached`, marks on the second distinct failure within 10 minutes with no success between; per-minute (an explicit per-minute window beats billing and daily wording; against billing only a structured window or unquoted wording counts), weak gate matches, auth (401/403), 5xx, transport and safety failures never mark on any path, a collected provider's read included; a raised `minHintSeconds` narrows inference only. Billing needs a 402, a billing code or affirmative wording outside quoted values and 4xx validation errors; statuses come only from core's `<provider> API error (<status>)`, `OpenAI Decisions error (<status>)` and `llama.cpp error (<status>)` wrappers. Inferred marks are labelled `inferred`, capped at 24h for daily windows and 60m otherwise (`maxBlockMinutes` lowers both and the backoff), dropped when their deadline passed before confirmation finished, never shortened by late or weaker evidence, committed only while the requester's selection is current, never cleared by reconciliation, and counted once per model and failure timestamp. Behaviour changes: uncollected providers no longer retry the same model forever after a confirmed-shape quota failure, and a terminal quota failure with partial output is now marked (never replayed) (#1178, #1250)
@@ -30,6 +32,19 @@
 
 - Score expired snapshots no older than `STALE_GRACE_MS` (15 min after retrieval, about 10 min past the TTL) as measured, flagged `stale`, instead of fallback; fixes balanced routing favouring `chain[0]` when a new child's first route races the background refresh. No network read added before routing
 - Record each scored routing decision (candidates, scores, limiting window, data age, chosen model) as a `router:decision` session entry (a profile's first pick per session and each change of chosen model only; this reduces growth but is not a hard bound, since flapping and restarts still append) and list the last five in `/router status`
+
+
+### Added
+- Add a built-in `antigravity` quota collector: Gemini and Claude/GPT 5h and weekly buckets from the Antigravity quota summary become model-scoped `5h`/`7d` and `3p-5h`/`3p-7d` windows, so balanced profiles score and block `antigravity/gemini-*` models like Anthropic and Codex. ([#1400](https://github.com/nredd/pi-harness/issues/1400))
+- Publish cached router quota and active blocks to `view.json` for `/stats` ([#1407](https://github.com/nredd/pi-harness/issues/1407))
+
+
+### Fixed
+- Keep cached and confirmed provider quota resets from extending or reviving after a backward clock step. [#1423](https://github.com/nredd/pi-harness/issues/1423)
+- Keep router quota views usable across cold empty launches, reader-cap bounded replacements, and broken collector display metadata. [#1436](https://github.com/nredd/pi-harness/issues/1436)
+- Use process-monotonic elapsed time for cached reading freshness and no-reset confirmed backoff, so wall-clock jumps cannot expire, extend or revive them. One freshness verdict now applies at cache reuse, read completion, timeout evidence, confirmation commit and scoring, and a cached or in-flight read that predates a net wall rollback no longer confirms a later failure (opposing wall steps around a failure remain a documented limit, #1462). [#1445](https://github.com/nredd/pi-harness/issues/1445)
+- Carry a relative `waitMs` budget and optional `refresh: true` warm-up on `router:rpc:admit` to support elapsed-time quota waits and restart revalidation, subject to the documented limits. [#1446](https://github.com/nredd/pi-harness/issues/1446)
+- Annotate `subscription_usage` with `readOnlyHint: true` so Plan mode admits quota inspection by default ([#1476](https://github.com/nredd/pi-harness/issues/1476)).
 
 ## 0.4.1
 
