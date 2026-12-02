@@ -210,7 +210,7 @@ describe("snapshot transaction and publication failures", () => {
 		expect((await readGlobal(viewer)).problems).toEqual(["Unreadable global cache"]);
 	});
 
-	it("rejects duplicate sessions or events across shards and events without session metadata", async () => {
+	it("rejects duplicate events across shards and events without session metadata", async () => {
 		const { manifest, shard } = await published();
 		const snapshot = (shards: Shard[]): MachineSnapshot => ({ manifest, shards });
 		expect(() => validateSnapshot(snapshot([shard]))).not.toThrow();

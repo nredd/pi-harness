@@ -1380,7 +1380,7 @@ it.each([
 		// A coded refusal, not a bare error: the owner learns that no retry of this scan fits.
 		await expect(exportStats(agent, out)).rejects.toMatchObject({
 			message: expect.stringContaining(
-				"Archive the oldest sessions outside the scanned directories, and pass --replace-harnesses to publish the reduced scan without retained history",
+				"then remove pi-session-kit/stats-cache.json from the agent directory to rebuild it; archived sessions stop counting locally, and pass --replace-harnesses to publish the reduced scan without retained history",
 			),
 			refusal: "history-over-budget",
 		});
@@ -1389,18 +1389,29 @@ it.each([
 });
 
 it("omits the replacement advice from an over-budget refusal that already replaces", async () => {
-	sessionFile(join(agent, "sessions", "fixture.jsonl"), {
+	const path = join(agent, "sessions", "fixture.jsonl");
+	sessionFile(path, {
 		startMs: utc("2026-10-01"),
 		lines: [assistantLine({ ms: utc("2026-10-01"), provider: "physical", model: "fixture", input: 7 })],
 	});
 	const measure = Buffer.byteLength;
 	vi.spyOn(Buffer, "byteLength").mockImplementation((value, encoding) =>
-		typeof value === "string" && value.startsWith('{"v":') ? 128 * 1024 * 1024 + 1 : measure(value, encoding),
+		typeof value === "string" && value.startsWith('{"v":') && JSON.parse(value).e.length > 0
+			? 128 * 1024 * 1024 + 1
+			: measure(value, encoding),
 	);
 	const refusal = await exportStats(agent, out, undefined, { replaceHarnesses: true }).catch((error: unknown) => error);
 	expect(refusal).toMatchObject({ refusal: "history-over-budget" });
-	expect((refusal as Error).message).toContain("Archive the oldest sessions outside the scanned directories");
+	expect((refusal as Error).message).toContain(
+		"then remove pi-session-kit/stats-cache.json from the agent directory to rebuild it; archived sessions stop counting locally",
+	);
 	expect((refusal as Error).message).not.toContain("--replace-harnesses");
+	rmSync(path);
+	await expect(exportStats(agent, out, undefined, { replaceHarnesses: true })).rejects.toMatchObject({
+		refusal: "history-over-budget",
+	});
+	rmSync(join(agent, "pi-session-kit", "stats-cache.json"));
+	await expect(exportStats(agent, out, undefined, { replaceHarnesses: true })).resolves.toBeDefined();
 });
 
 it.each([1, 2])("refuses a retired v%i manifest with a code, and replaces it only on request", async (version) => {

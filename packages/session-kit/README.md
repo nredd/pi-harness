@@ -1005,8 +1005,11 @@ so it is evidence unavailable: nothing retires on it until the rows are observed
 with this kit, and no migration rewrites old shards. First export after the upgrade therefore adds one
 delta shard per sealed month holding legacy rows. The record counts against the 128 MiB expanded machine budget like any shard; when a scan with it does not
 fit, the export is refused with `history-over-budget` rather than publishing less evidence. Archive old
-sessions outside the scan and explicitly replace history with `--replace-harnesses` to reduce a retained
-history, or archive sessions before retrying a replacement that itself exceeds the budget. Cost: retirement needs that history, so it is rarer
+sessions outside the scan, then remove `<agent-dir>/pi-session-kit/stats-cache.json` so the next scan
+rebuilds the cache. Archived and deleted sessions then stop counting locally; rows already published remain
+protected by the lineage rules below unless history is explicitly replaced. Use `--replace-harnesses` to
+publish without retained history, or archive sessions and rebuild the cache before retrying a replacement
+that itself exceeds the budget. Cost: retirement needs that history, so it is rarer
 than before while evidence is missing or a position was ever contested, and the correction then
 over-counts as before lineage. On export a sealed row with an origin is retired only when all of these
 hold, else it stays counted:

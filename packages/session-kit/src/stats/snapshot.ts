@@ -714,7 +714,8 @@ function chargePublication(expandedBytes: number, remaining: number, replacing: 
 		throw new ExportRefusal(
 			"history-over-budget",
 			"Machine snapshot exceeds 128 MiB expanded: publishing this scan with its history and occupancy record " +
-				"does not fit, and retrying it unchanged will not. Archive the oldest sessions outside the scanned directories" +
+				"does not fit, and retrying it unchanged will not. Archive the oldest sessions outside the scanned directories, " +
+				"then remove pi-session-kit/stats-cache.json from the agent directory to rebuild it; archived sessions stop counting locally" +
 				(replacing ? "" : ", and pass --replace-harnesses to publish the reduced scan without retained history"),
 			{ cause: error },
 		);
@@ -2461,14 +2462,14 @@ export async function cleanRecovery(dir: string, output: string): Promise<Cleanu
 	return withExportLock(snapshotDir, async () => {
 		// Transient I/O reading the active snapshot (EIO, EMFILE, a denied shard) throws uncoded: retry it.
 		const loaded = await loadPrevious(snapshotDir);
-		// An ordinary export refuses these too (`manifest-missing`, `history-unreadable`), and its override would
-		// drop the history: only restoring the files or read access helps.
 		if (loaded !== null && loaded !== "unreadable" && "damaged" in loaded && loaded.retiredVersion !== undefined)
 			throw refused(
 				"recovery-snapshot-unverified",
 				`the active manifest is retired snapshot format v${loaded.retiredVersion}, which this kit no longer reads ` +
 					"(an export refuses it with manifest-retired-format); only an export with --replace-harnesses replaces it",
 			);
+		// An ordinary export refuses these too (`manifest-missing`, `history-unreadable`), and its override would
+		// drop the history: only restoring the files or read access helps.
 		if (loaded === null || (loaded !== "unreadable" && "damaged" in loaded))
 			throw refused(
 				"recovery-snapshot-unverified",
