@@ -37,6 +37,7 @@ thread_local! {
     pub(super) static PROBE_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
     pub(super) static PROBE_WRITE_LIMIT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
     pub(super) static SYNC_HOOK: std::cell::RefCell<Option<Box<dyn Fn()>>> = std::cell::RefCell::new(None);
+    static FAIL_MARKER_SCAN: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
     /// Stands in for `/run/user/<uid>`; `None` skips the cross-home lock in tests.
     pub(super) static RUNTIME_ROOT: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
 }
@@ -448,14 +449,39 @@ fn ensure_marker(dir: &OwnedFd) -> io::Result<()> {
     sync_dir(dir)
 }
 
+fn marker_scan(dir: &OwnedFd) -> io::Result<Dir> {
+    #[cfg(test)]
+    if FAIL_MARKER_SCAN.with(std::cell::Cell::get) == 1 {
+        return Err(io::Error::other("injected marker scan failure"));
+    }
+    Dir::read_from(dir).map_err(io::Error::from)
+}
+
 /// Best effort: drop the marker once no server-keyed entry remains. A leftover marker
 /// only makes older helpers refuse; any entry with a server-record name keeps it.
 fn remove_unused_marker(dir: &OwnedFd) {
-    let in_use = Dir::read_from(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .any(|entry| entry.file_name().to_str().is_ok_and(is_server_record_name));
+    let Ok(entries) = marker_scan(dir) else {
+        return;
+    };
+    #[cfg(test)]
+    let mut entries = entries.map(|entry| {
+        if FAIL_MARKER_SCAN.with(std::cell::Cell::get) == 2 {
+            return Err(Errno::IO);
+        }
+        entry
+    });
+    #[cfg(not(test))]
+    let mut entries = entries;
+    let in_use = loop {
+        match entries.next() {
+            Some(Ok(entry)) if entry.file_name().to_str().is_ok_and(is_server_record_name) => {
+                break true;
+            }
+            Some(Ok(_)) => {}
+            Some(Err(_)) => return,
+            None => break false,
+        }
+    };
     let marked = matches!(read_private_file(dir, RECORD), Ok(Some(bytes)) if bytes == MARKER);
     if !in_use && marked && unlinkat(dir, RECORD, AtFlags::empty()).is_ok() {
         let _ = sync_dir(dir);
@@ -890,6 +916,12 @@ mod tests {
         // Any entry named like a server record keeps it, even one this helper cannot parse.
         write_marker();
         fs::write(dir.join("server-x.json"), b"junk").unwrap();
+        for failure in [1, 2] {
+            FAIL_MARKER_SCAN.with(|fail| fail.set(failure));
+            drop(Journal::open(home.path()).unwrap());
+            FAIL_MARKER_SCAN.with(|fail| fail.set(0));
+            assert_eq!(fs::read(&legacy).unwrap(), MARKER);
+        }
         drop(Journal::open(home.path()).unwrap());
         assert_eq!(fs::read(&legacy).unwrap(), MARKER);
         fs::remove_file(dir.join("server-x.json")).unwrap();
