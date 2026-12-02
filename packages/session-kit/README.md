@@ -622,8 +622,10 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   throws. The harness set is covered by the fingerprint; changes under a harness's own root do not clear the
   latch. `"after-time"` (`watermark-ahead`) is never latched and retries on the next tick.
   `schedule status` prints `latched: <refusal code>` or `not latched` for the entrypoint recorded in
-  `last-run.json` (so it agrees with the scheduled job whichever copy of the script runs it), and fails like `schedule run`
-  (fixed failure line, exit 1) when the configuration is missing or corrupt or the state directory is unsafe;
+  `last-run.json` (so it agrees with the scheduled job whichever copy of the script runs it). When configuration
+  is missing or corrupt, `schedule run` exits 1 and records the failure in `last-run.json` without a stderr line;
+  `schedule status` prints the fixed scheduler failure line and exits 1. An unsafe state directory also makes
+  `schedule status` print that line and exit 1;
   `schedule reset` removes `last-run.json` only when it records a latched `never-until-changed` refusal, one
   with its `data` baseline (printing `latch cleared: <code>`), so the next tick retries; a refusal recorded
   but not latched (the outbox changed while the sync ran), a success or any other record prints `no latch` and
