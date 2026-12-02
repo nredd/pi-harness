@@ -11,7 +11,7 @@ import path from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterAll, beforeAll, describe, test, vi } from "vitest";
 import { resolveMacosHelperAppPath } from "../src/platform/macos/helper-path.mjs";
-import { createOwnedHelper } from "./support/owned-helper.mjs";
+import { createOwnedHelper } from "../tests/fixtures/owned-helper.mjs";
 
 // Measured on an M-series Mac under fleet load: 43 s with swiftc's default module cache, 87 s with a cold
 // one. ~2x the cold figure, like the INV-8/INV-17 budgets in `invariants.test.mjs`.

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { test } from "vitest";
-import { createOwnedHelper } from "./support/owned-helper.mjs";
+import { createOwnedHelper } from "./fixtures/owned-helper.mjs";
 
 test("teardown reaps only the started daemon and removes its private socket", async () => {
 	const helper = createOwnedHelper(process.execPath, [

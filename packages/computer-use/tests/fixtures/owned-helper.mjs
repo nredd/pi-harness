@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import os from "node:os";
+import { existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 // The private directory and child handle are the only cleanup authorities.
 export function createOwnedHelper(command, prefix = []) {
-	const directory = mkdtempSync(path.join(os.tmpdir(), "cu-owned-"));
+	const { dir: directory, remove } = makeOwnedTempDir("cu-owned-");
 	const socketPath = path.join(directory, "bridge.sock");
 	let child;
 	let exited;
@@ -45,7 +45,7 @@ export function createOwnedHelper(command, prefix = []) {
 		},
 		async dispose() {
 			await this.stop();
-			rmSync(directory, { recursive: true, force: true });
+			remove();
 		},
 	};
 }
