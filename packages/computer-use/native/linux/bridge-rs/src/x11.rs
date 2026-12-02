@@ -3495,25 +3495,21 @@ mod tests {
     }
 
     #[test]
-    fn shutdown_during_a_slow_publish_does_no_probe_work_and_exits_in_time() {
+    fn shutdown_during_a_publish_does_no_probe_work_and_bounds_cleanup() {
         let state = Arc::new(InputState::default());
         let (home, binding, journal) = journal_fixture();
         let _home = home;
         let input = Input::with_state(RecordingSink::default(), Arc::clone(&state))
             .with_deadline(Instant::now() + Duration::from_secs(60));
         *input.journal.borrow_mut() = Some((journal, binding));
-        let slow = Duration::from_millis(50);
         let publishes = std::rc::Rc::new(Cell::new(0));
-        let cancelled_at = std::rc::Rc::new(Cell::new(None::<Instant>));
         let probes_after = std::rc::Rc::new(Cell::new(0));
-        let (n, at, s) = (publishes.clone(), cancelled_at.clone(), state.clone());
+        let (n, s) = (publishes.clone(), state.clone());
         release_journal::SYNC_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                std::thread::sleep(slow);
                 n.set(n.get() + 1);
                 // SIGTERM lands while the third publish is in flight.
                 if n.get() == 3 {
-                    at.set(Some(Instant::now()));
                     s.cancel();
                 }
             }))
@@ -3521,20 +3517,23 @@ mod tests {
         let (after, s) = (probes_after.clone(), state.clone());
         release_journal::PROBE_HOOK.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move || {
-                std::thread::sleep(slow);
                 if s.is_cancelled() {
                     after.set(after.get() + 1);
                 }
             }))
         });
         let result = input.type_text(&"a".repeat(100));
-        let stopped = Instant::now();
         release_journal::PROBE_HOOK.with(|hook| *hook.borrow_mut() = None);
         release_journal::SYNC_HOOK.with(|hook| *hook.borrow_mut() = None);
         assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
         assert_eq!(probes_after.get(), 0);
-        // `EXIT_JOIN_LIMIT` in `main.rs`.
-        assert!(stopped - cancelled_at.get().unwrap() < Duration::from_millis(300));
+        // The first character completed; the second press was never posted.
+        let events = input.sink.events();
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].event, KEY_PRESS_EVENT);
+        assert_eq!(events[1].event, KEY_RELEASE_EVENT);
+        // Only the two release-debt cleanup publishes may follow cancellation.
+        assert_eq!(publishes.get(), 5);
         assert!(state.owing().debt.is_empty() && state.owing().held.is_empty());
     }
 
