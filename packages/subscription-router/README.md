@@ -273,8 +273,10 @@ Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
 - Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
-  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). A smaller rollback
-  can still misorder a read within that slack; a larger one costs an extra read, never a false confirmation
+  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
+  net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
+  wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
+  a read from before the failure can be credited. A rollback within the slack can misorder likewise
   ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
@@ -295,7 +297,7 @@ surface-scoped cap is not enforced (fail-open): a 429 against it still falls thr
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
 confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
 and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
-they cannot be revived by a clock rollback. One pure verdict (`isFreshReading`) decides freshness at every
+they cannot be revived by a clock rollback. A single verdict (`isFreshReading`; observing it latches the elapsed budget) decides freshness at every
 exit: cache reuse, a read that completes (one that resolves after its budget is returned `stale`, never
 `available`), the deadline fallback, the commit of a no-reset block (its freshness deadline is separate from the
 new block's backoff), and scoring. The verdict travels with the snapshot, so another loaded copy of the module

@@ -112,9 +112,14 @@ export interface CreditPool {
 	appliesAfter?: string[];
 }
 
-/** Normalized quota state for one provider at one point in time. */
+/**
+ * Snapshot-side symbol: the elapsed freshness budget of a service reading. It rides on the snapshot, so
+ * another loaded copy of this module observes the same budget. Contrast `COLLECTOR_FRESHNESS`, which a
+ * block decision carries.
+ */
 export const READING_FRESHNESS = Symbol.for("pi-subscription-router.reading-freshness");
 
+/** Normalized quota state for one provider at one point in time. */
 export interface UsageSnapshot<SpanSource extends UsageSpanSource = CollectedSpanSource> {
 	[READING_FRESHNESS]?: ResetDeadline;
 	provider: string;
@@ -154,9 +159,9 @@ export function wallFresh(snapshot: UsageSnapshot, now: number): boolean {
 }
 
 /**
- * The one freshness verdict. A service reading carries its elapsed budget, which crosses module copies
- * with the snapshot; only timestamp-only snapshots fall back to `wallFresh`. Observing the budget latches
- * it, so capture the verdict once at a caller boundary and pass that boolean to scorers.
+ * The single freshness verdict. A service reading carries its elapsed budget, which crosses module copies
+ * with the snapshot; only timestamp-only snapshots fall back to `wallFresh`. Not pure: observing the budget
+ * latches it (it only shrinks), so capture the verdict once at a caller boundary and pass that boolean to scorers.
  */
 export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
 	const budget = snapshot[READING_FRESHNESS];
@@ -165,7 +170,10 @@ export function isFreshReading(snapshot: UsageSnapshot, now: number): boolean {
 
 /** Projects a known collector reset into the current wall clock for confirmed blocks. */
 export const COLLECTOR_RESET = Symbol.for("pi-subscription-router.collector-reset");
-/** Freshness deadline of no-reset evidence, independent of the resulting backoff. */
+/**
+ * Decision-side symbol: the `READING_FRESHNESS` budget of the snapshot a no-reset block came from, so the
+ * block can be rechecked at commit, independent of the backoff it would start.
+ */
 export const COLLECTOR_FRESHNESS = Symbol.for("pi-subscription-router.collector-freshness");
 
 /** Whether a model must not be dispatched on included quota right now, and why. */
@@ -406,7 +414,10 @@ export class UsageService {
 		return this.observed(snapshot);
 	}
 
-	/** Applies the freshness verdict to a reading about to leave `get`: an expired one is stale, never available. */
+	/**
+	 * Applies the freshness verdict to a reading about to leave `get`: an `available` reading whose
+	 * budget expired is downgraded to `stale` (data kept), so `get` never returns it as available.
+	 */
 	private observed(snapshot: UsageSnapshot): UsageSnapshot {
 		if (snapshot.status !== "available") return snapshot;
 		const now = this.transport.now();
