@@ -3,7 +3,7 @@
  * `sync` and `schedule` for the usage Git transport. Bundles the parser; never imports Pi or the private extension
  * entrypoint.
  */
-import { realpathSync } from "node:fs";
+import { realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,6 +12,7 @@ import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
 import {
 	DEFERRED_JOB_ERROR,
 	installSchedule,
+	MIGRATION_ERROR,
 	readScheduleConfiguration,
 	resetSchedule,
 	scheduleStateDirectory,
@@ -85,23 +86,31 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 		const [subcommand, ...rest] = args;
 		const home = homeDir ?? homedir();
 		if (subcommand === "install") {
-			if (rest.length && (rest.length !== 2 || rest[0] !== "--harness" || !rest[1])) {
-				throw new Error("Invalid install arguments");
+			const flags = new Map<string, string>();
+			for (let i = 0; i < rest.length; i += 2) {
+				const key = rest[i];
+				const value = rest[i + 1];
+				if (!key || !value || !["--harness", "--node"].includes(key) || flags.has(key))
+					throw new Error("Invalid install arguments");
+				flags.set(key, value);
 			}
 			const source =
 				process.env.CHEZMOI_SOURCE_DIR || readScheduleConfiguration(scheduleStateDirectory(home))?.source || "";
-			const harnessesArg = rest[1];
-			const entrypoint = realpathSync(process.argv[1] ?? "");
+			const harnessesArg = flags.get("--harness");
+			const entrypoint = resolve(process.argv[1] ?? "");
+			if (!statSync(entrypoint).isFile()) throw new Error("Invalid exporter entrypoint");
+			const nodeOverride = flags.get("--node") ?? process.env.PI_STATS_NODE;
 			if (
 				!installSchedule({
 					home,
 					source,
 					entrypoint,
+					...(nodeOverride !== undefined ? { nodeOverride } : {}),
 					run: installRun,
 					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
 				})
 			) {
-				console.error("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
+				throw new Error(MIGRATION_ERROR);
 			}
 			const warning = transportWarning(source);
 			if (warning) console.error(warning);
@@ -216,7 +225,7 @@ const oneLine = (text: string): string =>
 	});
 /** Only expose fixed scheduler diagnostics, never arbitrary paths. */
 export function scheduleErrorMessage(message: string): string {
-	return [DEFERRED_JOB_ERROR, UNLOADED_JOB_ERROR, VERSIONED_NODE_ERROR].includes(message)
+	return [DEFERRED_JOB_ERROR, UNLOADED_JOB_ERROR, VERSIONED_NODE_ERROR, MIGRATION_ERROR].includes(message)
 		? message
 		: "pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.";
 }

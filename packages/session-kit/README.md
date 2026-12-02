@@ -674,9 +674,12 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   900s interval) or Linux systemd user unit (`TimeoutStartSec=600`) + timer (`~/.config/systemd/user/pi-usage-sync.{service,timer}`,
   15min interval) invoking the resolved absolute Node and exporter paths with `schedule run` and a
   service-safe `PATH`, without an external wrapper. Install chooses a stable Node alias matching the running
-  binary and refuses version-pinned Node paths without one. Reinstall replaces a wrapper-based job, but
-  defers a changed LaunchAgent while it is running (rerun install later). After bootout it retries bootstrap
-  three times; if all attempts fail the job is unloaded and install reports that it must be rerun.
+  binary and refuses other Node paths without one. `--node /absolute/path` or `PI_STATS_NODE` explicitly
+  selects an executable Node path; this override is trusted to remain available. `PATH` is not searched.
+  Reinstall disables a changed LaunchAgent before checking whether it is running; running jobs are deferred
+  and re-enabled for a later install. The job is re-enabled after every migration attempt. After bootout it
+  retries bootstrap three times; if all attempts fail the job is unloaded and install reports that it must be rerun.
+  Failed manager operations return a nonzero exit rather than claiming migration succeeded.
   `schedule run` strips the environment to an explicit minimal set (blanking
   Git credential helpers and routing `https://github.com/nredd/*` to SSH) and forwards recorded
   harness roots as explicit `--claude-dir`, `--codex-dir` and `--opencode-db` flags.

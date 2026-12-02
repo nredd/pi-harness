@@ -8,8 +8,10 @@ import {
 	classifySyncStderr,
 	DEFERRED_JOB_ERROR,
 	gitConfigEnv,
-	installSchedule,
+	type InstallScheduleOptions,
+	installSchedule as installScheduleImpl,
 	launchdJobRunning,
+	MIGRATION_ERROR,
 	outboxSignature,
 	readScheduleConfiguration,
 	resetSchedule,
@@ -37,6 +39,12 @@ import {
 import { LOCKED_ERROR_MESSAGE } from "../../src/stats/sync-lock.ts";
 
 let dir: string;
+const installSchedule = (options: InstallScheduleOptions): boolean =>
+	installScheduleImpl({
+		nodeExecutable: join(dir, "fixture/Cellar/node"),
+		nodeCandidates: [join(dir, "fixture/node")],
+		...options,
+	});
 const refusedLine = (code: ExportRefusalCode): string => `${SYNC_ERROR_PREFIX}${refusalMessage(code)}\n`;
 const origArgv = process.argv;
 const origExitCode = process.exitCode;
@@ -44,6 +52,10 @@ const origEnv = { ...process.env };
 
 beforeEach(({ onTestFinished }) => {
 	dir = makeTestTempDir("stats-schedule-", onTestFinished);
+	mkdirSync(join(dir, "fixture/Cellar"), { recursive: true });
+	writeFileSync(join(dir, "fixture/Cellar/node"), "node", { mode: 0o755 });
+	symlinkSync(join(dir, "fixture/Cellar/node"), join(dir, "fixture/node"));
+	process.env.PI_STATS_NODE = join(dir, "fixture/node");
 });
 
 afterEach(() => {
@@ -152,10 +164,23 @@ describe("installSchedule and transportWarning", () => {
 			alias,
 		);
 		expect(stableNodePath("/usr/bin/node", [])).toBe("/usr/bin/node");
+		expect(() => stableNodePath("/home/user/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() => stableNodePath(versioned, [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() =>
 			installSchedule({ home: dir, source: "/tmp/source", nodeExecutable: versioned, nodeCandidates: [] }),
 		).toThrow(VERSIONED_NODE_ERROR);
+	});
+
+	it("validates explicit Node overrides", () => {
+		const node = join(dir, "fixture/node");
+		expect(
+			installSchedule({ home: dir, source: "/tmp/source", platform: "linux", nodeOverride: node, run: () => true }),
+		).toBe(true);
+		for (const bad of ["relative", dir, join(dir, "missing"), "/bad/\nnode"]) {
+			expect(() => installSchedule({ home: dir, source: "/tmp/source", nodeOverride: bad })).toThrow(
+				VERSIONED_NODE_ERROR,
+			);
+		}
 	});
 
 	it("fails closed when launchctl cannot confirm a stopped job", () => {
@@ -189,7 +214,7 @@ describe("installSchedule and transportWarning", () => {
 		};
 		expect(() => installSchedule(base)).toThrow(DEFERRED_JOB_ERROR);
 		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
-		expect(calls).toEqual(["print", "print"]);
+		expect(calls).toEqual(["print", "print", "disable", "enable"]);
 		let attempts = 0;
 		let delays = 0;
 		const retry = {
@@ -236,12 +261,14 @@ describe("installSchedule and transportWarning", () => {
 			const job = readFileSync(path, "utf8");
 			expect(job).not.toContain("pi-usage-schedule");
 			expect(job).toContain(
-				stableNodePath(process.execPath, ["/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node"]),
+				platform === "darwin"
+					? `<key>ProgramArguments</key><array><string>${dir}/fixture/node</string><string>${home}/.local/lib/pi-stats-export.mjs</string><string>schedule</string><string>run</string></array>`
+					: `ExecStart="${dir}/fixture/node" "${home}/.local/lib/pi-stats-export.mjs" schedule run`,
 			);
 			expect(job).toContain("pi-stats-export.mjs");
 			expect(job).toContain("PATH");
 			if (platform === "darwin")
-				expect(calls.map((args) => args[0])).toEqual(["print", "print", "bootout", "bootstrap"]);
+				expect(calls.map((args) => args[0])).toEqual(["print", "print", "disable", "bootout", "bootstrap", "enable"]);
 		}
 	});
 
@@ -262,13 +289,24 @@ describe("installSchedule and transportWarning", () => {
 		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
 	});
 
+	it("reports launchd disable and re-enable failures", () => {
+		const home = join(dir, "failed-toggle");
+		const plist = join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`);
+		mkdirSync(join(plist, ".."), { recursive: true });
+		writeFileSync(plist, "old wrapper");
+		const base = { home, platform: "darwin", source: "/tmp/source", jobRunning: () => false };
+		expect(installSchedule({ ...base, run: (_cmd, args) => args[0] !== "disable" })).toBe(false);
+		expect(readFileSync(plist, "utf8")).toBe("old wrapper");
+		expect(() => installSchedule({ ...base, run: (_cmd, args) => args[0] !== "enable" })).toThrow(MIGRATION_ERROR);
+	});
+
 	it("propagates errors reading a systemd unit", () => {
 		const home = join(dir, "bad-unit");
 		mkdirSync(join(home, ".config/systemd/user/pi-usage-sync.service"), { recursive: true });
 		expect(() => installSchedule({ home, platform: "linux", source: "/tmp/source" })).toThrow();
 	});
 
-	it("installs macOS LaunchAgent plist, preserves roots/harnesses, and never boots out loaded jobs", () => {
+	it("installs macOS LaunchAgent and preserves roots and harnesses on reinstall", () => {
 		const home = join(dir, "home-mac");
 		const claude = join(dir, "claude");
 		const calls: [string, string[]][] = [];
@@ -614,6 +652,7 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		delete process.argv[1];
 		await expect(main(dir, () => true)).rejects.toThrow();
 
+		expect(scheduleErrorMessage(MIGRATION_ERROR)).toBe(MIGRATION_ERROR);
 		expect(scheduleErrorMessage(DEFERRED_JOB_ERROR)).toBe(DEFERRED_JOB_ERROR);
 		expect(scheduleErrorMessage(UNLOADED_JOB_ERROR)).toBe(UNLOADED_JOB_ERROR);
 		expect(scheduleErrorMessage(VERSIONED_NODE_ERROR)).toBe(VERSIONED_NODE_ERROR);
@@ -628,10 +667,33 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		});
 		delete process.env.PI_USAGE_SOURCE_DIR;
 		process.env.CHEZMOI_SOURCE_DIR = cliSource;
-		process.argv = ["node", process.execPath, "schedule", "install", "--harness", "pi"];
+		const exporter = join(dir, "exporter-link.mjs");
+		symlinkSync(process.execPath, exporter);
+		process.argv = ["node", exporter, "schedule", "install", "--harness", "pi", "--node", join(dir, "fixture/node")];
 		process.exitCode = 0;
 		await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
+		const installed =
+			process.platform === "darwin"
+				? join(cliHome, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`)
+				: join(cliHome, ".config/systemd/user/pi-usage-sync.service");
+		if (process.platform === "darwin" || process.platform === "linux")
+			expect(readFileSync(installed, "utf8")).toContain(exporter);
 		expect(error).toHaveBeenCalledWith(expect.stringContaining("example.com"));
+
+		// The no-override path resolves a stable alias without depending on the host Node install.
+		const localNode = join(cliHome, ".local/bin/node");
+		mkdirSync(join(localNode, ".."), { recursive: true });
+		symlinkSync(join(dir, "fixture/Cellar/node"), localNode);
+		delete process.env.PI_STATS_NODE;
+		process.argv = ["node", exporter, "schedule", "install"];
+		const execDescriptor = Object.getOwnPropertyDescriptor(process, "execPath");
+		try {
+			Object.defineProperty(process, "execPath", { value: join(dir, "fixture/Cellar/node"), configurable: true });
+			await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
+		} finally {
+			if (execDescriptor) Object.defineProperty(process, "execPath", execDescriptor);
+		}
+		process.env.PI_STATS_NODE = join(dir, "fixture/node");
 
 		// Second install reads source from config.json when env vars are unset.
 		delete process.env.CHEZMOI_SOURCE_DIR;
@@ -674,10 +736,9 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		await main(cliHome);
 		expect(process.exitCode).toBe(0);
 
-		// schedule install with unavailable scheduler prints warning.
+		// An unavailable scheduler makes installation fail rather than reporting success.
 		process.argv = ["node", process.execPath, "schedule", "install"];
-		await main(cliHome, () => false);
-		expect(error).toHaveBeenCalledWith("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
+		await expect(main(cliHome, () => false)).rejects.toThrow(MIGRATION_ERROR);
 
 		// sync success path via cli.ts main() prints JSON to stdout.
 		const syncSource = join(dir, "cli-sync-src");

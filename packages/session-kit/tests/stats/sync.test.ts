@@ -1031,7 +1031,21 @@ exit 1
 			startMs: at("2026-10-01"),
 			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 10 })],
 		});
-		expect(installSchedule({ home: root, source, platform: "linux", uid: 1, run: () => true })).toBe(true);
+		const nodeBinary = join(root, "fixture-node");
+		const nodeAlias = join(root, "node");
+		writeFileSync(nodeBinary, "node", { mode: 0o755 });
+		symlinkSync(nodeBinary, nodeAlias);
+		expect(
+			installSchedule({
+				home: root,
+				source,
+				platform: "linux",
+				uid: 1,
+				nodeExecutable: nodeBinary,
+				nodeCandidates: [nodeAlias],
+				run: () => true,
+			}),
+		).toBe(true);
 		expect(synchronizeSchedule({ home: root, syncEntrypoint: DIST })).toBe(0);
 		const checkout = join(root, "code/pi-usage-data");
 		expect(git(checkout, "config", "--get", "remote.origin.url")).toBe("https://github.com/nredd/fixture.git");

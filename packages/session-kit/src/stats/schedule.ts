@@ -12,6 +12,7 @@ import {
 	realpathSync as resolveNodePath,
 	rmSync,
 	type Stats,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { join, resolve } from "node:path";
@@ -67,6 +68,7 @@ export interface InstallScheduleOptions {
 	environment?: NodeJS.ProcessEnv;
 	entrypoint?: string;
 	label?: string;
+	nodeOverride?: string;
 	nodeExecutable?: string;
 	nodeCandidates?: string[];
 	jobRunning?: (target: string) => boolean;
@@ -252,24 +254,39 @@ function defaultManager(command: string, args: string[]): boolean {
 	return spawnSync(command, args, { timeout: 10_000, stdio: "ignore" }).status === 0;
 }
 
-const PINNED_NODE = /\/(?:Cellar|\.nvm\/versions|\.fnm|mise\/installs|\.volta|\.bun\/install)\//;
-export const VERSIONED_NODE_ERROR = "node path is version-pinned; install from a stable node on PATH";
+export const VERSIONED_NODE_ERROR =
+	"node path is not stable; use --node <absolute path> or PI_STATS_NODE. Accepted aliases: /usr/bin, /usr/local/bin, /opt/homebrew/bin, /opt/homebrew/opt/*/bin, /home/linuxbrew/.linuxbrew/bin, ~/.local/bin, /run/current-system/sw/bin; PATH is not consulted";
+export const MIGRATION_ERROR = "usage scheduler migration not applied; rerun install";
+export const SERVICE_PATH =
+	"/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/run/current-system/sw/bin";
 export const DEFERRED_JOB_ERROR = "usage scheduler migration deferred: job is running; rerun install later";
 export const UNLOADED_JOB_ERROR = "usage scheduler job is unloaded: rerun install";
 
 /** Select an executable stable alias for the Node binary running the installer. */
-export function stableNodePath(executable: string, candidates: string[]): string {
+export function stableNodePath(executable: string, candidates: string[], home = ""): string {
+	const stable = [
+		"/usr/bin",
+		"/usr/local/bin",
+		"/opt/homebrew/bin",
+		"/home/linuxbrew/.linuxbrew/bin",
+		"/run/current-system/sw/bin",
+		...(home ? [join(home, ".local/bin")] : []),
+	];
+	if (
+		stable.some((dir) => executable === join(dir, "node")) ||
+		/^\/opt\/homebrew\/opt\/[^/]+\/bin\/node$/.test(executable)
+	)
+		return executable;
 	for (const candidate of candidates) {
 		try {
-			if (!candidate.startsWith("/") || PINNED_NODE.test(candidate)) continue;
+			if (!candidate.startsWith("/") || candidate === executable) continue;
 			accessSync(candidate, constants.X_OK);
 			if (resolveNodePath(candidate) === executable) return candidate;
 		} catch {
 			// Missing or inaccessible candidates cannot be installed.
 		}
 	}
-	if (PINNED_NODE.test(executable)) throw new Error(VERSIONED_NODE_ERROR);
-	return executable;
+	throw new Error(VERSIONED_NODE_ERROR);
 }
 
 export function launchdJobRunning(target: string): boolean {
@@ -292,6 +309,7 @@ export function installSchedule({
 	environment = process.env,
 	entrypoint = join(home, ".local/lib/pi-stats-export.mjs"),
 	label = SCHEDULE_LABEL,
+	nodeOverride,
 	nodeExecutable = process.execPath,
 	nodeCandidates = [
 		join(home, ".local/bin/node"),
@@ -299,7 +317,7 @@ export function installSchedule({
 		"/home/linuxbrew/.linuxbrew/bin/node",
 		"/usr/local/bin/node",
 		"/usr/bin/node",
-		"/bin/node",
+		"/run/current-system/sw/bin/node",
 	],
 	jobRunning = launchdJobRunning,
 	retryDelay = () => {
@@ -309,7 +327,17 @@ export function installSchedule({
 	if (!home.startsWith("/") || hasPathControls(home) || !entrypoint.startsWith("/") || hasPathControls(entrypoint)) {
 		throw new Error("Invalid usage scheduler paths");
 	}
-	const node = stableNodePath(nodeExecutable, nodeCandidates);
+	let node: string;
+	if (nodeOverride !== undefined) {
+		if (!nodeOverride.startsWith("/") || hasPathControls(nodeOverride)) throw new Error(VERSIONED_NODE_ERROR);
+		try {
+			accessSync(nodeOverride, constants.X_OK);
+			if (!statSync(nodeOverride).isFile()) throw new Error(VERSIONED_NODE_ERROR);
+		} catch {
+			throw new Error(VERSIONED_NODE_ERROR);
+		}
+		node = nodeOverride;
+	} else node = stableNodePath(nodeExecutable, nodeCandidates, home);
 	const state = scheduleStateDirectory(home);
 	const previous = readScheduleConfiguration(state);
 	const roots: Partial<Record<HarnessRootEnvKey, string>> = { ...previous?.roots };
@@ -334,7 +362,7 @@ export function installSchedule({
 <plist version="1.0"><dict>
 <key>Label</key><string>${xmlEscape(label)}</string>
 <key>ProgramArguments</key><array><string>${xmlEscape(node)}</string><string>${xmlEscape(entrypoint)}</string><string>schedule</string><string>run</string></array>
-<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEscape(`${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}</string></dict>
+<key>EnvironmentVariables</key><dict><key>PATH</key><string>${xmlEscape(`${home}/.local/bin:${SERVICE_PATH}`)}</string></dict>
 <key>RunAtLoad</key><true/>
 <key>StartInterval</key><integer>900</integer>
 <key>ProcessType</key><string>Background</string>
@@ -350,14 +378,29 @@ export function installSchedule({
 			if (!hasErrnoCode(error, "ENOENT")) throw error;
 		}
 		if (loaded && unchanged) return true;
-		if (loaded && jobRunning(`${domain}/${label}`)) throw new Error(DEFERRED_JOB_ERROR);
-		if (loaded && !run("launchctl", ["bootout", `${domain}/${label}`])) return false;
-		writeAtomic(plist, text);
-		for (let attempt = 0; attempt < 3; attempt++) {
-			if (run("launchctl", ["bootstrap", domain, plist])) return true;
-			if (attempt < 2) retryDelay();
+		const target = `${domain}/${label}`;
+		if (loaded && !run("launchctl", ["disable", target])) return false;
+		let success = false;
+		let failure: unknown;
+		try {
+			if (loaded && jobRunning(target)) throw new Error(DEFERRED_JOB_ERROR);
+			if (!loaded || run("launchctl", ["bootout", target])) {
+				writeAtomic(plist, text);
+				for (let attempt = 0; attempt < 3; attempt++) {
+					if (run("launchctl", ["bootstrap", domain, plist])) {
+						success = true;
+						break;
+					}
+					if (attempt < 2) retryDelay();
+				}
+				if (!success) throw new Error(UNLOADED_JOB_ERROR);
+			}
+		} catch (error) {
+			failure = error;
 		}
-		throw new Error(UNLOADED_JOB_ERROR);
+		if (loaded && !run("launchctl", ["enable", target])) throw new Error(MIGRATION_ERROR);
+		if (failure) throw failure;
+		return success;
 	}
 
 	if (platform === "linux") {
@@ -369,7 +412,7 @@ export function installSchedule({
 Description=Synchronize usage-only Pi snapshots
 [Service]
 Type=oneshot
-Environment=${unitQuote(`PATH=${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)}
+Environment=${unitQuote(`PATH=${home}/.local/bin:${SERVICE_PATH}`)}
 ExecStart=${unitQuote(node)} ${unitQuote(entrypoint)} schedule run
 TimeoutStartSec=600
 StandardOutput=null
@@ -522,7 +565,7 @@ function prepareSchedule(options: SynchronizeOptions, state: string): PreparedSc
 	const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
 	const env: NodeJS.ProcessEnv = {
 		HOME: home,
-		PATH: `${home}/.local/bin:/opt/homebrew/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`,
+		PATH: `${home}/.local/bin:${SERVICE_PATH}`,
 		TMPDIR: "/tmp",
 		PI_USAGE_SOURCE_DIR: config.source,
 		GIT_TERMINAL_PROMPT: "0",
