@@ -23,6 +23,7 @@ const EXHAUSTED_RESET = T0 + MINUTE;
 async function harness(startSession = true, profiles: Profile[] = [], config: ConfigResult = { ok: true, profiles }) {
 	vi.mocked(loadConfig).mockResolvedValue(config);
 	let now = T0;
+	let elapsed = 0;
 	let fail = false;
 	const fetch = vi.fn(async (url: string) => {
 		const body = url.includes("anthropic")
@@ -33,10 +34,13 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 	const usage = new UsageService({
 		fetch,
 		now: () => now,
-		monotonicNow: () => now - T0,
+		monotonicNow: () => elapsed,
 		getAccessToken: async () => "fake-token",
 	});
-	const tracker = new ExhaustionTracker(() => now);
+	const tracker = new ExhaustionTracker(
+		() => now,
+		() => elapsed,
+	);
 	host[SHARED_KEY] = { usage, tracker };
 	const events = new EventEmitter();
 	const recording = createRecordingPi({
@@ -102,7 +106,12 @@ async function harness(startSession = true, profiles: Profile[] = [], config: Co
 		usage,
 		tracker,
 		status,
-		advance: (ms: number) => (now += ms),
+		advance: (ms: number) => {
+			now += ms;
+			elapsed += ms;
+		},
+		setWall: (value: number) => (now = value),
+		setElapsed: (value: number) => (elapsed = value),
 		fail: () => (fail = true),
 	};
 }
@@ -113,6 +122,41 @@ afterEach(() => {
 });
 
 describe("router usage RPC", () => {
+	it("expires a confirmed no-reset block by elapsed time after rollback", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(true, [profile]);
+		h.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true });
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		h.setWall(T0 - MINUTE);
+		h.setElapsed(5 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+	});
+	it("keeps confirmed no-reset backoff across wall jumps until elapsed expiry", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(true, [profile]);
+		h.tracker.mark({ provider: "anthropic", id: "sonnet" }, { block: true });
+		h.setWall(T0 + 5 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		h.setElapsed(5 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+		h.setWall(T0 - MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+	});
+
+	it("reports elapsed-expired usage stale and does not revive admission after rollback", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
+		const h = await harness(true, [profile]);
+		h.fetch.mockResolvedValue(new Response(JSON.stringify({ five_hour: { utilization: 100 } })));
+		await h.usage.get({} as never, "anthropic");
+		h.setWall(T0 + 5 * MINUTE);
+		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("available");
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		h.setElapsed(5 * MINUTE);
+		expect((await h.rpc({ provider: "anthropic" })).data.snapshots[0]?.status).toBe("stale");
+		h.setWall(T0 - MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+	});
+
 	it("opens reset schedules cached-only, closes/cancels without reads, and bounds explicit refresh", async () => {
 		const h = await harness(false);
 		const notify = vi.fn();

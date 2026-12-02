@@ -7,6 +7,51 @@ const ctx = {} as never;
 const body = (used: number) => new Response(JSON.stringify({ five_hour: { utilization: used } }));
 
 describe("usage read ownership", () => {
+	it("pre-failure cache is not timeout evidence", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		let calls = 0;
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => (++calls === 1 ? Promise.resolve(body(100)) : new Promise(() => {})),
+			});
+			await service.get(ctx, "anthropic");
+			elapsed = 60_000;
+			wall = T0 - 60_000;
+			const result = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect((await result).status).not.toBe("available");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+	it("a cache older than a failure is not timeout evidence on the 30-second reuse path", async () => {
+		vi.useFakeTimers();
+		let wall = T0;
+		let elapsed = 0;
+		let calls = 0;
+		try {
+			const service = new UsageService({
+				now: () => wall,
+				monotonicNow: () => elapsed,
+				getAccessToken: async () => "synthetic",
+				fetch: () => (++calls === 1 ? Promise.resolve(body(100)) : new Promise(() => {})),
+			});
+			await service.get(ctx, "anthropic");
+			elapsed = 30_000;
+			wall = T0 - 30_000;
+			const result = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+			await vi.advanceTimersByTimeAsync(20_000);
+			expect(calls).toBe(2);
+			expect((await result).status).not.toBe("available");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it.each(["deadline", "timely", "abort", "stopped-abort", "too-old"] as const)(
 		"handles overlapping lookup/fetch at the outer deadline: %s",
 		async (ending) => {
@@ -78,6 +123,50 @@ describe("usage read ownership", () => {
 			}
 		},
 	);
+	it.each([60_000, 300_000])(
+		"selects the fresh completed read over an older cache after rollback at the outer deadline (elapsed=%i)",
+		async (cacheAge) => {
+			vi.useFakeTimers();
+			let wall = T0;
+			let elapsed = 0;
+			const pending: ((response: Response) => void)[] = [];
+			try {
+				const service = new UsageService({
+					now: () => wall,
+					monotonicNow: () => elapsed,
+					getAccessToken: async () => "synthetic",
+					fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
+				});
+				const prime = service.get(ctx, "anthropic");
+				await vi.advanceTimersByTimeAsync(0);
+				pending[0]?.(body(10));
+				await prime;
+				elapsed = cacheAge;
+				wall = T0 - 60_000;
+				const early = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+				await vi.advanceTimersByTimeAsync(5_000);
+				elapsed += 5_000;
+				wall += 5_000;
+				const late = service.get(ctx, "anthropic", { fresh: true, notBefore: wall });
+				await vi.advanceTimersByTimeAsync(1_000);
+				elapsed += 1_000;
+				wall += 1_000;
+				expect(pending).toHaveLength(3);
+				pending[1]?.(body(100));
+				await vi.advanceTimersByTimeAsync(14_000);
+				elapsed += 14_000;
+				wall += 14_000;
+				const result = await early;
+				expect(result.windows[0]?.usedPercent).toBe(100);
+				expect(service.decisionFor({ provider: "anthropic", id: "sonnet" }, result).block).toBe(true);
+				pending[2]?.(body(20));
+				await late;
+			} finally {
+				vi.useRealTimers();
+			}
+		},
+	);
+
 	it("answers a signal aborted during the credential lookup as cancelled at once", async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(T0);
@@ -184,6 +273,7 @@ describe("usage read ownership", () => {
 		const pending: ((response: Response) => void)[] = [];
 		const service = new UsageService({
 			now: () => now,
+			monotonicNow: () => now - T0,
 			getAccessToken: async () => "synthetic",
 			fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
 		});

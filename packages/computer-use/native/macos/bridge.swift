@@ -104,16 +104,14 @@ struct LookOwnFields {
 				return ""
 			}
 		}
-		let roleText = text(roleRead)
-		let subroleText = text(subroleRead)
-		role = roleText
-		subrole = subroleText
+		role = text(roleRead)
+		subrole = text(subroleRead)
 		identifier = text(read("AXIdentifier" as CFString))
 		title = text(read(kAXTitleAttribute as CFString))
 		description = text(read(kAXDescriptionAttribute as CFString))
-		let secure = roleText == "AXSecureTextField" || subroleText == "AXSecureTextField"
+		let secure = role == "AXSecureTextField" || subrole == "AXSecureTextField"
 		value = secure ? "" : text(read(kAXValueAttribute as CFString))
-		self.ownFieldsRead = allRead
+		ownFieldsRead = allRead
 	}
 }
 

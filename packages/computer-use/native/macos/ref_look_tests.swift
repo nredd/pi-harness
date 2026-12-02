@@ -121,7 +121,8 @@ private func runLookOwnFieldsAssertions() {
   check(secure.ownFieldsRead && secure.value.isEmpty && !secureRequested.contains(kAXValueAttribute), "secure look never reads value")
 }
 
-/// A failed subrole read stores no refind snapshot, so a stale ref fails instead of matching a lookalike.
+/// Refind snapshots: a failed subrole read and all-absent (empty-role) fields store none, so a stale ref fails
+/// instead of matching a lookalike; complete fields still store theirs.
 private func runRefindSnapshotAssertions(element: AXUIElement) {
   func check(_ condition: @autoclosure () -> Bool, _ message: String) {
     if !condition() {
