@@ -8120,6 +8120,9 @@ def test_packages_only_refuses_incompatible_or_missing_pi(
     with pytest.raises(UnsupportedError, match="pi"):
         harness.run(packages_only=True, yes=True)
     assert tree(harness.home) == before
+    monkeypatch.setenv("HOME", str(harness.home))
+    monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("PI_CODING_AGENT_DIR", raising=False)
     assert install.main([SHA, "--packages-only", "--yes"]) == ExitCode.UNSUPPORTED
 
 
@@ -8463,7 +8466,7 @@ def test_plan_says_core_and_link_are_retired_not_untouched(
     assert "core and the `pi` link are NOT touched, and 'settings.json'" in caplog.text
 
 
-@pytest.mark.parametrize("changed", ["link", "core"])
+@pytest.mark.parametrize("changed", ["link", "core", "directory", "missing"])
 def test_retire_rechecks_what_is_still_ours_before_the_switch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str
 ) -> None:
@@ -8489,14 +8492,22 @@ def test_retire_rechecks_what_is_still_ours_before_the_switch(
             layout.link.write_text("caller file\n")
         else:
             shutil.rmtree(core)
-            core.write_text("caller file\n")
+            if changed == "directory":
+                core.mkdir()
+                (core / "caller").write_text("caller file\n")
+            elif changed == "core":
+                core.write_text("caller file\n")
         return staged
 
     monkeypatch.setattr(install, "stage", stage_then_change)
     before = json.loads(layout.state.read_text())
     with pytest.raises(InstallError, match="changed since planning"):
         harness.run(packages_only=True, yes=True)
-    assert (layout.link if changed == "link" else core).read_text() == "caller file\n"
+    if changed == "missing":
+        assert not core.exists()
+    else:
+        caller = layout.link if changed == "link" else core / "caller" if changed == "directory" else core
+        assert caller.read_text() == "caller file\n"
     assert json.loads(layout.state.read_text()) == before
     assert not layout.journal.exists()
 
@@ -8560,3 +8571,21 @@ def test_pi_version_ignores_stderr_noise_and_names_failures(
     pi.write_text("#!/bin/sh\necho 'boom: cannot load' >&2\nexit 3\n")
     with pytest.raises(UnsupportedError, match="boom: cannot load"):
         harness.run(packages_only=True, plan_only=True)
+
+
+def test_packages_only_refuses_old_installer_link(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A default link to an older installer core must not survive a successful switch."""
+    harness = Harness(tmp_path, monkeypatch)
+    assert harness.run() == ExitCode.OK
+    layout = harness.layout
+    old_core = layout.core(harness.snapshot.stack.core.tag)
+    state = json.loads(layout.state.read_text())
+    state["core"] = str(layout.core("v1.3.0-nredd.99"))
+    state["link"] = str(tmp_path / "other" / "pi")
+    layout.state.write_text(json.dumps(state))
+    fake_pi(tmp_path / "bin", monkeypatch)
+    before = tree(harness.home)
+    with pytest.raises(UnsupportedError, match="different core"):
+        harness.run(packages_only=True, yes=True)
+    assert tree(harness.home) == before
+    assert old_core.exists()

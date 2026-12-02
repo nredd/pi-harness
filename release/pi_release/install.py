@@ -321,6 +321,7 @@ class Plan:
     install_packages: bool = False
     packages_only: bool = False
     retire_core: Path | None = None
+    retire_core_identity: tuple[int, int, int, str | None] | None = None
     retire_link_target: Path | None = None  # set when the installer's link is retired: its launcher
     link: str | None = None
     settings: dict[str, Any] | None = None
@@ -800,11 +801,14 @@ def require_one_filesystem(
     if not packages_only:
         paths = (*paths, layout.root / "core", layout.bin_dir)
     if len({device(path) for path in paths}) > 1:
+        choices = (
+            "`XDG_DATA_HOME` or `PI_CODING_AGENT_DIR`"
+            if packages_only
+            else ("`XDG_DATA_HOME`, `PI_CODING_AGENT_DIR` or `--bin-dir`")
+        )
         raise UnsupportedError(
-            "The installer directory (with its `staging`, `backups` and `core`), agent directory and "
-            f"link directory must be on one filesystem ('{layout.root}', '{layout.agent_dir}', "
-            f"'{layout.bin_dir}'); move `XDG_DATA_HOME`, "
-            "`PI_CODING_AGENT_DIR` or `--bin-dir` so they share one, nothing changed"
+            f"Installer paths must be on one filesystem ('{layout.root}', '{layout.agent_dir}', "
+            f"'{layout.bin_dir}'); move {choices} so they share one, nothing changed"
         )
 
 
@@ -1116,6 +1120,15 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
     if recorded.parent != layout.root / "core" or not CORE_TAG.fullmatch(recorded.name):
         return
     launcher = recorded / "bin" / "pi"
+    if (
+        layout.link.is_symlink()
+        and layout.link.resolve().is_relative_to(layout.root / "core")
+        and layout.link.readlink() != launcher
+    ):
+        raise UnsupportedError(
+            f"Installer link '{layout.link}' points at a different core; remove it yourself, "
+            "then rerun, nothing changed"
+        )
     other = Path(str(fields.get("link", layout.link)))
     if other != layout.link and other.is_symlink() and other.readlink() == launcher:
         raise UnsupportedError(
@@ -1125,6 +1138,7 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
         )
     if recorded.exists(follow_symlinks=False):
         plan.retire_core = recorded
+        plan.retire_core_identity = retirement_identity(recorded)
         plan.overwrites.append(f"retire installer core '{recorded}' (backed up): the caller owns core now")
     if layout.link.is_symlink() and layout.link.readlink() == launcher:
         plan.retire_link_target = launcher
@@ -1142,6 +1156,17 @@ def plan_retire(layout: Layout, plan: Plan, state: object) -> None:
         require_one_filesystem(layout, packages_only=True, extra=renamed)
 
 
+def retirement_identity(path: Path) -> tuple[int, int, int, str | None]:
+    """Capture a retirement target's device, inode, kind and symlink target without following it."""
+    info = path.lstat()
+    return (
+        info.st_dev,
+        info.st_ino,
+        stat.S_IFMT(info.st_mode),
+        str(path.readlink()) if stat.S_ISLNK(info.st_mode) else None,
+    )
+
+
 def require_retire_unchanged(layout: Layout, plan: Plan) -> None:
     """Re-check, just before the switch journals them, that the planned retirements are still ours.
 
@@ -1156,8 +1181,13 @@ def require_retire_unchanged(layout: Layout, plan: Plan) -> None:
         InstallError: a planned core or link changed since planning (nothing applied yet).
     """
     core = plan.retire_core
-    if core is not None and entry_kind(core) not in {"directory", "symlink"}:
-        raise InstallError(f"Core '{core}' changed since planning; nothing was changed, rerun")
+    if core is not None:
+        try:
+            unchanged = retirement_identity(core) == plan.retire_core_identity
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            raise InstallError(f"Core '{core}' changed since planning; nothing was changed, rerun")
     if plan.retire_link_target is not None and not (
         layout.link.is_symlink() and layout.link.readlink() == plan.retire_link_target
     ):
