@@ -547,7 +547,13 @@ describe("evidenceChain", () => {
 describe("inferred marks", () => {
 	function tracked() {
 		const clock = { now: T0 };
-		return { clock, tracker: new ExhaustionTracker(() => clock.now) };
+		return {
+			clock,
+			tracker: new ExhaustionTracker(
+				() => clock.now,
+				() => clock.now - T0,
+			),
+		};
 	}
 
 	it("labels failure marks inferred and read marks read, keeping read marks at six fields", async () => {
@@ -758,7 +764,11 @@ describe("routing on the composed chain", () => {
 	/** A router confirming through the production chain, `read` then `failure`. */
 	function routed(usage: UsageRead = reader(noSource()).usage) {
 		const clock = { now: T0 };
-		const tracker = new ExhaustionTracker(() => clock.now);
+		// Elapsed time follows the injected wall clock, so backoff deadlines never depend on host timing.
+		const tracker = new ExhaustionTracker(
+			() => clock.now,
+			() => clock.now - T0,
+		);
 		const router = new Router(
 			{ observeResets: () => {}, decisionFor: () => ({ block: false }) },
 			tracker,

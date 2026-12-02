@@ -223,9 +223,13 @@ issue is named:
   clear)
 - The router atomically writes cached quota readings and active blocks to
   `<agentDir>/router-state/v1/view.json` for `/stats`, without triggering provider requests. The
-  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. An oversized
-  provider reading is dropped without dropping its active blocks that fit. Both provider rows
-  and the complete file have byte limits. Gemini appears when an `antigravity` collector supplies
+  disk view contains only fields used by `/stats`; the v1 RPC is unchanged. Each provider row is
+  capped at 256 KiB and the complete file at 1 MiB (the `/stats` reader cap); when a provider
+  reading exceeds either budget, its active blocks are still kept if they fit, later rows that fit
+  are still admitted, and a publisher replaces the prior file with that bounded view (or `[]` when
+  its last entry is invalidated or no rows fit, while a cold publisher with no fitting rows
+  preserves the prior file). Broken or blank collector display metadata falls back to the provider
+  ID without skipping unrelated providers. Gemini appears when an `antigravity` collector supplies
   usage.
 
   Limits:
@@ -272,16 +276,20 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- If the elapsed clock pauses during sleep after a rollback, a known reset can stay blocked past
-  real expiry. `performance.now()` and `process.hrtime()` are not verified suspend-inclusive on
-  macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
+- Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
+  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
+  net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
+  wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
+  a read from before the failure can be credited. A rollback within the slack can misorder likewise
+  ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
+- Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
+  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
+  also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
+  are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
   the saved target while that is still ahead; only a fresh refusal re-parks from `waitMs`.
-- Without `resetAt`, rollback across the five-minute freshness boundary can revive an exhausted
-  reading, and confirmed backoff is still wall-only
-  ([#1445](https://github.com/nredd/pi-harness/issues/1445)).
 
 Blocks are per `(provider, family)`: the Anthropic `seven_day_sonnet` window blocks Sonnet and
 leaves Opus eligible. Anthropic reports some model caps only in its `limits` list, e.g. Fable as
@@ -292,7 +300,15 @@ leaves Opus eligible. Anthropic reports some model caps only in its `limits` lis
 exhausted Fable cap blocks `claude-fable-*` and leaves Opus and Haiku eligible. An id- or
 surface-scoped cap is not enforced (fail-open): a 429 against it still falls through the normal
 retry path. A known collector reset uses the projected deadline above. Without a reset, a
-confirmed block backs off 5 minutes, doubling up to 60.
+confirmed block backs off 5 minutes, doubling up to 60. Each reading's five-minute freshness
+and confirmed no-reset backoff use process-monotonic elapsed time, not wall-clock jumps. Once observed expired,
+they cannot be revived by a clock rollback. A single verdict (`isFreshReading`; observing it latches the elapsed budget) decides freshness at every
+exit: cache reuse, a read that completes (one that resolves after its budget is returned `stale`, never
+`available`), the deadline fallback, the commit of a no-reset block (its freshness deadline is separate from the
+new block's backoff), and scoring. The verdict travels with the snapshot, so another loaded copy of the module
+agrees across a wall-only step; only timestamp-only snapshots fall back to `wallFresh`. Scorers
+(`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take the caller's captured observation (`fresh`) and
+never read a clock for it. Failed refreshes still make cached usage stale.
 
 The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
 error's timestamp doesn't count, while simultaneous failures still share one request. A failed or
@@ -438,7 +454,7 @@ fallback when absent). Older or third-party snapshots without durations still sc
 
 Surfaces:
 
-- `subscription_usage` tool: windows plus active blocks. Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
+- `subscription_usage` tool: windows plus active blocks. Declares `annotations.readOnlyHint: true`, so [Plan mode](../plan-mode/README.md) admits it by default (direct, deferred via `search_tools`, and in Plan-restricted subagents). Usage buckets are also added to the system prompt as a `subscription_usage` section. Its guidance names the tool only when the session can call it or discover it through `search_tools` (deferred: discover it first)
 - Child sessions share the parent's model runtime and re-register `router/*` into it, so one activation's route serves every session on that runtime. Routing reads only the model registry, never that activation's extension ctx, so it survives the disposal of whichever child loaded last
 - `router:decision` entries go to the requesting session through `ctx.appendEntry` when core's `route` context carries one (core with request-owned routing), and are never written through a possibly disposed registrant. Older cores and raw `ModelRuntime` calls carry no requester identity: entries then go to the session that last registered the route and are dropped once that session is disposed
 - `router:decision` session entries: one per profile's first scored pick in a session and each later change of chosen model, not every route. This slows growth but is not a hard bound: entries are never pruned, flapping between models and every session restart still append (profile, reason, chosen model, each candidate's score, limiting window, stale flag and data age, ineligible entries). Sticky continuations and repeat picks of the same model are not persisted; status still lists the last five. Read them from the session file to prove why a model was picked

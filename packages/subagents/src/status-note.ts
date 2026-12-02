@@ -8,7 +8,14 @@
  * through agent-runner).
  */
 
-import type { AgentRecord } from "./types.ts";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import type { AgentRecord, ChildDeferredTodo } from "./types.ts";
+
+/** Custom session-entry type emitted by `rpiv-todo`; pinned in `tests/inprocess/channel-contracts.test.ts`. */
+export const TODO_STATE_ENTRY_TYPE = "rpiv-todo-state";
+
+/** Flag surfaced to parents when a child session settles with deferred non-plan task todos. */
+export const CHILD_DEFERRED_FLAG = "deferred-by-child";
 
 /** Who stopped a `stopped` record: the spawning agent, or (unset) a human. */
 type StoppedBy = AgentRecord["stoppedBy"];
@@ -108,4 +115,72 @@ export function resumeHint(record: Pick<AgentRecord, "id" | "status" | "session"
 export function partialOutputSuffix(record: AgentRecord): string {
 	const partial = record.result?.trim();
 	return partial ? `\n\nPartial output before the failure:\n${partial}` : "";
+}
+
+function cleanTodoText(value: string): string {
+	return stripTerminalSequences(value)
+		.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+function asObjectRecord(value: unknown): Record<string, unknown> | undefined {
+	return value !== null && typeof value === "object" && !Array.isArray(value)
+		? (value as Record<string, unknown>)
+		: undefined;
+}
+
+/**
+ * Inspect a settled child session's branch for non-plan task todos left in `deferred` status.
+ * Reads `rpiv-todo-state` snapshots from `sessionManager.getBranch()`, so todos cleared or completed
+ * before settling, as well as `source === "plan"` items, are excluded.
+ */
+export function readChildDeferredTodos(session: unknown): ChildDeferredTodo[] | undefined {
+	const branch = (
+		session as { sessionManager?: { getBranch?: () => Iterable<unknown> } } | undefined
+	)?.sessionManager?.getBranch?.();
+	if (!branch) return undefined;
+
+	let latestTasks: unknown[] | undefined;
+	for (const entry of branch) {
+		const record = asObjectRecord(entry);
+		if (record?.type !== "custom" || record.customType !== TODO_STATE_ENTRY_TYPE) continue;
+		const data = asObjectRecord(record.data);
+		if (!Array.isArray(data?.tasks)) continue;
+		latestTasks = data.tasks;
+	}
+	if (!latestTasks) return undefined;
+
+	const deferred: ChildDeferredTodo[] = [];
+	for (const raw of latestTasks) {
+		const task = asObjectRecord(raw);
+		if (task?.status !== "deferred" || task.source === "plan") continue;
+		if (typeof task.id !== "number" || typeof task.subject !== "string") continue;
+		const reason = typeof task.reason === "string" && task.reason.trim() ? task.reason.trim() : undefined;
+		deferred.push({
+			id: task.id,
+			subject: task.subject,
+			...(reason !== undefined ? { reason } : {}),
+		});
+	}
+	return deferred.length > 0 ? deferred : undefined;
+}
+
+/** Format one child-deferred todo line for notifications and inline tool results. */
+export function formatDeferredTodoLine(todo: ChildDeferredTodo): string {
+	const subject = cleanTodoText(todo.subject);
+	const reason = todo.reason ? cleanTodoText(todo.reason) : "";
+	return reason ? `- #${todo.id} ${subject}: ${reason}` : `- #${todo.id} ${subject}`;
+}
+
+/** Plain-text `deferred-by-child` section, or `""` when no non-plan todos were deferred. */
+export function formatChildDeferredSection(todos: readonly ChildDeferredTodo[] | undefined): string {
+	if (!todos?.length) return "";
+	return `[${CHILD_DEFERRED_FLAG}]\n${todos.map(formatDeferredTodoLine).join("\n")}`;
+}
+
+/** Prepend the `deferred-by-child` section when a settled child left non-plan todos deferred. */
+export function withChildDeferredNote(text: string, todos: readonly ChildDeferredTodo[] | undefined): string {
+	const section = formatChildDeferredSection(todos);
+	return section ? `${section}\n\n${text}` : text;
 }

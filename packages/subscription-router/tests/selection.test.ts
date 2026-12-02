@@ -1,8 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { formatScore, type QuotaScore, STALE_GRACE_MS, scoreQuota, selectCandidate } from "../src/selection.ts";
-import { parseAnthropic, parseCodex, type UsageSnapshot, type UsageWindow } from "../src/usage.ts";
+import type { ModelRef } from "../src/model-ref.ts";
+import {
+	formatScore,
+	scoreQuota as observedScore,
+	type QuotaScore,
+	STALE_GRACE_MS,
+	selectCandidate,
+} from "../src/selection.ts";
+import { parseAnthropic, parseCodex, type UsageSnapshot, type UsageWindow, wallFresh } from "../src/usage.ts";
 
 const NOW = 1_700_000_000_000;
+/** Standalone timestamp-only snapshots are observed through the named wall adapter. */
+const scoreQuota = (target: ModelRef, data: UsageSnapshot | undefined, now: number) =>
+	observedScore(target, data, now, data ? wallFresh(data, now) : false);
 const model = { provider: "third", id: "claude-sonnet-5" };
 const window = (usedPercent = 50, overrides: Partial<UsageWindow> = {}): UsageWindow => ({
 	name: "short",
@@ -28,6 +38,14 @@ it("omitted legacy selection strategy retains chain priority", () => {
 });
 
 describe("scoreQuota", () => {
+	it("takes its freshness observation from the caller, with no wall-clock default", () => {
+		const unlimited = snapshot([], { credits: { available: true, unlimited: true } });
+		// @ts-expect-error the observation is a required argument
+		expect(observedScore(model, unlimited, NOW).kind).not.toBe("unlimited");
+		expect(observedScore(model, unlimited, NOW, true)).toEqual({ kind: "unlimited" });
+		expect(observedScore(model, { ...unlimited, expiresAt: NOW - 1 }, NOW, true)).toEqual({ kind: "unlimited" });
+		expect(observedScore(model, unlimited, NOW, false).kind).not.toBe("unlimited");
+	});
 	it("uses the minimum of short and weekly windows, without mutating input", () => {
 		const data = snapshot([window(), window(90, { name: "weekly", durationMs: 2000, resetAt: NOW + 2000 })]);
 		const before = structuredClone(data);

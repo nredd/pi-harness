@@ -109,6 +109,16 @@ describe("defaults", () => {
 	});
 });
 
+test("Linux warns on padded JSON block entries without changing them", () => {
+	writeJson(userFile(), { blocked_apps: ["keepassxc ", "tool.rb "] });
+	writeJson(projectFile(), { blocked_apps: [" padded"] });
+	const loaded = loadComputerUseConfig(cwd(), "linux");
+	assert.deepEqual(loaded.config.blocked_apps, ["keepassxc ", "tool.rb ", " padded"]);
+	assert.equal(loaded.blockedAppsWarnings.length, 2);
+	assert.ok(loaded.blockedAppsWarnings.every((warning) => warning.includes("whitespace")));
+	assert.equal(loadComputerUseConfig(cwd(), "windows").blockedAppsWarnings.length, 0);
+});
+
 describe("boolean spellings", () => {
 	const TRUE = [true, 1, "1", "true", "TRUE", " yes ", "on", "Enabled"];
 	const FALSE = [false, 0, "0", "false", "No", "off", " OFF", "disabled"];
@@ -246,6 +256,9 @@ describe("unreadable and oddly shaped files", () => {
 
 describe("blocked_apps", () => {
 	test("the user file replaces the defaults, trimming and de-duplicating", () => {
+		const original = Object.getOwnPropertyDescriptor(process, "platform");
+		Object.defineProperty(process, "platform", { ...original, value: "darwin" });
+		onTestFinished(() => Object.defineProperty(process, "platform", original));
 		writeJson(userFile(), { blocked_apps: [" com.example.a ", "com.example.a", "com.example.b"] });
 		const loaded = loadComputerUseConfig(cwd());
 		assert.deepEqual(loaded.config.blocked_apps, ["com.example.a", "com.example.b"]);

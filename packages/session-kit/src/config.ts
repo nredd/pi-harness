@@ -19,6 +19,7 @@ export const FEATURES = [
 	"stats",
 	"mon",
 	"unavailableToolHint",
+	"watchdog",
 ] as const;
 export type Feature = (typeof FEATURES)[number];
 
