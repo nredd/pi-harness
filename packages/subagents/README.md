@@ -192,7 +192,7 @@ With a subscription router installed (e.g. [pi-subscription-router](https://gith
 
 - Admitted, or no router answers within 100ms: the agent starts as usual
 - Refused, background, reset known, `wait` not `false`, scheduling on: the dispatch is parked as a one-shot scheduled job a minute after the reset, persisted like any schedule. When it fires it asks again and re-parks at the new reset while still blocked; if the refusal can no longer park (`wait: false`, no reset, or a reset already past) the job is not started and ends with `lastStatus: "error"` and an error event. Only an explicit admission, or no router answering, starts it. If pi was closed through the reset, it asks again 10s after the session starts, once the router has warmed its usage cache
-- Refused otherwise (foreground, `inherit_context`, scheduling off, unknown reset, or `wait: false`): the call fails with the reset time and no agent starts
+- Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
 
 Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child.
 
@@ -644,7 +644,7 @@ A few rules the examples don't make obvious:
 - Extensions that register tools **lazily** work too. MCP-backed extensions typically can't enumerate their tools until their servers connect, so they register from `session_start` or `before_agent_start` rather than at load. Subagent scoping is re-derived as tools appear, so these surface normally — including under `ext:` selectors, which keep narrowing correctly no matter when a tool shows up.
 - Extensions bound into a subagent see **both ends** of that session's lifecycle: `session_start` when the agent starts, `session_shutdown` (reason `quit`) when its session is disposed — on quit, and when its record is evicted (10 minutes after its result was consumed, 60 after it finished if nobody read it). Release per-session resources there; anything left armed outlives the session it belongs to. Handlers are given three seconds on quit, after which teardown proceeds regardless.
 - An installed **package** extension matches by its package short name (`@scope/pi-subagents` → `[pi-subagents]`), in addition to its path-derived name (a package whose entry is `src/index.ts` also answers to `[src]`). A directory entry counts too: `pi-web-access` declares `./dist`, pi loads `dist/index.js`, and it answers to `[pi-web-access]` as well as `[dist]`. Prefer the package name — the path-derived one is incidental.
-- Plain `tools:` typos fail loudly: `tools: reed, grep` fires `tools-error:…` instead of silently producing an under-tooled agent.
+- Plain `tools:` typos refuse before the child starts work: `tools: reed, grep` fails spawn and resume with an error naming the unknown built-in(s) instead of starting an under-tooled agent.
 - `exclude_extensions:` wins over `extensions:` and over `ext:` selectors — an excluded extension never loads and a `tools: ext:` entry can't pull it back. Plain names only (no paths, no `*`); a name matching nothing fires an `extension-error:…` warning.
 - `exclude_extensions:` is **not a sandbox**: excluded extensions' factory code still executes once during loading. Exclusion suppresses their tools and their bound lifecycle hooks (`pi.on` handlers like `session_start` only fire for extensions bound to the session), but not other load-time side effects — a factory that subscribes directly to the shared `pi.events` bus stays live. Don't rely on it to contain an untrusted extension.
 - Array and string forms are equivalent: `[a, b]` == `"a, b"`.
@@ -663,6 +663,19 @@ A few rules the examples don't make obvious:
 When the effective built-in set lacks `bash` (including `disallowed_tools: bash`), the shared suffix adds `; no built-in shell: cannot run bash commands`. This applies to every type in full, compact and custom-template type lists. It does not claim extensions cannot execute commands: an extension may supply `ssh_exec` or another command tool. Put stronger restrictions in the agent description's **first sentence** so compact mode preserves them, e.g. `no shell/ssh: cannot run commands`. Shell-less prompts should require a FIRST-turn explanation, before tool calls, when a task needs unavailable commands. This is prompt guidance, not a dispatcher classifier.
 
 `Agent` has no per-call tool-override flag. Use a shell-capable type for command work; do not ask a restricted researcher to acquire `bash`.
+
+#### Required tools
+
+`required_tools` (an optional list of tool names on `Agent`, top-level or nested, and `requiredTools` on RPC spawns) refuses a spawn or resume before the child starts work if any named tool is unavailable to that child. It is strictly a precondition check and never grants tools.
+
+- Refused up front, before any session exists (and before a worktree or queue slot, except the depth-dependent nesting case below, which the runner decides once the cap is known): a built-in the agent's `tools:`/`disallowed_tools:` leave out, a workflow tool (`SubagentWorkflow`, `Workflow`, `workflow`), an orchestration tool the agent cannot receive (`Agent` and its siblings need `allowed_subagents` and nesting to be possible for this child: not at the depth cap, `maxSubagentDepth` above 1 and at least one enabled allowed type; `list_agents` needs BOTH `tools: list_agents` and `allowed_subagents`), and any non-built-in tool when extensions are off (`isolated` or `extensions: false`).
+- Extension tools are checked on the bound session, after `session_start` and before the first prompt, against the live `ext:` scope. **Contract: a required extension tool must be registered by the end of `session_start`.** A tool that registers later (e.g. in `before_agent_start`, or after a `session_start` connect the extension does not await) is refused even if the child would have had it by its first turn. The refused session gets the normal `session_shutdown` and disposal, so nothing armed in `session_start` outlives it.
+- A resume checks the live session's registered tools and the definition's `tools:` the same way; a typo'd `tools:` entry refuses both, including an `@handle` resume (answered as a `Could not resume` notice).
+- Cannot be combined with `schedule`, and a quota-blocked background spawn that sets it fails instead of parking (a parked job cannot carry it).
+- Known exceptions ([#1535](https://github.com/nredd/pi-harness/issues/1535)): availability means registered and in the `ext:` scope, nothing more.
+  - Exposure is not checked. A deferred (model-only) MCP tool such as `mcp__srv__lookup` passes but cannot be called without a bridge (codemode or `tool_search`) in scope, so an allowlist requiring one must also name the bridge.
+  - The Plan gate is not consulted. Under `pi-plan-mode`, `required_tools: ["edit"]` passes both checks and every `edit` call is then refused at call time.
+- Workflow `agent()` calls cannot declare required tools: that is out of scope here and left as a follow-up. Agent-definition checks (unknown `tools:` built-ins) still apply to workflow children.
 
 The last two rows are separate because zero built-ins is not zero tools: `tools: none` alongside `extensions:` still surfaces every extension tool, so calling it `none` would understate what the agent can do. Without the `+ extension tools` flag, a custom agent configured to search the web through an extension would read as web-less.
 
@@ -693,6 +706,7 @@ Launch a sub-agent.
 | `isolation` | `"off"` \| `"worktree"` | no | `worktree` runs in an isolated git worktree; `off` (the default) does not. Absent from the schema entirely when `worktreeIsolation: false` |
 | `cwd` | string | no | Working directory for the agent: absolute, `~/`-prefixed, or relative to the session cwd. Default: the session cwd. With `isolation: "worktree"`, the worktree comes from the repo containing it; see [Worktree Isolation](#worktree-isolation). Not combinable with `schedule` |
 | `inherit_context` | boolean | no | Fork parent conversation into agent |
+| `required_tools` | string[] | no | Tool names the child must have (e.g. `["bash", "read"]`); refuses the spawn or resume before the child does any work if one is missing. A precondition check only: it never grants tools. See [Required tools](#required-tools). Not combinable with `schedule` |
 
 ### `SubagentWorkflow`
 
@@ -1488,6 +1502,10 @@ src/
 
   # Execution
   agent-runner.ts     # Session creation, execution, graceful max_turns, steer/resume
+  required-tools.ts   # `required_tools` pre-flight and post-bind checks, unknown built-in refusal
+  memory-tools.ts     # Memory tool-name expansion shared by the runner and the required-tools checks
+  required-tools-input.ts # Shape check for a caller-supplied `required_tools` value (no host SDK imports)
+  child-shutdown.ts   # session_shutdown emit + dispose shared by eviction and refused spawns
   agent-manager.ts    # Agent lifecycle, concurrency queue, completion notifications
   nested-tools.ts     # Delegation tools handed to subagents (nested spawn/collect/steer)
   process-budget.ts   # Process-wide running-agent budget shared by every manager (maxActiveSubagents)
@@ -2230,6 +2248,7 @@ Start with the [channel examples](#cross-extension-rpc) and [event table](#event
 | `bypassQueue` | boolean | Starts immediately even when the concurrency limit would queue it. The slot is still counted once running |
 | `structuredOutput` | CompiledSchema | Makes the child report through a `StructuredOutput` tool |
 | `isolation` | `"worktree"` | Temp git worktree, committed to a `pi-agent-*` branch on completion. The agent file's `isolation:` wins: `worktree` applies even when this is omitted, and `off` refuses it |
+| `requiredTools` | string[] | Tool names the child must have; a missing one refuses the spawn before it starts (see [Required tools](#required-tools)). Anything but an array of strings is rejected with `required_tools must be an array of tool name strings.` |
 | `cwd` | absolute path | The agent's tools operate here; `.pi` config still loads from the parent session's project, and the child reports this directory as untrusted (`ctx.isProjectTrusted()` is `false`) |
 | `invocation` | AgentInvocation | Resolved snapshot used for UI display |
 | `signal` | AbortSignal | Aborting it stops the subagent |
