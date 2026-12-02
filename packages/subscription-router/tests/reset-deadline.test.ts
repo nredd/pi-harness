@@ -1,5 +1,39 @@
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { expect, it } from "vitest";
-import { anchorReset } from "../src/reset-deadline.ts";
+import { anchorReset, trackClockDivergence } from "../src/reset-deadline.ts";
+
+it("latches clock divergence outside the tolerance", () => {
+	for (const jump of [-201, 201]) {
+		const clock = new FakeClock();
+		const unverified = trackClockDivergence(clock.now(), clock.monotonicNow(), clock.monotonicNow);
+		clock.advance(1000);
+		expect(unverified(clock.now())).toBe(false);
+		clock.rollBackWall(-jump);
+		expect(unverified(clock.now())).toBe(true);
+		clock.rollBackWall(jump);
+		expect(unverified(clock.now())).toBe(true);
+	}
+});
+
+it("accepts clock divergence at the tolerance boundary", () => {
+	for (const jump of [-200, 200]) {
+		const clock = new FakeClock();
+		const unverified = trackClockDivergence(clock.now(), clock.monotonicNow(), clock.monotonicNow);
+		clock.advance(1000);
+		clock.rollBackWall(-jump);
+		expect(unverified(clock.now())).toBe(false);
+	}
+});
+
+it("exposes a latched unverified reset after a paused clock", () => {
+	const clock = new FakeClock();
+	const deadline = anchorReset(clock.now() + 60_000, clock.now(), clock.monotonicNow(), clock.monotonicNow);
+	clock.rollBackWall(-1000);
+	deadline(clock.now());
+	expect(deadline.unverified(clock.now())).toBe(true);
+	clock.rollBackWall(1000);
+	expect(deadline.unverified(clock.now())).toBe(true);
+});
 
 it("floors elapsed milliseconds before projecting the wall deadline", () => {
 	let monotonic = 10.25;

@@ -286,6 +286,8 @@ Limits:
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
   are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
+  Reset anchors detect and latch wall/monotonic divergence beyond 200 ms, but admission does not yet
+  consume this signal or revalidate the reset; it does not identify whether sleep or a wall step caused it.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for
