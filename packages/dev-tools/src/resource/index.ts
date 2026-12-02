@@ -92,8 +92,12 @@ function parseLinuxAvailable(text: string): number | null {
 }
 
 function parseMacAvailable(text: string, total: number): number | null {
-	const header = /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/m.exec(text);
-	const pageSize = Number(header?.[1]);
+	const headers = text.split("\n").filter((line) => line.startsWith("Mach Virtual Memory Statistics:"));
+	const match =
+		headers.length === 1
+			? /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/.exec(headers.join(""))
+			: null;
+	const pageSize = Number(match?.[1]);
 	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
 	let pages = 0;
 	for (const name of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
@@ -150,17 +154,15 @@ async function memoryExtras(
 	if (snapshot.platform === "darwin") {
 		const vm = await darwinProbe(options, "/usr/bin/vm_stat", [], signal);
 		if (vm !== null) extras.availableBytes = parseMacAvailable(vm, snapshot.memory.totalBytes);
-	}
-	try {
-		if (snapshot.platform === "linux") {
+		const result = await darwinProbe(options, "memory_pressure", ["-Q"], signal);
+		const pressure = result === null ? null : parseMacFreePercent(result);
+		if (pressure !== null) extras.pressure = { source: "memory_pressure", value: pressure };
+	} else if (snapshot.platform === "linux") {
+		try {
 			extras.availableBytes = parseLinuxAvailable(await options.readFile("/proc/meminfo"));
-		} else if (snapshot.platform === "darwin") {
-			const result = await darwinProbe(options, "memory_pressure", ["-Q"], signal);
-			const pressure = result === null ? null : parseMacFreePercent(result);
-			if (pressure !== null) extras.pressure = { source: "memory_pressure", value: pressure };
+		} catch {
+			// Base memory figures remain useful; optional figures are honestly absent.
 		}
-	} catch {
-		// Base memory figures remain useful; optional figures are honestly absent.
 	}
 	return extras;
 }
@@ -304,7 +306,7 @@ function formatSnapshot(snapshot: Snapshot): string {
 	const available =
 		snapshot.platform !== "darwin" || snapshot.memory.availableBytes === null
 			? ""
-			: `, ${(snapshot.memory.availableBytes / 2 ** 30).toFixed(1)} GiB available (free+inactive+speculative+purgeable pages)`;
+			: `, ${(snapshot.memory.availableBytes / 2 ** 30).toFixed(1)} GiB available (vm_stat estimate)`;
 	const freeLabel = snapshot.platform === "darwin" ? "free pages" : "free";
 	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB ${freeLabel} of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB${available}`;
 	const pressure = snapshot.memory.pressure

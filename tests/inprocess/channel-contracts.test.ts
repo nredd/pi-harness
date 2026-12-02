@@ -7,6 +7,7 @@ import { PLAN_APPROVED_EVENT as PLAN_MODE_APPROVED_EVENT } from "../../packages/
 import { MONITOR_STARTED_EVENT, MONITOR_STOPPED_EVENT } from "../../packages/session-kit/src/monitor/index.ts";
 import * as subagentEvents from "../../packages/subagents/src/events.ts";
 import { handleBase } from "../../packages/subagents/src/mention.ts";
+import { TODO_STATE_ENTRY_TYPE } from "../../packages/subagents/src/status-note.ts";
 import { ownerKey } from "../../packages/todo/src/agents.ts";
 import * as todo from "../../packages/todo/src/tool/types.ts";
 
@@ -43,6 +44,10 @@ describe("todo's redeclared channel names", () => {
 			subagentEvents.SUBAGENT_COMPLETED_EVENT,
 			subagentEvents.SUBAGENT_FAILED_EVENT,
 		]);
+	});
+
+	it("matches subagents' todo state branch entry type", () => {
+		expect(TODO_STATE_ENTRY_TYPE).toBe(todo.STATE_ENTRY_TYPE);
 	});
 });
 

@@ -1,7 +1,10 @@
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Theme } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { makeTheme } from "@juicesharp/rpiv-test-utils";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { applyPlanApproval } from "../src/plan/reconcile.ts";
+import { commitState, getState } from "../src/state/store.ts";
 import { STATE_ENTRY_TYPE } from "../src/tool/types.ts";
 import {
 	__resetState,
@@ -33,6 +36,7 @@ beforeEach(() => {
 });
 afterEach(() => {
 	__resetState();
+	vi.unstubAllGlobals();
 });
 
 describe("registerTodoTool — registration shape", () => {
@@ -238,5 +242,61 @@ describe("registerTodoTool — renderResult", () => {
 			undefined as never,
 		) as unknown as Text;
 		expect((node as unknown as { text: string }).text).toContain("✓");
+	});
+});
+
+describe("registerTodoTool — child-activation deferral guidance (#1475)", () => {
+	it("captures child activation at registration and warns on non-plan deferrals while allowing the update", async () => {
+		__resetState();
+		setActiveRenderSession("test-session");
+		const context = new AsyncLocalStorage<boolean>();
+		vi.stubGlobal(Symbol.for("pi-subagents:child-session-context"), context);
+		const { pi, captured } = createTodoPi();
+		context.run(true, () => registerTodoTool(pi));
+		const tool = captured.tools.get(TOOL_NAME)!;
+
+		// Executes outside context.run(true), matching real child tool execution after loader setup.
+		await call(tool, { action: "create", subject: "Finish endpoint" });
+		const deferred = await call(tool, {
+			action: "update",
+			id: 1,
+			status: "deferred",
+			reason: "tired",
+		});
+		const text = (deferred?.content[0] as { text: string } | undefined)?.text;
+		expect(text).toBe(
+			"Updated #1 (pending → deferred). Deferring does not end the delegated task: continue the work now, or hand back with a named blocker (missing permission, failing gate you cannot fix, or a decision only the parent can make).",
+		);
+		const details = deferred?.details as TaskDetails | undefined;
+		expect(details?.tasks[0]?.status).toBe("deferred");
+		expect(details?.tasks[0]?.reason).toBe("tired");
+		expect(captured.entries.at(-1)?.customType).toBe(STATE_ENTRY_TYPE);
+
+		// Plan items retain the user-disclosure rule even inside a child activation.
+		const ctx = createTodoCtx();
+		const approved = applyPlanApproval(getState("test-session"), "p1", "# Plan\n## Work\n- Ship feature\n").state;
+		commitState("test-session", approved);
+		const planDefer = await tool.execute?.(
+			"tc",
+			{ action: "update", id: 2, status: "deferred", reason: "needs scope approval" } as never,
+			undefined as never,
+			undefined as never,
+			ctx as never,
+		);
+		expect((planDefer?.content[0] as { text: string } | undefined)?.text).toBe(
+			"Updated #2 (pending → deferred). Tell the user this plan item is descoped and why: needs scope approval",
+		);
+	});
+
+	it("keeps parent deferrals unchanged", async () => {
+		const { tool } = setup();
+		await call(tool, { action: "create", subject: "Optional polish" });
+		const deferred = await call(tool, {
+			action: "update",
+			id: 1,
+			status: "deferred",
+			reason: "not needed today",
+		});
+		expect((deferred?.content[0] as { text: string } | undefined)?.text).toBe("Updated #1 (pending → deferred)");
 	});
 });

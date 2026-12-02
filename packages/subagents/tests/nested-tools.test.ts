@@ -1008,3 +1008,38 @@ describe("workflow refusal messages", () => {
 		expect(NESTED_WORKFLOW_NO_AGENT_ERROR).toContain("Do the work directly");
 	});
 });
+
+describe("child-deferred todos on nested Agent results", () => {
+	it("prepends deferred-by-child details to settled and failed nested outcomes", async () => {
+		spawnAndWait.mockResolvedValueOnce({
+			id: "child-d",
+			record: {
+				id: "child-d",
+				type: "scout",
+				status: "completed",
+				result: "nested ok",
+				parentAgentId: "parent-1",
+				deferredTodos: [{ id: 1, subject: "Subtask", reason: "needs parent check" }],
+			},
+		});
+		const [agent] = tools();
+		const res = await execute(agent, { subagent_type: "scout", description: "d", prompt: "p" });
+		expect(res.content[0].text).toContain("[deferred-by-child]\n- #1 Subtask: needs parent check");
+		expect(res.content[0].text).toContain("nested ok");
+
+		spawnAndWait.mockResolvedValueOnce({
+			id: "child-e",
+			record: {
+				id: "child-e",
+				type: "scout",
+				status: "error",
+				error: "boom",
+				parentAgentId: "parent-1",
+				deferredTodos: [{ id: 2, subject: "Failed subtask", reason: "gate failed" }],
+			},
+		});
+		const errRes = await execute(agent, { subagent_type: "scout", description: "e", prompt: "p" });
+		expect(errRes.content[0].text).toContain("[deferred-by-child]\n- #2 Failed subtask: gate failed");
+		expect(errRes.content[0].text).toContain("Agent failed: boom");
+	});
+});

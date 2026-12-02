@@ -206,6 +206,8 @@ export interface AgentRecord {
 	 * word differently.
 	 */
 	stoppedBy?: "parent";
+	/** Non-plan task todos left `deferred` on the child's branch when this run settled. */
+	deferredTodos?: ChildDeferredTodo[];
 	result?: string;
 	error?: string;
 	toolUses: number;
@@ -430,6 +432,13 @@ export interface AgentInvocation {
 	planMode?: boolean;
 }
 
+/** Non-plan task todo left in `deferred` status when a child session settled. */
+export interface ChildDeferredTodo {
+	id: number;
+	subject: string;
+	reason?: string;
+}
+
 /** Details attached to custom notification messages for visual rendering. */
 export interface NotificationDetails {
 	id: string;
@@ -450,6 +459,8 @@ export interface NotificationDetails {
 	error?: string;
 	/** Set for a failed agent whose transcript survived: `resume agent <id> to continue` (status-note.ts `resumeHint`). */
 	resumeHint?: string;
+	/** Non-plan task todos left `deferred` when the child settled (`deferred-by-child`). */
+	deferredTodos?: ChildDeferredTodo[];
 	/** The `Note:` line when the agent ran on the parent model because its configured one did not resolve. */
 	modelNote?: string;
 	modelTier?: TierDisclosure;

@@ -12,7 +12,7 @@ import {
 import { type CodexSession, openCodexSession } from "./codex-session.ts";
 import type { ExhaustionTracker } from "./exhaustion.ts";
 import { type ResetAttempt, ResetJournal, type ResetOutcome } from "./reset-journal.ts";
-import type { UsageService } from "./usage.ts";
+import { isFreshReading, type UsageService } from "./usage.ts";
 
 export interface ResetInspection {
 	binding: string;
@@ -264,7 +264,7 @@ export class CodexResets {
 							signal,
 						});
 						await session.checkIdentity();
-						quotaRefreshed = refreshed.status === "available" && refreshed.expiresAt > this.now();
+						quotaRefreshed = isFreshReading(refreshed, this.now());
 						if (quotaRefreshed) this.options.tracker?.reconcile(refreshed);
 					} catch {
 						/* Redemption remains confirmed even when identity/refresh subsequently fails. */

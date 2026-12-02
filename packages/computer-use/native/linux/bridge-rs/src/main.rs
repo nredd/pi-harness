@@ -19,8 +19,6 @@ const REQUEST_WORKERS: usize = 8;
 /// How long an exiting helper tries to settle owed releases on a fresh connection; the
 /// client allows 750 ms between SIGTERM and SIGKILL.
 const EXIT_SETTLE_LIMIT: Duration = Duration::from_millis(300);
-/// Exit status when releases stay unconfirmed at exit.
-const EXIT_RELEASE_DEBT: i32 = 3;
 /// How long an exiting helper waits for in-flight requests after shutdown began. One
 /// stuck on an X11 reply that never comes cannot unwind, so the helper names what it may
 /// hold and exits within the client's 750 ms SIGTERM-to-SIGKILL grace instead.
@@ -232,8 +230,8 @@ async fn main() {
 }
 
 /// Try once, bounded, to confirm owed releases on a fresh X11 connection. Returns the
-/// exit status: nonzero, with the releases named on stderr, while any stay owed. Nothing
-/// records them past this exit, so the client must refuse physical input from then on.
+/// exit status: nonzero, with the releases named on stderr, while any stay owed.
+/// Keep the client refusal as a backstop even when the journal could not be updated.
 async fn settle_before_exit() -> i32 {
     let left = tokio::task::spawn_blocking(|| {
         x11::exit_settlement(InputState::shared(), EXIT_SETTLE_LIMIT)
@@ -244,17 +242,11 @@ async fn settle_before_exit() -> i32 {
     exit_status(left)
 }
 
-/// The exit status for inputs that may stay held: 0 for none, else
-/// `EXIT_RELEASE_DEBT` with them named on stderr for the client.
+/// The exit status for inputs that may stay held: 0 when none stay held and no journal
+/// problem is unresolved, else 3 with them and the problem named on stderr for the
+/// client. An unresolved journal problem alone, with nothing held, also exits 3.
 fn exit_status(held: Vec<String>) -> i32 {
-    if held.is_empty() {
-        return 0;
-    }
-    eprintln!(
-        "linux-bridge: exiting with the release of {} unconfirmed; it may still be held. Release it by hand, then restart Pi.",
-        held.join(", ")
-    );
-    EXIT_RELEASE_DEBT
+    InputState::shared().report_exit(held, |line| eprintln!("{line}"))
 }
 
 /// Read stdin lines on their own task, so EOF is seen even while every worker is busy
@@ -508,8 +500,9 @@ async fn diagnostics_with(x11_probe: impl FnOnce() -> bool + Send + 'static) -> 
             "concurrent-requests",
             "transactional-batching"
         ],
-        // Protocol 11 clients also require this Linux-only marker for the AT-SPI snapshot deadline (#1349).
-        "features": ["snapshot-deadline"],
+        // Protocol 11 clients also require these Linux-only markers: `snapshot-deadline` for the
+        // AT-SPI snapshot deadline (#1349) and `release-journal` for the X11 release journal (#1256).
+        "features": ["snapshot-deadline", "release-journal"],
         "pid": std::process::id(),
         "os": std::env::consts::OS,
         "arch": std::env::consts::ARCH,
@@ -1325,7 +1318,7 @@ fn deliver_physical<S: InputSink>(
         "performed":{"grounding":"coordinates","delivery":"hid","mechanism":"xtest","deltaSource":"snapshot","windowId":owning_window},
         "evidence":{"mechanism":"xtest","windowId":owning_window}
     });
-    match result {
+    match input.with_cleanup_error(result) {
         Ok(()) => Ok(response),
         Err(error) if input.delivered_units() == 0 && !input.delivery_uncertain() => Err(error),
         Err(error) => {
@@ -2117,7 +2110,10 @@ mod tests {
         })
         .await;
         assert_eq!(report["x11"], true);
-        assert_eq!(report["features"], json!(["snapshot-deadline"]));
+        assert_eq!(
+            report["features"],
+            json!(["snapshot-deadline", "release-journal"])
+        );
     }
 
     fn panicking_work() -> Result<(), ProtocolError> {
