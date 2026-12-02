@@ -1,17 +1,34 @@
-/** Standalone data-only CLI. Bundles the parser; never imports Pi or the private extension entrypoint. */
+/**
+ * Standalone CLI (`dist/pi-stats-export.mjs`): offline `export`/`import`/`restore`/`clean-recovery`/`subagents`, plus
+ * `sync` and `schedule` for the usage Git transport. Bundles the parser; never imports Pi or the private extension
+ * entrypoint.
+ */
 import { realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { agentDir } from "../agent-dir.ts";
 import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
+import {
+	installSchedule,
+	readScheduleConfiguration,
+	resetSchedule,
+	scheduleStateDirectory,
+	scheduleStatus,
+	synchronizeSchedule,
+	transportWarning,
+} from "./schedule.ts";
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
+import { SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
 
 const USAGE =
 	"usage: export --agent-dir DIR --output OUT [--sessions-dir DIR] [--harness pi,claude,codex,opencode] " +
 	"[--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] [--replace-harnesses] | import --agent-dir DIR --input REPO | " +
 	"restore --agent-dir DIR --input SRC --output OUT | " +
-	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR]\n" +
+	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
+	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
+	"schedule install [--harness pi,claude,codex,opencode] | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -54,8 +71,58 @@ function harnessList(value: string): Harness[] {
 }
 
 /** Parse the portable CLI argv, run its selected operation, and report JSON to stdout. */
-export async function main(): Promise<void> {
+export async function main(homeDir?: string, installRun?: (command: string, args: string[]) => boolean): Promise<void> {
 	const [command, ...args] = process.argv.slice(2);
+	if (command === "sync") {
+		const result = await syncUsage({ args });
+		console.log(JSON.stringify(result));
+		return;
+	}
+	if (command === "schedule") {
+		const [subcommand, ...rest] = args;
+		const home = homeDir ?? homedir();
+		if (subcommand === "install") {
+			if (rest.length && (rest.length !== 2 || rest[0] !== "--harness" || !rest[1])) {
+				throw new Error("Invalid install arguments");
+			}
+			const source =
+				process.env.CHEZMOI_SOURCE_DIR || readScheduleConfiguration(scheduleStateDirectory(home))?.source || "";
+			const harnessesArg = rest[1];
+			if (
+				!installSchedule({
+					home,
+					source,
+					run: installRun,
+					...(harnessesArg ? { harnesses: harnessesArg.split(",") } : {}),
+				})
+			) {
+				console.error("WARNING: pi-usage scheduler unavailable; run `pi-stats-export sync` manually.");
+			}
+			const warning = transportWarning(source);
+			if (warning) console.error(warning);
+			return;
+		}
+		if (subcommand === "reset" && rest.length === 0) {
+			const cleared = resetSchedule(home);
+			console.log(cleared ? `latch cleared: ${cleared}` : "no latch");
+			return;
+		}
+		if (subcommand === "status" && rest.length === 0) {
+			console.log(scheduleStatus(home));
+			return;
+		}
+		if (subcommand === "run" && rest.length === 0) {
+			let syncEntrypoint: string | undefined;
+			try {
+				if (process.argv[1]) syncEntrypoint = realpathSync(process.argv[1]);
+			} catch {
+				// Fall back to default installed artifact path when argv[1] is synthetic.
+			}
+			process.exitCode = synchronizeSchedule({ home, ...(syncEntrypoint ? { syncEntrypoint } : {}) });
+			return;
+		}
+		throw new Error(USAGE);
+	}
 	const options = new Map<string, string>();
 	for (let i = 0; i < args.length; i++) {
 		const flag = args[i];
@@ -149,12 +216,19 @@ const oneLine = (text: string): string =>
  * forge the trailer. Only the fixed usage text and the JSON-quoted scan protocol keep their line breaks.
  */
 export async function run(): Promise<void> {
+	const command = process.argv[2];
 	try {
 		await main();
 	} catch (error) {
 		const message = error instanceof Error ? error.message : "Stats operation failed";
-		console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
-		if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);
+		if (command === "sync") {
+			console.error(`${SYNC_ERROR_PREFIX}${oneLine(message)}`);
+		} else if (command === "schedule" && message !== USAGE) {
+			console.error("pi-usage scheduler failed; inspect installation and retry `pi-stats-export sync` manually.");
+		} else {
+			console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
+			if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);
+		}
 		process.exitCode = 1;
 	}
 }
