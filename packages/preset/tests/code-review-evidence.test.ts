@@ -1602,13 +1602,21 @@ exec "${realGit}" "$@"
 });
 
 describe("reconcile", () => {
-	function setupReconcile() {
+	function setupReconcile(v4 = false) {
 		const ctx = fixture();
 		const rules = join(ctx.root, "rules.md");
 		writeFileSync(rules, "rule 1\n");
 		const base = commitFile(ctx.repo, ctx.git, "code", "base\n", "base");
 		commitFile(ctx.repo, ctx.git, "code", "changed\n", "change");
-		const prepared = ctx.run("prepare", "--pr", ctx.repo, base, ctx.anchor, `Standards:rules=${rules}`);
+		const prepared = ctx.run(
+			"prepare",
+			...(v4 ? ["--version", "4"] : []),
+			"--pr",
+			ctx.repo,
+			base,
+			ctx.anchor,
+			`Standards:rules=${rules}`,
+		);
 		assert.equal(prepared.status, 0, prepared.stderr);
 		const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
 		const manifest = readManifest(receipt);
@@ -1793,6 +1801,32 @@ describe("reconcile", () => {
 		// verify returns pageContents used directly by reconcile
 		const verified = verify(receipt.directory, receipt.sha256);
 		assert.equal(verified.pageContents.size, manifest.entries.flatMap((e) => e.pages).length);
+		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
+	});
+
+	test("v4 reconciliation credits only complete required pages", () => {
+		const { receipt, manifest, writeTranscript, fullReads, axisReport, run, anchor } = setupReconcile(true);
+		const optional = manifest.optionalPages.Standards[0];
+		assert.ok(optional);
+		const tx = writeTranscript(
+			"v4.jsonl",
+			[...fullReads("Standards"), { path: join(receipt.directory, optional) }],
+			axisReport("Standards"),
+		);
+		const result = run(
+			"reconcile",
+			"--version",
+			"4",
+			"--template",
+			"bundle-v3",
+			receipt.directory,
+			receipt.sha256,
+			"Standards",
+			tx,
+		);
+		assert.equal(result.status, 0, result.stderr);
+		assert.equal(JSON.parse(result.stdout).nonRequiredReads, 1);
+		assert.equal(run("reconcile", receipt.directory, receipt.sha256, "Standards", tx).status, 1);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 

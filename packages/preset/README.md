@@ -334,6 +334,8 @@ parses one, so `model: "@review:high"` fails. A best-effort prose scan also fail
 provider-qualified refs, model ids and family names. The guard lives in `tests/lib/src/model-guard.ts` (`@nredd/pi-test-lib/model-guard`);
 pi-subagents' default-agent test shares it.
 
+`code-review` v4 bundles scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit. Required pages are capped per axis, with oversized changes split by path group. The previous v3 CLI remains available for existing rounds.
+
 `code-review` captures the original PR merge-base
 and one full reviewed HEAD, binds both axis diffs and prompts to that entire range, and discards both
 reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
