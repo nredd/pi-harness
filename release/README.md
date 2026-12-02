@@ -20,6 +20,8 @@ Run `uv sync --locked --project release` to install the product project. Root
 measuring `harness` and `pi_release` independently at 100% line and branch coverage. Scenarios,
 providers, probes, goldens and historical baselines stay under `tests/integration/`.
 
+See the [scripts gate](../README.md#development) for native-lint smoke test prerequisites.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
