@@ -410,7 +410,7 @@ export class LinuxHelperClient {
 				if (this.hasValidatedHelper && isHelperDeadline(error)) {
 					this.discardChild(new Error("Linux helper validation timed out."));
 					throw new Error(
-						"Linux helper validation timed out; the desktop diagnostic did not respond. Retry or restart Pi.",
+						"Linux helper validation timed out; the compatibility diagnostic did not respond. Retry or restart Pi.",
 						{ cause: error },
 					);
 				}
@@ -471,7 +471,12 @@ export class LinuxHelperClient {
 		if (this.disposed) throw new Error(SESSION_CLOSED_MESSAGE);
 		if (this.child !== child || child.exitCode !== null || child.killed)
 			throw new Error("Linux helper exited during validation.");
-		const diagnostics = await this.send<PlatformDiagnostics>(child, "diagnostics", {}, HELPER_PROBE_TIMEOUT_MS);
+		const diagnostics = await this.send<PlatformDiagnostics>(
+			child,
+			"diagnostics",
+			this.hasValidatedHelper ? { metadataOnly: true } : {},
+			HELPER_PROBE_TIMEOUT_MS,
+		);
 		if (diagnostics?.protocolVersion !== LINUX_HELPER_PROTOCOL_VERSION) {
 			throw new Error(
 				`protocol mismatch: expected ${LINUX_HELPER_PROTOCOL_VERSION}, got ${diagnostics?.protocolVersion ?? "unknown"}`,
