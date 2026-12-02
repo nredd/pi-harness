@@ -84,10 +84,12 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         dict[str, Any]: parsed JSON object.
 
     Raises:
-        _Finding: the file cannot be read, is invalid JSON, or is not a JSON object.
+        _Finding: the file cannot be read or decoded, is invalid JSON, or is not a JSON object.
     """
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        raise _Finding(f"cannot read {label}") from exc
     except (OSError, json.JSONDecodeError) as exc:
         raise _Finding(f"cannot read {label}: {exc}") from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")

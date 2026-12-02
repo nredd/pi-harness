@@ -59,7 +59,7 @@ Consumers own checkout/ref acquisition, installing selected tarballs and atomic 
 rollback. Resolve paths relative to the manifest, not package source layout. Activation integration
 is a separate consumer follow-up; this command does not read or write settings or active state.
 
-## Stack cache, doctor and shell completions
+## Stack cache and doctor
 
 Additional product CLIs absorb harness logic previously duplicated in downstream dotfiles:
 
@@ -72,8 +72,8 @@ Additional product CLIs absorb harness logic previously duplicated in downstream
   and `@nredd/pi-subagents` model-tier bindings. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`; `--strict` turns those skips into `fail`
   so a green run cannot check nothing (router startup stays conditional). An explicit
-  `--overlay` that is missing or not a regular file always fails. `pi-stack` and `pi-doctor`
-  diagnostics never echo fetched or parsed input values; unexpected errors print one fixed
-  message and exit `1`
-- `pi-completions zsh`: print the bundled `_pi` zsh completion script pinned to `forks/pi` CLI
-  options and subcommands (`release/pi_release/_pi`)
+  `--overlay` that is missing or not a regular file always fails. `pi-stack` diagnostics and
+  `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
+  download, attestation or validation exception text (only the error class); unexpected errors
+  print one fixed message and exit `1`. Doctor results do list unknown settings keys, model
+  tier, router profile and package names taken from the local configuration being checked

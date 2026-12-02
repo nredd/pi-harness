@@ -237,7 +237,7 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     write_json(subagents_path, {"modelTiers": "bad"})
     assert check_model_tiers(tmp_path, settings).status == "fail"
 
-    # Overlay with non-dict `subagents` fails; missing overlay file is ignored; valid overlay merges.
+    # Overlay with non-dict `subagents` fails; a valid overlay merges (a missing one fails, see below).
     write_json(subagents_path, {"modelTiers": {}, "agentModels": {"*": "@fast"}})
     bad_overlay = write_json(tmp_path / "bad-overlay.json", {"subagents": []})
     assert check_model_tiers(tmp_path, settings, bad_overlay).status == "fail"
@@ -532,3 +532,12 @@ def test_main_maps_unexpected_exceptions_to_fixed_message(
     captured = capsys.readouterr()
     assert captured.err == f"pi-doctor: {doctor.UNEXPECTED_ERROR_MESSAGE}\n"
     assert captured.out == ""
+
+
+def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
+    """A non-UTF-8 config yields a fixed `cannot read` reason with no byte content."""
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
+    (result,) = run_doctor(agent)
+    assert (result.name, result.status, result.reason) == ("settings", "fail", "cannot read settings.json")
