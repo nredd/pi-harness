@@ -8,5 +8,18 @@
     "noUncheckedIndexedAccess": false,
     "erasableSyntaxOnly": false
   },
-  "include": ["src", "test/**/*.ts", "*.ts", "scripts/make-signing-cert.mjs"]
+  // Expand incrementally until every test and its fixtures pass checkJs (#1374).
+  "include": [
+    "src", "test/**/*.ts", "*.ts", "scripts/make-signing-cert.mjs",
+    "tests/configuration-reference-docs.test.ts",
+    "tests/desktop-input-stop.test.ts",
+    "tests/linux-kill-grace.test.ts",
+    "tests/macos-input-sink-source.test.ts",
+    "tests/macos-sheet-focus.test.ts",
+    "tests/managed-browser-profile-config.test.ts",
+    "tests/managed-browser-profile-stuck.test.ts",
+    "tests/owned-helper.test.ts",
+    "tests/tool-schemas.test.ts",
+    "tests/windows-reference-docs.test.ts"
+  ]
 }
