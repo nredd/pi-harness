@@ -1687,10 +1687,17 @@ function activateSubagents(pi: ExtensionAPI, options: SubagentsExtensionOptions)
 				// agent, so its frontmatter is what governs — `output_transcript: false`
 				// must keep holding, since record.outputFile is the sole gate every
 				// downstream consumer keys off and a resume must not re-open it.
-				const resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
-					outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
-					maxTurns: resumeTurnLimit(record),
-				});
+				let resumedRecord: AgentRecord | undefined;
+				try {
+					resumedRecord = await startBackgroundResume(ctx, record, mention.message, {
+						outputTranscript: getAgentConfig(record.type)?.outputTranscript ?? getOutputTranscriptDefault(),
+						maxTurns: resumeTurnLimit(record),
+					});
+				} catch (err) {
+					// A refusal (e.g. a definition naming an unknown built-in) is a notification, like the tombstone branch.
+					ctx.ui.notify(couldNotResume(target, { reason: "spawn-failed", message: errorMessage(err) }), "warning");
+					return { action: "handled" };
+				}
 				ctx.ui.notify(
 					resumedRecord ? `Resuming ${target}` : `Could not resume ${target} — it is still running.`,
 					resumedRecord ? "info" : "warning",

@@ -10,7 +10,8 @@
 
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { LIST_AGENTS } from "./agent-roster.ts";
-import { BUILTIN_TOOL_NAMES, getMemoryToolNames, getReadOnlyMemoryToolNames } from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES, withMemoryTools } from "./agent-types.ts";
+import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
 import type { AgentConfig } from "./types.ts";
 
@@ -22,6 +23,8 @@ const EXCLUDED_ORCHESTRATION_TOOL_NAMES: ReadonlySet<string> = new Set([
 	LIST_AGENTS,
 ]);
 
+const LATE_REGISTRATION_HINT = "Extension tools must be registered by the end of session_start.";
+
 /** Live scope resolvers registered by `installExtensionToolScope`, read on post-bind and resume checks. */
 const sessionScopeCheckers = new WeakMap<AgentSession, () => Set<string>>();
 
@@ -29,8 +32,9 @@ export function registerSessionToolScope(session: AgentSession, inScope: () => S
 	sessionScopeCheckers.set(session, inScope);
 }
 
-/** Trim, drop blanks, and deduplicate while preserving caller order. */
-export function normalizeRequiredTools(tools: readonly string[] | undefined): string[] | undefined {
+/** Trim, drop blanks, and deduplicate while preserving caller order. Throws on a malformed shape. */
+export function normalizeRequiredTools(tools: readonly string[] | null | undefined): string[] | undefined {
+	assertValidRequiredTools(tools);
 	if (!tools?.length) return undefined;
 	const seen = new Set<string>();
 	const out: string[] = [];
@@ -79,7 +83,8 @@ export function formatMissingRequiredToolsError(type: string, missing: readonly 
  *   - a required tool is blocked in subagents (`SubagentWorkflow`, `Workflow`, `workflow`);
  *   - a required tool is on `disallowedTools` (except `StructuredOutput` when a schema is active);
  *   - a required built-in tool is absent from the agent's effective built-in set (including memory additions);
- *   - a required orchestration tool cannot be injected for this agent;
+ *   - a required orchestration tool cannot be injected for this agent (`list_agents` needs both the
+ *     `tools: list_agents` entry and `allowed_subagents`);
  *   - `extensions` are off (`isolated` or `extensions: false`) and a required tool is non-built-in.
  *
  * When extensions load, non-built-in required tools are deferred to {@link validateSessionRequiredTools}
@@ -102,14 +107,7 @@ export function validateStaticChildTools(input: {
 	const baseBuiltins =
 		input.agentConfig?.builtinToolNames ?? input.fallbackConfig?.builtinToolNames ?? BUILTIN_TOOL_NAMES;
 	const disallowed = new Set(input.agentConfig?.disallowedTools ?? []);
-	let toolNames = [...baseBuiltins];
-	if (input.agentConfig?.memory) {
-		const existing = new Set(toolNames);
-		const hasWrite =
-			(existing.has("write") && !disallowed.has("write")) || (existing.has("edit") && !disallowed.has("edit"));
-		const extra = hasWrite ? getMemoryToolNames(existing) : getReadOnlyMemoryToolNames(existing);
-		if (extra.length > 0) toolNames = [...toolNames, ...extra];
-	}
+	const toolNames = withMemoryTools(baseBuiltins, input.agentConfig).toolNames;
 	const effectiveBuiltins = new Set(toolNames.filter((t) => !disallowed.has(t)));
 	const effectiveIsolated = input.agentConfig?.isolated ?? input.isolated ?? false;
 	const extensions = effectiveIsolated
@@ -120,9 +118,10 @@ export function validateStaticChildTools(input: {
 	const possibleInjected = new Set<string>();
 	if (input.hasStructuredOutput) possibleInjected.add(STRUCTURED_OUTPUT_TOOL_NAME);
 	if (!effectiveIsolated) {
+		// Mirrors `createRosterTools`: the roster needs BOTH the `tools: list_agents` entry and `allowed_subagents`.
 		const wantsRoster =
-			input.agentConfig?.allowedSubagents !== undefined ||
-			input.agentConfig?.builtinToolNames?.includes(LIST_AGENTS) === true;
+			input.agentConfig?.allowedSubagents !== undefined &&
+			input.agentConfig.builtinToolNames?.includes(LIST_AGENTS) === true;
 		if (wantsRoster && !disallowed.has(LIST_AGENTS)) possibleInjected.add(LIST_AGENTS);
 		if (input.agentConfig?.allowedSubagents !== undefined) {
 			for (const name of NESTED_DELEGATION_TOOL_NAMES) {
@@ -163,12 +162,14 @@ export function validateStaticChildTools(input: {
  *
  * A tool counts as available iff it is registered on the session, allowed by the
  * session's live extension scope (when installed), and not blocked in subagents.
+ * For a spawn this runs after `bindExtensions` and before the first prompt, so an extension
+ * tool must be registered by the end of `session_start`; one that registers later (e.g. in
+ * `before_agent_start`) is refused.
  */
 export function validateSessionRequiredTools(input: {
 	type: string;
 	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
 	requiredTools?: readonly string[];
-	inScope?: () => Set<string>;
 }): string | undefined {
 	const required = normalizeRequiredTools(input.requiredTools);
 	if (!required) return undefined;
@@ -177,14 +178,21 @@ export function validateSessionRequiredTools(input: {
 		typeof input.session.getAllTools === "function"
 			? new Set(input.session.getAllTools().map((t) => t.name))
 			: new Set(input.session.getActiveToolNames?.() ?? []);
-	const scopeFn = input.inScope ?? sessionScopeCheckers.get(input.session as AgentSession);
+	const scopeFn = sessionScopeCheckers.get(input.session as AgentSession);
 	const scope = scopeFn ? scopeFn() : undefined;
 
 	const missing = required.filter(
 		(name) =>
 			BLOCKED_WORKFLOW_TOOL_NAMES.has(name) || !registered.has(name) || (scope !== undefined && !scope.has(name)),
 	);
-	return missing.length > 0 ? formatMissingRequiredToolsError(input.type, missing) : undefined;
+	if (missing.length === 0) return undefined;
+	const knownBuiltins = new Set<string>(BUILTIN_TOOL_NAMES);
+	const message = formatMissingRequiredToolsError(input.type, missing);
+	// Only a tool that simply is not registered (yet) can be a late registrant.
+	const mayBeLate = missing.some(
+		(name) => !registered.has(name) && !knownBuiltins.has(name) && !BLOCKED_WORKFLOW_TOOL_NAMES.has(name),
+	);
+	return mayBeLate ? `${message} ${LATE_REGISTRATION_HINT}` : message;
 }
 
 /** Validate a live resume before touching record state or prompting the session. */

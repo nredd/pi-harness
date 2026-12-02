@@ -130,8 +130,7 @@ export type LaunchRefusalCode =
 	| "session-gone"
 	| "saved-session-refused"
 	| "plan-mode"
-	| "quota-blocked"
-	| "tools-unavailable";
+	| "quota-blocked";
 
 export interface LaunchRefusal {
 	readonly code: LaunchRefusalCode;

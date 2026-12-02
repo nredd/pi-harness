@@ -28,6 +28,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { AgentRoster } from "./agent-roster.ts";
 import { type AssistantMessageInfo, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.ts";
 import { getAgentConfig } from "./agent-types.ts";
+import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { errorMessage } from "./error-message.ts";
 import { assignHandle, handleBase } from "./mention.ts";
@@ -60,6 +61,7 @@ import {
 	tryAcquireBudget,
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
+import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -661,55 +663,11 @@ interface ResumeOptions {
 	onStarted?: () => void;
 }
 
-/** Best-effort ceiling on one child's shutdown handlers, so teardown can't strand a quit. */
-const CHILD_SHUTDOWN_TIMEOUT_MS = 3_000;
-
 /** Refresh `record.deferredTodos` from the settled child session's own branch. */
 function syncDeferredTodos(record: AgentRecord): void {
 	const deferred = readChildDeferredTodos(record.session);
 	if (deferred) record.deferredTodos = deferred;
 	else delete record.deferredTodos;
-}
-
-/**
- * Close the extension lifecycle `runAgent` opened with `bindExtensions`, then dispose.
- *
- * `AgentSession.dispose()` only calls `ExtensionRunner.invalidate()` — pi emits the event
- * itself in `AgentSessionRuntime.dispose()` beforehand, and this is the one place that binds
- * extensions onto a session without going through that path. Without the emit, everything an
- * extension armed in `session_start` leaks once per spawn, and its next tick throws
- * `assertActive()` from a bare timer callback — an uncaughtException that kills pi (#242).
- */
-async function shutdownChildSession(session: AgentSession | undefined): Promise<void> {
-	let deadline: ReturnType<typeof setTimeout> | undefined;
-	try {
-		const runner = session?.extensionRunner;
-		// Optional all the way down: on a pi without the getter, or a stubbed session from a
-		// partial `onSessionCreated`, skip the emit — the same degrade as before this fix.
-		if (runner?.hasHandlers?.("session_shutdown")) {
-			// Raced, not awaited outright. `emit` runs every handler serially with no timeout of
-			// its own, and dispose() is reached from pi's own `session_shutdown` with the TUI
-			// already torn down — one hung handler would leave a dead terminal.
-			await Promise.race([
-				runner.emit({ type: "session_shutdown", reason: "quit" }),
-				new Promise<void>((resolve) => {
-					deadline = setTimeout(resolve, CHILD_SHUTDOWN_TIMEOUT_MS);
-					deadline.unref();
-				}),
-			]);
-		}
-	} catch {
-		/* a partial session must degrade, not take the teardown down with it */
-	} finally {
-		// Promise.race does not cancel its loser, even when a handler rejects.
-		if (deadline !== undefined) clearTimeout(deadline);
-	}
-	// Always, even on timeout: disposal is what this function ultimately exists to do.
-	try {
-		session?.dispose?.();
-	} catch {
-		/* ignore */
-	}
 }
 
 /**
@@ -937,6 +895,7 @@ export class AgentManager {
 		// call, not minutes later at drain. Throw (not warn): programmatic callers
 		// can fix and retry; the RPC layer converts throws into error envelopes.
 		assertSpawnCwd(options.cwd, ctx.cwd);
+		assertValidRequiredTools(options.requiredTools);
 		const selection =
 			options.modelSelection ??
 			selectModel({

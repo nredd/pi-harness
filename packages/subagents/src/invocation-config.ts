@@ -82,7 +82,7 @@ export const requiredToolsParam = {
 	required_tools: Type.Optional(
 		Type.Array(Type.String(), {
 			description:
-				'Optional list of tool names the child must have available (e.g. ["bash", "read"]). Does not grant tools — refuses the spawn or resume before the child starts work if any named tool is missing.',
+				'Optional list of tool names the child must have available (e.g. ["bash", "read"]). Does not grant tools — refuses the spawn or resume before the child starts work if any named tool is missing. Extension tools must be registered by the end of the child\'s session_start to count. Cannot be combined with schedule.',
 		}),
 	),
 };

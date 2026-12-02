@@ -14,6 +14,7 @@ import {
 	buildAgentRegistry,
 	getAgentConfigIn,
 	getAvailableTypesIn,
+	getConfig,
 	resolveEnabledTypeIn,
 	resolveTypeIn,
 } from "./agent-types.ts";
@@ -373,6 +374,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			const staticToolRefusal = validateStaticChildTools({
 				type: resolvedType,
 				agentConfig: config,
+				fallbackConfig: getConfig(resolvedType),
 				isolated: invocation.isolated,
 				requiredTools,
 			});

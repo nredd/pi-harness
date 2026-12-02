@@ -87,32 +87,47 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 	SettingsManager: { create: settingsManagerCreate },
 }));
 
-vi.mock("../src/agent-types.ts", () => ({
-	BUILTIN_TOOL_NAMES: ["read", "bash", "edit", "write", "grep", "find", "ls"],
-	getConfig: vi.fn(() => ({
-		displayName: "Explore",
-		description: "Explore",
-		builtinToolNames: ["read"],
-		extensions: false,
-		skills: false,
-		promptMode: "replace",
-	})),
-	getAgentConfig: vi.fn(() => ({
-		name: "Explore",
-		description: "Explore",
-		builtinToolNames: ["read"],
-		extensions: false,
-		skills: false,
-		systemPrompt: "You are Explore.",
-		promptMode: "replace",
-		inheritContext: false,
-		runInBackground: false,
-		isolated: false,
-	})),
-	getMemoryToolNames: vi.fn(() => []),
-	getReadOnlyMemoryToolNames: vi.fn(() => []),
-	getToolNamesForType: vi.fn(() => ["read"]),
-}));
+vi.mock("../src/agent-types.ts", () => {
+	const getMemoryToolNames = vi.fn((_existing: Set<string>): string[] => []);
+	const getReadOnlyMemoryToolNames = vi.fn((_existing: Set<string>): string[] => []);
+	return {
+		// Mirrors the real `withMemoryTools`, on top of the two mocked name lookups.
+		withMemoryTools: (names: string[], config?: { memory?: unknown; disallowedTools?: string[] }) => {
+			if (!config?.memory) return { toolNames: [...names], readWrite: false };
+			const existing = new Set(names);
+			const has = (n: string) => existing.has(n) && !config.disallowedTools?.includes(n);
+			const readWrite = has("write") || has("edit");
+			return {
+				toolNames: [...names, ...(readWrite ? getMemoryToolNames(existing) : getReadOnlyMemoryToolNames(existing))],
+				readWrite,
+			};
+		},
+		getMemoryToolNames,
+		getReadOnlyMemoryToolNames,
+		BUILTIN_TOOL_NAMES: ["read", "bash", "edit", "write", "grep", "find", "ls"],
+		getConfig: vi.fn(() => ({
+			displayName: "Explore",
+			description: "Explore",
+			builtinToolNames: ["read"],
+			extensions: false,
+			skills: false,
+			promptMode: "replace",
+		})),
+		getAgentConfig: vi.fn(() => ({
+			name: "Explore",
+			description: "Explore",
+			builtinToolNames: ["read"],
+			extensions: false,
+			skills: false,
+			systemPrompt: "You are Explore.",
+			promptMode: "replace",
+			inheritContext: false,
+			runInBackground: false,
+			isolated: false,
+		})),
+		getToolNamesForType: vi.fn(() => ["read"]),
+	};
+});
 
 vi.mock("../src/env.ts", () => ({
 	detectEnv: vi.fn(async () => ({ isGitRepo: false, branch: "", platform: "linux" })),
@@ -2869,6 +2884,67 @@ describe("agent-runner requiredTools", () => {
 		).rejects.toThrow('Refused to start agent "Explore": missing required tools "bar_tool", "missing_tool".');
 		expect(dispose).toHaveBeenCalledTimes(1);
 		expect(onSessionCreated).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("emits session_shutdown before disposing a refused session so session_start timers do not leak", async () => {
+		withExtensions({ "/ext/foo.ts": ["foo_tool"] });
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+		const { session } = createSession("OK");
+		const order: string[] = [];
+		let armed: ReturnType<typeof setInterval> | undefined;
+		let cleared = false;
+		session.bindExtensions.mockImplementation(async () => {
+			armed = setInterval(() => {}, 60_000);
+			armed.unref();
+			order.push("session_start");
+		});
+		const emit = vi.fn(async (event: { type: string }) => {
+			order.push(event.type);
+			clearInterval(armed);
+			cleared = true;
+		});
+		(session as any).extensionRunner = { hasHandlers: vi.fn(() => true), emit };
+		(session as any).dispose = vi.fn(() => {
+			order.push("dispose");
+		});
+		const onSessionCreated = vi.fn();
+		createAgentSession.mockResolvedValue({ session });
+
+		await expect(
+			runAgent(ctx, "Explore", "go", { pi, requiredTools: ["missing_tool"], onSessionCreated }),
+		).rejects.toThrow('Refused to start agent "Explore": missing required tool "missing_tool".');
+		expect(emit).toHaveBeenCalledWith({ type: "session_shutdown", reason: "quit" });
+		expect(order).toEqual(["session_start", "session_shutdown", "dispose"]);
+		expect(cleared).toBe(true);
+		expect(onSessionCreated).not.toHaveBeenCalled();
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
+
+	it("accepts a tool an extension registers during session_start", async () => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+		const { session } = createSession("OK");
+		session.bindExtensions.mockImplementation(async () => {
+			withExtensions({ "/ext/early.ts": ["early_tool"] });
+		});
+		createAgentSession.mockResolvedValue({ session });
+		const ok = await runAgent(ctx, "Explore", "go", { pi, requiredTools: ["early_tool"] });
+		expect(ok.responseText).toBe("OK");
+	});
+
+	it("refuses a tool that registers only at first prompt (required tools must exist by the end of session_start)", async () => {
+		vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+		vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+		const { session } = createSession("OK");
+		session.prompt.mockImplementation(async () => {
+			withExtensions({ "/ext/late.ts": ["late_tool"] });
+		});
+		createAgentSession.mockResolvedValue({ session });
+		await expect(runAgent(ctx, "Explore", "go", { pi, requiredTools: ["late_tool"] })).rejects.toThrow(
+			"registered by the end of session_start",
+		);
 		expect(session.prompt).not.toHaveBeenCalled();
 	});
 

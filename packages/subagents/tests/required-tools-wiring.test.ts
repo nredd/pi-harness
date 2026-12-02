@@ -295,6 +295,37 @@ describe("top-level launch requiredTools enforcement (#1453)", () => {
 		manager.dispose();
 	});
 
+	it.each([
+		["a bare string", "bash"],
+		["an array with a non-string entry", ["bash", 1]],
+		["a plain object", { 0: "bash" }],
+	])("RPC and registry spawns reject requiredTools given as %s before spawning", (_label, requiredTools) => {
+		hermetic = hermeticDir({ settings: { outputTranscript: false } });
+		const { pi } = bootPi();
+		const manager = new AgentManager();
+		const { spawnTopLevel } = createTopLevelLaunch({
+			pi,
+			manager,
+			clock: realClock,
+			agentActivity: new Map(),
+			reloadCustomAgents: () => {},
+			savedSessionChecker: () => (_note, file) => ({ file }),
+			getDefaultJoinMode: () => "async",
+			joinTurnGroup: () => {},
+			eventFields: () => ({}),
+			widget: { markRunning: vi.fn(), ensureTimer: vi.fn(), update: vi.fn() },
+			fleet: { ensureTimer: vi.fn(), update: vi.fn() },
+		});
+		const message = "required_tools must be an array of tool name strings.";
+		expect(() => spawnTopLevel(pi, ctx(), "Explore", "run", { description: "run", requiredTools })).toThrow(message);
+		// The manager (registry) entry point validates on its own.
+		expect(() => manager.spawn(pi, ctx(), "Explore", "run", { description: "run", requiredTools } as any)).toThrow(
+			message,
+		);
+		expect(runAgent).not.toHaveBeenCalled();
+		manager.dispose();
+	});
+
 	it("startBackgroundResume refuses before mutating record state when requiredTools is missing", async () => {
 		hermetic = hermeticDir({ settings: { outputTranscript: false } });
 		const { pi } = bootPi();

@@ -23,15 +23,9 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
-import {
-	BUILTIN_TOOL_NAMES,
-	getAgentConfig,
-	getConfig,
-	getMemoryToolNames,
-	getReadOnlyMemoryToolNames,
-	getToolNamesForType,
-} from "./agent-types.ts";
+import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType, withMemoryTools } from "./agent-types.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
+import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
 import { detectEnv } from "./env.ts";
@@ -1127,27 +1121,14 @@ async function runClaimedAgent(
 		}
 	}
 
-	let toolNames = getToolNamesForType(type);
+	const memoryTools = withMemoryTools(getToolNamesForType(type), agentConfig);
+	const toolNames = memoryTools.toolNames;
 
-	// Persistent memory: detect write capability and branch accordingly.
-	// Account for disallowedTools — a tool in the base set but on the denylist is not truly available.
+	// Persistent memory: the read-write block only when write capability survives `disallowedTools`.
 	if (agentConfig?.memory) {
-		const existingNames = new Set(toolNames);
-		const denied = agentConfig.disallowedTools ? new Set(agentConfig.disallowedTools) : undefined;
-		const effectivelyHas = (name: string) => existingNames.has(name) && !denied?.has(name);
-		const hasWriteTools = effectivelyHas("write") || effectivelyHas("edit");
-
-		if (hasWriteTools) {
-			// Read-write memory: add any missing memory tool names (read/write/edit)
-			const extraNames = getMemoryToolNames(existingNames);
-			if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-			extras.memoryBlock = buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
-		} else {
-			// Read-only memory: only add read tool name, use read-only prompt
-			const extraNames = getReadOnlyMemoryToolNames(existingNames);
-			if (extraNames.length > 0) toolNames = [...toolNames, ...extraNames];
-			extras.memoryBlock = buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
-		}
+		extras.memoryBlock = memoryTools.readWrite
+			? buildMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir)
+			: buildReadOnlyMemoryBlock(agentConfig.name, agentConfig.memory, configCwd, options.homeDir);
 	}
 
 	// At (or past) the cap this agent can never spawn, so it can never own a child
@@ -1584,11 +1565,9 @@ async function runClaimedAgent(
 		requiredTools: options.requiredTools,
 	});
 	if (sessionToolRefusal !== undefined) {
-		try {
-			await (session as { dispose?: () => Promise<void> | void }).dispose?.();
-		} catch {
-			/* preserve the tool-refusal error */
-		}
+		// Same teardown as eviction: `bindExtensions` already fired `session_start`, so the
+		// matching `session_shutdown` must run or timers/MCP processes armed there leak.
+		await shutdownChildSession(session);
 		throw new Error(sessionToolRefusal);
 	}
 

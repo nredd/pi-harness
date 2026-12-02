@@ -36,6 +36,22 @@ describe("normalizeRequiredTools", () => {
 	});
 });
 
+describe("normalizeRequiredTools input shapes", () => {
+	it("treats null as unset", () => {
+		expect(normalizeRequiredTools(null as any)).toBeUndefined();
+	});
+
+	it.each([
+		["a bare string", "bash"],
+		["a number", 3],
+		["a plain object", { 0: "bash" }],
+		["an array with a non-string entry", ["bash", 1]],
+		["an array with a null entry", [null]],
+	])("rejects %s with a curated error instead of splitting, throwing raw or dropping it", (_label, value) => {
+		expect(() => normalizeRequiredTools(value as any)).toThrow("required_tools must be an array of tool name strings");
+	});
+});
+
 describe("findUnknownBuiltinTools", () => {
 	it("returns empty for undefined or valid built-in lists including list_agents", () => {
 		expect(findUnknownBuiltinTools(undefined)).toEqual([]);
@@ -204,20 +220,29 @@ describe("validateStaticChildTools", () => {
 			}),
 		).toBe('Refused to start agent "plain": missing required tools "Agent", "list_agents".');
 
-		// Opted into list_agents via builtinToolNames
+		// list_agents needs BOTH opt-ins (the `tools: list_agents` entry and `allowed_subagents`)
 		expect(
 			validateStaticChildTools({
 				type: "roster",
 				agentConfig: makeConfig({ builtinToolNames: ["read", "list_agents"], extensions: false }),
 				requiredTools: ["list_agents"],
 			}),
-		).toBeUndefined();
-
-		// Opted into allowedSubagents → Agent and list_agents allowed unless isolated or disallowed
+		).toBe('Refused to start agent "roster": missing required tool "list_agents".');
 		expect(
 			validateStaticChildTools({
 				type: "parent",
 				agentConfig: makeConfig({ allowedSubagents: "all", extensions: false }),
+				requiredTools: ["list_agents"],
+			}),
+		).toBe('Refused to start agent "parent": missing required tool "list_agents".');
+		expect(
+			validateStaticChildTools({
+				type: "parent",
+				agentConfig: makeConfig({
+					allowedSubagents: "all",
+					builtinToolNames: ["read", "list_agents"],
+					extensions: false,
+				}),
 				requiredTools: ["Agent", "list_agents"],
 			}),
 		).toBeUndefined();
@@ -225,7 +250,11 @@ describe("validateStaticChildTools", () => {
 		expect(
 			validateStaticChildTools({
 				type: "parent",
-				agentConfig: makeConfig({ allowedSubagents: "all", disallowedTools: ["Agent", "list_agents"] }),
+				agentConfig: makeConfig({
+					allowedSubagents: "all",
+					builtinToolNames: ["read", "list_agents"],
+					disallowedTools: ["Agent", "list_agents"],
+				}),
 				requiredTools: ["Agent", "list_agents"],
 			}),
 		).toBe('Refused to start agent "parent": missing required tools "Agent", "list_agents".');
@@ -308,7 +337,7 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 		);
 	});
 
-	it("respects live extension scope registered via registerSessionToolScope or passed directly", () => {
+	it("respects the live extension scope registered via registerSessionToolScope", () => {
 		const session = {
 			getAllTools: vi.fn(() => [{ name: "read" }, { name: "muted_ext" }] as any),
 			getActiveToolNames: vi.fn(() => ["read"]),
@@ -318,14 +347,21 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["muted_ext"] })).toBe(
 			'Refused to start agent "worker": missing required tool "muted_ext".',
 		);
-		expect(
-			validateSessionRequiredTools({
-				type: "worker",
-				session,
-				requiredTools: ["muted_ext"],
-				inScope: () => new Set(["read", "muted_ext"]),
-			}),
-		).toBeUndefined();
+		registerSessionToolScope(session, () => new Set(["read", "muted_ext"]));
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["muted_ext"] })).toBeUndefined();
+	});
+
+	it("tells the caller extension tools must register by the end of session_start", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "read" }] as any),
+			getActiveToolNames: vi.fn(() => ["read"]),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp_search"] })).toBe(
+			'Refused to start agent "worker": missing required tool "mcp_search". Extension tools must be registered by the end of session_start.',
+		);
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["bash"] })).toBe(
+			'Refused to start agent "worker": missing required tool "bash".',
+		);
 	});
 
 	it("validateResumeTools refuses unknown built-ins in definition and missing required tools on session", () => {
