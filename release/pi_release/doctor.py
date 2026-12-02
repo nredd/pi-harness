@@ -21,10 +21,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pi_release.stack_cli import (
+    RETIRED_SOURCE_IDENTITIES,
     UNEXPECTED_ERROR_MESSAGE,
     StackCliError,
     entry_source,
     load_cached_stack,
+    source_identity,
 )
 
 if TYPE_CHECKING:
@@ -47,6 +49,7 @@ VALID_PROVIDER_KEYS = frozenset(
 )
 ROUTER_PREFIX = "npm:@nredd/pi-subscription-router@"
 ROUTER_PACKAGE = "@nredd/pi-subscription-router"
+OWNED_NPM_PREFIX = "npm:@nredd/"
 SETTINGS_KEYS = "settings-keys"
 OWNED_INTEGRITY = "owned-integrity"
 ROUTER_STARTUP = "router-startup"
@@ -188,6 +191,34 @@ def _verify_owned_entries(
     return unavailable
 
 
+def _owned_package_ids(packages: list[Any]) -> list[str]:
+    """Select every owned package entry as an exact `@nredd/<pkg>@<version>` id.
+
+    Parameters:
+        packages (list[Any]): raw `packages` array from `settings.json`.
+
+    Returns:
+        list[str]: exact ids of owned `npm:@nredd/*` entries (a range yields an id without
+            snapshot evidence, which later fails).
+
+    Raises:
+        _Finding: an owned entry (npm or retired git identity) has no exact version pin.
+    """
+    ids: list[str] = []
+    for entry in packages:
+        source = entry_source(entry)
+        if source is None:
+            continue
+        identity = source_identity(source)
+        if not (identity.startswith(OWNED_NPM_PREFIX) or identity in RETIRED_SOURCE_IDENTITIES):
+            continue
+        match = NPM_PIN.fullmatch(source)
+        if match is None or not match.group(1).startswith("@nredd/"):
+            raise _Finding(f"owned package '{identity}' is not pinned to an exact snapshot version")
+        ids.append(f"{match.group(1)}@{match.group(2)}")
+    return ids
+
+
 def check_owned_integrity(
     agent_dir: Path,
     settings: Mapping[str, Any],
@@ -210,13 +241,7 @@ def check_owned_integrity(
         packages = settings.get("packages")
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected_ids = [
-            f"{match.group(1)}@{match.group(2)}"
-            for entry in packages
-            if (source := entry_source(entry)) is not None
-            and (match := NPM_PIN.fullmatch(source)) is not None
-            and match.group(1).startswith("@nredd/")
-        ]
+        selected_ids = _owned_package_ids(packages)
         if not selected_ids:
             return CheckResult(OWNED_INTEGRITY, "warn", "no owned npm packages selected")
 
@@ -504,8 +529,9 @@ def check_model_tiers(
         overlay_path (Path | None): optional JSON file carrying a `subagents` overlay object.
 
     Returns:
-        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers of an existing
-            `subagents.json` (plus overlay) that were validated, and is `0` when it is missing.
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by
+            `subagents.json` itself that were validated. Overlay tiers never count, and it is `0`
+            when `subagents.json` is missing.
     """
     subagents_path = agent_dir / "subagents.json"
     has_subagents = subagents_path.is_file()
@@ -514,6 +540,7 @@ def check_model_tiers(
         return CheckResult(MODEL_TIERS, "fail", "explicit overlay is missing or not a regular file")
     try:
         base = _read_json_object(subagents_path, "subagents.json") if has_subagents else {}
+        file_tiers = base.get("modelTiers", {})
         effective = base
         if has_overlay and overlay_path is not None:
             overlay_doc = _read_json_object(overlay_path, "subagents overlay")
@@ -532,8 +559,9 @@ def check_model_tiers(
         has_static = _validate_tiers(agent_dir, settings, tiers, requested)
     except _Finding as exc:
         return CheckResult(MODEL_TIERS, "fail", str(exc))
-    # Only the file's own tiers count; an overlay that adds or replaces `modelTiers` verifies nothing.
-    verified = len(tiers) if has_subagents and tiers is base.get("modelTiers") else 0
+    # Only tiers the file itself defines and that survived the overlay merge unchanged count.
+    own_tiers = file_tiers if isinstance(file_tiers, dict) else {}
+    verified = sum(1 for name, binding in own_tiers.items() if tiers.get(name) == binding)
 
     if has_static:
         return CheckResult(

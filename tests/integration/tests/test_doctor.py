@@ -508,6 +508,54 @@ def test_strict_overlay_tiers_never_make_model_tiers_verified(tmp_path: Path) ->
     assert _statuses(run_doctor(agent, strict=True, **kwargs))["model-tiers"] == "fail"
 
 
+def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> None:
+    """A non-object file `modelTiers` replaced by a valid overlay leaves no verified file tiers."""
+    agent = _strict_agent(tmp_path)[0]
+    write_json(agent / "subagents.json", {"modelTiers": "bad"})
+    overlay = write_json(tmp_path / "overlay.json", {"subagents": {"modelTiers": {"fast": ["a/b"]}}})
+    result = check_model_tiers(agent, {}, overlay)
+    assert (result.status, result.verified) == ("warn", 0)
+
+    # File tiers still count when the overlay leaves `modelTiers` alone.
+    write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
+    other = write_json(tmp_path / "other.json", {"subagents": {"agentModels": {}}})
+    assert check_model_tiers(agent, {}, other).verified == 1
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "npm:@nredd/pi-preset",
+        {"source": "npm:@nredd/pi-preset"},
+        "git:github.com/nredd/pi-subagents@v0.1.0",
+        {"source": "git:github.com/nredd/rpiv-todo", "skills": []},
+    ],
+)
+def test_strict_fails_owned_entry_without_snapshot_pin(tmp_path: Path, extra: Any) -> None:
+    """An unversioned or retired owned entry fails, even next to a verified pinned one."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(
+        agent / "settings.json",
+        {"packages": ["npm:@nredd/pi-subagents@0.22.0-nredd.10", extra]},
+    )
+    kwargs: dict[str, Any] = {"pin_path": pin_path, "schema_path": schema, "env": env}
+    for strict in (False, True):
+        result = {item.name: item for item in run_doctor(agent, strict=strict, **kwargs)}["owned-integrity"]
+        assert result.status == "fail"
+        assert "not pinned to an exact snapshot version" in result.reason
+        assert "pi-" in result.reason or "rpiv-todo" in result.reason
+
+
+def test_owned_integrity_only_retired_entries_is_not_reported_as_unselected(tmp_path: Path) -> None:
+    """Retired-only owned entries fail instead of the misleading 'no owned npm packages selected'."""
+    agent, pin_path, schema, env = _strict_agent(tmp_path)
+    write_json(agent / "settings.json", {"packages": ["git:github.com/nredd/pi-plan-mode@v1.0.0"]})
+    results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env)
+    result = {item.name: item for item in results}["owned-integrity"]
+    assert result.status == "fail"
+    assert "no owned npm packages" not in result.reason
+
+
 def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -> None:
     """With schema, pin, lockfile and tiers all present, strict passes and reports verified counts."""
     agent, pin_path, schema, env = _strict_agent(tmp_path)
