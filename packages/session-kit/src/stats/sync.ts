@@ -89,6 +89,18 @@ interface RunResult {
 	diagnostic: string;
 }
 
+/** Network budget and per-command deadline for one sync, in milliseconds (`PI_USAGE_DEADLINE_MS` may only lower it). */
+export const SYNC_DEADLINE_MS = 60_000;
+/** Combined stdout/stderr cap for one subprocess, in bytes; exceeding it kills the process group. */
+export const SYNC_OUTPUT_LIMIT_BYTES = 1_048_576;
+
+/** A `git config --get` result that means "not set here": exit 1, or set to an empty value. */
+const isUnsetOrEmpty = (result: RunResult): boolean =>
+	result.code === 1 || (result.code === 0 && !result.output.trim());
+
+/** An exporter that rejected its arguments with its `usage:` text (as opposed to failing for another reason). */
+class ExportUsageError extends Error {}
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHARD_NAME_RE = /^\d{4}-(?:0[1-9]|1[0-2])-[a-f0-9]{64}\.json(?:\.gz)?$/;
 const DATA_PATH_RE = /^machines\/[0-9a-f-]{36}\/(?:manifest\.json|\d{4}-\d{2}-[a-f0-9]{64}\.json(?:\.gz)?)$/i;
@@ -408,7 +420,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		: (options.entry ?? fileURLToPath(import.meta.url));
 	const state = join(agentDir, "pi-session-kit");
 	const outbox = join(state, "sync-outbox");
-	let networkLeft = Number(env.PI_USAGE_DEADLINE_MS || 60_000);
+	let networkLeft = Number(env.PI_USAGE_DEADLINE_MS || SYNC_DEADLINE_MS);
 	let usageIndex = "";
 	const commitIdentity: Record<string, string> = {};
 	const locks: HeldLock[] = [];
@@ -418,7 +430,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		args: string[],
 		{ cwd, network = false, allowFailure = false }: RunOptions = {},
 	): Promise<RunResult> => {
-		const timeout = network ? Math.floor(networkLeft) : 60_000;
+		const timeout = network ? Math.floor(networkLeft) : SYNC_DEADLINE_MS;
 		if (timeout <= 0) throw new Error("60s network budget exhausted; outbox retained");
 		const start = performance.now();
 		const chunks: Buffer[] = [];
@@ -455,7 +467,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			}, timeout);
 			child.stdout.on("data", (data: Buffer) => {
 				bytes += data.length;
-				if (bytes > 1_048_576) {
+				if (bytes > SYNC_OUTPUT_LIMIT_BYTES) {
 					kill();
 					return;
 				}
@@ -463,7 +475,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			});
 			child.stderr.on("data", (data: Buffer) => {
 				bytes += data.length;
-				if (bytes > 1_048_576) {
+				if (bytes > SYNC_OUTPUT_LIMIT_BYTES) {
 					kill();
 				} else if (
 					command === "git" ||
@@ -482,7 +494,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			});
 		});
 		if (network) networkLeft -= performance.now() - start;
-		if (timedOut || bytes > 1_048_576) {
+		if (timedOut || bytes > SYNC_OUTPUT_LIMIT_BYTES) {
 			throw new Error(`${command} ${args[0]} exceeded time/output limit; state retained`);
 		}
 		if (command === "git" && result.code !== 0) {
@@ -498,6 +510,9 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			forwardScanDiagnostics(rawStderr, stderr);
 			const refusal = parseRefusalTrailer(rawStderr, result.code);
 			if (refusal) throw new RefusedExport(refusal);
+			if (rawStderr.startsWith("usage:")) {
+				throw new ExportUsageError(`${command} ${args[0]} failed (${result.code}); state retained`);
+			}
 		}
 		if (result.code !== 0 && !allowFailure) {
 			throw new Error(
@@ -525,7 +540,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 	};
 
 	try {
-		if (!Number.isFinite(networkLeft) || networkLeft <= 0 || networkLeft > 60_000) {
+		if (!Number.isFinite(networkLeft) || networkLeft <= 0 || networkLeft > SYNC_DEADLINE_MS) {
 			throw new Error("PI_USAGE_DEADLINE_MS must be in (0, 60000]");
 		}
 		const parsedArgs = await parseSyncArgs(options.args ?? []);
@@ -556,6 +571,11 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		const remote =
 			env.PI_USAGE_REMOTE || (await run("git", ["remote", "get-url", "origin"], { cwd: source })).output.trim();
 		if (!remote || remote.startsWith("-")) throw new Error("Invalid usage remote");
+		// Clone from the unrewritten URL: scheduled runs add `url.<ssh>.insteadOf`, and `get-url` applies it, so
+		// cloning the rewritten value would store an SSH URL that a manual run (no rewrite) rejects as different.
+		const cloneRemote =
+			env.PI_USAGE_REMOTE ||
+			(await run("git", ["config", "--get-all", "remote.origin.url"], { cwd: source })).output.split("\n", 1)[0];
 
 		const lockOps = { stderr, ...options.lockOps };
 		locks.push(await acquireLock(join(state, "usage-sync.lock"), lockOps));
@@ -575,7 +595,8 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 				...parsedArgs.rawArgs,
 			]);
 		} catch (error) {
-			if (parsedArgs.rawArgs.length && !(error instanceof RefusedExport)) {
+			// Only an external exporter can predate `--harness`/root flags; the bundled one keeps its real cause.
+			if (env.PI_USAGE_EXPORTER && parsedArgs.rawArgs.length && error instanceof ExportUsageError) {
 				throw new Error(
 					"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
 				);
@@ -600,9 +621,13 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			const temporary = `${checkoutPath}.clone-${process.pid}`;
 			if (await exists(temporary)) throw new Error("Partial clone exists; inspect it before retrying");
 			try {
-				await run("git", ["clone", "--single-branch", "--no-tags", "--branch", "pi-usage", "--", remote, temporary], {
-					network: true,
-				});
+				await run(
+					"git",
+					["clone", "--single-branch", "--no-tags", "--branch", "pi-usage", "--", cloneRemote as string, temporary],
+					{
+						network: true,
+					},
+				);
 				await rename(temporary, checkout);
 			} finally {
 				await rm(temporary, { recursive: true, force: true });
@@ -646,7 +671,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		}
 		for (const [key, value] of identity) {
 			const current = await git(["config", "--local", "--get", key], { allowFailure: true });
-			if (current.code === 1 || (current.code === 0 && !current.output.trim())) {
+			if (isUnsetOrEmpty(current)) {
 				await git(["config", "--local", key, value]);
 			} else if (current.code !== 0) {
 				throw new Error("Cannot inspect usage checkout local identity; state retained");
@@ -655,10 +680,9 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		for (const role of ["author", "committer"]) {
 			for (const field of ["name", "email"]) {
 				const local = await git(["config", "--local", "--get", `${role}.${field}`], { allowFailure: true });
-				const selected =
-					local.code === 1 || (local.code === 0 && !local.output.trim())
-						? await git(["config", "--local", "--get", `user.${field}`], { allowFailure: true })
-						: local;
+				const selected = isUnsetOrEmpty(local)
+					? await git(["config", "--local", "--get", `user.${field}`], { allowFailure: true })
+					: local;
 				if (selected.code !== 0 || !selected.output.trim()) {
 					throw new Error("Cannot inspect usage checkout local identity; state retained");
 				}

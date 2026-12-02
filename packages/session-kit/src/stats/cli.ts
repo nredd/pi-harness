@@ -8,7 +8,9 @@ import { HARNESSES, type Harness, sessionsDir } from "./load.ts";
 import {
 	installSchedule,
 	readScheduleConfiguration,
+	resetSchedule,
 	scheduleStateDirectory,
+	scheduleStatus,
 	synchronizeSchedule,
 	transportWarning,
 } from "./schedule.ts";
@@ -22,7 +24,7 @@ const USAGE =
 	"restore --agent-dir DIR --input SRC --output OUT | " +
 	"clean-recovery --agent-dir DIR --output OUT | subagents [--agent-dir DIR] [--sessions-dir DIR] | " +
 	"sync [--harness pi,claude,codex,opencode] [--claude-dir DIR] [--codex-dir DIR] [--opencode-db FILE] | " +
-	"schedule install [--harness pi,claude,codex,opencode] | schedule run\n" +
+	"schedule install [--harness pi,claude,codex,opencode] | schedule run | schedule status | schedule reset\n" +
 	"  restore: restore this machine's manifest and referenced shards from SRC into OUT under the export lock\n" +
 	"  clean-recovery: remove frozen recovery shard files the active snapshot fully covers; never part of an export\n" +
 	"  --replace-harnesses: publish this scan as a replacement generation, bypassing the narrower-set, " +
@@ -96,17 +98,21 @@ export async function main(homeDir?: string, installRun?: (command: string, args
 			if (warning) console.error(warning);
 			return;
 		}
-		if (subcommand === "run" && rest.length === 0) {
+		if (subcommand === "reset" && rest.length === 0) {
+			const cleared = resetSchedule(home);
+			console.log(cleared ? `latch cleared: ${cleared}` : "no latch");
+			return;
+		}
+		if ((subcommand === "run" || subcommand === "status") && rest.length === 0) {
 			let syncEntrypoint: string | undefined;
 			try {
 				if (process.argv[1]) syncEntrypoint = realpathSync(process.argv[1]);
 			} catch {
 				// Fall back to default installed artifact path when argv[1] is synthetic.
 			}
-			process.exitCode = synchronizeSchedule({
-				home,
-				...(syncEntrypoint ? { syncEntrypoint } : {}),
-			});
+			const scheduleOptions = { home, ...(syncEntrypoint ? { syncEntrypoint } : {}) };
+			if (subcommand === "status") console.log(scheduleStatus(scheduleOptions));
+			else process.exitCode = synchronizeSchedule(scheduleOptions);
 			return;
 		}
 		throw new Error(USAGE);

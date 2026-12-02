@@ -1,8 +1,9 @@
 # pi-session-kit
 
 Session-scoped tools for goals, loops, process monitoring, diffs, offline usage statistics,
-auto-titles, path rules and a read-only resource dashboard. Each runtime owns its work; no daemon,
-cross-pane supervisor or persistent cron is installed. Closing Pi stops active work.
+auto-titles, path rules and a read-only resource dashboard. Each runtime owns its work; Pi installs no daemon,
+cross-pane supervisor or persistent cron. The only installed persistence is the opt-in
+`pi-stats-export schedule install` (see [usage sync](#usage-sync-and-scheduling)). Closing Pi stops active work.
 
 - [Install and configure](#install-and-config)
 - [Goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
@@ -85,8 +86,8 @@ monitor pidfiles and orphan sweeps. Optional `clock` (`now`, cancellable `setTim
 and `spawnMonitor` seams control scheduling and child lifetime in SDK tests; the real manager,
 ring, coalescer, regex worker and host follow-up queue still run. The regex worker's startup,
 per-line and drain deadlines use the same `clock`. Controlled stdout callbacks resolve
-after matching/ingestion; native pipe events need not await them. Omitted options keep the CLI defaults. No daemon or
-persistent cron is installed. Deferred-tool configurations need `goal_update` in `neverDefer`
+after matching/ingestion; native pipe events need not await them. Omitted options keep the CLI defaults. The extension installs no daemon or
+persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
 
@@ -311,7 +312,8 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   `node ARTIFACT export --agent-dir DIR --output OUT` writes ONLY `OUT/machines/<UUID>/`.
   `node ARTIFACT import --agent-dir DIR --input REPO` validates all machines and atomically
   publishes the local global cache. Both emit one JSON object on success; partial imports emit
-  JSON and diagnostics with a nonzero exit. No Git/network operations are part of the CLI.
+  JSON and diagnostics with a nonzero exit. `export`, `import`, `restore`, `clean-recovery` and `subagents` perform no Git or
+  network operations; only `sync` (and `schedule run`, which invokes it) uses Git.
   Schema, identity, atomicity and harness API details: [here](#offline-stats-and-portable-snapshots).
 
 ## Titles and rules
@@ -494,7 +496,8 @@ These display `FIXTURE DATA` and `fixture-*` names, not host measurements.
 Build `dist/pi-stats-export.mjs` (gitignored, not committed; it bundles the harness readers) with `npm ci && npm run build`.
 The exact esbuild version and dependencies are locked; tests assert byte-identical rebuilds.
 Copy only that file. Runtime is Node 22+ with builtins only, no Pi install, extension, private
-repository, package install, auth or network access. Importing the artifact is silent, even when
+repository or package install; `export`, `import`, `restore`, `clean-recovery` and `subagents` need no auth or network
+access (`sync` and `schedule` run the system `git` and may reach the network). Importing the artifact is silent, even when
 an importing process supplies a nonexistent entrypoint argument; direct and symlinked Node execution
 still run the CLI. Packed-CLI tests explicitly launch `node`, including when their Vitest
 host is Bun; this tests the artifact's declared runtime, not Bun's entry-module resolver.
@@ -560,7 +563,7 @@ warning, with `errors` `[original, unlock]` and the original as `cause`. A refus
 exception: it stays a top-level `ExportRefusal` with the same `refusal` code and the refusal message
 followed by the lock warning, and its `cause` is that `AggregateError` of `[refusal, unlock]`. A lock that vanishes before
 its age is read is still contention; any other failure to inspect it is reported with its code.
-`pi-usage-sync`
+`sync`
 separately serializes whole sync runs.
 
 `--agent-dir` defaults to `PI_CODING_AGENT_DIR`, then `~/.pi/agent`. The session root defaults to
@@ -583,7 +586,9 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   flags (never `--replace-harnesses` and never inherited `CLAUDE_CONFIG_DIR`/`CODEX_HOME`/`XDG_DATA_HOME`/`OPENCODE_DB`/`PI_CODING_AGENT_SESSION_DIR`),
   verifies the manifest and referenced shard sizes/SHA-256 digests before touching Git, syncs only
   `machines/<UUID>/` on the `pi-usage` branch with a bounded 60s network budget (`PI_USAGE_DEADLINE_MS`),
-  and imports the updated checkout. Local Git inspection fails closed: an unreadable or empty checkout
+  and imports the updated checkout. A missing checkout is cloned from the source's raw
+  `remote.origin.url` (or `PI_USAGE_REMOTE`), never from the `url.<ssh>.insteadOf` rewrite that `schedule run`
+  adds, so the stored URL is the same for scheduled and manual runs and the remote check passes for both. Local Git inspection fails closed: an unreadable or empty checkout
   identity, an `git diff --cached --quiet` status other than 0 or 1, or a `git merge-base` status other than
   0 or 1 stops the sync with state retained (only status 1 means "history changed; preserve checkout and
   reclone"). `PI_USAGE_SOURCE_DIR` then `CHEZMOI_SOURCE_DIR` locate the source for `sync`; `schedule install`
@@ -599,10 +604,17 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   refusal codes to `"never-until-changed"`. `sync` surfaces fixed `EXPORT_REFUSAL_HINTS` with
   `[export-refused]` without forwarding raw exporter diagnostics, and `schedule run` records
   `errorClass`, `refusal`, `retry`, and config `fingerprint` atomically in
-  `~/.local/state/pi-usage-sync/last-run.json`. When `retry` is `"never-until-changed"` and the
-  scheduler configuration fingerprint is unchanged, subsequent `schedule run` ticks record
-  `status: "skipped"` without respawning `sync` until configuration changes or the owner clears
-  `last-run.json`; `"after-time"` (`watermark-ahead`) retries on the next tick.
+  `~/.local/state/pi-usage-sync/last-run.json`. When `retry` is `"never-until-changed"`, later
+  `schedule run` ticks record `status: "skipped"` without respawning `sync` while the latch holds. The latch
+  clears by itself when the scheduler configuration fingerprint (config, entrypoint, arguments) changes or when
+  the exporter outbox changes: the record stores `data`, a SHA-256 over the names, sizes and mtimes under
+  `~/.pi/agent/pi-session-kit/sync-outbox` taken after the refused run, and every `never-until-changed` refusal
+  depends on that published history, manifest or export state (or on the harness set, which the fingerprint
+  covers), so repairing it releases the latch on the next tick. Changes under a harness's own root do not
+  clear it. `"after-time"` (`watermark-ahead`) is never latched and retries on the next tick.
+  `schedule status` prints `latched: <refusal code>` or `not latched`; `schedule reset` removes
+  `last-run.json` only when it records a `never-until-changed` refusal (printing `latch cleared: <code>`, else
+  `no latch`) so the next tick retries.
 - Thin launchd/systemd invocation contract: `schedule install [--harness ...]` records
   `source`, selected `harnesses`, and any configured `CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
   `XDG_DATA_HOME` and `OPENCODE_DB` in `~/.local/state/pi-usage-sync/config.json` (`0600` in `0700`
@@ -871,8 +883,8 @@ element, `origin` (a nonnegative integer for a legacy pi row, else `null`), and 
 as the ten event elements, then the successor's fingerprint in canonical base64 and the reason code
 `1` (`revised`), sorted like events. A shard without lineage stays version 3, byte-identical to older
 kits. Older kits reject a version 4 shard as invalid and keep their last-good machine snapshot until
-they update. The manifest version is unchanged, and so are shard file names: the dotfiles
-`pi-usage-sync` helper (not in this repo) checks only the manifest version (1-3), the
+they update. The manifest version is unchanged, and so are shard file names: the `sync`
+subcommand (`src/stats/sync.ts`) checks only the manifest version (1-3), the
 `<month>-<sha256>.json.gz` name, size and digest, never a shard body, so by reading it passes a
 version 4 shard as is; no test here covers that.
 Offsets are milliseconds from the UTC month start; `harnessIndex` indexes
@@ -1172,8 +1184,7 @@ older kits cannot read v3 manifests, nor version 4 lineage shards (only producer
 rows publish them). Every producer writing to one outbox must be upgraded together, before any
 producer with legacy rows publishes version 4: an older v3-only exporter treats the manifest as
 unreadable and republishes from its scan, so sealed months and retired rows drop out of the active
-manifest and survive only as frozen recovery files. Update viewers, every producer and the
-`pi-usage-sync` helper's kit together.
+manifest and survive only as frozen recovery files. Update viewers, every producer and every kit that runs `sync` together.
 
 An encoding-only sample from one installation's three months measured 58,607,359 bytes for the
 same events re-encoded as one v2 generation versus 5,091,659 v3 gzip bytes (11.51x). It is not a
@@ -1340,7 +1351,7 @@ Harness API:
 Limits: legacy no-ID copies can only use tuple dedup, legacy session metadata without header IDs
 cannot reliably match across machines, and concurrent sync workflows must serialize writes to
 one agent directory. The combined global cache is bounded to 128 MiB; a larger import fails
-without replacing last-good data. There is no automatic discovery/network refresh or daemon. Reinitializing
+without replacing last-good data. Export, import and the viewer do no automatic discovery, network refresh or daemon work; only the opt-in `sync`/`schedule` commands touch Git and the network. Reinitializing
 both the local parser cache and source history permanently loses that machine's local history;
 keep these installation files out of synced snapshots but do not routinely delete them.
 

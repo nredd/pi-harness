@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { gitConfigEnv, installSchedule, synchronizeSchedule } from "../../src/stats/schedule.ts";
 import { decodeShard, type Manifest } from "../../src/stats/snapshot.ts";
 import {
 	checkWriteTree,
@@ -400,7 +401,7 @@ describe("syncUsage end-to-end", () => {
 		mkdirSync(lockOutbox);
 		try {
 			await expect(syncDefault({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
-				"Explicit harness export failed",
+				"failed (1); state retained",
 			);
 		} finally {
 			rmSync(lockOutbox, { recursive: true });
@@ -411,7 +412,7 @@ describe("syncUsage end-to-end", () => {
 		const stderrLines: string[] = [];
 		await expect(
 			syncDefault({ env, args: ["--harness", "pi,claude"], stderr: (t) => stderrLines.push(t) }),
-		).rejects.toThrow("Explicit harness export failed");
+		).rejects.toThrow("failed (1); state retained");
 		expect(stderrLines.join("")).toContain("pi-stats-scan:");
 
 		const origWrite = process.stderr.write.bind(process.stderr);
@@ -422,7 +423,7 @@ describe("syncUsage end-to-end", () => {
 		}) as typeof process.stderr.write;
 		try {
 			await expect(syncDefault({ env, args: ["--harness", "pi,claude"] })).rejects.toThrow(
-				"Explicit harness export failed",
+				"failed (1); state retained",
 			);
 		} finally {
 			process.stderr.write = origWrite;
@@ -531,7 +532,7 @@ describe("syncUsage end-to-end", () => {
 		// Invalid trailer stays unclassified.
 		refuse('pi-stats-refusal: {"code":"unknown"}\n', 1);
 		await expect(syncUsage({ env })).rejects.toThrow("failed (1); state retained");
-		await expect(syncUsage({ env, args: ["--harness", "pi"] })).rejects.toThrow("Explicit harness export failed");
+		await expect(syncUsage({ env, args: ["--harness", "pi"] })).rejects.toThrow("failed (1); state retained");
 	});
 
 	it("enforces path isolation, identity, deadline and branch safety guards", async () => {
@@ -700,20 +701,10 @@ describe("syncUsage end-to-end", () => {
 		git(otherClone, "config", "user.name", "Other");
 		git(otherClone, "config", "user.email", "other@example.invalid");
 		const marker = join(dir, "hook-once");
-		writeFileSync(
-			hook,
-			`#!/bin/sh
-if [ ! -f ${JSON.stringify(marker)} ]; then
-  touch ${JSON.stringify(marker)}
-  exit 1
-fi
-exit 0
-`,
-			{ mode: 0o755 },
-		);
-		// Push a concurrent commit from otherClone after disabling hook? Easier: hook advances remote directly?
-		// Even cleaner: push otherClone first, then test hook that rejects only on first push? Wait: sync fetches BEFORE commit!
-		// So have the hook itself push otherClone's commit (using a separate bare-safe worktree) on first rejection!
+		// Setup: otherClone commits an update to another machine's manifest, and that commit is stored in the
+		// remote under a side ref. The hook below then moves `pi-usage` onto it while rejecting the first push, so
+		// the sync sees a non-fast-forward push rejection with a remote that really advanced and must fetch,
+		// rebase and push again.
 		mkdirSync(join(otherClone, OTHER), { recursive: true });
 		writeFileSync(
 			join(otherClone, OTHER, "manifest.json"),
@@ -729,8 +720,6 @@ exit 0
 		git(otherClone, "add", "--", OTHER);
 		git(otherClone, "commit", "--quiet", "-m", "Concurrent other machine update");
 		const concurrentSha = git(otherClone, "rev-parse", "HEAD");
-		// Push the commit object into remote under a temporary ref so the hook can fast-forward refs/heads/pi-usage!
-		rmSync(hook);
 		git(otherClone, "push", "--quiet", remote, `${concurrentSha}:refs/heads/concurrent`);
 		writeFileSync(
 			hook,
@@ -995,8 +984,79 @@ exec ${JSON.stringify(real)} "$@"
 		}
 	});
 
-	it("runs its own file as the bounded exporter by default", async () => {
-		const { env } = makeFixture(false);
-		await expect(syncUsage({ env: { ...env, PI_USAGE_REMOTE: "-bad" } })).rejects.toThrow("Invalid usage remote");
+	it("keeps the real cause for bundled exporter failures and only rewraps an external exporter's usage error", async () => {
+		const { env, exporter, refuse } = makeFixture(true);
+		const args = ["--harness", "pi"];
+		const usageText = (text: string): string =>
+			`process.stderr.write(${JSON.stringify(text)}); process.exitCode = 1;\n`;
+		writeFileSync(exporter, usageText("usage: export --agent-dir DIR --output OUT\n"));
+		await expect(syncUsage({ env, args })).rejects.toThrow("Explicit harness export failed");
+		// No explicit flags were forwarded, so a usage error is not about them.
+		await expect(syncUsage({ env })).rejects.toThrow("failed (1); state retained");
+		// A non-usage failure of an external exporter is not blamed on the flags either.
+		refuse("something else\n");
+		await expect(syncUsage({ env, args })).rejects.toThrow("failed (1); state retained");
+		// The bundled exporter (PI_USAGE_EXPORTER unset) never gets the flag hint, even for a usage error.
+		const bundled = { ...env };
+		delete bundled.PI_USAGE_EXPORTER;
+		writeFileSync(exporter, usageText("usage: export --agent-dir DIR --output OUT\n"));
+		await expect(syncUsage({ env: bundled, args, entry: exporter })).rejects.toThrow("failed (1); state retained");
+	});
+
+	it("runs `node dist/pi-stats-export.mjs sync` with PI_USAGE_EXPORTER unset and publishes", () => {
+		const { env, agent, remoteFiles } = makeFixture(false);
+		sessionFile(join(agent, "sessions", "proj", "s.jsonl"), {
+			startMs: at("2026-10-01"),
+			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 10 })],
+		});
+		const stdout = execFileSync("node", [DIST, "sync"], {
+			env,
+			encoding: "utf8",
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		const { machineId } = JSON.parse(stdout) as { machineId: string };
+		expect(remoteFiles()).toContain(`machines/${machineId}/manifest.json`);
+	});
+
+	it("clones through a scheduled run and still passes a later manual sync's remote check", async () => {
+		const { root, env, source, remote, git, remoteFiles } = makeFixture(false);
+		// The source origin is HTTPS; scheduled runs rewrite it to SSH, which a `ssh` shim serves from the fixture remote.
+		git(source, "remote", "add", "origin", "https://github.com/nredd/fixture.git");
+		const bin = join(root, ".local/bin");
+		mkdirSync(bin, { recursive: true });
+		writeFileSync(
+			join(bin, "ssh"),
+			`#!/bin/sh
+for last; do :; done
+case "$last" in
+  git-upload-pack*) exec git upload-pack ${JSON.stringify(remote)} ;;
+  git-receive-pack*) exec git receive-pack ${JSON.stringify(remote)} ;;
+esac
+exit 1
+`,
+			{ mode: 0o755 },
+		);
+		sessionFile(join(root, ".pi/agent/sessions/proj/s.jsonl"), {
+			startMs: at("2026-10-01"),
+			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 10 })],
+		});
+		expect(installSchedule({ home: root, source, platform: "linux", uid: 1, run: () => true })).toBe(true);
+		expect(synchronizeSchedule({ home: root, syncEntrypoint: DIST })).toBe(0);
+		const checkout = join(root, "code/pi-usage-data");
+		expect(git(checkout, "config", "--get", "remote.origin.url")).toBe("https://github.com/nredd/fixture.git");
+		expect(remoteFiles().some((file) => file.startsWith("machines/") && file.endsWith("manifest.json"))).toBe(true);
+
+		// A manual run has no SSH rewrite; here it maps the HTTPS URL to the local remote so it stays offline.
+		const manual: NodeJS.ProcessEnv = {
+			...env,
+			PI_USAGE_REMOTE: undefined,
+			PI_USAGE_CHECKOUT: checkout,
+			PI_USAGE_AGENT_DIR: join(root, ".pi/agent"),
+			GIT_CONFIG_COUNT: "1",
+			GIT_CONFIG_KEY_0: `url.${remote}.insteadOf`,
+			GIT_CONFIG_VALUE_0: "https://github.com/nredd/fixture.git",
+		};
+		expect(gitConfigEnv.GIT_CONFIG_KEY_1).toContain("insteadOf");
+		expect((await syncDefault({ env: manual })).checkout).toBe(checkout);
 	});
 });

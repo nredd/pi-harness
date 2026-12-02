@@ -1,11 +1,11 @@
 /** Native per-user scheduling for the bounded usage transport. No daemon. */
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { HARNESSES, type Harness } from "./load.ts";
 import type { RefusalCode } from "./snapshot.ts";
-import { hasPathControls, type RefusalRetryPolicy, refusalRetryPolicy } from "./sync.ts";
+import { hasPathControls, type RefusalRetryPolicy, refusalRetryPolicy, SYNC_OUTPUT_LIMIT_BYTES } from "./sync.ts";
 import { hasErrnoCode } from "./sync-lock.ts";
 
 export const SCHEDULE_LABEL = "io.github.nredd.pi-usage-sync";
@@ -62,6 +62,8 @@ export interface LastRunRecord {
 	refusal?: string;
 	retry?: RefusalRetryPolicy;
 	fingerprint?: string;
+	/** Outbox signature after the refused run; the latch holds only while it is unchanged. */
+	data?: string;
 }
 
 const CONFIG_KEYS = new Set(["source", "harnesses", "roots"]);
@@ -352,6 +354,43 @@ function scheduleFingerprint(config: ScheduleConfiguration, entrypoint: string, 
 		.digest("hex");
 }
 
+/**
+ * Cheap deterministic signature of the exporter outbox the scheduled sync publishes from (names, sizes and
+ * mtimes under `~/.pi/agent/pi-session-kit/sync-outbox`). Every `never-until-changed` refusal depends on that
+ * published history, manifest or export state (or on the harness set, which the config fingerprint covers),
+ * so repairing it changes the signature and clears the latch. An unreadable entry is part of the signature.
+ */
+export function outboxSignature(home: string): string {
+	const hash = createHash("sha256");
+	const walk = (directory: string, prefix: string): void => {
+		let names: string[];
+		try {
+			names = readdirSync(directory).sort();
+		} catch (error) {
+			hash.update(`!${prefix}:${String((error as NodeJS.ErrnoException).code)}\n`);
+			return;
+		}
+		for (const name of names) {
+			const path = join(directory, name);
+			const info = lstatSync(path);
+			hash.update(`${prefix}${name}\0${info.isDirectory() ? "d" : "f"}\0${info.size}\0${info.mtimeMs}\n`);
+			if (info.isDirectory()) walk(path, `${prefix}${name}/`);
+		}
+	};
+	walk(join(home, ".pi/agent/pi-session-kit/sync-outbox"), "");
+	return hash.digest("hex");
+}
+
+/** The refusal code a `never-until-changed` latch holds for the current fingerprint and outbox, else `""`. */
+function latchedRefusal(previous: LastRunRecord | undefined, fingerprint: string, data: string): string {
+	return previous?.errorClass === "export-refused" &&
+		previous.retry === "never-until-changed" &&
+		previous.fingerprint === fingerprint &&
+		previous.data === data
+		? (previous.refusal as string)
+		: "";
+}
+
 function readLastRun(state: string): LastRunRecord | undefined {
 	const path = join(state, "last-run.json");
 	privateEntry(path, false);
@@ -367,13 +406,14 @@ function readLastRun(state: string): LastRunRecord | undefined {
 /**
  * Run a scheduled sync with an explicit minimal environment; never inherit shell secrets or SMB
  * caches. Store one small atomic outcome in `last-run.json`, never raw subprocess output.
- * Honors `never-until-changed` export refusals until scheduler config/args change or state is cleared.
+ * Honors `never-until-changed` export refusals until the scheduler config/args or the outbox change, or
+ * `schedule reset` clears the latch.
  */
 export function synchronizeSchedule(options: SynchronizeOptions): number {
 	const home = options.home;
 	const parentEnv = options.environment ?? process.env;
 	const runSpawn = options.spawn ?? spawnSync;
-	const state = join(home, ".local/state/pi-usage-sync");
+	let state = "";
 	const startedAt = new Date().toISOString();
 	let code = 1;
 	let status: LastRunRecord["status"] = "failed";
@@ -381,25 +421,23 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 	let refusal = "";
 	let retry: RefusalRetryPolicy | undefined;
 	let fingerprint: string | undefined;
+	let data: string | undefined;
 	try {
-		scheduleStateDirectory(home);
+		state = scheduleStateDirectory(home);
 		const config = readScheduleConfiguration(state);
 		if (!config) throw new Error("Missing usage scheduler configuration");
 		const entrypoint = options.syncEntrypoint ?? join(home, ".local/lib/pi-stats-export.mjs");
 		const prefix = options.syncPrefixArgs ?? ["sync"];
 		fingerprint = scheduleFingerprint(config, entrypoint, prefix);
 		const previous = readLastRun(state);
-		if (
-			previous?.errorClass === "export-refused" &&
-			previous.retry === "never-until-changed" &&
-			typeof previous.refusal === "string" &&
-			previous.refusal &&
-			previous.fingerprint === fingerprint
-		) {
+		const outbox = outboxSignature(home);
+		const latched = latchedRefusal(previous, fingerprint, outbox);
+		if (latched) {
 			status = "skipped";
 			errorClass = "export-refused";
-			refusal = previous.refusal;
+			refusal = latched;
 			retry = "never-until-changed";
+			data = outbox;
 		} else {
 			const env: NodeJS.ProcessEnv = {
 				HOME: home,
@@ -420,7 +458,7 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 				env,
 				stdio: ["ignore", "ignore", "pipe"],
 				encoding: "utf8",
-				maxBuffer: 1_048_576,
+				maxBuffer: SYNC_OUTPUT_LIMIT_BYTES,
 			});
 			code = result.status ?? 1;
 			status = code === 0 ? "success" : "failed";
@@ -429,12 +467,14 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 				errorClass = classified.errorClass;
 				refusal = classified.refusal;
 				if (refusal) retry = refusalRetryPolicy(refusal as RefusalCode);
+				// Taken after the run so anything the refused run itself touched is part of the baseline.
+				if (retry === "never-until-changed") data = outboxSignature(home);
 			}
 		}
 	} catch {
 		// A missing or broken install is a failed attempt, not a successful sync.
 	}
-	scheduleStateDirectory(home);
+	state ||= scheduleStateDirectory(home);
 	privateEntry(join(state, "last-run.json"), false);
 	const record: LastRunRecord = {
 		startedAt,
@@ -445,7 +485,36 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 		...(refusal ? { refusal } : {}),
 		...(retry ? { retry } : {}),
 		...(fingerprint ? { fingerprint } : {}),
+		...(data ? { data } : {}),
 	};
 	writeAtomic(join(state, "last-run.json"), `${JSON.stringify(record)}\n`);
 	return code;
+}
+
+/** `schedule status`: one line, `not latched` or `latched: <refusal code>`. */
+export function scheduleStatus(options: SynchronizeOptions): string {
+	try {
+		const state = scheduleStateDirectory(options.home);
+		const config = readScheduleConfiguration(state);
+		if (!config) return "not latched";
+		const entrypoint = options.syncEntrypoint ?? join(options.home, ".local/lib/pi-stats-export.mjs");
+		const fingerprint = scheduleFingerprint(config, entrypoint, options.syncPrefixArgs ?? ["sync"]);
+		const latched = latchedRefusal(readLastRun(state), fingerprint, outboxSignature(options.home));
+		return latched ? `latched: ${latched}` : "not latched";
+	} catch {
+		return "not latched";
+	}
+}
+
+/**
+ * `schedule reset`: the owner escape hatch. Removes `last-run.json` only when it records a
+ * `never-until-changed` refusal (whatever the fingerprint), so the next tick retries; nothing else is touched.
+ * Returns the cleared refusal code, or `""` when there was no latch.
+ */
+export function resetSchedule(home: string): string {
+	const state = scheduleStateDirectory(home);
+	const previous = readLastRun(state);
+	if (previous?.errorClass !== "export-refused" || previous.retry !== "never-until-changed") return "";
+	rmSync(join(state, "last-run.json"), { force: true });
+	return previous.refusal as string;
 }

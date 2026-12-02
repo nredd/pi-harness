@@ -8,10 +8,13 @@ import {
 	classifySyncStderr,
 	gitConfigEnv,
 	installSchedule,
+	outboxSignature,
 	readScheduleConfiguration,
+	resetSchedule,
 	SCHEDULE_LABEL,
 	scheduleExportArguments,
 	scheduleStateDirectory,
+	scheduleStatus,
 	synchronizeSchedule,
 	transportWarning,
 	unitQuote,
@@ -565,5 +568,119 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		process.argv = ["node", "pi-stats-export", "sync"];
 		await main();
 		expect(log).toHaveBeenCalledWith(expect.stringContaining(mid));
+	});
+});
+
+describe("refusal latch self-clearing, status and reset", () => {
+	const refusedLine = (code: string): string =>
+		`pi-usage-sync: Export refused (${code}): fixed; state retained [export-refused]\n`;
+
+	function setup(): {
+		home: string;
+		state: string;
+		outbox: string;
+		spawnCount: () => number;
+		tick: (code: string) => number;
+	} {
+		const home = join(dir, "latch-home");
+		const state = scheduleStateDirectory(home);
+		writeFileSync(join(state, "config.json"), JSON.stringify({ source: "/tmp/source" }), { mode: 0o600 });
+		let calls = 0;
+		const tick = (code: string): number =>
+			synchronizeSchedule({
+				home,
+				spawn: (() => {
+					calls++;
+					return { status: code ? 1 : 0, stderr: code ? refusedLine(code) : "" };
+				}) as unknown as typeof import("node:child_process").spawnSync,
+			});
+		return { home, state, outbox: join(home, ".pi/agent/pi-session-kit/sync-outbox"), spawnCount: () => calls, tick };
+	}
+
+	it("holds while the outbox is unchanged and clears exactly when its data changes", () => {
+		const { home, state, outbox, spawnCount, tick } = setup();
+		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(tick("history-unreadable")).toBe(1);
+		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8")).data).toMatch(/^[0-9a-f]{64}$/);
+		expect(scheduleStatus({ home })).toBe("latched: history-unreadable");
+		// Unchanged data: skipped without spawning, status unchanged.
+		expect(tick("")).toBe(1);
+		expect(tick("")).toBe(1);
+		expect(spawnCount()).toBe(1);
+		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "skipped" });
+
+		// Repairing the outbox (a new file) changes the signature: the next tick retries and succeeds.
+		mkdirSync(join(outbox, "machines/m"), { recursive: true });
+		writeFileSync(join(outbox, "machines/m/manifest.json"), "{}");
+		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(tick("")).toBe(0);
+		expect(spawnCount()).toBe(2);
+		expect(scheduleStatus({ home })).toBe("not latched");
+
+		// A refusal latches against the new baseline; editing a file in place (size change) clears it again.
+		expect(tick("manifest-missing")).toBe(1);
+		expect(tick("")).toBe(1);
+		expect(spawnCount()).toBe(3);
+		writeFileSync(join(outbox, "machines/m/manifest.json"), '{"repaired":true}');
+		expect(tick("")).toBe(0);
+		expect(spawnCount()).toBe(4);
+	});
+
+	it("never latches watermark-ahead and fingerprints an unreadable outbox", () => {
+		const { home, outbox, spawnCount, tick } = setup();
+		expect(tick("watermark-ahead")).toBe(1);
+		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(tick("")).toBe(0);
+		expect(spawnCount()).toBe(2);
+
+		// An outbox that is not a directory still has a stable signature (readdir error), distinct from a missing one.
+		const missing = outboxSignature(home);
+		mkdirSync(join(home, ".pi/agent/pi-session-kit"), { recursive: true });
+		writeFileSync(outbox, "not a directory");
+		expect(outboxSignature(home)).toMatch(/^[0-9a-f]{64}$/);
+		expect(outboxSignature(home)).not.toBe(missing);
+		expect(outboxSignature(home)).toBe(outboxSignature(home));
+	});
+
+	it("reset clears only a latch, and status reports not latched for missing or unsafe state", () => {
+		const { home, state, spawnCount, tick } = setup();
+		expect(resetSchedule(home)).toBe("");
+		expect(tick("")).toBe(0);
+		// A success record is not a latch and survives reset.
+		expect(resetSchedule(home)).toBe("");
+		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({ status: "success" });
+
+		expect(tick("harness-set-unknown")).toBe(1);
+		expect(scheduleStatus({ home })).toBe("latched: harness-set-unknown");
+		expect(resetSchedule(home)).toBe("harness-set-unknown");
+		expect(scheduleStatus({ home })).toBe("not latched");
+		expect(tick("")).toBe(0);
+		expect(spawnCount()).toBe(3);
+
+		// No scheduler configuration, or an unsafe state directory, is simply not latched.
+		expect(scheduleStatus({ home: join(dir, "no-config-home") })).toBe("not latched");
+		const unsafe = join(dir, "unsafe-home");
+		mkdirSync(unsafe, { recursive: true });
+		symlinkSync(dir, join(unsafe, ".local"));
+		expect(scheduleStatus({ home: unsafe })).toBe("not latched");
+	});
+
+	it("exposes `schedule status` and `schedule reset` through the CLI", async () => {
+		const log = vi.spyOn(console, "log").mockImplementation(() => {});
+		const { home, tick } = setup();
+		expect(tick("history-over-budget")).toBe(1);
+		process.argv = ["node", join(dir, "nonexistent-cli"), "schedule", "status"];
+		await main(home);
+		expect(log).toHaveBeenLastCalledWith("latched: history-over-budget");
+		process.argv = ["node", "pi-stats-export", "schedule", "reset"];
+		await main(home);
+		expect(log).toHaveBeenLastCalledWith("latch cleared: history-over-budget");
+		await main(home);
+		expect(log).toHaveBeenLastCalledWith("no latch");
+		process.argv = ["node", "pi-stats-export", "schedule", "status"];
+		await main(home);
+		expect(log).toHaveBeenLastCalledWith("not latched");
+		process.argv = ["node", "pi-stats-export", "schedule", "reset", "extra"];
+		await expect(main(home)).rejects.toThrow(/^usage: /);
 	});
 });
