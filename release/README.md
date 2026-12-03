@@ -185,7 +185,9 @@ world-readable files fail closed.
   other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
   return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
-  the same user, and every member read goes through one held root descriptor with no-follow semantics.
+  the same user; dev-package validation by `owned-integrity` reads each member through one held root
+  descriptor with no-follow semantics. The independent `tier-runtime` check reads its configured
+  subagents manifest by path and follows symlinks, under the same-user trust model.
   The root directory itself is validated by path; a swap of the root (or an ancestor) between validation
   and open is out of scope, since anyone able to do that can already rewrite the bundle and its
   self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
@@ -196,7 +198,8 @@ world-readable files fail closed.
   (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or an agent-relative path
   with at most one leading `./`, every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
   U+FEFF and NBSP, no control or non-ASCII characters, backslash, `:`, `%`, `$` or `~`), and no `.`, `..`
-  or empty component or trailing slash. Pi trims with JavaScript `trim()` and collapses `..` lexically
+  or empty component or trailing slash. Bare `./`, `.`, and empty paths are rejected. Pi trims with
+  JavaScript `trim()` and collapses `..` lexically
   while the doctor reads the filesystem, so anything else fails closed: an ambiguous bundle source `fail`s
   with a fixed reason that never echoes the path, an ambiguous `tier-runtime` candidate is ignored, and an
   ambiguous `--agent-dir` or `PI_CODING_AGENT_DIR` exits 1 with a fixed message.

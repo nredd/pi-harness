@@ -33,16 +33,12 @@ def normalize_local_source(source: str) -> str | None:
 
     Returns:
         str | None: the absolute path, or the agent-relative path without a leading `./`;
-            `.` for a bare `./`; `None` for anything off the allowlist.
+            `None` for anything off the allowlist.
     """
     absolute = source.startswith("/")
     parts = source.split("/")
-    if absolute:
+    if absolute or parts[0] == ".":
         parts = parts[1:]
-    elif parts[0] == ".":
-        parts = parts[1:]
-        if parts == [""]:
-            return "."
     if not parts or any(part in {".", ".."} or _COMPONENT.fullmatch(part) is None for part in parts):
         return None
     joined = "/".join(parts)

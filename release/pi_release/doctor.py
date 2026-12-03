@@ -589,7 +589,11 @@ def _select_owned_packages(
             or not match.group(1).startswith(OWNED_NPM_SCOPE)
             or EXACT_VERSION.fullmatch(match.group(2)) is None
         ):
-            shown = f" {_label(source_identity(source))}" if PACKAGE_SOURCE_SCHEME.match(source) else ""
+            shown = (
+                f" {_label(source_identity(source))}"
+                if PACKAGE_SOURCE_SCHEME.match(source) and not source.lower().startswith("file:")
+                else ""
+            )
             raise _Finding(f"owned package{shown} is not pinned to an exact snapshot version")
         pins.append(_OwnedPin(match.group(1), match.group(2)))
     return pins, dev_count
@@ -1341,15 +1345,15 @@ def run_doctor(
 
 
 def _default_agent_dir(env: Mapping[str, str]) -> Path:
-    """Resolve the default Pi agent directory from `PI_CODING_AGENT_DIR` or `~/.pi/agent`.
+    """Build the default Pi agent directory from `HOME` without resolving symlinks.
 
     Parameters:
         env (Mapping[str, str]): process environment.
 
     Returns:
-        Path: resolved agent directory path.
+        Path: lexical agent directory path.
     """
-    return enterprise_local.default_agent_dir(env)
+    return Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent"
 
 
 def _agent_dir(explicit: str | None, env: Mapping[str, str]) -> Path | None:
@@ -1364,13 +1368,13 @@ def _agent_dir(explicit: str | None, env: Mapping[str, str]) -> Path | None:
         env (Mapping[str, str]): process environment.
 
     Returns:
-        Path | None: resolved agent directory, or `None` for an ambiguous spelling.
+        Path | None: lexical agent directory, or `None` for an ambiguous spelling.
     """
     configured = explicit if explicit is not None else env.get("PI_CODING_AGENT_DIR")
-    if not configured:
+    if configured is None:
         return _default_agent_dir(env)
     normalized = normalize_local_source(configured)
-    return None if normalized is None else Path(normalized).resolve()
+    return None if normalized is None else Path(normalized)
 
 
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:

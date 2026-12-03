@@ -1539,7 +1539,7 @@ def test_dev_bundle_plain_spellings_pass(tmp_path: Path, spelling: str) -> None:
         ("~", None),
         ("~/x", None),
         ("~u/x", None),
-        ("./", "."),
+        ("./", None),
         (".", None),
         ("./a/b", "a/b"),
         ("././a", None),
@@ -1585,7 +1585,12 @@ def test_dev_bundle_unicode_and_control_whitespace_fail(tmp_path: Path, prefix: 
 
 def test_rejected_local_source_never_echoes_the_path(tmp_path: Path) -> None:
     """A private path prefix in a rejected local source stays out of the failure text."""
-    for source in ("/private-canary/bundle/node_modules/@nredd/pi-preset/.", "/private-canary/@nredd/pi x"):
+    for source in (
+        "/private-canary/bundle/node_modules/@nredd/pi-preset/.",
+        "/private-canary/@nredd/pi x",
+        "file:///private-canary/bundle/node_modules/@nredd/pi-preset",
+        "FILE:///private-canary/bundle/node_modules/@nredd/pi-preset",
+    ):
         row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
         assert row.status == "fail"
         assert "private-canary" not in row.reason
@@ -1598,13 +1603,17 @@ def test_tier_runtime_ignores_ambiguous_local_candidates(tmp_path: Path) -> None
     """`jump/../dev` resolves to a different tree for Pi than the filesystem, so it is no candidate."""
     sub = {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
     write_json(tmp_path / "dev" / "package.json", {"name": "@nredd/pi-subagents", "version": "0.1.0"})
-    write_json(tmp_path / "real" / "deep" / "dev" / "package.json", sub)
+    write_json(tmp_path / "real" / "dev" / "package.json", sub)
+    (tmp_path / "real" / "deep").mkdir()
     (tmp_path / "jump").symlink_to(tmp_path / "real" / "deep")
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
     write_json(tmp_path / "settings.json", {"packages": ["jump/../dev"]})
     assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
-    write_json(tmp_path / "settings.json", {"packages": ["real/deep/dev"]})
+    write_json(tmp_path / "settings.json", {"packages": ["real/dev"]})
     assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+    write_json(tmp_path / "package.json", sub)
+    write_json(tmp_path / "settings.json", {"packages": ["./"]})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
 
 
 def test_ambiguous_agent_dir_fails_before_filesystem_access(
@@ -1620,6 +1629,24 @@ def test_ambiguous_agent_dir_fails_before_filesystem_access(
     assert main([], {"PI_CODING_AGENT_DIR": spelled}) == 1
     assert "ambiguous" in capsys.readouterr().err
     assert main(["--agent-dir", f"{tmp_path}/agent"], {}) == 0
+
+
+@pytest.mark.parametrize("spelling", ["", " ", "./", "."])
+def test_invalid_agent_directory_spelling(spelling: str, capsys: pytest.CaptureFixture[str]) -> None:
+    """Explicit invalid agent directories never fall back to the default."""
+    for argv, env in ((["--agent-dir", spelling], {}), ([], {"PI_CODING_AGENT_DIR": spelling})):
+        assert main(argv, env) == 1
+        assert capsys.readouterr().err == "pi-doctor: agent directory spelling is ambiguous\n"
+
+
+def test_agent_directory_dangling_symlink_does_not_resolve_lexically(tmp_path: Path) -> None:
+    """An inaccessible symlink target must not resolve to an existing agent directory."""
+    write_json(tmp_path / "agent" / "settings.json", {})
+    write_json(tmp_path / "agent" / ".pi" / "agent" / "settings.json", {})
+    (tmp_path / "link").symlink_to("missing/../agent")
+    assert main(["--agent-dir", str(tmp_path / "link")], {}) == 1
+    assert main([], {"PI_CODING_AGENT_DIR": str(tmp_path / "link")}) == 1
+    assert main([], {"HOME": str(tmp_path / "link")}) == 1
 
 
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
