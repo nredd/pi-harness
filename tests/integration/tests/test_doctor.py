@@ -62,15 +62,15 @@ def test_model_tiers_reports_inaccessible_agents_directory(
 ) -> None:
     """Report a failed directory probe without propagating its path."""
     (tmp_path / "agents").mkdir()
-    original = os.scandir
+    original = Path.iterdir
 
-    def scandir(path: Any) -> Any:
+    def iterdir(path: Path) -> Any:
         """Inject a directory-read permission error."""
         if path == tmp_path / "agents":
             raise PermissionError("private path")
         return original(path)
 
-    monkeypatch.setattr(os, "scandir", scandir)
+    monkeypatch.setattr(Path, "iterdir", iterdir)
     row = check_model_tiers(tmp_path, {})
     assert row.status == "fail"
     assert row.reason == "filesystem or URL unavailable"

@@ -967,8 +967,7 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
     try:
         if not stat.S_ISDIR(agents_dir.stat().st_mode):
             return requested
-        with os.scandir(agents_dir) as entries:
-            agent_files = sorted(agents_dir / entry.name for entry in entries if entry.name.endswith(".md"))
+        agent_files = sorted(path for path in agents_dir.iterdir() if path.name.endswith(".md"))
     except OSError as exc:
         raise _path_failure() from exc
     for md_path in agent_files:
@@ -1052,7 +1051,8 @@ def _has_subagents(agent_dir: Path) -> bool:
     return _regular_file(agent_dir / "subagents.json")
 
 
-class _Subagents(NamedTuple):
+@dataclass(frozen=True)
+class _Subagents:
     """Presence and configurations for the effective subagents file."""
 
     present: bool
@@ -1279,6 +1279,7 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
     Returns:
         str | Path: literal file override or selected deferred-tools config path.
     Raises:
+        _Finding: a file URL is malformed or ambiguous.
         OSError: a config candidate cannot be inspected for reasons other than absence.
     """
     override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
