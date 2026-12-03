@@ -42,10 +42,14 @@ count. Rename detection uses the index, matching `git ls-files`, so staged moves
 Import scanning is textual (`from`, `import`, `require`), so `new URL("../x", import.meta.url)` and
 `vi.mock("../x")` are not seen.
 
-Not mechanically checkable here, so not gated: runtime data loaded away from its loader, tests that write
-inside the package tree, `tests/` mirroring `src/`, and the `package.json` field values (`name`, `files`,
-`pi.extensions`, the `check` composition) and `tsconfig.json` / `CHANGELOG.md` contents. `test:<signal>`
-script names are matched by prefix, not against `coverage/policy.json`.
+Publish verification runs `npm ci --ignore-scripts` and the selected workspace's `check` on a clean tree.
+If a tracked test references package-local `dist/` by relative import or `new URL`, or a root tsconfig
+explicitly lists it in `include` or `files`, `check` must build before typecheck and tests. The rule
+checks direct npm invocations in `&&` chains, not arbitrary shell or runtime path construction.
+
+Not gated here: runtime data loaded away from its loader, tests that write inside the package tree,
+`tests/` mirroring `src/`, and other `package.json`, `tsconfig.json` and `CHANGELOG.md` field values.
+`test:<signal>` script names are matched by prefix, not against `coverage/policy.json`.
 
 References:
     https://github.com/nredd/pi-harness/issues/860
@@ -166,6 +170,10 @@ TICKET_TEST_NAME = re.compile(r"(?:^|[-_.])(?:issue|pr|gh)[-_]?\d+")
 CAMPAIGN_TEST_NAME = re.compile(r"(?:^|[-_.])coverage(?:[-_.]|$)")
 COVERAGE_TOOL_PREFIXES = ("rust-", "swift-")
 RELATIVE_SPECIFIER = re.compile(r"""\b(?:from|import|require)\s*\(?\s*["'](\.\.?(?:/[^"'\n]*)?)["']""")
+RELATIVE_URL = re.compile(r"""\bnew\s+URL\(\s*["'](\.\.?/[^"'\n]*)["']\s*,\s*import\.meta\.url\b""")
+TSCONFIG_DIST_INPUT = re.compile(r'"(?:include|files)"\s*:\s*\[[^\]]*?"(?:\./)?dist(?:/|")')
+NPM_BUILD = re.compile(r"npm\s+run\s+build")
+NPM_CHECK_STEP = re.compile(r"npm\s+(?:run\s+)?(?:typecheck|test(?::[^\s]+)?)(?:\s+.*)?")
 # Below `tests/` only `fixtures/` holds non-test files; these are the superseded homes for them.
 TEST_SUPPORT_DIRS = frozenset({"support", "helpers", "lib"})
 ADDED_RULE = "added-under-banned-entry (add it under `tests/` instead)"
@@ -508,16 +516,67 @@ def top_level_violation(package: str, entry: str, is_directory: bool) -> Violati
     return Violation(package, entry, "top-level-entry")
 
 
-def script_violations(package: str, manifest: Path, publish: bool) -> Iterable[Violation]:
+def dist_inputs(directory: Path, paths: list[str]) -> Iterable[str]:
+    """Yield tracked files that directly reference the package's generated output.
+
+    Parameters:
+        directory (Path): Package directory.
+        paths (list[str]): Tracked paths relative to the package.
+
+    Returns:
+        Iterable[str]: Tests and tsconfigs that reference the package's `dist/`.
+    """
+    for path in paths:
+        if (
+            path.startswith("tsconfig")
+            and path.endswith(".json")
+            and "/" not in path
+            and TSCONFIG_DIST_INPUT.search((directory / path).read_text(encoding="utf-8"))
+        ):
+            yield path
+        if not path.startswith(("test/", "tests/")) or is_fixture(path):
+            continue
+        if posixpath.splitext(path)[1] not in CODE_SUFFIXES:
+            continue
+        text = (directory / path).read_text(encoding="utf-8", errors="replace")
+        for specifier in RELATIVE_SPECIFIER.findall(text) + RELATIVE_URL.findall(text):
+            target = posixpath.normpath(posixpath.join(posixpath.dirname(path), specifier))
+            if target == "dist" or target.startswith("dist/"):
+                yield path
+                break
+
+
+def builds_before_checks(scripts: dict[str, object]) -> bool:
+    """Whether `check` explicitly builds before its first typecheck or test step.
+
+    Parameters:
+        scripts (dict[str, object]): Script names and commands from the manifest.
+
+    Returns:
+        bool: A defined `build` is called before any direct typecheck or test command.
+    """
+    check = scripts.get("check")
+    if not isinstance(check, str) or not scripts.get("build"):
+        return False
+    for step in check.split("&&"):
+        if NPM_BUILD.fullmatch(step.strip()):
+            return True
+        if NPM_CHECK_STEP.fullmatch(step.strip()):
+            break
+    return False
+
+
+def script_violations(package: str, manifest: Path, publish: bool, paths: list[str]) -> Iterable[Violation]:
     """Yield `package.json` violations: script names, and `pi.image` / `pi.video` for published packages.
 
     Parameters:
         package (str): Package directory relative to the repository root.
         manifest (Path): The package's `package.json`.
-        publish (bool): Whether the publish-only `pi` media rule applies.
+        publish (bool): Whether the publish-only rules apply.
+        paths (list[str]): Tracked package-relative POSIX paths.
 
     Returns:
-        Iterable[Violation]: One per nonstandard script name, one for `pi` media.
+        Iterable[Violation]: Script name, publish check ordering and `pi` media violations.
     """
     try:
         data = json.loads(manifest.read_text(encoding="utf-8"))
@@ -532,6 +591,11 @@ def script_violations(package: str, manifest: Path, publish: bool) -> Iterable[V
         isinstance(command, str) and SYNC_MACHINERY.search(command) for command in scripts.values()
     ):
         yield Violation(package, "package.json", "upstream-sync")
+    if publish and not builds_before_checks(scripts if isinstance(scripts, dict) else {}):
+        for path in dist_inputs(manifest.parent, paths):
+            yield Violation(
+                package, path, "dist-check-order (run `build` before `typecheck` and tests in `check`)"
+            )
     pi = data.get("pi") if isinstance(data, dict) else None
     if publish and isinstance(pi, dict) and ("image" in pi or "video" in pi):
         yield Violation(package, "package.json", "pi-media")
@@ -552,7 +616,7 @@ def check_package(package: str, paths: list[str], root: Path, publish: bool) -> 
     found: list[Violation] = []
     tracked = set(paths)
     if "package.json" in tracked:
-        found.extend(script_violations(package, root / package / "package.json", publish))
+        found.extend(script_violations(package, root / package / "package.json", publish, paths))
     if not publish:
         for path in paths:
             found.extend(safety_violations(package, path, root))

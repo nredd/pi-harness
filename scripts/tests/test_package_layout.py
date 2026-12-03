@@ -140,6 +140,74 @@ def test_clean_package_passes_with_no_allowlist_entry(repo: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("path", "source", "scripts", "fails"),
+    [
+        (
+            "tests/a.test.ts",
+            'await import("../dist/index.js");',
+            {"build": "x", "check": "npm run lint && npm run typecheck && npm run build && npm test"},
+            True,
+        ),
+        (
+            "tests/a.test.ts",
+            'await import("../dist/index.js");',
+            {"build": "x", "check": "npm run lint && npm run build && npm run typecheck && npm test"},
+            False,
+        ),
+        (
+            "tests/stats/a.test.ts",
+            'new URL("../../dist/cli.mjs", import.meta.url);',
+            {"build": "x", "check": "npm test && npm run build"},
+            True,
+        ),
+        (
+            "tests/stats/a.test.ts",
+            'new URL("../../dist/cli.mjs", import.meta.url);',
+            {"build": "x", "check": "npm run test:bun && npm run build"},
+            True,
+        ),
+        ("tests/a.test.ts", 'import "../dist";', {"check": "npm run build && npm test"}, True),
+        ("tests/a.test.ts", 'import "./dist/index.js";', {"check": "npm test"}, False),
+        ("tests/fixtures/helper.ts", 'import "../../dist/index.js";', {"check": "npm test"}, False),
+        (
+            "tsconfig.json",
+            '{"include": ["tests", "./dist/**/*.ts"],}',
+            {"build": "x", "check": "npm run lint"},
+            True,
+        ),
+        ("tsconfig.json", '{"files": ["dist/index.ts"]}', {}, True),
+        ("tsconfig.json", '{"exclude": ["dist"]}', {}, False),
+    ],
+)
+def test_publish_check_order_without_dist(
+    repo: Path, path: str, source: str, scripts: dict[str, str], fails: bool
+) -> None:
+    """Exercise publish ordering against a tracked source tree with no generated output.
+
+    Parameters:
+        repo (Path): Disposable package repository.
+        path (str): Package-relative test or tsconfig path.
+        source (str): File contents.
+        scripts (dict[str, str]): Package scripts.
+        fails (bool): Whether the layout CLI should reject the ordering.
+    """
+    write_tree(
+        repo, {f"{PACKAGE}/{path}": source, f"{PACKAGE}/package.json": json.dumps({"scripts": scripts})}
+    )
+    assert not (repo / PACKAGE / "dist").exists()
+    out: list[str] = []
+    assert package_layout.run(repo, None, out.append) == int(fails)
+    assert out == (
+        [
+            f"{PACKAGE}: {path}: dist-check-order "
+            "(run `build` before `typecheck` and tests in `check`): not allowlisted"
+        ]
+        if fails
+        else []
+    )
+
+
+@pytest.mark.parametrize(
     ("path", "text", "expected"),
     [
         ("AGENTS.md", "x\n", "packages/x: AGENTS.md: markdown"),

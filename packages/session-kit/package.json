@@ -41,7 +41,7 @@
     "prepack": "npm run build",
     "test": "npm run build && node ../../scripts/run-vitest.ts node --coverage --exclude tests/scenarios/home-injection.test.ts && node ../../scripts/run-vitest.ts node tests/scenarios/home-injection.test.ts --coverage.enabled=false",
     "test:bun": "node ../../scripts/run-vitest.ts bun --exclude tests/scenarios/home-injection.test.ts && node ../../scripts/run-vitest.ts bun tests/scenarios/home-injection.test.ts --coverage.enabled=false",
-    "check": "npm run lint && npm run typecheck && npm run test && npm run test:bun"
+    "check": "npm run lint && npm run build && npm run typecheck && npm run test && npm run test:bun"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "https://github.com/nredd/pi/releases/download/v1.3.0-nredd.13/earendil-works-pi-coding-agent-1.3.0.tgz",

@@ -195,8 +195,11 @@ make help                    # every target
   `tsconfig.json` with a comment naming the issue; `subagents` and `todo` keep their own
   `biome.json` until their layout issues land (`computer-use` has none yet). In `dev-tools`, `preset`, `resource-sampler`,
   `session-kit`, `subscription-router` and `plan-mode`, `npm run lint` is `biome check .` and `npm run format` is `biome check --write .`
-- `dist/` is gitignored build output (#866): `npm run build` or `make install-owned` regenerates it, `npm run check` builds first, and
-  `package_contracts.pack` removes and rebuilds it in place before `npm pack --ignore-scripts`, so do not run contract packing
+- `dist/` is gitignored build output (#866): `npm run build` or `make install-owned` regenerates it.
+  Publish verification installs with `npm ci --ignore-scripts` and runs the selected workspace's `npm run check` without a prior build.
+  The package layout gate requires `npm run build` before typecheck and test commands in `check` for packages whose tests
+  reference package-local `dist/` by relative import or `new URL`, or whose TypeScript config explicitly includes it.
+  `package_contracts.pack` removes and rebuilds `dist/` in place before `npm pack --ignore-scripts`, so do not run contract packing
   concurrently with builds or readers of the same checkout. A missing `dist/index.ts` fails the `required` audit
 - Vitest 5.0.3 applies `VITEST_MAX_WORKERS` over `maxWorkers` and `fileParallelism: false` alike (the heavy-slot wrapper
   exports it). `definePackageConfig` therefore sets `fileParallelism: false` and drops the variable for packages with
