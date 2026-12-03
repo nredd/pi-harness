@@ -38,7 +38,7 @@
   "scripts": {
     "build": "node scripts/build-runtime.mjs",
     "lint": "biome check .",
-    "check": "npm run lint && npm run typecheck && npm run build && npm test && npm run test:runtime-build && npm run test:bun",
+    "check": "npm run lint && npm run build && npm run typecheck && npm test && npm run test:runtime-build && npm run test:bun",
     "format": "biome check --write .",
     "typecheck": "tsc --noEmit",
     "pretest": "npm run build",
