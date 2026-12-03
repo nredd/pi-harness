@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import runpy
 import subprocess
@@ -17,6 +18,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pi_release.doctor import check_settings_keys
 from pi_release.release import gitlink_tag, release_asset_url, release_checksums
 from pi_release.stack import (
     PRESET_IDENTITY,
@@ -270,6 +272,33 @@ def test_stack_file_resolves_relative_to_document_not_cwd(tmp_path: Path) -> Non
     assert find_package("pkg", [str(package)], tmp_path) == package
     with pytest.raises(FileNotFoundError, match=r"no `package\.json`"):
         Stack.model_validate(stack_document(sources=["./missing"])).resolved_sources(path)
+
+
+@pytest.mark.parametrize("name", ["personal", "local"])
+def test_shipped_stack_settings_match_selected_core(
+    name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Check each shipped stack against its selected tag using the doctor's settings check.
+
+    Parameters:
+        name (str): shipped stack name.
+        tmp_path (Path): scratch directory for the tagged settings schema.
+        monkeypatch (pytest.MonkeyPatch): inject an unrelated Git repository.
+    """
+    root = Path(__file__).resolve().parents[3]
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / "wrong-git-dir"))
+    stack = load_stack(root / "release/stacks" / f"{name}.json")
+    schema_ref = f"refs/tags/{stack.core.tag}:packages/coding-agent/schemas/settings.schema.json"
+    schema = tmp_path / "settings.schema.json"
+    schema.write_bytes(
+        subprocess.check_output(
+            ["/usr/bin/git", "--no-replace-objects", "-C", str(root / "forks/pi"), "show", schema_ref],
+            stderr=subprocess.STDOUT,
+            env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        )
+    )
+    checked = check_settings_keys(stack.settings, schema)
+    assert checked.status == "pass", f"{name} ({stack.core.tag}): {checked.reason}"
 
 
 def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> None:

@@ -29,7 +29,7 @@
     "npm:@nredd/pi-computer-use@0.8.0",
     "npm:@nredd/pi-session-kit@0.13.0"
   ],
-  "settings": {"quietStartup": "header", "fullscreen": true},
+  "settings": {"quietStartup": "header"},
   "disabled_extensions": {
     "npm:@nredd/pi-computer-use@0.8.0": "Installed on both OSes, never loaded: macOS helper needs GUI/TCC; Linux has no supported helper. Native desktop tests remain opt-in."
   }
