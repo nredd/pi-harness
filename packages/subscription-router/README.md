@@ -533,6 +533,10 @@ fresh instead of for its stated lifetime. The legacy Anthropic and Codex collect
 resets. Malformed readings return a sanitized error (or retain the previous reading as stale). Accepted readings have
 reported basis; extensions cannot set snapshot metadata.
 
+On startup, the persisted `/stats` view retires unmarked rows for the removed `antigravity`
+collector. Other providers and rows marked as registered collectors remain untouched. A custom
+collector for `antigravity` publishes a fresh, marked reading when it next runs.
+
 Use public, documented, supported quota surfaces. Do not use subscription OAuth from third-party
 code for providers whose terms restrict it. Without supported quota evidence, quota stays
 `unmeasured`; request-count estimates are not measured subscription quota.

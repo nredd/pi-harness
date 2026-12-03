@@ -1,6 +1,7 @@
 [
 	{
 		"provider": "antigravity",
+		"registeredCollector": true,
 		"display": { "full": "Gemini" },
 		"marks": [],
 		"snapshot": {

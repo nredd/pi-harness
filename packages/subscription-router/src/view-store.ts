@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExhaustionMark, ExhaustionTracker } from "./exhaustion.ts";
 import type { UsageMeter, UsageService, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
@@ -39,6 +39,7 @@ function bucketFields({
 function snapshotFields(snapshot: UsageSnapshot) {
 	const { status, retrievedAt, expiresAt, windows, meters, pools } = snapshot;
 	return {
+		registeredCollector: snapshot.provider === "antigravity" ? true : undefined,
 		snapshot: {
 			status,
 			retrievedAt,
@@ -104,6 +105,24 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: Exha
 	return `[${rows.join(",")}]`;
 }
 
+/** Retire the removed built-in's unmarked persisted rows without discarding other providers. */
+async function retireLegacyView(dir: string): Promise<void> {
+	const path = join(dir, "view.json");
+	const stat = await lstat(path);
+	if (!stat.isFile() || stat.size > MAX_VIEW_BYTES) return;
+	const rows: unknown = JSON.parse(await readFile(path, "utf8"));
+	if (!Array.isArray(rows)) return;
+	const retained = rows.filter(
+		(row: unknown) =>
+			!row ||
+			typeof row !== "object" ||
+			!("provider" in row) ||
+			row.provider !== "antigravity" ||
+			("registeredCollector" in row && row.registeredCollector === true),
+	);
+	if (retained.length !== rows.length) await writeView(dir, JSON.stringify(retained));
+}
+
 /** Process-local publication queue for one agent directory. */
 export interface ViewStore {
 	/** Queue a best-effort write of the current cache and marks, coalescing concurrent updates. */
@@ -117,6 +136,7 @@ export function bindViewStore(agentDir: string, usage: UsageService, tracker: Ex
 	const root = join(agentDir, "router-state");
 	const dir = join(root, "v1");
 	let published = false;
+	let migrated = false;
 	let dirty = false;
 	let pending: Promise<void> | undefined;
 	const drain = async (): Promise<void> => {
@@ -125,6 +145,14 @@ export function bindViewStore(agentDir: string, usage: UsageService, tracker: Ex
 			try {
 				await ensureDirectory(root);
 				await ensureDirectory(dir);
+				if (!migrated) {
+					try {
+						await retireLegacyView(dir);
+					} catch {
+						// Missing or malformed old projections do not affect routing.
+					}
+					migrated = true;
+				}
 				const json = encodeView(usage, usage.cachedSnapshots(), tracker.active());
 				// A cold process must not erase another process's view. After writing real
 				// data, this process can clear its last row (e.g. after /router reset).
