@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import platform
 import shutil
 import subprocess
 import sys
@@ -245,8 +246,9 @@ def test_doctor_cli_consumes_producer_bundle(
     assert rows["owned-integrity"] == "warn"
 
 
-def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
+def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Build, inspect and consume the complete manifest without source layout knowledge."""
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
     output = tmp_path / "bundle"
     bundle = build_bundle(toolchain.root, output)
     assert Bundle.model_validate_json((output / "manifest.json").read_text()) == bundle
@@ -289,11 +291,28 @@ def test_build_portable_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
     assert runtime["overrides"] == runtime["dependencies"]
 
 
+def test_linux_build_and_verify_without_computer_use_prebuilts(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Build and verify despite the Linux bridge target producing no prebuilts."""
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    toolchain.prebuilts.clear()
+    output = tmp_path / "bundle"
+    bundle = build_bundle(toolchain.root, output)
+    manifest = json.loads((output / "manifest.json").read_text())
+    record = manifest["packages"]["@nredd/pi-computer-use"]
+    assert record["prebuilt_sha256"] == {}
+    with tarfile.open(output / record["tarball"]) as archive:
+        assert not any(name.startswith("package/prebuilt/") for name in archive.getnames())
+    assert verify_bundle(output, checkout=toolchain.root) == bundle
+
+
 @pytest.mark.parametrize("arch", ["arm64", "x64"])
 def test_missing_computer_use_prebuilt_refuses_bundle(
-    toolchain: Toolchain, tmp_path: Path, arch: str
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arch: str
 ) -> None:
-    """Refuse a bundle before postinstall could fetch a released helper."""
+    """Refuse a macOS bundle before postinstall could fetch a released helper."""
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
     del toolchain.prebuilts[arch]
     output = tmp_path / "bundle"
     with pytest.raises(ValueError, match=rf"prebuilt/macos/{arch}/bridge"):
@@ -307,6 +326,7 @@ def test_unreadable_computer_use_prebuilt(
     toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An unreadable packed prebuilt fails rather than recording a hash."""
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
     extract = tarfile.TarFile.extractfile
 
     def extractfile(archive: tarfile.TarFile, member: Any) -> Any:
@@ -329,8 +349,12 @@ def test_missing_computer_use_package_refuses_bundle(toolchain: Toolchain, tmp_p
     assert not output.exists()
 
 
-def test_shadow_app_refuses_bundle(toolchain: Toolchain, tmp_path: Path) -> None:
-    """An app preferred by setup must not shadow the hashed built helpers."""
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_shadow_app_refuses_bundle(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, system: str
+) -> None:
+    """An app preferred by setup must not shadow the built helpers on any host."""
+    monkeypatch.setattr(platform, "system", lambda: system)
     toolchain.shadow_app = True
     output = tmp_path / "bundle"
     with pytest.raises(ValueError, match="prebuilt app"):
