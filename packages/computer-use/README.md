@@ -1382,7 +1382,7 @@ node scripts/setup-helper.mjs --platform linux
 npm run test:linux-live
 ```
 
-The harness creates its own D-Bus and Xvfb session and waits for the window manager, AT-SPI bus and Xfconf to answer before launching windows. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
+The harness creates its own D-Bus and Xvfb session and waits for the window manager, an AT-SPI bus round trip and Xfconf activation within a shared deadline before launching windows. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
 
 ## macOS release signing
 

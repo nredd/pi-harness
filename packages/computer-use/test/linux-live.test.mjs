@@ -17,8 +17,7 @@ const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
 const LIVE_EXPECT_TIMEOUT_MS = 5000;
 const LIVE_READINESS_TIMEOUT_MS = 15_000;
 const LIVE_POLL_INTERVAL_MS = 150;
-// Desktop services (WM, AT-SPI bus, Xfconf) get a cold-start budget before any window is launched; the
-// 2026-12 CI flakes were Application Finder blocking ~14s on a cold Xfconf activation.
+// Bound desktop service startup separately from application readiness; the CI timeout cause is unconfirmed.
 const LIVE_SERVICE_TIMEOUT_MS = 60_000;
 const LIVE_PROBE_TIMEOUT_MS = 5000;
 const execFileAsync = promisify(execFile);
@@ -526,11 +525,16 @@ async function waitForRoot(tool, executeFind, predicate) {
  * @param {string} command Probe executable.
  * @param {string[]} args Probe arguments.
  * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @param {number} deadline Shared service deadline.
  * @returns {Promise<string>} Probe stdout.
  * @throws {Error} If the probe exits non-zero, is missing or times out.
  */
-async function probe(command, args, env) {
-	return (await execFileAsync(command, args, { env, timeout: LIVE_PROBE_TIMEOUT_MS, encoding: "utf8" })).stdout;
+async function probe(command, args, env, deadline) {
+	const remaining = deadline - Date.now();
+	if (remaining <= 0) throw new Error("Desktop service deadline expired.");
+	return (
+		await execFileAsync(command, args, { env, timeout: Math.min(remaining, LIVE_PROBE_TIMEOUT_MS), encoding: "utf8" })
+	).stdout;
 }
 
 /**
@@ -540,34 +544,57 @@ async function probe(command, args, env) {
  * @throws {Error} If a service never becomes ready; the label names it.
  */
 async function waitForDesktopServices(env) {
+	const deadline = Date.now() + LIVE_SERVICE_TIMEOUT_MS;
+	const remaining = () => Math.max(0, deadline - Date.now());
 	await waitFor(
-		async () => /window id # 0x[0-9a-f]+/i.test(await probe("xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"], env)),
+		async () => {
+			const output = await probe("xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"], env, deadline);
+			const id = /window id # 0x([0-9a-f]+)/i.exec(output)?.[1];
+			return id && Number.parseInt(id, 16) !== 0;
+		},
 		"window manager (_NET_SUPPORTING_WM_CHECK)",
-		LIVE_SERVICE_TIMEOUT_MS,
+		remaining(),
 	);
 	await waitFor(
-		async () =>
-			/true/.test(
-				await probe(
-					"gdbus",
-					[
-						"call",
-						"--session",
-						"--dest",
-						"org.freedesktop.DBus",
-						"--object-path",
-						"/org/freedesktop/DBus",
-						"--method",
-						"org.freedesktop.DBus.NameHasOwner",
-						"org.a11y.Bus",
-					],
-					env,
-				),
-			),
-		"AT-SPI bus (org.a11y.Bus)",
-		LIVE_SERVICE_TIMEOUT_MS,
+		async () => {
+			const addressReply = await probe(
+				"gdbus",
+				[
+					"call",
+					"--session",
+					"--dest",
+					"org.a11y.Bus",
+					"--object-path",
+					"/org/a11y/bus",
+					"--method",
+					"org.a11y.Bus.GetAddress",
+				],
+				env,
+				deadline,
+			);
+			const address = /^\('([^']+)',\)\s*$/.exec(addressReply)?.[1];
+			if (!address) throw new Error("AT-SPI GetAddress returned an invalid address.");
+			const reply = await probe(
+				"gdbus",
+				[
+					"call",
+					"--address",
+					address,
+					"--dest",
+					"org.freedesktop.DBus",
+					"--object-path",
+					"/org/freedesktop/DBus",
+					"--method",
+					"org.freedesktop.DBus.GetId",
+				],
+				env,
+				deadline,
+			);
+			return /^\('[0-9a-f]+',\)\s*$/i.test(reply);
+		},
+		"AT-SPI bus round trip",
+		remaining(),
 	);
-	// Activates xfconfd and returns once the name is owned (non-zero exit otherwise).
 	await waitFor(
 		async () =>
 			/uint32 [12]/.test(
@@ -586,10 +613,11 @@ async function waitForDesktopServices(env) {
 						"0",
 					],
 					env,
+					deadline,
 				),
 			),
 		"Xfconf service (org.xfce.Xfconf)",
-		LIVE_SERVICE_TIMEOUT_MS,
+		remaining(),
 	);
 }
 
