@@ -94,6 +94,32 @@ def test_config_paths(tmp_path: Path) -> None:
     assert result(agent, {"PI_CODING_AGENT_DIR": agent.as_uri()}) == "pass"
 
 
+@pytest.mark.parametrize("key", ["PI_CONFIG_DIR", "OMP_CONFIG_DIR"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_config_root_joins_lexically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, absolute: bool
+) -> None:
+    """The engine collapses `link/..` before looking up either config candidate."""
+    monkeypatch.chdir(tmp_path)
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "deep", target_is_directory=True)
+    write_json(tmp_path / "real" / "cfg" / "agent" / "deferred-tools.json", valid())
+    flat = tmp_path / "cfg" / "deferred-tools.json"
+    write_json(flat, valid() | {"alwaysActive": []})
+    root = f"//{str(tmp_path).lstrip('/')}/link/../cfg" if absolute else "link/../cfg"
+    assert result(tmp_path, {key: root}) == "fail"
+    write_json(flat, valid())
+    nested = flat.parent / "agent" / flat.name
+    write_json(nested, valid() | {"neverDefer": []})
+    assert result(tmp_path, {key: root}) == "fail"
+    nested.unlink()
+    assert result(tmp_path, {key: root}) == "pass"
+    literal = f"{root}/agent/deferred-tools.json"
+    assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": literal}) == "pass"
+    assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": f"{literal}/"}) == "fail"
+
+
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
 def test_invalid_utf8_fails(tmp_path: Path, bytes_hex: str) -> None:
     """Invalid UTF-8 is reported as a failed check."""

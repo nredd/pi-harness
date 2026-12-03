@@ -41,6 +41,7 @@ from pi_release.stack_cli import (
     OWNED_NPM_SCOPE,
     RETIRED_SOURCE_IDENTITIES,
     UNEXPECTED_ERROR_MESSAGE,
+    CacheMissError,
     StackCliError,
     entry_source,
     is_owned_source,
@@ -157,10 +158,8 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     """
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError as exc:
-        raise _Finding(f"cannot read {label}") from exc
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Finding(f"cannot read {label}: {exc}") from exc
+        raise _Finding(f"cannot read {label}") from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
     return parsed
 
@@ -866,7 +865,7 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
             try:
                 content = md_path.read_text(encoding="utf-8")
             except (OSError, UnicodeDecodeError) as exc:
-                raise _Finding(f"cannot read agent file '{md_path.name}'") from exc
+                raise _Finding("cannot read agent file") from exc
             normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
             header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
             match = FRONTMATTER_MODEL.search(header)
@@ -1105,7 +1104,7 @@ def check_tier_runtime(
         return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
-def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
+def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
     """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does.
 
     Parameters:
@@ -1113,16 +1112,26 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
         env (Mapping[str, str]): process environment.
 
     Returns:
-        Path: selected deferred-tools config path.
+        str | Path: literal file override or selected deferred-tools config path.
+    Raises:
+        OSError: a config candidate cannot be inspected for reasons other than absence.
     """
     override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
     if override:
-        return Path(override)
+        return override
     root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
-        nested = Path(root) / "agent" / "deferred-tools.json"
-        flat = Path(root) / "deferred-tools.json"
-        return nested if os.path.lexists(nested) or not os.path.lexists(flat) else flat
+        # Node's POSIX join collapses repeated leading slashes and `..` without following links.
+        root = "/" + root.lstrip("/") if root.startswith("/") else root
+        nested = Path(os.path.normpath(f"{root}/agent/deferred-tools.json"))
+        flat = Path(os.path.normpath(f"{root}/deferred-tools.json"))
+        for candidate in (nested, flat):
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                continue
+            return candidate
+        return nested
     configured = env.get("PI_CODING_AGENT_DIR")
     if configured:
         if configured == "~" or configured.startswith("~/"):
@@ -1184,8 +1193,10 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
                     not any(tool.startswith(prefix) for prefix in values if prefix for tool in MEMORY_TOOLS),
                     "memory tool matches blocked prefix",
                 )
-    except (_Finding, OSError, ValueError, RecursionError) as exc:
+    except _Finding as exc:
         return CheckResult(MEMORY_PINS, "fail", str(exc))
+    except (OSError, ValueError, RecursionError):
+        return CheckResult(MEMORY_PINS, "fail", "cannot read deferred-tools.json")
     return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
 
 
@@ -1361,15 +1372,21 @@ def run_doctor(
         try:
             snapshot = load_cached_snapshot(pin_path, env)
             owned_evidence = snapshot.gates.owned_packages
-        except StackCliError as exc:
-            results.append(CheckResult("stack-pin", "fail", str(exc)))
+        except CacheMissError:
+            results.append(
+                CheckResult(
+                    "stack-pin", "fail", "pinned stack cache missing or rejected; run `pi-stack sync`"
+                )
+            )
+        except (StackCliError, OSError, ValueError):
+            results.append(CheckResult("stack-pin", "fail", "cannot load pinned stack"))
 
     managed_stack: Stack | None = None
     if stack_path is not None:
         try:
             managed_stack = read_dev_stack(stack_path)
-        except StackCliError as exc:
-            results.append(CheckResult("dev-stack", "fail", str(exc)))
+        except StackCliError:
+            results.append(CheckResult("dev-stack", "fail", "cannot load dev stack"))
 
     token = _DEV_PACKAGE_CACHE.set({})
     try:

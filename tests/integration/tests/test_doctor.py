@@ -2257,6 +2257,73 @@ def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
     assert "SENTINEL" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("mode", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize("unreadable", [False, True], ids=["missing", "unreadable"])
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("settings", "cannot read settings.json"),
+        ("settings-keys", "cannot read settings schema"),
+        ("stack-pin", "cannot load pinned stack"),
+        ("cache", "pinned stack cache missing or rejected; run `pi-stack sync`"),
+        ("dev-stack", "cannot load dev stack"),
+        ("memory-pins", "cannot read deferred-tools.json"),
+    ],
+)
+def test_doctor_filesystem_failures_withhold_paths(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: list[str],
+    unreadable: bool,
+    *,
+    row: str,
+    reason: str,
+) -> None:
+    """Missing and unreadable fixture inputs fail in both formats without echoing any path."""
+    if unreadable and os.geteuid() == 0:
+        pytest.skip("root can read mode-zero files")
+    root = tmp_path / "local-path-canary"
+    agent = root / "agent"
+    agent.mkdir(parents=True)
+    args = ["--agent-dir", str(agent), *mode]
+    env: dict[str, str] = {}
+    target = root / "input.json"
+    if row != "settings":
+        write_json(agent / "settings.json", {"packages": ["npm:pi-memory", "npm:pi-deferred-context-engine"]})
+    if row == "settings":
+        target = agent / "settings.json"
+    elif row == "settings-keys":
+        args += ["--schema", str(target)]
+    elif row == "stack-pin":
+        args += ["--pin", str(target)]
+    elif row == "cache":
+        _, pin = make_snapshot_bytes()
+        args += ["--pin", str(write_pin(root / "pin.json", pin))]
+        env["PI_STACK_CACHE"] = str(root)
+        target = root / f"{pin.snapshot_sha256}.json"
+        row = "stack-pin"
+        if unreadable:
+            reason = "cannot load pinned stack"
+    elif row == "dev-stack":
+        args += ["--stack", str(target)]
+    else:
+        env["PI_DEFERRED_TOOLS_CONFIG"] = str(target)
+    if unreadable:
+        write_json(target, {}).chmod(0)
+        with pytest.raises(PermissionError):
+            target.read_bytes()
+    assert main(args, env) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "local-path-canary" not in captured.out
+    if mode:
+        assert {"name": row, "status": "fail", "reason": reason, "verified": 0} in json.loads(captured.out)[
+            "checks"
+        ]
+    else:
+        assert f"FAIL  {row}: {reason}" in captured.out.splitlines()
+
+
 def test_main_maps_unexpected_exceptions_to_fixed_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2287,7 +2354,7 @@ def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
     (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
     result = check_model_tiers(tmp_path, {})
     assert result.status == "fail"
-    assert result.reason == "cannot read agent file 'bad.md'"
+    assert result.reason == "cannot read agent file"
 
 
 DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json"
