@@ -1,8 +1,8 @@
 """Compare installed `settings.json` with the settings a stack manages.
 
-The comparison is stack-relative: the caller supplies any validated `Stack` (a verified promoted
-snapshot's, or an UNATTESTED dev stack file such as a bundle's `release/stacks/personal.json`), so
-dev and release modes share one render and downstream callers never duplicate render policy.
+The comparison is stack-relative: the caller supplies any validated `Stack` (today `pi-doctor --stack`
+passes an UNATTESTED dev stack file such as a bundle's `release/stacks/personal.json`), so downstream
+callers never duplicate the stack's render policy.
 
 Only what the stack manages is compared, exactly as `pi-stack-install` writes it: every
 `Stack.settings` key (deep-merged over the installed value) and every `packages` declaration
@@ -42,7 +42,14 @@ def render_managed_settings(stack: Stack) -> dict[str, Any]:
 
 
 def _label(value: str) -> str:
-    """Return a name safe to print: capped and ASCII-escaped."""
+    """Return a name safe to print.
+
+    Parameters:
+        value (str): settings key or package identity from local configuration.
+
+    Returns:
+        str: `value` capped to `IDENTITY_DISPLAY_LIMIT` and ASCII-escaped.
+    """
     return ascii(value[:IDENTITY_DISPLAY_LIMIT])
 
 

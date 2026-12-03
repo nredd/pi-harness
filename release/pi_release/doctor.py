@@ -923,7 +923,7 @@ def check_managed_settings(settings: Mapping[str, Any], stack: Stack | None) -> 
         CheckResult: `skip`, `pass`, or `fail`; `verified` counts the managed keys and packages.
     """
     if stack is None:
-        return CheckResult(MANAGED_SETTINGS, "skip", "no dev stack supplied")
+        return CheckResult(MANAGED_SETTINGS, "skip", "no usable dev stack supplied")
     drift = managed_settings_drift(settings, stack)
     if drift:
         return CheckResult(MANAGED_SETTINGS, "fail", "; ".join(drift))

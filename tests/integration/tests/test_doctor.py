@@ -1275,7 +1275,11 @@ DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "per
 def _dev_stack_agent(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     """Build an agent dir whose settings equal the managed render of a dev stack copy.
 
-    Returns the agent dir, the dev stack file (a bundle-style copy) and the stack JSON.
+    Parameters:
+        tmp_path (Path): test scratch directory.
+
+    Returns:
+        tuple[Path, Path, dict[str, Any]]: agent dir, dev stack file (a bundle-style copy) and the render.
     """
     from pi_release.managed_settings import render_managed_settings
     from pi_release.stack import Stack
@@ -1332,7 +1336,9 @@ def test_managed_settings_fails_on_dev_stack_drift(tmp_path: Path, drift: str) -
     assert ("differs" in result.reason) or ("missing" in result.reason)
 
 
-def test_managed_settings_fails_closed_on_bad_inputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_managed_settings_fails_closed_on_bad_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     """An invalid dev stack or non-array `packages` fails; `--stack` conflicts with `--pin`."""
     agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
     bad = write_json(tmp_path / "bad.json", {"schema_version": 1})
@@ -1357,3 +1363,19 @@ def test_managed_settings_cli_reports_drift(tmp_path: Path, capsys: pytest.Captu
     write_json(agent / "settings.json", settings)
     assert main(argv, {}) == 1
     assert "FAIL  managed-settings: package" in capsys.readouterr().out
+
+
+def test_managed_settings_covers_packages_a_dev_stack_adds(tmp_path: Path) -> None:
+    """A dev stack with a source the release pin lacks must be installed to pass (#1586)."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    document = json.loads(stack_file.read_text())
+    document["sources"].append("npm:@example/dev-only@1.0.0")
+    write_json(stack_file, document)
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert (result.status, result.reason) == ("fail", "package 'npm:@example/dev-only' is missing")
+    settings = json.loads((agent / "settings.json").read_text())
+    write_json(
+        agent / "settings.json",
+        {**settings, "packages": [*settings["packages"], "npm:@example/dev-only@1.0.0"]},
+    )
+    assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "pass"
