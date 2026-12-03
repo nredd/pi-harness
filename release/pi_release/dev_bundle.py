@@ -38,6 +38,8 @@ RELEASE_IGNORE = shutil.ignore_patterns(
     ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".ty_cache", "coverage", ".coverage*"
 )
 STACK_FILE = f"{RELEASE_PROJECT}/stacks/personal.json"
+# Version 2 made per-package `version` and `sha256` required; version 1 manifests lack them.
+MANIFEST_SCHEMA_VERSION = 2
 
 
 class PackedPackage(BaseModel):
@@ -62,7 +64,7 @@ class BuiltSource(BaseModel):
 
 class Bundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    schema_version: int = Field(default=1, description="Manifest format version")
+    schema_version: int = Field(default=MANIFEST_SCHEMA_VERSION, description="Manifest format version")
     source_sha: str = Field(description="Harness checkout HEAD")
     source: BuiltSource = Field(description="Built harness commit, validated full SHA")
     core_sha: str = Field(description="Verified core Gitlink commit")
@@ -301,13 +303,24 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
         tuple[Bundle, Stack]: the manifest and the validated stack it carries.
 
     Raises:
-        ValueError: the directory, manifest or stack is invalid, or the stack digest differs.
+        ValueError: the directory, manifest (including an old `schema_version`) or stack is invalid,
+            or the stack digest differs.
         OSError: a file cannot be read.
     """
     if entry_kind(directory) != "directory":
         raise ValueError(f"Dev bundle is not a real directory: '{directory}'")
     root = directory.resolve()
-    bundle = Bundle.model_validate_json(read_regular_bytes(root / "manifest.json"))
+    manifest = read_regular_bytes(root / "manifest.json")
+    try:
+        found = json.loads(manifest).get("schema_version")
+    except (ValueError, AttributeError):
+        found = None  # malformed: let the model validation below report it
+    if found is not None and found != MANIFEST_SCHEMA_VERSION:
+        raise ValueError(
+            f"Dev bundle manifest `schema_version` {found!r} is not {MANIFEST_SCHEMA_VERSION}: it predates "
+            "per-package `version`/`sha256`, rebuild the bundle with `pi-dev-bundle`"
+        )
+    bundle = Bundle.model_validate_json(manifest)
     _, contents = bundle_file(root, STACK_FILE)
     stack = Stack.model_validate_json(contents)
     if hashlib.sha256(canonical_stack_bytes(stack)).hexdigest() != bundle.stack_sha256:
@@ -392,7 +405,7 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
         raise ValueError("`core_bin` must not be `core/pi`, the consumer's launcher path")
     cli, _ = bundle_file(root, bundle.core_bin)
     shim = root / "core/node_modules/.bin/pi"
-    if not shim.is_symlink() and not shim.is_file():
+    if not shim.is_file() or not shim.resolve(strict=True).is_relative_to(root):
         raise ValueError("Core runtime lacks the `core/node_modules/.bin/pi` shim")
     expected = bundle.packages["@earendil-works/pi-coding-agent"].version
     reported = run(root, "node", str(cli), "--version").strip()

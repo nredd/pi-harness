@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from pi_release import dev_bundle
 from pi_release.dev_bundle import (
     STACK_FILE,
     Bundle,
@@ -98,6 +99,7 @@ class Toolchain:
         self.dirty = ""
         self.cli = True
         self.shim = True
+        self.shim_target = "../@earendil-works/pi-coding-agent/dist/bundle/cli.js"
         self.reported = "1.0.0"
         self.commands: list[tuple[Path, list[str]]] = []
         self.entries: Any = ["./src/index.ts"]
@@ -190,7 +192,7 @@ class Toolchain:
             if self.shim:
                 shim = cwd / "node_modules/.bin/pi"
                 shim.parent.mkdir(parents=True)
-                shim.symlink_to(Path("../@earendil-works/pi-coding-agent/dist/bundle/cli.js"))
+                shim.symlink_to(Path(self.shim_target))
         return ""
 
 
@@ -495,6 +497,72 @@ def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: 
         rewrite(output, lambda raw: raw["source"].update(sha="d" * 40))
     with pytest.raises((ValueError, OSError), match=match):
         verify_bundle(output)
+
+
+def test_verify_bundle_refuses_a_dangling_shim(toolchain: Toolchain, tmp_path: Path) -> None:
+    """A shim symlink must resolve to a file inside the bundle."""
+    output = built(toolchain, tmp_path)
+    shim = output / "core/node_modules/.bin/pi"
+    shim.unlink()
+    shim.symlink_to("../missing.js")
+    with pytest.raises(ValueError, match="shim"):
+        verify_bundle(output)
+    shim.unlink()
+    outside = tmp_path / "outside.js"
+    outside.write_text("//")
+    shim.symlink_to(outside)
+    with pytest.raises(ValueError, match="escapes"):
+        verify_bundle(output)
+
+
+def test_build_refuses_a_dangling_shim(toolchain: Toolchain, tmp_path: Path) -> None:
+    """A build whose shim dangles fails closed and leaves no manifest."""
+    toolchain.shim_target = "../missing.js"
+    output = tmp_path / "bundle"
+    with pytest.raises(ValueError, match="shim"):
+        build_bundle(toolchain.root, output)
+    assert not (output / "manifest.json").exists()
+    assert not list(tmp_path.glob(".dev-bundle-*"))
+
+
+def test_build_refuses_a_tarball_digest_mismatch(
+    toolchain: Toolchain, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The producer's own verification catches tarball bytes that differ from the manifest digest."""
+    real = dev_bundle.bundle_file
+
+    def tampered(root: Path, entry: str) -> tuple[Path, bytes]:
+        path, contents = real(root, entry)
+        return path, contents + b"x" if entry.endswith(".tgz") else contents
+
+    monkeypatch.setattr(dev_bundle, "bundle_file", tampered)
+    output = tmp_path / "bundle"
+    assert main(["--root", str(toolchain.root), "--output", str(output)]) == 1
+    assert not (output / "manifest.json").exists()
+    assert not list(tmp_path.glob(".dev-bundle-*"))
+
+
+def test_read_bundle_refuses_a_version_1_manifest(toolchain: Toolchain, tmp_path: Path) -> None:
+    """An old manifest gets an actionable refusal, not a pydantic error."""
+    output = built(toolchain, tmp_path)
+
+    def downgrade(raw: dict[str, Any]) -> None:
+        raw["schema_version"] = 1
+        for packed in raw["packages"].values():
+            del packed["version"], packed["sha256"]
+
+    rewrite(output, downgrade)
+    with pytest.raises(ValueError, match="rebuild the bundle with `pi-dev-bundle`"):
+        read_bundle(output)
+
+
+@pytest.mark.parametrize("text", ["not json", "[]", "{}"])
+def test_read_bundle_refuses_a_malformed_manifest(toolchain: Toolchain, tmp_path: Path, text: str) -> None:
+    """A malformed manifest still fails closed through model validation."""
+    output = built(toolchain, tmp_path)
+    (output / "manifest.json").write_text(text)
+    with pytest.raises(ValueError, match="validation error"):
+        read_bundle(output)
 
 
 def test_verify_bundle_checks_checkout_shas(toolchain: Toolchain, tmp_path: Path) -> None:
