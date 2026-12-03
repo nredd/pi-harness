@@ -99,6 +99,7 @@ MANIFEST_MAX_BYTES = 1024 * 1024
 DEV_ARCHIVE_COMPRESSED_LIMIT = 64 * 1024 * 1024
 DEV_ARCHIVE_DECODED_LIMIT = 256 * 1024 * 1024
 DEV_ARCHIVE_MEMBER_LIMIT = 100_000
+AGENT_DIR_SPELLING_MESSAGE = "agent directory spelling is ambiguous"
 PACKAGE_SOURCE_SCHEME = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
     re.IGNORECASE,
@@ -588,9 +589,8 @@ def _select_owned_packages(
             or not match.group(1).startswith(OWNED_NPM_SCOPE)
             or EXACT_VERSION.fullmatch(match.group(2)) is None
         ):
-            raise _Finding(
-                f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
-            )
+            shown = f" {_label(source_identity(source))}" if PACKAGE_SOURCE_SCHEME.match(source) else ""
+            raise _Finding(f"owned package{shown} is not pinned to an exact snapshot version")
         pins.append(_OwnedPin(match.group(1), match.group(2)))
     return pins, dev_count
 
@@ -1062,12 +1062,12 @@ def check_tier_runtime(
                 manifest = _read_package_manifest(npm_root(agent_dir) / SUBAGENTS_PACKAGE / "package.json")
                 _require(manifest.get("name") == SUBAGENTS_PACKAGE, "subagents package name does not match")
             elif not PACKAGE_SOURCE_SCHEME.match(source):
+                normalized = normalize_local_source(source)
+                if normalized is None:
+                    continue
                 try:
-                    path = Path(source).expanduser()
-                    if not path.is_absolute():
-                        path = agent_dir / path
-                    manifest = _read_package_manifest(path / "package.json")
-                except (_Finding, RuntimeError, ValueError, OSError):
+                    manifest = _read_package_manifest(agent_dir / normalized / "package.json")
+                except (_Finding, OSError):
                     continue
                 if manifest.get("name") != SUBAGENTS_PACKAGE:
                     continue
@@ -1352,6 +1352,27 @@ def _default_agent_dir(env: Mapping[str, str]) -> Path:
     return enterprise_local.default_agent_dir(env)
 
 
+def _agent_dir(explicit: str | None, env: Mapping[str, str]) -> Path | None:
+    """Resolve the agent directory, rejecting spellings Pi would resolve differently.
+
+    An explicit `--agent-dir` or `PI_CODING_AGENT_DIR` must pass `normalize_local_source` before
+    any filesystem access, because Pi collapses `..` lexically while `Path.resolve` follows
+    symlinks first. The `~/.pi/agent` default is built from the home directory, not user spelling.
+
+    Parameters:
+        explicit (str | None): `--agent-dir` value as written, or `None`.
+        env (Mapping[str, str]): process environment.
+
+    Returns:
+        Path | None: resolved agent directory, or `None` for an ambiguous spelling.
+    """
+    configured = explicit if explicit is not None else env.get("PI_CODING_AGENT_DIR")
+    if not configured:
+        return _default_agent_dir(env)
+    normalized = normalize_local_source(configured)
+    return None if normalized is None else Path(normalized).resolve()
+
+
 def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None) -> int:
     """Run the `pi-doctor` CLI.
 
@@ -1367,7 +1388,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         description="Run read-only Pi harness health checks.",
     )
     parser.add_argument(
-        "--agent-dir", type=Path, help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
+        "--agent-dir", help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
     )
     source = parser.add_mutually_exclusive_group()
     source.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
@@ -1390,7 +1411,10 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     args = parser.parse_args(argv)
 
     values = os.environ if env is None else env
-    agent_dir = args.agent_dir.resolve() if args.agent_dir is not None else _default_agent_dir(values)
+    agent_dir = _agent_dir(args.agent_dir, values)
+    if agent_dir is None:
+        sys.stderr.write(f"pi-doctor: {AGENT_DIR_SPELLING_MESSAGE}\n")
+        return 1
     try:
         results = run_doctor(
             agent_dir,

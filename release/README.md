@@ -183,7 +183,7 @@ world-readable files fail closed.
   SHA-512-checked bundle tarball. Package JSON must be UTF-8 and rejects nonstandard constants and
   duplicate keys. Invalid archives and metadata produce an `owned-integrity` failure without suppressing
   other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
-  64 MiB, decoded input at 256 MiB, and archive members at 100,000. Dev paths are unattested and
+  64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
   return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
   the same user, and every member read goes through one held root descriptor with no-follow semantics.
   The root directory itself is validated by path; a swap of the root (or an ancestor) between validation
@@ -191,10 +191,15 @@ world-readable files fail closed.
   self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
   exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
   always rejects local owned paths, and combining `--pin` with `--dev-bundle` is a usage error (exit 2).
-  Local bundle paths must be spelled unambiguously (`pi_release.local_source.normalize_local_source`):
-  no `..` or inner `.` components, no empty components, no leading or trailing whitespace, and no
-  `~user`; a bare `~` or `~/` expands as in Pi. Pi collapses `..` lexically and trims whitespace while
-  the doctor reads the filesystem, so an ambiguous spelling `fail`s rather than risk validating another tree.
+  Local sources (bundle paths, `tier-runtime` candidates and an explicit agent directory) are checked
+  against a conservative allowlist before any filesystem access
+  (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or an agent-relative path
+  with at most one leading `./`, every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
+  U+FEFF and NBSP, no control or non-ASCII characters, backslash, `:`, `%`, `$` or `~`), and no `.`, `..`
+  or empty component or trailing slash. Pi trims with JavaScript `trim()` and collapses `..` lexically
+  while the doctor reads the filesystem, so anything else fails closed: an ambiguous bundle source `fail`s
+  with a fixed reason that never echoes the path, an ambiguous `tier-runtime` candidate is ignored, and an
+  ambiguous `--agent-dir` or `PI_CODING_AGENT_DIR` exits 1 with a fixed message.
   Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
@@ -202,7 +207,7 @@ world-readable files fail closed.
   reference a tier, the selected npm or local subagents package manifest must be strict UTF-8 JSON
   and resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
   release line at revision 10 or later. Relative local paths resolve against the agent directory,
-  including names containing colons. Agent frontmatter alone does not trigger `tier-runtime`, and
+  and must satisfy the allowlist above. Agent frontmatter alone does not trigger `tier-runtime`, and
   malformed `modelTiers` are reported by `model-tiers` independently. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings

@@ -209,13 +209,14 @@ def test_tier_runtime_overlay_and_local_package(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("source", ["dev/subagents", "./dev/subagents", "../outside", "absolute"])
 def test_tier_runtime_relative_and_absolute_paths(tmp_path: Path, source: str) -> None:
-    """Bare and explicit relative paths and absolute local package paths resolve."""
+    """Bare, `./` and absolute local paths resolve; `..` escapes are ambiguous and ignored."""
     agent = tmp_path / "agent"
     package = tmp_path / "outside" if source == "../outside" else agent / "dev/subagents"
     write_json(package / "package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"})
     write_json(agent / "settings.json", {"packages": [str(package) if source == "absolute" else source]})
     write_json(agent / "subagents.json", {"agentModels": {"worker": "@fast"}})
-    assert _statuses(run_doctor(agent))["tier-runtime"] == "pass"
+    expected = "fail" if source == "../outside" else "pass"
+    assert _statuses(run_doctor(agent))["tier-runtime"] == expected
 
 
 def test_tier_runtime_skips_unexpandable_path_and_checks_next_package(tmp_path: Path) -> None:
@@ -250,13 +251,13 @@ def test_tier_runtime_ignores_malformed_model_tiers(tmp_path: Path) -> None:
 
 
 def test_tier_runtime_colon_local_path_and_git_scheme(tmp_path: Path) -> None:
-    """Colon-bearing local paths resolve while git package sources are not local."""
+    """Colon-bearing paths are off the allowlist and git package sources are not local."""
     write_json(
         tmp_path / "dev:subagents/package.json", {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
     )
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
     write_json(tmp_path / "settings.json", {"packages": ["dev:subagents"]})
-    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
     write_json(
         tmp_path / "git:github.com/x/y/package.json",
         {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"},
@@ -1531,43 +1532,94 @@ def test_dev_bundle_plain_spellings_pass(tmp_path: Path, spelling: str) -> None:
     assert row.status == "warn"
 
 
-def test_dev_bundle_home_tilde_expands_like_pi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A leading `~/` expands against the home directory, as Pi does."""
-    _make_dev_bundle(tmp_path / "bundle")
-    monkeypatch.setenv("HOME", str(tmp_path))
-    source = "~/bundle/node_modules/@nredd/pi-preset"
-    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "warn"
-
-
-def test_normalize_local_source_unknown_home(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A home directory that cannot be determined rejects `~` instead of raising."""
-
-    def no_home() -> Path:
-        """Simulate an unresolvable home directory."""
-        raise RuntimeError("no home")
-
-    monkeypatch.setattr(Path, "home", no_home)
-    assert normalize_local_source("~/x") is None
-
-
 @pytest.mark.parametrize(
     ("source", "expected"),
     [
         ("", None),
-        ("~", "/home/u"),
-        ("~/x", "/home/u/x"),
+        ("~", None),
+        ("~/x", None),
         ("~u/x", None),
         ("./", "."),
+        (".", None),
         ("./a/b", "a/b"),
+        ("././a", None),
         ("a/../b", None),
+        ("a/./b", None),
         ("/a/b", "/a/b"),
+        ("/a//b", None),
         ("/", None),
         ("a/", None),
+        ("a/b", "a/b"),
+        ("/@nredd/pi-x_1.0+b", "/@nredd/pi-x_1.0+b"),
+        ("\ufeffa/b", None),
+        ("a/b\ufeff", None),
+        ("\u00a0a", None),
+        ("a/b\u00a0", None),
+        ("a\tb", None),
+        ("a\nb", None),
+        ("a/b\n", None),
+        ("a/b\x00", None),
+        ("a\\b", None),
+        ("a%b", None),
+        ("a$b", None),
+        ("a:b", None),
+        ("a b", None),
+        ("/\u0430/b", None),
+        ("a/\uff0e\uff0e/b", None),
+        ("/caf\u00e9", None),
     ],
 )
 def test_normalize_local_source(source: str, expected: str | None) -> None:
-    """The shared spelling rule accepts plain paths and rejects ambiguous ones."""
-    assert normalize_local_source(source, Path("/home/u")) == expected
+    """The allowlist accepts plain ASCII paths and rejects every exotic spelling."""
+    assert normalize_local_source(source) == expected
+
+
+@pytest.mark.parametrize("prefix", ["\ufeff", "\u00a0", "\t", "\n"])
+def test_dev_bundle_unicode_and_control_whitespace_fail(tmp_path: Path, prefix: str) -> None:
+    """Whitespace Pi's `trim()` strips but Python keeps never validates a bundle."""
+    package = _make_dev_bundle(tmp_path / "bundle")
+    for source in (prefix + str(package), str(package) + prefix):
+        row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
+        assert row.status == "fail"
+
+
+def test_rejected_local_source_never_echoes_the_path(tmp_path: Path) -> None:
+    """A private path prefix in a rejected local source stays out of the failure text."""
+    for source in ("/private-canary/bundle/node_modules/@nredd/pi-preset/.", "/private-canary/@nredd/pi x"):
+        row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
+        assert row.status == "fail"
+        assert "private-canary" not in row.reason
+        row = check_owned_integrity(tmp_path, {"packages": [source]}, None)
+        assert row.status == "fail"
+        assert "private-canary" not in row.reason
+
+
+def test_tier_runtime_ignores_ambiguous_local_candidates(tmp_path: Path) -> None:
+    """`jump/../dev` resolves to a different tree for Pi than the filesystem, so it is no candidate."""
+    sub = {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
+    write_json(tmp_path / "dev" / "package.json", {"name": "@nredd/pi-subagents", "version": "0.1.0"})
+    write_json(tmp_path / "real" / "deep" / "dev" / "package.json", sub)
+    (tmp_path / "jump").symlink_to(tmp_path / "real" / "deep")
+    write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
+    write_json(tmp_path / "settings.json", {"packages": ["jump/../dev"]})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "fail"
+    write_json(tmp_path / "settings.json", {"packages": ["real/deep/dev"]})
+    assert _statuses(run_doctor(tmp_path))["tier-runtime"] == "pass"
+
+
+def test_ambiguous_agent_dir_fails_before_filesystem_access(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """`link/../agent` would resolve differently for Pi (lexical) and the doctor (symlink first)."""
+    write_json(tmp_path / "agent" / "settings.json", {})
+    write_json(tmp_path / "real" / "deep" / "agent" / "settings.json", {})
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "deep")
+    spelled = f"{tmp_path}/link/../agent"
+    assert main(["--agent-dir", spelled]) == 1
+    assert "ambiguous" in capsys.readouterr().err
+    assert main([], {"PI_CODING_AGENT_DIR": spelled}) == 1
+    assert "ambiguous" in capsys.readouterr().err
+    assert main(["--agent-dir", f"{tmp_path}/agent"], {}) == 0
 
 
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:

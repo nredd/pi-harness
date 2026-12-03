@@ -1,52 +1,49 @@
-"""Single spelling rule for local package sources shared by every doctor row.
+"""Single allowlist spelling rule for local package sources and agent directories.
 
-Pi resolves a configured local source with `resolvePathFromBase`: it trims the string, expands a
-bare `~` or a leading `~/` against the home directory (`~user` stays literal), then collapses `..`
-*lexically* before touching the filesystem. A checker that resolves through the filesystem (symlink
-first) or preserves whitespace can therefore validate a different tree than Pi loads. Instead of
-re-implementing Pi's resolution, reject every spelling where the two could disagree.
+Pi resolves a configured local source with `resolvePathFromBase`: it trims the string with
+JavaScript `trim()` (which strips Unicode spaces such as U+FEFF and NBSP that Python's `strip()`
+keeps), expands `~`, then collapses `..` *lexically* before touching the filesystem. A checker that
+resolves through the filesystem (symlink first) can therefore validate a different tree than Pi
+loads. Blacklisting bad characters has repeatedly missed cases, so this module is a conservative
+ALLOWLIST and fails closed:
+
+- the source is an absolute POSIX path (`/a/b`) or an agent-relative path (`a/b`, or `./a/b`
+  with exactly one leading `./`);
+- every component matches `[A-Za-z0-9._@+-]+` (ASCII only: no whitespace of any kind, control
+  characters, NUL, non-ASCII, backslash, `%`, `$`, `:` or `~`);
+- no `.` or `..` component (apart from the single leading `./`), no empty component (`//`) and no
+  trailing slash.
+
+`~` is not supported at all, since Pi expands it against its own home resolution. Anything else
+returns `None`.
 """
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
+import re
+
+_COMPONENT = re.compile(r"[A-Za-z0-9._@+-]+")
 
 
-def normalize_local_source(source: str, home: Path | None = None) -> str | None:
-    """Return an unambiguous local package source spelling, or `None` when it is ambiguous.
-
-    Accepted: absolute paths and agent-relative paths made of plain components, one optional
-    leading `./`, and a bare `~` or leading `~/` (expanded against `home`, the same way Pi does).
-    Rejected (`None`): leading or trailing whitespace, `~user` and any other `~` prefix, any `..`
-    or inner `.` component, and empty inner components (`//`, trailing `/`),
-    or a `~` whose home directory cannot be determined.
+def normalize_local_source(source: str) -> str | None:
+    """Return an unambiguous local path spelling, or `None` when it is not on the allowlist.
 
     Parameters:
-        source (str): configured package source, exactly as written in `settings.json`.
-        home (Path | None): home directory for `~`; defaults to the current user's home.
+        source (str): configured package source or agent directory, exactly as written.
 
     Returns:
-        str | None: normalized absolute or agent-relative path, or `None` for an ambiguous spelling.
+        str | None: the absolute path, or the agent-relative path without a leading `./`;
+            `.` for a bare `./`; `None` for anything off the allowlist.
     """
-    if not source or source != source.strip():
-        return None
-    if source == "~" or source.startswith("~/"):
-        try:
-            base = (home if home is not None else Path.home()).as_posix()
-        except (RuntimeError, OSError):
-            return None
-        source = base if source == "~" else f"{base.rstrip('/')}/{source[2:]}"
-    elif source.startswith("~"):
-        return None
     absolute = source.startswith("/")
     parts = source.split("/")
     if absolute:
         parts = parts[1:]
     elif parts[0] == ".":
         parts = parts[1:]
-        if parts in ([], [""]):
+        if parts == [""]:
             return "."
-    if not parts or any(part in {"", ".", ".."} for part in parts):
+    if not parts or any(part in {".", ".."} or _COMPONENT.fullmatch(part) is None for part in parts):
         return None
     joined = "/".join(parts)
-    return str(PurePosixPath("/", joined)) if absolute else joined
+    return f"/{joined}" if absolute else joined
