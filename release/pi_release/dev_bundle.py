@@ -315,7 +315,7 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
     manifest = read_regular_bytes(root / "manifest.json")
     try:
         records = json.loads(manifest).get("packages")
-    except (ValueError, AttributeError):
+    except (ValueError, AttributeError, RecursionError):
         records = None  # malformed: let the model validation below report it
     if isinstance(records, dict) and any(
         isinstance(record, dict) and not {"version", "sha256"} <= record.keys() for record in records.values()

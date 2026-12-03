@@ -557,13 +557,14 @@ def test_read_bundle_refuses_a_manifest_without_version_and_sha256(
         read_bundle(output)
 
 
-@pytest.mark.parametrize("text", ["not json", "[]", "{}"])
+@pytest.mark.parametrize("text", ["not json", "[]", "{}", "[" * 100000, '{"a":' * 100000])
 def test_read_bundle_refuses_a_malformed_manifest(toolchain: Toolchain, tmp_path: Path, text: str) -> None:
     """A malformed manifest still fails closed through model validation."""
     output = built(toolchain, tmp_path)
     (output / "manifest.json").write_text(text)
     with pytest.raises(ValueError, match="validation error"):
         read_bundle(output)
+    assert main(["verify", str(output)]) == 1
 
 
 def test_verify_bundle_checks_checkout_shas(toolchain: Toolchain, tmp_path: Path) -> None:
