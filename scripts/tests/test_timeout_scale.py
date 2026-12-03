@@ -49,9 +49,9 @@ def test_invalid_scale_never_launches_native_tool(
     run.assert_not_called()
 
 
-@pytest.mark.parametrize(("scale", "expected"), [(None, 300), ("3", 900)])
+@pytest.mark.parametrize(("scale", "expected", "build"), [(None, 300, 900), ("3", 900, 2700)])
 def test_npm_deadlines(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scale: str | None, expected: int
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, scale: str | None, expected: int, build: int
 ) -> None:
     """Pass the multiplier through preview, build, pack, install and registry calls."""
     if scale is None:
@@ -95,9 +95,46 @@ def test_npm_deadlines(
         pc.published_sampler_dist(sandbox, tmp_path)
     assert [(call.args[0][1], call.kwargs["timeout"]) for call in run.call_args_list] == [
         ("pack", expected),
-        ("run", expected),
+        ("run", build),
         ("pack", expected),
         ("install", expected),
         ("install", expected),
         ("view", expected),
     ]
+
+
+def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Fail before packing and retain bounded partial output from a timed-out build."""
+    monkeypatch.setenv("PI_TIMEOUT_SCALE", "2")
+    npm = tmp_path / "npm"
+    sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
+    preview = json.dumps(
+        [
+            {
+                "filename": "x.tgz",
+                "integrity": "sha512-" + "A" * 86 + "==",
+                "shasum": "0" * 40,
+                "files": [{"path": "package.json"}],
+            }
+        ]
+    )
+    run = Mock(
+        side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=preview),
+            subprocess.TimeoutExpired(
+                str(npm),
+                1800,
+                output=b"old output" + b"x" * 2000 + b"building helper",
+                stderr=b"Swift stalled",
+            ),
+        ]
+    )
+    monkeypatch.setattr(subprocess, "run", run)
+
+    with pytest.raises(pc.ContractError, match=r"npm run build` timed out after 1800\.0s") as error:
+        pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
+    message = str(error.value)
+    assert "old output" not in message
+    assert "building helper" in message
+    assert "stderr: Swift stalled" in message
+    assert run.call_count == 2

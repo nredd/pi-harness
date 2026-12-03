@@ -114,6 +114,7 @@ PI_TIMEOUT_S = 120
 # Linux procfs root, a seam so tests can read a fake `PID/comm` on any host.
 PROC_ROOT = Path("/proc")
 NPM_TIMEOUT_S = 300
+COMPUTER_USE_BUILD_TIMEOUT_S = 900
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -1968,7 +1969,13 @@ def run(
                 stdin=subprocess.DEVNULL,
             )
     except subprocess.TimeoutExpired as e:
-        raise ContractError(f"`{' '.join(argv[:3])}` timed out after {timeout}s") from e
+        stdout, stderr = (
+            (part.decode(errors="replace") if isinstance(part, bytes) else part or "")[-2000:]
+            for part in (e.stdout, e.stderr)
+        )
+        raise ContractError(
+            f"`{' '.join(argv[:3])}` timed out after {timeout}s\nstdout: {stdout}\nstderr: {stderr}"
+        ) from e
     if check and done.returncode != 0:
         raise ContractError(
             f"`{' '.join(argv[:3])}` exited {done.returncode}\n"
@@ -2217,7 +2224,9 @@ def pack(
         [sandbox.tools.npm, "run", "build", "--if-present"],
         env=sandbox.env(),
         cwd=package_dir,
-        timeout=timeout,
+        timeout=scaled_timeout(COMPUTER_USE_BUILD_TIMEOUT_S)
+        if contract.directory == "computer-use"
+        else timeout,
     )
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],

@@ -66,8 +66,10 @@ make help                    # every target
 ```
 
 - `make check` never rewrites files and never modifies `forks/`
-- `PI_TIMEOUT_SCALE` scales the 300s package-contract npm and native lint subprocess deadlines. It defaults
-  to `1`, requires a finite number `>= 1`, and caps values at `10`; e.g. `PI_TIMEOUT_SCALE=3` gives 900s.
+- `PI_TIMEOUT_SCALE` scales package-contract npm and native lint subprocess deadlines. The default
+  deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
+  compilation. The multiplier defaults to `1`, requires a finite number `>= 1`, and caps at `10`; e.g.
+  `PI_TIMEOUT_SCALE=3` gives the `computer-use` build 2700s. A timed-out build fails with its captured log tails.
 - `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;
   folding edits source fragments only, never publishes or releases. Edits to enrolled packages'
