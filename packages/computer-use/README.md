@@ -352,8 +352,9 @@ prose below is retained verbatim, not a claim that the retired website or sync c
 ## Changelog fragments
 
 Add new changes as `changes/<issue>.<category>.md` fragments rather than editing `[Unreleased]`.
-The [fragment format](../subagents/README.md#changelog-fragments) and
-[folding procedure](../../docs/releases.md#changelog-fragments) are shared across packages.
+The [fragment format](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments)
+and [folding procedure](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments)
+are shared across packages.
 `[Unreleased]` was empty when this package was enrolled.
 
 ## Checks and release

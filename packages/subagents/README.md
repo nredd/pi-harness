@@ -2492,15 +2492,15 @@ From the repository root, `make check-changelog-fragments` validates without wri
 under `make check-scripts` / `make check`. `make fold-changelog` explicitly inserts fragments
 into `[Unreleased]`, then removes only consumed files. It does not choose a version, create a
 release heading, publish, tag or run automatically during publication. Review and commit the
-fold separately before a release. See the root [release contract](../../docs/releases.md#changelog-fragments).
+fold separately before a release. See the [release contract](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments).
 
 The initial migration moves 49 exact historical bullets. Eighteen bullets remain in
 `[Unreleased]`: the repeated issue/category groups `330.fixed` (five), `436.fixed` (two),
 `548.fixed` (two), `264.fixed` (two), six unattributed bullets and the PR-only `#196` bullet.
 The nonbullet `#900` breaking warning also remains verbatim. No historical issue IDs were
 invented, and released sections are untouched. Session-kit, dev-tools, todo, plan-mode,
-resource-sampler, preset and subscription-router now use the same fragment contract; their READMEs
-record retained legacy entries. Computer-use remains outside this migration.
+resource-sampler, preset, subscription-router and computer-use now use the same fragment contract;
+their READMEs record retained legacy entries.
 
 ### Contributing
 
