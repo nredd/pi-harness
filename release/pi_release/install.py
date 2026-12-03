@@ -3378,6 +3378,19 @@ def checked_version(layout: Layout, kept_core: Path | None) -> str:
     raise failure from failure.__cause__
 
 
+def refuse_foreign_journal(layout: Layout) -> None:
+    """Refuse a pending journal of the other platform namespace, without reading it.
+
+    Parameters:
+        layout (Layout): installer paths of this run's namespace.
+
+    Raises:
+        UnsupportedError: the other namespace has a pending journal.
+    """
+    if layout.foreign_journal.exists(follow_symlinks=False):
+        raise UnsupportedError(FOREIGN_JOURNAL.format(journal=layout.foreign_journal))
+
+
 @contextmanager
 def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[AnchoredStore]:
     """Hold the installer lock, creating the installer root if needed.
@@ -3431,8 +3444,7 @@ def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise InstallError(f"Another installer holds '{path}'") from error
-            if layout.foreign_journal.exists(follow_symlinks=False):
-                raise UnsupportedError(FOREIGN_JOURNAL.format(journal=layout.foreign_journal))
+            refuse_foreign_journal(layout)
             yield held
             try:
                 held.check()
@@ -3535,6 +3547,10 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     # On a platform a full install refuses, hold the shared lock for the WHOLE run: `locked` refuses a
     # pending full-install journal before any tool, network or `pi` check, and none can start meanwhile.
     with locked(layout) if unsupported_platform else nullcontext() as held:
+        if held is None:
+            # Unlocked supported runs, `--plan` included, never preview a tree the other namespace
+            # half-switched; `locked` repeats this check before any transaction.
+            refuse_foreign_journal(layout)
         if layout.journal.exists(follow_symlinks=False):
             if opts.plan_only:
                 report_pending(layout, restoring=False)
@@ -3739,7 +3755,12 @@ def parse(argv: list[str] | None) -> Options:
     parser.add_argument(
         "--yes", action="store_true", help="agree to overwrite existing state (backed up first)"
     )
-    parser.add_argument("--plan", action="store_true", help="verify and print the plan, change nothing")
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="verify and print the plan, change no installed state (an unsupported-platform "
+        "`--packages-only` run still takes the installer lock, creating its directory and `lock` file)",
+    )
     parser.add_argument("--bin-dir", type=Path, help="directory for the `pi` link (default `~/.local/bin`)")
     parser.add_argument(
         "--packages-only",
