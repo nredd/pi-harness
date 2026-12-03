@@ -1032,17 +1032,14 @@ exit 1
 			lines: [assistantLine({ ms: at("2026-10-01"), provider: "p", model: "m", input: 10 })],
 		});
 		const nodeBinary = join(root, "fixture-node");
-		const nodeAlias = join(root, "node");
 		writeFileSync(nodeBinary, "node", { mode: 0o755 });
-		symlinkSync(nodeBinary, nodeAlias);
 		expect(
 			installSchedule({
 				home: root,
 				source,
 				platform: "linux",
 				uid: 1,
-				nodeExecutable: nodeBinary,
-				nodeCandidates: [nodeAlias],
+				nodeOverride: nodeBinary,
 				run: () => true,
 			}),
 		).toBe(true);
