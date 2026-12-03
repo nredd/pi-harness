@@ -96,10 +96,17 @@ def test_config_paths(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("key", ["PI_CONFIG_DIR", "OMP_CONFIG_DIR"])
 @pytest.mark.parametrize("absolute", [False, True])
-def test_config_root_joins_lexically(
+def test_cfg_root_joins_lexically(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, absolute: bool
 ) -> None:
-    """The engine collapses `link/..` before looking up either config candidate."""
+    """The engine collapses `link/..` before looking up either config candidate.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        monkeypatch (pytest.MonkeyPatch): environment isolation fixture.
+        key (str): config directory override name.
+        absolute (bool): whether the override is absolute.
+    """
     monkeypatch.chdir(tmp_path)
     write_json(tmp_path / "settings.json", {"packages": PACKAGES})
     (tmp_path / "real" / "deep").mkdir(parents=True)
@@ -118,6 +125,22 @@ def test_config_root_joins_lexically(
     literal = f"{root}/agent/deferred-tools.json"
     assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": literal}) == "pass"
     assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": f"{literal}/"}) == "fail"
+
+
+def test_agent_dir_joins_lexically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent directory join collapses dot segments before following links.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        monkeypatch (pytest.MonkeyPatch): working directory fixture.
+    """
+    monkeypatch.chdir(tmp_path)
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "deep", target_is_directory=True)
+    write_json(tmp_path / "real" / "cfg" / "deferred-tools.json", valid())
+    write_json(tmp_path / "cfg" / "deferred-tools.json", valid() | {"alwaysActive": []})
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": "link/../cfg"}) == "fail"
 
 
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])

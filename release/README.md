@@ -255,8 +255,8 @@ world-readable files fail closed.
   it checks the active deferred-tools config for session promotion, all five memory pins and no
   matching blocks. File overrides are used as written. For `PI_CONFIG_DIR` and `OMP_CONFIG_DIR`,
   it joins paths lexically like the engine before looking for the nested config, then the flat
-  config. It does not fall back if the nested entry exists but cannot be read. Without an override
-  it reads the agent directory. Its skip remains legal under `--strict`.
+  config. It does not fall back if the nested entry exists but cannot be read. The
+  `PI_CODING_AGENT_DIR` join is also lexical. Without an override it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit `--overlay` that is absent or invalid always
   fails. Doctor rows report filesystem failures with fixed reasons in text and JSON, without
   echoing input paths or raw exception text. `pi-stack` diagnostics and `pi-doctor` stack-pin

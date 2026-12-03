@@ -1139,7 +1139,9 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
         elif configured.startswith("file://"):
             # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
             configured = unquote(urlparse(configured).path)
-        return Path(configured) / "deferred-tools.json"
+        # Match Node's lexical path.join rather than resolving `..` through symlinks.
+        configured = "/" + configured.lstrip("/") if configured.startswith("/") else configured
+        return Path(os.path.normpath(f"{configured}/deferred-tools.json"))
     return agent_dir / "deferred-tools.json"
 
 

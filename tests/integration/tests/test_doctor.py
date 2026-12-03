@@ -2279,7 +2279,16 @@ def test_doctor_filesystem_failures_withhold_paths(
     row: str,
     reason: str,
 ) -> None:
-    """Missing and unreadable fixture inputs fail in both formats without echoing any path."""
+    """Missing and unreadable fixture inputs fail in both formats without echoing any path.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        capsys (pytest.CaptureFixture[str]): captured output.
+        mode (list[str]): output format arguments.
+        unreadable (bool): whether to create an unreadable input.
+        row (str): input fixture selector.
+        reason (str): expected failure reason.
+    """
     if unreadable and os.geteuid() == 0:
         pytest.skip("root can read mode-zero files")
     root = tmp_path / "local-path-canary"
