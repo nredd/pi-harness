@@ -256,11 +256,11 @@ world-readable files fail closed.
   matching blocks. File overrides are used as written. For `PI_CONFIG_DIR` and `OMP_CONFIG_DIR`,
   it joins paths lexically like the engine before looking for the nested config, then the flat
   config. It does not fall back if the nested entry exists but cannot be read. The
-  `PI_CODING_AGENT_DIR` join is also lexical, and nonlocal file URLs fail closed. Without an
+  `PI_CODING_AGENT_DIR` join is also lexical, and nonlocal or malformed file URLs fail closed. Without an
   override it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit `--overlay` that is absent or invalid always
-  fails. Doctor rows report filesystem failures with fixed reasons in text and JSON, without
-  echoing input paths or raw exception text. `pi-stack` diagnostics and `pi-doctor` stack-pin
+  fails. Doctor maps filesystem and file-URL failures to `filesystem or URL unavailable` in text
+  and JSON, without echoing input paths or raw exception text. `pi-stack` diagnostics and `pi-doctor` stack-pin
   failures never echo fetched snapshot, pin or stdin content. Unexpected errors print one fixed
   message and exit `1`. Doctor results do list unknown settings keys, model tier, router profile
   and package names taken from the local configuration being checked.

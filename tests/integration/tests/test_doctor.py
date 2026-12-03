@@ -61,17 +61,39 @@ def test_model_tiers_reports_inaccessible_agents_directory(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Report a failed directory probe without propagating its path."""
-    original = Path.is_dir
+    (tmp_path / "agents").mkdir()
+    original = os.scandir
 
-    def is_dir(path: Path) -> bool:
+    def scandir(path: Any) -> Any:
         if path == tmp_path / "agents":
             raise PermissionError("private path")
         return original(path)
 
-    monkeypatch.setattr(Path, "is_dir", is_dir)
+    monkeypatch.setattr(os, "scandir", scandir)
     row = check_model_tiers(tmp_path, {})
     assert row.status == "fail"
-    assert row.reason == "cannot inspect agents directory"
+    assert row.reason == "filesystem or URL unavailable"
+
+
+def test_agent_directory_probe_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed lstat or dangling link is reported, while a plain file is ignored."""
+    agents = tmp_path / "agents"
+    agents.write_text("not a directory", encoding="utf-8")
+    assert check_model_tiers(tmp_path, {}).status == "skip"
+    agents.unlink()
+    agents.symlink_to(tmp_path / "missing")
+    row = check_model_tiers(tmp_path, {})
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    original = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        if path == agents:
+            raise PermissionError("private path")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    row = check_model_tiers(tmp_path, {})
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
 
 
 def test_stack_shape_snapshot_contract(tmp_path: Path) -> None:
@@ -659,7 +681,7 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     (agents_dir / "broken.md").write_bytes(b"\xff\xfe")
     broken_res = check_model_tiers(tmp_path, settings)
     assert broken_res.status == "fail"
-    assert "cannot read agent file" in broken_res.reason
+    assert broken_res.reason == "filesystem or URL unavailable"
     (agents_dir / "broken.md").unlink()
     (agents_dir / "bom.md").unlink()
 
@@ -2279,12 +2301,12 @@ def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
 @pytest.mark.parametrize(
     ("row", "reason"),
     [
-        ("settings", "cannot read settings.json"),
-        ("settings-keys", "cannot read settings schema"),
-        ("stack-pin", "cannot load pinned stack"),
-        ("cache", "pinned stack cache missing or rejected; run `pi-stack sync`"),
-        ("dev-stack", "cannot load dev stack"),
-        ("memory-pins", "cannot read deferred-tools.json"),
+        ("settings", "filesystem or URL unavailable"),
+        ("settings-keys", "filesystem or URL unavailable"),
+        ("stack-pin", "filesystem or URL unavailable"),
+        ("cache", "filesystem or URL unavailable"),
+        ("dev-stack", "filesystem or URL unavailable"),
+        ("memory-pins", "filesystem or URL unavailable"),
     ],
 )
 def test_doctor_filesystem_failures_withhold_paths(
@@ -2328,8 +2350,6 @@ def test_doctor_filesystem_failures_withhold_paths(
         env["PI_STACK_CACHE"] = str(root)
         target = root / f"{pin.snapshot_sha256}.json"
         row = "stack-pin"
-        if unreadable:
-            reason = "cannot load pinned stack"
     elif row == "dev-stack":
         args += ["--stack", str(target)]
     else:
@@ -2374,7 +2394,7 @@ def test_inaccessible_subagents_produces_row(
         captured = capsys.readouterr()
         assert captured.err == ""
         assert "local-path-canary" not in captured.out
-        assert "cannot inspect subagents.json" in captured.out
+        assert "filesystem or URL unavailable" in captured.out
     finally:
         private.chmod(0o700)
 
@@ -2400,7 +2420,11 @@ def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
     agent.mkdir()
     (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
     (result,) = run_doctor(agent)
-    assert (result.name, result.status, result.reason) == ("settings", "fail", "cannot read settings.json")
+    assert (result.name, result.status, result.reason) == (
+        "settings",
+        "fail",
+        "filesystem or URL unavailable",
+    )
 
 
 def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
@@ -2409,7 +2433,7 @@ def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
     (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
     result = check_model_tiers(tmp_path, {})
     assert result.status == "fail"
-    assert result.reason == "cannot read agent file"
+    assert result.reason == "filesystem or URL unavailable"
 
 
 DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json"

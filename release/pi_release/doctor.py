@@ -115,6 +115,15 @@ class _Finding(Exception):
     """Internal fail-closed check failure converted into a `CheckResult`."""
 
 
+def _path_failure() -> _Finding:
+    """Map filesystem and file-URL failures to one path-free diagnostic.
+
+    Returns:
+        _Finding: fixed diagnostic without local path or exception details.
+    """
+    return _Finding("filesystem or URL unavailable")
+
+
 @dataclass(frozen=True)
 class CheckResult:
     """Outcome of one read-only harness doctor check."""
@@ -159,7 +168,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     try:
         parsed = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Finding(f"cannot read {label}") from exc
+        raise _path_failure() from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
     return parsed
 
@@ -223,7 +232,7 @@ def _bundle_path(root: Path, path: Path) -> Path:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
         return resolve_contained(root, path.relative_to(root))
     except (OSError, RuntimeError, ValueError) as exc:
-        raise _Finding("dev bundle path unavailable") from exc
+        raise _path_failure() from exc
 
 
 @contextmanager
@@ -241,7 +250,7 @@ def _bundle_root(root: Path) -> Iterator[int]:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
         fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (OSError, ValueError, RuntimeError) as exc:
-        raise _Finding("dev bundle root unavailable") from exc
+        raise _path_failure() from exc
     try:
         yield fd
     finally:
@@ -283,7 +292,7 @@ def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None)
         finally:
             os.close(fd)
     except (OSError, ValueError) as exc:
-        raise _Finding("dev bundle member unavailable") from exc
+        raise _path_failure() from exc
 
 
 @dataclass(frozen=True)
@@ -893,14 +902,23 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
     requested = {value for value in agent_models.values() if isinstance(value, str) and value.startswith("@")}
     agents_dir = agent_dir / "agents"
     try:
-        agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+        agents_dir.lstat()
+    except FileNotFoundError:
+        return requested
     except OSError as exc:
-        raise _Finding("cannot inspect agents directory") from exc
+        raise _path_failure() from exc
+    try:
+        if not stat.S_ISDIR(agents_dir.stat().st_mode):
+            return requested
+        with os.scandir(agents_dir) as entries:
+            agent_files = sorted(agents_dir / entry.name for entry in entries if entry.name.endswith(".md"))
+    except OSError as exc:
+        raise _path_failure() from exc
     for md_path in agent_files:
         try:
             content = md_path.read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            raise _Finding("cannot read agent file") from exc
+            raise _path_failure() from exc
         normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
         header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
         match = FRONTMATTER_MODEL.search(header)
@@ -979,7 +997,7 @@ def _has_subagents(agent_dir: Path) -> bool:
     except (FileNotFoundError, NotADirectoryError):
         return False
     except OSError as exc:
-        raise _Finding("cannot inspect subagents.json") from exc
+        raise _path_failure() from exc
 
 
 def _effective_subagents(
@@ -1096,7 +1114,7 @@ def _read_package_manifest(path: Path) -> dict[str, Any]:
         _require(isinstance(parsed, dict), "subagents package manifest unavailable")
         return parsed
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Finding("subagents package manifest unavailable") from exc
+        raise _path_failure() from exc
 
 
 def check_tier_runtime(
@@ -1198,11 +1216,11 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
                 or "%2f" in parsed_url.path.lower()
                 or re.search(r"%(?![0-9a-fA-F]{2})", parsed_url.path)
             ):
-                raise _Finding("invalid agent directory file URL")
+                raise _path_failure()
             try:
                 configured = unquote(parsed_url.path, errors="strict")
             except UnicodeDecodeError as exc:
-                raise _Finding("invalid agent directory file URL") from exc
+                raise _path_failure() from exc
         return join_lexical(configured, "deferred-tools.json")
     return agent_dir / "deferred-tools.json"
 
@@ -1260,7 +1278,7 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
     except _Finding as exc:
         return CheckResult(MEMORY_PINS, "fail", str(exc))
     except (OSError, ValueError, RecursionError):
-        return CheckResult(MEMORY_PINS, "fail", "cannot read deferred-tools.json")
+        return CheckResult(MEMORY_PINS, "fail", str(_path_failure()))
     return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
 
 
@@ -1437,20 +1455,16 @@ def run_doctor(
             snapshot = load_cached_snapshot(pin_path, env)
             owned_evidence = snapshot.gates.owned_packages
         except CacheMissError:
-            results.append(
-                CheckResult(
-                    "stack-pin", "fail", "pinned stack cache missing or rejected; run `pi-stack sync`"
-                )
-            )
+            results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
         except (StackCliError, OSError, ValueError):
-            results.append(CheckResult("stack-pin", "fail", "cannot load pinned stack"))
+            results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
 
     managed_stack: Stack | None = None
     if stack_path is not None:
         try:
             managed_stack = read_dev_stack(stack_path)
         except StackCliError:
-            results.append(CheckResult("dev-stack", "fail", "cannot load dev stack"))
+            results.append(CheckResult("dev-stack", "fail", str(_path_failure())))
 
     token = _DEV_PACKAGE_CACHE.set({})
     try:
