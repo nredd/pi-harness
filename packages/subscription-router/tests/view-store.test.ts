@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdir, readdir, readFile, rmdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rmdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
@@ -90,19 +90,6 @@ it("matches the fresh writer fixture without changing usage RPC", async ({ onTes
 	} finally {
 		if (!retired) unregister();
 	}
-});
-
-it("retires only unmarked legacy provider rows on upgrade", async ({ onTestFinished }) => {
-	const root = makeTestTempDir("router-upgrade-", onTestFinished);
-	await mkdir(statePath(root), { recursive: true });
-	const fixtureRows = JSON.parse(await readFile(fixture, "utf8"));
-	const { registeredCollector: _marker, ...legacy } = fixtureRows[0];
-	const rows = [legacy, { ...fixtureRows[0], provider: "custom" }, fixtureRows[0]];
-	await writeFile(join(statePath(root), "view.json"), JSON.stringify(rows));
-	const store = bindViewStore(root, new UsageService(), new ExhaustionTracker());
-	await store.schedule();
-	expect(JSON.parse(await readFile(join(statePath(root), "view.json"), "utf8"))).toEqual(rows.slice(1));
-	expect(await readRouterQuota(root, NOW)).toHaveLength(2);
 });
 
 it("publishes the latest marks and clears them without a usage read", async ({ onTestFinished }) => {

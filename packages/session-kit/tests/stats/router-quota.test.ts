@@ -23,6 +23,18 @@ afterEach(() => vi.restoreAllMocks());
 
 const validView = `[{"provider":"future-provider","marks":[{"window":"daily","until":${NOW + 60_000}}]}]`;
 
+it("filters only unmarked legacy rows on upgrade without a router publisher", async () => {
+	const snapshot = { status: "available", windows: [{ name: "5h", usedPercent: 35 }] };
+	const rows = [
+		{ provider: "antigravity", display: { full: "Legacy" }, snapshot },
+		{ provider: "custom", display: { full: "Custom" }, snapshot },
+		{ provider: "antigravity", registeredCollector: true, display: { full: "Fresh" }, snapshot },
+	];
+	writeFileSync(view, JSON.stringify(rows));
+	expect((await readRouterQuota(dir, NOW)).map(({ label }) => label)).toEqual(["Custom 5h", "Fresh 5h"]);
+	expect(JSON.parse(await fs.readFile(view, "utf8"))).toEqual(rows);
+});
+
 it.each([false, true])("rejects oversized files with a valid first chunk (grew after stat: %s)", async (grew) => {
 	writeFileSync(view, validView + " ".repeat(1024 * 1024));
 	const file = await fs.open(view);
