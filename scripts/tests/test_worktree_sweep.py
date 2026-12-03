@@ -1113,7 +1113,7 @@ def test_handback_checks_real_git_states(
 ) -> None:
     """Compare against the actual commit, independent of dirty index entries."""
     target = wt.path / "tracked"
-    if staged:
+    if state in {"stale index", "staged bytes on disk"}:
         target.write_text("staged\n")
         git(wt.path, "add", "tracked")
     if state == "stale index":
@@ -1121,7 +1121,7 @@ def test_handback_checks_real_git_states(
     if state == "unstaged":
         git(wt.path, "update-index", "--assume-unchanged", "tracked")
         target.write_text("edited\n")
-    if untracked:
+    if state == "ignored":
         (wt.path / "ignored").write_text("ignored\n")
     index_before = (wt.admin / "index").read_bytes()
     target_before = target.read_bytes()
@@ -1150,6 +1150,31 @@ def test_handback_checks_real_git_states(
     }
     assert (wt.admin / "index").read_bytes() == index_before
     assert target.read_bytes() == target_before
+
+
+@pytest.mark.parametrize("kind", ["sibling", "symlink", "symlink directory"])
+def test_handback_rejects_redirected_git_metadata(wt: Worktrees, kind: str) -> None:
+    """Refuse a sibling admin redirect or a symlinked gitfile."""
+    dotgit = wt.path / ".git"
+    if kind == "sibling":
+        sibling = wt.path.with_name("sibling")
+        git(wt.repo, "worktree", "add", "--detach", str(sibling), "HEAD")
+        target = wt.path / "tracked"
+        target.write_text("staged\n")
+        git(wt.path, "add", "tracked")
+        target.write_bytes(git(wt.path, "show", "HEAD:tracked"))
+        dotgit.write_bytes((sibling / ".git").read_bytes())
+    else:
+        copy = wt.path.with_name("gitfile-copy")
+        if kind == "symlink":
+            copy.write_bytes(dotgit.read_bytes())
+        else:
+            copy.mkdir()
+        dotgit.unlink()
+        dotgit.symlink_to(copy)
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 1
+    assert result["handback"] == "incomplete"
 
 
 def test_handback_bypasses_configured_programs(wt: Worktrees) -> None:

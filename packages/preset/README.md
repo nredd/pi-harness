@@ -498,7 +498,8 @@ Limits:
   JSON receipt reports `staged`, `untracked` (including ignored paths) and `tracked` independently:
   `null` means that check passed. Tracked bytes and modes are compared directly with the handed-back
   commit tree, so a stale staged entry does not hide a tracked match and still makes the overall
-  receipt `incomplete`. Gitlinks and failed raw comparisons are not verified. Exit `0` means all
+  receipt `incomplete`. Symlinked `.git` metadata and worktree admin backlinks that point elsewhere
+  are refused. Gitlinks and failed raw comparisons are not verified. Exit `0` means all
   checks passed; exit `1` means `incomplete`. This is not a lock, a cleanup receipt or deletion
   authority. Inspect named paths separately, including ignored and out-of-tree artifacts.
 - The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,

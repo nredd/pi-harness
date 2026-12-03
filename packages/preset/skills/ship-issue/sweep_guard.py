@@ -2149,10 +2149,17 @@ def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
     ):
         raise KeepError("no matching exact registered worktree")
     path = path.absolute()
+    dotgit = path / ".git"
+    if dotgit.is_symlink():
+        raise KeepError("symlinked worktree Git metadata")
     if git(path, "rev-parse", "--show-toplevel") != os.fsencode(path) + b"\n" or git(
         path, "rev-parse", "--path-format=absolute", "--git-common-dir"
     ) != git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"):
         raise KeepError("registered worktree does not bind to this repository")
+    if dotgit.is_file():
+        admin = pointer(dotgit, b"gitdir: ", "gitdir file")
+        if pointer(admin / "gitdir", b"", "worktree backlink") != dotgit:
+            raise KeepError("worktree Git metadata backlink does not match")
     expected = head.encode() + b"\n"
     if git(path, "rev-parse", "--verify", "HEAD^{commit}") != expected:
         raise KeepError("HEAD does not match the handed-back commit")
