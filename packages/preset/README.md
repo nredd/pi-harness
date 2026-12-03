@@ -458,8 +458,9 @@ evidence. The review-state table in `code-review` step 5 is the single source of
 status. `ship-issue` prints each slot’s exact status on its own line, distinguishing a running
 review from a missing handle or rejected report. Paired retries schedule both axes but invalidate
 only valid receipts. A critic failure with a verified axes bundle and unchanged HEAD retries only
-the affected critic. Both axes and the parent critic are required; design-level work also requires
-the parent design critic. Optional worker critics never fill those slots. Corrective rounds can
+the affected critic. `PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
+design critic for design-level work. `WORKER-CORRECTION` requires both axes and the worker critic
+when the worker can spawn one. A worker critic never fills a parent slot. Corrective rounds can
 authorize fixes but never admit. `packages/preset/tests/resources.test.ts` checks that reachable
 slot states match exactly one table row, and tests required-slot gating.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics

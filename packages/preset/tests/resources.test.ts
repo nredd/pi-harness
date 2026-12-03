@@ -6,6 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createCodingTools, createReadOnlyTools, getPackageDir } from "@earendil-works/pi-coding-agent";
 import { modelLeaks, modelValues, TIER_REF } from "@nredd/pi-test-lib/model-guard";
+import { RETIRED_WORKER_RULE, retiredWorkerRules } from "@nredd/pi-test-lib/review-policy";
 import Schema from "typebox/schema";
 import { test } from "vitest";
 import { frontmatterOf, type Json, manifest, pkgRoot, readJson, readText, walk } from "./fixtures/package.ts";
@@ -1908,6 +1909,27 @@ const missingCallerClauses = (ship: string, review: string): string[] =>
 			review.includes("Always invoke the Spec sub-agent.") && !/skip the Spec sub-agent/.test(review),
 		"verified absence supplied": review.includes('explicitly supply "No spec available."'),
 	});
+
+const reviewSkills = ["ship-issue", "shipping-contract", "get-it-merged", "code-review"];
+
+test("shipped review skills exclude retired parent-approval and proposal-only rules", () => {
+	for (const name of reviewSkills) {
+		const path = `skills/${name}/SKILL.md`;
+		assert.deepEqual(retiredWorkerRules(readText(path)), [], path);
+	}
+});
+
+test("retired-rule pins catch historical instructions even when wrapped", () => {
+	for (const wording of [
+		RETIRED_WORKER_RULE,
+		"worker: **PROPOSED** dispositions",
+		"Return written descriptions only.",
+		"Do not push review fixes until the parent adjudicates and\nauthorizes them.",
+		"Do not push follow-up review commits until step 7’s parent\n  adjudication authorizes them.",
+		"The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed.",
+	])
+		assert.notDeepEqual(retiredWorkerRules(wording), [], wording);
+});
 
 test("shipping policies pin autonomous fixes and final-only handback", () => {
 	const policies = ["ship-issue", "shipping-contract", "get-it-merged"].map((name) =>

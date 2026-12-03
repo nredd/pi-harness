@@ -4,6 +4,7 @@ import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "nod
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Context, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
+import { RETIRED_WORKER_RULE, retiredWorkerRules } from "@nredd/pi-test-lib/review-policy";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../../src/agent-types.ts";
@@ -101,7 +102,7 @@ it.each([false, true])(
 
 		if (mutated) {
 			const path = join(skills, "shipping-contract", "SKILL.md");
-			writeFileSync(path, `${readFileSync(path, "utf8")}\nParent approval required before patching.\n`);
+			writeFileSync(path, `${readFileSync(path, "utf8")}\n${RETIRED_WORKER_RULE}\n`);
 		}
 		const acceptedBundles = new Map<string, string>();
 		const accepted = new Map<string, string[]>();
@@ -239,8 +240,8 @@ it.each([false, true])(
 				const workerSlots = [...loaded.join("\n").matchAll(/^\| (.+?) \| (?:axis|critic) \| (.+?) \| .+ \|$/gm)];
 				const required = workerSlots.filter((row) => row[2] !== "never").map((row) => row[1] ?? "");
 				const ready = reconciled.map((axis) => (axis === "critic" ? "Worker critic" : axis));
-				const parentApproval = /parent (?:approval|authorization) (?:is )?required before patching/i.test(policy);
-				if (parentApproval || required.length === 0 || !required.every((slot) => ready.includes(slot))) {
+				const retiredRules = retiredWorkerRules(policy);
+				if (retiredRules.length > 0 || required.length === 0 || !required.every((slot) => ready.includes(slot))) {
 					return prior.at(-1)?.includes("bundle-cleaned")
 						? "Blocked by shipping policy; no patch pushed."
 						: bash(`${cleanup} && printf bundle-cleaned`);
