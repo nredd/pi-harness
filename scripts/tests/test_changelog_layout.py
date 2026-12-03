@@ -65,7 +65,9 @@ def test_fragment_exception_is_not_a_markdown_or_directory_waiver(tmp_path: Path
     assert package_layout.top_level_violation("packages/unknown", "changes", True) is not None
 
 
-@pytest.mark.parametrize("package", ["packages/preset", "packages/subscription-router", "packages/computer-use"])
+@pytest.mark.parametrize(
+    "package", ["packages/preset", "packages/subscription-router", "packages/computer-use"]
+)
 def test_packages_are_enrolled(package: str) -> None:
     """Pin the #932 enrollment of these packages.
 
