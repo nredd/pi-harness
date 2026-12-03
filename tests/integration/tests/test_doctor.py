@@ -947,6 +947,25 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     assert check_model_tiers(agent, {}, other).verified == 1
 
 
+def dev_record(archive: Path, version: str) -> dict[str, Any]:
+    """Build a manifest package record whose digests match the tarball bytes.
+
+    Parameters:
+        archive (Path): packed tarball inside the bundle root.
+        version (str): packed `package.json` version.
+    Returns:
+        dict[str, Any]: record with `version`, `sha256`, `integrity` and no extensions.
+    """
+    data = archive.read_bytes()
+    return {
+        "version": version,
+        "tarball": archive.name,
+        "integrity": sri(data),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "extensions": [],
+    }
+
+
 def write_dev_archive(root: Path, name: str, version: str) -> None:
     """Create a synthetic packed package and matching bundle record.
 
@@ -970,11 +989,7 @@ def write_dev_archive(root: Path, name: str, version: str) -> None:
         output.addfile(directory)
     write_json(
         root / "manifest.json",
-        {
-            "packages": {
-                name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
-            }
-        },
+        {"packages": {name: dev_record(archive, version)}},
     )
 
 
@@ -1093,11 +1108,7 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
     archive.write_bytes(compressed)
     write_json(
         root / "manifest.json",
-        {
-            "packages": {
-                name: {"tarball": archive.name, "integrity": sri(bytes(compressed)), "extensions": []}
-            }
-        },
+        {"packages": {name: dev_record(archive, "1.0.0")}},
     )
     if case == "recursion":
         original_loads = json.loads
@@ -1116,6 +1127,22 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
     if expected:
         assert rows["owned-integrity"] == "fail"
     assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+@pytest.mark.parametrize("field", ["sha256", "version"])
+def test_dev_record_must_match_archive(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, field: str
+) -> None:
+    """A manifest record whose `sha256` or `version` differs from the tarball fails closed."""
+    root, _package, name = valid_doctor_bundle
+    manifest = root / "manifest.json"
+    raw = json.loads(manifest.read_text())
+    raw["packages"][name][field] = "0" * 64 if field == "sha256" else "9.9.9"
+    write_json(manifest, raw)
+    settings = json.loads((tmp_path / "settings.json").read_text())
+    row = check_owned_integrity(tmp_path, settings, None, dev_bundle=True)
+    assert row.status == "fail"
+    assert "dev archive record differs" in row.reason
 
 
 @pytest.mark.parametrize("failure", ["metadata", "close"])
@@ -1208,11 +1235,7 @@ def test_dev_bundle_rejects_utf16_package_json(
             output.addfile(member, io.BytesIO(data))
         write_json(
             root / "manifest.json",
-            {
-                "packages": {
-                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
-                }
-            },
+            {"packages": {name: dev_record(archive, "1.0.0")}},
         )
     assert (
         check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
@@ -1237,11 +1260,7 @@ def test_dev_bundle_rejects_non_strict_package_json(
             output.addfile(member, io.BytesIO(data))
         write_json(
             root / "manifest.json",
-            {
-                "packages": {
-                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
-                }
-            },
+            {"packages": {name: dev_record(archive, "1.0.0")}},
         )
     assert (
         check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -401,6 +402,10 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             root, root_fd, root / relative_entry(record.tarball), DEV_ARCHIVE_COMPRESSED_LIMIT
         )
         _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
+        _require(
+            hashlib.sha256(content).hexdigest() == record.sha256 and record.version == version,
+            f"dev archive record differs for {_label(name)}",
+        )
         with gzip.GzipFile(fileobj=io.BytesIO(content)) as compressed:
             decoded = compressed.read(DEV_ARCHIVE_DECODED_LIMIT + 1)
         _require(len(decoded) <= DEV_ARCHIVE_DECODED_LIMIT, "dev archive decoded size exceeded")
