@@ -409,6 +409,10 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             hashlib.sha256(content).hexdigest() == record.sha256 and record.version == version,
             f"dev archive record differs for {_label(name)}",
         )
+        _require(
+            len(content) >= 4 and content[:3] == b"\x1f\x8b\x08" and content[3] & 0xE0 == 0,
+            "dev archive gzip header invalid",
+        )
         with gzip.GzipFile(fileobj=io.BytesIO(content)) as compressed:
             decoded = compressed.read(DEV_ARCHIVE_DECODED_LIMIT + 1)
         _require(len(decoded) <= DEV_ARCHIVE_DECODED_LIMIT, "dev archive decoded size exceeded")
@@ -589,11 +593,7 @@ def _select_owned_packages(
             or not match.group(1).startswith(OWNED_NPM_SCOPE)
             or EXACT_VERSION.fullmatch(match.group(2)) is None
         ):
-            shown = (
-                f" {_label(source_identity(source))}"
-                if PACKAGE_SOURCE_SCHEME.match(source) and not source.lower().startswith("file:")
-                else ""
-            )
+            shown = f" {_label(source_identity(source))}" if source.startswith(NPM_SCHEME) else ""
             raise _Finding(f"owned package{shown} is not pinned to an exact snapshot version")
         pins.append(_OwnedPin(match.group(1), match.group(2)))
     return pins, dev_count
@@ -1255,7 +1255,8 @@ def check_retired_sources(settings: Mapping[str, Any]) -> CheckResult:
         if source is not None and (
             source_identity(source) in retired or "pi-tool-renderer" in source_identity(source).lower()
         ):
-            return CheckResult("retired-sources", "fail", f"retired source {_label(source_identity(source))}")
+            shown = f" {_label(source_identity(source))}" if source.startswith(NPM_SCHEME) else ""
+            return CheckResult("retired-sources", "fail", f"retired source{shown}")
     return CheckResult("retired-sources", "pass", "no retired sources selected", len(packages))
 
 
@@ -1344,16 +1345,21 @@ def run_doctor(
     return results
 
 
-def _default_agent_dir(env: Mapping[str, str]) -> Path:
+def _default_agent_dir(env: Mapping[str, str]) -> Path | None:
     """Build the default Pi agent directory from `HOME` without resolving symlinks.
 
     Parameters:
         env (Mapping[str, str]): process environment.
 
     Returns:
-        Path: lexical agent directory path.
+        Path | None: lexical agent directory, or `None` for an ambiguous `HOME`.
     """
-    return Path(env.get("HOME") or str(Path.home())) / ".pi" / "agent"
+    home = env.get("HOME")
+    if home is None:
+        home = str(Path.home())
+    if not home.startswith("/") or ".." in home.split("/"):
+        return None
+    return Path(home) / ".pi" / "agent"
 
 
 def _agent_dir(explicit: str | None, env: Mapping[str, str]) -> Path | None:

@@ -1131,6 +1131,22 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
     assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
 
 
+@pytest.mark.parametrize("header", [b"\x00\x8b\x08\x00", b"\x1f\x8b\x09\x00", b"\x1f\x8b\x08\x20"])
+def test_dev_archive_rejects_invalid_gzip_header(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, header: bytes
+) -> None:
+    """Reject bad gzip magic, compression method and reserved flags even with matching digests."""
+    root, _package, name = valid_doctor_bundle
+    archive = root / "package.tgz"
+    content = archive.read_bytes()
+    archive.write_bytes(header + content[4:])
+    write_json(root / "manifest.json", {"packages": {name: dev_record(archive, "1.0.0")}})
+    settings = json.loads((tmp_path / "settings.json").read_text())
+    result = check_owned_integrity(tmp_path, settings, None, dev_bundle=True)
+    assert result.status == "fail"
+    assert "gzip header invalid" in result.reason
+
+
 @pytest.mark.parametrize("field", ["sha256", "version"])
 def test_dev_record_must_match_archive(
     valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, field: str
@@ -1599,6 +1615,35 @@ def test_rejected_local_source_never_echoes_the_path(tmp_path: Path) -> None:
         assert "private-canary" not in row.reason
 
 
+@pytest.mark.parametrize("dev_bundle", [False, True])
+@pytest.mark.parametrize("as_json", [False, True])
+@pytest.mark.parametrize(
+    "source",
+    [
+        "file:///private-canary/nredd/pi-tool-renderer",
+        "file://localhost/private-canary/nredd/pi-tool-renderer",
+        "FILE:///private-canary/nredd/pi-tool-renderer",
+        "file:private-canary/nredd/pi-tool-renderer",
+        "/private-canary/nredd/pi-tool-renderer",
+        "private-canary/nredd/pi-tool-renderer",
+    ],
+)
+def test_retired_local_source_never_leaks_in_cli(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], source: str, dev_bundle: bool, as_json: bool
+) -> None:
+    """The complete CLI output never exposes the local path of a retired source."""
+    write_json(tmp_path / "settings.json", {"packages": [source]})
+    argv = ["--agent-dir", str(tmp_path)]
+    if dev_bundle:
+        argv.append("--dev-bundle")
+    if as_json:
+        argv.append("--json")
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    assert "private-canary" not in captured.out + captured.err
+    assert "retired source" in captured.out
+
+
 def test_tier_runtime_ignores_ambiguous_local_candidates(tmp_path: Path) -> None:
     """`jump/../dev` resolves to a different tree for Pi than the filesystem, so it is no candidate."""
     sub = {"name": "@nredd/pi-subagents", "version": "0.22.0-nredd.10"}
@@ -1647,6 +1692,32 @@ def test_agent_directory_dangling_symlink_does_not_resolve_lexically(tmp_path: P
     assert main(["--agent-dir", str(tmp_path / "link")], {}) == 1
     assert main([], {"PI_CODING_AGENT_DIR": str(tmp_path / "link")}) == 1
     assert main([], {"HOME": str(tmp_path / "link")}) == 1
+
+
+@pytest.mark.parametrize("home", ["", "relative/home", "/tmp/x/../home"])
+def test_invalid_home_fails_before_default_agent_directory(
+    home: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Empty, relative and parent-traversing HOME values fail with a fixed message."""
+    assert main([], {"HOME": home}) == 1
+    assert capsys.readouterr().err == "pi-doctor: agent directory spelling is ambiguous\n"
+
+
+def test_default_agent_directory_without_home_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without `HOME`, use the current user's home directory for the default."""
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    write_json(tmp_path / ".pi" / "agent" / "settings.json", {})
+    assert main([], {}) == 0
+
+
+def test_home_symlink_parent_is_rejected(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A HOME with a symlink and `..` cannot select a different tree than Pi."""
+    (tmp_path / "other" / "deep").mkdir(parents=True)
+    (tmp_path / "jump").symlink_to(tmp_path / "other" / "deep")
+    write_json(tmp_path / ".pi" / "agent" / "settings.json", {})
+    write_json(tmp_path / "other" / ".pi" / "agent" / "settings.json", {})
+    assert main([], {"HOME": f"{tmp_path}/jump/.."}) == 1
+    assert capsys.readouterr().err == "pi-doctor: agent directory spelling is ambiguous\n"
 
 
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
@@ -1747,7 +1818,10 @@ def test_owned_identity_in_every_failure_is_escaped(tmp_path: Path, source: str)
     assert result.status == "fail"
     assert "\n" not in result.reason
     assert "\x1b" not in result.reason
-    assert ("\\n-injected" in result.reason) or ("\\x1b[31mred" in result.reason)
+    if source.startswith("npm:"):
+        assert "\\x1b[31mred" in result.reason
+    else:
+        assert "injected" not in result.reason
 
 
 def test_owned_identity_in_failure_is_capped(tmp_path: Path) -> None:

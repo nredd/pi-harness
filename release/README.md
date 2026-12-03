@@ -181,8 +181,9 @@ world-readable files fail closed.
   and no `--pin`, local bundle paths are also allowed: the package must remain within the bundle, have
   a valid manifest record and matching lockfile version, and match the name and version inside its
   SHA-512-checked bundle tarball. Package JSON must be UTF-8 and rejects nonstandard constants and
-  duplicate keys. Invalid archives and metadata produce an `owned-integrity` failure without suppressing
-  other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
+  duplicate keys. Archive and metadata failures detected by these checks produce an `owned-integrity`
+  failure without suppressing other rows. The doctor checks the first gzip header's magic, method and
+  reserved flags, member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
   return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
   the same user; dev-package validation by `owned-integrity` reads each member through one held root
@@ -202,8 +203,10 @@ world-readable files fail closed.
   JavaScript `trim()` and collapses `..` lexically
   while the doctor reads the filesystem, so anything else fails closed: an ambiguous bundle source `fail`s
   with a fixed reason that never echoes the path, an ambiguous `tier-runtime` candidate is ignored, and an
-  ambiguous `--agent-dir` or `PI_CODING_AGENT_DIR` exits 1 with a fixed message.
-  Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
+  ambiguous `--agent-dir` or `PI_CODING_AGENT_DIR` exits 1 with a fixed message. The default agent
+  directory also rejects an empty or relative `HOME`, or one containing a `..` component.
+  Invalid owned sources checked by `owned-integrity` `fail`, with or without `--strict` and even without
+  `--pin`; `tier-runtime` skips rejected local candidates and can pass on a later valid candidate. Only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`
