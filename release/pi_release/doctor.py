@@ -32,6 +32,7 @@ from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
 from pi_release.dev_bundle import PackedPackage, relative_entry
+from pi_release.local_source import normalize_local_source
 from pi_release.runtime_lock import sri
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
@@ -304,15 +305,16 @@ def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
     """
     if PACKAGE_SOURCE_SCHEME.match(source):
         return None
-    try:
-        path = Path(source).expanduser()
-    except (RuntimeError, ValueError, OSError) as exc:
-        raise _Finding("dev package path unavailable") from exc
+    tail = source.rstrip("/").split("/")[-3:-1]
+    if tail != ["node_modules", "@nredd"]:
+        return None
+    normalized = normalize_local_source(source)
+    if normalized is None:
+        raise _Finding("dev package path spelling ambiguous")
+    path = Path(normalized)
     if not path.is_absolute():
         path = agent_dir / path
     path = path.absolute()
-    if path.parent.name != "@nredd" or path.parent.parent.name != "node_modules":
-        return None
     name = f"@nredd/{path.name}"
     root = path.parent.parent.parent
     try:
@@ -554,7 +556,7 @@ def _verify_owned_entries(
     return unavailable
 
 
-def _owned_package_pins(
+def _select_owned_packages(
     agent_dir: Path, packages: list[Any], dev_bundle: bool
 ) -> tuple[list[_OwnedPin], int]:
     """Select exact owned npm pins and count validated unattested dev package paths.
@@ -622,7 +624,7 @@ def check_owned_integrity(
         packages = settings.get("packages", [])
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected, dev_count = _owned_package_pins(
+        selected, dev_count = _select_owned_packages(
             agent_dir, packages, dev_bundle and not pin_supplied and owned_evidence is None
         )
         if dev_count:

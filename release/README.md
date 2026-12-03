@@ -174,7 +174,7 @@ world-readable files fail closed.
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE] [--dev-bundle] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE | --dev-bundle] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
   treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
@@ -190,7 +190,11 @@ world-readable files fail closed.
   and open is out of scope, since anyone able to do that can already rewrite the bundle and its
   self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
   exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
-  always rejects local owned paths.
+  always rejects local owned paths, and combining `--pin` with `--dev-bundle` is a usage error (exit 2).
+  Local bundle paths must be spelled unambiguously (`pi_release.local_source.normalize_local_source`):
+  no `..` or inner `.` components, no empty components, no leading or trailing whitespace, and no
+  `~user`; a bare `~` or `~/` expands as in Pi. Pi collapses `..` lexically and trims whitespace while
+  the doctor reads the filesystem, so an ambiguous spelling `fail`s rather than risk validating another tree.
   Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,

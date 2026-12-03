@@ -31,6 +31,7 @@ from pi_release.doctor import (
     npm_root,
     run_doctor,
 )
+from pi_release.local_source import normalize_local_source
 from pi_release.promotion import OwnedPackageEvidence
 from pi_release.runtime_lock import sri
 
@@ -1476,6 +1477,97 @@ def test_dev_bundle_and_pin_are_mutually_exclusive(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as error:
         main(["--agent-dir", str(tmp_path), "--pin", str(tmp_path / "pin"), "--dev-bundle"])
     assert error.value.code == 2
+
+
+def _make_dev_bundle(root: Path, name: str = "@nredd/pi-preset") -> Path:
+    """Write a complete valid dev bundle under `root` and return the package directory."""
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    return package
+
+
+def test_dev_bundle_symlink_dotdot_prefix_is_not_validated(tmp_path: Path) -> None:
+    """`link/..` resolves differently for Pi (lexical) and the filesystem, so it fails closed."""
+    _make_dev_bundle(tmp_path / "bundle")
+    _make_dev_bundle(tmp_path / "other" / "bundle")
+    (tmp_path / "other" / "deep").mkdir()
+    (tmp_path / "link").symlink_to(tmp_path / "other" / "deep")
+    source = f"{tmp_path}/link/../bundle/node_modules/@nredd/pi-preset"
+    row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
+    assert row.status == "fail"
+    assert "ambiguous" in row.reason
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        " {root}/node_modules/@nredd/pi-preset",
+        "{root}/node_modules/@nredd/pi-preset ",
+        "~someuser/bundle/node_modules/@nredd/pi-preset",
+        "{root}//node_modules/@nredd/pi-preset",
+        "{root}/./node_modules/@nredd/pi-preset",
+        "{root}/node_modules/../node_modules/@nredd/pi-preset",
+        "{root}/node_modules/@nredd/pi-preset/",
+        "bundle/./node_modules/@nredd/pi-preset",
+    ],
+)
+def test_dev_bundle_ambiguous_spellings_fail(tmp_path: Path, template: str) -> None:
+    """Whitespace, `~user`, `//`, `.` and `..` spellings never validate a bundle."""
+    _make_dev_bundle(tmp_path / "bundle")
+    source = template.format(root=tmp_path / "bundle")
+    row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
+    assert row.status == "fail"
+
+
+@pytest.mark.parametrize("spelling", ["absolute", "relative", "dot-relative"])
+def test_dev_bundle_plain_spellings_pass(tmp_path: Path, spelling: str) -> None:
+    """Absolute, agent-relative and single leading `./` paths still validate."""
+    package = _make_dev_bundle(tmp_path / "bundle")
+    relative = str(package.relative_to(tmp_path))
+    source = {"absolute": str(package), "relative": relative, "dot-relative": f"./{relative}"}[spelling]
+    row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
+    assert row.status == "warn"
+
+
+def test_dev_bundle_home_tilde_expands_like_pi(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A leading `~/` expands against the home directory, as Pi does."""
+    _make_dev_bundle(tmp_path / "bundle")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    source = "~/bundle/node_modules/@nredd/pi-preset"
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "warn"
+
+
+def test_normalize_local_source_unknown_home(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A home directory that cannot be determined rejects `~` instead of raising."""
+
+    def no_home() -> Path:
+        """Simulate an unresolvable home directory."""
+        raise RuntimeError("no home")
+
+    monkeypatch.setattr(Path, "home", no_home)
+    assert normalize_local_source("~/x") is None
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("", None),
+        ("~", "/home/u"),
+        ("~/x", "/home/u/x"),
+        ("~u/x", None),
+        ("./", "."),
+        ("./a/b", "a/b"),
+        ("a/../b", None),
+        ("/a/b", "/a/b"),
+        ("/", None),
+        ("a/", None),
+    ],
+)
+def test_normalize_local_source(source: str, expected: str | None) -> None:
+    """The shared spelling rule accepts plain paths and rejects ambiguous ones."""
+    assert normalize_local_source(source, Path("/home/u")) == expected
 
 
 def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
