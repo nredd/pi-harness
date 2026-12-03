@@ -118,10 +118,35 @@ succeeds; failures discard staging output. Its version-1 contract is:
   Never replace a filtered source with an unrestricted package string
 - `core_bin`: bundle-relative runnable CLI; invoke with Node. The `core/` runtime installs the
   four local tarballs using matching overrides, so their registry versions cannot replace them
-- Each package also has `integrity`: the npm SHA-512 SRI of its tarball bytes
+- Each package also has `version` (the packed `package.json` version), `integrity` (the npm
+  SHA-512 SRI of its tarball bytes) and `sha256` (hex SHA-256 of the same bytes)
 - `release/`: a copy of the checkout's `release/` project (including `stacks/personal.json` and
   `stacks/runtime-locks.json`, without `.venv` or caches), since the build clone is deleted.
   Dev consumers run its tools; see [Dev mode](#dev-mode)
+
+### What exit 0 guarantees
+
+`pi-dev-bundle` runs `verify_bundle` on its staging directory before publishing, so a failed
+check exits 1 and leaves no output directory or manifest. After exit 0 a consumer may assume:
+
+- Every manifest path (`tarball`, `core_bin`, the stack copy) is relative, a regular file and
+  resolves inside `--output`. No symlink in the output points outside it
+- Every tarball is non-empty, its `integrity` and `sha256` match its bytes, and its packed
+  `name` and `version` match the manifest key and `version`
+- `stack_sha256` matches the bundled `release/stacks/personal.json`, and `source.sha` equals
+  `source_sha`, the built checkout HEAD. `core_sha` equals the core Gitlink HEAD
+- `core_bin` is never `core/pi` (the consumer's launcher path), `core/node_modules/.bin/pi` exists
+  (npm creates it from the installed coding-agent), and `node <core_bin> --version` prints the
+  packed coding-agent `version`
+
+A consumer therefore needs only: run, check exit status, read `manifest.json`, compare each
+package's `sha256` to its tarball right before install, install. To repeat the checks on an existing
+(for example cached) bundle, run `pi-dev-bundle verify DIR`; add `--root CHECKOUT` to also
+require `source_sha` and `core_sha` to match that checkout's HEADs. Both are development
+evidence, never release attestation.
+
+Dirty trees: path builds stay clean-only. There is no `--allow-dirty` snapshot mode, because
+`source_sha` and `core_sha` would no longer identify the built bytes.
 
 Consumers own checkout/ref acquisition, installing selected tarballs and atomic activation or
 rollback. Resolve paths relative to the manifest, not package source layout. Activation integration

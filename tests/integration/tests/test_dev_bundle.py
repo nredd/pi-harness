@@ -24,6 +24,7 @@ from pi_release.dev_bundle import (
     read_bundle,
     relative_entry,
     run,
+    verify_bundle,
 )
 from pi_release.runtime_lock import sri
 from pi_release.stack import stack_digest
@@ -95,6 +96,8 @@ class Toolchain:
         self.core_sha = "abc"
         self.dirty = ""
         self.cli = True
+        self.shim = True
+        self.reported = "1.0.0"
         self.commands: list[tuple[Path, list[str]]] = []
         self.entries: Any = ["./src/index.ts"]
         self.directory_manifest = False
@@ -138,6 +141,8 @@ class Toolchain:
         self.commands.append((cwd, args))
         if args[:2] == ["ls-tree", "HEAD"]:
             return self.gitlink
+        if args[-1:] == ["--version"]:
+            return f"{self.reported}\n"
         if args == ["rev-parse", "HEAD"]:
             return self.core_sha if cwd.name == "pi" else HARNESS_SHA
         if args == ["status", "--porcelain"]:
@@ -181,6 +186,10 @@ class Toolchain:
             cli = cwd / "node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js"
             cli.parent.mkdir(parents=True)
             cli.write_text("// synthetic CLI\n")
+            if self.shim:
+                shim = cwd / "node_modules/.bin/pi"
+                shim.parent.mkdir(parents=True)
+                shim.symlink_to(Path("../@earendil-works/pi-coding-agent/dist/bundle/cli.js"))
         return ""
 
 
@@ -286,7 +295,8 @@ def test_shadow_app_refuses_bundle(toolchain: Toolchain, tmp_path: Path) -> None
 
 
 @pytest.mark.parametrize(
-    "failure", ["existing", "inside", "gitlink", "mismatch", "dirty", "empty", "cli", "command"]
+    "failure",
+    ["existing", "inside", "gitlink", "mismatch", "dirty", "empty", "cli", "command", "shim", "version"],
 )
 def test_build_fails_closed(toolchain: Toolchain, tmp_path: Path, failure: str) -> None:
     """Reject invalid input or failed tools without publishing a manifest."""
@@ -308,6 +318,10 @@ def test_build_fails_closed(toolchain: Toolchain, tmp_path: Path, failure: str) 
         toolchain.cli = False
     if failure == "command":
         toolchain.fail = True
+    if failure == "shim":
+        toolchain.shim = False
+    if failure == "version":
+        toolchain.reported = "9.9.9"
     with pytest.raises((ValueError, FileExistsError, subprocess.CalledProcessError)):
         build_bundle(toolchain.root, output)
     assert not (output / "manifest.json").exists()
@@ -401,3 +415,105 @@ def test_read_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: st
         (output / "manifest.json").mkdir()
     with pytest.raises((ValueError, OSError)):
         read_bundle(target)
+
+
+def test_manifest_records_versions_and_digests(toolchain: Toolchain, tmp_path: Path) -> None:
+    """A consumer re-checks bytes with one loop over `version`, `sha256` and `integrity`."""
+    output = tmp_path / "bundle"
+    build_bundle(toolchain.root, output)
+    manifest = json.loads((output / "manifest.json").read_text())
+    for packed in manifest["packages"].values():
+        contents = (output / packed["tarball"]).read_bytes()
+        assert packed["version"] == "1.0.0"
+        assert packed["sha256"] == hashlib.sha256(contents).hexdigest()
+        assert packed["integrity"] == sri(contents)
+
+
+def test_verify_bundle_accepts_built_output(toolchain: Toolchain, tmp_path: Path) -> None:
+    """A fresh bundle verifies standalone and against its checkout."""
+    output = tmp_path / "bundle"
+    bundle = build_bundle(toolchain.root, output)
+    assert verify_bundle(output) == bundle
+    assert verify_bundle(output, checkout=toolchain.root) == bundle
+
+
+def built(toolchain: Toolchain, tmp_path: Path) -> Path:
+    """Build a bundle to corrupt."""
+    output = tmp_path / "bundle"
+    build_bundle(toolchain.root, output)
+    return output
+
+
+def rewrite(output: Path, edit: Any) -> None:
+    """Edit the raw manifest in place."""
+    raw = json.loads((output / "manifest.json").read_text())
+    edit(raw)
+    (output / "manifest.json").write_text(json.dumps(raw))
+
+
+@pytest.mark.parametrize(
+    ("case", "match"),
+    [
+        ("absolute", "Unsafe"),
+        ("traversal", "Unsafe"),
+        ("missing", "regular file|No such file|Not a"),
+        ("empty", "empty"),
+        ("corrupt", "digest"),
+        ("renamed", "another name"),
+        ("version", "another name"),
+        ("core-pi", r"core/pi"),
+        ("outside-link", "escapes"),
+        ("source", "source"),
+    ],
+)
+def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
+    """Each consumer-visible invariant has its own refusal."""
+    output = built(toolchain, tmp_path)
+    ai = "@earendil-works/pi-ai"
+    tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
+    if case == "absolute":
+        rewrite(output, lambda raw: raw["packages"][ai].update(tarball="/etc/hosts"))
+    if case == "traversal":
+        rewrite(output, lambda raw: raw["packages"][ai].update(tarball="../x.tgz"))
+    if case == "missing":
+        tarball.unlink()
+    if case == "empty":
+        tarball.write_bytes(b"")
+    if case == "corrupt":
+        tarball.write_bytes(tarball.read_bytes() + b"x")
+    if case == "renamed":
+        tui = "@earendil-works/pi-tui"
+        rewrite(output, lambda raw: raw["packages"][tui].update(raw["packages"][ai]))
+    if case == "version":
+        rewrite(output, lambda raw: raw["packages"][ai].update(version="2.0.0"))
+    if case == "core-pi":
+        rewrite(output, lambda raw: raw.update(core_bin="core/pi"))
+    if case == "outside-link":
+        (output / "core/escape").symlink_to(tmp_path)
+    if case == "source":
+        rewrite(output, lambda raw: raw["source"].update(sha="d" * 40))
+    with pytest.raises((ValueError, OSError), match=match):
+        verify_bundle(output)
+
+
+def test_verify_bundle_checks_checkout_shas(toolchain: Toolchain, tmp_path: Path) -> None:
+    """`source_sha` and `core_sha` must match the checkout they claim."""
+    output = built(toolchain, tmp_path)
+    toolchain.core_sha = "moved"
+    with pytest.raises(ValueError, match="core_sha"):
+        verify_bundle(output, checkout=toolchain.root)
+    toolchain.core_sha = "abc"
+    rewrite(output, lambda raw: raw.update(source_sha="d" * 40, source={"sha": "d" * 40}))
+    with pytest.raises(ValueError, match="source_sha"):
+        verify_bundle(output, checkout=toolchain.root)
+
+
+def test_verify_command(toolchain: Toolchain, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    """`verify` exits 0 for a good bundle and 1 for a tampered one."""
+    output = built(toolchain, tmp_path)
+    with caplog.at_level("INFO"):
+        assert main(["verify", str(output), "--root", str(toolchain.root)]) == 0
+    assert "verified" in caplog.text
+    (output / "manifest.json").write_text("{}")
+    assert main(["verify", str(output)]) == 1
+    assert "verification failed" in caplog.text
