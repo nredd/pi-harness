@@ -421,8 +421,7 @@ def preflight(
 ) -> dict[str, str]:
     """Check the platform and every prerequisite, reporting all problems at once.
 
-    WSL reports `Linux/x86_64` but was never an installer acceptance platform, so the physical
-    check (`pi_release.paths.is_wsl`) refuses it. There is no flag to bypass it.
+    Full installs refuse unsupported platforms and WSL; packages-only skips those checks.
 
     Parameters:
         system (str): `platform.system()`.
@@ -438,10 +437,10 @@ def preflight(
         UnsupportedError: the platform is unsupported, this is WSL, or a tool is missing.
     """
     problems = []
-    if (system, machine) not in SUPPORTED_PLATFORMS:
+    if not packages_only and (system, machine) not in SUPPORTED_PLATFORMS:
         supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
         problems.append(f"platform '{system}/{machine}' is not supported; tested: {supported}")
-    detected = wsl if wsl is not None else system == "Linux" and is_wsl()
+    detected = not packages_only and (wsl if wsl is not None else system == "Linux" and is_wsl())
     if detected:
         problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
     tools = {}
@@ -539,21 +538,22 @@ def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
     return reported
 
 
-def require_unix_runtime(*, wsl: bool | None = None) -> None:
+def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False) -> None:
     """Admit the platform and required Unix primitives before any layout or journal access.
 
     Recovery deliberately precedes external-tool preflight, but must never bypass this gate.
 
     Parameters:
         wsl (bool | None): test injection; `None` physically detects WSL on Linux.
+        packages_only (bool): skip platform and WSL admission, not Unix primitive checks.
 
     Raises:
         UnsupportedError: the platform or a required Unix primitive is unavailable.
     """
     system, machine = platform.system(), platform.machine()
-    if (system, machine) not in SUPPORTED_PLATFORMS:
+    if not packages_only and (system, machine) not in SUPPORTED_PLATFORMS:
         raise UnsupportedError(f"platform '{system}/{machine}' is not supported, nothing changed")
-    detected = wsl if wsl is not None else system == "Linux" and is_wsl()
+    detected = not packages_only and (wsl if wsl is not None else system == "Linux" and is_wsl())
     if detected:
         raise UnsupportedError(
             "Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS, nothing changed"
@@ -3488,7 +3488,7 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     Raises:
         InstallError: any refused or failed step, typed by outcome.
     """
-    require_unix_runtime()
+    require_unix_runtime(packages_only=opts.packages_only)
     if opts.source_sha is not None and SHA_PATTERN.fullmatch(opts.source_sha) is None:
         raise UnsupportedError(f"Stack SHA must be 40 lowercase hex characters, got '{opts.source_sha}'")
     layout = Layout.from_env(env, Path.home(), opts.bin_dir)

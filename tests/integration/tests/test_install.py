@@ -581,6 +581,31 @@ def test_real_runtime_guard_still_rejects_linux_arm64(monkeypatch: pytest.Monkey
         install.require_unix_runtime(wsl=True)
 
 
+@pytest.mark.parametrize(("machine", "wsl"), [("aarch64", False), ("x86_64", True), ("aarch64", True)])
+def test_packages_only_admits_unlisted_platform_and_wsl(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, wsl: bool
+) -> None:
+    """Package-only planning crosses both admission gates without admitting a full install."""
+    harness = Harness(tmp_path, monkeypatch)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: machine)
+    monkeypatch.setattr(install, "is_wsl", lambda: wsl)
+    assert REAL_PREFLIGHT("Linux", machine, lambda name: f"/bin/{name}", wsl=wsl, packages_only=True)["pi"]
+    with pytest.raises(UnsupportedError):
+        REAL_PREFLIGHT("Linux", machine, lambda name: f"/bin/{name}", wsl=wsl)
+    assert harness.run(packages_only=True, plan_only=True) == ExitCode.OK
+    with pytest.raises(UnsupportedError):
+        harness.run(plan_only=True)
+
+
+def test_packages_only_still_requires_unix_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Skipping platform admission does not bypass the filesystem safety primitives."""
+    monkeypatch.delattr(install.os, "O_NOFOLLOW")
+    with pytest.raises(UnsupportedError, match="O_NOFOLLOW"):
+        install.require_unix_runtime(wsl=True, packages_only=True)
+
+
 def test_fresh_install_reproduces_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A clean HOME gets the exact order, filters, settings and disabled policy, with no prompt."""
     harness = Harness(tmp_path, monkeypatch)
