@@ -935,13 +935,18 @@ interface SlotCase {
 const slotRequired = (rule: string, design: boolean, canSpawn: boolean): boolean =>
 	rule === "always" || (rule === "design-level work" && design) || (rule === "worker can spawn critic" && canSpawn);
 
+const WORKER_CORRECTION_COLUMN = 2;
+const PARENT_ADMISSION_COLUMN = 3;
+
 /**
  * Every reachable slot tuple of a round. Axes share one bundle and couple through the paired
  * retry, so both axes are enumerated jointly; a critic row depends only on its own attempt and
  * the round facts (`axes-ok`, design-level work, mode), so the cross product factorizes there.
  */
 const reachableCases = (slots: string[][]): SlotCase[] =>
-	[2, 3].flatMap((column) => BOOLS.flatMap((canSpawn) => roundCases(slots, column, canSpawn)));
+	[WORKER_CORRECTION_COLUMN, PARENT_ADMISSION_COLUMN].flatMap((column) =>
+		BOOLS.flatMap((canSpawn) => roundCases(slots, column, canSpawn)),
+	);
 
 const roundCases = (slots: string[][], column: number, canSpawn: boolean): SlotCase[] => {
 	const cases: SlotCase[] = [];
@@ -982,7 +987,7 @@ const roundCases = (slots: string[][], column: number, canSpawn: boolean): SlotC
 					for (const attempt of ATTEMPTS) {
 						if (
 							attempt.dispatched &&
-							((slot.startsWith("Parent") && column === 2) ||
+							((slot.startsWith("Parent") && column === WORKER_CORRECTION_COLUMN) ||
 								(slot === "Parent design critic" && !design) ||
 								(slot === "Worker critic" && !canSpawn))
 						)

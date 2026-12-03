@@ -6,7 +6,10 @@ const retiredRules = [
 	/\bproposed dispositions\b/i,
 	/\bwritten descriptions only\b/i,
 	/\bproposed fixes as written descriptions\b/i,
-	/\buntil (?:the )?parent (?:adjudicates and )?(?:authorizes|approves)\b/i,
+	/\b(?:until|before|without|pending) (?:the )?parent (?:adjudicates and )?(?:authorizes|approves)\b/i,
+	/\bwithout (?:the )?parent (?:adjudicating and )?(?:authorizing|approving)\b/i,
+	/\bpending (?:the )?parent(?:'s)? (?:authorization|approval)\b/i,
+	/\bwait for (?:the )?parent\b/i,
 	/\buntil step \d+(?:'s)? parent adjudication authorizes\b/i,
 	/\bthe parent adjudicates and authorizes specific fixes\b/i,
 	/\bparent (?:approval|authorization) (?:is )?required before (?:patching|(?:committing|pushing) review fixes)\b/i,
@@ -15,8 +18,8 @@ const retiredRules = [
 	/\ba permitted worker may also run a critic; its receipt is supplementary\b/i,
 ];
 
-/** Find retired worker-correction instructions even when wrapped or formatted as Markdown. */
+/** Match known retired worker-correction wording, not arbitrary policy paraphrases. */
 export function retiredWorkerRules(policy: string): string[] {
-	const prose = policy.replace(/[`*]/g, "").replace(/[‘’]/g, "'").replace(/\s+/g, " ");
+	const prose = policy.replace(/[`*_]/g, "").replace(/[‘’]/g, "'").replace(/\s+/g, " ");
 	return retiredRules.flatMap((rule) => prose.match(rule)?.[0] ?? []);
 }
