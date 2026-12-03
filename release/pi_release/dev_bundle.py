@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -146,14 +147,15 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
                 app = f"package/prebuilt/macos/{arch}/pi-computer-use.app"
                 if any(item.name == app or item.name.startswith(f"{app}/") for item in archive.getmembers()):
                     raise ValueError(f"Packed computer-use prebuilt app shadows built helper: '{app}'")
-            for entry in COMPUTER_USE_PREBUILTS:
-                members = [item for item in archive.getmembers() if item.name == f"package/{entry}"]
-                if len(members) != 1 or not members[0].isfile():
-                    raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
-                payload = archive.extractfile(members[0])
-                if payload is None:
-                    raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
-                hashes[entry] = hashlib.sha256(payload.read()).hexdigest()
+            if platform.system() == "Darwin":
+                for entry in COMPUTER_USE_PREBUILTS:
+                    members = [item for item in archive.getmembers() if item.name == f"package/{entry}"]
+                    if len(members) != 1 or not members[0].isfile():
+                        raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
+                    payload = archive.extractfile(members[0])
+                    if payload is None:
+                        raise ValueError(f"Missing packed computer-use prebuilt: '{entry}'")
+                    hashes[entry] = hashlib.sha256(payload.read()).hexdigest()
     mapping = PRESET_FILTERS if manifest["name"] == "@nredd/pi-preset" else {}
     if any(entry not in extensions for entry in mapping.values()):
         raise ValueError("Preset filter mapping does not resolve to a packed extension")
