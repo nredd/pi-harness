@@ -5,8 +5,6 @@ import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { main, run } from "../../src/stats/cli.ts";
-import type { RefusalCode } from "../../src/stats/snapshot.ts";
-import { refusalRetryPolicy } from "../../src/stats/sync.ts";
 import { assistantLine, at, outboxStatePath, sessionFile } from "../fixtures/stats/fixtures.ts";
 import { seedHarnessHome } from "../fixtures/stats/harness/home.ts";
 
@@ -118,7 +116,8 @@ describe("stats CLI", () => {
 			return error.mock.calls;
 		};
 		const refusal = (code: string): unknown[] => [
-			`pi-stats-refusal: ${JSON.stringify({ code, retry: refusalRetryPolicy(code as RefusalCode) })}`,
+			// Literal expectation, independent of `refusalRetryPolicy`: only `watermark-ahead` clears with time.
+			`pi-stats-refusal: ${JSON.stringify({ code, retry: code === "watermark-ahead" ? "after-time" : "never-until-changed" })}`,
 		];
 		// Publish mid-month, so a clock a day behind stays in its month and one a month behind does not.
 		const wall = new Date();
