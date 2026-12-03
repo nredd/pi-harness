@@ -1,38 +1,55 @@
 /**
  * review-context.ts — the root review evidence context every delegated session is told (#1593).
  *
- * `evidence.mjs` (preset `code-review` skill) needs a root-session Agent `Output file:`
- * anchor and `PI_REVIEW_ROOT_SESSION_ID`. A top-level agent's own transcript is that
- * anchor: it lives in the root session's `tasks/` directory. Its nested descendants are
+ * `evidence.mjs` (preset `code-review` skill) needs a native root-session task anchor
+ * and `PI_REVIEW_ROOT_SESSION_ID`. The root session's `tasks/` directory is independent
+ * of per-agent transcripts. Descendants are
  * handed the same context unchanged, so a whole branch prepares and reconciles evidence
  * against one root. Session-scoped by construction: it is a system prompt line, never a
  * process environment variable, so concurrent branches cannot see each other's.
  */
 
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { encodeCwd, sessionTaskDir, tempFallbackRoot } from "./output-file.ts";
 import type { AgentRecord } from "./types.ts";
 
 export interface ReviewContext {
-	/** The top-level agent's `.output` transcript, in the root session's `tasks/` directory. */
+	/** The root session's native task directory. */
 	anchor: string;
 	/** The root pi session's id, exported as `PI_REVIEW_ROOT_SESSION_ID`. */
 	rootSessionId: string;
 }
 
-/** Said instead of the context when the branch has no root transcript to anchor on. */
+/** Older or synthetic hosts may supply no session ID. */
 export const REVIEW_CONTEXT_UNAVAILABLE =
-	"Review context: unavailable (this delegation has no root Agent transcript: transcripts are off, or it was not started by the Agent tool)";
+	"Review context: unavailable (no valid root session ID or native task storage)";
 
 /**
- * The context for `record`: its parent's, unchanged, for a nested child; its own
- * transcript under the root session for a top-level agent; undefined when there is none.
+ * Nested children inherit their owner’s context. Top-level tool, workflow and RPC
+ * runs all anchor on the host session, even if their own transcript is disabled.
  */
 export function reviewContextFor(
-	record: Pick<AgentRecord, "parentAgentId" | "outputFile" | "rootSessionId">,
+	record: Pick<AgentRecord, "parentAgentId" | "rootSessionId">,
 	parent: Pick<AgentRecord, "reviewContext"> | undefined,
+	rootCwd: string,
+	hostSessionId?: string,
 ): ReviewContext | undefined {
 	if (record.parentAgentId !== undefined) return parent?.reviewContext;
-	if (!record.outputFile || !record.rootSessionId) return undefined;
-	return { anchor: record.outputFile, rootSessionId: record.rootSessionId };
+	const rootSessionId = record.rootSessionId ?? hostSessionId;
+	if (!rootSessionId || !/^[a-z0-9][a-z0-9-]*$/i.test(rootSessionId)) return undefined;
+	try {
+		return { anchor: sessionTaskDir(rootCwd, rootSessionId), rootSessionId };
+	} catch {
+		// An unavailable state volume must not prevent tool, workflow or RPC delegation.
+		try {
+			const anchor = join(tempFallbackRoot(), encodeCwd(rootCwd), rootSessionId, "tasks");
+			mkdirSync(anchor, { recursive: true });
+			return { anchor, rootSessionId };
+		} catch {
+			return undefined;
+		}
+	}
 }
 
 /** The system prompt line for `context`, or the unavailable line. */

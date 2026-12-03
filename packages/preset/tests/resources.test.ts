@@ -295,7 +295,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"never ask what a grep would answer",
 			"Offer an ADR only for a load-bearing rejection.",
 		],
-		"agents/general-purpose.md": ["Delegate only independent Standards and Spec reviews"],
+		"agents/general-purpose.md": ["Delegate independent Standards and Spec reviews"],
 	};
 	for (const [path, phrases] of Object.entries(pins)) {
 		const body = readText(path);
@@ -311,12 +311,12 @@ test("shipping contract owns duplicated critic and tracker rules", () => {
 	assert.ok(!ship.includes("and close only with evidence"));
 });
 
-test("general-purpose delegates only to code-reviewer leaves", () => {
+test("general-purpose delegates only to read-only review leaves", () => {
 	const agent = readText("agents/general-purpose.md");
 	assert.ok(!agent.includes("Use subagents for analysis or implementation"));
 	assert.match(agent, /do other\s+implementation and investigation inline/);
 	const { frontmatter } = frontmatterOf("agents/general-purpose.md");
-	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer"]);
+	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer", "critic"]);
 });
 
 test("no preset agent pins thinking, so callers and pi defaults decide", () => {
@@ -1698,8 +1698,8 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	const ship = readText("skills/ship-issue/SKILL.md");
 	const merge = readText("skills/get-it-merged/SKILL.md");
 	const readme = readText("README.md");
-	assert.ok(ship.includes("worker records only PROPOSED dispositions"));
-	assert.ok(ship.includes("parent records final dispositions"));
+	assert.ok(ship.includes("The worker records its final dispositions"));
+	assert.ok(ship.includes("The parent owns merge admission, not approval"));
 	for (const policy of [ship, merge]) {
 		assert.ok(policy.includes("no-wake lanes from heartbeat polling"));
 		assert.ok(policy.includes("continuation: none armed"));
@@ -1924,6 +1924,22 @@ const missingCallerClauses = (ship: string, review: string): string[] =>
 			review.includes("Always invoke the Spec sub-agent.") && !/skip the Spec sub-agent/.test(review),
 		"verified absence supplied": review.includes('explicitly supply "No spec available."'),
 	});
+
+test("shipping policies pin autonomous fixes and final-only handback", () => {
+	const policies = ["ship-issue", "shipping-contract", "get-it-merged"].map((name) =>
+		readText(`skills/${name}/SKILL.md`),
+	);
+	for (const policy of policies) {
+		assert.match(policy, /without parent authorization|parent does not approve worker patches/);
+		assert.match(policy, /truly (?:unavailable|cannot spawn)/);
+		assert.match(policy, /Safety escalation/);
+	}
+	for (const policy of policies.slice(0, 2)) {
+		assert.match(policy, /rerun and reconcile Standards, Spec and critic on the new exact HEAD/);
+		assert.match(policy, /immutable original base/);
+		assert.match(policy, /exclude superseded receipts|only final reconciled whole-round receipts/);
+	}
+});
 
 test("composed callers preserve restricted workers and verified no-spec dual axes", () => {
 	const ship = readText("skills/ship-issue/SKILL.md");

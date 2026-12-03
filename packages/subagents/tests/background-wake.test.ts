@@ -195,6 +195,20 @@ describe("drainBackgroundWakes", () => {
 		expect(wake.next).not.toHaveBeenCalled();
 	});
 
+	it("does not prompt a wake that resolves as the parent stops", async () => {
+		const { session, prompts } = fakeSession();
+		const controller = new AbortController();
+		const wake = {
+			next: vi.fn(async () => {
+				controller.abort();
+				return "stale wake";
+			}),
+		};
+		await drainBackgroundWakes(session, wake, { steered: false, aborted: false }, 0, controller.signal);
+		expect(wake.next).toHaveBeenCalledOnce();
+		expect(prompts).toEqual([]);
+	});
+
 	it("does nothing without a wake", async () => {
 		const { session, prompts } = fakeSession();
 		await drainBackgroundWakes(session, undefined, { steered: false, aborted: false }, 0, undefined);

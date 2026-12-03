@@ -22,6 +22,17 @@ import type { AgentRecord } from "./types.ts";
  */
 export type ResultPosition = "inline" | "fetched";
 
+/** The runtime-owned metadata shared by nested launch acknowledgments and wakes. */
+export function backgroundMetadata(record: AgentRecord, includeStatus = false): string {
+	return [
+		`Agent ID: ${record.id}`,
+		`Type: ${record.type}`,
+		`Description: ${record.description}`,
+		...(includeStatus ? [`Status: ${record.status}`] : []),
+		...(record.outputFile ? [`Output file: ${record.outputFile}`] : []),
+	].join("\n");
+}
+
 export function formatRecord(record: AgentRecord, position: ResultPosition, definitionModel?: string): string {
 	// Read off the record, so a fetched or resumed child reports what ran, not
 	// what the current call would have configured.

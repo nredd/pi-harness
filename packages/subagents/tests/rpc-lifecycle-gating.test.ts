@@ -360,6 +360,9 @@ describe("issue #526: RPC spawn signal aborts while queued", () => {
 		const booted = await saturated();
 		try {
 			const ac = new AbortController();
+			const rootContext = vi.mocked(runAgent).mock.lastCall?.[3].reviewContext;
+			expect(rootContext?.rootSessionId).toBe("s1");
+			expect(rootContext?.anchor.endsWith("/s1/tasks")).toBe(true);
 			const id = await spawnOver(booted, "queued", ac.signal);
 			expect(recordOf(id).status).toBe("queued");
 			expect(eventsFor(booted.pi, id)).toEqual([]);

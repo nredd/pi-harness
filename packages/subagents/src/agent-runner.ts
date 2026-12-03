@@ -893,7 +893,7 @@ export async function drainBackgroundWakes(
 		finalTurnError(session, startIndex) === undefined
 	) {
 		const prompt = await wake.next(signal);
-		if (prompt === undefined) return;
+		if (prompt === undefined || run.aborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
 		await session.prompt(prompt);
 	}
 }

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type Context, fauxToolCall, getSystemMessageText } from "@earendil-works/pi-ai";
@@ -11,7 +11,7 @@ import { loadCustomAgents } from "../../src/custom-agents.ts";
 import { resetBudgetForTests } from "../../src/process-budget.ts";
 import { agentCall, conversationText, type FauxReply, runPrintMode } from "../fixtures/print-mode-runner.ts";
 
-const evidence = fileURLToPath(new URL("../../../preset/skills/code-review/evidence.mjs", import.meta.url));
+const preset = fileURLToPath(new URL("../../../preset/", import.meta.url));
 const axes = ["Standards", "Spec", "critic"] as const;
 type Axis = (typeof axes)[number];
 interface Bundle {
@@ -80,25 +80,25 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 			],
 			{ cwd, encoding: "utf8" },
 		).trim();
+	const remote = join(root, "remote.git");
+	git("init", "--quiet", "--bare", remote);
 	git("init", "--quiet");
+	git("remote", "add", "origin", remote);
 	git("commit", "--allow-empty", "-qm", "Base");
 	const base = git("rev-parse", "HEAD");
 	writeFileSync(join(cwd, "value.txt"), "wrong\n");
 	git("add", "value.txt");
 	git("commit", "-qm", "Add value");
+	git("push", "--quiet", "origin", "HEAD:refs/heads/review");
 	const originalHead = git("rev-parse", "HEAD");
 	const dir = join(cwd, ".pi", "agents");
 	mkdirSync(dir, { recursive: true });
-	for (const [name, tools, allow] of [
-		["general-purpose", "bash", "allowed_subagents: code-reviewer, critic\n"],
-		["code-reviewer", "read", ""],
-		["critic", "read", ""],
-	]) {
-		writeFileSync(
-			join(dir, `${name}.md`),
-			`---\nname: ${name}\ndescription: ${name}\ntools: ${tools}\nextensions: false\n${allow}---\nReview fixture.\n`,
-		);
+	for (const name of ["general-purpose", "code-reviewer", "critic"]) {
+		cpSync(join(preset, "agents", `${name}.md`), join(dir, `${name}.md`));
 	}
+	const skills = join(cwd, ".pi", "skills");
+	cpSync(join(preset, "skills"), skills, { recursive: true });
+	const evidence = join(skills, "code-review", "evidence.mjs");
 
 	const bundles = new Map<string, Bundle>();
 	const accepted = new Map<string, string[]>();
@@ -138,12 +138,21 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 			return final
 				? `Root received: ${final}`
 				: agentCall({
-						prompt: "Own the entire fixture review.",
+						prompt: "/skill:ship-issue Own the entire fixture review.",
 						description: "review worker",
 						run_in_background: false,
 					});
 		}
 
+		expect(first).toContain('<skill name="ship-issue"');
+		expect(first).toContain("Apply, gate, commit and push confirmed fixes without parent authorization.");
+		const loaded = results(ctx, "read");
+		if (loaded.length === 0) {
+			return ["shipping-contract", "code-review"].map((name) =>
+				fauxToolCall("read", { path: join(skills, name, "SKILL.md") }),
+			);
+		}
+		expect(loaded.join("\n")).toContain("Review-state table");
 		const reviewContext = /^Review context: root anchor (.+); PI_REVIEW_ROOT_SESSION_ID=([\w-]+)$/m.exec(
 			ctx.messages.flatMap((m) => (m.role === "system" ? [getSystemMessageText(m)] : [])).join("\n"),
 		);
@@ -179,6 +188,9 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 				}),
 			);
 		}
+		const wakes = ctx.messages
+			.filter((m) => m.role === "user" && text(m).startsWith(BACKGROUND_WAKE_HEADER))
+			.flatMap((m) => text(m).split("\n\n---\n\n"));
 		const handles = ctx.messages
 			.filter((m) => m.role === "user" && text(m).startsWith(BACKGROUND_WAKE_HEADER))
 			.flatMap((m) => [
@@ -188,14 +200,15 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 			])
 			.filter((m) => m[2] === head);
 		if (handles.length < axes.length) return "Waiting for the remaining review wakes.";
-		const reconciled = prior.flatMap((s) => {
+		const receipts = prior.flatMap((s) => {
 			try {
 				const r = JSON.parse(s);
-				return r.ok === true && r.head === head && r.pagesRead === r.totalRequired ? [r.axis] : [];
+				return r.ok === true && r.head === head && r.pagesRead === r.totalRequired ? [r] : [];
 			} catch {
 				return [];
 			}
 		});
+		const reconciled = receipts.map((r) => r.axis);
 		if (reconciled.length < axes.length) {
 			const handle = handles.find((m) => !reconciled.includes(m[1]))!;
 			return bash(cmd("reconcile", "--version", "4", prep.directory, prep.sha256, handle[1]!, handle[3]!));
@@ -209,11 +222,19 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 				.join("\n");
 			if (!review.includes("[hard] value.txt:1 -- value is wrong")) throw new Error("No finding to fix");
 			return bash(
-				`${cleanup} && printf 'correct\\n' > value.txt && git add value.txt && git -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm 'Fix reviewed value'`,
+				`${cleanup} && printf 'correct\\n' > value.txt && git add value.txt && git -c user.name=Fixture -c user.email=fixture@example.invalid -c core.hooksPath=/dev/null -c commit.gpgsign=false commit -qm 'Fix reviewed value' && test "$(git show HEAD:value.txt)" = correct && git push --quiet origin HEAD:refs/heads/review`,
 			);
 		}
 		return prior.at(-1)?.includes("bundle-cleaned")
-			? "All final receipts reconciled."
+			? [
+					`Round: ${prep.mode}, original base ${prep.base}, review base ${prep.reviewBase}, HEAD ${head}`,
+					...receipts.map((r) => {
+						const handle = handles.find((h) => h[1] === r.axis)!;
+						const wake = wakes.find((block) => block.includes(`Output file: ${handle[3]}\n`))!;
+						const nativeReport = wake.slice(wake.indexOf("\n\n", wake.indexOf("Output file: ")) + 2);
+						return `${r.axis === "critic" ? "Worker critic" : r.axis}: ACCEPTED; reconcile ok ${r.pagesRead}/${r.totalRequired}; native transcript ${handle[3]}\n${nativeReport}`;
+					}),
+				].join("\n")
 			: bash(`${cleanup} && printf bundle-cleaned`);
 	};
 
@@ -222,6 +243,7 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 		prompt: "Delegate the fixture.",
 		respond,
 		live: false,
+		projectTrusted: true,
 		maxModelCalls: 90,
 		beforeRun: () => {
 			registerAgents(loadCustomAgents(cwd));
@@ -229,8 +251,13 @@ it("reconciles three native nested reviews, fixes a finding, and re-reviews the 
 	});
 	onTestFinished(run.dispose);
 	const finalHead = git("rev-parse", "HEAD");
-	expect(run.responseText).toContain("All final receipts reconciled.");
+	expect(run.responseText).toContain(`Round: whole, original base ${base}, review base ${base}, HEAD ${finalHead}`);
+	for (const slot of ["Standards", "Spec", "Worker critic"]) {
+		expect(run.responseText).toMatch(new RegExp(`${slot}: ACCEPTED; reconcile ok [1-9][0-9]*/[1-9][0-9]*`));
+	}
+	expect(run.responseText).not.toContain(originalHead);
 	expect(finalHead).not.toBe(originalHead);
+	expect(git("rev-parse", "origin/review")).toBe(finalHead);
 	expect(readFileSync(join(cwd, "value.txt"), "utf8")).toBe("correct\n");
 	expect([...accepted.keys()]).toEqual([originalHead, finalHead]);
 	for (const receipts of accepted.values()) expect(receipts.sort()).toEqual([...axes].sort());

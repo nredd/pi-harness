@@ -1,5 +1,7 @@
 /** Every delegated session is told the root review evidence context (#1593), and owns its background wake (#1490). */
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { statSync } from "node:fs";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { AgentManager } from "../src/agent-manager.ts";
 import { getAgentConfig, registerAgents } from "../src/agent-types.ts";
 import { buildAgentPrompt } from "../src/prompts.ts";
@@ -21,19 +23,15 @@ const line = `Review context: root anchor ${anchor}; PI_REVIEW_ROOT_SESSION_ID=r
 const env: EnvInfo = { isGitRepo: false, branch: "", platform: "darwin" };
 
 describe("reviewContextFor", () => {
-	it("anchors a top-level agent on its own transcript under the root session", () => {
-		expect(reviewContextFor({ rootSessionId: "root-session", outputFile: anchor }, undefined)).toEqual(context);
-	});
-
-	it("forwards the parent's context unchanged to a nested child, ignoring the child's own transcript", () => {
+	it("inherits the parent context without inspecting a child transcript", () => {
 		const child = { parentAgentId: "worker", rootSessionId: "root-session", outputFile: "/other.output" };
-		expect(reviewContextFor(child, { reviewContext: context })).toBe(context);
-		expect(reviewContextFor(child, undefined)).toBeUndefined();
+		expect(reviewContextFor(child, { reviewContext: context }, "/tmp")).toBe(context);
+		expect(reviewContextFor(child, undefined, "/tmp")).toBeUndefined();
 	});
 
-	it("has none without a transcript or a root session", () => {
-		expect(reviewContextFor({ rootSessionId: "root-session" }, undefined)).toBeUndefined();
-		expect(reviewContextFor({ outputFile: anchor }, undefined)).toBeUndefined();
+	it("refuses a missing or invalid host session ID", () => {
+		expect(reviewContextFor({}, undefined, "/tmp")).toBeUndefined();
+		expect(reviewContextFor({ rootSessionId: "../invalid" }, undefined, "/tmp")).toBeUndefined();
 	});
 
 	it("renders the line evidence.mjs callers copy, or says why there is none", () => {
@@ -71,37 +69,38 @@ describe("AgentManager review context and background wake wiring", () => {
 	});
 	afterEach(() => manager?.dispose());
 
-	it("hands a top-level agent its own anchor and a nested child the same context", async () => {
+	it.each(["workflow", "RPC"])("inherits root context through %s without agent transcripts", async (entry) => {
+		const root = makeTestTempDir("review-context-", onTestFinished);
+		vi.stubEnv("PI_SUBAGENTS_TRANSCRIPT_DIR", root);
+		onTestFinished(() => {
+			vi.unstubAllEnvs();
+		});
+		const host = { cwd: root, sessionManager: { getSessionId: () => "root-session" } } as never;
 		manager = new AgentManager();
-		const top = manager.spawn({} as never, ctx, "general-purpose", "top", {
+		const top = manager.spawn({} as never, host, "general-purpose", "top", {
 			description: "top",
-			isBackground: true,
-			rootSessionId: "root-session",
-			onPrepare: (id) => {
-				manager.getRecord(id)!.outputFile = anchor;
-			},
+			...(entry === "workflow" ? { workflowId: "workflow-id", rootSessionId: "root-session" } : {}),
 		});
 		const topRecord = manager.getRecord(top)!;
 		await topRecord.promise;
-		expect(vi.mocked(runAgent).mock.lastCall?.[3].reviewContext).toEqual(context);
-		expect(topRecord.reviewContext).toEqual(context);
+		const rootContext = topRecord.reviewContext!;
+		expect(rootContext.rootSessionId).toBe("root-session");
+		expect(rootContext.anchor).toMatch(/\/root-session\/tasks$/);
+		expect(statSync(rootContext.anchor).isDirectory()).toBe(true);
+		expect(topRecord.outputFile).toBeUndefined();
+		expect(vi.mocked(runAgent).mock.lastCall?.[3].reviewContext).toBe(rootContext);
 
-		// A nested child of a still-registered parent inherits it, unchanged.
 		const child = manager.spawn({} as never, ctx, "general-purpose", "child", {
 			description: "child",
-			isBackground: true,
 			parentAgentId: top,
 			depth: 2,
-			rootSessionId: "root-session",
-			onPrepare: (id) => {
-				manager.getRecord(id)!.outputFile = "/state/cwd/root-session/tasks/child.output";
-			},
 		});
 		await manager.getRecord(child)!.promise;
-		expect(vi.mocked(runAgent).mock.lastCall?.[3].reviewContext).toEqual(context);
+		expect(manager.getRecord(child)!.outputFile).toBeUndefined();
+		expect(vi.mocked(runAgent).mock.lastCall?.[3].reviewContext).toBe(rootContext);
 	});
 
-	it("passes no context for a top-level agent without a transcript", async () => {
+	it("passes no context only when the mock host has no session ID", async () => {
 		manager = new AgentManager();
 		const id = manager.spawn({} as never, ctx, "general-purpose", "top", { description: "top", isBackground: true });
 		await manager.getRecord(id)!.promise;

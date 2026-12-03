@@ -1367,6 +1367,13 @@ export class AgentManager {
 		// slot back and remove the copy, since nothing will ever settle this run.
 		// The lease goes back in `launch`, after the cleanup.
 		try {
+			// Anchor on the host session rather than the per-agent transcript.
+			record.reviewContext = reviewContextFor(
+				record,
+				this.agents.get(record.parentAgentId ?? ""),
+				ctx.cwd,
+				ctx.sessionManager?.getSessionId?.(),
+			);
 			this.onStart?.(record);
 		} catch (err) {
 			this.chargePool(record.chargedPool, -1);
@@ -1393,11 +1400,6 @@ export class AgentManager {
 		const detach = () => this.detachParentAbort(record);
 
 		record.ranThisRun = record.status === "running";
-		// After `onPrepare` wrote the transcript: a top-level agent anchors on its own.
-		record.reviewContext = reviewContextFor(
-			record,
-			record.parentAgentId === undefined ? undefined : this.agents.get(record.parentAgentId),
-		);
 		const promise = runAgent(ctx, type, prompt, {
 			pi,
 			homeDir: options.homeDir ?? this.homeDir,
@@ -1513,6 +1515,7 @@ export class AgentManager {
 		})
 			.then(async ({ responseText, session, aborted, steered, failure, structuredJson, structuredRetried }) => {
 				this.settleOutcome(record, { text: responseText, failure, aborted, steered });
+				this.abortOwnedChildren(id);
 				// Kept beside `result`, never inside it: `result` is prose meant for a
 				// reader — it is previewed, transcribed, and appended to below — while
 				// this is a machine-readable payload one caller asked for by schema.
@@ -1561,8 +1564,6 @@ export class AgentManager {
 					}
 				}
 
-				this.abortOwnedChildren(id);
-
 				this.settleRun(record, true);
 				return responseText;
 			})
@@ -1573,6 +1574,7 @@ export class AgentManager {
 				}
 				record.error = errorMessage(err);
 				record.completedAt ??= this.clock.now();
+				this.abortOwnedChildren(id);
 
 				detach();
 
@@ -1595,8 +1597,6 @@ export class AgentManager {
 						/* ignore cleanup errors */
 					}
 				}
-
-				this.abortOwnedChildren(id);
 
 				this.settleRun(record, false);
 				return "";
@@ -2300,6 +2300,7 @@ export class AgentManager {
 		record.abortController?.abort();
 		record.status = "stopped";
 		record.completedAt = this.clock.now();
+		this.abortOwnedChildren(id);
 		return true;
 	}
 

@@ -1140,6 +1140,16 @@ describe("child-safe nested Agent tools", () => {
 			const quiet = await execute(agent, { subagent_type: "quiet", description: "untraced", prompt: "Do work" });
 			expect(records.get("child-1").outputFile).toBeUndefined();
 			expect(quiet.content[0].text).toBe(`${NO_TRANSCRIPT_LINE}\n\ndone`);
+			const child = records.get("child-1")!;
+			child.session = { messages: [] };
+			vi.mocked(manager.resume).mockResolvedValue(child);
+			const resumed = await execute(agent, {
+				resume: "child-1",
+				subagent_type: "quiet",
+				description: "continue",
+				prompt: "Continue",
+			});
+			expect(resumed.content[0].text).toBe(`${NO_TRANSCRIPT_LINE}\n\ndone`);
 		} finally {
 			rmSync(cwdRoot, { recursive: true, force: true });
 		}

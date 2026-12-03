@@ -386,6 +386,8 @@ export interface AgentRecord {
 	 * directory as their ancestors' instead of the child session's own id.
 	 */
 	rootSessionId?: string;
+	/** Whether this nested invocation opted out of its own transcript. Retained on resume. */
+	transcriptOff?: boolean;
 	/**
 	 * Root review evidence context this agent's session was told (#1593): its own
 	 * transcript when top-level, its parent's unchanged when nested.

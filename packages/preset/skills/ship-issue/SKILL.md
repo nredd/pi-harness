@@ -124,9 +124,7 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 - `git push -u origin <branch>`
 - Never `git push --force` to the default branch. Force-push only your own issue branch, and
   only with `--force-with-lease`
-- Leave the worktree clean at that pushed HEAD before entering step 7. For a delegated worker, do
-  not write uncommitted review-fix edits or push follow-up review commits until step 7's parent
-  adjudication authorizes them
+- Leave the worktree clean at that pushed HEAD before entering step 7
 
 ## 7. Review round -- exact final HEAD
 
@@ -151,10 +149,10 @@ output -- never manufacture `Checked:` evidence. A delegated worker's critic doe
 the parent-owned final critic. A parent driver consumes its own final-HEAD critic; it does not
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
-- A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
-- Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew every required slot on the final SHA for admission. A restricted worker cannot dispatch or fill a parent critic slot
+- The worker owns its review loop. Dispatch the permitted worker critic in the same round as Standards and Spec; reconcile all three native reports before adjudicating. The worker critic is required in the worker’s correction loop, even though the slot is optional for parent admission. Apply the review-state table to each slot. Only if the critic is truly unavailable to the worker does the parent take that review; a quota-parked route is not a reason to hand it off
+- Apply, gate, commit and push confirmed fixes without parent authorization. Check `Safety escalation` before each corrective batch and route ambiguous spec questions to the parent. After any HEAD change, re-prepare the bundle and rerun and reconcile Standards, Spec and critic on the new exact HEAD. For final handback, use a whole round from the immutable original base, with no blocking finding remaining; exclude superseded receipts
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
-- A worker records only PROPOSED dispositions and proposed fixes; the parent records final dispositions and a concrete rationale for any retained judgement finding after validating the complete round
+- The worker records its final dispositions with concrete rationale for retained judgement findings. The parent owns merge admission, not approval of the worker’s corrective patches
 
 ## 8. Open the PR
 
@@ -168,7 +166,7 @@ Body, in order:
   dotted module path
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
-- Review status, one line per slot of the slot table in `/skill:code-review` step 5, each with the status cell and report cell of its row in the review-state table there: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add one `Worker critic: <status>` line per optional worker critic slot, distinguishing slots if more than one was used. When no worker critic was dispatched, report the absent slot's status from the table. `<status>` is one of `NOT REQUIRED`, `PENDING (not dispatched)`, `PENDING (no handle)`, `PENDING (running)`, `PENDING (rejected)`, `PENDING (critic retry)`, `PENDING (invalidated)`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own row, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line. An accepted axis line carries axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok, identity/model and `Checked:`/`Findings:`. An accepted critic line carries the original SHA-bound invocation, tool-routing metadata, native output and role-appropriate dispositions (worker: proposed dispositions; parent: final dispositions and retention rationale)
+- Review status, one line per slot of the slot table in `/skill:code-review` step 5, each with the status cell and report cell of its row in the review-state table there: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add one `Worker critic: <status>` line per optional worker critic slot, distinguishing slots if more than one was used. When no worker critic was dispatched, report the absent slot's status from the table. `<status>` is one of `NOT REQUIRED`, `PENDING (not dispatched)`, `PENDING (no handle)`, `PENDING (running)`, `PENDING (rejected)`, `PENDING (critic retry)`, `PENDING (invalidated)`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own row, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line. An accepted axis line carries axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok, identity/model and `Checked:`/`Findings:`. An accepted critic line carries the original SHA-bound invocation, tool-routing metadata, native output and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions)
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The `🤖 Generated with [Claude Code](https://claude.com/claude-code)` footer
 

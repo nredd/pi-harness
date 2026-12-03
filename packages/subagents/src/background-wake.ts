@@ -13,6 +13,7 @@
  */
 
 import { abortable } from "./abortable.ts";
+import { backgroundMetadata } from "./nested-result.ts";
 import type { AgentRecord } from "./types.ts";
 
 /** How often a waiting run re-reads its children when no settle promise is in reach. */
@@ -72,17 +73,7 @@ export function formatBackgroundWake(settled: readonly AgentRecord[], format: (r
 		.map((record) => ({ record, at: record.completedAt ?? 0 }))
 		.sort((a, b) => a.at - b.at)
 		.map(({ record }) => record);
-	const blocks = sorted.map((record) =>
-		[
-			`Agent ID: ${record.id}`,
-			`Type: ${record.type}`,
-			`Description: ${record.description}`,
-			`Status: ${record.status}`,
-			...(record.outputFile ? [`Output file: ${record.outputFile}`] : []),
-			"",
-			format(record),
-		].join("\n"),
-	);
+	const blocks = sorted.map((record) => [backgroundMetadata(record, true), "", format(record)].join("\n"));
 	return (
 		`${BACKGROUND_WAKE_HEADER} ${sorted.length} background agent(s) you started finished. ` +
 		"This is new input, not a progress report: act on it, then continue your task. " +

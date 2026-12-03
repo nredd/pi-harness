@@ -38,6 +38,6 @@ it("child refuses promoted workflow and enforces the background Agent allowlist"
 	]);
 	expect(answer).toContain("Workflows are not available inside a subagent");
 	expect(answer).toContain(
-		'Nested agent type "general-purpose" is not allowed for this parent. Allowed: code-reviewer.',
+		'Nested agent type "general-purpose" is not allowed for this parent. Allowed: code-reviewer, critic.',
 	);
 });

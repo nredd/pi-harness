@@ -1262,6 +1262,57 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
 		expect(order).toEqual(["hook", "cleanup"]);
 	});
 
+	it.each([false, true])("cancels children before worktree cleanup (explicit stop: %s)", async (stop) => {
+		await trace();
+		const latch = <T>() => {
+			let resolve!: (value: T) => void;
+			const promise = new Promise<T>((done) => {
+				resolve = done;
+			});
+			return { promise, resolve };
+		};
+		const parentTurn = latch<Awaited<ReturnType<typeof runAgent>>>();
+		const childTurn = latch<Awaited<ReturnType<typeof runAgent>>>();
+		const hookEntered = latch<void>();
+		const finishHook = latch<void>();
+		vi.mocked(runAgent)
+			.mockImplementationOnce(() => parentTurn.promise)
+			.mockImplementationOnce(() => childTurn.promise);
+		manager = new AgentManager();
+		const parent = manager.spawn(mockPi, mockCtx, "X", "parent", {
+			description: "parent",
+			isolation: "worktree",
+			onBeforeWorktreeCleanup: async () => {
+				hookEntered.resolve();
+				await finishHook.promise;
+			},
+		});
+		await manager.awaitStartup(parent);
+		const child = manager.spawn(mockPi, mockCtx, "X", "child", {
+			description: "child",
+			parentAgentId: parent,
+			depth: 2,
+		});
+		await manager.awaitStartup(child);
+		const record = manager.getRecord(child)!;
+		const result = { responseText: "done", session: mockSession(), aborted: false, steered: false };
+		try {
+			if (stop) {
+				expect(manager.abort(parent)).toBe(true);
+				expect(record.status).toBe("stopped");
+			}
+			parentTurn.resolve(result);
+			await hookEntered.promise;
+			expect(record.status).toBe("stopped");
+		} finally {
+			parentTurn.resolve(result);
+			childTurn.resolve(result);
+			finishHook.resolve();
+			await manager.getRecord(parent)?.promise;
+			await record.promise;
+		}
+	});
+
 	it("cleans up anyway when the hook throws", async () => {
 		const { order } = await trace();
 		resolvedRun();

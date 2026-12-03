@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import type { Model } from "@earendil-works/pi-ai";
 import {
 	type AgentSession,
@@ -28,7 +29,7 @@ import {
 	resolveTurnCap,
 } from "./invocation-config.ts";
 import { type ModelSelection, selectModel } from "./model-selection.ts";
-import { formatRecord } from "./nested-result.ts";
+import { backgroundMetadata, formatRecord } from "./nested-result.ts";
 import {
 	createOutputFilePath,
 	getOutputTranscriptDefault,
@@ -186,10 +187,7 @@ function backgroundResult(verb: "started" | "resumed", record: AgentRecord) {
 	const queued = record.status === "queued";
 	const text =
 		`Agent ${queued ? "queued" : verb} in background.\n` +
-		`Agent ID: ${record.id}\n` +
-		`Type: ${record.type}\n` +
-		`Description: ${record.description}\n` +
-		(record.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+		`${backgroundMetadata(record)}\n` +
 		"\nYou will be notified when it completes: your run stays open until every background agent you started has finished, " +
 		"and each result arrives as your next input. End your turn to wait; do not poll or sleep. " +
 		"Use get_subagent_result to read it earlier, steer_subagent to message it, or stop_subagent to stop it.";
@@ -354,7 +352,12 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 					stopStreaming?.();
 				}
 				return resumed
-					? transcriptResult(formatRecord(resumed, "inline"), resumed.status === "error", existing.outputFile)
+					? transcriptResult(
+							formatRecord(resumed, "inline"),
+							resumed.status === "error",
+							existing.outputFile,
+							existing.transcriptOff,
+						)
 					: textResult(`Failed to resume nested agent "${params.resume}".`, true);
 			}
 
@@ -424,7 +427,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 
 			// The whole branch shares the root session's transcript directory; read it
 			// off the owning parent rather than this child session's own id.
-			const rootSessionId = context.manager.getRecord(context.parentAgentId)?.rootSessionId;
+			const parent = context.manager.getRecord(context.parentAgentId);
+			const rootSessionId = parent?.reviewContext?.rootSessionId ?? parent?.rootSessionId;
 			const childDepth = context.depth + 1;
 			const options: NestedSpawnOptions = {
 				homeDir: context.homeDir,
@@ -482,10 +486,13 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			let childId: string | undefined;
 			const attachTranscript = (id: string): void => {
 				childId = id;
-				if (transcriptSessionId === undefined) return;
 				const rec = context.manager.getRecord(id);
 				if (!rec) return;
-				rec.outputFile = createOutputFilePath(context.configCwd, id, transcriptSessionId);
+				rec.transcriptOff = transcriptOff;
+				if (transcriptSessionId === undefined) return;
+				rec.outputFile = parent?.reviewContext
+					? join(parent.reviewContext.anchor, `${id}.output`)
+					: createOutputFilePath(context.configCwd, id, transcriptSessionId);
 				rec.outputFile = writeInitialEntry(rec.outputFile, id, params.prompt, ctx.cwd);
 			};
 			options.onSessionCreated = (session) => {
