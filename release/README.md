@@ -261,7 +261,8 @@ world-readable files fail closed.
   a different path from Node. Deferred-tool JSON rejects nonstandard numeric constants,
   as the engine does. Without an override it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit `--overlay` that is absent or invalid always
-  fails. Dangling configured file links fail rather than being treated as absent. Doctor maps
+  fails. Dangling configured file links fail rather than being treated as absent, and settings
+  and agent files must be regular files so a FIFO cannot block doctor. Doctor maps
   filesystem and file-URL failures to `filesystem or URL unavailable` in text
   and JSON, without echoing input paths or raw exception text. `pi-stack` diagnostics and `pi-doctor` stack-pin
   failures never echo fetched snapshot, pin or stdin content. Unexpected errors print one fixed

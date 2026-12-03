@@ -152,6 +152,30 @@ def _require(condition: bool, reason: str) -> None:
         raise _Finding(reason)
 
 
+def _read_regular_text(path: Path) -> str:
+    """Read a UTF-8 regular file without blocking on special files.
+
+    Parameters:
+        path (Path): file to read.
+
+    Returns:
+        str: decoded file contents.
+
+    Raises:
+        _Finding: the opened input is not a regular file.
+        OSError: the input cannot be opened or read.
+        UnicodeDecodeError: the input is not UTF-8.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _path_failure()
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
+
+
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     """Read a JSON object from `path`, raising `_Finding` on I/O, syntax or type errors.
 
@@ -166,7 +190,7 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         _Finding: the file cannot be read or decoded, is invalid JSON, or is not a JSON object.
     """
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
+        parsed = json.loads(_read_regular_text(path))
     except (OSError, ValueError, RecursionError) as exc:
         raise _path_failure() from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
@@ -949,7 +973,7 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
         raise _path_failure() from exc
     for md_path in agent_files:
         try:
-            content = md_path.read_text(encoding="utf-8")
+            content = _read_regular_text(md_path)
         except (OSError, UnicodeDecodeError) as exc:
             raise _path_failure() from exc
         normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")

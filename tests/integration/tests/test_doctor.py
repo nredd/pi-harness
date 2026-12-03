@@ -94,6 +94,31 @@ def test_subagents_probe_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         doctor._has_subagents(tmp_path)
 
 
+@pytest.mark.parametrize("agent_file", [False, True])
+def test_doctor_fifo_input_fails_without_blocking(tmp_path: Path, agent_file: bool) -> None:
+    """FIFO settings and agent files fail promptly instead of hanging doctor."""
+    if agent_file:
+        write_json(tmp_path / "settings.json", {})
+        fifo = tmp_path / "agents" / "worker.md"
+        fifo.parent.mkdir()
+    else:
+        fifo = tmp_path / "settings.json"
+    os.mkfifo(fifo)
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._read_regular_text(fifo)
+    script = "from pi_release.doctor import main; import sys; raise SystemExit(main(sys.argv[1:], {}))"
+    proc = subprocess.run(
+        [sys.executable, "-c", script, "--agent-dir", str(tmp_path), "--json"],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "filesystem or URL unavailable" in proc.stdout
+    assert proc.stderr == ""
+
+
 def test_dangling_owned_lockfile_is_not_absent(tmp_path: Path) -> None:
     """A dangling lockfile cannot turn failed integrity evidence into an absence warning."""
     lock = npm_root(tmp_path) / ".package-lock.json"
@@ -569,8 +594,13 @@ def test_manifest_fdopen_failure_does_not_leak(tmp_path: Path, monkeypatch: pyte
     write_json(tmp_path / "settings.json", {"packages": ["./dev"]})
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
 
-    def fail_fdopen(*_args: Any, **_kwargs: Any) -> Any:
-        raise OSError("fdopen failed")
+    original_fdopen = os.fdopen
+
+    def fail_fdopen(*args: Any, **kwargs: Any) -> Any:
+        """Fail binary manifest wrapping without intercepting other doctor reads."""
+        if len(args) > 1 and args[1] == "rb":
+            raise OSError("fdopen failed")
+        return original_fdopen(*args, **kwargs)
 
     before = len(list(Path("/dev/fd").iterdir()))
     monkeypatch.setattr(doctor.os, "fdopen", fail_fdopen)
