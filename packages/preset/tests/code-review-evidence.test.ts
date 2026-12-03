@@ -122,6 +122,7 @@ function fixture(objectFormat?: "sha256") {
 				process.exitCode = prevExit ?? 0;
 			}
 		});
+	// Existing unversioned fixtures exercise v3; use invoke directly to test CLI defaults.
 	const run = (...args: string[]): RunResult => {
 		const legacy = ["prepare", "verify", "reconcile"].includes(args[0] ?? "") && args[1] !== "--version";
 		return invoke(
@@ -2044,7 +2045,7 @@ describe("reconcile", () => {
 	});
 
 	test("v4 reconciliation credits only complete required pages", () => {
-		const { receipt, manifest, writeTranscript, fullReads, axisReport, run, anchor } = setupReconcile(true);
+		const { receipt, manifest, writeTranscript, fullReads, axisReport, run, invoke, anchor } = setupReconcile(true);
 		const optional = manifest.optionalPages.Standards[0];
 		assert.ok(optional);
 		const tx = writeTranscript(
@@ -2065,7 +2066,16 @@ describe("reconcile", () => {
 		);
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(JSON.parse(result.stdout).nonRequiredReads, 1);
-		assert.equal(run("reconcile", receipt.directory, receipt.sha256, "Standards", tx).status, 1);
+		const defaultResult = invoke(
+			{ PI_SESSION_ID: rootSession },
+			"reconcile",
+			receipt.directory,
+			receipt.sha256,
+			"Standards",
+			tx,
+		);
+		assert.equal(defaultResult.status, 0, defaultResult.stderr);
+		assert.equal(run("reconcile", "--version", "3", receipt.directory, receipt.sha256, "Standards", tx).status, 1);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 
