@@ -630,7 +630,7 @@ def verify(repo: Path, target: Target, output: Path) -> Identity:
         raise ReleaseError(f"Artifact directory must be new and outside the checkout: '{output}'")
     descriptor = descriptor_for(target)
     for verify_command in descriptor.verify_commands:
-        LOGGER.info(command(repo, verify_command[0], *verify_command[1:], timeout=1200))
+        LOGGER.info(command(repo, *verify_command, timeout=descriptor.verify_timeout_seconds))
     workspace = release_workspace(repo, descriptor)
     validate_native_sources(workspace, descriptor)
     output.mkdir(parents=True)

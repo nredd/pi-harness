@@ -26,6 +26,7 @@ class ReleaseDescriptor:
         name (str): Public npm package name.
         workspace (PurePosixPath): Package source directory relative to the repository root.
         verify_commands (tuple[tuple[str, ...], ...]): Checked commands, expressed without a shell.
+        verify_timeout_seconds (int): Per-command timeout for ``verify_commands``.
         contract (pc.PackageContract): Packed-artifact contract exercised after packing.
         contract_gates (tuple[Literal["stock", "audit"], ...]): Contract gates consuming the tarball.
         stock_gate (Callable[[pc.Context], pc.ScenarioEvidence] | None): Executable stock-Pi gate.
@@ -42,6 +43,7 @@ class ReleaseDescriptor:
     verify_commands: tuple[tuple[str, ...], ...]
     contract: pc.PackageContract
     contract_gates: tuple[Literal["stock", "audit"], ...]
+    verify_timeout_seconds: int = 1200
     stock_gate: Callable[[pc.Context], pc.ScenarioEvidence] | None = None
     native_artifacts: tuple[PurePosixPath, ...] = ()
     native_build_commands: tuple[tuple[str, ...], ...] = ()
@@ -68,6 +70,9 @@ DESCRIPTORS = (
             ("npm", "ci", "--ignore-scripts"),
             ("npm", "run", "check", "--workspace", "@nredd/pi-computer-use"),
         ),
+        # Publish run 47101258739 hit the old limit twice. Allow about twice the
+        # ~21.5 min observed job time (including setup/install), not an unbounded check.
+        verify_timeout_seconds=2600,
         contract=pc.COMPUTER_USE_CONTRACT,
         contract_gates=("stock",),
         stock_gate=pc.scenario_computer_use,
