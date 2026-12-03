@@ -542,12 +542,13 @@ def test_build_refuses_a_tarball_digest_mismatch(
     assert not list(tmp_path.glob(".dev-bundle-*"))
 
 
-def test_read_bundle_refuses_a_version_1_manifest(toolchain: Toolchain, tmp_path: Path) -> None:
-    """An old manifest gets an actionable refusal, not a pydantic error."""
+def test_read_bundle_refuses_a_manifest_without_version_and_sha256(
+    toolchain: Toolchain, tmp_path: Path
+) -> None:
+    """A manifest lacking the per-package fields gets an actionable refusal, not a pydantic error."""
     output = built(toolchain, tmp_path)
 
     def downgrade(raw: dict[str, Any]) -> None:
-        raw["schema_version"] = 1
         for packed in raw["packages"].values():
             del packed["version"], packed["sha256"]
 

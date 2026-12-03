@@ -97,11 +97,12 @@ pin or activate anything. Package scripts
 execute trusted checkout code. This is development output, never release evidence.
 
 `manifest.json` is written only after every build, tarball audit and core runtime installation
-succeeds; failures discard staging output. Its version-2 contract is:
+succeeds; failures discard staging output. Its contract is:
 
-- `schema_version`: `2`. Version-1 manifests are refused with an explicit "rebuild with
-  `pi-dev-bundle`" error: version 2 makes per-package `version` and `sha256` required, so a
-  version-1 record cannot be re-verified. Consumers must write the new fields in fixtures
+- `schema_version`: `1`, plus required per-package `version` and `sha256` (an additive change).
+  Manifests whose package records lack them are refused with a "rebuild with `pi-dev-bundle`"
+  error, checked before model validation. The dotfiles consumer reads `schema_version` 1 and
+  only `tarball` and `core_bin`, so it ignores the additive fields. Fixtures must write the new fields
 - `source_sha` and `core_sha`: checkout HEAD and verified core Gitlink commit
 - `source.sha`: the built harness commit, full 40-hex SHA
 - `stack_sha256`: canonical digest (`stack_digest`) of `release/stacks/personal.json`

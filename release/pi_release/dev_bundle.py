@@ -39,7 +39,7 @@ RELEASE_IGNORE = shutil.ignore_patterns(
 )
 STACK_FILE = f"{RELEASE_PROJECT}/stacks/personal.json"
 # Version 2 made per-package `version` and `sha256` required; version 1 manifests lack them.
-MANIFEST_SCHEMA_VERSION = 2
+MANIFEST_SCHEMA_VERSION = 1
 
 
 class PackedPackage(BaseModel):
@@ -303,7 +303,7 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
         tuple[Bundle, Stack]: the manifest and the validated stack it carries.
 
     Raises:
-        ValueError: the directory, manifest (including an old `schema_version`) or stack is invalid,
+        ValueError: the directory, manifest (including one lacking per-package fields) or stack is invalid,
             or the stack digest differs.
         OSError: a file cannot be read.
     """
@@ -312,13 +312,15 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
     root = directory.resolve()
     manifest = read_regular_bytes(root / "manifest.json")
     try:
-        found = json.loads(manifest).get("schema_version")
+        records = json.loads(manifest).get("packages")
     except (ValueError, AttributeError):
-        found = None  # malformed: let the model validation below report it
-    if found is not None and found != MANIFEST_SCHEMA_VERSION:
+        records = None  # malformed: let the model validation below report it
+    if isinstance(records, dict) and any(
+        isinstance(record, dict) and not {"version", "sha256"} <= record.keys() for record in records.values()
+    ):
         raise ValueError(
-            f"Dev bundle manifest `schema_version` {found!r} is not {MANIFEST_SCHEMA_VERSION}: it predates "
-            "per-package `version`/`sha256`, rebuild the bundle with `pi-dev-bundle`"
+            "Dev bundle manifest predates per-package `version`/`sha256`, "
+            "rebuild the bundle with `pi-dev-bundle`"
         )
     bundle = Bundle.model_validate_json(manifest)
     _, contents = bundle_file(root, STACK_FILE)
