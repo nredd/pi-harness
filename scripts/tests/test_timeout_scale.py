@@ -9,14 +9,27 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import textwrap
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
+from contract_helpers import FifoWitness
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import native_lint
 import package_contracts as pc
+
+PREVIEW = json.dumps(
+    [
+        {
+            "filename": "x.tgz",
+            "integrity": "sha512-" + "A" * 86 + "==",
+            "shasum": "0" * 40,
+            "files": [{"path": "package.json"}],
+        }
+    ]
+)
 
 
 @pytest.mark.parametrize(("scale", "expected"), [(None, 300), ("3", 900), ("1.5", 450), ("11", 3000)])
@@ -62,28 +75,19 @@ def test_npm_deadlines(
     sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
     contract = pc.COMPUTER_USE_CONTRACT
     artifact = pc.PackedArtifact(contract, tmp_path / "x.tgz", "1.0.0", "sha512-x", "0" * 40, 1, ())
-    preview = json.dumps(
-        [
-            {
-                "filename": "x.tgz",
-                "integrity": "sha512-" + "A" * 86 + "==",
-                "shasum": "0" * 40,
-                "files": [{"path": "package.json"}],
-            }
-        ]
-    )
     timed_out = subprocess.TimeoutExpired(str(npm), expected)
     run = Mock(
         side_effect=[
-            subprocess.CompletedProcess([], 0, stdout=preview),
-            subprocess.CompletedProcess([], 0, stdout=""),
+            subprocess.CompletedProcess([], 0, stdout=PREVIEW),
             timed_out,
             timed_out,
             timed_out,
             timed_out,
         ]
     )
+    build_run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=""))
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(pc, "run_own_group", build_run)
 
     with pytest.raises(pc.ContractError, match="timed out"):
         pc.pack(contract, tmp_path, sandbox, tmp_path)
@@ -93,9 +97,11 @@ def test_npm_deadlines(
         pc.install_alone(artifact, sandbox, tmp_path / "project")
     with pytest.raises(pc.ContractError, match="timed out"):
         pc.published_sampler_dist(sandbox, tmp_path)
+    build_run.assert_called_once_with(
+        [str(npm), "run", "build", "--if-present"], env=sandbox.env(), cwd=tmp_path, timeout=build
+    )
     assert [(call.args[0][1], call.kwargs["timeout"]) for call in run.call_args_list] == [
         ("pack", expected),
-        ("run", build),
         ("pack", expected),
         ("install", expected),
         ("install", expected),
@@ -108,33 +114,76 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
     monkeypatch.setenv("PI_TIMEOUT_SCALE", "2")
     npm = tmp_path / "npm"
     sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
-    preview = json.dumps(
-        [
-            {
-                "filename": "x.tgz",
-                "integrity": "sha512-" + "A" * 86 + "==",
-                "shasum": "0" * 40,
-                "files": [{"path": "package.json"}],
-            }
-        ]
-    )
-    run = Mock(
-        side_effect=[
-            subprocess.CompletedProcess([], 0, stdout=preview),
-            subprocess.TimeoutExpired(
-                str(npm),
-                1800,
-                output=b"old output" + b"x" * 2000 + b"building helper",
-                stderr=b"Swift stalled",
-            ),
-        ]
+    stdout = "old output" + "é" * 2000 + "building helper"
+    stderr = "old errors" + "å" * 2000 + "Swift stalled"
+    run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
+    build_run = Mock(
+        side_effect=subprocess.TimeoutExpired(str(npm), 1800, output=stdout.encode(), stderr=stderr.encode())
     )
     monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(pc, "run_own_group", build_run)
 
     with pytest.raises(pc.ContractError, match=r"npm run build` timed out after 1800\.0s") as error:
         pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
-    message = str(error.value)
-    assert "old output" not in message
-    assert "building helper" in message
-    assert "stderr: Swift stalled" in message
-    assert run.call_count == 2
+    assert str(error.value).splitlines()[1:] == [f"stdout: {stdout[-2000:]}", f"stderr: {stderr[-2000:]}"]
+    run.assert_called_once()
+    build_run.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("line", "redacted"),
+    [
+        ("https://fixture-user:fixture-password@example.test/", "https://example.test/"),
+        ("Authorization: Basic fixture-basic", "Authorization: [redacted]"),
+        ("Bearer fixture-bearer", "Bearer [redacted]"),
+        ("token=fixture-token&next=yes", "token=[redacted]&next=yes"),
+        ('password="fixture with space"', "password=[redacted]"),
+        ("//example.test/:_authToken = fixture-npm", "//example.test/:_authToken = [redacted]"),
+        ("_auth=fixture-base64==", "_auth=[redacted]"),
+        ("ghp_" + "A" * 36, "[redacted]"),
+        ("github_pat_" + "A_B" * 20, "[redacted]"),
+    ],
+)
+def test_timeout_redacts_before_taking_tails(line: str, redacted: str) -> None:
+    """Keep useful context without leaking the visible suffix of a bisected credential."""
+    suffix = "\n" + "x" * 1990
+    assert pc.timeout_log_tail(line + suffix) == (redacted + suffix)[-2000:]
+
+
+def test_pack_timeout_kills_npm_grandchild(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A started compiler stand-in closes its FIFO when the build times out."""
+    monkeypatch.delenv("PI_TIMEOUT_SCALE", raising=False)
+    monkeypatch.setattr(pc, "COMPUTER_USE_BUILD_TIMEOUT_S", 1)
+    npm = tmp_path / "npm"
+    sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
+    parent = f"import subprocess, sys; subprocess.run([sys.executable, '-c', {FifoWitness.PYTHON_WRITER!r}])"
+    npm.write_text(
+        f"#!{sys.executable}\n"
+        + textwrap.dedent(f"""\
+            import subprocess
+            import sys
+
+            if sys.argv[1:] == ['pack', '--json', '--ignore-scripts', '--dry-run']:
+                print({PREVIEW!r})
+            elif sys.argv[1:] == ['run', 'build', '--if-present']:
+                subprocess.run([sys.executable, '-c', {parent!r}])
+            else:
+                raise SystemExit('unexpected fake npm command')
+            """)
+    )
+    npm.chmod(0o755)
+    communicate = subprocess.Popen.communicate
+    with FifoWitness(tmp_path) as witness:
+
+        def communicate_after_start(
+            process: subprocess.Popen[str], input: str | None = None, timeout: float | None = None
+        ) -> tuple[str, str]:
+            """Start the test deadline only once the grandchild is holding the FIFO."""
+            if process.args == [str(npm), "run", "build", "--if-present"]:
+                assert witness.started(), "grandchild never wrote to the FIFO"
+            return communicate(process, input, timeout)
+
+        monkeypatch.setattr(subprocess.Popen, "communicate", communicate_after_start)
+        with pytest.raises(pc.ContractError, match=r"npm run build` timed out after 1\.0s"):
+            pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
+        assert witness.gone(), "grandchild survived the build timeout"

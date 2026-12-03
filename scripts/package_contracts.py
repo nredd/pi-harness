@@ -87,6 +87,7 @@ from timeout_scale import scaled_timeout
 # `scripts/` is shadowed.
 sys.path.append(str(Path(__file__).resolve().parents[1] / "release"))
 from pi_release import process_group
+from pi_release.release import redact_diagnostic
 
 LOGGER = logging.getLogger(__name__)
 
@@ -115,6 +116,15 @@ PI_TIMEOUT_S = 120
 PROC_ROOT = Path("/proc")
 NPM_TIMEOUT_S = 300
 COMPUTER_USE_BUILD_TIMEOUT_S = 900
+TIMEOUT_CREDENTIAL = re.compile(
+    r"""
+    (?P<label>\bAuthorization[ \t]*:[ \t]*)[^\r\n]*
+    | (?P<value_label>\b(?:(?:token|password|_authToken|_auth)[ \t]*=[ \t]*|Bearer[ \t]+))
+        (?: "[^"\r\n]*"? | '[^'\r\n]*'? | [^\s&;,'"<>]+ )
+    | (?: gh[pousr]_[A-Za-z0-9]+ | github_pat_[A-Za-z0-9_]+ )
+    """,
+    re.VERBOSE | re.IGNORECASE,
+)
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -1924,6 +1934,19 @@ class Sandbox:
         return env | self.extra
 
 
+def timeout_log_tail(output: bytes | str | None) -> str:
+    """Decode and redact a captured stream before keeping its last 2,000 characters.
+
+    Parameters:
+        output (bytes | str | None): Partial stream from `subprocess.TimeoutExpired`.
+
+    Returns:
+        str: Redacted diagnostic tail, or empty text when nothing was captured.
+    """
+    text = output.decode(errors="replace") if isinstance(output, bytes) else output or ""
+    return TIMEOUT_CREDENTIAL.sub(r"\g<label>\g<value_label>[redacted]", redact_diagnostic(text))[-2000:]
+
+
 def run(
     cmd: Sequence[str | Path],
     *,
@@ -1969,12 +1992,9 @@ def run(
                 stdin=subprocess.DEVNULL,
             )
     except subprocess.TimeoutExpired as e:
-        stdout, stderr = (
-            (part.decode(errors="replace") if isinstance(part, bytes) else part or "")[-2000:]
-            for part in (e.stdout, e.stderr)
-        )
         raise ContractError(
-            f"`{' '.join(argv[:3])}` timed out after {timeout}s\nstdout: {stdout}\nstderr: {stderr}"
+            f"`{' '.join(argv[:3])}` timed out after {timeout}s\n"
+            f"stdout: {timeout_log_tail(e.stdout)}\nstderr: {timeout_log_tail(e.stderr)}"
         ) from e
     if check and done.returncode != 0:
         raise ContractError(
@@ -2227,6 +2247,7 @@ def pack(
         timeout=scaled_timeout(COMPUTER_USE_BUILD_TIMEOUT_S)
         if contract.directory == "computer-use"
         else timeout,
+        own_group=True,
     )
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],
