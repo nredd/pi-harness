@@ -26,7 +26,9 @@ from pi_release.doctor import (
     npm_root,
     run_doctor,
 )
+from pi_release.managed_settings import render_managed_settings
 from pi_release.promotion import OwnedPackageEvidence
+from pi_release.stack import Stack
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 from tests.test_enterprise_local import CASES, materialize
@@ -1281,9 +1283,6 @@ def _dev_stack_agent(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
     Returns:
         tuple[Path, Path, dict[str, Any]]: agent dir, dev stack file (a bundle-style copy) and the render.
     """
-    from pi_release.managed_settings import render_managed_settings
-    from pi_release.stack import Stack
-
     stack_file = tmp_path / "bundle" / "release" / "stacks" / "personal.json"
     stack_file.parent.mkdir(parents=True)
     stack_file.write_bytes(DEV_PERSONAL.read_bytes())
