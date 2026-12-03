@@ -42,6 +42,7 @@ import {
 	EXPORT_REFUSAL_HINTS,
 	type ExportRefusalCode,
 	HARNESS_ROOT_ENV_KEYS,
+	type RefusalRetryPolicy,
 	refusalMessage,
 	refusalRetryPolicy,
 	SYNC_ERROR_PREFIX,
@@ -61,7 +62,8 @@ const installSchedule = (options: InstallScheduleOptions): boolean =>
 		nodeOverride: join(dir, "fixture/node"),
 		...options,
 	});
-const refusedLine = (code: ExportRefusalCode): string => `${SYNC_ERROR_PREFIX}${refusalMessage(code)}\n`;
+const refusedLine = (code: ExportRefusalCode, retry?: RefusalRetryPolicy): string =>
+	`${SYNC_ERROR_PREFIX}${refusalMessage(code, retry)}\n`;
 const origArgv = process.argv;
 const origExitCode = process.exitCode;
 const origEnv = { ...process.env };
@@ -157,6 +159,18 @@ describe("schedule config, export args, quoting and stderr classification", () =
 		expect(classifySyncStderr(`noise\n${refusedLine("watermark-ahead")}`)).toEqual({
 			errorClass: "export-refused",
 			refusal: "watermark-ahead",
+			retry: "after-time",
+		});
+		// The exporter's own class, when it differs from the local policy, survives the sync message.
+		expect(classifySyncStderr(refusedLine("watermark-ahead", "never-until-changed"))).toEqual({
+			errorClass: "export-refused",
+			refusal: "watermark-ahead",
+			retry: "never-until-changed",
+		});
+		expect(classifySyncStderr(refusedLine("history-unreadable", "after-time"))).toEqual({
+			errorClass: "export-refused",
+			refusal: "history-unreadable",
+			retry: "after-time",
 		});
 		expect(classifySyncStderr(`${SYNC_ERROR_PREFIX}${LOCKED_ERROR_MESSAGE}\n`)).toEqual({
 			errorClass: "sync-locked",
@@ -715,6 +729,33 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
 		expect(spawnCalls).toBe(4);
 
+		// The exporter owns the class: `after-time` for a code the kit would latch is not latched, and the reverse is.
+		rmSync(join(state, "last-run.json"), { force: true });
+		const spawnedBefore = spawnCalls;
+		expect(
+			synchronizeSchedule({ home, spawn: countingSpawn(1, refusedLine("harness-set-narrowed", "after-time")) }),
+		).toBe(1);
+		expect(JSON.parse(readFileSync(join(state, "last-run.json"), "utf8"))).toMatchObject({
+			refusal: "harness-set-narrowed",
+			retry: "after-time",
+		});
+		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
+		expect(spawnCalls).toBe(spawnedBefore + 2);
+		expect(
+			synchronizeSchedule({ home, spawn: countingSpawn(1, refusedLine("watermark-ahead", "never-until-changed")) }),
+		).toBe(1);
+		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(1);
+		expect(spawnCalls).toBe(spawnedBefore + 3);
+		rmSync(join(state, "last-run.json"), { force: true });
+		spawnCalls = spawnedBefore;
+
+		// A conflicting exporter trailer is unclassified by sync and its fixed failure cannot latch.
+		expect(
+			synchronizeSchedule({ home, spawn: countingSpawn(1, `${SYNC_ERROR_PREFIX}export failed (1); state retained\n`) }),
+		).toBe(1);
+		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
+		spawnCalls -= 2;
+
 		// Malformed or non-object last-run.json fails open to spawning sync.
 		writeFileSync(join(state, "last-run.json"), "[]", { mode: 0o600 });
 		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
@@ -1136,6 +1177,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { home, tick } = setup();
+		process.env.HOME = home;
 		expect(tick("history-over-budget")).toBe(1);
 		process.argv = ["node", join(dir, "nonexistent-cli"), "schedule", "status"];
 		await main(home);

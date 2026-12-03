@@ -115,7 +115,10 @@ describe("stats CLI", () => {
 			expect(process.exitCode).toBe(1);
 			return error.mock.calls;
 		};
-		const refusal = (code: string): unknown[] => [`pi-stats-refusal: {"code":"${code}"}`];
+		const refusal = (code: string): unknown[] => [
+			// Literal expectation, independent of `refusalRetryPolicy`: only `watermark-ahead` clears with time.
+			`pi-stats-refusal: ${JSON.stringify({ code, retry: code === "watermark-ahead" ? "after-time" : "never-until-changed" })}`,
+		];
 		// Publish mid-month, so a clock a day behind stays in its month and one a month behind does not.
 		const wall = new Date();
 		const published = Date.UTC(wall.getUTCFullYear(), wall.getUTCMonth(), 15);
@@ -197,7 +200,7 @@ describe("stats CLI", () => {
 		const lines = error.mock.calls.map(([line]) => line as string);
 		expect(lines).toHaveLength(2);
 		expect(lines[0]).toMatch(/^Refusing to publish a narrower harness set.*\\ncould not release export lock /);
-		expect(lines.at(-1)).toBe('pi-stats-refusal: {"code":"harness-set-narrowed"}');
+		expect(lines.at(-1)).toBe('pi-stats-refusal: {"code":"harness-set-narrowed","retry":"never-until-changed"}');
 		process.exitCode = 0; // Bun cannot restore an unset exit code left by this test
 	});
 
@@ -536,7 +539,7 @@ describe("stats CLI", () => {
 		};
 		const refused = (code: string, why: string): string[] => [
 			`Recovery cleanup refused: ${why}; nothing was removed`,
-			`pi-stats-refusal: {"code":"${code}"}`,
+			`pi-stats-refusal: ${JSON.stringify({ code, retry: "never-until-changed" })}`,
 		];
 		const unverified = "the active manifest does not authenticate as this machine's v3 snapshot; export first";
 		const unrecorded =

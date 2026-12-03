@@ -24,9 +24,9 @@ import {
 	type GitErrorClass,
 	HARNESS_ROOT_ENV_KEYS,
 	hasPathControls,
+	REFUSAL_RETRY_POLICIES,
 	type RefusalRetryPolicy,
 	refusalMessage,
-	refusalRetryPolicy,
 	resolveSyncAgentDir,
 	STRIPPED_GIT_ENV,
 	SYNC_ERROR_PREFIX,
@@ -104,8 +104,10 @@ export interface LastRunRecord {
 const CONFIG_KEYS = new Set(["source", "harnesses", "roots"]);
 const ROOT_KEY_SET = new Set<string>(HARNESS_ROOT_ENV_KEYS);
 /** The exact final stderr line (after `SYNC_ERROR_PREFIX`) of each refused export, by code. */
-const REFUSAL_BY_MESSAGE = new Map<string, ExportRefusalCode>(
-	(Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]).map((code) => [refusalMessage(code), code]),
+const REFUSAL_BY_MESSAGE = new Map<string, { refusal: ExportRefusalCode; retry: RefusalRetryPolicy }>(
+	(Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]).flatMap((refusal) =>
+		REFUSAL_RETRY_POLICIES.map((retry) => [refusalMessage(refusal, retry), { refusal, retry }] as const),
+	),
 );
 
 const xmlEscape = (value: string): string =>
@@ -452,6 +454,7 @@ export function transportWarning(source: string, environment: NodeJS.ProcessEnv 
 export function classifySyncStderr(stderr: string | undefined): {
 	errorClass: SyncErrorClass;
 	refusal: ExportRefusalCode | "";
+	retry?: RefusalRetryPolicy;
 } {
 	const finalLine =
 		stderr
@@ -459,8 +462,8 @@ export function classifySyncStderr(stderr: string | undefined): {
 			.split(/\r?\n/)
 			.at(-1) ?? "";
 	const message = finalLine.startsWith(SYNC_ERROR_PREFIX) ? finalLine.slice(SYNC_ERROR_PREFIX.length) : "";
-	const refusal = REFUSAL_BY_MESSAGE.get(message);
-	if (refusal) return { errorClass: "export-refused", refusal };
+	const refused = REFUSAL_BY_MESSAGE.get(message);
+	if (refused) return { errorClass: "export-refused", ...refused };
 	if (message === LOCKED_ERROR_MESSAGE) return { errorClass: "sync-locked", refusal: "" };
 	const gitClass = GIT_FAILURE_RE.exec(message)?.[1] as SyncErrorClass | undefined;
 	return { errorClass: gitClass ?? "", refusal: "" };
@@ -638,7 +641,7 @@ export function synchronizeSchedule(options: SynchronizeOptions): number {
 				// Latch only when the outbox is the same before and after the refused run: a repair made while the
 				// sync ran (it holds no lock on that data once it exits) must not become the baseline, so a
 				// changed signature leaves the refusal unlatched and the next tick re-evaluates it.
-				if (refusal) retry = refusalRetryPolicy(refusal);
+				retry = classified.retry;
 				if (retry === "never-until-changed" && outboxSignature(prepared.agentDir) === outbox) data = outbox;
 			}
 		}
