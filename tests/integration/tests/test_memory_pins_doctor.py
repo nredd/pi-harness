@@ -154,12 +154,22 @@ def test_agent_dir_remote_file_url_fails(tmp_path: Path) -> None:
     assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://remote{tmp_path}"}) == "fail"
 
 
-def test_agent_dir_malformed_file_url_fails(tmp_path: Path) -> None:
-    """Reject malformed URL escapes even when the literal directory exists."""
+@pytest.mark.parametrize("escape", ["%zz", "%ff", "%2f"])
+def test_agent_dir_malformed_file_url_fails(tmp_path: Path, escape: str) -> None:
+    """Reject invalid URL escapes even when the literal directory exists."""
     write_json(tmp_path / "settings.json", {"packages": PACKAGES})
-    agent = tmp_path / "agent%zz"
+    agent = tmp_path / f"agent{escape}"
     write_json(agent / "deferred-tools.json", valid())
-    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("%25zz", "%zz")}) == "fail"
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("%25", "%")}) == "fail"
+
+
+def test_nested_candidate_not_directory_fails_without_flat_fallback(tmp_path: Path) -> None:
+    """An ENOTDIR probe fails rather than falling back to the flat configuration."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    root = tmp_path / "config"
+    write_json(root / "deferred-tools.json", valid())
+    (root / "agent").write_text("not a directory", encoding="utf-8")
+    assert result(tmp_path, {"PI_CONFIG_DIR": str(root)}) == "fail"
 
 
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
