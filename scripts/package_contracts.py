@@ -48,7 +48,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -87,7 +87,7 @@ from timeout_scale import scaled_timeout
 # `scripts/` is shadowed.
 sys.path.append(str(Path(__file__).resolve().parents[1] / "release"))
 from pi_release import process_group
-from pi_release.release import redact_diagnostic, redact_url_userinfo
+from pi_release.release import redact_diagnostic
 
 LOGGER = logging.getLogger(__name__)
 
@@ -123,7 +123,7 @@ CREDENTIAL_KEY = (
     r"[\w.-]*+|sig\b|private[ _-]key\b)"
 )
 CREDENTIAL_FIELD = re.compile(
-    rf"(?<![\w.-])[\"']?{CREDENTIAL_KEY}[\"']?(?:[ \t]*+[=:]|[ \t]++[A-Za-z0-9+/=_-]{{8,}})",
+    rf"(?<![\w.-])[\"']?{CREDENTIAL_KEY}[\"']?(?:[ \t]*+[=:]|[ \t]++[A-Za-z0-9+/=_-]{{4,}})",
     re.IGNORECASE,
 )
 CREDENTIAL_KEY_ONLY = re.compile(rf"[\"']?{CREDENTIAL_KEY}[\"']?", re.IGNORECASE)
@@ -132,8 +132,16 @@ URL_CREDENTIAL_QUERY = re.compile(
 )
 GITHUB_CREDENTIAL = re.compile(r"gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE | re.ASCII)
 OPAQUE_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
-OPAQUE_CONTINUATION = re.compile(r"\S{4,}")
-LINE_ENDINGS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+BUILD_TAIL_BYTES = 64 * 1024
+PEM_BEGIN = re.compile(r"-----BEGIN ([A-Z0-9 ]{1,64})-----")
+BUILD_STATUS = re.compile(
+    r"\*\* BUILD (?:FAILED|SUCCEEDED) \*\*|npm (?:ERR!|error) code [A-Z][A-Z0-9_]{0,63}"
+)
+COMPILER_DIAGNOSTIC = re.compile(
+    r"(?P<path>[A-Za-z0-9_./+\-]*\.(?:swift|m|mm|c|cc|cpp|h|hpp|rs|ts|js|mjs|cjs|py))"
+    r":(?P<location>[0-9]+(?::[0-9]+)?: (?:fatal error|error|warning|note): )"
+    r"(?P<message>[A-Za-z0-9 _.,'\"()\[\]{}<>:;=+\-*/#@!?$%&|~`^\\]{0,200})"
+)
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -152,6 +160,10 @@ IMPORT_AUDIT_DIR = "pkg"  # Sources are laid out under this directory so the tsc
 
 class ContractError(RuntimeError):
     """A package contract was violated, or the harness could not establish it."""
+
+
+class BuildTimeoutError(ContractError):
+    """A build timed out; retain its temporary directory for diagnostics."""
 
 
 @dataclass(frozen=True)
@@ -1943,62 +1955,85 @@ class Sandbox:
         return env | self.extra
 
 
-def timeout_log_tail(output: bytes | str | None) -> str:
-    """Decode and redact a captured stream before keeping its last 2,000 characters.
+def build_excerpt(stdout: str, stderr: str) -> list[str]:
+    """Keep up to 20 allowlisted physical records, in stdout then stderr order.
 
     Parameters:
-        output (bytes | str | None): Partial stream from `subprocess.TimeoutExpired`.
+        stdout (str): Decoded stdout records.
+        stderr (str): Decoded stderr records.
 
     Returns:
-        str: Redacted diagnostic tail, or empty text when nothing was captured.
+        list[str]: Diagnostic lines with absolute paths reduced to basenames.
     """
-    text = output.decode(errors="replace") if isinstance(output, bytes) else output or ""
-    return redact_diagnostic(suppress_credential_lines(text))[-2000:]
+    lines: deque[str] = deque(maxlen=20)
+    for stream in (stdout, stderr):
+        block_end = ""
+        for record in stream.split("\n"):
+            line = record.removesuffix("\r")
+            if not block_end and (begin := PEM_BEGIN.search(line)):
+                block_end = f"-----END {begin[1]}-----"
+            if block_end:
+                if block_end in line:
+                    block_end = ""
+                continue
+            if BUILD_STATUS.fullmatch(line):
+                lines.append(line)
+                continue
+            match = COMPILER_DIAGNOSTIC.fullmatch(line)
+            if match is None:
+                continue
+            path, location, message = match.groups()
+            if (
+                CREDENTIAL_FIELD.search(message)
+                or CREDENTIAL_KEY_ONLY.fullmatch(message.strip())
+                or URL_CREDENTIAL_QUERY.search(message)
+                or GITHUB_CREDENTIAL.search(message)
+                or OPAQUE_RUN.search(message)
+                or "-----BEGIN " in message
+                or redact_diagnostic(message) != message
+                or GITHUB_CREDENTIAL.search(path)
+            ):
+                continue
+            display_path = f".../{path.rsplit('/', 1)[-1]}" if path.startswith("/") else path
+            lines.append(f"{display_path}:{location}{message}")
+    return list(lines)
 
 
-def suppress_credential_lines(text: str) -> str:
-    """Suppress credential-bearing lines, blocks and adjacent value continuations.
+def timeout_build_log(error: subprocess.TimeoutExpired, tmpdir: str) -> str:
+    """Store private raw tails and return only metadata and allowlisted diagnostics.
 
     Parameters:
-        text (str): Decoded build output before truncation.
+        error (subprocess.TimeoutExpired): Captured partial build output.
+        tmpdir (str): Build temporary directory.
 
     Returns:
-        str: Diagnostic text with sensitive lines replaced and line endings preserved.
+        str: Log path or fixed write failure notice, byte counts and filtered excerpt.
     """
-    clean: list[str] = []
-    block_end = ""
-    continuation = False
-    next_value = False
-    for line in text.splitlines(keepends=True):
-        body = line.rstrip(LINE_ENDINGS)
-        stripped = body.strip()
-        _, begin, label = body.partition("-----BEGIN ")
-        if begin and not block_end:
-            block_end = f"-----END {label.partition('-----')[0]}-----"
-        if block_end:
-            continuation = True
-            next_value = False
-            if block_end in body:
-                block_end = ""
-        else:
-            key_only = CREDENTIAL_KEY_ONLY.fullmatch(stripped) is not None
-            continuation = bool(stripped) and (
-                next_value
-                or (
-                    continuation
-                    and (body.startswith((" ", "\t")) or OPAQUE_CONTINUATION.fullmatch(stripped) is not None)
-                )
-                or key_only
-                or CREDENTIAL_FIELD.search(body) is not None
-                or URL_CREDENTIAL_QUERY.search(body) is not None
-                or GITHUB_CREDENTIAL.search(body) is not None
-                or redact_url_userinfo(body) != body
-            )
-            next_value = continuation and (key_only or stripped.endswith((":", "=")))
-        clean.append(
-            "[line redacted]" + line[len(body) :] if continuation else OPAQUE_RUN.sub("[opaque]", line)
-        )
-    return "".join(clean)
+    counts: list[int] = []
+    tails: list[str] = []
+    records: list[str] = []
+    for output in (error.stdout, error.stderr):
+        data = output.encode(errors="replace") if isinstance(output, str) else output or b""
+        tail = data[-BUILD_TAIL_BYTES:]
+        counts.append(len(tail))
+        text = tail.decode(errors="replace")
+        tails.append(text)
+        # Never accept a clipped prefix as a complete diagnostic record.
+        if len(data) > BUILD_TAIL_BYTES and data[-BUILD_TAIL_BYTES - 1] != 10:
+            text = text.partition("\n")[2]
+        records.append(text)
+    try:
+        path = Path(tempfile.mkdtemp(prefix="package-build-timeout-", dir=tmpdir)) / "build.log"
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as log:
+            log.write(f"stdout:\n{tails[0]}\nstderr:\n{tails[1]}")
+    except OSError:
+        notice = "Private build log unavailable"
+    else:
+        notice = f"Private build log: '{path}'"
+    return "\n".join(
+        [f"{notice} (stdout: {counts[0]} bytes; stderr: {counts[1]} bytes)", *build_excerpt(*records)]
+    )
 
 
 def run(
@@ -2022,7 +2057,7 @@ def run(
         own_group (bool): Run through `run_own_group`, so a Python-level timeout or
             `KeyboardInterrupt` kills the child's whole process group while its leader is
             unreaped. Default `subprocess.run` kills only the child.
-        report_timeout_output (bool): Include redacted partial output in timeout diagnostics.
+        report_timeout_output (bool): Save private build tails and include an allowlisted excerpt.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -2050,7 +2085,7 @@ def run(
     except subprocess.TimeoutExpired as e:
         message = f"`{' '.join(argv[:3])}` timed out after {timeout}s"
         if report_timeout_output:
-            message += f"\nstdout: {timeout_log_tail(e.stdout)}\nstderr: {timeout_log_tail(e.stderr)}"
+            raise BuildTimeoutError(message + "\n" + timeout_build_log(e, env["TMPDIR"])) from e
         raise ContractError(message) from e
     if check and done.returncode != 0:
         raise ContractError(
@@ -2296,16 +2331,26 @@ def pack(
     dist = package_dir / "dist"
     if dist.exists():
         shutil.rmtree(dist)
-    run(
-        [sandbox.tools.npm, "run", "build", "--if-present"],
-        env=sandbox.env(),
-        cwd=package_dir,
-        timeout=scaled_timeout(COMPUTER_USE_BUILD_TIMEOUT_S)
-        if contract.directory == "computer-use"
-        else timeout,
-        own_group=True,
-        report_timeout_output=True,
-    )
+    # Keep timeout evidence outside a caller's auto-cleaned sandbox (e.g. native-check).
+    build_tmp = tempfile.mkdtemp(prefix="package-build-")
+    try:
+        run(
+            [sandbox.tools.npm, "run", "build", "--if-present"],
+            env=sandbox.env() | dict.fromkeys(("TMPDIR", "TMP", "TEMP"), build_tmp),
+            cwd=package_dir,
+            timeout=scaled_timeout(COMPUTER_USE_BUILD_TIMEOUT_S)
+            if contract.directory == "computer-use"
+            else timeout,
+            own_group=True,
+            report_timeout_output=True,
+        )
+    except BuildTimeoutError:
+        raise
+    except BaseException:
+        shutil.rmtree(build_tmp)
+        raise
+    else:
+        shutil.rmtree(build_tmp)
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],
         env=sandbox.env(),
