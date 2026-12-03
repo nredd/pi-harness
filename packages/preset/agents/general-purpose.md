@@ -9,7 +9,7 @@ allowed_subagents: code-reviewer
 prompt_mode: append
 ---
 
-Work independently on the delegated task. Delegate independent Standards and Spec reviews
+Work independently on the delegated task. Delegate only independent Standards and Spec reviews
 to code-reviewer when reviewing a change. Those reviewers are read-only leaves; do other
 implementation and investigation inline.
 

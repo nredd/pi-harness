@@ -1,5 +1,16 @@
 import { execFileSync, type SpawnSyncReturns } from "node:child_process";
-import { chmodSync, lstatSync, mkdirSync, readFileSync, rmSync, type Stats, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	lstatSync,
+	mkdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	type Stats,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -39,11 +50,15 @@ import {
 } from "../../src/stats/sync.ts";
 import { LOCKED_ERROR_MESSAGE } from "../../src/stats/sync-lock.ts";
 
+vi.mock("node:os", async (importOriginal) => {
+	const os = await importOriginal<typeof import("node:os")>();
+	return { ...os, homedir: vi.fn(os.homedir) };
+});
+
 let dir: string;
 const installSchedule = (options: InstallScheduleOptions): boolean =>
 	installScheduleImpl({
-		nodeExecutable: join(dir, "fixture/Cellar/node"),
-		nodeCandidates: [join(dir, "fixture/node")],
+		nodeOverride: join(dir, "fixture/node"),
 		...options,
 	});
 const refusedLine = (code: ExportRefusalCode): string => `${SYNC_ERROR_PREFIX}${refusalMessage(code)}\n`;
@@ -175,14 +190,16 @@ describe("installSchedule and transportWarning", () => {
 		writeFileSync(versioned, "node", { mode: 0o755 });
 		const alias = join(dir, "node");
 		symlinkSync(versioned, alias);
-		expect(stableNodePath(versioned, ["relative", versioned, join(dir, "missing"), "/usr/bin/false", alias])).toBe(
+		// Match the canonical binary path that Node supplies even when TMPDIR contains a symlink.
+		const executable = realpathSync(versioned);
+		expect(stableNodePath(executable, ["relative", executable, join(dir, "missing"), "/usr/bin/false", alias])).toBe(
 			alias,
 		);
 		expect(stableNodePath("/usr/bin/node", [])).toBe("/usr/bin/node");
 		expect(() => stableNodePath("/opt/fixture/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
-		expect(() => stableNodePath(versioned, [])).toThrow(VERSIONED_NODE_ERROR);
+		expect(() => stableNodePath(executable, [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() =>
-			installSchedule({ home: dir, source: "/tmp/source", nodeExecutable: versioned, nodeCandidates: [] }),
+			installScheduleImpl({ home: dir, source: "/tmp/source", nodeExecutable: executable, nodeCandidates: [] }),
 		).toThrow(VERSIONED_NODE_ERROR);
 	});
 
@@ -803,7 +820,10 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		process.argv = ["node", exporter, "schedule", "install"];
 		const execDescriptor = Object.getOwnPropertyDescriptor(process, "execPath");
 		try {
-			Object.defineProperty(process, "execPath", { value: join(dir, "fixture/Cellar/node"), configurable: true });
+			Object.defineProperty(process, "execPath", {
+				value: realpathSync(join(dir, "fixture/Cellar/node")),
+				configurable: true,
+			});
 			await main(cliHome, (_cmd, args) => !(args[0] === "print" && args[1]?.includes(SCHEDULE_LABEL)));
 		} finally {
 			if (execDescriptor) Object.defineProperty(process, "execPath", execDescriptor);
@@ -1132,6 +1152,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 		await expect(main(home)).rejects.toThrow(/^usage: /);
 
 		// A scheduler error makes `status` fail like `run`: the fixed failure line and exit status 1.
+		vi.mocked(homedir).mockReturnValueOnce(home);
 		writeFileSync(join(scheduleStateDirectory(home), "config.json"), "{broken", { mode: 0o600 });
 		process.argv = ["node", "pi-stats-export", "schedule", "status"];
 		process.exitCode = 0;

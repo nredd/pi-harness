@@ -9,10 +9,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import logging
+import os
 import shutil
 import subprocess
+import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
@@ -35,12 +38,18 @@ RELEASE_IGNORE = shutil.ignore_patterns(
     ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".ty_cache", "coverage", ".coverage*"
 )
 STACK_FILE = f"{RELEASE_PROJECT}/stacks/personal.json"
+# The schema stays 1 because the dotfiles consumer requires it. Per-package `version` and
+# `sha256` are additive required fields; records missing them are refused with a rebuild
+# message in `read_bundle`.
+MANIFEST_SCHEMA_VERSION = 1
 
 
 class PackedPackage(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    version: str = Field(description="Packed `package.json` version")
     tarball: str = Field(description="Tarball path relative to bundle root")
     integrity: str = Field(description="npm SHA-512 SRI of the tarball bytes")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$", description="Hex SHA-256 of the tarball bytes")
     extensions: list[str] = Field(description="Validated pi.extensions paths relative to package root")
     prebuilt_sha256: dict[str, str] = Field(
         default_factory=dict, description="Packed prebuilt SHA-256 hashes"
@@ -57,7 +66,7 @@ class BuiltSource(BaseModel):
 
 class Bundle(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    schema_version: int = Field(default=1, description="Manifest format version")
+    schema_version: int = Field(default=MANIFEST_SCHEMA_VERSION, description="Manifest format version")
     source_sha: str = Field(description="Harness checkout HEAD")
     source: BuiltSource = Field(description="Built harness commit, validated full SHA")
     core_sha: str = Field(description="Verified core Gitlink commit")
@@ -117,7 +126,7 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
         run(package, "npm", "pack", "--ignore-scripts", "--json", "--pack-destination", str(output))
     )
     tarball = relative_entry(packed[0]["filename"])
-    integrity = sri((output / tarball).read_bytes())
+    contents = (output / tarball).read_bytes()
     with tarfile.open(output / tarball) as archive:
         member = archive.extractfile("package/package.json")
         if member is None:
@@ -149,8 +158,10 @@ def pack_package(package: Path, output: Path) -> PackedPackage:
     if any(entry not in extensions for entry in mapping.values()):
         raise ValueError("Preset filter mapping does not resolve to a packed extension")
     return PackedPackage(
+        version=manifest["version"],
         tarball=tarball,
-        integrity=integrity,
+        integrity=sri(contents),
+        sha256=hashlib.sha256(contents).hexdigest(),
         extensions=extensions,
         filter_mapping=mapping,
         prebuilt_sha256=hashes,
@@ -255,6 +266,8 @@ def build_bundle(root: Path, output: Path) -> Bundle:
             core_bin=cli,
         )
         (staging / "manifest.json").write_text(bundle.model_dump_json(indent=2) + "\n")
+        # Self-check before publishing: a failure discards staging, so no manifest survives.
+        verify_bundle(staging, checkout=root)
         staging.rename(output)
     return bundle
 
@@ -292,18 +305,125 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
         tuple[Bundle, Stack]: the manifest and the validated stack it carries.
 
     Raises:
-        ValueError: the directory, manifest or stack is invalid, or the stack digest differs.
+        ValueError: the directory, manifest (including one lacking per-package fields) or stack is invalid,
+            or the stack digest differs.
         OSError: a file cannot be read.
     """
     if entry_kind(directory) != "directory":
         raise ValueError(f"Dev bundle is not a real directory: '{directory}'")
     root = directory.resolve()
-    bundle = Bundle.model_validate_json(read_regular_bytes(root / "manifest.json"))
+    manifest = read_regular_bytes(root / "manifest.json")
+    try:
+        records = json.loads(manifest).get("packages")
+    except (ValueError, AttributeError, RecursionError):
+        records = None  # malformed: let the model validation below report it
+    if isinstance(records, dict) and any(
+        isinstance(record, dict) and not {"version", "sha256"} <= record.keys() for record in records.values()
+    ):
+        raise ValueError(
+            "Dev bundle manifest predates per-package `version`/`sha256`, "
+            "rebuild the bundle with `pi-dev-bundle`"
+        )
+    bundle = Bundle.model_validate_json(manifest)
     _, contents = bundle_file(root, STACK_FILE)
     stack = Stack.model_validate_json(contents)
     if hashlib.sha256(canonical_stack_bytes(stack)).hexdigest() != bundle.stack_sha256:
         raise ValueError("Dev bundle stack differs from its manifest `stack_sha256`")
     return bundle, stack
+
+
+def tarball_identity(contents: bytes) -> tuple[object, object]:
+    """Read the packed `package.json` name and version from tarball bytes.
+
+    Parameters:
+        contents (bytes): tarball bytes.
+
+    Returns:
+        tuple[object, object]: packed `name` and `version`.
+
+    Raises:
+        ValueError: the tarball has no regular `package/package.json`.
+        tarfile.TarError: the bytes are not a readable archive.
+    """
+    with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
+        member = archive.extractfile("package/package.json")
+        if member is None:
+            raise ValueError("Packed `package.json` is not a file")
+        manifest = json.load(member)
+    return manifest.get("name"), manifest.get("version")
+
+
+def check_contained_links(root: Path) -> None:
+    """Refuse any symlink under `root` that resolves outside it.
+
+    Parameters:
+        root (Path): resolved bundle directory.
+
+    Raises:
+        ValueError: a link escapes the bundle.
+    """
+    for current, directories, files in os.walk(root, followlinks=False):
+        for name in (*directories, *files):
+            path = Path(current) / name
+            if path.is_symlink() and not path.resolve().is_relative_to(root):
+                raise ValueError(f"Bundle link escapes the bundle: '{path.relative_to(root)}'")
+
+
+def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
+    """Prove a bundle is internally consistent and runnable; the producer calls this before exit 0.
+
+    Checks the manifest and stack digest (`read_bundle`), every tarball (non-empty, regular,
+    contained, SHA-256 and SHA-512 match, packed name and version match the manifest), that no
+    link escapes the bundle, that `core_bin` is not the consumer-owned `core/pi` and the `core/`
+    runtime provides the `node_modules/.bin/pi` shim, and that the core CLI reports the packed
+    coding-agent version. With `checkout`, `source_sha` and `core_sha` must match its HEADs.
+    This is UNATTESTED development evidence, never a release gate.
+
+    Parameters:
+        directory (Path): bundle directory.
+        checkout (Path | None): harness checkout the bundle claims to be built from.
+
+    Returns:
+        Bundle: the verified manifest.
+
+    Raises:
+        ValueError: any check fails.
+        OSError: a file cannot be read.
+        subprocess.CalledProcessError: the core CLI fails to run.
+        tarfile.TarError: a tarball is unreadable.
+    """
+    bundle, _ = read_bundle(directory)
+    root = directory.resolve()
+    if bundle.source.sha != bundle.source_sha:
+        raise ValueError("Manifest `source.sha` differs from `source_sha`")
+    check_contained_links(root)
+    for name, packed in bundle.packages.items():
+        _, contents = bundle_file(root, packed.tarball)
+        if not contents:
+            raise ValueError(f"Bundle tarball for '{name}' is empty")
+        if sri(contents) != packed.integrity or hashlib.sha256(contents).hexdigest() != packed.sha256:
+            raise ValueError(f"Bundle tarball for '{name}' differs from its manifest digest")
+        if tarball_identity(contents) != (name, packed.version):
+            raise ValueError(f"Bundle tarball for '{name}' packs another name or version")
+    if relative_entry(bundle.core_bin) == "core/pi":
+        raise ValueError("`core_bin` must not be `core/pi`, the consumer's launcher path")
+    cli, _ = bundle_file(root, bundle.core_bin)
+    shim = root / "core/node_modules/.bin/pi"
+    if not shim.is_file() or not shim.resolve(strict=True).is_relative_to(root):
+        raise ValueError("Core runtime lacks the `core/node_modules/.bin/pi` shim")
+    expected = bundle.packages["@earendil-works/pi-coding-agent"].version
+    reported = run(root, "node", str(cli), "--version").strip()
+    if reported != expected:
+        raise ValueError(f"Core CLI reports '{reported}', expected '{expected}'")
+    if checkout is not None:
+        harness = checkout.resolve()
+        for label, actual, claimed in (
+            ("source_sha", run(harness, "git", "rev-parse", "HEAD").strip(), bundle.source_sha),
+            ("core_sha", run(harness / "forks/pi", "git", "rev-parse", "HEAD").strip(), bundle.core_sha),
+        ):
+            if actual != claimed:
+                raise ValueError(f"Manifest `{label}` '{claimed}' differs from the checkout '{actual}'")
+    return bundle
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -314,14 +434,29 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         int: zero on success, one on a build or validation failure.
     """
+    arguments = sys.argv[1:] if argv is None else argv
+    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    if arguments[:1] == ["verify"]:
+        checker = argparse.ArgumentParser(prog="pi-dev-bundle verify", description=verify_bundle.__doc__)
+        checker.add_argument("directory", type=Path)
+        checker.add_argument(
+            "--root", type=Path, help="also match `source_sha` and `core_sha` to this checkout"
+        )
+        options = checker.parse_args(arguments[1:])
+        try:
+            verify_bundle(options.directory, checkout=options.root)
+        except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+            LOGGER.error(f"Dev bundle verification failed: {exc}")
+            return 1
+        LOGGER.info(f"Dev bundle verified: '{options.directory.resolve() / 'manifest.json'}'")
+        return 0
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="%(message)s")
+    args = parser.parse_args(arguments)
     try:
         build_bundle(args.root, args.output)
-    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as exc:
         LOGGER.error(f"Dev bundle failed: {exc}")
         return 1
     LOGGER.info(f"Dev bundle ready: '{args.output.resolve() / 'manifest.json'}'")
