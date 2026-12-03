@@ -38,7 +38,9 @@ RELEASE_IGNORE = shutil.ignore_patterns(
     ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".ty_cache", "coverage", ".coverage*"
 )
 STACK_FILE = f"{RELEASE_PROJECT}/stacks/personal.json"
-# Version 2 made per-package `version` and `sha256` required; version 1 manifests lack them.
+# The schema stays 1 because the dotfiles consumer requires it. Per-package `version` and
+# `sha256` are additive required fields; records missing them are refused with a rebuild
+# message in `read_bundle`.
 MANIFEST_SCHEMA_VERSION = 1
 
 
