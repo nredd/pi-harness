@@ -329,7 +329,8 @@ When the router receives a `403` with a recognized affirmative service denial fo
 rather than a temporary error or permission refusal for a request or model, it latches the provider
 and surfaces a fixed diagnostic instead of the response body. Later router selections and admission
 checks skip that provider across profiles, including sticky continuations. Collector refreshes are
-blocked, and reads recheck the latch before publishing. Other providers stay eligible.
+blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
+sessions also recheck it before handing off credentials. Other providers stay eligible.
 
 Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
 `<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.

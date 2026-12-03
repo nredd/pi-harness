@@ -8,6 +8,7 @@ import { CODEX_VERSION, type CodexIdentity, CodexResetError, readIdentity, recor
 /** Injectable only for credential-free fixtures; production always invokes the documented Codex surface. */
 export interface CodexSessionOptions {
 	getToken(): Promise<string | undefined>;
+	assertAllowed?(): void;
 	command?: readonly string[];
 	timeoutMs?: number;
 }
@@ -105,6 +106,7 @@ class StdioSession implements CodexSession {
 			),
 		);
 		this.write({ method: "initialized" });
+		this.options.assertAllowed?.();
 		const login = record(
 			await this.request(
 				"account/login/start",
@@ -121,6 +123,11 @@ class StdioSession implements CodexSession {
 	}
 
 	request(method: string, params: unknown, signal?: AbortSignal, dispatched?: () => void): Promise<unknown> {
+		try {
+			this.options.assertAllowed?.();
+		} catch {
+			return Promise.reject(new CodexResetError("unavailable", "Provider route blocked."));
+		}
 		if (signal?.aborted)
 			return Promise.reject(
 				new CodexResetError("cancelled", "Codex operation cancelled; dispatched resets require reconciliation."),
@@ -204,6 +211,7 @@ class StdioSession implements CodexSession {
 		try {
 			const identity = await readIdentity(this.options.getToken);
 			if (identity.fingerprint !== this.identity.fingerprint) throw new Error();
+			this.options.assertAllowed?.();
 			this.write({ id, result: { accessToken: identity.token, chatgptAccountId: identity.account } });
 		} catch {
 			this.fail("Pi Codex account refresh failed or changed identity.");

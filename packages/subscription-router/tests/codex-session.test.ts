@@ -19,6 +19,31 @@ afterEach(() => {
 });
 
 describe("real credential-free app-server stdio boundary", () => {
+	it("blocks credential handoff when denial lands during identity lookup", async () => {
+		let release: ((value: string) => void) | undefined;
+		let denied = false;
+		const config = {
+			...options(),
+			getToken: () =>
+				new Promise<string>((resolve) => {
+					release = resolve;
+				}),
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+			},
+		};
+		const pending = openCodexSession(config);
+		denied = true;
+		release?.(token());
+		const result = await pending.then(
+			async (session) => {
+				await session.close();
+				return "opened";
+			},
+			() => "blocked",
+		);
+		expect(result).toBe("blocked");
+	});
 	it("initializes, opts into external auth, isolates homes/environment, and closes idempotently", async () => {
 		vi.stubEnv("PI_CODEX_SECRET_SENTINEL", "must-not-inherit");
 		const session = await openCodexSession({ ...options(), timeoutMs: undefined });

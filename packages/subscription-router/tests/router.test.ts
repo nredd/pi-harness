@@ -95,6 +95,49 @@ const sonnetWeekly: UsageDecision = {
 };
 
 describe("Router.route", () => {
+	it("refuses confirmation before and after a denial during refresh", async () => {
+		const { router, tracker, env } = harness();
+		const checking = router.confirm(
+			model(SONNET_55),
+			{
+				...env,
+				refresh: async () => {
+					tracker.deny(SONNET_55.provider);
+					return { block: true };
+				},
+			},
+			undefined,
+			T0,
+		);
+		expect(await checking).toBe(false);
+		expect(await router.confirm(model(SONNET_55), env, undefined, T0)).toBe(false);
+	});
+
+	it("stops a retry if denial arrives during quota confirmation", async () => {
+		const { router, tracker, env } = harness();
+		const racing = {
+			...env,
+			refresh: async () => {
+				tracker.deny(SONNET_55.provider);
+				return { block: true };
+			},
+		};
+		await expect(
+			router.route(PROFILE, request({ reason: "retry", failed: failure(SONNET_55, "429: quota exceeded") }), racing),
+		).rejects.toThrow("Provider route blocked.");
+	});
+
+	it("stops a repeated terminal retry without reannouncing the denial", async () => {
+		const { router, tracker, env } = harness();
+		tracker.deny(SONNET_55.provider);
+		await expect(
+			router.route(
+				PROFILE,
+				request({ reason: "retry", failed: failure(SONNET_55, "403: Service denied for this credential.") }),
+				env,
+			),
+		).rejects.toThrow("Provider route blocked.");
+	});
 	it("does not repeat the denial diagnostic for an already blocked profile", async () => {
 		const { router, env, tracker } = harness();
 		tracker.deny(SONNET_55.provider);

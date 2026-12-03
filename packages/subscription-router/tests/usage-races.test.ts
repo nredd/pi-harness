@@ -7,6 +7,32 @@ const ctx = {} as never;
 const body = (used: number) => new Response(JSON.stringify({ five_hour: { utilization: used } }));
 
 describe("usage read ownership", () => {
+	it("does not return superseded evidence after a denial", async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(T0);
+		try {
+			let denied = false;
+			const pending: ((response: Response) => void)[] = [];
+			const service = new UsageService({
+				now: () => Date.now(),
+				getAccessToken: async () => "synthetic",
+				fetch: () => new Promise((resolve) => pending.push(resolve)),
+			});
+			service.setDenialGuard(() => denied);
+			const first = service.get(ctx, "anthropic");
+			await vi.advanceTimersByTimeAsync(1);
+			const second = service.get(ctx, "anthropic", { notBefore: Date.now() });
+			await vi.advanceTimersByTimeAsync(1);
+			pending[0]?.(body(10));
+			await vi.advanceTimersByTimeAsync(1);
+			denied = true;
+			pending[1]?.(body(20));
+			expect((await first).status).not.toBe("available");
+			await second;
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 	it("pre-failure cache is not timeout evidence", async () => {
 		vi.useFakeTimers();
 		let wall = T0;

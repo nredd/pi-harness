@@ -392,6 +392,7 @@ export class UsageService {
 			consider(this.cache.get(provider));
 			return fallback;
 		});
+		if (this.denialGuard(provider)) return errorSnapshot(provider, "unavailable", now, "Provider route blocked.");
 		if (!options.signal?.aborted && collector.signal.aborted) {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
@@ -615,7 +616,7 @@ export class UsageService {
 			if (this.collectors.get(provider) !== entry) return;
 			this.invalidate(provider);
 			this.lastManualRefreshAt.delete(provider);
-			if (this.collectors.get(provider) === entry) this.collectors.delete(provider);
+			this.collectors.delete(provider);
 			// The alias granted credentials to this registration, not to a later owner of its ID, unless
 			// the owner replaced it through its handle. A config-driven unbind is not a retirement.
 			if (id === provider || entry.reconfigured) return;

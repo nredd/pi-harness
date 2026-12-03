@@ -69,7 +69,10 @@ export class CodexResets {
 	constructor(private readonly options: CodexResetOptions) {
 		this.now = options.now ?? Date.now;
 		this.token = options.getToken ?? ((ctx) => ctx.modelRegistry.getApiKeyForProvider(CODEX_PROVIDER));
-		this.open = options.open ?? ((ctx, signal) => openCodexSession({ getToken: () => this.token(ctx) }, signal));
+		this.open =
+			options.open ??
+			((ctx, signal) =>
+				openCodexSession({ getToken: () => this.token(ctx), assertAllowed: () => this.assertAllowed() }, signal));
 	}
 
 	private assertAllowed(): void {

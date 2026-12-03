@@ -44,9 +44,9 @@ const LEADING_STATUS = /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d{2})(?=$|\s|:)(?!\
 const PREFIXED_STATUS = /^(?:[^{}()\r\n]* API|OpenAI Decisions|llama\.cpp) error \(([45]\d{2})\): /;
 // Require an affirmative statement about service for the credential, not a request, model or permission.
 const SERVICE_DENIAL =
-	/^(?:forbidden:\s*)?(?:(?:service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
+	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
 const TEMPORARY_DENIAL =
-	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|restriction lifts)\b/i;
+	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts)\b/i;
 const JSON_TOKEN =
 	/\s*(?:"(?:[^"\\\r\n]|\\.)*"|[{}[\],:]|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))/y;
 const CUT_MESSAGE = /^\s*,?\s*"message"\s*:\s*"(?:[^"\\\r\n]|\\.)*$/;
@@ -194,14 +194,13 @@ export function classify(errorMessage: string | undefined, now: number, minHintM
 	const signal = [...codes, message].join(" ");
 	const quota = { scope: "model", cause: "quota" } as const;
 	if (http === 403 && (typeof status !== "number" || status === 403)) {
-		const body =
-			prose ||
-			text
-				.slice(leading?.[0].length ?? 0)
-				.replace(/^\s*:\s*/, "")
-				.trim();
-		const jsonStart = text.indexOf("{");
-		const complete = jsonStart < 0 || parseJson(text.slice(jsonStart)) !== undefined;
+		const rawBody = text
+			.slice(leading?.[0].length ?? 0)
+			.replace(/^\s*:\s*/, "")
+			.trim();
+		const jsonStart = rawBody.indexOf("{");
+		const complete = jsonStart < 0 || (jsonStart === 0 && parseJson(rawBody) !== undefined);
+		const body = jsonStart === 0 ? prose : rawBody;
 		if (
 			complete &&
 			SERVICE_DENIAL.test(body) &&

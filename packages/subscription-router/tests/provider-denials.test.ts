@@ -1,4 +1,4 @@
-import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it } from "vitest";
@@ -23,6 +23,20 @@ it("shares an empty durable marker with a new tracker until the owner resets it"
 	expect(source.isDenied("example")).toBe(false);
 });
 
+it("retains the denial when marker creation is not permitted", ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-denial-", onTestFinished);
+	const dir = join(root, "markers");
+	mkdirSync(dir);
+	chmodSync(dir, 0o500);
+	try {
+		const tracker = new ExhaustionTracker(Date.now, undefined, dir);
+		expect(tracker.deny("example")).toBe(true);
+		expect(tracker.isDenied("example")).toBe(true);
+	} finally {
+		chmodSync(dir, 0o700);
+	}
+});
+
 it("retains the denial if a file occupies the marker directory", ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-denial-", onTestFinished);
 	const dir = join(root, "markers");
@@ -41,4 +55,5 @@ it("retains a local latch when a marker cannot be written", ({ onTestFinished })
 	expect(tracker.isDenied("example")).toBe(true);
 	// Unknown markers must fail closed when the shared store is unreadable.
 	expect(tracker.isDenied("other")).toBe(true);
+	expect(tracker.isDenied("another")).toBe(true);
 });
