@@ -263,6 +263,29 @@ def _summarize_stack(
     }
 
 
+def read_dev_stack(stack_path: Path) -> Stack:
+    """Load a source-tree stack file for a local developer machine, WITHOUT attestation.
+
+    Parameters:
+        stack_path (Path): `release/stacks/personal.json`, or a bundle's copy; a regular file,
+            never a symlink.
+
+    Returns:
+        Stack: the validated, shippable stack.
+
+    Raises:
+        StackCliError: the path is not a regular file, or the stack is invalid or not shippable.
+    """
+    try:
+        stack = Stack.model_validate_json(read_regular_bytes(stack_path))
+        validate_shipped_stack(stack)
+    except (OSError, ValueError) as exc:
+        raise StackCliError(
+            f"Invalid dev stack '{stack_path}': {type(exc).__name__} (details withheld)"
+        ) from exc
+    return stack
+
+
 def load_dev_stack(stack_path: Path) -> dict[str, Any]:
     """Summarize a source-tree stack file for a local developer machine, WITHOUT attestation.
 
@@ -281,13 +304,7 @@ def load_dev_stack(stack_path: Path) -> dict[str, Any]:
     Raises:
         StackCliError: the path is not a regular file, or the stack is invalid or not shippable.
     """
-    try:
-        stack = Stack.model_validate_json(read_regular_bytes(stack_path))
-        validate_shipped_stack(stack)
-    except (OSError, ValueError) as exc:
-        raise StackCliError(
-            f"Invalid dev stack '{stack_path}': {type(exc).__name__} (details withheld)"
-        ) from exc
+    stack = read_dev_stack(stack_path)
     digest = hashlib.sha256(canonical_stack_bytes(stack)).hexdigest()
     return {"mode": "dev", **_summarize_stack(stack, None, digest, [])}
 

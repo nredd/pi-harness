@@ -32,8 +32,10 @@ from pi_release.doctor import (
     run_doctor,
 )
 from pi_release.local_source import normalize_local_source
+from pi_release.managed_settings import render_managed_settings
 from pi_release.promotion import OwnedPackageEvidence
 from pi_release.runtime_lock import sri
+from pi_release.stack import Stack
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 from tests.test_enterprise_local import CASES, materialize
@@ -810,6 +812,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert report["ok"] is True
     assert {item["name"]: item["status"] for item in report["checks"]} == {
         "stack-shape": "pass",
+        "managed-settings": "skip",
         "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
@@ -2069,6 +2072,7 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
     results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
     assert _statuses(results) == {
         "stack-shape": "pass",
+        "managed-settings": "skip",
         "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
@@ -2217,3 +2221,274 @@ def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
     result = check_model_tiers(tmp_path, {})
     assert result.status == "fail"
     assert result.reason == "cannot read agent file 'bad.md'"
+
+
+DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json"
+
+
+def _dev_stack_agent(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
+    """Build an agent dir whose settings equal the managed render of a dev stack copy.
+
+    Parameters:
+        tmp_path (Path): test scratch directory.
+
+    Returns:
+        tuple[Path, Path, dict[str, Any]]: agent dir, dev stack file (a bundle-style copy) and the render.
+    """
+    stack_file = tmp_path / "bundle" / "release" / "stacks" / "personal.json"
+    stack_file.parent.mkdir(parents=True)
+    stack_file.write_bytes(DEV_PERSONAL.read_bytes())
+    stack = Stack.model_validate_json(stack_file.read_bytes())
+    agent = tmp_path / "agent"
+    local = {"packages": ["npm:@example/local-extra@1.0.0"], "lastChangelogVersion": "9.9.9"}
+    rendered = render_managed_settings(stack)
+    write_json(agent / "settings.json", {**rendered, "packages": [*rendered["packages"], *local["packages"]]})
+    return agent, stack_file, rendered
+
+
+def test_managed_settings_skips_without_a_dev_stack(tmp_path: Path) -> None:
+    """The row is opt-in: no `--stack` means `skip`."""
+    agent, _stack_file, _rendered = _dev_stack_agent(tmp_path)
+    assert _statuses(run_doctor(agent))["managed-settings"] == "skip"
+
+
+def test_managed_settings_passes_for_the_dev_render_and_tolerates_local_extras(tmp_path: Path) -> None:
+    """Installed settings equal to the dev render, plus local keys and packages, are not drift."""
+    agent, stack_file, rendered = _dev_stack_agent(tmp_path)
+    settings = json.loads((agent / "settings.json").read_text())
+    settings["packages"].append({"localMetadata": True})
+    write_json(agent / "settings.json", {**settings, "someLocalKey": 1})
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert result.status == "pass"
+    assert result.verified == len(rendered["packages"]) + len(rendered) - 1
+
+
+@pytest.mark.parametrize("drift", ["missing", "version", "setting", "duplicate"])
+def test_managed_settings_fails_on_dev_stack_drift(tmp_path: Path, drift: str) -> None:
+    """Missing or changed packages and changed managed settings fail without echoing values."""
+    agent, stack_file, rendered = _dev_stack_agent(tmp_path)
+    settings = json.loads((agent / "settings.json").read_text())
+    packages = settings["packages"]
+    key = next(iter(k for k in rendered if k != "packages"))
+    if drift == "missing":
+        packages.pop(0)
+    elif drift == "version":
+        first = packages[0]
+        packages[0] = (
+            {**first, "source": first["source"] + "-drift"} if isinstance(first, dict) else first + "-drift"
+        )
+    elif drift == "setting":
+        settings[key] = "SECRET-drifted-value"
+    else:
+        packages.append(packages[0])
+    write_json(agent / "settings.json", settings)
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert result.status == "fail"
+    assert "SECRET" not in result.reason
+    assert ("differs" in result.reason) or ("missing" in result.reason)
+
+
+def test_managed_settings_fails_closed_on_bad_inputs(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An invalid dev stack or non-array `packages` fails; `--stack` conflicts with `--pin`."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    bad = write_json(tmp_path / "bad.json", {"schema_version": 1})
+    results = {item.name: item for item in run_doctor(agent, stack_path=bad)}
+    assert results["dev-stack"].status == "fail"
+    assert results["managed-settings"].status == "skip"
+    write_json(agent / "settings.json", {"packages": "nope"})
+    assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "fail"
+    with pytest.raises(SystemExit) as error:
+        main(["--agent-dir", str(agent), "--stack", str(stack_file), "--pin", str(tmp_path / "pin.json")])
+    assert error.value.code == 2
+    assert "argument --stack: not allowed with argument --pin" in capsys.readouterr().err
+
+
+def test_managed_settings_cli_reports_drift(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`pi-doctor --stack` reports PASS on the render and exits 1 with a `managed-settings` FAIL on drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    argv = ["--agent-dir", str(agent), "--stack", str(stack_file)]
+    main(argv, {})
+    assert "PASS  managed-settings:" in capsys.readouterr().out
+    settings = json.loads((agent / "settings.json").read_text())
+    settings["packages"].pop(0)
+    write_json(agent / "settings.json", settings)
+    assert main(argv, {}) == 1
+    assert "FAIL  managed-settings: package" in capsys.readouterr().out
+
+
+def test_managed_settings_covers_packages_a_dev_stack_adds(tmp_path: Path) -> None:
+    """A dev stack with a source the release pin lacks must be installed to pass (#1586)."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    document = json.loads(stack_file.read_text())
+    document["sources"].append("npm:@example/dev-only@1.0.0")
+    write_json(stack_file, document)
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert (result.status, result.reason) == ("fail", "package 'npm:@example/dev-only' is missing")
+    settings = json.loads((agent / "settings.json").read_text())
+    write_json(
+        agent / "settings.json",
+        {**settings, "packages": [*settings["packages"], "npm:@example/dev-only@1.0.0"]},
+    )
+    assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "pass"
+
+
+def _to_bundle_paths(agent: Path, bundle: Path) -> None:
+    """Rewrite every owned `npm:@nredd/<name>@x` package into a dev-bundle path source."""
+    settings = json.loads((agent / "settings.json").read_text())
+    for index, entry in enumerate(settings["packages"]):
+        source = entry if isinstance(entry, str) else entry["source"]
+        if not source.startswith("npm:@nredd/"):
+            continue
+        path = str(bundle / "node_modules" / "@nredd" / source.removeprefix("npm:@nredd/").rsplit("@", 1)[0])
+        settings["packages"][index] = path if isinstance(entry, str) else {**entry, "source": path}
+    write_json(agent / "settings.json", settings)
+
+
+def test_managed_settings_accepts_dev_bundle_path_sources(tmp_path: Path) -> None:
+    """Owned packages installed as bundle paths match their `npm:@nredd/<name>` declarations."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert (result.status, result.reason) == ("pass", "installed settings match the managed render")
+
+
+def test_managed_settings_fails_on_wrong_dev_bundle_path(tmp_path: Path) -> None:
+    """A path to another package, a non-bundle path, or a path plus npm duplicate is drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    pristine = json.loads((agent / "settings.json").read_text())
+    todo = str(tmp_path / "bundle" / "node_modules" / "@nredd" / "pi-todo")
+    other = str(tmp_path / "bundle" / "node_modules" / "@nredd" / "pi-other")
+    for mutate, expected in (
+        (lambda pk: pk.__setitem__(pk.index(todo), other), "package 'npm:@nredd/pi-todo' is missing"),
+        (lambda pk: pk.__setitem__(pk.index(todo), "/elsewhere/pi-todo"), "pi-todo' is missing"),
+        (lambda pk: pk.append("npm:@nredd/pi-todo@2.15.0"), "package 'npm:@nredd/pi-todo' differs"),
+    ):
+        packages = list(pristine["packages"])
+        mutate(packages)
+        write_json(agent / "settings.json", {**pristine, "packages": packages})
+        result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+        assert result.status == "fail"
+        assert expected in result.reason
+
+
+def test_managed_settings_path_source_keeps_filters(tmp_path: Path) -> None:
+    """A path source is compared on package filters: dropped or changed filters are drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    pristine = json.loads((agent / "settings.json").read_text())
+    index = next(i for i, entry in enumerate(pristine["packages"]) if isinstance(entry, dict))
+    entry = pristine["packages"][index]
+    for changed in (entry["source"], {**entry, "extensions": ["src/other.ts"]}):
+        packages = list(pristine["packages"])
+        packages[index] = changed
+        write_json(agent / "settings.json", {**pristine, "packages": packages})
+        result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+        assert result.status == "fail"
+        assert "pi-preset' differs" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("source", "accepted"),
+    [
+        ("/abs/bundle/node_modules/@nredd/pi-todo", True),
+        ("./bundle/node_modules/@nredd/pi-todo", True),
+        ("bundle/node_modules/@nredd/pi-todo", True),
+        ("~/bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle/node_modules/@nredd/pi-todo/", False),
+        ("node_modules/@nredd/pi-todo", False),
+        ("/node_modules/@nredd/pi-todo", False),
+        ("/abs/SENTINEL:bundle/node_modules/@nredd/pi-todo", False),
+        ("\ufeffbundle/node_modules/@nredd/pi-todo", False),
+        ("/abs/SENTINEL\u00a0bundle/node_modules/@nredd/pi-todo", False),
+        ("hop/../bundle/node_modules/@nredd/pi-todo", False),
+        ("a/./b/node_modules/@nredd/pi-todo", False),
+        ("././bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle//node_modules/@nredd/pi-todo", False),
+        ("//bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle/node_modules/@nredd/..", False),
+        ("bundle/node_modules/@other/pi-todo", False),
+        ("bundle/modules/@nredd/pi-todo", False),
+        ("git:github.com/x/node_modules/@nredd/pi-todo", False),
+    ],
+)
+def test_managed_settings_local_source_spellings(tmp_path: Path, source: str, accepted: bool) -> None:
+    """The row accepts only allowlisted local sources with the bundle layout."""
+    agent, stack_file, settings = _dev_stack_agent(tmp_path)
+    index = next(
+        i for i, entry in enumerate(settings["packages"]) if str(entry).startswith("npm:@nredd/pi-todo@")
+    )
+    settings["packages"][index] = source
+    write_json(agent / "settings.json", settings)
+    result = doctor.check_managed_settings(agent, settings, doctor.read_dev_stack(stack_file))
+    expected = (
+        ("pass", "installed settings match the managed render")
+        if accepted
+        else ("fail", "package 'npm:@nredd/pi-todo' is missing")
+    )
+    assert (result.status, result.reason) == expected
+
+
+@pytest.mark.parametrize(("expected", "actual"), [(True, True), (True, 1), (False, False), (False, 0)])
+def test_managed_settings_compares_nested_json_types(
+    tmp_path: Path, expected: bool, actual: bool | int
+) -> None:
+    """Bool and number differ inside nested arrays and objects; extra object keys are tolerated."""
+    agent, stack_file, settings = _dev_stack_agent(tmp_path)
+    document = json.loads(stack_file.read_text())
+    document["settings"]["example"] = {"nested": [{"enabled": expected, "count": 1}]}
+    write_json(stack_file, document)
+    settings["example"] = {"nested": [{"enabled": actual, "count": 1.0}], "local": False}
+    result = doctor.check_managed_settings(agent, settings, doctor.read_dev_stack(stack_file))
+    verdict = (
+        ("pass", "installed settings match the managed render")
+        if actual is expected
+        else ("fail", "setting 'example' differs")
+    )
+    assert (result.status, result.reason) == verdict
+
+
+@pytest.mark.parametrize("case", ["mapped", "unmapped", "no-record", "no-table", "bad-record"])
+def test_managed_settings_maps_bundle_extension_selectors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """Only explicit extension selectors map; both CLI flags can run their independent checks."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    root = agent / "bundle"
+    name = "@nredd/pi-preset"
+    source = _make_dev_bundle(root, name)
+    manifest = root / "manifest.json"
+    bundle = json.loads(manifest.read_text())
+    legacy = "extensions/expanded-footer.ts"
+    mapped = "src/index.ts"
+    document = json.loads(stack_file.read_text())
+    preset = next(item for item in document["sources"] if isinstance(item, dict))
+    preset["extensions"] = [legacy, "extensions/*.ts"]
+    preset["skills"] = []
+    write_json(stack_file, document)
+    settings = render_managed_settings(doctor.read_dev_stack(stack_file))
+    index = next(i for i, entry in enumerate(settings["packages"]) if isinstance(entry, dict))
+    entry = settings["packages"][index]
+    if case == "no-record":
+        bundle["packages"].pop(name)
+    elif case == "no-table":
+        bundle.pop("packages")
+    else:
+        bundle["packages"][name]["filter_mapping"] = {legacy: mapped} if case != "bad-record" else []
+    write_json(manifest, bundle)
+    settings["packages"][index] = {
+        **entry,
+        "source": source.relative_to(agent).as_posix(),
+        "extensions": [mapped, "extensions/*.ts"] if case != "unmapped" else entry["extensions"],
+    }
+    write_json(agent / "settings.json", settings)
+    main(["--agent-dir", str(agent), "--stack", str(stack_file), "--dev-bundle", "--json"], {})
+    checks = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
+    if case == "mapped":
+        assert checks["managed-settings"]["status"] == "pass"
+        assert checks["owned-integrity"]["status"] == "warn"
+    else:
+        assert checks["managed-settings"]["status"] == "fail"
+        assert checks["managed-settings"]["reason"] == "package 'npm:@nredd/pi-preset' differs"

@@ -40,7 +40,8 @@ may instead use an explicit allowlist naming only the preset, such as `["pi-pres
 
 Dev mode SKIPS ATTESTATION and every release gate. It is for local developer machines only,
 never release evidence, and nothing it produces satisfies a pinned verification. It is always
-explicit: `--stack` and `--dev-bundle` are separate flags, never inferred from a pin.
+explicit: `pi-stack show --stack` and `pi-doctor --stack` take a dev stack file,
+`pi-stack-install --packages-only --dev-bundle` takes a bundle directory; none is inferred from a pin.
 
 Run each tool from the bundle's own `release/` copy (#1583):
 
@@ -57,6 +58,27 @@ Callers of `pi-doctor` must pass `--dev-bundle` in dev mode (`pi-stack show` use
   `snapshot_sha256` is the canonical stack digest (`stack_digest`) and `owned_packages` is
   empty. `FILE` must be a regular file, not a symlink, holding a valid shippable `personal`
   stack. `--stack` and `--pin` are mutually exclusive
+- `pi-doctor --stack FILE` (DEV ONLY, UNATTESTED) is mutually exclusive with `--pin`. It validates
+  `FILE` like `pi-stack show --stack`; an invalid file produces a `dev-stack` failure and skips
+  `managed-settings`. With a valid stack the `managed-settings` row compares each managed `settings`
+  key using the installer's deep-merge rules: extra object keys are allowed, arrays must match in
+  order, and JSON booleans are distinct from numbers at every depth. It requires exactly one
+  installed entry per managed package identity; extra settings keys and unrelated packages are not
+  drift. npm declarations must match exactly, including version and filters.
+  A local source matches an owned package by identity, not version, only if it has the shape
+  `<bundle>/node_modules/@nredd/<package>` and passes the [path allowlist](#stack-cache-and-doctor) below.
+  The bundle prefix may be absolute or agent-relative (with or without one leading `./`); spellings
+  with `:`, `~`, dot or empty components, or trailing `/` are not recognized. A rejected path cannot
+  satisfy a declaration: if no entry matches, the row reports the managed identity as missing,
+  without echoing the path. For a filtered local source, the comparison maps explicit extension
+  selectors in the declaration through that package's `filter_mapping` in the bundle's
+  `manifest.json`, as described in [Development bundles](#development-bundles). Without a usable
+  mapping it compares the original filters; empty arrays and other resource filters are unchanged.
+  The row reports drift by managed key or identity, not by installed value. It skips without
+  `--stack`. The independent `--dev-bundle` flag can be used with `--stack`: it opts the other doctor
+  checks into local bundle handling and does not change the managed-settings comparison.
+  `--stack` alone does not opt those checks into local bundle handling. Dotfiles delegation is
+  tracked separately in nredd/dotfiles#266.
 - `pi-stack-install --packages-only --dev-bundle DIR` takes no stack SHA. `DIR` must be a real
   directory. The stack is `DIR/release/stacks/personal.json`, checked against the manifest
   `stack_sha256`. Each owned (`@nredd/`) stack source installs from its bundle tarball at the
@@ -174,7 +196,7 @@ world-readable files fail closed.
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE | --dev-bundle] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE | [--stack FILE] [--dev-bundle]] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
   treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
@@ -238,7 +260,7 @@ world-readable files fail closed.
   tier, router profile and package names taken from the local configuration being checked.
 
   Doctor rows are `enterprise-manifest`, `settings-keys`, `owned-integrity`, `router-startup`,
-  `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, and `retired-sources`. With `--pin`,
+  `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, `managed-settings` and `retired-sources`. With `--pin`,
   `stack-shape` compares filtered declarations to the verified snapshot and accepts the effective
   `packageAgents` set to `false` or an allowlist naming only the snapshot preset. An enterprise
   overlay takes precedence; preset short names, full npm names and source strings match without
