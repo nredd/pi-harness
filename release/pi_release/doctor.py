@@ -41,7 +41,6 @@ from pi_release.stack_cli import (
     OWNED_NPM_SCOPE,
     RETIRED_SOURCE_IDENTITIES,
     UNEXPECTED_ERROR_MESSAGE,
-    CacheMissError,
     StackCliError,
     entry_source,
     is_owned_source,
@@ -69,6 +68,7 @@ EXACT_VERSION = re.compile(
 )
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 PROVIDER_ID = re.compile(r"^[^\s/]+$")
+INVALID_URL_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
 FRONTMATTER_MODEL = re.compile(r"""^model:\s*["']?(@[^\s"']*)["']?\s*$""", re.MULTILINE)
 VALID_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
@@ -195,7 +195,8 @@ def join_lexical(base: str | Path, rel: str) -> Path:
     """
     base = str(base)
     base = "/" + base.lstrip("/") if base.startswith("/") else base
-    return Path(os.path.normpath(f"{base}/{rel}"))
+    joined = f"{base.rstrip('/')}/{rel}" if base.startswith("/") else f"{base}/{rel}" if base else rel
+    return Path(os.path.normpath(joined))
 
 
 def resolve_contained(base: Path, rel: Path) -> Path:
@@ -256,7 +257,10 @@ def _bundle_root(root: Path) -> Iterator[int]:
     try:
         yield fd
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as exc:
+            raise _path_failure() from exc
 
 
 def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None) -> bytes:
@@ -506,6 +510,26 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
     return _DevPackage(name, version)
 
 
+def _regular_file(path: Path) -> bool:
+    """Inspect a file without silently treating access errors as absence.
+
+    Parameters:
+        path (Path): file to inspect.
+
+    Returns:
+        bool: whether the path names a regular file.
+
+    Raises:
+        _Finding: the file cannot be inspected.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except (OSError, ValueError) as exc:
+        raise _path_failure() from exc
+
+
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: bool = False) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
@@ -524,9 +548,8 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: 
         source = entry_source(pkg)
         if source is None:
             continue
-        if (
-            source.startswith(ROUTER_PREFIX)
-            and (npm_root(agent_dir) / ROUTER_PACKAGE / "package.json").is_file()
+        if source.startswith(ROUTER_PREFIX) and _regular_file(
+            npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
         ):
             return True
         if not dev_bundle:
@@ -698,7 +721,7 @@ def check_owned_integrity(
             )
 
         lock_path = npm_root(agent_dir) / ".package-lock.json"
-        if not lock_path.is_file():
+        if not _regular_file(lock_path):
             return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
         lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
         lock_entries = lock_doc.get("packages")
@@ -996,15 +1019,29 @@ def _has_subagents(agent_dir: Path) -> bool:
     """
     try:
         return stat.S_ISREG((agent_dir / "subagents.json").stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError as exc:
+        try:
+            (agent_dir / "subagents.json").lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as probe_error:
+            raise _path_failure() from probe_error
+        raise _path_failure() from exc
+    except NotADirectoryError:
         return False
     except OSError as exc:
         raise _path_failure() from exc
 
 
-def _effective_subagents(
-    agent_dir: Path, overlay_path: Path | None
-) -> tuple[bool, dict[str, Any], dict[str, Any]]:
+class _Subagents(NamedTuple):
+    """Presence and configurations for the effective subagents file."""
+
+    present: bool
+    base: dict[str, Any]
+    effective: dict[str, Any]
+
+
+def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> _Subagents:
     """Read and validate the base and effective subagents configuration.
 
     Parameters:
@@ -1012,7 +1049,7 @@ def _effective_subagents(
         overlay_path (Path | None): optional overlay file.
 
     Returns:
-        tuple[bool, dict[str, Any], dict[str, Any]]: file presence, base and effective configurations.
+        _Subagents: file presence, base and effective configurations.
 
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
@@ -1033,7 +1070,7 @@ def _effective_subagents(
         isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
     )
-    return has_subagents, base, effective
+    return _Subagents(has_subagents, base, effective)
 
 
 def check_model_tiers(
@@ -1059,13 +1096,13 @@ def check_model_tiers(
     """
     has_overlay = overlay_path is not None
     try:
-        has_subagents, base, effective = _effective_subagents(agent_dir, overlay_path)
-        file_tiers = base.get("modelTiers", {})
-        tiers = effective.get("modelTiers", {})
-        models = effective.get("agentModels", {})
+        subagents = _effective_subagents(agent_dir, overlay_path)
+        file_tiers = subagents.base.get("modelTiers", {})
+        tiers = subagents.effective.get("modelTiers", {})
+        models = subagents.effective.get("agentModels", {})
         _require(isinstance(tiers, dict), "`modelTiers` and `agentModels` must be objects")
         requested = _requested_tiers(agent_dir, models)
-        if not has_subagents and not has_overlay and not requested:
+        if not subagents.present and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
         has_static = _validate_tiers(agent_dir, settings, tiers, requested, dev_bundle)
     except _Finding as exc:
@@ -1136,7 +1173,7 @@ def check_tier_runtime(
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
     """
     try:
-        _, _, effective = _effective_subagents(agent_dir, overlay_path)
+        effective = _effective_subagents(agent_dir, overlay_path).effective
         models = effective.get("agentModels", {})
         if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
             return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
@@ -1216,9 +1253,12 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
             # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
             parsed_url = urlparse(configured)
             if (
-                parsed_url.netloc not in ("", "localhost")
+                parsed_url.netloc.lower() not in ("", "localhost")
                 or "%2f" in parsed_url.path.lower()
-                or re.search(r"%(?![0-9a-fA-F]{2})", parsed_url.path)
+                or INVALID_URL_ESCAPE.search(parsed_url.path)
+                or "\\" in configured
+                or configured != configured.strip()
+                or any(ord(char) < 0x20 for char in configured)
             ):
                 raise _path_failure()
             try:
@@ -1261,7 +1301,7 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
         finally:
             os.close(fd)
         _require(len(content) <= MANIFEST_MAX_BYTES, "deferred-tools.json exceeds size limit")
-        cfg = json.loads(content.decode("utf-8"))
+        cfg = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
         _require(isinstance(cfg, dict), "deferred-tools.json must be a JSON object")
         _require(cfg.get("promotionLifetime") == "session", "`promotionLifetime` must be session")
         for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
@@ -1329,7 +1369,7 @@ def check_stack_shape(
             effective_overlay = overlay_path
             if effective_overlay is None and os.path.lexists(fixed_manifest):
                 effective_overlay = fixed_manifest
-            _, _, subagents = _effective_subagents(agent_dir, effective_overlay)
+            subagents = _effective_subagents(agent_dir, effective_overlay).effective
             value = subagents.get("packageAgents", True)
             preset_names: set[str] = set()
             for entry in stack.sources:
@@ -1459,8 +1499,6 @@ def run_doctor(
         try:
             snapshot = load_cached_snapshot(pin_path, env)
             owned_evidence = snapshot.gates.owned_packages
-        except CacheMissError:
-            results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
         except (StackCliError, OSError, ValueError):
             results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
 

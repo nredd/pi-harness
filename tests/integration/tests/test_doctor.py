@@ -65,6 +65,7 @@ def test_model_tiers_reports_inaccessible_agents_directory(
     original = os.scandir
 
     def scandir(path: Any) -> Any:
+        """Inject a directory-read permission error."""
         if path == tmp_path / "agents":
             raise PermissionError("private path")
         return original(path)
@@ -75,12 +76,40 @@ def test_model_tiers_reports_inaccessible_agents_directory(
     assert row.reason == "filesystem or URL unavailable"
 
 
+def test_subagents_probe_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Handle a non-directory parent and inaccessible lstat after a failed stat."""
+    parent = tmp_path / "file"
+    parent.write_text("", encoding="utf-8")
+    assert not doctor._has_subagents(parent)
+    original = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        """Inject an inaccessible directory entry."""
+        if path == tmp_path / "subagents.json":
+            raise PermissionError("private")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._has_subagents(tmp_path)
+
+
+def test_dangling_subagents_link_fails_both_rows(tmp_path: Path) -> None:
+    """A dangling configured subagents file is not treated as absent."""
+    write_json(tmp_path / "settings.json", {})
+    (tmp_path / "subagents.json").symlink_to(tmp_path / "missing")
+    rows = {row.name: row for row in run_doctor(tmp_path)}
+    for name in ("model-tiers", "tier-runtime"):
+        assert (rows[name].status, rows[name].reason) == ("fail", "filesystem or URL unavailable")
+
+
 def test_unreadable_enterprise_manifest_has_fixed_reason(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """An unreadable enterprise manifest uses the common path failure reason."""
 
     def unreadable(_path: Path) -> None:
+        """Inject an unreadable manifest error."""
         raise doctor.enterprise_local.EnterpriseLocalError("cannot be read")
 
     monkeypatch.setattr(doctor.enterprise_local, "load", unreadable)
@@ -89,6 +118,64 @@ def test_unreadable_enterprise_manifest_has_fixed_reason(
     monkeypatch.setattr(doctor.enterprise_local, "validate", unreadable)
     row = check_model_tiers(tmp_path, {}, tmp_path / "overlay.json")
     assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_router_and_lockfile_probe_errors_are_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inaccessible router and lockfile probes fail rows without suppressing JSON output."""
+    original_stat = Path.stat
+
+    def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        """Inject permission failures into the two file probes."""
+        if path.name in {"package.json", ".package-lock.json"}:
+            raise PermissionError("private")
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat_path)
+    router = {
+        "defaultProvider": "router",
+        "defaultModel": "default",
+        "packages": ["npm:@nredd/pi-subscription-router@1.0.0"],
+    }
+    row = check_router_startup(tmp_path, router)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    package = "@nredd/pi-preset@1.0.0"
+    evidence = [OwnedPackageEvidence.model_construct(package=package, integrity="fixture")]
+    row = check_owned_integrity(tmp_path, {"packages": [f"npm:{package}"]}, evidence)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_path_probe_and_bundle_close_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """File inspection and bundle descriptor close errors use the fixed reason."""
+    file = tmp_path / "file"
+    file.write_text("", encoding="utf-8")
+    assert doctor._regular_file(file)
+    assert not doctor._regular_file(tmp_path / "missing")
+    original_stat = Path.stat
+
+    def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        """Inject an inaccessible file probe."""
+        if path == file:
+            raise PermissionError("private")
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat_path)
+        with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+            doctor._regular_file(file)
+    original_close = os.close
+
+    def close(fd: int) -> None:
+        """Close the descriptor before injecting a close error."""
+        original_close(fd)
+        raise OSError("private")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", close)
+        with (
+            pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"),
+            doctor._bundle_root(tmp_path),
+        ):
+            pass
 
 
 def test_missing_bundle_root_has_fixed_reason(tmp_path: Path) -> None:
@@ -112,6 +199,7 @@ def test_agent_directory_probe_failures(tmp_path: Path, monkeypatch: pytest.Monk
     original = Path.lstat
 
     def lstat(path: Path) -> os.stat_result:
+        """Inject an agent-directory inspection error."""
         if path == agents:
             raise PermissionError("private path")
         return original(path)
@@ -2442,7 +2530,7 @@ def test_main_maps_unexpected_exceptions_to_fixed_message(
 
 
 def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
-    """A non-UTF-8 config yields a fixed `cannot read` reason with no byte content."""
+    """A non-UTF-8 config yields the fixed path-free reason."""
     agent = tmp_path / "agent"
     agent.mkdir()
     (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
@@ -2455,7 +2543,7 @@ def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
 
 
 def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
-    """A non-UTF-8 agent file fails with its file name only, never the offending bytes."""
+    """A non-UTF-8 agent file yields the fixed path-free reason."""
     (tmp_path / "agents").mkdir()
     (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
     result = check_model_tiers(tmp_path, {})

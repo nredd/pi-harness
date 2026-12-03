@@ -13,7 +13,7 @@ import sys
 from typing import TYPE_CHECKING
 
 import pytest
-from pi_release.doctor import MANIFEST_MAX_BYTES, run_doctor
+from pi_release.doctor import MANIFEST_MAX_BYTES, join_lexical, run_doctor
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -161,6 +161,39 @@ def test_agent_dir_malformed_file_url_fails(tmp_path: Path, escape: str) -> None
     agent = tmp_path / f"agent{escape}"
     write_json(agent / "deferred-tools.json", valid())
     assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("%25", "%")}) == "fail"
+
+
+def test_encoded_slash_is_rejected_even_when_target_exists(tmp_path: Path) -> None:
+    """An encoded slash cannot select an otherwise valid policy."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    agent = tmp_path / "agent" / "child"
+    write_json(agent / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("/child", "%2fchild")}) == "fail"
+
+
+def test_file_url_normalization_matches_node(tmp_path: Path) -> None:
+    """Ambiguous file URLs cannot select a different policy from Node's URL parser."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    good = tmp_path / "good"
+    write_json(good / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://LOCALHOST{good}"}) == "pass"
+    write_json(tmp_path / "good " / "deferred-tools.json", valid())
+    write_json(good / "deferred-tools.json", valid() | {"alwaysActive": []})
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://{good} "}) == "fail"
+    write_json(tmp_path / "good\\child" / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://{good}\\child"}) == "fail"
+
+
+def test_lexical_root_matches_node() -> None:
+    """An absolute filesystem root never gains a second leading slash."""
+    assert str(join_lexical("/", "agent/deferred-tools.json")) == "/agent/deferred-tools.json"
+
+
+def test_nonstandard_json_constants_fail(tmp_path: Path) -> None:
+    """Reject constants that Python accepts but Node's JSON.parse rejects."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid() | {"extra": float("nan")})
+    assert result(tmp_path, {}) == "fail"
 
 
 def test_nested_candidate_not_directory_fails_without_flat_fallback(tmp_path: Path) -> None:
