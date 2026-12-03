@@ -30,7 +30,7 @@ export interface RedemptionResult {
 export interface CodexResetOptions {
 	root: string;
 	usage: Pick<UsageService, "get"> & Partial<Pick<UsageService, "invalidate">>;
-	tracker?: Pick<ExhaustionTracker, "reconcile">;
+	tracker?: Pick<ExhaustionTracker, "reconcile"> & Partial<Pick<ExhaustionTracker, "isDenied">>;
 	now?: () => number;
 	getToken?: (ctx: ExtensionContext) => Promise<string | undefined>;
 	open?: (ctx: ExtensionContext, signal?: AbortSignal) => Promise<CodexSession>;
@@ -72,8 +72,29 @@ export class CodexResets {
 		this.open = options.open ?? ((ctx, signal) => openCodexSession({ getToken: () => this.token(ctx) }, signal));
 	}
 
+	private assertAllowed(): void {
+		if (this.options.tracker?.isDenied?.(CODEX_PROVIDER))
+			throw new CodexResetError("unavailable", "Provider route blocked.");
+	}
+
+	private async guardedOpen(ctx: ExtensionContext, signal?: AbortSignal): Promise<CodexSession> {
+		this.assertAllowed();
+		const session = await this.open(ctx, signal);
+		const request = session.request.bind(session);
+		return {
+			identity: session.identity,
+			checkIdentity: () => session.checkIdentity(),
+			close: () => session.close(),
+			request: (...args) => {
+				this.assertAllowed();
+				return request(...args);
+			},
+		};
+	}
+
 	/** Never use another account's cache, even if the selected model is unrelated to Codex. */
 	async inspect(ctx: ExtensionContext, signal?: AbortSignal): Promise<ResetInspection> {
+		this.assertAllowed();
 		const identity = await readIdentity(() => this.token(ctx), signal);
 		const binding = identity.fingerprint;
 		const journal = new ResetJournal(this.options.root, identity.accountScope, binding);
@@ -125,7 +146,7 @@ export class CodexResets {
 	}
 
 	private async read(ctx: ExtensionContext, binding: string, signal?: AbortSignal): Promise<CodexOffers> {
-		const session = await this.open(ctx, signal);
+		const session = await this.guardedOpen(ctx, signal);
 		try {
 			if (session.identity.fingerprint !== binding)
 				throw new CodexResetError("authentication", "Pi Codex account changed before inspection.");
@@ -151,6 +172,7 @@ export class CodexResets {
 		signal?: AbortSignal,
 		reconcile = false,
 	): Promise<RedemptionResult> {
+		this.assertAllowed();
 		if (!confirmed)
 			throw new CodexResetError("confirmation", "Explicit human confirmation is required for FREE reset consumption.");
 		if (!this.options.usage.invalidate)
@@ -172,7 +194,7 @@ export class CodexResets {
 		let confirmedOutcome: ResetOutcome | undefined;
 		const journal = new ResetJournal(this.options.root, identity.accountScope, binding);
 		try {
-			session = await this.open(ctx, signal);
+			session = await this.guardedOpen(ctx, signal);
 			if (session.identity.fingerprint !== binding)
 				throw new CodexResetError("authentication", "Pi Codex account changed before redemption.");
 			await session.checkIdentity();

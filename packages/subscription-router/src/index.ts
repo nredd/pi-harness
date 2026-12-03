@@ -629,7 +629,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
-			if (!ctx) return { ok: true };
+			if (!ctx) {
+				const parsed = parseRef(ref);
+				return parsed && tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : { ok: true };
+			}
 			if (params.refresh === true) {
 				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
 			}

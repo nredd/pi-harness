@@ -44,8 +44,8 @@ const LEADING_STATUS = /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d{2})(?=$|\s|:)(?!\
 const PREFIXED_STATUS = /^(?:[^{}()\r\n]* API|OpenAI Decisions|llama\.cpp) error \(([45]\d{2})\): /;
 // Require an affirmative statement about service for the credential, not a request, model or permission.
 const SERVICE_DENIAL =
-	/^(?:forbidden:\s*)?(?:service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your )?(?:api )?credentials?(?:[.!](?=\s|$)|$)/i;
-const TEMPORARY_DENIAL = /\b(?:temporar(?:y|ily)|try again|retry (?:after|in))\b/i;
+	/^(?:forbidden:\s*)?(?:(?:service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your )?(?:api )?credentials?|(?:this |the |your )(?:api )?credentials? (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
+const TEMPORARY_DENIAL = /\b(?:temporar(?:y|ily)|try again|retry(?:\s+(?:after|in|later))?)\b/i;
 const JSON_TOKEN =
 	/\s*(?:"(?:[^"\\\r\n]|\\.)*"|[{}[\],:]|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))/y;
 const CUT_MESSAGE = /^\s*,?\s*"message"\s*:\s*"(?:[^"\\\r\n]|\\.)*$/;
@@ -199,7 +199,15 @@ export function classify(errorMessage: string | undefined, now: number, minHintM
 				.slice(leading?.[0].length ?? 0)
 				.replace(/^\s*:\s*/, "")
 				.trim();
-		if (SERVICE_DENIAL.test(body) && !TEMPORARY_DENIAL.test(body) && delays.length === 0) {
+		const jsonStart = text.indexOf("{");
+		const complete = jsonStart < 0 || parseJson(text.slice(jsonStart)) !== undefined;
+		if (
+			complete &&
+			SERVICE_DENIAL.test(body) &&
+			!TEMPORARY_DENIAL.test(body) &&
+			delays.length === 0 &&
+			!codes.some((code) => code === "UNAVAILABLE" || code === "SAFETY" || code === "UNAUTHENTICATED")
+		) {
 			return { class: "provider-denied", scope: "provider", cause: "denial" };
 		}
 	}

@@ -97,6 +97,14 @@ function setup() {
 }
 
 describe("account-bound confirmed FREE redemption", () => {
+	it("does not dispatch after a denial while confirmation is pending", async () => {
+		const h = setup();
+		const preview = await h.inspect();
+		h.tracker.deny("openai-codex");
+		const count = h.requests.length;
+		await expect(h.service.redeem(h.ctx, preview, "fixture-grant", true)).rejects.toThrow();
+		expect(h.requests).toHaveLength(count);
+	});
 	it("uses the existing registry account and documented default client, never live credentials or a separate CLI login", async () => {
 		const h = setup();
 		const script = new URL("./fixtures/codex-app-server.mjs", import.meta.url);

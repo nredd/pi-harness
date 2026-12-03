@@ -95,6 +95,14 @@ const sonnetWeekly: UsageDecision = {
 };
 
 describe("Router.route", () => {
+	it("does not repeat the denial diagnostic for an already blocked profile", async () => {
+		const { router, env, tracker } = harness();
+		tracker.deny(SONNET_55.provider);
+		await expect(router.route({ ...PROFILE, chain: [SONNET_55, SONNET_5] }, request(), env)).rejects.not.toThrow(
+			"explicit reset required",
+		);
+	});
+
 	it("refuses terminal retries without reading usage and skips sibling models on a later route", async () => {
 		const { router, env, tracker, refreshed } = harness();
 		const retry = (entry: ChainEntry, text: string) =>

@@ -290,8 +290,8 @@ export class Router {
 			const member: PolicyMember = { ref: entry, index, filters, fresh: false };
 			members.push(member);
 			if (this.tracker.isDenied(entry.provider)) {
-				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: PROVIDER_DENIED } });
-				blocked.push({ entry, reason: PROVIDER_DENIED, quota: false, terminal: true });
+				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: "Provider route blocked." } });
+				blocked.push({ entry, reason: "Provider route blocked.", quota: false, terminal: true });
 				continue;
 			}
 			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);

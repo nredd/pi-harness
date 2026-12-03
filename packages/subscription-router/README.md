@@ -335,6 +335,7 @@ Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share lo
 `<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
 Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
 change provider state. If the marker cannot be written, the process keeps the denial in memory.
+If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
 Unrouted physical dispatches outside the router are not controlled by this latch.
 
 ### Confirming evidence

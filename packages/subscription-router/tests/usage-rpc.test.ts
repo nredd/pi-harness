@@ -122,6 +122,11 @@ afterEach(() => {
 });
 
 describe("router usage RPC", () => {
+	it("rejects a denied physical provider before session start", async () => {
+		const h = await harness(false);
+		h.tracker.deny("openai-codex");
+		expect((await h.admit({ model: "openai-codex/test" })).data).toMatchObject({ ok: false, wait: false });
+	});
 	it("stops collector reads on denial and resumes only after an explicit reset", async () => {
 		const h = await harness();
 		const notify = vi.fn();

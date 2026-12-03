@@ -27,4 +27,6 @@ it("retains a local latch when a marker cannot be written", ({ onTestFinished })
 	expect(tracker.deny("example")).toBe(true);
 	expect(tracker.deny("example")).toBe(false);
 	expect(tracker.isDenied("example")).toBe(true);
+	// Unknown markers must fail closed when the shared store is unreadable.
+	expect(tracker.isDenied("other")).toBe(true);
 });

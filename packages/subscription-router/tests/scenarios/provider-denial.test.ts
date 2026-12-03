@@ -17,6 +17,9 @@ it.each([
 	["403: Service is not disabled for this credential.", "not-quota"],
 	["403: Access to this model is denied for this credential.", "not-quota"],
 	["401: Service is disabled for this credential.", "not-quota"],
+	["403: Service is disabled for this credential. Please retry later.", "not-quota"],
+	["403: This credential has been denied access to the service. Reference 503.", "provider-denied"],
+	['{"error":{"code":403,"status":"UNAVAILABLE","message":"Service is disabled for this credential."}}', "not-quota"],
 ])("classifies synthetic %s as %s", (text, verdict) => {
 	expect(classify(text, 0).class).toBe(verdict);
 });

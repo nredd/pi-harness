@@ -439,8 +439,14 @@ export class UsageService {
 	stopReads(provider: string): void {
 		const entry = this.collectors.get(provider);
 		if (!entry) return;
-		entry.reconfigured = true;
-		entry.unbind.abort();
+		const previous = entry.unbind;
+		entry.unbind = new AbortController();
+		entry.binding = {
+			collector: entry.registration.collector,
+			signal: AbortSignal.any([entry.registration.signal, entry.unbind.signal]),
+		};
+		this.invalidate(provider);
+		previous.abort();
 	}
 
 	/** Subscribe to changes in cached readings. */
@@ -597,7 +603,7 @@ export class UsageService {
 		};
 		const entry: CollectorBinding = { registration, binding, unbind, reconfigured: false };
 		this.collectors.set(provider, entry);
-		addAbortListener(binding.signal, () => {
+		const retire = () => {
 			this.invalidate(provider);
 			this.lastManualRefreshAt.delete(provider);
 			if (this.collectors.get(provider) === entry) this.collectors.delete(provider);
@@ -607,6 +613,10 @@ export class UsageService {
 			const successor = transferredTo(registration);
 			if (successor) this.bind(provider, id, successor);
 			else this.revoked.add(provider);
+		};
+		addAbortListener(registration.signal, retire);
+		addAbortListener(unbind.signal, () => {
+			if (entry.unbind === unbind) retire();
 		});
 		return binding;
 	}

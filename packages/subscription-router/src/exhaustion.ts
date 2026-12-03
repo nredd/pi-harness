@@ -82,7 +82,12 @@ export class ExhaustionTracker {
 	isDenied(provider: string): boolean {
 		if (this.localDenials.has(provider)) return true;
 		const path = this.denialPath(provider);
-		return path !== undefined && statSync(path, { throwIfNoEntry: false }) !== undefined;
+		try {
+			return path !== undefined && statSync(path, { throwIfNoEntry: false }) !== undefined;
+		} catch {
+			// An unreadable store might contain a marker from another process.
+			return true;
+		}
 	}
 
 	/** Return true only for the first denial; no provider body or credential is stored. */
@@ -95,8 +100,7 @@ export class ExhaustionTracker {
 				closeSync(openSync(path, "wx", 0o600));
 				return true;
 			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === "EEXIST" && statSync(path, { throwIfNoEntry: false }))
-					return false;
+				if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
 				// Storage failure must not make the denied credential usable in this process.
 			}
 		}

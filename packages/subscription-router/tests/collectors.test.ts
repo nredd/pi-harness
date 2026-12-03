@@ -70,6 +70,20 @@ it("shares the registry with an extension that does not import the router", asyn
 	expect(await usage.get(ctx, provider)).toMatchObject({ status: "available", ...reading });
 });
 
+it("does not grant an alias credential to a replacement after stopped reads", async () => {
+	const { usage, getAccessToken } = harness();
+	const remove = install(fake);
+	usage.configureCollectors({ alias: { collector: { id: provider } } });
+	await usage.get(ctx, "alias");
+	usage.stopReads("alias");
+	remove();
+	const read = vi.fn(async () => reading);
+	install({ ...fake, read });
+	await usage.get(ctx, "alias");
+	expect(read).not.toHaveBeenCalled();
+	expect(getAccessToken).toHaveBeenCalledTimes(1);
+});
+
 it("rejects non-string collector IDs", async () => {
 	vi.useFakeTimers();
 	const credentials: Record<string, string> = { anthropic: "fake-anthropic-credential", [provider]: "fake-token" };
