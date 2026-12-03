@@ -24,9 +24,11 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
+from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
 
@@ -53,6 +55,8 @@ MAX_ATTESTATION_BYTES = 2 * 1024 * 1024
 # npm says a new version "may take a few minutes" to appear; the first OIDC release took ~4.
 REGISTRY_POLL_INTERVAL_S = 15
 REGISTRY_POLL_ATTEMPTS = 41  # 40 waits x 15 s = 10 minutes
+ATTESTATION_POLL_INTERVAL_S = 15
+ATTESTATION_POLL_WINDOW_S = 15 * 60
 STRICT = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
@@ -901,6 +905,32 @@ def fetch_attestations(target: Target) -> bytes:
     return content
 
 
+def wait_for_attestations(target: Target, deadline: float) -> bytes:
+    """Wait for the canonical attestation endpoint before npm audits it.
+
+    Parameters:
+        target (Target): Exact public package version.
+        deadline (float): Monotonic deadline for starting another request.
+
+    Returns:
+        bytes: First available bounded attestation response.
+
+    Raises:
+        OSError: If the endpoint stays absent or the fetch otherwise fails.
+        ReleaseError: If the response exceeds the size limit.
+    """
+    while True:
+        try:
+            return fetch_attestations(target)
+        except urllib.error.HTTPError as e:
+            if e.code != HTTPStatus.NOT_FOUND or time.monotonic() + ATTESTATION_POLL_INTERVAL_S > deadline:
+                raise
+            e.close()
+            time.sleep(ATTESTATION_POLL_INTERVAL_S)
+            if time.monotonic() > deadline:
+                raise
+
+
 def verify_provenance(identity: PublishedIdentity, content: bytes) -> None:
     """Bind the actual DSSE statement to the published bytes, workflow, tag and source commit.
 
@@ -977,9 +1007,12 @@ def verify_published(repo: Path, identity: Identity) -> None:
     Returns:
         None: Only after all post-publication gates pass.
     """
+    # Start both budgets here so the longer endpoint window does not stack on top of metadata polling.
+    deadline = time.monotonic() + ATTESTATION_POLL_WINDOW_S
     wait_for_registry(repo, identity)
+    content = wait_for_attestations(identity.target, deadline)
     verify_signatures(identity)
-    verify_provenance(identity, fetch_attestations(identity.target))
+    verify_provenance(identity, content)
     LOGGER.info("Verified npm registry signatures, Sigstore attestations and tagged-source binding")
 
 

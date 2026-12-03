@@ -13,8 +13,10 @@ import io
 import json
 import subprocess
 import sys
+from email.message import Message
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pytest
 
@@ -444,6 +446,81 @@ def test_post_publish_gate_requires_signature_and_binding(
         ]
     )
     assert result == (0 if failure == "none" else 1)
-    assert events == (
-        ["metadata", "signatures"] if failure == "signature" else ["metadata", "signatures", "fetch"]
-    )
+    assert events == ["metadata", "fetch", "signatures"]
+
+
+@pytest.mark.parametrize(
+    ("ready_at", "status", "oversleep", "expected_last_probe", "succeeds"),
+    [
+        (720, 404, 0, 720, True),
+        (900, 404, 0, 900, True),
+        (901, 404, 0, 900, False),
+        (901, 404, 300, 600, False),
+        (901, 500, 0, 600, False),
+    ],
+)
+def test_post_publish_attestation_poll_window(
+    tmp_path: Path,
+    identity: nr.Identity,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ready_at: int,
+    status: int,
+    oversleep: int,
+    expected_last_probe: int,
+    succeeds: bool,
+) -> None:
+    """Exercise the longer deadline, retry classification and verification order without real waits.
+
+    Parameters:
+        tmp_path (Path): Stand-in checkout directory.
+        identity (Identity): Expected release and pinned bytes.
+        monkeypatch (pytest.MonkeyPatch): Substitutes time and network/npm boundaries.
+        ready_at (int): Fake time when the endpoint starts returning an attestation.
+        status (int): HTTP status while the endpoint is unavailable.
+        oversleep (int): Extra seconds consumed by the fake sleep.
+        expected_last_probe (int): Last admitted request time.
+        succeeds (bool): Whether the signed and bound release can be accepted.
+
+    Returns:
+        None.
+    """
+    now = 0
+    probes: list[int] = []
+    audits: list[nr.PublishedIdentity] = []
+    content, statement = adapt_bundle(identity)
+
+    def sleep(seconds: int) -> None:
+        """Advance the fake clock by `seconds` plus any scheduling delay."""
+        nonlocal now
+        now += seconds + oversleep
+
+    def metadata(_repo: Path, candidate: nr.Identity) -> None:
+        """Make metadata appear ten minutes into the check for the pinned `candidate`."""
+        nonlocal now
+        assert candidate == identity
+        now += 600
+
+    def fetch(target: nr.Target) -> bytes:
+        """Serve an HTTP error until `target` has propagated, then its real bundle shape."""
+        assert target == identity.target
+        assert not audits
+        probes.append(now)
+        if now < ready_at:
+            raise HTTPError("https://registry.example/", status, "not available", Message(), None)
+        return encode_bundle(content, statement)
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "wait_for_registry", metadata)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+    monkeypatch.setattr(nr, "verify_signatures", audits.append)
+    if succeeds:
+        nr.verify_published(tmp_path, identity)
+        assert audits == [identity]
+    else:
+        with pytest.raises(HTTPError) as exc:
+            nr.verify_published(tmp_path, identity)
+        assert exc.value.code == status
+        assert not audits
+    assert probes == list(range(600, expected_last_probe + 1, 15))

@@ -358,6 +358,10 @@ The job polls npm every 15 s for up to ten minutes for matching integrity and pr
 (npm can take minutes to serve a new version; the first OIDC release, `@nredd/pi-session-kit@0.4.0`,
 failed a one-minute poll and passed on a failed-jobs rerun that skipped re-publication), then:
 
+- Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` before running the npm
+  audit, which needs that endpoint too. Retry only HTTP 404 every 15 s, with a separate 15-minute
+  deadline for retries measured from the start of the metadata poll, not added after it. Each request
+  retains its 30 s socket timeout. Polling never retries publication or changes the verified artifact.
 - Install the exact `<name>@<version>` into a throwaway npm project with scripts and peer installation
   disabled. Require the selected package's exact lock entry to match the recorded version and SHA-512
   integrity; runtime dependencies are allowed.
@@ -365,8 +369,8 @@ failed a one-minute poll and passed on a failed-jobs rerun that skipped re-publi
   run `npm audit signatures` there. npm verifies registry signatures and Sigstore attestations for exactly
   one named subject, so aggregate verification counts from dependencies cannot satisfy the release. The
   audit may not mutate either subject-root manifest. No custom cryptography is implemented.
-- Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` directly. Decode the SLSA
-  bundle's DSSE in-toto statement, not merely `dist.attestations` metadata. Require the package URL
+- Decode the fetched SLSA bundle's DSSE in-toto statement, not merely `dist.attestations` metadata.
+  Require the package URL
   `pkg:npm/<name>@<version>` (including npm's percent-encoded scope form), the recorded tarball SHA-512
   digest, SLSA v1 predicate, workflow repository `https://github.com/nredd/pi-harness`, exact
   `refs/tags/<tag>` ref, and path `.github/workflows/publish.yml`. The resolved build source must also
