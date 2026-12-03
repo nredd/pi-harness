@@ -1022,6 +1022,30 @@ def valid_doctor_bundle(tmp_path: Path) -> tuple[Path, Path, str]:
     return root, package, name
 
 
+_INVALID_PACKAGE_JSON = {
+    "nan": b'{"name":"@nredd/pi-preset","version":"1.0.0","value":NaN}',
+    "nested": b'{"name":"@nredd/pi-preset","version":"1.0.0","x":'
+    + b"[" * 450000
+    + b"0"
+    + b"]" * 450000
+    + b"}",
+}
+
+
+def _nested_expected_exit(content: bytes) -> int:
+    """Return the doctor exit code for a deeply nested `package.json`.
+
+    CPython's C scanner recursion limit is stack based and varies by version and platform. A
+    depth it can parse is still a valid package.json (only name/version matter), so the parser
+    itself is the oracle: `RecursionError` -> failure row (1), parsed -> accepted (0).
+    """
+    try:
+        json.loads(content.decode())
+    except RecursionError:
+        return 1
+    return 0
+
+
 @pytest.mark.parametrize(
     "case",
     ["overflow", "suffix", "truncated", "trailer", "deflate", "nested", "recursion", "nan", "huge", "link"],
@@ -1036,12 +1060,7 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
     """Invalid archive data produces a failure row without suppressing the other checks."""
     root, _package, name = valid_doctor_bundle
     content = b'{"name":"@nredd/pi-preset","version":"1.0.0"}'
-    if case == "nan":
-        content = b'{"name":"@nredd/pi-preset","version":"1.0.0","value":NaN}'
-    if case == "nested":
-        content = (
-            b'{"name":"@nredd/pi-preset","version":"1.0.0","x":' + b"[" * 50000 + b"0" + b"]" * 50000 + b"}"
-        )
+    content = _INVALID_PACKAGE_JSON.get(case, content)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w") as out:
         member = tarfile.TarInfo("package/package.json")
@@ -1090,10 +1109,12 @@ def test_dev_archive_invalid_inputs_preserve_doctor_rows(
             return original_loads(value, *args, **kwargs)
 
         monkeypatch.setattr(doctor.json, "loads", loads)
-    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    expected = _nested_expected_exit(content) if case == "nested" else 1
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == expected
     payload = json.loads(capsys.readouterr().out)
     rows = {row["name"]: row["status"] for row in payload["checks"]}
-    assert rows["owned-integrity"] == "fail"
+    if expected:
+        assert rows["owned-integrity"] == "fail"
     assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
 
 
