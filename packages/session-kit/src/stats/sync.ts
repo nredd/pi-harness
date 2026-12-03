@@ -37,7 +37,11 @@ const gitTag = (errorClass: GitErrorClass): string => `[${errorClass}]`;
 /** The harness-root variables a scheduled run records and an export must never inherit. */
 export const HARNESS_ROOT_ENV_KEYS = ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "XDG_DATA_HOME", "OPENCODE_DB"] as const;
 
-export type RefusalRetryPolicy = "never-until-changed" | "after-time";
+/** Every retry class an exporter can report on the wire. */
+export const REFUSAL_RETRY_POLICIES = ["never-until-changed", "after-time"] as const;
+export type RefusalRetryPolicy = (typeof REFUSAL_RETRY_POLICIES)[number];
+
+const REFUSAL_PREFIX = "pi-stats-refusal: ";
 
 /** Fixed exporter refusal hints; raw exporter diagnostics are never forwarded. */
 export const EXPORT_REFUSAL_HINTS: Readonly<Record<ExportRefusalCode, string>> = {
@@ -51,18 +55,21 @@ export const EXPORT_REFUSAL_HINTS: Readonly<Record<ExportRefusalCode, string>> =
 	"export-state-invalid": "export state or outbox bookkeeping is invalid",
 };
 
-/** Exporter-owned retry policy for each refusal code (#1494): only `watermark-ahead` clears with time. */
+/** This kit's retry class for a code: what it emits, and the fallback for a legacy code-only trailer (#1494). */
 export function refusalRetryPolicy(code: RefusalCode): RefusalRetryPolicy {
 	return code === "watermark-ahead" ? "after-time" : "never-until-changed";
 }
 
 /** The fixed final stderr line of a refused export or cleanup: its code plus the exporter-owned retry class (#1494). */
 export const refusalTrailer = (code: RefusalCode): string =>
-	`pi-stats-refusal: ${JSON.stringify({ code, retry: refusalRetryPolicy(code) })}`;
+	`${REFUSAL_PREFIX}${JSON.stringify({ code, retry: refusalRetryPolicy(code) })}`;
 
-/** The one fixed message for an export refusal; `classifySyncStderr` matches it exactly. */
-export const refusalMessage = (code: ExportRefusalCode): string =>
-	`Export refused (${code}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`;
+/**
+ * The one fixed message for an export refusal; `classifySyncStderr` matches it exactly. The exporter's retry class
+ * is carried only when it differs from this kit's policy for the code, so the common message is unchanged.
+ */
+export const refusalMessage = (code: ExportRefusalCode, retry: RefusalRetryPolicy = refusalRetryPolicy(code)): string =>
+	`Export refused (${code}${retry === refusalRetryPolicy(code) ? "" : `, retry ${retry}`}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`;
 
 /** The message for a failed subprocess: only a corroborated, fixed Git diagnostic is ever appended. */
 export const failureMessage = (label: string, code: number | null, diagnostic = ""): string =>
@@ -86,11 +93,12 @@ export const syncOutboxDir = (agentDir: string): string => join(syncStateDir(age
 export class RefusedExport extends Error {
 	readonly code: ExportRefusalCode;
 	readonly retry: RefusalRetryPolicy;
-	constructor(code: ExportRefusalCode) {
-		super(refusalMessage(code));
+	/** `retry` is the exporter's own class from the wire; absent (legacy trailer), this kit's policy applies. */
+	constructor(code: ExportRefusalCode, retry: RefusalRetryPolicy = refusalRetryPolicy(code)) {
+		super(refusalMessage(code, retry));
 		this.name = "RefusedExport";
 		this.code = code;
-		this.retry = refusalRetryPolicy(code);
+		this.retry = retry;
 	}
 }
 
@@ -176,33 +184,56 @@ export function hasPathControls(value: string): boolean {
 	return false;
 }
 
+/** A refusal reported by the exporter: its code and the retry class a caller honours. */
+export interface ParsedRefusal {
+	readonly code: ExportRefusalCode;
+	readonly retry: RefusalRetryPolicy;
+}
+
+const JSON_STRING = String.raw`"(?:[^"\\\u0000-\u001f]|\\.)*"`;
+const FLAT_STRING_OBJECT_RE = new RegExp(
+	`^\\{\\s*(?:${JSON_STRING}\\s*:\\s*${JSON_STRING}\\s*(?:,\\s*${JSON_STRING}\\s*:\\s*${JSON_STRING}\\s*)*)?\\}$`,
+);
+const JSON_MEMBER_KEY_RE = new RegExp(`(${JSON_STRING})\\s*:\\s*${JSON_STRING}`, "g");
+
+/** Whether a flat all-string JSON object text repeats a member name (`JSON.parse` would keep only the last). */
+function hasDuplicateMember(text: string): boolean {
+	const seen = new Set<string>();
+	for (const match of text.matchAll(JSON_MEMBER_KEY_RE)) {
+		const key = JSON.parse(match[1] as string) as string;
+		if (seen.has(key)) return true;
+		seen.add(key);
+	}
+	return false;
+}
+
 /**
  * Parse only a complete final `pi-stats-refusal: {"code":"...","retry":"..."}` line from an exit-1 exporter run.
- * `retry` is optional (older exporters omit it) but must equal this kit's policy for the code when present.
+ * The exporter owns `retry`: a validated wire value is returned as is. A legacy code-only line falls back to this
+ * kit's policy for the code. An unknown code or retry value, an extra or duplicate member, or any non-string
+ * member is unclassified (`undefined`).
  */
-export function parseRefusalTrailer(stderr: string, status: number | null): ExportRefusalCode | "" {
-	if (status !== 1) return "";
+export function parseRefusalTrailer(stderr: string, status: number | null): ParsedRefusal | undefined {
+	if (status !== 1) return undefined;
 	const last =
 		stderr
 			.split("\n")
 			.map((line) => line.trimEnd())
 			.filter(Boolean)
 			.at(-1) ?? "";
-	const prefix = "pi-stats-refusal: ";
-	if (!last.startsWith(prefix)) return "";
-	try {
-		const value: unknown = JSON.parse(last.slice(prefix.length));
-		if (!value || typeof value !== "object" || Array.isArray(value)) return "";
-		const record = value as Record<string, unknown>;
-		const keys = Object.keys(record);
-		if (typeof record.code !== "string" || !Object.hasOwn(EXPORT_REFUSAL_HINTS, record.code)) return "";
-		const code = record.code as ExportRefusalCode;
-		if (keys.length !== ("retry" in record ? 2 : 1) || ("retry" in record && record.retry !== refusalRetryPolicy(code)))
-			return "";
-		return code;
-	} catch {
-		return "";
-	}
+	if (!last.startsWith(REFUSAL_PREFIX)) return undefined;
+	const text = last.slice(REFUSAL_PREFIX.length);
+	if (!FLAT_STRING_OBJECT_RE.test(text) || hasDuplicateMember(text)) return undefined;
+	const record = JSON.parse(text) as Record<string, string>;
+	const keys = Object.keys(record);
+	if (!keys.every((key) => key === "code" || key === "retry")) return undefined;
+	const { code, retry } = record;
+	if (typeof code !== "string" || !Object.hasOwn(EXPORT_REFUSAL_HINTS, code)) return undefined;
+	if (retry === undefined)
+		return { code: code as ExportRefusalCode, retry: refusalRetryPolicy(code as ExportRefusalCode) };
+	return (REFUSAL_RETRY_POLICIES as readonly string[]).includes(retry)
+		? { code: code as ExportRefusalCode, retry: retry as RefusalRetryPolicy }
+		: undefined;
 }
 
 /** Forward only the exporter's bounded `pi-stats-scan:` protocol, never arbitrary stderr. */
@@ -531,7 +562,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 			const rawStderr = Buffer.concat(diagnostics).toString("utf8");
 			forwardScanDiagnostics(rawStderr, stderr);
 			const refusal = parseRefusalTrailer(rawStderr, result.code);
-			if (refusal) throw new RefusedExport(refusal);
+			if (refusal) throw new RefusedExport(refusal.code, refusal.retry);
 			if (rawStderr.startsWith("usage:")) {
 				throw new ExportUsageError(failureMessage(`${command} ${args[0]}`, result.code));
 			}

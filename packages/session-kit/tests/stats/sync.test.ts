@@ -151,12 +151,24 @@ process.exitCode = ${status};
 
 describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 	it("classifies refusal retry policy and validates refusal trailers strictly", () => {
-		expect(parseRefusalTrailer('pi-stats-refusal: {"code":"manifest-retired-format"}', 1)).toBe(
-			"manifest-retired-format",
-		);
-		expect(refusalRetryPolicy("watermark-ahead")).toBe("after-time");
-		for (const code of Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]) {
-			const expected = code === "watermark-ahead" ? "after-time" : "never-until-changed";
+		const policy = {
+			"history-unreadable": "never-until-changed",
+			"history-over-budget": "never-until-changed",
+			"manifest-retired-format": "never-until-changed",
+			"manifest-missing": "never-until-changed",
+			"harness-set-narrowed": "never-until-changed",
+			"harness-set-unknown": "never-until-changed",
+			"watermark-ahead": "after-time",
+			"export-state-invalid": "never-until-changed",
+		} as const;
+		expect(Object.keys(EXPORT_REFUSAL_HINTS).sort()).toEqual(Object.keys(policy).sort());
+		const recovery = [
+			"recovery-outbox-missing",
+			"recovery-snapshot-unverified",
+			"recovery-set-unrecorded",
+			"recovery-harness-lost",
+		] as const;
+		for (const [code, expected] of Object.entries(policy) as [ExportRefusalCode, string][]) {
 			expect(refusalRetryPolicy(code)).toBe(expected);
 			const err = new RefusedExport(code);
 			expect(err.code).toBe(code);
@@ -164,31 +176,43 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 			expect(err.message).toBe(
 				`Export refused (${code}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`,
 			);
-			expect(parseRefusalTrailer(`noise\npi-stats-refusal: { "code" : "${code}" } \r\n\n`, 1)).toBe(code);
+			expect(refusalTrailer(code)).toBe(`pi-stats-refusal: {"code":"${code}","retry":"${expected}"}`);
+			// Legacy code-only trailers use this kit's policy; a two-field trailer carries the wire value.
+			expect(parseRefusalTrailer(`noise\npi-stats-refusal: { "code" : "${code}" } \r\n\n`, 1)).toEqual({
+				code,
+				retry: expected,
+			});
+			expect(parseRefusalTrailer(`${refusalTrailer(code)}\n`, 1)).toEqual({ code, retry: expected });
 		}
-		expect(refusalRetryPolicy("recovery-harness-lost")).toBe("never-until-changed");
-		expect(refusalTrailer("watermark-ahead")).toBe('pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time"}');
-		for (const code of [
-			...(Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]),
-			"recovery-outbox-missing",
-			"recovery-snapshot-unverified",
-			"recovery-set-unrecorded",
-			"recovery-harness-lost",
-		] as const) {
-			const retry = code === "watermark-ahead" ? "after-time" : "never-until-changed";
-			expect(refusalTrailer(code)).toBe(`pi-stats-refusal: ${JSON.stringify({ code, retry })}`);
+		for (const code of recovery) {
+			expect(refusalRetryPolicy(code)).toBe("never-until-changed");
+			expect(refusalTrailer(code)).toBe(`pi-stats-refusal: {"code":"${code}","retry":"never-until-changed"}`);
 		}
-		for (const code of Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[])
-			expect(parseRefusalTrailer(`${refusalTrailer(code)}\n`, 1)).toBe(code);
-		for (const retry of ["now", "never-until-changed", 1])
-			expect(parseRefusalTrailer(`pi-stats-refusal: ${JSON.stringify({ code: "watermark-ahead", retry })}\n`, 1)).toBe(
-				"",
-			);
-		expect(parseRefusalTrailer('pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time","x":1}\n', 1)).toBe(
-			"",
+
+		// The exporter owns the decision: a known code with a different valid retry class is honored.
+		expect(
+			parseRefusalTrailer('pi-stats-refusal: {"code":"watermark-ahead","retry":"never-until-changed"}\n', 1),
+		).toEqual({
+			code: "watermark-ahead",
+			retry: "never-until-changed",
+		});
+		expect(parseRefusalTrailer('pi-stats-refusal: {"retry":"after-time","code":"history-unreadable"}\n', 1)).toEqual({
+			code: "history-unreadable",
+			retry: "after-time",
+		});
+		const carried = new RefusedExport("history-unreadable", "after-time");
+		expect(carried.retry).toBe("after-time");
+		expect(carried.message).toBe(
+			`Export refused (history-unreadable, retry after-time): ${EXPORT_REFUSAL_HINTS["history-unreadable"]}; state retained [export-refused]`,
 		);
 
 		for (const [stderr, status] of [
+			['pi-stats-refusal: {"code":"watermark-ahead","retry":"now"}\n', 1],
+			['pi-stats-refusal: {"code":"watermark-ahead","retry":1}\n', 1],
+			['pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time","x":"1"}\n', 1],
+			['pi-stats-refusal: {"code":"history-unreadable","retry":"after-time","retry":"never-until-changed"}\n', 1],
+			['pi-stats-refusal: {"code":"history-unreadable","code":"watermark-ahead"}\n', 1],
+			['pi-stats-refusal: {"code":"history-unreadable","c\\u006fde":"watermark-ahead"}\n', 1],
 			['pi-stats-refusal: {"code":"not-a-real-code"}\n', 1],
 			['pi-stats-refusax: {"code":"history-unreadable"}\n', 1],
 			['pi-stats-refusal: {"code":["history-unreadable"]}\n', 1],
@@ -200,7 +224,7 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 			['pi-stats-refusal: {"code":"history-unreadable"}\n', 2],
 			["", 1],
 		] as const) {
-			expect(parseRefusalTrailer(stderr, status)).toBe("");
+			expect(parseRefusalTrailer(stderr, status)).toBeUndefined();
 		}
 	});
 

@@ -643,9 +643,10 @@ Pi's interactive `/stats` runtime remains strictly offline and installs no daemo
   `owner.json` bytes immediately before renaming aside or tombstoning, and verify the moved
   `owner.json` after rename (restoring on mismatch), closing the release-and-reacquire race against
   a live successor.
-- Refusal handling: `refusalRetryPolicy` maps `watermark-ahead` to `"after-time"` and all other
-  refusal codes to `"never-until-changed"`. `sync` surfaces fixed `EXPORT_REFUSAL_HINTS` with
-  `[export-refused]` without forwarding raw exporter diagnostics, and `schedule run` records
+- Refusal handling: the exporter's wire `retry` is authoritative. `refusalRetryPolicy` (`watermark-ahead` to
+  `"after-time"`, all other codes to `"never-until-changed"`) is only the fallback for a legacy code-only
+  trailer. `sync` surfaces fixed `EXPORT_REFUSAL_HINTS` with `[export-refused]` (naming `retry <class>` only when the
+  exporter's class differs from that fallback) without forwarding raw exporter diagnostics, and `schedule run` records
   `errorClass`, `refusal`, `retry`, and config `fingerprint` atomically in
   `~/.local/state/pi-usage-sync/last-run.json`. When `retry` is `"never-until-changed"`, later
   `schedule run` ticks record `status: "skipped"` without respawning `sync` while the latch holds. The latch
@@ -710,13 +711,17 @@ deleted/former-root bad records remain fail-closed with an unknown line. Wrapper
 forward this bounded protocol; forwarding arbitrary exporter stderr is not safe.
 
 An export refused until the owner acts exits 1 and ends stderr with exactly one
-`pi-stats-refusal: {"code":...,"retry":...}` line after the message. `retry` is the exporter's own retry class, so a
-scheduler needs no fingerprinting of its own: `"never-until-changed"` (every code except `watermark-ahead`, and every
-`clean-recovery` refusal) means retrying unchanged never helps; the refusal clears only when the exporter version,
-the arguments, or the repaired history, outbox or export state change. `"after-time"` (`watermark-ahead` only) clears
-as the clock passes the recorded watermark, so retry on a bounded schedule. No refusal is `"now"`: a failure with no
-trailer is unclassified (lock contention, transient I/O) and is retried. `--replace-harnesses` stays strictly manual and
-is never implied by `retry`. Codes:
+`pi-stats-refusal: {"code":...,"retry":...}` line after the message. `retry` is the exporter's own retry class and
+the one field a wrapper honours: `"never-until-changed"` (every code this kit emits except `watermark-ahead`, and every
+`clean-recovery` refusal) means retrying unchanged does not help until the exporter version, the arguments, or the
+repaired history, outbox or export state change; `"after-time"` (`watermark-ahead`) may clear as the clock advances,
+so retry on a bounded schedule (a recheck, not a guarantee, see below). A wrapper needs no fingerprint to choose
+the class, but resuming a `never-until-changed` refusal automatically still needs a change signal; the bundled
+scheduler keeps its fingerprints and outbox signature for that. The two-field line is the current format; a
+legacy code-only line is still accepted by `sync`, which then falls back to this kit's class for the code. A
+`retry` value outside the two classes, an unknown code, or any extra or repeated member leaves the line
+unclassified (retryable). No refusal is `"now"`: a failure with no trailer is unclassified (lock contention,
+transient I/O) and is retried. `--replace-harnesses` stays strictly manual and is never implied by `retry`. Codes:
 `history-unreadable`, `history-over-budget` (a published history, or the scan being published, does not fit
 the 128 MiB expanded machine budget), `manifest-retired-format` (the published manifest is the retired v1 or
 v2 format: only `--replace-harnesses` publishes, dropping that history), `manifest-missing`,
@@ -741,9 +746,10 @@ Each code comes from one fixed
 refusal site, never from matching a message. Clock-dependent refusals may clear with time: an
 ordinary export refused because its next instant falls in a later month than its clock succeeds once
 the clock reaches that month, so it has no code and callers retry it. `watermark-ahead` is owner
-action for a corrupt or hostile watermark, but a lead merely over 366 days clears once it falls to
-366 days: on it a wrapper should recheck until a bounded deadline, not stop for good (only the year
-10000 ceiling never clears). `history-unreadable` means a published shard is
+action for a corrupt or hostile watermark. A published `exportedAt` more than 366 days ahead of the clock
+clears once the lead falls to 366 days, so its `after-time` is a bounded recheck: stop at a deadline, not
+for good, and not at once. A watermark past year 9999 (the year-10000 ceiling) never clears with time, so
+`after-time` there is not a guarantee. `history-unreadable` means a published shard is
 missing (`ENOENT`) or fails its digest/parse/validation, or reading `manifest.json` is denied
 (`EACCES`/`EPERM`, persistent until the owner fixes its permissions). A denied manifest is reported as
 `Published usage manifest is not readable (<EACCES|EPERM> on manifest.json); restore read access to it
@@ -758,8 +764,9 @@ appended to the message. No line means the failure is unclassified (lock content
 incomplete scan, usage, a month rollback): treat it as retryable. The diagnostic before the line is escaped to one
 line (line breaks and other control characters as `\n`, `\uXXXX`; the fixed usage text excepted),
 so a path cannot forge the line, but consumers must still accept only a complete
-`pi-stats-refusal: {"code":"<code>"}` whose code is in the list above, and only as the FINAL stderr
-line of an export or `clean-recovery` that exited 1. Wrappers may stop retrying on a code; they must never add
+`pi-stats-refusal: {"code":"<code>","retry":"<class>"}` (a legacy line may omit `retry`) whose code is in the list
+above and whose `retry` is one of the two classes, and only as the FINAL stderr
+line of an export or `clean-recovery` that exited 1. Wrappers honour `retry`; they must never add
 `--replace-harnesses` on their own. Library callers get the same code as `ExportRefusal.refusal`.
 
 CLI results:
