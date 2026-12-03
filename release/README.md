@@ -156,7 +156,11 @@ world-readable files fail closed.
   duplicate keys. Invalid archives and metadata produce an `owned-integrity` failure without suppressing
   other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive members at 100,000. Dev paths are unattested and
-  return `warn`, not verified integrity;
+  return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
+  the same user, and every member read goes through one held root descriptor with no-follow semantics.
+  The root directory itself is validated by path; a swap of the root (or an ancestor) between validation
+  and open is out of scope, since anyone able to do that can already rewrite the bundle and its
+  self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
   exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
   always rejects local owned paths.
   Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
