@@ -126,7 +126,29 @@ owner's policy decision. Publication is not live-provider acceptance or activati
 
 ## Combined stack selection
 
-The current personal stack selects `@nredd/pi-preset@0.5.0` from
+The current personal stack (#1557, source selection only) selects these published owned versions, one per
+package; the core stays `v1.3.0-nredd.13`:
+
+- Source `a4de539b0d24d918cbaed37e2c672c903ba33ecc`: `@nredd/pi-session-kit@0.13.0`
+  ([publish run](https://github.com/nredd/pi-harness/actions/runs/47101228545)),
+  `@nredd/pi-subagents@0.22.0-nredd.11` ([run](https://github.com/nredd/pi-harness/actions/runs/47101233595)),
+  `@nredd/pi-subscription-router@0.7.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47101239214)),
+  `@nredd/pi-dev-tools@0.9.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47101244554)),
+  `@nredd/pi-preset@0.6.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47101251723)) and
+  `@nredd/pi-todo@2.16.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47101264525)).
+- Source `c80e4be954f6de9847d146c313c840836dec9461`: `@nredd/pi-plan-mode@0.59.3-nredd.5`
+  ([run](https://github.com/nredd/pi-harness/actions/runs/47144021139)) and `@nredd/pi-computer-use@0.8.0`
+  ([run](https://github.com/nredd/pi-harness/actions/runs/47144026718)), which stays disabled.
+
+`@nredd/pi-resource-sampler@0.2.2` (run [here](https://github.com/nredd/pi-harness/actions/runs/47101274149))
+is published but not selected. The sampler is not a source: dev-tools `0.9.0` and session-kit `0.13.0` both
+pin `0.2.1` exactly, so the agent graph on each target resolves one top-level `0.2.1` and the nested session-kit copy is gone; neither core graph contains the sampler;
+nothing consumes `0.2.2`. The lock was regenerated from a fresh `npm install --package-lock-only`, so it also
+refreshes in-range third-party transitives (`@aws-sdk/*`, `@smithy/core`, `hono`, `ws`, `jose` and others), and
+`standardwebhooks` `1.4.1` adds seven `@stablelib/*` entries per graph. Publication, promotion, dotfiles
+adoption and live activation remain separate; this selection is not promotion approval.
+
+On 2026-11-19 the personal stack selected `@nredd/pi-preset@0.5.0` from
 `f99092dc985b6a93580999aafd5d3136772a04f2` ([publish run](https://github.com/nredd/pi-harness/actions/runs/44454628627))
 and `@nredd/pi-session-kit@0.12.0` from
 `e10fea0e27794ace410fa7c390b51aecfd73b85a` ([publish run](https://github.com/nredd/pi-harness/actions/runs/44487372796)).
