@@ -2066,6 +2066,8 @@ describe("reconcile", () => {
 		);
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(JSON.parse(result.stdout).nonRequiredReads, 1);
+		assert.equal(verify(receipt.directory, receipt.sha256).manifest.version, 4);
+		assert.equal(reconcile(receipt.directory, receipt.sha256, "Standards", tx).ok, true);
 		const defaultResult = invoke(
 			{ PI_SESSION_ID: rootSession },
 			"reconcile",
