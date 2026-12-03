@@ -537,6 +537,21 @@ export function streamToOutputFile(
 	let mode: "unknown" | "recorded" | "legacy" = "unknown";
 	let skipSpawnPrompt = startIndex === undefined;
 
+	const selectLegacy = () => {
+		if (mode !== "unknown") return;
+		mode = "legacy";
+		console.warn("[pi-subagents] No message_recorded before legacy transcript streaming was selected.");
+	};
+
+	const append = (message: unknown, type: "assistant" | "user" | "toolResult") => {
+		const entry = { isSidechain: true, agentId, type, message, timestamp: new Date().toISOString(), cwd };
+		try {
+			appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf-8");
+		} catch {
+			/* ignore write errors */
+		}
+	};
+
 	const flush = () => {
 		const messages = session.messages;
 		if (writtenCount === undefined) {
@@ -549,19 +564,7 @@ export function streamToOutputFile(
 			// Pi's prompt and tool-loadout records; a Claude Code transcript has no
 			// such entry.
 			if (msg.role === "system") continue;
-			const entry = {
-				isSidechain: true,
-				agentId,
-				type: msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult",
-				message: msg,
-				timestamp: new Date().toISOString(),
-				cwd,
-			};
-			try {
-				appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf-8");
-			} catch {
-				/* ignore write errors */
-			}
+			append(msg, msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult");
 		}
 	};
 
@@ -575,22 +578,11 @@ export function streamToOutputFile(
 				skipSpawnPrompt = false;
 				return;
 			}
-			try {
-				appendFileSync(
-					path,
-					`${JSON.stringify({ isSidechain: true, agentId, type: msg.role, message: msg, timestamp: new Date().toISOString(), cwd })}\n`,
-					"utf-8",
-				);
-			} catch {
-				/* ignore write errors */
-			}
+			append(msg, msg.role);
 			return;
 		}
 		if ((event.type === "turn_end" || event.type === "compaction_start") && mode === "unknown") {
-			mode = "legacy";
-			console.warn(
-				"[pi-subagents] No message_recorded before first turn or compaction; using legacy transcript streaming.",
-			);
+			selectLegacy();
 		}
 		if (mode !== "legacy") return;
 		if (event.type === "turn_end") flush();
@@ -613,7 +605,10 @@ export function streamToOutputFile(
 	});
 
 	return () => {
-		if (mode !== "recorded") flush();
+		if (mode !== "recorded") {
+			selectLegacy();
+			flush();
+		}
 		unsubscribe();
 	};
 }

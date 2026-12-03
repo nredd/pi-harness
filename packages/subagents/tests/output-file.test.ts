@@ -150,6 +150,37 @@ describe("streamToOutputFile", () => {
 		]);
 	});
 
+	it("warns once when cleanup selects the legacy writer", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([
+				{ role: "user", content: "go" },
+				{ role: "assistant", content: "tail" },
+			]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			cleanup();
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(warn).toHaveBeenCalledTimes(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("omits custom message records in recorded mode", () => {
+		const session = makeFakeSession();
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		session.fire({ type: "message_recorded", entry: { type: "message", message: { role: "user", content: "go" } } });
+		const message = { role: "custom", customType: "notice", content: "finished", display: true };
+		session.fire({ type: "message_recorded", message, entry: { type: "custom_message" } });
+		session.fire({
+			type: "message_recorded",
+			entry: { type: "message", message: { role: "assistant", content: "done" } },
+		});
+		cleanup();
+		expect(readEntries().map((entry) => entry.type)).toEqual(["user", "assistant"]);
+	});
+
 	it("selects legacy on early compaction and never switches writers", () => {
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {

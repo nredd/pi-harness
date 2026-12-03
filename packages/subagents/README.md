@@ -39,7 +39,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses `message_recorded` when it arrives before the first `turn_end` or `compaction_start` in a run (as on the pinned fork), preserving successful retries after omitted failed turns. Otherwise, including on stock Pi without that event, it uses the legacy cursor writer for that run and can omit successful retry turns; a diagnostic identifies this fallback.
+Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses `message_recorded` when it arrives before the first `turn_end` or `compaction_start` in a run (as on the pinned fork), preserving successful retries after omitted failed turns. Otherwise, including on stock Pi without that event or when a run settles before mode selection, it uses the legacy cursor writer for that run and can omit successful retry turns; a diagnostic identifies this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
 
 ### In-process factory, clock and home
 
