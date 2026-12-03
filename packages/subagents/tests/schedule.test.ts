@@ -10,6 +10,7 @@
  *   - Concurrency-bypass option flows through to manager.spawn
  */
 import { join } from "node:path";
+import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { NO_FALLBACK, registerAgents, setFallbackSubagent } from "../src/agent-types.ts";
@@ -472,7 +473,11 @@ describe("SubagentScheduler — fire path", () => {
 	}, 30_000);
 
 	it("a deadline beyond the timer range fires on time, not at the next tick", () => {
-		// Yearly cron: the next tick is months away, so only the deadline timer can disable it.
+		// Start in February so the next January tick is after the 40-day deadline in any timezone.
+		const clock = new FakeClock(Date.UTC(2026, 1, 1));
+		scheduler.stop();
+		scheduler = new SubagentScheduler({ clock });
+		scheduler.start(pi, ctx, manager, store);
 		const job = scheduler.addJob({
 			name: "far-exact",
 			description: "far-exact",
@@ -480,11 +485,16 @@ describe("SubagentScheduler — fire path", () => {
 			subagent_type: "general-purpose",
 			prompt: "x",
 		});
-		vi.advanceTimersByTime(40 * 86_400_000 - 1_000);
+		const maxTimerMs = 2_147_483_647;
+		const deadlineMs = 40 * 86_400_000;
+		clock.advance(maxTimerMs);
+		expect(clock.timeoutDelays).toContain(deadlineMs - maxTimerMs);
+		clock.advance(deadlineMs - maxTimerMs - 1);
 		expect(store.get(job.id)?.enabled).toBe(true);
-		vi.advanceTimersByTime(2_000);
+		clock.advance(1);
 		expect(store.get(job.id)?.enabled).toBe(false);
-	}, 30_000);
+		expect(manager.spawn).not.toHaveBeenCalled();
+	});
 
 	it("a tick landing exactly on the deadline disables the job without firing", () => {
 		const job = scheduler.addJob({

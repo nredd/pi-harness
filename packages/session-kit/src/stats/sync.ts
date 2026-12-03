@@ -414,34 +414,28 @@ export async function gitDiagnostic(
 	return `unrecognized Git diagnostic withheld ${gitTag("git-error")}`;
 }
 
-/** Synchronize allowlisted usage snapshots with a dedicated `pi-usage` Git checkout. */
-export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
-	const env = options.env ?? process.env;
-	const home = options.homeDir ?? homedir();
-	const stderr =
-		options.stderr ??
-		((text: string) => {
-			process.stderr.write(text);
-		});
-	const checkout = resolve(env.PI_USAGE_CHECKOUT || join(home, "code/pi-usage-data"));
-	const agentDir = resolveSyncAgentDir(env, home);
-	const exporter = env.PI_USAGE_EXPORTER
-		? resolve(env.PI_USAGE_EXPORTER)
-		: (options.entry ?? fileURLToPath(import.meta.url));
-	const state = syncStateDir(agentDir);
-	const outbox = syncOutboxDir(agentDir);
-	let networkLeft = Number(env.PI_USAGE_DEADLINE_MS || SYNC_DEADLINE_MS);
-	let usageIndex = "";
-	const commitIdentity: Record<string, string> = {};
-	const lockOps = { stderr, ...options.lockOps };
-	const locks: HeldLock[] = [];
+type Run = (command: string, args: string[], options?: RunOptions) => Promise<RunResult>;
+type Git = (args: string[], options?: RunOptions) => Promise<RunResult>;
 
-	const run = async (
-		command: string,
-		args: string[],
-		{ cwd, network = false, allowFailure = false }: RunOptions = {},
-	): Promise<RunResult> => {
-		const timeout = network ? Math.floor(networkLeft) : SYNC_DEADLINE_MS;
+/** State one sync run threads through its steps. `networkLeft`, `usageIndex` and `commitIdentity` are updated in place. */
+interface SyncContext {
+	env: NodeJS.ProcessEnv;
+	stderr: (text: string) => void;
+	exporter: string;
+	agentDir: string;
+	state: string;
+	outbox: string;
+	checkout: string;
+	networkLeft: number;
+	usageIndex: string;
+	commitIdentity: Record<string, string>;
+}
+
+/** Build the bounded subprocess runner: process-group kill on the 60s deadline or 1 MiB cap, scrubbed child env. */
+function createRunner(ctx: SyncContext): Run {
+	const { env, stderr, exporter } = ctx;
+	return async (command, args, { cwd, network = false, allowFailure = false } = {}) => {
+		const timeout = network ? Math.floor(ctx.networkLeft) : SYNC_DEADLINE_MS;
 		if (timeout <= 0) throw new Error("60s network budget exhausted; outbox retained");
 		const start = performance.now();
 		const chunks: Buffer[] = [];
@@ -454,7 +448,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		}
 		if (command === "git") {
 			for (const key of STRIPPED_GIT_ENV) delete childEnv[key];
-			Object.assign(childEnv, commitIdentity);
+			Object.assign(childEnv, ctx.commitIdentity);
 		}
 		const result = await new Promise<RunResult>((accept, reject) => {
 			const child = spawn(command, args, {
@@ -504,7 +498,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 				accept({ code, output: Buffer.concat(chunks).toString("utf8"), diagnostic: "" });
 			});
 		});
-		if (network) networkLeft -= performance.now() - start;
+		if (network) ctx.networkLeft -= performance.now() - start;
 		if (timedOut || bytes > SYNC_OUTPUT_LIMIT_BYTES) {
 			throw new Error(`${command} ${args[0]} exceeded time/output limit; state retained`);
 		}
@@ -513,7 +507,7 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 				Buffer.concat(diagnostics).toString("utf8"),
 				args,
 				result.code,
-				usageIndex,
+				ctx.usageIndex,
 			);
 		}
 		if (result.code !== 0 && command === process.execPath && args[0] === exporter && args[1] === "export") {
@@ -530,226 +524,302 @@ export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
 		}
 		return result;
 	};
+}
 
-	const git = (args: string[], opts: RunOptions = {}): Promise<RunResult> =>
-		run("git", args, { cwd: checkout, ...opts });
-
-	const checkDataBranch = async (): Promise<void> => {
-		for (const path of (await git(["ls-files", "-z"])).output.split("\0").filter(Boolean)) {
-			if (path !== "README.md" && path !== ".gitignore" && !DATA_PATH_RE.test(path)) {
-				throw new Error("Usage branch contains non-data files; refusing to publish");
-			}
+const checkDataBranch = async (git: Git): Promise<void> => {
+	for (const path of (await git(["ls-files", "-z"])).output.split("\0").filter(Boolean)) {
+		if (path !== "README.md" && path !== ".gitignore" && !DATA_PATH_RE.test(path)) {
+			throw new Error("Usage branch contains non-data files; refusing to publish");
 		}
-	};
+	}
+};
 
-	const checkSharedHistory = async (): Promise<void> => {
-		const base = await git(["merge-base", "HEAD", "refs/remotes/origin/pi-usage"], { allowFailure: true });
-		if (base.code === 1) throw new Error("Usage history changed; preserve checkout and reclone");
-		if (base.code !== 0) throw new Error("Cannot compare usage histories; state retained");
+const checkSharedHistory = async (git: Git): Promise<void> => {
+	const base = await git(["merge-base", "HEAD", "refs/remotes/origin/pi-usage"], { allowFailure: true });
+	if (base.code === 1) throw new Error("Usage history changed; preserve checkout and reclone");
+	if (base.code !== 0) throw new Error("Cannot compare usage histories; state retained");
+};
+
+interface SourceInfo {
+	source: string;
+	checkoutPath: string;
+	identity: [string, string][];
+	remote: string;
+	cloneRemote: string;
+}
+
+/** Resolve the source repository and prove checkout, source and agent state are disjoint; read identity and remote. */
+async function resolveSource(ctx: SyncContext, run: Run): Promise<SourceInfo> {
+	const { env } = ctx;
+	const source = resolve(
+		env.PI_USAGE_SOURCE_DIR || env.CHEZMOI_SOURCE_DIR || (await run("chezmoi", ["source-path"])).output.trim(),
+	);
+	const sourcePath = await canonical(source);
+	const checkoutPath = await canonical(ctx.checkout);
+	if (contains(sourcePath, checkoutPath) || contains(checkoutPath, sourcePath)) {
+		throw new Error("Usage checkout must be separate from chezmoi source");
+	}
+	const statePath = await canonical(ctx.state);
+	if (contains(sourcePath, statePath) || contains(statePath, sourcePath)) {
+		throw new Error("Agent state must be separate from chezmoi source");
+	}
+	if (contains(checkoutPath, statePath) || contains(statePath, checkoutPath)) {
+		throw new Error("Usage checkout must be separate from agent state");
+	}
+	await checkWriteTree(ctx.state);
+	const identity: [string, string][] = [];
+	for (const key of ["user.name", "user.email"]) {
+		const result = await run("git", ["config", "--local", "--get", key], { cwd: source, allowFailure: true });
+		if (result.code !== 0 || !result.output.trim()) {
+			throw new Error("Source repository requires local user.name and user.email; refusing global identity");
+		}
+		identity.push([key, result.output.replace(/\n$/, "")]);
+	}
+	const remote =
+		env.PI_USAGE_REMOTE || (await run("git", ["remote", "get-url", "origin"], { cwd: source })).output.trim();
+	if (!remote || remote.startsWith("-")) throw new Error("Invalid usage remote");
+	// Clone from the unrewritten URL: scheduled runs add `url.<ssh>.insteadOf`, and `get-url` applies it, so
+	// cloning the rewritten value would store an SSH URL that a manual run (no rewrite) rejects as different.
+	const cloneRemote =
+		env.PI_USAGE_REMOTE ||
+		((await run("git", ["config", "--get-all", "remote.origin.url"], { cwd: source })).output.split(
+			"\n",
+			1,
+		)[0] as string);
+	return { source, checkoutPath, identity, remote, cloneRemote };
+}
+
+interface ExportedSnapshot {
+	machineId: string;
+	/** Machine directory relative to a sync root: `machines/<UUID>`. */
+	own: string;
+	snapshot: string;
+	/** Files to publish: referenced shards, then `manifest.json`. */
+	keep: Set<string>;
+}
+
+/** Export into the outbox as a killable subprocess and verify what it published before Git sees it. */
+async function exportSnapshot(ctx: SyncContext, run: Run, exportArgs: readonly string[]): Promise<ExportedSnapshot> {
+	// Always a killable subprocess with the 60s deadline and 1 MiB output cap, so a hung scan cannot hold both locks.
+	let exportResult: RunResult;
+	try {
+		exportResult = await run(process.execPath, [
+			ctx.exporter,
+			"export",
+			"--agent-dir",
+			ctx.agentDir,
+			"--output",
+			ctx.outbox,
+			...exportArgs,
+		]);
+	} catch (error) {
+		// Only an external exporter can predate `--harness`/root flags; the bundled one keeps its real cause.
+		if (ctx.env.PI_USAGE_EXPORTER && exportArgs.length && error instanceof ExportUsageError) {
+			throw new Error(
+				"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
+			);
+		}
+		throw error;
+	}
+	const reply = parseReply(exportResult.output, "Export");
+	const machineId = typeof reply.machineId === "string" ? reply.machineId : "";
+	const snapshotDir = typeof reply.snapshotDir === "string" ? reply.snapshotDir : "";
+	if (!UUID_RE.test(machineId)) throw new Error("Exporter returned an invalid machine UUID");
+	const own = `machines/${machineId}`;
+	const snapshot = join(ctx.outbox, own);
+	if (resolve(snapshotDir) !== snapshot) throw new Error("Exporter returned a snapshot outside its outbox");
+	return { machineId, own, snapshot, keep: await verifyPublicationFiles(snapshot, machineId) };
+}
+
+/** Clone the `pi-usage` branch when the checkout does not exist yet (into a temporary directory, then rename). */
+async function ensureCheckout(ctx: SyncContext, run: Run, checkoutPath: string, cloneRemote: string): Promise<void> {
+	if (await exists(ctx.checkout)) return;
+	const temporary = `${checkoutPath}.clone-${process.pid}`;
+	if (await exists(temporary)) throw new Error("Partial clone exists; inspect it before retrying");
+	try {
+		await run("git", ["clone", "--single-branch", "--no-tags", "--branch", "pi-usage", "--", cloneRemote, temporary], {
+			network: true,
+		});
+		await rename(temporary, ctx.checkout);
+	} finally {
+		await rm(temporary, { recursive: true, force: true });
+	}
+}
+
+/** Prove the checkout is an independent `pi-usage` clone of the configured remote, clean apart from this machine. */
+async function validateCheckout(ctx: SyncContext, run: Run, git: Git, info: SourceInfo, own: string): Promise<void> {
+	if ((await canonical((await git(["rev-parse", "--show-toplevel"])).output.trim())) !== info.checkoutPath) {
+		throw new Error("Usage checkout is not an independent repository root");
+	}
+	const common = await canonical(resolve(ctx.checkout, (await git(["rev-parse", "--git-common-dir"])).output.trim()));
+	const sourceCommon = await canonical(
+		resolve(info.source, (await run("git", ["rev-parse", "--git-common-dir"], { cwd: info.source })).output.trim()),
+	);
+	if (common === sourceCommon) throw new Error("Usage checkout shares the chezmoi git directory");
+	ctx.usageIndex = await canonical(
+		resolve(ctx.checkout, (await git(["rev-parse", "--git-path", "index"])).output.trim()),
+	);
+	if ((await git(["branch", "--show-current"])).output.trim() !== "pi-usage") {
+		throw new Error("Usage checkout must stay on pi-usage");
+	}
+	for (const args of [
+		["remote", "get-url", "--all", "origin"],
+		["remote", "get-url", "--push", "--all", "origin"],
+	]) {
+		if ((await git(args)).output.trim() !== info.remote) {
+			throw new Error("Usage remote differs from configured remote");
+		}
+	}
+	await checkDataBranch(git);
+	for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
+		if (await exists(join(common, marker))) {
+			throw new Error("Unfinished Git operation; resolve manually, state retained");
+		}
+	}
+	for (const args of [
+		["diff", "--name-only", "-z"],
+		["diff", "--cached", "--name-only", "-z"],
+		["ls-files", "--others", "--exclude-standard", "-z"],
+	]) {
+		const paths = (await git(args)).output.split("\0").filter(Boolean);
+		if (paths.some((path) => !path.startsWith(`${own}/`))) {
+			throw new Error("Unrelated checkout edits; state retained");
+		}
+	}
+}
+
+/** Give the checkout the source's local identity when it has none, and pin author/committer for later commits. */
+async function configureIdentity(ctx: SyncContext, git: Git, identity: [string, string][]): Promise<void> {
+	for (const [key, value] of identity) {
+		const current = await git(["config", "--local", "--get", key], { allowFailure: true });
+		if (isUnsetOrEmpty(current)) {
+			await git(["config", "--local", key, value]);
+		} else if (current.code !== 0) {
+			throw new Error("Cannot inspect usage checkout local identity; state retained");
+		}
+	}
+	for (const role of ["author", "committer"]) {
+		for (const field of ["name", "email"]) {
+			const local = await git(["config", "--local", "--get", `${role}.${field}`], { allowFailure: true });
+			const selected = isUnsetOrEmpty(local)
+				? await git(["config", "--local", "--get", `user.${field}`], { allowFailure: true })
+				: local;
+			if (selected.code !== 0 || !selected.output.trim()) {
+				throw new Error("Cannot inspect usage checkout local identity; state retained");
+			}
+			ctx.commitIdentity[`GIT_${role.toUpperCase()}_${field.toUpperCase()}`] = selected.output.replace(/\n$/, "");
+		}
+	}
+}
+
+/** Copy the verified snapshot into the checkout, stage exactly it, and commit when it changed. */
+async function commitSnapshot(ctx: SyncContext, git: Git, exported: ExportedSnapshot): Promise<void> {
+	const { own, snapshot, keep, machineId } = exported;
+	const destination = join(ctx.checkout, own);
+	const machinesDir = join(ctx.checkout, "machines");
+	const machinesInfo = await lstatIfPresent(machinesDir);
+	if (machinesInfo && (!machinesInfo.isDirectory() || machinesInfo.isSymbolicLink())) {
+		throw new Error("machines is not a regular directory");
+	}
+	await mkdir(machinesDir, { recursive: true });
+	const old = (await lstatIfPresent(destination)) ? await snapshotFiles(destination) : new Set<string>();
+	await mkdir(destination, { recursive: true });
+	for (const file of keep) await cp(join(snapshot, file), join(destination, file));
+	for (const file of old) {
+		if (!keep.has(file)) await rm(join(destination, file));
+	}
+	await git(["add", "-A", "--", own]);
+	const staged = (await git(["ls-files", "-z", "--", own])).output.split("\0").filter(Boolean);
+	if (staged.length !== keep.size || staged.some((file) => !keep.has(file.slice(own.length + 1)))) {
+		throw new Error("Staged files do not match the snapshot manifest");
+	}
+	const changed = await git(["diff", "--cached", "--quiet"], { allowFailure: true });
+	if (changed.code === 1) await git(["commit", "-m", `Sync usage for ${machineId}`]);
+	else if (changed.code !== 0) throw new Error("Cannot inspect usage index");
+}
+
+/** Rebase onto `origin/pi-usage` and push, re-fetching and retrying a bounded number of times on a race. */
+async function publish(git: Git, own: string): Promise<void> {
+	const ownTree = (await git(["rev-parse", `HEAD:${own}`])).output;
+	await git(["rebase", "refs/remotes/origin/pi-usage"]);
+	for (let attempt = 0; ; attempt++) {
+		await checkDataBranch(git);
+		if ((await git(["rev-parse", `HEAD:${own}`])).output !== ownTree) {
+			throw new Error("Own snapshot changed during rebase; retry sync before publishing");
+		}
+		const pushed = await git(["push", "--porcelain", "origin", "HEAD:refs/heads/pi-usage"], {
+			network: true,
+			allowFailure: true,
+		});
+		if (pushed.code === 0) return;
+		if (attempt >= 3) throw new Error("Usage push rejected; committed snapshot and previous imports retained");
+		const before = (await git(["rev-parse", "refs/remotes/origin/pi-usage"])).output.trim();
+		await git(["fetch", "--no-tags", "origin", USAGE_REFSPEC], { network: true });
+		const after = (await git(["rev-parse", "refs/remotes/origin/pi-usage"])).output.trim();
+		if (before === after) {
+			throw new Error("Usage push rejected; committed snapshot and previous imports retained");
+		}
+		await checkSharedHistory(git);
+		await git(["rebase", "refs/remotes/origin/pi-usage"]);
+	}
+}
+
+/** Synchronize allowlisted usage snapshots with a dedicated `pi-usage` Git checkout. */
+export async function syncUsage(options: SyncOptions): Promise<SyncResult> {
+	const env = options.env ?? process.env;
+	const home = options.homeDir ?? homedir();
+	const agentDir = resolveSyncAgentDir(env, home);
+	const ctx: SyncContext = {
+		env,
+		stderr:
+			options.stderr ??
+			((text: string) => {
+				process.stderr.write(text);
+			}),
+		exporter: env.PI_USAGE_EXPORTER
+			? resolve(env.PI_USAGE_EXPORTER)
+			: (options.entry ?? fileURLToPath(import.meta.url)),
+		agentDir,
+		state: syncStateDir(agentDir),
+		outbox: syncOutboxDir(agentDir),
+		checkout: resolve(env.PI_USAGE_CHECKOUT || join(home, "code/pi-usage-data")),
+		networkLeft: Number(env.PI_USAGE_DEADLINE_MS || SYNC_DEADLINE_MS),
+		usageIndex: "",
+		commitIdentity: {},
 	};
+	const lockOps = { stderr: ctx.stderr, ...options.lockOps };
+	const locks: HeldLock[] = [];
+	const run = createRunner(ctx);
+	// Every Git command in this flow runs in the usage checkout unless a step says otherwise.
+	const git: Git = (args, opts = {}) => run("git", args, { cwd: ctx.checkout, ...opts });
 
 	try {
-		if (!Number.isFinite(networkLeft) || networkLeft <= 0 || networkLeft > SYNC_DEADLINE_MS) {
+		if (!Number.isFinite(ctx.networkLeft) || ctx.networkLeft <= 0 || ctx.networkLeft > SYNC_DEADLINE_MS) {
 			throw new Error("PI_USAGE_DEADLINE_MS must be in (0, 60000]");
 		}
 		const exportArgs = await parseSyncArgs(options.args ?? []);
-		const source = resolve(
-			env.PI_USAGE_SOURCE_DIR || env.CHEZMOI_SOURCE_DIR || (await run("chezmoi", ["source-path"])).output.trim(),
-		);
-		const sourcePath = await canonical(source);
-		const checkoutPath = await canonical(checkout);
-		if (contains(sourcePath, checkoutPath) || contains(checkoutPath, sourcePath)) {
-			throw new Error("Usage checkout must be separate from chezmoi source");
-		}
-		const statePath = await canonical(state);
-		if (contains(sourcePath, statePath) || contains(statePath, sourcePath)) {
-			throw new Error("Agent state must be separate from chezmoi source");
-		}
-		if (contains(checkoutPath, statePath) || contains(statePath, checkoutPath)) {
-			throw new Error("Usage checkout must be separate from agent state");
-		}
-		await checkWriteTree(state);
-		const identity: [string, string][] = [];
-		for (const key of ["user.name", "user.email"]) {
-			const result = await run("git", ["config", "--local", "--get", key], { cwd: source, allowFailure: true });
-			if (result.code !== 0 || !result.output.trim()) {
-				throw new Error("Source repository requires local user.name and user.email; refusing global identity");
-			}
-			identity.push([key, result.output.replace(/\n$/, "")]);
-		}
-		const remote =
-			env.PI_USAGE_REMOTE || (await run("git", ["remote", "get-url", "origin"], { cwd: source })).output.trim();
-		if (!remote || remote.startsWith("-")) throw new Error("Invalid usage remote");
-		// Clone from the unrewritten URL: scheduled runs add `url.<ssh>.insteadOf`, and `get-url` applies it, so
-		// cloning the rewritten value would store an SSH URL that a manual run (no rewrite) rejects as different.
-		const cloneRemote =
-			env.PI_USAGE_REMOTE ||
-			(await run("git", ["config", "--get-all", "remote.origin.url"], { cwd: source })).output.split("\n", 1)[0];
+		const info = await resolveSource(ctx, run);
 
-		locks.push(await acquireLock(join(state, "usage-sync.lock"), lockOps));
-		locks.push(await acquireLock(`${checkoutPath}.lock`, lockOps));
-		await mkdir(outbox, { recursive: true, mode: 0o700 });
+		locks.push(await acquireLock(join(ctx.state, "usage-sync.lock"), lockOps));
+		locks.push(await acquireLock(`${info.checkoutPath}.lock`, lockOps));
+		await mkdir(ctx.outbox, { recursive: true, mode: 0o700 });
 
-		// Always a killable subprocess with the 60s deadline and 1 MiB output cap, so a hung scan cannot hold both locks.
-		let exportResult: RunResult;
-		try {
-			exportResult = await run(process.execPath, [
-				exporter,
-				"export",
-				"--agent-dir",
-				agentDir,
-				"--output",
-				outbox,
-				...exportArgs,
-			]);
-		} catch (error) {
-			// Only an external exporter can predate `--harness`/root flags; the bundled one keeps its real cause.
-			if (env.PI_USAGE_EXPORTER && exportArgs.length && error instanceof ExportUsageError) {
-				throw new Error(
-					"Explicit harness export failed; verify exporter supports --harness and root flags; state retained",
-				);
-			}
-			throw error;
-		}
-		const reply = parseReply(exportResult.output, "Export");
-		const exported = {
-			machineId: typeof reply.machineId === "string" ? reply.machineId : "",
-			snapshotDir: typeof reply.snapshotDir === "string" ? reply.snapshotDir : "",
-		};
-
-		if (!UUID_RE.test(exported.machineId)) throw new Error("Exporter returned an invalid machine UUID");
-		const own = `machines/${exported.machineId}`;
-		const snapshot = join(outbox, own);
-		if (resolve(exported.snapshotDir) !== snapshot) {
-			throw new Error("Exporter returned a snapshot outside its outbox");
-		}
-		const keep = await verifyPublicationFiles(snapshot, exported.machineId);
-
-		if (!(await exists(checkout))) {
-			const temporary = `${checkoutPath}.clone-${process.pid}`;
-			if (await exists(temporary)) throw new Error("Partial clone exists; inspect it before retrying");
-			try {
-				await run(
-					"git",
-					["clone", "--single-branch", "--no-tags", "--branch", "pi-usage", "--", cloneRemote as string, temporary],
-					{
-						network: true,
-					},
-				);
-				await rename(temporary, checkout);
-			} finally {
-				await rm(temporary, { recursive: true, force: true });
-			}
-		}
-		if ((await canonical((await git(["rev-parse", "--show-toplevel"])).output.trim())) !== checkoutPath) {
-			throw new Error("Usage checkout is not an independent repository root");
-		}
-		const common = await canonical(resolve(checkout, (await git(["rev-parse", "--git-common-dir"])).output.trim()));
-		const sourceCommon = await canonical(
-			resolve(source, (await run("git", ["rev-parse", "--git-common-dir"], { cwd: source })).output.trim()),
-		);
-		if (common === sourceCommon) throw new Error("Usage checkout shares the chezmoi git directory");
-		usageIndex = await canonical(resolve(checkout, (await git(["rev-parse", "--git-path", "index"])).output.trim()));
-		if ((await git(["branch", "--show-current"])).output.trim() !== "pi-usage") {
-			throw new Error("Usage checkout must stay on pi-usage");
-		}
-		for (const args of [
-			["remote", "get-url", "--all", "origin"],
-			["remote", "get-url", "--push", "--all", "origin"],
-		]) {
-			if ((await git(args)).output.trim() !== remote) {
-				throw new Error("Usage remote differs from configured remote");
-			}
-		}
-		await checkDataBranch();
-		for (const marker of ["rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD"]) {
-			if (await exists(join(common, marker))) {
-				throw new Error("Unfinished Git operation; resolve manually, state retained");
-			}
-		}
-		for (const args of [
-			["diff", "--name-only", "-z"],
-			["diff", "--cached", "--name-only", "-z"],
-			["ls-files", "--others", "--exclude-standard", "-z"],
-		]) {
-			const paths = (await git(args)).output.split("\0").filter(Boolean);
-			if (paths.some((path) => !path.startsWith(`${own}/`))) {
-				throw new Error("Unrelated checkout edits; state retained");
-			}
-		}
-		for (const [key, value] of identity) {
-			const current = await git(["config", "--local", "--get", key], { allowFailure: true });
-			if (isUnsetOrEmpty(current)) {
-				await git(["config", "--local", key, value]);
-			} else if (current.code !== 0) {
-				throw new Error("Cannot inspect usage checkout local identity; state retained");
-			}
-		}
-		for (const role of ["author", "committer"]) {
-			for (const field of ["name", "email"]) {
-				const local = await git(["config", "--local", "--get", `${role}.${field}`], { allowFailure: true });
-				const selected = isUnsetOrEmpty(local)
-					? await git(["config", "--local", "--get", `user.${field}`], { allowFailure: true })
-					: local;
-				if (selected.code !== 0 || !selected.output.trim()) {
-					throw new Error("Cannot inspect usage checkout local identity; state retained");
-				}
-				commitIdentity[`GIT_${role.toUpperCase()}_${field.toUpperCase()}`] = selected.output.replace(/\n$/, "");
-			}
-		}
+		const exported = await exportSnapshot(ctx, run, exportArgs);
+		await ensureCheckout(ctx, run, info.checkoutPath, info.cloneRemote);
+		await validateCheckout(ctx, run, git, info, exported.own);
+		await configureIdentity(ctx, git, info.identity);
 
 		await git(["fetch", "--no-tags", "origin", USAGE_REFSPEC], { network: true });
-		await checkSharedHistory();
-		const destination = join(checkout, own);
-		const machinesDir = join(checkout, "machines");
-		const machinesInfo = await lstatIfPresent(machinesDir);
-		if (machinesInfo && (!machinesInfo.isDirectory() || machinesInfo.isSymbolicLink())) {
-			throw new Error("machines is not a regular directory");
-		}
-		await mkdir(machinesDir, { recursive: true });
-		const old = (await lstatIfPresent(destination)) ? await snapshotFiles(destination) : new Set<string>();
-		await mkdir(destination, { recursive: true });
-		for (const file of keep) await cp(join(snapshot, file), join(destination, file));
-		for (const file of old) {
-			if (!keep.has(file)) await rm(join(destination, file));
-		}
-		await git(["add", "-A", "--", own]);
-		const staged = (await git(["ls-files", "-z", "--", own])).output.split("\0").filter(Boolean);
-		if (staged.length !== keep.size || staged.some((file) => !keep.has(file.slice(own.length + 1)))) {
-			throw new Error("Staged files do not match the snapshot manifest");
-		}
-		const changed = await git(["diff", "--cached", "--quiet"], { allowFailure: true });
-		if (changed.code === 1) await git(["commit", "-m", `Sync usage for ${exported.machineId}`]);
-		else if (changed.code !== 0) throw new Error("Cannot inspect usage index");
-
-		const ownTree = (await git(["rev-parse", `HEAD:${own}`])).output;
-		await git(["rebase", "refs/remotes/origin/pi-usage"]);
-		for (let attempt = 0; ; attempt++) {
-			await checkDataBranch();
-			if ((await git(["rev-parse", `HEAD:${own}`])).output !== ownTree) {
-				throw new Error("Own snapshot changed during rebase; retry sync before publishing");
-			}
-			const pushed = await git(["push", "--porcelain", "origin", "HEAD:refs/heads/pi-usage"], {
-				network: true,
-				allowFailure: true,
-			});
-			if (pushed.code === 0) break;
-			if (attempt >= 3) throw new Error("Usage push rejected; committed snapshot and previous imports retained");
-			const before = (await git(["rev-parse", "refs/remotes/origin/pi-usage"])).output.trim();
-			await git(["fetch", "--no-tags", "origin", USAGE_REFSPEC], { network: true });
-			const after = (await git(["rev-parse", "refs/remotes/origin/pi-usage"])).output.trim();
-			if (before === after) {
-				throw new Error("Usage push rejected; committed snapshot and previous imports retained");
-			}
-			await checkSharedHistory();
-			await git(["rebase", "refs/remotes/origin/pi-usage"]);
-		}
+		await checkSharedHistory(git);
+		await commitSnapshot(ctx, git, exported);
+		await publish(git, exported.own);
 
 		const imported = parseReply(
-			(await run(process.execPath, [exporter, "import", "--agent-dir", agentDir, "--input", checkout])).output,
+			(await run(process.execPath, [ctx.exporter, "import", "--agent-dir", ctx.agentDir, "--input", ctx.checkout]))
+				.output,
 			"Import",
 		);
-		return { machineId: exported.machineId, checkout, imported };
+		return { machineId: exported.machineId, checkout: ctx.checkout, imported };
 	} finally {
 		for (const held of locks.reverse()) await releaseLock(held, lockOps);
 	}

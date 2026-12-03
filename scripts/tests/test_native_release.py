@@ -518,12 +518,21 @@ def test_packed_helper_runtime_accepts_the_expected_identity(
     body = (
         "assert request == {'id': 'runtime-build-identity', 'cmd': 'diagnostics'}, request\n"
         "assert sys.argv[1:] == [], sys.argv\n"
-        "assert os.path.dirname(sys.argv[0]) == os.environ['HOME'] == os.getcwd(), os.environ\n"
+        "from pathlib import Path\n"
+        "home = Path(os.environ['HOME'])\n"
+        "assert home.samefile(Path(sys.argv[0]).parent), os.environ\n"
+        "assert home.samefile(Path.cwd()), os.environ\n"
         "allowed = {'HOME', 'CFFIXED_USER_HOME', 'PATH', 'TMPDIR', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}\n"
         "extra = set(os.environ) - allowed\n"
         "assert not extra, extra\n"
         "assert os.environ['CFFIXED_USER_HOME'] == os.environ['HOME'], os.environ\n" + reply(RUNTIME_BUILD)
     )
+    # Exercise the same noncanonical spelling as macOS /var -> /private/var.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    alias = tmp_path / "alias"
+    alias.symlink_to(scratch, target_is_directory=True)
+    monkeypatch.setattr(pc.tempfile, "tempdir", str(alias))
     monkeypatch.setenv("GH_TOKEN", "leak")
     tarball = runtime_tarball(tmp_path, body)
     assert (

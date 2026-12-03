@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "stack_sha256": "ee731cf2b716647ff3faf1f76b226a4978c0b1988cffc4e66d03c7076c7288db",
+  "stack_sha256": "fbecf66a16e40167979f3316764f20deec2257d79a8a09be5b1a06f26be44313",
   "platforms": {
     "darwin-arm64": {
       "core": {

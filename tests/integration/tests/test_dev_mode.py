@@ -188,10 +188,21 @@ def make_bundle(
     for name, version in (owned or {"@nredd/pi-preset": "0.6.0", "@nredd/pi-todo": "2.16.0"}).items():
         file = f"{name.removeprefix('@').replace('/', '-')}-{version}.tgz"
         contents = tarball(root / file, {"name": name, "version": version})
-        packages[name] = PackedPackage(tarball=file, integrity=sri(contents), extensions=[])
+        packages[name] = PackedPackage(
+            version=version,
+            tarball=file,
+            integrity=sri(contents),
+            sha256=hashlib.sha256(contents).hexdigest(),
+            extensions=[],
+        )
     core = root / "core.tgz"
+    core_bytes = tarball(core, {"name": "x", "version": "1.0.0"})
     packages["@earendil-works/pi-ai"] = PackedPackage(
-        tarball="core.tgz", integrity=sri(tarball(core, {"name": "x", "version": "1.0.0"})), extensions=[]
+        version="1.0.0",
+        tarball="core.tgz",
+        integrity=sri(core_bytes),
+        sha256=hashlib.sha256(core_bytes).hexdigest(),
+        extensions=[],
     )
     bundle = Bundle(
         source_sha=SOURCE_SHA,

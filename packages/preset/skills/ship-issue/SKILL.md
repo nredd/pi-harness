@@ -87,6 +87,12 @@ live in more than one file, a required changelog entry.
 Ordinary work, scoped to the issue. Tests by default -- the repo's existing test layout tells
 you where they go and what style they are in.
 
+- Existing public fixture seams and low-risk reversible fixture choices are approved. Escalate scope, ownership or unavailable mandatory infrastructure, not fixture choices
+- Hand back an invariants and adversarial-cases note before safety implementation, not a repo plan
+- Turn each critic scenario into a failing test, covering failure, nonreturn/stall and adjacent orderings
+- Mutation-check the tests
+- Self-review before dispatching reviewers
+- Before committing each green step, run the repo's full gate in step 5; commit only after it passes
 - Match the surrounding code's idiom, naming, comment density, and docstring form
 - Update the changelog if the repo keeps one
 - Update docs if the change is user-facing and the repo has a docs tree
@@ -118,22 +124,24 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
 - `git push -u origin <branch>`
 - Never `git push --force` to the default branch. Force-push only your own issue branch, and
   only with `--force-with-lease`
+- Leave the worktree clean at that pushed HEAD before entering step 7. For a delegated worker, do
+  not write uncommitted review-fix edits or push follow-up review commits until step 7's parent
+  adjudication authorizes them
 
 ## 7. Review round -- exact final HEAD
 
 Before dispatching the first review round, pin and record the original base against the intended target per the `Original base` rule in `/skill:code-review` step 1, and carry it into the PR receipts and handback. After the gate, use `/skill:code-review` for the separate Standards and Spec axes. Run one dedicated
 `critic` only when your actual allowed-subagent list permits it. A delegated worker restricted to
-`code-reviewer` opens the PR and returns the original axis reports and concrete handles with
-`Parent critic: PENDING`. Keep permissions unchanged. The parent must run its independent
+`code-reviewer` opens the PR and returns the original axis reports; its required parent critic slots stay in the table's **Not dispatched** row unless the parent has already dispatched them. Place every review slot in its row of the review-state table in `/skill:code-review` step 5 and follow that row's next action; hand back the step 8 review-status lines, each with its row's report cell. Keep permissions unchanged. The parent must run its independent
 final-HEAD critic BEFORE merge admission, even if a permitted worker ran one.
 
 Whoever runs a critic spawns `Agent(subagent_type: "critic")` with no `model`; its `agentModels`
 tier picks the model. Only when the issue is design-level (new module or public interface,
 concurrency, persistence or wire format, auth), add a second
-`Agent(subagent_type: "critic", model: "@frontier")`. Name tiers, never model ids. If either route
+`Agent(subagent_type: "critic", model: "@frontier")`; for the parent this fills the table's `Parent design critic` slot. Name tiers, never model ids. If either route
 is quota-parked, wait; do not silently substitute a model or another tier.
 
-The shared skill selects parent background versus delegated blocking calls and binds mode, original base, review base and HEAD. On non-admissible intermediate HEADs, corrective rounds review the prior reviewed HEAD to the intermediate HEAD; admission needs both whole axes and the parent critic on the final HEAD from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
+Follow `code-review` steps 4 and 5 for review context, dispatch, native transcript reconciliation, and handback; bind mode, original base, review base and HEAD. On non-admissible intermediate HEADs, corrective rounds review the prior reviewed HEAD to the intermediate HEAD; admission needs every required slot accepted in a whole round on the final HEAD from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
 
 The critic is supplementary, never a substitute for either axis. It is read-only and already
 carries the refute-before-report rule; bind its invocation and evidence bundle per the `Critic` rule in `/skill:shipping-contract`. Its receipt preserves
@@ -144,7 +152,7 @@ the parent-owned final critic. A parent driver consumes its own final-HEAD criti
 hand that responsibility to itself or repeat an unchanged review merely to change its label.
 
 - A delegated worker returns reports and proposed fixes as written descriptions, with no uncommitted review edits or follow-up push. The parent adjudicates and authorizes specific fixes before a corrective batch is applied, gated, and pushed
-- Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew both whole axes and the parent critic on the final SHA for admission. A restricted worker leaves the parent critic explicitly PENDING
+- Every change to HEAD invalidates merge receipts. Apply the `Parent` rule for corrective versus whole-change rounds; renew every required slot on the final SHA for admission. A restricted worker cannot dispatch or fill a parent critic slot
 - Record reviewer identities/models, reviewed SHA, and `Checked:`/`Findings:` reports for the two axes; record the critic's original SHA-bound invocation, tool-routing metadata and native output
 - A worker records only PROPOSED dispositions and proposed fixes; the parent records final dispositions and a concrete rationale for any retained judgement finding after validating the complete round
 
@@ -160,7 +168,7 @@ Body, in order:
   dotted module path
 - `Verification:` plus prose bullets carrying REAL command output. Fence it when long. Test
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
-- Exact-HEAD Standards and Spec receipts with `Checked:`/`Findings:`, plus the permitted critic's original SHA-bound invocation, tool-routing metadata, native output, and role-appropriate dispositions (worker proposals only; parent final dispositions and retention rationale); otherwise `Parent critic: PENDING` with concrete review handles
+- Review status, one line per slot of the slot table in `/skill:code-review` step 5, each with the status cell and report cell of its row in the review-state table there: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add one `Worker critic: <status>` line per optional worker critic slot, distinguishing slots if more than one was used. When no worker critic was dispatched, report the absent slot's status from the table. `<status>` is one of `NOT REQUIRED`, `PENDING (not dispatched)`, `PENDING (no handle)`, `PENDING (running)`, `PENDING (rejected)`, `PENDING (critic retry)`, `PENDING (invalidated)`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own row, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line. An accepted axis line carries axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok, identity/model and `Checked:`/`Findings:`. An accepted critic line carries the original SHA-bound invocation, tool-routing metadata, native output and role-appropriate dispositions (worker: proposed dispositions; parent: final dispositions and retention rationale)
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
 - The `🤖 Generated with [Claude Code](https://claude.com/claude-code)` footer
 
@@ -181,10 +189,11 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Never delegate passive watching or waiting to a watcher agent
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
-- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, return the PR URL, final SHA, exact review handles, and concrete CI run IDs or monitor command to the parent, once. Never declare the overall task done
+- Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, hand back the required evidence and handles per the `Implementer` rule in `/skill:shipping-contract`, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
   guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
-  force-remove a worktree or discard another worker's changes
+  force-remove a worktree or discard another worker's changes. Never run `git worktree remove` or
+  `git branch -D` by hand
 - Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the

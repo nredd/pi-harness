@@ -244,7 +244,77 @@ test("architect preloads the vocabulary with read-only and web tool grants", () 
 	]);
 });
 
+test("ported dotfiles shipping and agent policies remain explicit", () => {
+	const pins: Record<string, string[]> = {
+		"skills/code-review/SKILL.md": [
+			"Never pass a truncated tool result",
+			"Binary/submodule/unsupported changes",
+			"accept transcript paths from agent-written prose",
+			"one bounded read-only Scout first",
+			"Copy relevant source at the pinned commits",
+			"Labels `diff`, `commits`, `head-file`, `context` and `inventory` are reserved",
+			"tool-free, with a normal stop",
+			"never remove the transcript anchor or another caller's bundle. Report any cleanup failure.",
+			"uses background calls when the runtime supports them (#1490)",
+			"Use blocking calls when required by the runtime, including Plan mode.",
+			"An agent-written path is not a native handle",
+			"record axis, mode, both bases, HEAD, manifest digest, identity and model",
+			"never an abbreviation",
+			"Do not aggregate an incomplete report as a pass.",
+			"**Review-state table.**",
+			"Superseded attempts cannot supply replacement receipts.",
+		],
+		"skills/get-it-merged/SKILL.md": [
+			"Tools no longer available: monitor_start",
+			"review-state table in `code-review` step 5",
+			"Treat a required merge queue as deferred admission",
+		],
+		"skills/ship-issue/SKILL.md": [
+			"Existing public fixture seams and low-risk reversible fixture choices are approved",
+			"invariants and adversarial-cases note before safety implementation",
+			"Turn each critic scenario into a failing test",
+			"Mutation-check the tests",
+			"Self-review before dispatching reviewers",
+			"Before committing each green step, run the repo's full gate",
+			"Leave the worktree clean at that pushed HEAD before entering step 7",
+			"Never run `git worktree remove` or\n  `git branch -D` by hand",
+		],
+		"agents/architect.md": [
+			"no edit, write, shell or agent tools",
+			"replace-don't-layer",
+			"(a few hundred commits)",
+			"Trace it in code, not from file names.",
+			"No change case, no candidate",
+			"error modes, ordering, partial failure, concurrency",
+			"which shallow tests get replaced by tests at the new interface",
+			"Sequencing: 2-4 steps",
+			'numbered so the caller can say "grill 3"',
+			"Would not change:` with reasons such as passing the deletion test",
+			"what it unblocks or makes cheaper among the others",
+			"one on why the current shape holds",
+			"never ask what a grep would answer",
+			"Offer an ADR only for a load-bearing rejection.",
+		],
+		"agents/general-purpose.md": ["Delegate only independent Standards and Spec reviews"],
+	};
+	for (const [path, phrases] of Object.entries(pins)) {
+		const body = readText(path);
+		for (const phrase of phrases) assert.ok(body.includes(phrase), `${path} missing ported policy: ${phrase}`);
+	}
+});
+
+test("shipping contract owns duplicated critic and tracker rules", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(!review.includes("**Critic bundles:**"));
+	assert.ok(!ship.includes("Reconcile every axis and critic transcript deterministically"));
+	assert.ok(!ship.includes("and close only with evidence"));
+});
+
 test("general-purpose delegates only to code-reviewer leaves", () => {
+	const agent = readText("agents/general-purpose.md");
+	assert.ok(!agent.includes("Use subagents for analysis or implementation"));
+	assert.match(agent, /do other\s+implementation and investigation inline/);
 	const { frontmatter } = frontmatterOf("agents/general-purpose.md");
 	assert.deepEqual(list(frontmatter.allowed_subagents), ["code-reviewer"]);
 });
@@ -343,7 +413,7 @@ test("the shipping contract is discoverable and every caller names it", () => {
 		assert.match(body, new RegExp(`\\*\\*${label}(?::|\\*\\*)`));
 	}
 	assert.ok(body.includes("`Original base` rule in `/skill:code-review` step 1"));
-	assert.ok(body.includes("`/skill:code-review` step 5's axis retry rule"));
+	assert.ok(body.includes("`/skill:code-review` step 5's review-state table"));
 	assert.ok(body.includes("Workers link their PR and report blockers"));
 	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
 	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
@@ -672,6 +742,688 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 	}
 });
 
+/** A `###` subsection, up to the next heading of any level. */
+const subsection = (text: string, heading: string): string => {
+	const start = text.indexOf(`### ${heading}`);
+	if (start < 0) return "";
+	const next = text.slice(start + 4).search(/\n#{2,3} /);
+	return text.slice(start, next < 0 ? undefined : start + 4 + next);
+};
+
+const REVIEW_STEP = "5. Spawn both sub-agents in parallel";
+/** The review states the owner requires, in table order (#1560). */
+const REVIEW_STATES = [
+	"Not required",
+	"Not dispatched",
+	"No handle",
+	"Running",
+	"Rejected",
+	"Critic-only failure",
+	"Invalidated",
+	"Retry succeeded",
+	"Accepted",
+];
+/** The review slots and when each is required (#1560). */
+const REVIEW_SLOTS = [
+	["Standards", "axis", "always"],
+	["Spec", "axis", "always"],
+	["Parent critic", "critic", "always"],
+	["Parent design critic", "critic", "design-level work"],
+	["Worker critic", "critic", "never"],
+];
+const FACTS = [
+	"axis",
+	"critic",
+	"required",
+	"dispatched",
+	"handle",
+	"reported",
+	"reconciled",
+	"replacement",
+	"axes-ok",
+	"invalidated",
+];
+const STATUS_LITERAL = /`(?:NOT REQUIRED|PENDING \([a-z -]+\)|ACCEPTED(?: \([a-z]+\))?)`/g;
+/** Any backticked status-like literal, including a bare `PENDING`. */
+const ANY_STATUS = /`(?:NOT REQUIRED|PENDING|ACCEPTED)\b[^`]*`/g;
+/** A slot line carrying a bare status, e.g. `Parent critic: PENDING`, instead of a table status. */
+const BARE_SLOT_STATUS = /`[A-Z][a-z]+(?: [a-z]+)*: (?:PENDING|ACCEPTED)`/;
+
+type Facts = Record<string, boolean>;
+interface Literal {
+	fact: string;
+	held: boolean;
+}
+interface StateRow {
+	name: string;
+	/** Disjunctive normal form: any conjunction of literals holds. */
+	condition: Literal[][];
+	status: string;
+	report: string;
+	next: string;
+}
+interface ReviewTable {
+	slots: string[][];
+	rows: StateRow[];
+	prose: string;
+}
+
+const tableCells = (line: string): string[] =>
+	line
+		.slice(1, -1)
+		.split(" | ")
+		.map((cell) => cell.trim().replaceAll("\\|", "|"));
+
+/** Body rows of the markdown table whose header row starts with `header`. */
+const tableBody = (lines: string[], header: string): string[][] => {
+	const start = lines.findIndex((line) => line.startsWith(header));
+	const body: string[][] = [];
+	for (let i = start + 2; start >= 0 && lines[i]?.startsWith("|"); i++) body.push(tableCells(lines[i] ?? ""));
+	return body;
+};
+
+const parseCondition = (cell: string): Literal[][] =>
+	cell
+		.replace(/^`|`$/g, "")
+		.split("||")
+		.map((conjunction) =>
+			conjunction.split("&&").map((raw) => {
+				const literal = raw.trim();
+				const held = !literal.startsWith("!");
+				return { fact: held ? literal : literal.slice(1), held };
+			}),
+		);
+
+/** The `code-review` step 5 slot and review-state tables, and the step's prose outside them. */
+const reviewStateTable = (review: string): ReviewTable => {
+	const lines = subsection(review, REVIEW_STEP).split("\n");
+	const rows = tableBody(lines, "| State |").map(
+		([state = "", condition = "", status = "", report = "", next = ""]) => ({
+			name: /^\*\*([^*]+)\*\*$/.exec(state)?.[1] ?? state,
+			condition: parseCondition(condition),
+			status,
+			report,
+			next,
+		}),
+	);
+	return {
+		slots: tableBody(lines, "| Slot |"),
+		rows,
+		prose: lines.filter((line) => !line.startsWith("|")).join("\n"),
+	};
+};
+
+/** Sentences of a markdown passage, with bullets and line wraps folded in. */
+const sentences = (text: string): string[] =>
+	text
+		.replace(/\s*\n\s*(?:- )?/g, " ")
+		.split(/(?<=[.;])\s+/)
+		.filter(Boolean);
+const CONDITION = /\b(?:when|whenever|if|unless|until|only|while|after|once|provided)\b/i;
+const AXIS_TERM = /\b(?:axis|axes|Standards|Spec)\b/;
+const CRITIC_TERM = /\bcritic\b/i;
+const STATUS_TERM = /PENDING|ACCEPTED|status|receipt|\bclears?\b/i;
+
+/** Sentences that make an axis status conditional on the critic, or the critic's on the axes. */
+const coupledStatus = (text: string): string[] =>
+	sentences(text).filter((s) => CONDITION.test(s) && AXIS_TERM.test(s) && CRITIC_TERM.test(s) && STATUS_TERM.test(s));
+
+/** Sentences that restate the paired-retry outcome instead of pointing at its table row. */
+const restatedPairedRetry = (text: string): string[] =>
+	sentences(text).filter((s) => /\bboth axes\b/i.test(s) && /\bpending\b/i.test(s));
+
+/** One review attempt's own facts; `bundleOk` is whether the bundle it read still passes `verify`. */
+interface Attempt {
+	dispatched: boolean;
+	handle: boolean;
+	reported: boolean;
+	reconciled: boolean;
+	replacement: boolean;
+	invalidated: boolean;
+	bundleOk: boolean;
+}
+
+const BOOLS = [false, true];
+/** Every attempt the review lifecycle can reach, under the fact definitions in `code-review` step 5. */
+const ATTEMPTS: Attempt[] = BOOLS.flatMap((dispatched) =>
+	BOOLS.flatMap((handle) =>
+		BOOLS.flatMap((reported) =>
+			BOOLS.flatMap((reconciled) =>
+				BOOLS.flatMap((replacement) =>
+					BOOLS.flatMap((invalidated) =>
+						BOOLS.map((bundleOk) => ({
+							dispatched,
+							handle,
+							reported,
+							reconciled,
+							replacement,
+							invalidated,
+							bundleOk,
+						})),
+					),
+				),
+			),
+		),
+	),
+).filter(
+	(a) =>
+		(a.dispatched || (!a.handle && !a.reported && !a.replacement)) &&
+		(!a.reconciled || (a.handle && a.reported)) &&
+		(!a.invalidated || a.reconciled) &&
+		// A receipt on a bundle that no longer verifies is discarded.
+		(!a.reconciled || a.bundleOk || a.invalidated),
+);
+const rejectedReport = (a: Attempt): boolean => a.handle && a.reported && !a.reconciled;
+
+/** A slot tuple: which slot, under which round, in which attempt. */
+interface SlotCase {
+	slot: string;
+	design: boolean;
+	mode: "whole" | "corrective";
+	attempt: Attempt;
+	facts: Facts;
+}
+
+const slotRequired = (rule: string, design: boolean): boolean =>
+	rule === "always" || (rule === "design-level work" && design);
+
+/**
+ * Every reachable slot tuple of a round. Axes share one bundle and couple through the paired
+ * retry, so both axes are enumerated jointly; a critic row depends only on its own attempt and
+ * the round facts (`axes-ok`, design-level work, mode), so the cross product factorizes there.
+ */
+const reachableCases = (slots: string[][]): SlotCase[] => {
+	const cases: SlotCase[] = [];
+	const axes = slots.filter(([, kind]) => kind === "axis");
+	const critics = slots.filter(([, kind]) => kind === "critic");
+	const factsOf = (kind: string, required: boolean, axesOk: boolean, a: Attempt): Facts => ({
+		axis: kind === "axis",
+		critic: kind === "critic",
+		required,
+		dispatched: a.dispatched,
+		handle: a.handle,
+		reported: a.reported,
+		reconciled: a.reconciled,
+		replacement: a.replacement,
+		"axes-ok": axesOk,
+		invalidated: a.invalidated,
+	});
+	for (const design of BOOLS) {
+		for (const mode of ["whole", "corrective"] as const) {
+			for (const first of ATTEMPTS) {
+				for (const second of ATTEMPTS) {
+					// Both axes read the axes bundle; a peer's rejection invalidates a current valid receipt.
+					if (first.bundleOk !== second.bundleOk) continue;
+					if (first.reconciled && rejectedReport(second) && !first.invalidated) continue;
+					if (second.reconciled && rejectedReport(first) && !second.invalidated) continue;
+					[first, second].forEach((attempt, i) => {
+						const [slot = "", kind = "", rule = ""] = axes[i] ?? [];
+						const facts = factsOf(kind, slotRequired(rule, design), first.bundleOk, attempt);
+						cases.push({ slot, design, mode, attempt, facts });
+					});
+				}
+			}
+			for (const [slot = "", kind = "", rule = ""] of critics) {
+				for (const axesOk of BOOLS) {
+					for (const attempt of ATTEMPTS) {
+						if (slot === "Parent design critic" && !design && attempt.dispatched) continue;
+						// Unlike an axis, only a failed bundle can invalidate a critic receipt.
+						if (attempt.reconciled && attempt.invalidated === attempt.bundleOk) continue;
+						const facts = factsOf(kind, slotRequired(rule, design), axesOk, attempt);
+						cases.push({ slot, design, mode, attempt, facts });
+					}
+				}
+			}
+		}
+	}
+	return cases;
+};
+
+const holds = (row: StateRow, facts: Facts): boolean =>
+	row.condition.some((conjunction) => conjunction.every(({ fact, held }) => facts[fact] === held));
+
+/** Expected lifecycle outcome independent of the parsed Markdown predicates. */
+const expectedState = ({ attempt, facts }: SlotCase): string => {
+	if (!attempt.dispatched) return facts.required ? "Not dispatched" : "Not required";
+	if (!attempt.handle) return "No handle";
+	if (!attempt.reported) return "Running";
+	if (attempt.reconciled) {
+		if (attempt.invalidated) return "Invalidated";
+		return attempt.replacement ? "Retry succeeded" : "Accepted";
+	}
+	return facts.critic && facts["axes-ok"] ? "Critic-only failure" : "Rejected";
+};
+
+/** Overlapping, uncovered, misclassified and unreachable rows over every reachable slot tuple. */
+const tableViolations = (table: ReviewTable): string[] => {
+	const violations = new Set<string>();
+	const reached = new Set<string>();
+	for (const row of table.rows) {
+		for (const { fact } of row.condition.flat()) if (!FACTS.includes(fact)) violations.add(`unknown fact ${fact}`);
+	}
+	for (const tuple of reachableCases(table.slots)) {
+		const matches = table.rows.filter((row) => holds(row, tuple.facts)).map((row) => row.name);
+		const expected = expectedState(tuple);
+		if (matches.length === 1) reached.add(matches[0] ?? "");
+		if (matches.length !== 1 || matches[0] !== expected) {
+			violations.add(`${tuple.slot} ${JSON.stringify(tuple.facts)} -> [${matches.join(", ")}], expected ${expected}`);
+		}
+	}
+	for (const row of table.rows) if (!reached.has(row.name)) violations.add(`unreachable ${row.name}`);
+	return [...violations];
+};
+
+/** The row a slot with these facts sits in, for the scenario checks. */
+const rowFor = (table: ReviewTable, facts: Facts): string[] =>
+	table.rows.filter((row) => holds(row, facts)).map((row) => row.name);
+
+const REVIEW_TABLE = reviewStateTable(readText("skills/code-review/SKILL.md"));
+
+test("code-review step 5 holds the slot and review-state tables with every required state", () => {
+	const { rows, slots } = REVIEW_TABLE;
+	assert.deepEqual(slots, REVIEW_SLOTS);
+	assert.deepEqual(
+		rows.map((row) => row.name),
+		REVIEW_STATES,
+	);
+	for (const row of rows) {
+		assert.match(row.status, new RegExp(`^${STATUS_LITERAL.source}$`), row.name);
+		assert.ok(row.report.length > 0 && row.next.length > 0, row.name);
+	}
+	assert.equal(new Set(rows.map((row) => row.status)).size, rows.length, "a status identifies one row");
+	const accepted = rows.filter((row) => row.status.startsWith("`ACCEPTED")).map((row) => row.name);
+	assert.deepEqual(accepted, ["Retry succeeded", "Accepted"]);
+});
+
+test("every reachable slot tuple maps to exactly one review-state row", () => {
+	assert.deepEqual(tableViolations(REVIEW_TABLE), []);
+});
+
+test("review-state disjointness catches overlap, gaps and unknown facts; negative controls", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	const cases: [string, string, RegExp][] = [
+		// A replacement also matching the first-attempt row (finding 3).
+		["`reconciled && !invalidated && !replacement`", "`reconciled && !invalidated`", /\[Retry succeeded, Accepted\]/],
+		// A dispatched slot with a handle and no report yet (finding 2).
+		["`handle && !reported`", "`handle && !reported && reconciled`", /-> \[\]/],
+		// Rejection without the critic-only split.
+		[
+			"`axis && handle && reported && !reconciled \\|\\| critic && handle && reported && !reconciled && !axes-ok`",
+			"`handle && reported && !reconciled`",
+			/\[Rejected, Critic-only failure\]/,
+		],
+		// A dead row and an undefined fact.
+		["`reconciled && invalidated`", "`reconciled && invalidated && !reconciled`", /unreachable Invalidated/],
+		["`required && !dispatched`", "`required && !dispatched && queued`", /unknown fact queued/],
+	];
+	for (const [from, to, expected] of cases) {
+		const violations = tableViolations(reviewStateTable(mutate(review, from, to)));
+		assert.ok(
+			violations.some((v) => expected.test(v)),
+			`${to}: ${violations.slice(0, 3).join("; ")}`,
+		);
+	}
+});
+
+test("disjoint predicates still have to classify first attempts and retries correctly", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	const swapped = review.replace(
+		/reconciled && !invalidated && (!?)replacement/g,
+		(_, negation: string) => `reconciled && !invalidated && ${negation ? "" : "!"}replacement`,
+	);
+	const violations = tableViolations(reviewStateTable(swapped));
+	assert.ok(violations.length > 0);
+	assert.ok(violations.every((v) => /-> \[(?:Accepted|Retry succeeded)\], expected /.test(v)));
+});
+
+test("rejecting one axis relabels only an otherwise valid peer receipt (finding 1)", () => {
+	const base = { axis: true, critic: false, required: true, dispatched: true, replacement: false, "axes-ok": true };
+	const peer = (handle: boolean, reported: boolean, reconciled: boolean, invalidated: boolean): string[] =>
+		rowFor(REVIEW_TABLE, { ...base, handle, reported, reconciled, invalidated });
+	// The peer of a rejected axis: no handle, still running, or itself rejected keep their own rows.
+	assert.deepEqual(peer(false, false, false, false), ["No handle"]);
+	assert.deepEqual(peer(true, false, false, false), ["Running"]);
+	assert.deepEqual(peer(true, true, false, false), ["Rejected"]);
+	assert.deepEqual(peer(true, true, true, true), ["Invalidated"]);
+	// The critic's failed-bundle branch: a rejected critic with a failing axes bundle stays Rejected.
+	const critic = {
+		...base,
+		axis: false,
+		critic: true,
+		handle: true,
+		reported: true,
+		reconciled: false,
+		invalidated: false,
+	};
+	assert.deepEqual(rowFor(REVIEW_TABLE, { ...critic, "axes-ok": false }), ["Rejected"]);
+	assert.deepEqual(rowFor(REVIEW_TABLE, critic), ["Critic-only failure"]);
+	const { prose, rows } = REVIEW_TABLE;
+	assert.match(prose, /axis rejection schedules a fresh attempt for both axes/);
+	assert.match(prose, /otherwise schedule fresh attempts for both axes and this critic/);
+	assert.match(
+		prose,
+		/Only otherwise valid axis receipts move to \*\*Invalidated\*\*; every other axis keeps its own row/,
+	);
+	assert.match(prose, /another critic's rejected report alone never invalidates a critic receipt/);
+	assert.match(must(rows.find((row) => row.name === "Running")).next, /never holds back dispatching any other slot/);
+});
+
+for (const row of REVIEW_TABLE.rows) {
+	test(`review state '${row.name}' is reported verbatim by ship-issue step 8; negative control`, () => {
+		const body = section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR");
+		const reported = (text: string) => new Set(text.match(STATUS_LITERAL) ?? []).has(row.status);
+		assert.ok(reported(body), row.status);
+		assert.ok(!reported(mutate(body, row.status, "`DONE`")));
+	});
+}
+
+for (const [slot = ""] of REVIEW_SLOTS) {
+	test(`review slot '${slot}' has its own step 8 line; negative control`, () => {
+		const body = section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR");
+		const line = `\`${slot}: <status>\``;
+		assert.ok(body.includes(line));
+		assert.ok(!mutate(body, line, "`Critics: <status>`").includes(line));
+	});
+}
+
+test("the step 8 status vocabulary is exactly the table's statuses", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const body = section(ship, "8. Open the PR");
+	const table = new Set(REVIEW_TABLE.rows.map((row) => row.status));
+	assert.deepEqual(new Set(body.match(ANY_STATUS)), table);
+	// Status literals live only in the table and the step 8 vocabulary; no slot line carries a bare status.
+	assert.deepEqual(ship.replace(body, "").match(ANY_STATUS), null);
+	for (const rel of ["skills/get-it-merged/SKILL.md", "skills/shipping-contract/SKILL.md"]) {
+		assert.deepEqual(readText(rel).match(ANY_STATUS), null, rel);
+	}
+	assert.deepEqual(REVIEW_TABLE.prose.match(ANY_STATUS), null);
+	for (const rel of ["skills/ship-issue/SKILL.md", "skills/get-it-merged/SKILL.md", "skills/code-review/SKILL.md"]) {
+		assert.ok(!BARE_SLOT_STATUS.test(readText(rel)), rel);
+	}
+	const handback = section(ship, "7. Review round -- exact final HEAD");
+	assert.ok(
+		BARE_SLOT_STATUS.test(
+			mutate(
+				handback,
+				"its required parent critic slots stay",
+				"it returns `Parent critic: PENDING`; its required parent critic slots stay",
+			),
+		),
+	);
+});
+
+/** Step 8 demands a transcript handle where the row has none (finding 5). */
+const handleDemands = (body: string): string[] =>
+	sentences(body).filter((s) =>
+		/\b(?:every|each|all) pending line\b[^.]*\bhandles?\b|concrete review handles/i.test(s),
+	);
+
+test("missing handles are reported as a reason and next owner, never demanded; negative controls", () => {
+	const body = section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR");
+	assert.deepEqual(handleDemands(body), []);
+	assert.ok(body.includes("each with the status cell and report cell of its row"));
+	for (const row of REVIEW_TABLE.rows) {
+		const handleless = ["Not required", "Not dispatched", "No handle"].includes(row.name);
+		assert.equal(/transcript handle/.test(row.report), !handleless && row.status.startsWith("`PENDING"), row.name);
+		if (row.status.startsWith("`PENDING") && handleless) assert.match(row.report, /next owner and action/, row.name);
+	}
+	assert.notDeepEqual(handleDemands(`${body} Every pending line names its concrete review handles.`), []);
+});
+
+test("review status lines never couple an axis to the critic; negative controls", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const merge = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	const handback = section(ship, "7. Review round -- exact final HEAD");
+	const body = section(ship, "8. Open the PR");
+	for (const text of [handback, body, merge, REVIEW_TABLE.prose]) assert.deepEqual(coupledStatus(text), []);
+	const cases: [string, string][] = [
+		// Axis status coupled to the critic, including a conditional prefix.
+		["`Standards: <status>`", "When the parent critic is pending: `Standards: <status>`"],
+		["`Spec: <status>`", "`Spec: <status>` if the parent critic is pending"],
+		// Reverse coupling: the critic receipt only once both axes are accepted.
+		["`Parent critic: <status>`", "`Parent critic: <status>` only when both axes are accepted"],
+		["An accepted critic line carries", "Only when both axes are accepted, an accepted critic line carries"],
+	];
+	for (const [from, to] of cases) assert.notDeepEqual(coupledStatus(mutate(body, from, to)), [], to);
+});
+
+test("only the table states the paired-retry outcome; negative controls", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const merge = readText("skills/get-it-merged/SKILL.md");
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	for (const text of [ship, merge, contract, REVIEW_TABLE.prose]) assert.deepEqual(restatedPairedRetry(text), []);
+	for (const text of [
+		section(ship, "7. Review round -- exact final HEAD"),
+		section(ship, "8. Open the PR"),
+		merge,
+		contract,
+	]) {
+		assert.ok(text.includes("review-state table"), "callers reference the table");
+	}
+	// The retired code-review final sentence, scoped outside the table, contradicts the critic-only row.
+	const review = readText("skills/code-review/SKILL.md");
+	const late = reviewStateTable(
+		mutate(
+			review,
+			"\n### 6. Aggregate",
+			"\nUntil replacement receipts are accepted, both axes are `PENDING`; critic status is separate.\n\n### 6. Aggregate",
+		),
+	);
+	assert.notDeepEqual(restatedPairedRetry(late.prose), []);
+	assert.notEqual(late.prose.match(ANY_STATUS), null);
+	const body = section(ship, "8. Open the PR");
+	assert.notDeepEqual(
+		restatedPairedRetry(
+			mutate(
+				body,
+				"Each line comes from its own row",
+				"After paired invalidation both axes are `PENDING`. Each line comes from its own row",
+			),
+		),
+		[],
+	);
+});
+
+/** Names of the clauses that keep a worker critic from masking a parent critic slot. */
+const missingCriticSeparation = (body: string, handback: string): string[] => {
+	const all = sentences(body);
+	return missing({
+		"separate parent and worker lines":
+			body.includes("`Parent critic: <status>`") && body.includes("`Worker critic: <status>`"),
+		"worker receipt stays on its own line": all.some(
+			(s) => s === "A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line.",
+		),
+		"worker never fills a parent slot": !all.some(
+			(s) => /\bworker\b/i.test(s) && /\b(?:clears?|fills?|goes on)\b[^.;]*`Parent (?:design )?critic/.test(s),
+		),
+		"handback uses the step 8 lines": handback.includes("step 8 review-status lines"),
+	});
+};
+
+test("a worker critic never masks a parent critic slot; negative controls", () => {
+	const ship = readText("skills/ship-issue/SKILL.md");
+	const body = section(ship, "8. Open the PR");
+	const handback = section(ship, "7. Review round -- exact final HEAD");
+	assert.deepEqual(missingCriticSeparation(body, handback), []);
+	const cases: [string, string, string[]][] = [
+		["`Worker critic: <status>`", "`Critic: <status>`", ["separate parent and worker lines"]],
+		[
+			"and never on a parent critic line.",
+			"or on `Parent critic:`.",
+			["worker receipt stays on its own line", "worker never fills a parent slot"],
+		],
+		[
+			"and never on a parent critic line.",
+			"and never on a parent critic line. A worker critic receipt also clears `Parent critic:`.",
+			["worker never fills a parent slot"],
+		],
+	];
+	for (const [from, to, expected] of cases)
+		assert.deepEqual(missingCriticSeparation(mutate(body, from, to), handback), expected, to);
+	assert.deepEqual(missingCriticSeparation(body, mutate(handback, "step 8 review-status lines", "axis reports")), [
+		"handback uses the step 8 lines",
+	]);
+});
+
+/** Patch and admission outcomes for one round, from the parsed slot table and prose gate rules. */
+const gateOutcome = (
+	prose: string,
+	slots: string[][],
+	rows: Map<string, string>,
+	design: boolean,
+	mode: string,
+): { patch: boolean; admit: boolean } => {
+	const patchRule = sentences(prose).find((s) => s.startsWith("Patch: every required slot must be in")) ?? "";
+	const acceptedRows = new Set([...patchRule.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1]));
+	const patch = slots.every(
+		([slot = "", , rule = ""]) => !slotRequired(rule, design) || acceptedRows.has(rows.get(slot) ?? ""),
+	);
+	const correctiveAdmits = !prose.includes("Admission: a `corrective` round never admits.");
+	return { patch, admit: patch && (mode === "whole" || correctiveAdmits) };
+};
+
+test("required slots gate patch and admission; optional slots never block; negative controls", () => {
+	const { prose, slots, rows } = REVIEW_TABLE;
+	assert.ok(prose.includes("A slot that is not required never blocks patch or admission"));
+	assert.ok(prose.includes("Admission needs every required slot in an accepted row of a `whole` round"));
+	assert.ok(prose.includes("a `corrective` round can authorize only a corrective batch"));
+	const accepted = rows.filter((row) => row.status.startsWith("`ACCEPTED")).map((row) => row.name);
+	const reachable = new Map<string, Set<string>>();
+	for (const tuple of reachableCases(slots)) {
+		const key = `${tuple.slot}/${tuple.design}`;
+		const set = reachable.get(key) ?? new Set<string>();
+		for (const name of rowFor(REVIEW_TABLE, tuple.facts)) set.add(name);
+		reachable.set(key, set);
+	}
+	const violations = (text: string): string[] => {
+		const found = new Set<string>();
+		for (const design of BOOLS) {
+			const choices = slots.map(([slot = ""]) => [...(reachable.get(`${slot}/${design}`) ?? [])]);
+			const walk = (i: number, chosen: Map<string, string>): void => {
+				if (i === slots.length) {
+					const required = slots.every(
+						([slot = "", , rule = ""]) => !slotRequired(rule, design) || accepted.includes(chosen.get(slot) ?? ""),
+					);
+					for (const mode of ["whole", "corrective"]) {
+						const { patch, admit } = gateOutcome(text, slots, chosen, design, mode);
+						if (patch !== required) found.add("patch needs exactly the required accepted slots");
+						if (admit !== (required && mode === "whole")) found.add("only whole rounds admit");
+					}
+					return;
+				}
+				for (const row of choices[i] ?? []) walk(i + 1, new Map([...chosen, [slots[i]?.[0] ?? "", row]]));
+			};
+			walk(0, new Map());
+		}
+		return [...found];
+	};
+	assert.deepEqual(violations(prose), []);
+	assert.deepEqual(violations(mutate(prose, "a `corrective` round never admits", "a `corrective` round admits")), [
+		"only whole rounds admit",
+	]);
+	assert.deepEqual(
+		violations(mutate(prose, "in **Retry succeeded** or **Accepted** before", "in **Accepted** before")),
+		["patch needs exactly the required accepted slots", "only whole rounds admit"],
+	);
+	assert.ok(section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR").includes("`Round: <mode>"));
+});
+
+test("architect accepts both grill entry routes", () => {
+	const architect = readText("agents/architect.md");
+	for (const route of ["resume with `grill <n>`", "start a fresh agent with the card"]) {
+		assert.ok(architect.includes(route));
+		assert.ok(!architect.replace(route, "").includes(route));
+	}
+});
+
+test("critic reuse matches every round binding", () => {
+	const policy = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	const binding =
+		"Reuse a parent critic only when its selected mode, original base, review base and exact HEAD match the current round";
+	assert.ok(policy.includes(binding));
+	assert.ok(!policy.replace(binding, "Reuse the parent critic when HEAD matches").includes(binding));
+});
+
+const GATE = "- Gate:";
+const ADJUDICATE = "adjudicate every required report and any accepted optional reports together";
+/** Admission anchors that must each appear once, in this order. */
+const ADMISSION_ORDER = [
+	"selected mode, original base, review base and exact HEAD of the current round",
+	GATE,
+	"Run or reuse each required parent critic independently of axis status or findings",
+	"Reconcile each parent critic and place it in its review-state table row before adjudication",
+	ADJUDICATE,
+	"all admission receipts are present",
+	"Confirm normal required checks are green",
+];
+const CRITIC_DISPATCH = /\b(?:run|rerun|reuse|dispatch|spawn)\b[^.;]*\bcritic\b/i;
+const CRITIC_RECONCILE = /\breconcil\w*\b[^.;]*\bcritic\b|\bcritic\b[^.;]*\breconcil/i;
+
+/** Names of the get-it-merged step 3 ordering clauses a policy text violates. */
+const admissionOrderViolations = (policy: string): string[] => {
+	const gate = policy.indexOf(GATE);
+	const adjudicate = policy.indexOf(ADJUDICATE);
+	const positions = ADMISSION_ORDER.map((anchor) => policy.indexOf(anchor));
+	const outside = (pattern: RegExp, from: number, to: number) =>
+		sentences(policy.slice(0, from)).some((s) => pattern.test(s)) ||
+		sentences(policy.slice(to)).some((s) => pattern.test(s));
+	const preGate = sentences(policy.slice(0, gate));
+	return missing({
+		"each anchor once": ADMISSION_ORDER.every((anchor) => policy.split(anchor).length === 2),
+		"anchors in order": positions.every((p, i) => p >= 0 && (i === 0 || (positions[i - 1] ?? -1) < p)),
+		"critic dispatched only in the gate before adjudication": !outside(CRITIC_DISPATCH, gate, adjudicate),
+		"critic reconciled only in the gate before adjudication": !outside(CRITIC_RECONCILE, gate, adjudicate),
+		"pre-critic checks scoped to the two axes":
+			policy.slice(0, gate).includes("two axes") &&
+			!preGate.some(
+				(s) =>
+					/any required report|all (?:three )?reports/i.test(s) ||
+					(CRITIC_TERM.test(s) && /\b(?:blocks?|park|hold)\b|keep[^.;]*pending/i.test(s)),
+			),
+	});
+};
+
+test("critic dispatch and reconciliation precede adjudication and admission; negative controls", () => {
+	const policy = section(readText("skills/get-it-merged/SKILL.md"), "3. Admit one candidate");
+	assert.deepEqual(admissionOrderViolations(policy), []);
+	const then = `Then ${ADJUDICATE}`;
+	const cases: [string, string, string[]][] = [
+		// Duplicated or out-of-order critic instruction.
+		[
+			then,
+			`${then}. Run or reuse each required parent critic independently of axis status or findings`,
+			["each anchor once", "critic dispatched only in the gate before adjudication"],
+		],
+		[then, `${then}. Rerun the parent critic afterwards`, ["critic dispatched only in the gate before adjudication"]],
+		// Late critic reconciliation after adjudication.
+		[
+			"Reconcile each parent critic and place it in its review-state table row before adjudication.",
+			"Reconcile each parent critic and place it in its review-state table row after adjudication.",
+			["each anchor once", "anchors in order"],
+		],
+		[then, `${then}. Reconcile the critic transcript`, ["critic reconciled only in the gate before adjudication"]],
+		// Selected-round binding lost before the critic.
+		[
+			"selected mode, original base, review base and exact HEAD of the current round",
+			"whole-PR range",
+			["each anchor once", "anchors in order"],
+		],
+		// A pre-critic bullet that parks a fresh round on the not-yet-dispatched critic.
+		[
+			"place each of the two axes",
+			"if any required report is missing, keep the round pending; place each of the two axes",
+			["pre-critic checks scoped to the two axes"],
+		],
+		[
+			"place each of the two axes",
+			"the critic must be accepted or the round blocks; place each of the two axes",
+			["pre-critic checks scoped to the two axes"],
+		],
+	];
+	for (const [from, to, expected] of cases)
+		assert.deepEqual(admissionOrderViolations(mutate(policy, from, to)), expected, to);
+});
+
 test("get-it-merged gates admission on the parent critic; negative controls", () => {
 	const merge = readText("skills/get-it-merged/SKILL.md");
 	assert.deepEqual(missingCriticGate(merge), []);
@@ -679,9 +1431,12 @@ test("get-it-merged gates admission on the parent critic; negative controls", ()
 		missingCriticGate(mutate(merge, "- When a worker or permitted critic receipt", "- If a critic receipt")),
 		["worker or permitted critic receipt first"],
 	);
-	assert.deepEqual(missingCriticGate(mutate(merge, "It is mandatory even when", "It is optional when")), [
-		"parent final critic gate last",
-	]);
+	assert.deepEqual(
+		missingCriticGate(
+			mutate(merge, "Each required slot is mandatory even when", "Each required slot is optional when"),
+		),
+		["parent final critic gate last"],
+	);
 	assert.deepEqual(
 		missingCriticGate(
 			mutate(merge, "Confirm the Standards and Spec axes have `Checked:`", "Confirm all reviews have `Checked:`"),
@@ -1145,7 +1900,9 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 const missingCallerClauses = (ship: string, review: string): string[] =>
 	missing({
 		"critic gated on allowed subagents": ship.includes("only when your actual allowed-subagent list permits it"),
-		"restricted worker returns PENDING": ship.includes("Parent critic: PENDING"),
+		"restricted worker uses table status":
+			ship.includes("its required parent critic slots stay in the table's **Not dispatched** row") &&
+			ship.includes("hand back the step 8 review-status lines"),
 		"parent critic before merge": /The parent must run its independent\s+final-HEAD critic BEFORE merge admission/.test(
 			ship,
 		),
@@ -1162,9 +1919,10 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 		missingCallerClauses(mutate(ship, "only when your actual allowed-subagent list permits it", "always"), review),
 		["critic gated on allowed subagents"],
 	);
-	assert.deepEqual(missingCallerClauses(mutate(ship, "Parent critic: PENDING", "critic done"), review), [
-		"restricted worker returns PENDING",
-	]);
+	assert.deepEqual(
+		missingCallerClauses(mutate(ship, "stay in the table's **Not dispatched** row", "are done"), review),
+		["restricted worker uses table status"],
+	);
 	assert.deepEqual(
 		missingCallerClauses(ship, mutate(review, "Always invoke the Spec sub-agent.", "skip the Spec sub-agent")),
 		["spec axis always invoked"],
