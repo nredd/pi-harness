@@ -70,11 +70,12 @@ make help                    # every target
   deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
   compilation. The multiplier defaults to `1`, requires a finite number `>= 1`, and caps at `10`; e.g.
   `PI_TIMEOUT_SCALE=3` gives the `computer-use` build 2700s. On timeout the packer kills the build's
-  process group and saves the last 64 KiB of each captured stream (decoded as UTF-8 with replacement)
-  to a private `0600` log file in a `0700` directory under the build's `TMPDIR`. The error gives the
-  file path, byte counts, and up to 20 allowlisted compiler diagnostics, build status lines, or npm
-  error-code lines. Absolute compiler paths are reduced to `.../` plus the basename. The raw file is
-  retained locally; CI runners lose it with the job, so only the excerpt appears in CI logs.
+  process group, removes disposable build scratch, and retains the last 64 KiB of each captured stream
+  byte-for-byte in a `0600` log file in a `0700` `mkdtemp` directory under the harness `TMPDIR`. The
+  timeout error contains only fixed metadata: the deadline, log location (or artifact ID for an unsafe
+  or oversized path), byte counts, diagnostic counts, and whether `** BUILD FAILED **` was seen. Counts
+  cover compiler location records, locationless `error:` and `warning:` records (including Rust codes),
+  `error TS` records, and npm errors. No build output is printed. CI loses the private log with the job.
   Other package-contract commands report their deadline without including partial output.
 - `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;

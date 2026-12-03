@@ -48,7 +48,7 @@ import tarfile
 import tempfile
 import textwrap
 import time
-from collections import Counter, deque
+from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
@@ -87,7 +87,6 @@ from timeout_scale import scaled_timeout
 # `scripts/` is shadowed.
 sys.path.append(str(Path(__file__).resolve().parents[1] / "release"))
 from pi_release import process_group
-from pi_release.release import redact_diagnostic
 
 LOGGER = logging.getLogger(__name__)
 
@@ -116,32 +115,14 @@ PI_TIMEOUT_S = 120
 PROC_ROOT = Path("/proc")
 NPM_TIMEOUT_S = 300
 COMPUTER_USE_BUILD_TIMEOUT_S = 900
-# Start at key boundaries and scan each key without backtracking through its suffix.
-CREDENTIAL_KEY = (
-    r"(?:(?>[\w.-]*?(?:auth|token|secret|passw|credential|api[-_ ]?key"
-    r"|cookie|signature|session|bearer|basic))"
-    r"[\w.-]*+|sig\b|private[ _-]key\b)"
-)
-CREDENTIAL_FIELD = re.compile(
-    rf"(?<![\w.-])[\"']?{CREDENTIAL_KEY}[\"']?(?:[ \t]*+[=:]|[ \t]++[A-Za-z0-9+/=_-]{{4,}})",
-    re.IGNORECASE,
-)
-CREDENTIAL_KEY_ONLY = re.compile(rf"[\"']?{CREDENTIAL_KEY}[\"']?", re.IGNORECASE)
-URL_CREDENTIAL_QUERY = re.compile(
-    r"[?&](?:access_token|token|sig|signature|key|password|secret|code|auth)=", re.IGNORECASE
-)
-GITHUB_CREDENTIAL = re.compile(r"gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE | re.ASCII)
-OPAQUE_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
 BUILD_TAIL_BYTES = 64 * 1024
-PEM_BEGIN = re.compile(r"-----BEGIN ([A-Z0-9 ]{1,64})-----")
-BUILD_STATUS = re.compile(
-    r"\*\* BUILD (?:FAILED|SUCCEEDED) \*\*|npm (?:ERR!|error) code [A-Z][A-Z0-9_]{0,63}"
+BUILD_ERROR_RECORD = re.compile(
+    r"(?:(?:[^:\n]*+:[0-9]++(?::[0-9]++)?|clang(?:\+\+)?|swiftc?|ld):[ \t]*+)?"
+    r"(?:fatal )?error(?:\[[A-Z0-9]+\])?:"
+    r"|(?:[^(:\n]*+\([0-9]++,[0-9]++\):[ \t]*+)?error TS[0-9]+\b|npm (?:error\b|ERR!(?=[ \t]|$))"
 )
-COMPILER_DIAGNOSTIC = re.compile(
-    r"(?P<path>[A-Za-z0-9_./+\-]*\.(?:swift|m|mm|c|cc|cpp|h|hpp|rs|ts|js|mjs|cjs|py))"
-    r":(?P<location>[0-9]+(?::[0-9]+)?: (?:fatal error|error|warning|note): )"
-    r"(?P<message>[A-Za-z0-9 _.,'\"()\[\]{}<>:;=+\-*/#@!?$%&|~`^\\]{0,200})"
-)
+BUILD_WARNING_RECORD = re.compile(r"(?:[^:\n]*+:[0-9]++(?::[0-9]++)?:[ \t]*+)?warning(?:\[[A-Z0-9]+\])?:")
+PRIVATE_LOG_PATH = re.compile(r"[A-Za-z0-9._/+\-]{1,256}")
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -160,10 +141,6 @@ IMPORT_AUDIT_DIR = "pkg"  # Sources are laid out under this directory so the tsc
 
 class ContractError(RuntimeError):
     """A package contract was violated, or the harness could not establish it."""
-
-
-class BuildTimeoutError(ContractError):
-    """A build timed out; retain its temporary directory for diagnostics."""
 
 
 @dataclass(frozen=True)
@@ -1955,84 +1932,81 @@ class Sandbox:
         return env | self.extra
 
 
-def build_excerpt(stdout: str, stderr: str) -> list[str]:
-    """Keep up to 20 allowlisted physical records, in stdout then stderr order.
+def build_record_counts(stdout: str, stderr: str) -> tuple[int, int, bool]:
+    """Count recognized physical records without returning any child text.
 
     Parameters:
         stdout (str): Decoded stdout records.
         stderr (str): Decoded stderr records.
 
     Returns:
-        list[str]: Diagnostic lines with absolute paths reduced to basenames.
+        tuple[int, int, bool]: Error count, warning count and whether build failure was seen.
     """
-    lines: deque[str] = deque(maxlen=20)
+    errors = warnings = 0
+    failed = False
     for stream in (stdout, stderr):
-        block_end = ""
         for record in stream.split("\n"):
-            line = record.removesuffix("\r")
-            if not block_end and (begin := PEM_BEGIN.search(line)):
-                block_end = f"-----END {begin[1]}-----"
-            if block_end:
-                if block_end in line:
-                    block_end = ""
-                continue
-            if BUILD_STATUS.fullmatch(line):
-                lines.append(line)
-                continue
-            match = COMPILER_DIAGNOSTIC.fullmatch(line)
-            if match is None:
-                continue
-            path, location, message = match.groups()
-            if (
-                CREDENTIAL_FIELD.search(message)
-                or CREDENTIAL_KEY_ONLY.fullmatch(message.strip())
-                or URL_CREDENTIAL_QUERY.search(message)
-                or GITHUB_CREDENTIAL.search(message)
-                or OPAQUE_RUN.search(message)
-                or "-----BEGIN " in message
-                or redact_diagnostic(message) != message
-                or GITHUB_CREDENTIAL.search(path)
-            ):
-                continue
-            display_path = f".../{path.rsplit('/', 1)[-1]}" if path.startswith("/") else path
-            lines.append(f"{display_path}:{location}{message}")
-    return list(lines)
+            line = record.removesuffix("\r").lstrip(" \t")
+            errors += BUILD_ERROR_RECORD.match(line) is not None
+            warnings += BUILD_WARNING_RECORD.match(line) is not None
+            failed |= line == "** BUILD FAILED **"
+    return errors, warnings, failed
 
 
-def timeout_build_log(error: subprocess.TimeoutExpired, tmpdir: str) -> str:
-    """Store private raw tails and return only metadata and allowlisted diagnostics.
+def save_private_build_log(stdout: bytes, stderr: bytes, tmpdir: Path) -> str:
+    """Store original bytes separately from disposable build scratch.
+
+    Parameters:
+        stdout (bytes): Bounded stdout tail.
+        stderr (bytes): Bounded stderr tail.
+        tmpdir (Path): Harness temporary root shared by scratch and evidence.
+
+    Returns:
+        str: Safe log location or fixed write failure notice.
+    """
+    directory = None
+    try:
+        directory = Path(tempfile.mkdtemp(prefix="package-build-timeout-", dir=tmpdir))
+        path = directory / "build.log"
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        with os.fdopen(fd, "wb") as log:
+            log.write(b"stdout:\n" + stdout + b"\nstderr:\n" + stderr)
+    except OSError:
+        if directory is not None:
+            shutil.rmtree(directory, ignore_errors=True)
+        return "Private build log unavailable"
+    path_text = str(path)
+    if PRIVATE_LOG_PATH.fullmatch(path_text) and ".." not in path_text:
+        return f"Private build log: '{path_text}'"
+    return f"<private log under the build TMPDIR> (artifact id: {directory.name})"
+
+
+def timeout_build_log(error: subprocess.TimeoutExpired, tmpdir: Path) -> str:
+    """Return fixed metadata for the last 64 KiB of each timed-out build stream.
 
     Parameters:
         error (subprocess.TimeoutExpired): Captured partial build output.
-        tmpdir (str): Build temporary directory.
+        tmpdir (Path): Harness temporary root shared by scratch and evidence.
 
     Returns:
-        str: Log path or fixed write failure notice, byte counts and filtered excerpt.
+        str: Log location or failure notice, byte and diagnostic counts, and failure flag.
     """
-    counts: list[int] = []
-    tails: list[str] = []
+    tails: list[bytes] = []
     records: list[str] = []
     for output in (error.stdout, error.stderr):
         data = output.encode(errors="replace") if isinstance(output, str) else output or b""
         tail = data[-BUILD_TAIL_BYTES:]
-        counts.append(len(tail))
-        text = tail.decode(errors="replace")
-        tails.append(text)
-        # Never accept a clipped prefix as a complete diagnostic record.
+        tails.append(tail)
+        # A clipped prefix is not a complete diagnostic record.
         if len(data) > BUILD_TAIL_BYTES and data[-BUILD_TAIL_BYTES - 1] != 10:
-            text = text.partition("\n")[2]
-        records.append(text)
-    try:
-        path = Path(tempfile.mkdtemp(prefix="package-build-timeout-", dir=tmpdir)) / "build.log"
-        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as log:
-            log.write(f"stdout:\n{tails[0]}\nstderr:\n{tails[1]}")
-    except OSError:
-        notice = "Private build log unavailable"
-    else:
-        notice = f"Private build log: '{path}'"
-    return "\n".join(
-        [f"{notice} (stdout: {counts[0]} bytes; stderr: {counts[1]} bytes)", *build_excerpt(*records)]
+            tail = tail.partition(b"\n")[2]
+        records.append(tail.decode(errors="replace"))
+    stdout, stderr = tails
+    errors, warnings, failed = build_record_counts(*records)
+    return (
+        f"{save_private_build_log(stdout, stderr, tmpdir)}\n"
+        f"stdout tail: {len(stdout)} bytes; stderr tail: {len(stderr)} bytes\n"
+        f"error records: {errors}; warning records: {warnings}; BUILD FAILED seen: {failed}"
     )
 
 
@@ -2057,7 +2031,7 @@ def run(
         own_group (bool): Run through `run_own_group`, so a Python-level timeout or
             `KeyboardInterrupt` kills the child's whole process group while its leader is
             unreaped. Default `subprocess.run` kills only the child.
-        report_timeout_output (bool): Save private build tails and include an allowlisted excerpt.
+        report_timeout_output (bool): Save private build tails and report fixed diagnostic counts.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -2083,10 +2057,10 @@ def run(
                 stdin=subprocess.DEVNULL,
             )
     except subprocess.TimeoutExpired as e:
-        message = f"`{' '.join(argv[:3])}` timed out after {timeout}s"
         if report_timeout_output:
-            raise BuildTimeoutError(message + "\n" + timeout_build_log(e, env["TMPDIR"])) from e
-        raise ContractError(message) from e
+            summary = timeout_build_log(e, Path(env["TMPDIR"]).parent)
+            raise ContractError(f"`npm run build` timed out after {timeout}s\n{summary}") from None
+        raise ContractError(f"`{' '.join(argv[:3])}` timed out after {timeout}s") from e
     if check and done.returncode != 0:
         raise ContractError(
             f"`{' '.join(argv[:3])}` exited {done.returncode}\n"
@@ -2331,9 +2305,8 @@ def pack(
     dist = package_dir / "dist"
     if dist.exists():
         shutil.rmtree(dist)
-    # Keep timeout evidence outside a caller's auto-cleaned sandbox (e.g. native-check).
-    build_tmp = tempfile.mkdtemp(prefix="package-build-")
-    try:
+    # The log is a sibling of disposable build scratch under the harness TMPDIR.
+    with tempfile.TemporaryDirectory(prefix="package-build-") as build_tmp:
         run(
             [sandbox.tools.npm, "run", "build", "--if-present"],
             env=sandbox.env() | dict.fromkeys(("TMPDIR", "TMP", "TEMP"), build_tmp),
@@ -2344,13 +2317,6 @@ def pack(
             own_group=True,
             report_timeout_output=True,
         )
-    except BuildTimeoutError:
-        raise
-    except BaseException:
-        shutil.rmtree(build_tmp)
-        raise
-    else:
-        shutil.rmtree(build_tmp)
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],
         env=sandbox.env(),

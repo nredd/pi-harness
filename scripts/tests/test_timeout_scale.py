@@ -118,59 +118,61 @@ def test_npm_deadlines(
     ]
 
 
-def test_hung_npm_build_reports_private_log_and_excerpt(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+@pytest.mark.parametrize("log_root", ["safe", "unsafe fixture", "unsafe..fixture"])
+def test_hung_npm_build_reports_only_fixed_metadata(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, log_root: str
 ) -> None:
-    """Keep raw tails private and publish only allowlisted records and byte counts."""
+    """Preserve original tails privately and remove scratch after each timeout."""
     monkeypatch.setenv("PI_TIMEOUT_SCALE", "2")
-    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root = tmp_path / log_root
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
     npm = tmp_path / "npm"
-    with tempfile.TemporaryDirectory(dir=tmp_path) as work:
-        sandbox = pc.Sandbox(Path(work), pc.Tools(npm, npm, npm))
-        stdout = (
-            "è" * 65536 + "\nsecret=fixture-before\n"
-            "Session.swift:17: error: use of unresolved identifier\r\n"
-            "AuthManager.swift:9: error: boom\n"
-            "a.swift:2: error: invalid token fixture-inside\n"
-            "a.swift:3: error: boom\u2028token=fixture-separator\n"
-            "password=fixture-nel\x85b.swift:3: error: fixture-fake-line\n"
-            "Authorization:\n/project/Helper.swift:17: error: no such module AppKit\n"
-            "-----BEGIN PRIVATE KEY-----\n"
-            "a.swift:4: error: fixture-pem\n-----END PRIVATE KEY-----\n"
-            "SyntaxError: Unexpected token identifier\n** BUILD FAILED **\n"
-            "npm ERR! command fixture-command\nnpm ERR! code ENOENT\nsecret=fixture-after"
+    sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
+    stdout = (
+        b"x" * 65536
+        + (
+            "\nfixture-before\n/fixture-absolute/App.swift:987654: error: fixture-message\r\n"
+            "fixture-relative/fixture-name.m:76:9: warning: fixture-warning\n"
+            "fixture-relative/App.ts(99,2): error TS12345: fixture-ts\n"
+            "npm ERR! code FIXTURE_CODE\n** BUILD FAILED **\n"
+            "fixture-start\u2028error: fixture-separator\x85error: fixture-nel\n"
+            "\x1b[31mfixture-ansi\x1b[0m\n"
+            "-----BEGIN PRIVATE KEY-----\nfixture-pem\n-----END PRIVATE KEY-----\n"
+            "Authorization: fixture-header\n/project/Helper.swift:17: error: fixture-appkit\nfixture-after"
         ).encode()
-        stderr = b"z" * 65536 + b"\nsecret=fixture-stderr\nnpm error code EBUILD\n\xc3"
-        run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
-        build_run = Mock(side_effect=subprocess.TimeoutExpired(str(npm), 1800, output=stdout, stderr=stderr))
-        monkeypatch.setattr(subprocess, "run", run)
-        monkeypatch.setattr(pc, "run_own_group", build_run)
+    )
+    stderr = b"z" * 65536 + b"\nerror[E0412]: fixture-rust\nwarning: fixture-rust-warning\n\xc3"
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
+    )
 
+    def hang(argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float) -> None:
+        """Leave scratch that is not evidence, then time out with partial output."""
+        (Path(env["TMPDIR"]) / "module-cache").write_bytes(b"fixture-scratch")
+        raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr)
+
+    monkeypatch.setattr(pc, "run_own_group", hang)
+    paths: set[Path] = set()
+    for _ in range(2):
         with pytest.raises(pc.ContractError, match=r"npm run build` timed out after 1800\.0s") as error:
             pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
-
-    build_tmp = Path(build_run.call_args.kwargs["env"]["TMPDIR"])
-    (path,) = build_tmp.glob("*/build.log")
-    assert build_tmp.parent == tmp_path
-    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
-    assert path.read_bytes().decode() == (
-        "stdout:\n"
-        + stdout[-65536:].decode(errors="replace")
-        + "\nstderr:\n"
-        + stderr[-65536:].decode(errors="replace")
-    )
-    assert str(error.value).split("\n")[1:] == [
-        f"Private build log: '{path}' (stdout: 65536 bytes; stderr: 65536 bytes)",
-        "Session.swift:17: error: use of unresolved identifier",
-        "AuthManager.swift:9: error: boom",
-        ".../Helper.swift:17: error: no such module AppKit",
-        "** BUILD FAILED **",
-        "npm ERR! code ENOENT",
-        "npm error code EBUILD",
-    ]
-    run.assert_called_once()
-    build_run.assert_called_once()
+        (directory,) = set(root.iterdir()) - paths
+        paths.add(directory)
+        (path,) = directory.iterdir()
+        assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        assert path.read_bytes() == b"stdout:\n" + stdout[-65536:] + b"\nstderr:\n" + stderr[-65536:]
+        location = (
+            f"Private build log: '{path}'"
+            if log_root == "safe"
+            else f"<private log under the build TMPDIR> (artifact id: {directory.name})"
+        )
+        assert str(error.value).split("\n")[1:] == [
+            location,
+            "stdout tail: 65536 bytes; stderr tail: 65536 bytes",
+            "error records: 5; warning records: 2; BUILD FAILED seen: True",
+        ]
 
 
 def test_failed_build_removes_build_tmp(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -189,33 +191,59 @@ def test_failed_build_removes_build_tmp(monkeypatch: pytest.MonkeyPatch, tmp_pat
     assert not Path(build.call_args.kwargs["env"]["TMPDIR"]).exists()
 
 
-def test_timeout_log_skips_clipped_record_and_bounds_excerpt(tmp_path: Path) -> None:
-    """Never publish a clipped line, or more than the last 20 accepted records."""
+def test_timeout_counts_only_complete_newline_records(tmp_path: Path) -> None:
+    """Ignore a clipped prefix while counting locationless Swift and linker errors."""
     clipped = b"a.swift:1: error: fixture-clipped\n"
-    tail = clipped + b"z" * (65536 - len(clipped))
-    error = subprocess.TimeoutExpired([], 1, output=b"token=fixture-prefix " + tail)
-    report = pc.timeout_build_log(error, str(tmp_path))
-    assert report.count("\n") == 0
-    lines = [f"x.rs:{number}:2: note: useful" for number in range(25)]
-    assert pc.build_excerpt("\n".join(lines), "** BUILD SUCCEEDED **") == [
-        *lines[-19:],
-        "** BUILD SUCCEEDED **",
-    ]
-
-
-def test_timeout_log_failure_does_not_publish_raw_output(tmp_path: Path) -> None:
-    """Report a fixed write failure when the build temporary directory is unavailable."""
-    error = subprocess.TimeoutExpired([], 1)
-    assert pc.timeout_build_log(error, str(tmp_path / "absent")) == (
-        "Private build log unavailable (stdout: 0 bytes; stderr: 0 bytes)"
+    last = b"\nerror: emit-module command failed\nclang: error: linker command failed\n"
+    tail = clipped + b"z" * (65536 - len(clipped) - len(last)) + last
+    error = subprocess.TimeoutExpired(
+        [], 1, output=b"token=fixture-prefix " + tail, stderr="npm error code X"
     )
+    report = pc.timeout_build_log(error, tmp_path)
+    assert report.endswith("error records: 3; warning records: 0; BUILD FAILED seen: False")
 
 
-def test_build_excerpt_rejects_unsafe_shapes_in_linear_time() -> None:
-    """Scan megabyte records without emitting arbitrary text or backtracking across them."""
+def test_timeout_log_write_failure_cleans_scratch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A failed log write still raises a timeout and leaves no scratch or log."""
+    root = tmp_path / "build-tmp"
+    root.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(root))
+    npm = tmp_path / "npm"
+    sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
+    )
+    monkeypatch.setattr(pc, "run_own_group", Mock(side_effect=subprocess.TimeoutExpired(str(npm), 1)))
+    real_open = pc.os.open
+
+    def refuse_log(path: str | Path, flags: int, mode: int = 0o777, *, dir_fd: int | None = None) -> int:
+        """Fail only the evidence file write, not opens used by scratch cleanup."""
+        if Path(path).name == "build.log":
+            raise OSError("fixture-write-failure")
+        return real_open(path, flags, mode, dir_fd=dir_fd)
+
+    monkeypatch.setattr(pc.os, "open", refuse_log)
+    with pytest.raises(pc.ContractError, match="timed out") as error:
+        pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
+    assert str(error.value).split("\n")[1:] == [
+        "Private build log unavailable",
+        "stdout tail: 0 bytes; stderr tail: 0 bytes",
+        "error records: 0; warning records: 0; BUILD FAILED seen: False",
+    ]
+    assert not list(root.iterdir())
+
+
+def test_timeout_log_directory_failure_reports_unavailable(tmp_path: Path) -> None:
+    """Report fixed metadata even if the evidence directory cannot be created."""
+    error = subprocess.TimeoutExpired([], 1)
+    assert pc.timeout_build_log(error, tmp_path / "absent").startswith("Private build log unavailable\n")
+
+
+def test_build_record_counts_are_linear() -> None:
+    """Do not backtrack across adversarial megabyte records."""
     text = "a" * 1_000_000 + ".swift:" + "1" * 1_000_000 + ": error: " + "b" * 1_000_000
     start = time.process_time()
-    assert not pc.build_excerpt(text, "token=" * 166_667)
+    assert pc.build_record_counts(text, "token=" * 166_667) == (1, 0, False)
     assert time.process_time() - start < 0.75
 
 
