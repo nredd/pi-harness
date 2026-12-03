@@ -963,7 +963,17 @@ def _validate_tiers(
 
 
 def _has_subagents(agent_dir: Path) -> bool:
-    """Inspect the subagents file without exposing filesystem errors in doctor rows."""
+    """Inspect the subagents file without exposing filesystem errors in doctor rows.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+
+    Returns:
+        bool: whether the subagents file is regular.
+
+    Raises:
+        _Finding: the file cannot be inspected.
+    """
     try:
         return stat.S_ISREG((agent_dir / "subagents.json").stat().st_mode)
     except (FileNotFoundError, NotADirectoryError):
@@ -972,7 +982,9 @@ def _has_subagents(agent_dir: Path) -> bool:
         raise _Finding("cannot inspect subagents.json") from exc
 
 
-def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
+def _effective_subagents(
+    agent_dir: Path, overlay_path: Path | None
+) -> tuple[bool, dict[str, Any], dict[str, Any]]:
     """Read and validate the base and effective subagents configuration.
 
     Parameters:
@@ -980,13 +992,14 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
         overlay_path (Path | None): optional overlay file.
 
     Returns:
-        tuple[dict[str, Any], dict[str, Any]]: base and effective configurations.
+        tuple[bool, dict[str, Any], dict[str, Any]]: file presence, base and effective configurations.
 
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
     path = agent_dir / "subagents.json"
-    base = _read_json_object(path, "subagents.json") if _has_subagents(agent_dir) else {}
+    has_subagents = _has_subagents(agent_dir)
+    base = _read_json_object(path, "subagents.json") if has_subagents else {}
     effective = base
     if overlay_path is not None:
         try:
@@ -998,7 +1011,7 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
         isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
     )
-    return base, effective
+    return has_subagents, base, effective
 
 
 def check_model_tiers(
@@ -1024,8 +1037,7 @@ def check_model_tiers(
     """
     has_overlay = overlay_path is not None
     try:
-        has_subagents = _has_subagents(agent_dir)
-        base, effective = _effective_subagents(agent_dir, overlay_path)
+        has_subagents, base, effective = _effective_subagents(agent_dir, overlay_path)
         file_tiers = base.get("modelTiers", {})
         tiers = effective.get("modelTiers", {})
         models = effective.get("agentModels", {})
@@ -1102,7 +1114,7 @@ def check_tier_runtime(
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
     """
     try:
-        _, effective = _effective_subagents(agent_dir, overlay_path)
+        _, _, effective = _effective_subagents(agent_dir, overlay_path)
         models = effective.get("agentModels", {})
         if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
             return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
@@ -1294,7 +1306,7 @@ def check_stack_shape(
             effective_overlay = overlay_path
             if effective_overlay is None and os.path.lexists(fixed_manifest):
                 effective_overlay = fixed_manifest
-            _, subagents = _effective_subagents(agent_dir, effective_overlay)
+            _, _, subagents = _effective_subagents(agent_dir, effective_overlay)
             value = subagents.get("packageAgents", True)
             preset_names: set[str] = set()
             for entry in stack.sources:
