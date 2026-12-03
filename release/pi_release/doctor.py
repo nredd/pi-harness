@@ -124,6 +124,10 @@ class CheckResult:
     verified: int = 0
 
 
+class _ValidatedDevIntegrity(CheckResult):
+    """Mark successful dev validation without counting it as attested integrity."""
+
+
 def _require(condition: bool, reason: str) -> None:
     """Raise `_Finding(reason)` when `condition` is false.
 
@@ -636,7 +640,9 @@ def check_owned_integrity(
             agent_dir, packages, dev_bundle and not pin_supplied and owned_evidence is None
         )
         if dev_count:
-            return CheckResult(OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)")
+            return _ValidatedDevIntegrity(
+                OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)"
+            )
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
         if not selected:
@@ -1333,6 +1339,8 @@ def run_doctor(
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
+            With `dev_bundle`, successfully validated unattested dev packages keep their
+            `owned-integrity` warning with zero verified.
             `tier-runtime` is required only when effective agent models reference a tier;
             `memory-pins` is required only when both memory and the deferred engine are selected.
             Their skips remain legal.
@@ -1396,7 +1404,10 @@ def run_doctor(
                 required = required | {conditional}
         results = [
             CheckResult(result.name, "fail", f"{result.reason} (--strict: nothing was verified)")
-            if result.name in required and result.status != "fail" and result.verified == 0
+            if result.name in required
+            and result.status != "fail"
+            and result.verified == 0
+            and not isinstance(result, _ValidatedDevIntegrity)
             else result
             for result in results
         ]
@@ -1480,7 +1491,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         action="store_true",
         help="Fail any required check that verified zero items (skipped, or no schema, pin, lockfile, "
         "owned package, subagents.json or tier); require tier-runtime for agent model tiers and "
-        "memory-pins when memory and the deferred engine are selected",
+        "memory-pins when memory and the deferred engine are selected. With --dev-bundle, "
+        "keep the owned-integrity warning for successfully validated unattested dev packages",
     )
     args = parser.parse_args(argv)
     if args.stack is not None and args.pin is not None:

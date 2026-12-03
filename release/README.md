@@ -209,8 +209,7 @@ world-readable files fail closed.
   failure without suppressing other rows. The doctor checks the first gzip header's magic, method and
   reserved flags, member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
-  return `warn`, not verified integrity (with `--strict`, that zero-verification warning becomes a
-  failure). Trust model: the doctor validates a local dev bundle owned by
+  return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
   the same user; dev-package validation by `owned-integrity` reads each member through one held root
   descriptor with no-follow semantics. The independent `tier-runtime` check reads its configured
   subagents manifest by path and follows symlinks, under the same-user trust model.
@@ -245,7 +244,11 @@ world-readable files fail closed.
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings
   key, an owned package integrity, a tier of an existing `subagents.json`); a skip or a
   zero-verification result (no schema, pin, npm lockfile, owned selection, integrity evidence,
-  `subagents.json` or tier) is a `fail`. `tier-runtime` must verify a runtime when an effective
+  `subagents.json` or tier) is a `fail`. Combine `--dev-bundle --strict` to use the same policy
+  for a dev render: only the `owned-integrity` warning for successfully validated unattested dev
+  packages is exempt and stays `warn` with `verified: 0`. Setting `--dev-bundle` without selecting
+  a validated owned dev package does not satisfy strict integrity. The CLI exits `0` if no check
+  fails and `1` if any check fails. `tier-runtime` must verify a runtime when an effective
   agent model references a tier; otherwise its skip is legal. Embedded NUL paths and
   oversized JSON integers fail the affected check instead of producing the unexpected-error exit.
   `memory-pins` runs only when both `pi-memory` and `pi-deferred-context-engine` are selected:
