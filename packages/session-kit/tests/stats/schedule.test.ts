@@ -30,6 +30,7 @@ import {
 import {
 	EXPORT_REFUSAL_HINTS,
 	type ExportRefusalCode,
+	HARNESS_ROOT_ENV_KEYS,
 	refusalMessage,
 	refusalRetryPolicy,
 	SYNC_ERROR_PREFIX,
@@ -56,6 +57,7 @@ beforeEach(({ onTestFinished }) => {
 	writeFileSync(join(dir, "fixture/Cellar/node"), "node", { mode: 0o755 });
 	symlinkSync(join(dir, "fixture/Cellar/node"), join(dir, "fixture/node"));
 	process.env.PI_STATS_NODE = join(dir, "fixture/node");
+	for (const key of HARNESS_ROOT_ENV_KEYS) delete process.env[key];
 });
 
 afterEach(() => {
@@ -177,7 +179,7 @@ describe("installSchedule and transportWarning", () => {
 			alias,
 		);
 		expect(stableNodePath("/usr/bin/node", [])).toBe("/usr/bin/node");
-		expect(() => stableNodePath("/home/user/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
+		expect(() => stableNodePath("/opt/fixture/.asdf/installs/nodejs/1/bin/node", [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() => stableNodePath(versioned, [])).toThrow(VERSIONED_NODE_ERROR);
 		expect(() =>
 			installSchedule({ home: dir, source: "/tmp/source", nodeExecutable: versioned, nodeCandidates: [] }),
@@ -436,6 +438,24 @@ describe("installSchedule and transportWarning", () => {
 		expect(() => readFileSync(join(home, "Library/LaunchAgents/io.github.nredd.custom-sync.plist"), "utf8")).toThrow();
 	});
 
+	it("reads the default environment and returns false when the default manager rejects the launchd domain", () => {
+		const home = join(dir, "default-environment");
+		const claude = join(dir, "claude");
+		mkdirSync(claude);
+		process.env.CLAUDE_CONFIG_DIR = claude;
+		process.env.PATH = dir;
+		writeFileSync(join(dir, "launchctl"), `#!/bin/sh\nprintf "%s\\n" "$@" > "\${0%/*}/manager-args"\nexit 1\n`, {
+			mode: 0o755,
+		});
+
+		expect(installSchedule({ home, platform: "darwin", source: "/tmp/source", uid: -999_999 })).toBe(false);
+		expect(readFileSync(join(dir, "manager-args"), "utf8")).toBe("print\ngui/-999999\n");
+		expect(readScheduleConfiguration(scheduleStateDirectory(home))).toEqual({
+			source: "/tmp/source",
+			roots: { CLAUDE_CONFIG_DIR: claude },
+		});
+	});
+
 	it("installs Linux systemd user service/timer and returns false on unsupported platforms", () => {
 		const home = join(dir, "home-linux");
 		const calls: [string, string[]][] = [];
@@ -471,15 +491,13 @@ describe("installSchedule and transportWarning", () => {
 			}),
 		).toBe(false);
 		expect(installSchedule({ home, platform: "win32", source: "/tmp/source", environment: {} })).toBe(false);
-		// Default run/uid/environment seam (invalid negative uid fails launchctl print safely).
-		expect(installSchedule({ home, platform: "darwin", source: "/tmp/source", uid: -999_999 })).toBe(false);
 		expect(() => installSchedule({ home: "relative", source: "/tmp/source" })).toThrow("Invalid usage scheduler paths");
 
 		// Corrupt config.json and directory at config.json surface errors.
 		const badCfgHome = join(dir, "bad-cfg-home");
 		const badState = scheduleStateDirectory(badCfgHome);
 		writeFileSync(join(badState, "config.json"), "{broken", { mode: 0o600 });
-		expect(() => readScheduleConfiguration(badState)).toThrow();
+		expect(() => readScheduleConfiguration(badState)).toThrow(SyntaxError);
 		mkdirSync(join(badState, "dir-target"));
 		expect(() =>
 			installSchedule({
@@ -487,17 +505,13 @@ describe("installSchedule and transportWarning", () => {
 				platform: "win32",
 				source: "/tmp/source",
 				entrypoint: "/usr/bin/true",
+				environment: {},
 			}),
-		).toThrow();
+		).toThrow(SyntaxError);
 		const dirCfgHome = join(dir, "dir-cfg-home");
 		const dirCfgState = scheduleStateDirectory(dirCfgHome);
 		mkdirSync(join(dirCfgState, "config.json"), { mode: 0o700 });
 		expect(() => readScheduleConfiguration(dirCfgState)).toThrow("Unsafe usage scheduler state");
-
-		// writeAtomic throws non-ENOENT when destination is a directory (plist path).
-		const plistDirHome = join(dir, "plist-dir-home");
-		mkdirSync(join(plistDirHome, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`), { recursive: true });
-		expect(() => installSchedule({ home: plistDirHome, platform: "darwin", source: "/tmp/source" })).toThrow();
 
 		// Unreadable root (non-ENOENT) throws during validateScheduleConfiguration.
 		const blockedParent = join(dir, "blocked-parent");
@@ -512,6 +526,22 @@ describe("installSchedule and transportWarning", () => {
 		} finally {
 			chmodSync(blockedParent, 0o755);
 		}
+	});
+
+	it("propagates EISDIR when the launchd plist path is a directory", () => {
+		const home = join(dir, "plist-dir-home");
+		mkdirSync(join(home, `Library/LaunchAgents/${SCHEDULE_LABEL}.plist`), { recursive: true });
+		process.env.CLAUDE_CONFIG_DIR = "relative-invalid-harness-root";
+		expect(() =>
+			installSchedule({
+				home,
+				platform: "darwin",
+				source: "/tmp/source",
+				uid: 501,
+				environment: {},
+				run: (command, args) => command === "launchctl" && args.join(" ") === "print gui/501",
+			}),
+		).toThrow(/EISDIR/);
 	});
 
 	it("rejects symlinked or group-writable scheduler state", () => {

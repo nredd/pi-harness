@@ -53,7 +53,17 @@ function outlineOf(depth, fan, lookId = "look") {
 const capture = (outline, stateId) => ({
 	target: { appName: "App", pid: 7, windowTitle: "Doc", windowId: 5 },
 	capture: { stateId, width: 800, height: 600, scaleFactor: 2, timestamp: 1000 },
-	look: { lookId: outline.lookId },
+	look: {
+		lookId: outline.lookId,
+		window: {
+			windowId: 5,
+			framePoints: { x: 0, y: 0, w: 800, h: 600 },
+			scaleFactor: 2,
+			isModal: false,
+			role: "AXWindow",
+			subrole: "",
+		},
+	},
 	outline,
 	activation: {},
 });
@@ -119,6 +129,19 @@ test("unreadable or mismatched entries load as missing", async () => {
 	assert.equal(loadStoredOutline("x"), undefined);
 	fs.writeFileSync(`${dir}/${file}`, JSON.stringify({ stateId: "other", outline: serializeOutline(outlineOf(0, 0)) }));
 	assert.equal(loadStoredOutline("x"), undefined);
+});
+
+test("a look without a native window is normalized before building a tool result", async () => {
+	const { testing } = await modules();
+	const { parseLookResponse } = await import("../src/outline.ts");
+	const outline = outlineOf(1, 2);
+	const result = capture(outline, "S-missing-window");
+	result.look = parseLookResponse({ lookId: outline.lookId, outline: outline.root });
+	assert.equal(result.look.window.windowId, 0);
+	const output = await testing.runInOperation(() =>
+		testing.buildToolResult("observe_ui", "Observed.", result, {}, undefined, "never"),
+	);
+	assert.equal(output.details.capture.stateId, "S-missing-window");
 });
 
 test("tool results keep only stateId and lookId; the outline goes to the store", async () => {

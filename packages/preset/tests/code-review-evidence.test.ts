@@ -90,6 +90,8 @@ function fixture(objectFormat?: "sha256") {
 		GIT_CONFIG_NOSYSTEM: "1",
 		GIT_CONFIG_GLOBAL: "/dev/null",
 		GIT_TERMINAL_PROMPT: "0",
+		// Clear both session ids so a gate run inside a Pi session cannot leak its own identity in.
+		PI_SESSION_ID: undefined,
 		PI_REVIEW_ROOT_SESSION_ID: undefined,
 	};
 	const git = (...args: string[]): string =>

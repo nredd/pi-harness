@@ -190,7 +190,17 @@ test("act outcome contracts", async () => {
 	const capture = (outline, stateId) => ({
 		target: { appName: "App", pid: 7, windowTitle: "Doc", windowId: 5 },
 		capture: { stateId, width: 0, height: 0, scaleFactor: 1, timestamp: 0 },
-		look: { lookId: "look" },
+		look: {
+			lookId: "look",
+			window: {
+				windowId: 5,
+				framePoints: { x: 0, y: 0, w: 0, h: 0 },
+				scaleFactor: 1,
+				isModal: false,
+				role: "AXWindow",
+				subrole: "",
+			},
+		},
 		outline,
 		activation: {},
 	});
