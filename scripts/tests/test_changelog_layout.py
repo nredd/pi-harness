@@ -33,7 +33,7 @@ def test_canonical_fragment_layout(tmp_path: Path, category: str, package: str) 
     path = f"changes/932.{category}.md"
     problems = package_layout.check_package(package, [path], tmp_path, publish=True)
     assert [problem for problem in problems if problem.rule != "missing-file"] == []
-    assert not changelog_fragments.fragment_path("packages/computer-use", path)
+    assert not changelog_fragments.fragment_path("packages/unknown", path)
     assert not changelog_fragments.fragment_path("packages/subagents", "README.md")
 
 
@@ -61,21 +61,20 @@ def test_fragment_exception_is_not_a_markdown_or_directory_waiver(tmp_path: Path
     problems = package_layout.check_package("packages/subagents", [path], tmp_path, publish=True)
     assert any(problem.rule in {"fragment-path", "top-level-entry"} for problem in problems)
     assert not package_layout.markdown_allowed("src/932.fixed.md", "packages/subagents")
-    assert not package_layout.markdown_allowed("changes/932.fixed.md", "packages/computer-use")
-    assert package_layout.top_level_violation("packages/computer-use", "changes", True) is not None
+    assert not package_layout.markdown_allowed("changes/932.fixed.md", "packages/unknown")
+    assert package_layout.top_level_violation("packages/unknown", "changes", True) is not None
 
 
-@pytest.mark.parametrize("package", ["packages/preset", "packages/subscription-router"])
-def test_preset_and_router_are_enrolled(package: str) -> None:
-    """Pin the #932 enrollment of preset and subscription-router, leaving computer-use out.
+@pytest.mark.parametrize("package", ["packages/preset", "packages/subscription-router", "packages/computer-use"])
+def test_packages_are_enrolled(package: str) -> None:
+    """Pin the #932 enrollment of these packages.
 
     Parameters:
         package (str): Newly enrolled package directory.
 
     Returns:
-        None: Assert the package accepts canonical fragments and computer-use does not.
+        None: Assert the package accepts canonical fragments.
     """
     assert package in changelog_fragments.PACKAGES
     assert package_layout.markdown_allowed("changes/932.fixed.md", package)
     assert package_layout.top_level_violation(package, "changes", True) is None
-    assert "packages/computer-use" not in changelog_fragments.PACKAGES

@@ -60,6 +60,7 @@ TESTED_DOCUMENTATION = frozenset(
         "packages/resource-sampler/CHANGELOG.md",
         "packages/preset/CHANGELOG.md",
         "packages/subscription-router/CHANGELOG.md",
+        "packages/computer-use/CHANGELOG.md",
     }
 )
 # Tool pins and root manifests read by both the WSL bootstrap and the stack job.
