@@ -83,7 +83,12 @@ def test_dev_show_has_the_pinned_shape_and_labels_itself(
     personal = json.loads(PERSONAL.read_text())
     assert dev["sources"] == personal["sources"]
     assert dev["settings"] == personal["settings"]
-    assert dev["pins"]["npm:@nredd/pi-todo"] == "npm:@nredd/pi-todo@2.15.0"
+    todo = next(
+        source
+        for source in (item["source"] if isinstance(item, dict) else item for item in personal["sources"])
+        if source.startswith("npm:@nredd/pi-todo@")
+    )
+    assert dev["pins"]["npm:@nredd/pi-todo"] == todo
     assert len(dev["declarations"]) == len(personal["sources"])
 
 
