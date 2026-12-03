@@ -47,8 +47,10 @@ Run each tool from the bundle's own `release/` copy (#1583):
 ```sh
 uv run --locked --project <bundle>/release pi-stack show --stack <bundle>/release/stacks/personal.json
 uv run --locked --project <bundle>/release pi-stack-install --packages-only --dev-bundle <bundle>
-uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays optional
+uv run --locked --project <bundle>/release pi-doctor --dev-bundle
 ```
+
+Callers of `pi-doctor` must pass `--dev-bundle` in dev mode (`pi-stack show` uses `--stack FILE` instead); dotfiles integration is tracked in nredd/dotfiles#271.
 
 - `pi-stack show --stack FILE` prints the pinned `show` JSON shape plus `"mode": "dev"`.
   `source_sha` is `null` (read the built commit from the bundle manifest `source.sha`),
@@ -172,18 +174,50 @@ world-readable files fail closed.
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE | --dev-bundle] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
-  treated as owned and must be an exact semver npm pin (no range, tag or wildcard), otherwise
-  `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
+  treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
+  and no `--pin`, local bundle paths are also allowed: the selected package must have the layout
+  `<bundle>/node_modules/@nredd/<package>` and remain within the bundle. Its installed name and exact
+  version must match the `package/package.json` inside its bundle tarball; the lockfile entry must match
+  that version, and the manifest record's version, SHA-512 integrity and SHA-256 digest must also match. Bundle metadata and installed
+  and packed package JSON are limited to 1 MiB each, must be UTF-8 JSON objects, and reject nonstandard
+  constants and duplicate keys. Archive and metadata failures detected by these checks produce an `owned-integrity`
+  failure without suppressing other rows. The doctor checks the first gzip header's magic, method and
+  reserved flags, member extents, the gzip trailer and tar terminator, and caps compressed input at
+  64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
+  return `warn`, not verified integrity (with `--strict`, that zero-verification warning becomes a
+  failure). Trust model: the doctor validates a local dev bundle owned by
+  the same user; dev-package validation by `owned-integrity` reads each member through one held root
+  descriptor with no-follow semantics. The independent `tier-runtime` check reads its configured
+  subagents manifest by path and follows symlinks, under the same-user trust model.
+  The root directory itself is validated by path; a swap of the root (or an ancestor) between validation
+  and open is out of scope, since anyone able to do that can already rewrite the bundle and its
+  self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
+  exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
+  always rejects local owned paths, and combining `--pin` with `--dev-bundle` is a usage error (exit 2).
+  Before probing a local bundle path or a `tier-runtime` local candidate, or using an explicit agent
+  directory, the doctor checks its spelling against a conservative allowlist
+  (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or a relative path
+  with at most one leading `./`. Relative package sources resolve against the agent directory; relative
+  `--agent-dir` and `PI_CODING_AGENT_DIR` overrides resolve against the process working directory. Every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
+  U+FEFF and NBSP, no control or non-ASCII characters, backslash, `:`, `%`, `$` or `~`), and no `.`, `..`
+  or empty component or trailing slash. Bare `./`, `.`, and empty paths are rejected. Pi trims with
+  JavaScript `trim()` and collapses `..` lexically
+  while the doctor reads the filesystem, so anything else fails closed: an ambiguous bundle source `fail`s
+  with a fixed reason that never echoes the path, an ambiguous `tier-runtime` candidate is ignored, and an
+  ambiguous `--agent-dir` or `PI_CODING_AGENT_DIR` exits 1 with a fixed message. The default agent
+  directory also rejects an empty or relative `HOME`, or one containing a `..` component.
+  Invalid owned sources checked by `owned-integrity` `fail`, with or without `--strict` and even without
+  `--pin`; `tier-runtime` skips rejected local candidates and can pass on a later valid candidate. Only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`
   reference a tier, the selected npm or local subagents package manifest must be strict UTF-8 JSON
   and resolve to a regular file no larger than `MANIFEST_MAX_BYTES` (1 MiB) in the `0.22.0-nredd`
   release line at revision 10 or later. Relative local paths resolve against the agent directory,
-  including names containing colons. Agent frontmatter alone does not trigger `tier-runtime`, and
+  and must satisfy the allowlist above. Agent frontmatter alone does not trigger `tier-runtime`, and
   malformed `modelTiers` are reported by `model-tiers` independently. By default a check without its input
   (`--schema`, `--pin`, `subagents.json`) is `skip`. `--strict` guarantees only this: each of
   `settings-keys`, `owned-integrity` and `model-tiers` verified at least one item (a settings

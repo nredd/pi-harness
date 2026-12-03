@@ -325,7 +325,7 @@ def test_real_attestation_rejects_tampering_and_foreign_identities(stack_sha: st
     snapshot, bundle = published(stack_sha, tmp_path)
     verify_attestation(snapshot, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF, bundle)
     tampered = tmp_path / "tampered.json"
-    tampered.write_bytes(snapshot.read_bytes().replace(b'"quietStartup":true', b'"quietStartup":false'))
+    tampered.write_bytes(snapshot.read_bytes() + b"\n")
     assert tampered.read_bytes() != snapshot.read_bytes()
     with pytest.raises(RuntimeError, match="provenance verification failed"):
         verify_attestation(tampered, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF, bundle)
