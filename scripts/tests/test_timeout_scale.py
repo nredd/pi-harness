@@ -277,7 +277,9 @@ def test_scratch_cleanup_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
         assert "fixture-private-path" not in str(error.value)
 
 
-def test_build_timeout_keeps_output_after_pipes_close(tmp_path: Path) -> None:
+def test_build_timeout_keeps_output_after_pipes_close(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Read both pipes to EOF before the child hangs in the final process wait."""
     scratch = tmp_path / "build"
     scratch.mkdir()
@@ -285,17 +287,27 @@ def test_build_timeout_keeps_output_after_pipes_close(tmp_path: Path) -> None:
     stderr = b"warning: fixture-stderr\n\xc3"
     script = (
         f"import os, time; os.write(1, {stdout!r}); os.write(2, {stderr!r}); "
-        "os.close(1); os.close(2); time.sleep(60)"
+        f"os.close(1); os.close(2); {FifoWitness.PYTHON_WRITER}"
     )
-    with pytest.raises(pc.ContractError, match="timed out after 2s") as error:
-        pc.run(
-            [sys.executable, "-c", script],
-            env={"TMPDIR": str(scratch)},
-            cwd=scratch,
-            timeout=2,
-            own_group=True,
-            report_timeout_output=True,
-        )
+    capture = pc.capture_build_pipes
+    with FifoWitness(scratch) as witness:
+
+        def capture_after_start(process: subprocess.Popen[str], timeout: float) -> tuple[str, str]:
+            """Start the deadline after the child writes and closes both output pipes."""
+            assert witness.started(seconds=60), "child never signalled closed output pipes"
+            return capture(process, timeout)
+
+        monkeypatch.setattr(pc, "capture_build_pipes", capture_after_start)
+        with pytest.raises(pc.ContractError, match="timed out after 2s") as error:
+            pc.run(
+                [sys.executable, "-c", script],
+                env={"TMPDIR": str(scratch)},
+                cwd=scratch,
+                timeout=2,
+                own_group=True,
+                report_timeout_output=True,
+            )
+        assert witness.gone(), "child survived the timeout"
     (log,) = tmp_path.glob("package-build-timeout-*/build.log")
     assert log.read_bytes() == b"stdout:\n" + stdout + b"\nstderr:\n" + stderr
     assert str(error.value).split("\n")[1:] == [
@@ -347,7 +359,7 @@ def test_pack_timeout_kills_npm_grandchild(monkeypatch: pytest.MonkeyPatch, tmp_
 
         def capture_after_start(process: subprocess.Popen[str], timeout: float) -> tuple[str, str]:
             """Start the test deadline only once the grandchild is holding the FIFO."""
-            assert witness.started(), "grandchild never wrote to the FIFO"
+            assert witness.started(seconds=60), "grandchild never wrote to the FIFO"
             return capture(process, timeout)
 
         monkeypatch.setattr(pc, "capture_build_pipes", capture_after_start)
