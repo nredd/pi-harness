@@ -66,8 +66,19 @@ make help                    # every target
 ```
 
 - `make check` never rewrites files and never modifies `forks/`
-- `PI_TIMEOUT_SCALE` scales the 300s package-contract npm and native lint subprocess deadlines. It defaults
-  to `1`, requires a finite number `>= 1`, and caps values at `10`; e.g. `PI_TIMEOUT_SCALE=3` gives 900s.
+- `PI_TIMEOUT_SCALE` scales package-contract npm and native lint subprocess deadlines. The default
+  deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
+  compilation. The multiplier defaults to `1`, requires a finite number `>= 1`, and caps at `10`; e.g.
+  `PI_TIMEOUT_SCALE=3` gives the `computer-use` build 2700s. On timeout the packer kills the build's
+  process group, removes disposable build scratch, and retains the last 64 KiB of each captured stream
+  byte-for-byte in a `0600` log file in a `0700` `mkdtemp` directory under the harness `TMPDIR`. The
+  timeout error contains only fixed metadata: the deadline, log location (or artifact ID for an unsafe
+  or oversized path), byte counts, diagnostic counts, and whether `** BUILD FAILED **` was seen. Counts
+  cover compiler location records, locationless `error:` and `warning:` records (including Rust codes),
+  `error TS` records, and npm errors. No build output is printed. Closing either output pipe before
+  the deadline does not discard bytes already captured. If scratch cleanup fails after a timeout,
+  the error adds a fixed notice. CI loses the private log with the job.
+  Other package-contract commands report their deadline without including partial output.
 - `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;
   folding edits source fragments only, never publishes or releases. Edits to enrolled packages'
