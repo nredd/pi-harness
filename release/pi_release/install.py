@@ -123,6 +123,7 @@ from pi_release.stack import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from contextlib import AbstractContextManager
 
     from pi_release.stack import Stack
 
@@ -157,8 +158,8 @@ JOURNAL_FILE = "transaction.json"
 UNSUPPORTED_JOURNAL_FILE = "transaction-unsupported-platform.json"
 FOREIGN_JOURNAL = (
     "Pending transaction '{journal}' belongs to the other platform admission (full-install supported "
-    "vs `--packages-only` on a platform a full install refuses); rerun where it started to restore it, "
-    "nothing changed"
+    "vs `--packages-only` on a platform a full install refuses); rerun where it started to restore it. "
+    "Only the installer lock file may have been created; the install and both journals are unchanged"
 )
 # Only the owner may write or read the journal: it names every path a restore deletes.
 JOURNAL_MODE = 0o600
@@ -3390,7 +3391,8 @@ def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[
 
     Raises:
         InstallError: another installer holds the lock.
-        UnsupportedError: the lock is not an owned regular file, or is writable by others.
+        UnsupportedError: the lock is not an owned regular file, or is writable by others, or the
+            other platform namespace has a pending journal (`Layout.foreign_journal`).
     """
     if fcntl is None:
         raise UnsupportedError(
@@ -3530,21 +3532,39 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
         raise UnsupportedError(f"Stack SHA must be 40 lowercase hex characters, got '{opts.source_sha}'")
     layout = Layout.from_env(env, Path.home(), opts.bin_dir, unsupported_platform=unsupported_platform)
     missing_before_lock = missing_permanent_directories(layout)
-    if layout.journal.exists(follow_symlinks=False):
-        if opts.plan_only:
-            report_pending(layout, restoring=False)
-            return ExitCode.OK
-        # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
-        with locked(layout) as anchors:
-            recover(layout, opts.assume_yes, ask, anchors=anchors)
-    extra = (
-        {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
-        if opts.packages_only
-        else {}
-    )
-    tools = preflight(platform.system(), platform.machine(), **extra)
-    with pinned_child_path(tools["node"]):
-        return run_preflighted(opts, env, ask, layout, tools, missing_before_lock=missing_before_lock)
+    # On a platform a full install refuses, hold the shared lock for the WHOLE run: `locked` refuses a
+    # pending full-install journal before any tool, network or `pi` check, and none can start meanwhile.
+    with locked(layout) if unsupported_platform else nullcontext() as held:
+        if layout.journal.exists(follow_symlinks=False):
+            if opts.plan_only:
+                report_pending(layout, restoring=False)
+                return ExitCode.OK
+            # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
+            with transaction(layout, held) as anchors:
+                recover(layout, opts.assume_yes, ask, anchors=anchors)
+        extra = (
+            {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
+            if opts.packages_only
+            else {}
+        )
+        tools = preflight(platform.system(), platform.machine(), **extra)
+        with pinned_child_path(tools["node"]):
+            return run_preflighted(
+                opts, env, ask, layout, tools, missing_before_lock=missing_before_lock, held=held
+            )
+
+
+def transaction(layout: Layout, held: AnchoredStore | None) -> AbstractContextManager[AnchoredStore]:
+    """Return the installer lock for one transaction, reusing the lock a run holds throughout.
+
+    Parameters:
+        layout (Layout): installer paths.
+        held (AnchoredStore | None): parents of the run-long lock, `None` when the run holds none.
+
+    Returns:
+        AbstractContextManager[AnchoredStore]: the held parents, or a fresh `locked` scope.
+    """
+    return nullcontext(held) if held is not None else locked(layout)
 
 
 def run_preflighted(
@@ -3555,6 +3575,7 @@ def run_preflighted(
     tools: Mapping[str, str],
     *,
     missing_before_lock: frozenset[Path],
+    held: AnchoredStore | None = None,
 ) -> ExitCode:
     """Verify and install using the preflight-frozen child executable environment.
 
@@ -3565,6 +3586,7 @@ def run_preflighted(
         layout (Layout): admitted installation paths.
         tools (Mapping[str, str]): absolute preflight-selected executables.
         missing_before_lock (frozenset[Path]): absent permanent directories before any lock.
+        held (AnchoredStore | None): parents of the run-long lock, if the run holds one.
 
     Returns:
         ExitCode: successful install or unchanged plan.
@@ -3591,7 +3613,14 @@ def run_preflighted(
         # Verified archives are paths under this directory, needed by planning,
         # staging and the no-op audit. Keep them alive through the entire run.
         return run_verified(
-            opts, env, ask, layout, tools=tools, verified=verified, missing_before_lock=missing_before_lock
+            opts,
+            env,
+            ask,
+            layout,
+            tools=tools,
+            verified=verified,
+            missing_before_lock=missing_before_lock,
+            held=held,
         )
 
 
@@ -3604,6 +3633,7 @@ def run_verified(
     tools: Mapping[str, str],
     verified: Verified,
     missing_before_lock: frozenset[Path],
+    held: AnchoredStore | None = None,
 ) -> ExitCode:
     """Plan and apply while the caller retains authenticated archive storage.
 
@@ -3615,6 +3645,7 @@ def run_verified(
         tools (Mapping[str, str]): preflight-selected absolute executables.
         verified (Verified): authenticated graph and still-live archive paths.
         missing_before_lock (frozenset[Path]): absent permanent directories before locking.
+        held (AnchoredStore | None): parents of the run-long lock, if the run holds one.
 
     Returns:
         ExitCode: successful install or unchanged plan.
@@ -3624,22 +3655,14 @@ def run_verified(
     """
     core_version = require_core_compat(tools["pi"], layout, verified.stack) if opts.packages_only else None
     if opts.plan_only:
-        # A full install's transaction could be mid-switch on this host: plan under its lock.
-        with locked(layout) if layout.unsupported_platform else nullcontext():
-            if layout.journal.exists(follow_symlinks=False):
-                report_pending(layout, restoring=False)
-                return ExitCode.OK
-            report_plan(
-                plan_install(
-                    layout,
-                    verified,
-                    missing_before_lock=missing_before_lock,
-                    packages_only=opts.packages_only,
-                ),
-                verified,
-            )
+        report_plan(
+            plan_install(
+                layout, verified, missing_before_lock=missing_before_lock, packages_only=opts.packages_only
+            ),
+            verified,
+        )
         return ExitCode.OK
-    with locked(layout) as anchors:
+    with transaction(layout, held) as anchors:
         # Another run may have been interrupted while this one verified.
         recover(layout, opts.assume_yes, ask, anchors=anchors)
         remove(layout.root / "staging", anchors=anchors)
