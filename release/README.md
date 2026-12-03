@@ -40,7 +40,8 @@ may instead use an explicit allowlist naming only the preset, such as `["pi-pres
 
 Dev mode SKIPS ATTESTATION and every release gate. It is for local developer machines only,
 never release evidence, and nothing it produces satisfies a pinned verification. It is always
-explicit: `--stack` and `--dev-bundle` are separate flags, never inferred from a pin.
+explicit: `pi-stack show --stack` and `pi-doctor --stack` take a dev stack file,
+`pi-stack-install --packages-only --dev-bundle` takes a bundle directory; none is inferred from a pin.
 
 Run each tool from the bundle's own `release/` copy (#1583):
 
@@ -60,15 +61,17 @@ uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays
   `dev-stack` row) and compares installed `settings.json` with what the stack manages, as
   `pi-stack-install` writes it: every `settings` key (nested objects may carry extra keys) and every
   `packages` declaration (exactly one entry per source identity, equal to the declaration). Extra
-  installed keys and packages, e.g. local overlays, are not drift. After a `--dev` install an owned
-  package is a bundle path source `<root>/node_modules/@nredd/<name>`: it matches the declaration
-  `npm:@nredd/<name>@<version>` by name and package filters, not version (a release npm source
-  still matches exactly); the path is only parsed, package manifests are validated by
-  `--dev-bundle`. Failures name keys and
-  package identities, never values. Without `--stack` the row is `skip` and `--pin` runs are
-  unchanged. It composes with `--dev-bundle` (package path validation, #1596): pass both
-  `pi-doctor --dev-bundle --stack <bundle>/release/stacks/personal.json`. Dotfiles keeps only its own
-  base settings and overlays, and delegates the stack-owned part to this row (nredd/dotfiles#266)
+  installed keys and packages, e.g. local overlays, are not drift. After a `--dev-bundle` install an
+  owned package is a bundle path source `<root>/node_modules/@nredd/<name>` (absolute, `~`, or
+  agent-relative with or without a leading `./`): it matches the declaration
+  `npm:@nredd/<name>@<version>` by identity (`owned_path_identity`) and package filters, not version
+  (a release npm source still matches exactly). The path is only parsed, never read, and path
+  sources containing a `..` or inner `.` component (or empty inner components) are not recognized, so
+  the entry is reported missing: Pi normalizes them lexically while path validation may resolve
+  symlinks. Validating those sources is a separate check, tracked in nredd/pi-harness#1596. Failures
+  name keys and package identities, never values. Without `--stack` the row is `skip` and `--pin`
+  runs are unchanged. Handing the stack-owned part of dotfiles settings to this row is tracked in
+  nredd/dotfiles#266
 - `pi-stack-install --packages-only --dev-bundle DIR` takes no stack SHA. `DIR` must be a real
   directory. The stack is `DIR/release/stacks/personal.json`, checked against the manifest
   `stack_sha256`. Each owned (`@nredd/`) stack source installs from its bundle tarball at the

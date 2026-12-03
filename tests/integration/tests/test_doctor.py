@@ -26,7 +26,7 @@ from pi_release.doctor import (
     npm_root,
     run_doctor,
 )
-from pi_release.managed_settings import render_managed_settings
+from pi_release.managed_settings import owned_path_identity, render_managed_settings
 from pi_release.promotion import OwnedPackageEvidence
 from pi_release.stack import Stack
 
@@ -1310,7 +1310,7 @@ def test_managed_settings_passes_for_the_dev_render_and_tolerates_local_extras(t
     assert result.verified == len(rendered["packages"]) + len(rendered) - 1
 
 
-@pytest.mark.parametrize("drift", ["missing", "version", "setting", "filter"])
+@pytest.mark.parametrize("drift", ["missing", "version", "setting", "duplicate"])
 def test_managed_settings_fails_on_dev_stack_drift(tmp_path: Path, drift: str) -> None:
     """Missing or changed packages and changed managed settings fail without echoing values."""
     agent, stack_file, rendered = _dev_stack_agent(tmp_path)
@@ -1434,3 +1434,32 @@ def test_managed_settings_path_source_keeps_filters(tmp_path: Path) -> None:
         result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
         assert result.status == "fail"
         assert "pi-preset' differs" in result.reason
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("/abs/bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
+        ("~/bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
+        ("./bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
+        ("bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
+        ("bundle/node_modules/@nredd/pi-todo/", "npm:@nredd/pi-todo"),
+        ("node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
+        ("hop/../bundle/node_modules/@nredd/pi-todo", None),
+        ("../bundle/node_modules/@nredd/pi-todo", None),
+        ("a/./b/node_modules/@nredd/pi-todo", None),
+        ("././bundle/node_modules/@nredd/pi-todo", None),
+        ("bundle//node_modules/@nredd/pi-todo", None),
+        ("//bundle/node_modules/@nredd/pi-todo", None),
+        ("bundle/node_modules/@nredd/..", None),
+        ("bundle/node_modules/@other/pi-todo", None),
+        ("bundle/modules/@nredd/pi-todo", None),
+        ("npm:@nredd/pi-todo@1.0.0", None),
+        ("git:github.com/x/node_modules/@nredd/pi-todo", None),
+        ("@nredd/pi-todo", None),
+        ("", None),
+    ],
+)
+def test_owned_path_identity_spellings(source: str, expected: str | None) -> None:
+    """Equivalent path spellings match; `..`, inner `.`, empty and non-path sources fail closed."""
+    assert owned_path_identity(source) == expected

@@ -14,7 +14,6 @@ References:
 
 from __future__ import annotations
 
-import posixpath
 from typing import TYPE_CHECKING, Any
 
 from pi_release.settings import deep_merge
@@ -28,7 +27,7 @@ if TYPE_CHECKING:
 
 IDENTITY_DISPLAY_LIMIT = 80
 OWNED_SCOPE = "@nredd"
-PATH_PREFIXES = ("/", "~", "./", "../")
+MIN_PATH_PARTS = 3
 
 
 def owned_path_identity(source: str) -> str | None:
@@ -42,13 +41,20 @@ def owned_path_identity(source: str) -> str | None:
         source (str): configured package source string.
 
     Returns:
-        str | None: `npm:@nredd/<name>`, or `None` unless `source` is such a path.
+        str | None: `npm:@nredd/<name>`, or `None` unless `source` is such a path. Absolute, `~`,
+            `./`-prefixed and bare agent-relative spellings are equivalent. Fails closed (`None`) on
+            any `..` or inner `.` component or inner empty component: Pi normalizes those lexically
+            while path validation resolves symlinks, so the two could inspect different bundles.
     """
-    if not source.startswith(PATH_PREFIXES):
+    if ":" in source:
         return None
-    parent, name = posixpath.split(posixpath.normpath(source))
-    grand, scope = posixpath.split(parent)
-    if scope != OWNED_SCOPE or posixpath.basename(grand) != "node_modules" or not name:
+    parts = source.removeprefix("./").split("/")
+    if parts[-1] == "":
+        parts.pop()
+    if len(parts) < MIN_PATH_PARTS or parts[0] in {".", ".."} or any(p in {"", ".", ".."} for p in parts[1:]):
+        return None
+    *_, grand, scope, name = parts
+    if scope != OWNED_SCOPE or grand != "node_modules":
         return None
     return f"npm:{OWNED_SCOPE}/{name}"
 
