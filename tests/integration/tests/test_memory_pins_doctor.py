@@ -143,6 +143,17 @@ def test_agent_dir_joins_lexically(tmp_path: Path, monkeypatch: pytest.MonkeyPat
     assert result(tmp_path, {"PI_CODING_AGENT_DIR": "link/../cfg"}) == "fail"
 
 
+def test_agent_dir_remote_file_url_fails(tmp_path: Path) -> None:
+    """Reject a remote file URL even if its path names a valid local config.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+    """
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://remote{tmp_path}"}) == "fail"
+
+
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
 def test_invalid_utf8_fails(tmp_path: Path, bytes_hex: str) -> None:
     """Invalid UTF-8 is reported as a failed check."""

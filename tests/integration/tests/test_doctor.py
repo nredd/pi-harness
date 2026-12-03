@@ -2333,6 +2333,35 @@ def test_doctor_filesystem_failures_withhold_paths(
         assert f"FAIL  {row}: {reason}" in captured.out.splitlines()
 
 
+@pytest.mark.parametrize("mode", [[], ["--json"]], ids=["text", "json"])
+def test_inaccessible_subagents_produces_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: list[str]
+) -> None:
+    """An inaccessible symlink target produces fixed rows without exposing the path.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        capsys (pytest.CaptureFixture[str]): captured output.
+        mode (list[str]): output format arguments.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root can search mode-zero directories")
+    write_json(tmp_path / "settings.json", {})
+    private = tmp_path / "local-path-canary"
+    private.mkdir()
+    write_json(private / "config.json", {})
+    (tmp_path / "subagents.json").symlink_to(private / "config.json")
+    private.chmod(0)
+    try:
+        assert main(["--agent-dir", str(tmp_path), *mode], {}) == 1
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert "local-path-canary" not in captured.out
+        assert "cannot inspect subagents.json" in captured.out
+    finally:
+        private.chmod(0o700)
+
+
 def test_main_maps_unexpected_exceptions_to_fixed_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

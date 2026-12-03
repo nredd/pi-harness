@@ -927,6 +927,16 @@ def _validate_tiers(
     return has_static
 
 
+def _has_subagents(agent_dir: Path) -> bool:
+    """Inspect the subagents file without exposing filesystem errors in doctor rows."""
+    try:
+        return stat.S_ISREG((agent_dir / "subagents.json").stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise _Finding("cannot inspect subagents.json") from exc
+
+
 def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
     """Read and validate the base and effective subagents configuration.
 
@@ -941,7 +951,7 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
     path = agent_dir / "subagents.json"
-    base = _read_json_object(path, "subagents.json") if path.is_file() else {}
+    base = _read_json_object(path, "subagents.json") if _has_subagents(agent_dir) else {}
     effective = base
     if overlay_path is not None:
         try:
@@ -977,10 +987,9 @@ def check_model_tiers(
             `subagents.json` itself that were validated. Overlay tiers never count, and it is `0`
             when `subagents.json` is missing.
     """
-    subagents_path = agent_dir / "subagents.json"
-    has_subagents = subagents_path.is_file()
     has_overlay = overlay_path is not None
     try:
+        has_subagents = _has_subagents(agent_dir)
         base, effective = _effective_subagents(agent_dir, overlay_path)
         file_tiers = base.get("modelTiers", {})
         tiers = effective.get("modelTiers", {})
@@ -1138,7 +1147,10 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
             configured = str(Path.home()) + configured[1:]
         elif configured.startswith("file://"):
             # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
-            configured = unquote(urlparse(configured).path)
+            parsed_url = urlparse(configured)
+            if parsed_url.netloc not in ("", "localhost") or "%2f" in parsed_url.path.lower():
+                raise _Finding("invalid agent directory file URL")
+            configured = unquote(parsed_url.path)
         # Match Node's lexical path.join rather than resolving `..` through symlinks.
         configured = "/" + configured.lstrip("/") if configured.startswith("/") else configured
         return Path(os.path.normpath(f"{configured}/deferred-tools.json"))
