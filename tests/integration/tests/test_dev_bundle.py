@@ -531,12 +531,18 @@ def rewrite(output: Path, edit: Any) -> None:
         ("corrupt", "digest"),
         ("renamed", "another name"),
         ("version", "another name"),
+        ("packed-array", "not a readable JSON object"),
+        ("packed-recursion", "not a readable JSON object"),
+        ("packed-syntax", "not a readable JSON object"),
+        ("packed-truncated", "not a readable JSON object"),
         ("core-pi", r"core/pi"),
         ("outside-link", "escapes"),
         ("source", "source"),
     ],
 )
-def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
+def test_verify_bundle_fails_closed(
+    toolchain: Toolchain, tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str, match: str
+) -> None:
     """Each consumer-visible invariant has its own refusal."""
     output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
@@ -556,6 +562,29 @@ def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: 
         rewrite(output, lambda raw: raw["packages"][tui].update(raw["packages"][ai]))
     if case == "version":
         rewrite(output, lambda raw: raw["packages"][ai].update(version="2.0.0"))
+    if case.startswith("packed-"):
+        manifest = {
+            "packed-array": b"[]",
+            "packed-recursion": b"[" * 100_000 + b"]" * 100_000,
+            "packed-syntax": b"{",
+            "packed-truncated": json.dumps({"name": ai, "version": "1.0.0"}).encode(),
+        }[case]
+        buffer = io.BytesIO()
+        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+            archive_file(archive, "package/package.json", manifest)
+        contents = buffer.getvalue()[:10] if case == "packed-truncated" else buffer.getvalue()
+        tarball.write_bytes(contents)
+        rewrite(
+            output,
+            lambda raw: raw["packages"][ai].update(
+                sha256=hashlib.sha256(contents).hexdigest(), integrity=sri(contents)
+            ),
+        )
+        caplog.clear()
+        assert main(["verify", str(output)]) == 1
+        assert caplog.messages == [
+            "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+        ]
     if case == "core-pi":
         rewrite(output, lambda raw: raw.update(core_bin="core/pi"))
     if case == "outside-link":
@@ -664,5 +693,5 @@ def test_tarball_identity_requires_a_manifest_file() -> None:
         member = tarfile.TarInfo("package/package.json")
         member.type = tarfile.DIRTYPE
         archive.addfile(member)
-    with pytest.raises(ValueError, match="not a file"):
+    with pytest.raises(ValueError, match="not a readable JSON object"):
         tarball_identity(buffer.getvalue())

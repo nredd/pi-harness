@@ -344,14 +344,18 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
         tuple[object, object]: packed `name` and `version`.
 
     Raises:
-        ValueError: the tarball has no regular `package/package.json`.
+        ValueError: the packed `package.json` is not a readable JSON object.
         tarfile.TarError: the bytes are not a readable archive.
     """
-    with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
-        member = archive.extractfile("package/package.json")
-        if member is None:
-            raise ValueError("Packed `package.json` is not a file")
-        manifest = json.load(member)
+    refusal = "Packed `package.json` is not a readable JSON object"
+    try:
+        with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
+            member = archive.extractfile("package/package.json")
+            manifest = json.load(member) if member is not None else None
+    except (EOFError, RecursionError, ValueError) as exc:
+        raise ValueError(refusal) from exc
+    if not isinstance(manifest, dict):
+        raise ValueError(refusal)
     return manifest.get("name"), manifest.get("version")
 
 
