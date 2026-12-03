@@ -344,7 +344,12 @@ An outstanding attempt waits for its wake; a finished attempt without a reconcil
 back to the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
 without parent permission, and returns only final exact-HEAD reconciled receipts. The parent handles
-safety escalation, ambiguous specs and merge admission.
+safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
+both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
+the parent critic and the parent design critic for design-level work. `evidence.mjs` checks anchor
+path shape, ownership and permissions, not the provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`.
+The parent binds the root at admission by re-verifying from its own native context; shell-capable
+workers already run with the user’s privileges.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
 only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.

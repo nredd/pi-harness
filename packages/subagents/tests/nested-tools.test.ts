@@ -558,6 +558,40 @@ describe("child-safe nested Agent tools", () => {
 		expect(records.get("child-1").outputCleanup).toEqual(expect.any(Function));
 	});
 
+	it("does not consume a terminal child until its result is finalized", async () => {
+		const [, getResult] = tools();
+		let finish!: () => void;
+		const result = new Promise<void>((resolve) => {
+			finish = resolve;
+		});
+		const record = {
+			id: "finishing",
+			status: "completed",
+			result: "partial",
+			parentAgentId: "parent-1",
+			resultFinalizing: true,
+			resultConsumed: false,
+			promise: result,
+		};
+		records.set(record.id, record);
+		const peek = await execute(getResult, { agent_id: record.id });
+		expect(peek.content[0].text).toContain("finalizing its result");
+		expect(record.resultConsumed).toBe(false);
+		const wait = execute(getResult, { agent_id: record.id, wait: true });
+		record.result = "final result";
+		record.resultFinalizing = false;
+		finish();
+		expect((await wait).content[0].text).toContain("final result");
+		expect(record.resultConsumed).toBe(true);
+	});
+
+	it.each(["running", "queued"])("keeps a %s child pending during finalization", async (status) => {
+		const [, getResult] = tools();
+		records.set("pending", { id: "pending", status, parentAgentId: "parent-1", resultFinalizing: true });
+		expect((await execute(getResult, { agent_id: "pending" })).content[0].text).toContain(status);
+		expect(records.get("pending").resultConsumed).not.toBe(true);
+	});
+
 	it("marks a settled child read when get_subagent_result returns it, so no wake repeats it", async () => {
 		records.set("done", { id: "done", status: "completed", result: "r", parentAgentId: "parent-1" });
 		records.set("busy", { id: "busy", status: "running", parentAgentId: "parent-1" });

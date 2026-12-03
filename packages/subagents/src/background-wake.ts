@@ -52,8 +52,8 @@ export function markRead(record: Pick<AgentRecord, "resultConsumed" | "consumedA
 	record.consumedAt = now;
 }
 
-function isPending(record: AgentRecord): boolean {
-	return record.status === "running" || record.status === "queued";
+export function isResultPending(record: AgentRecord): boolean {
+	return record.status === "running" || record.status === "queued" || record.resultFinalizing === true;
 }
 
 /**
@@ -115,13 +115,13 @@ export function createBackgroundWake(
 		async next(signal) {
 			while (signal?.aborted !== true) {
 				const owned = ownedBackgroundChildren(source, parentId);
-				const settled = owned.filter((record) => !isPending(record) && record.resultConsumed !== true);
+				const settled = owned.filter((record) => !isResultPending(record) && record.resultConsumed !== true);
 				if (settled.length > 0) {
 					// The whole result reaches the parent, as `get_subagent_result` would hand it over.
 					for (const record of settled) markRead(record, now());
 					return formatBackgroundWake(settled, options.format);
 				}
-				const pending = owned.filter(isPending);
+				const pending = owned.filter(isResultPending);
 				if (pending.length === 0) return undefined;
 				try {
 					await untilAnySettles(pending, pollMs, signal);

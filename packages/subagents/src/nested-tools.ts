@@ -19,7 +19,7 @@ import {
 	resolveEnabledTypeIn,
 	resolveTypeIn,
 } from "./agent-types.ts";
-import { markRead } from "./background-wake.ts";
+import { isResultPending, markRead } from "./background-wake.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import { errorMessage } from "./error-message.ts";
 import {
@@ -559,14 +559,17 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			// call is aborted) stops only this wait; the nested child keeps running and
 			// stays unconsumed. Queued records have no promise until the manager starts
 			// them, so poll — abortably — until they leave the queue, then await.
-			if (params.wait && (record.status === "queued" || record.status === "running")) {
+			if (params.wait && isResultPending(record)) {
 				while (record.status === "queued") {
 					await abortable(new Promise<void>((resolve) => setTimeout(resolve, 250)), signal);
 				}
 				if (record.promise) await abortable(record.promise, signal);
 			}
 			// Read now: a background child's wake must not hand the same result over again.
-			if (record.status !== "queued" && record.status !== "running") markRead(record);
+			if (record.resultFinalizing && record.status !== "running" && record.status !== "queued") {
+				return textResult(`Agent ${record.id} is finalizing its result.`);
+			}
+			if (!isResultPending(record)) markRead(record);
 			return transcriptResult(formatRecord(record, "fetched"), record.status === "error", record.outputFile);
 		},
 	});

@@ -1313,6 +1313,48 @@ describe("AgentManager — onBeforeWorktreeCleanup", () => {
 		}
 	});
 
+	it("does not publish a nested wake until worktree cleanup adds the saved branch", async () => {
+		const { cleanupWorktree } = await trace();
+		cleanupWorktree.mockResolvedValue({ hasChanges: true, branch: "saved-child" });
+		resolvedRun().mockImplementationOnce(() => new Promise(() => {}));
+		manager = new AgentManager();
+		const parent = manager.spawn(mockPi, mockCtx, "X", "parent", { description: "parent" });
+		const wake = vi.mocked(runAgent).mock.lastCall![3].backgroundWake!;
+		let release!: () => void;
+		const latch = new Promise<void>((done) => {
+			release = done;
+		});
+		let entered!: () => void;
+		const blocked = new Promise<void>((done) => {
+			entered = done;
+		});
+		const child = manager.spawn(mockPi, mockCtx, "X", "child", {
+			description: "child",
+			parentAgentId: parent,
+			depth: 2,
+			isBackground: true,
+			isolation: "worktree",
+			onBeforeWorktreeCleanup: async () => {
+				entered();
+				await latch;
+			},
+		});
+		await blocked;
+		const record = manager.getRecord(child)!;
+		const cancellation = new AbortController();
+		try {
+			expect(record.status).toBe("completed");
+			const firstWake = wake.next(cancellation.signal);
+			cancellation.abort();
+			await expect(firstWake).resolves.toBeUndefined();
+			expect(record.resultConsumed).not.toBe(true);
+		} finally {
+			release();
+			await record.promise;
+		}
+		await expect(wake.next()).resolves.toContain("saved-child");
+	});
+
 	it("cleans up anyway when the hook throws", async () => {
 		const { order } = await trace();
 		resolvedRun();

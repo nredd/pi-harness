@@ -1707,6 +1707,7 @@ async function runClaimedAgent(
 		) {
 			structuredRetried = true;
 			await session.prompt(structuredRetryPrompt(structuredCapture));
+			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 		}
 	} finally {
 		run.unsubscribe();

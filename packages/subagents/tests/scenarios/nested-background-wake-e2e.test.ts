@@ -23,8 +23,10 @@ import {
 	agentCall,
 	conversationText,
 	type FauxReply,
+	messageText,
 	type PrintModeRun,
 	runPrintMode,
+	fauxToolResults as toolResults,
 } from "../fixtures/print-mode-runner.ts";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -35,21 +37,7 @@ const REVIEW_PROMPT = "Review the exact HEAD.";
 
 function firstUserText(context: Context): string {
 	const first = context.messages.find((m) => m.role === "user");
-	const content = first?.content;
-	if (typeof content === "string") return content;
-	return ((content ?? []) as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
-}
-
-function messageText(message: Context["messages"][number]): string {
-	const content = (message as { content?: unknown }).content;
-	if (typeof content === "string") return content;
-	return ((content ?? []) as Array<{ text?: string }>).map((b) => b.text ?? "").join("");
-}
-
-function toolResults(context: Context, name: string): string[] {
-	return context.messages
-		.filter((m) => m.role === "toolResult" && (m as { toolName?: string }).toolName === name)
-		.map(messageText);
+	return first ? messageText(first) : "";
 }
 
 /** The user-role wake messages a session received, newest last. */

@@ -255,6 +255,8 @@ export interface AgentRecord {
 	joinMode?: JoinMode;
 	/** Set when result was already consumed via get_subagent_result — suppresses completion notification. */
 	resultConsumed?: boolean;
+	/** The runner still owns the result, even if a stop or terminal status is visible. */
+	resultFinalizing?: boolean;
 	/**
 	 * Set when the completion notice was sent to the parent, whole or clipped, failures
 	 * included. Unlike `resultConsumed` it does not mean FleetView acknowledged it; the

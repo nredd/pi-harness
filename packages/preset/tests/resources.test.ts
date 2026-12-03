@@ -765,11 +765,11 @@ const REVIEW_STATES = [
 ];
 /** The review slots and when each is required (#1560). */
 const REVIEW_SLOTS = [
-	["Standards", "axis", "always"],
-	["Spec", "axis", "always"],
-	["Parent critic", "critic", "always"],
-	["Parent design critic", "critic", "design-level work"],
-	["Worker critic", "critic", "never"],
+	["Standards", "axis", "always", "always"],
+	["Spec", "axis", "always", "always"],
+	["Parent critic", "critic", "never", "always"],
+	["Parent design critic", "critic", "never", "design-level work"],
+	["Worker critic", "critic", "worker can spawn critic", "never"],
 ];
 const FACTS = [
 	"axis",
@@ -931,15 +931,18 @@ interface SlotCase {
 	facts: Facts;
 }
 
-const slotRequired = (rule: string, design: boolean): boolean =>
-	rule === "always" || (rule === "design-level work" && design);
+const slotRequired = (rule: string, design: boolean, canSpawn: boolean): boolean =>
+	rule === "always" || (rule === "design-level work" && design) || (rule === "worker can spawn critic" && canSpawn);
 
 /**
  * Every reachable slot tuple of a round. Axes share one bundle and couple through the paired
  * retry, so both axes are enumerated jointly; a critic row depends only on its own attempt and
  * the round facts (`axes-ok`, design-level work, mode), so the cross product factorizes there.
  */
-const reachableCases = (slots: string[][]): SlotCase[] => {
+const reachableCases = (slots: string[][]): SlotCase[] =>
+	[2, 3].flatMap((column) => BOOLS.flatMap((canSpawn) => roundCases(slots, column, canSpawn)));
+
+const roundCases = (slots: string[][], column: number, canSpawn: boolean): SlotCase[] => {
 	const cases: SlotCase[] = [];
 	const axes = slots.filter(([, kind]) => kind === "axis");
 	const critics = slots.filter(([, kind]) => kind === "critic");
@@ -965,19 +968,27 @@ const reachableCases = (slots: string[][]): SlotCase[] => {
 					if (first.reconciled && rejectedReport(second) && !first.invalidated) continue;
 					if (second.reconciled && rejectedReport(first) && !second.invalidated) continue;
 					[first, second].forEach((attempt, i) => {
-						const [slot = "", kind = "", rule = ""] = axes[i] ?? [];
-						const facts = factsOf(kind, slotRequired(rule, design), first.bundleOk, attempt);
+						const row = axes[i] ?? [];
+						const [slot = "", kind = ""] = row;
+						const facts = factsOf(kind, slotRequired(row[column] ?? "", design, canSpawn), first.bundleOk, attempt);
 						cases.push({ slot, design, mode, attempt, facts });
 					});
 				}
 			}
-			for (const [slot = "", kind = "", rule = ""] of critics) {
+			for (const row of critics) {
+				const [slot = "", kind = ""] = row;
 				for (const axesOk of BOOLS) {
 					for (const attempt of ATTEMPTS) {
-						if (slot === "Parent design critic" && !design && attempt.dispatched) continue;
+						if (
+							attempt.dispatched &&
+							((slot.startsWith("Parent") && column === 2) ||
+								(slot === "Parent design critic" && !design) ||
+								(slot === "Worker critic" && !canSpawn))
+						)
+							continue;
 						// Unlike an axis, only a failed bundle can invalidate a critic receipt.
 						if (attempt.reconciled && attempt.invalidated === attempt.bundleOk) continue;
-						const facts = factsOf(kind, slotRequired(rule, design), axesOk, attempt);
+						const facts = factsOf(kind, slotRequired(row[column] ?? "", design, canSpawn), axesOk, attempt);
 						cases.push({ slot, design, mode, attempt, facts });
 					}
 				}
@@ -1159,11 +1170,7 @@ test("the step 8 status vocabulary is exactly the table's statuses", () => {
 	const handback = section(ship, "7. Review round -- exact final HEAD");
 	assert.ok(
 		BARE_SLOT_STATUS.test(
-			mutate(
-				handback,
-				"its required parent critic slots stay",
-				"it returns `Parent critic: PENDING`; its required parent critic slots stay",
-			),
+			mutate(handback, "parent critic slots stay", "it returns `Parent critic: PENDING`; parent critic slots stay"),
 		),
 	);
 });
@@ -1282,64 +1289,41 @@ test("a worker critic never masks a parent critic slot; negative controls", () =
 	]);
 });
 
-/** Parse the gate policy once, then evaluate it for each tuple of slot rows. */
-const gateEvaluator = (prose: string, slots: string[][]) => {
-	const patchRule = sentences(prose).find((s) => s.startsWith("Patch: every required slot must be in")) ?? "";
-	const acceptedRows = new Set([...patchRule.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1]));
-	const correctiveAdmits = !prose.includes("Admission: a `corrective` round never admits.");
-	return (rows: Map<string, string>, design: boolean, mode: string): { patch: boolean; admit: boolean } => {
-		const patch = slots.every(
-			([slot = "", , rule = ""]) => !slotRequired(rule, design) || acceptedRows.has(rows.get(slot) ?? ""),
-		);
-		return { patch, admit: patch && (mode === "whole" || correctiveAdmits) };
-	};
-};
-
-test("required slots gate patch and admission; optional slots never block; negative controls", () => {
+test("worker patch and parent admission require different complete slot sets", () => {
 	const { prose, slots, rows } = REVIEW_TABLE;
-	assert.ok(prose.includes("A slot that is not required never blocks patch or admission"));
-	assert.ok(prose.includes("Admission needs every required slot in an accepted row of a `whole` round"));
-	assert.ok(prose.includes("a `corrective` round can authorize only a corrective batch"));
-	const accepted = rows.filter((row) => row.status.startsWith("`ACCEPTED")).map((row) => row.name);
-	const reachable = new Map<string, Set<string>>();
-	for (const tuple of reachableCases(slots)) {
-		const key = `${tuple.slot}/${tuple.design}`;
-		const set = reachable.get(key) ?? new Set<string>();
-		for (const name of rowFor(REVIEW_TABLE, tuple.facts)) set.add(name);
-		reachable.set(key, set);
-	}
-	const violations = (text: string): string[] => {
-		const gateOutcome = gateEvaluator(text, slots);
-		const found = new Set<string>();
-		for (const design of BOOLS) {
-			const choices = slots.map(([slot = ""]) => [...(reachable.get(`${slot}/${design}`) ?? [])]);
-			const walk = (i: number, chosen: Map<string, string>): void => {
-				if (i === slots.length) {
-					const required = slots.every(
-						([slot = "", , rule = ""]) => !slotRequired(rule, design) || accepted.includes(chosen.get(slot) ?? ""),
-					);
-					for (const mode of ["whole", "corrective"]) {
-						const { patch, admit } = gateOutcome(chosen, design, mode);
-						if (patch !== required) found.add("patch needs exactly the required accepted slots");
-						if (admit !== (required && mode === "whole")) found.add("only whole rounds admit");
-					}
-					return;
-				}
-				for (const row of choices[i] ?? []) walk(i + 1, new Map([...chosen, [slots[i]?.[0] ?? "", row]]));
-			};
-			walk(0, new Map());
-		}
-		return [...found];
-	};
-	assert.deepEqual(violations(prose), []);
-	assert.deepEqual(violations(mutate(prose, "a `corrective` round never admits", "a `corrective` round admits")), [
-		"only whole rounds admit",
-	]);
-	assert.deepEqual(
-		violations(mutate(prose, "in **Retry succeeded** or **Accepted** before", "in **Accepted** before")),
-		["patch needs exactly the required accepted slots", "only whole rounds admit"],
+	const patch = sentences(prose).find((line) => line.startsWith("Patch: in `WORKER-CORRECTION`")) ?? "";
+	assert.ok(
+		prose.includes("Admission needs every required slot in an accepted row of a `whole` `PARENT-ADMISSION` round"),
 	);
-	assert.ok(section(readText("skills/ship-issue/SKILL.md"), "8. Open the PR").includes("`Round: <mode>"));
+	assert.ok(prose.includes("a `corrective` round never admits"));
+	assert.ok(
+		patch.includes("a `corrective` round can authorize only a corrective batch") ||
+			prose.includes("a `corrective` round can authorize only a corrective batch"),
+	);
+	const patchRows = new Set([...patch.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1]));
+	const accepted = new Set(rows.filter((row) => row.status.startsWith("`ACCEPTED")).map((row) => row.name));
+	assert.deepEqual(patchRows, accepted);
+	const passes = (column: number, ready: string[], design = false, canSpawn = true) =>
+		slots.every((slot) => !slotRequired(slot[column] ?? "", design, canSpawn) || ready.includes(slot[0] ?? ""));
+	const axes = ["Standards", "Spec"];
+	const trio = [...axes, "Worker critic"];
+	const parent = [...axes, "Parent critic"];
+	assert.ok(passes(2, trio));
+	assert.ok(!passes(2, parent));
+	assert.ok(!passes(2, ["Standards", "Worker critic"]));
+	assert.ok(passes(2, axes, true, false));
+	assert.ok(!passes(3, trio));
+	assert.ok(passes(3, parent));
+	assert.ok(!passes(3, parent, true));
+	assert.ok(passes(3, [...parent, "Parent design critic"], true));
+	const requiredFor = (column: number, design: boolean, canSpawn: boolean) =>
+		slots.filter((slot) => slotRequired(slot[column] ?? "", design, canSpawn)).map((slot) => slot[0]);
+	for (const design of BOOLS) {
+		for (const canSpawn of BOOLS) {
+			assert.deepEqual(requiredFor(2, design, canSpawn), canSpawn ? trio : axes);
+			assert.deepEqual(requiredFor(3, design, canSpawn), design ? [...parent, "Parent design critic"] : parent);
+		}
+	}
 });
 
 test("architect accepts both grill entry routes", () => {
@@ -1915,7 +1899,7 @@ const missingCallerClauses = (ship: string, review: string): string[] =>
 	missing({
 		"critic gated on allowed subagents": ship.includes("only when your actual allowed-subagent list permits it"),
 		"restricted worker uses table status":
-			ship.includes("its required parent critic slots stay in the table's **Not dispatched** row") &&
+			ship.includes("parent critic slots stay in the table's **Not required** row") &&
 			ship.includes("hand back the step 8 review-status lines"),
 		"parent critic before merge": /The parent must run its independent\s+final-HEAD critic BEFORE merge admission/.test(
 			ship,
@@ -1949,10 +1933,9 @@ test("composed callers preserve restricted workers and verified no-spec dual axe
 		missingCallerClauses(mutate(ship, "only when your actual allowed-subagent list permits it", "always"), review),
 		["critic gated on allowed subagents"],
 	);
-	assert.deepEqual(
-		missingCallerClauses(mutate(ship, "stay in the table's **Not dispatched** row", "are done"), review),
-		["restricted worker uses table status"],
-	);
+	assert.deepEqual(missingCallerClauses(mutate(ship, "stay in the table's **Not required** row", "are done"), review), [
+		"restricted worker uses table status",
+	]);
 	assert.deepEqual(
 		missingCallerClauses(ship, mutate(review, "Always invoke the Spec sub-agent.", "skip the Spec sub-agent")),
 		["spec axis always invoked"],

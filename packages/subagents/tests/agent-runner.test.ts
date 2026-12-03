@@ -1782,6 +1782,26 @@ describe("agent-runner master tool allowlist", () => {
 			expect(result.failure).toBeUndefined();
 		});
 
+		it("drains a child wake launched by the structured retry", async () => {
+			vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+			vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
+			withExtensions({ "/ext/ok.ts": ["ok_ext"] });
+			const { session } = createSession("prose");
+			createAgentSession.mockResolvedValue({ session });
+			const next = vi
+				.fn()
+				.mockResolvedValueOnce(undefined)
+				.mockResolvedValueOnce("retry child result")
+				.mockResolvedValue(undefined);
+			await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED, backgroundWake: { next } });
+			expect(session.prompt.mock.calls.map(([prompt]) => prompt)).toEqual([
+				"go",
+				expect.stringContaining("Call StructuredOutput now"),
+				"retry child result",
+			]);
+		});
+
 		it("carries the validation error into the retry prompt", async () => {
 			vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
 			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));

@@ -69,6 +69,8 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and a native root-session anchor. Delegated sessions take the `tasks/` anchor and root ID from the `Review context:` line of their system prompt and export the ID as `PI_REVIEW_ROOT_SESSION_ID`. Root callers may still use a native Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`). The default remains v3; v4 requires `--version 4` until the default flips in a follow-up:
 
+`evidence.mjs` checks anchor path shape, ownership and permissions, not the root provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`. A shell-capable worker already runs with the user’s privileges. For admission, the parent re-verifies against its own native root context; the worker’s claim alone does not bind the root.
+
 Never infer bundle or transcript paths, accept transcript paths from agent-written prose, search for an arbitrary `.output`, create a substitute directory, or rely on live working-tree files. A fresh root session with no Agent handback yet runs one bounded read-only Scout first to obtain the anchor. Copy relevant source at the pinned commits, including surrounding code needed to interpret changes, and the exact spec and standards with provenance and line numbers into the bundle, not merely links. Never pass a truncated tool result as evidence. Binary/submodule/unsupported changes require explicit additional evidence.
 
 - **Prepare:** `node <skill-dir>/evidence.mjs prepare --version 4 [--context-lines N] [--max-pages N] [--snapshot [AXIS[,AXIS]:|optional:]repo/path ...] [--pr | --corrective <prior-head>] <repo> <base> <anchor> [[AXIS[,AXIS]:|optional:]LABEL=/abs/path ...]`. Pass `--pr` for whole-PR reviews (required to enforce ancestry) and `--corrective <prior-head>` for corrective reviews; omit `--pr` only for non-PR three-dot reviews. Bundle the relevant standards and spec, and copy relevant surrounding source when needed, never only as `optional:`. Standards and Spec receive the normal diff; the critic receives the wider context diff (default 40 lines). All receive commits and the path inventory. Snapshots are explicit. Labels `diff`, `commits`, `head-file`, `context` and `inventory` are reserved. The default cap is 48 required pages per axis, at most 96; split oversized changes by path group, not corrective rounds. Retain the printed `directory`, `manifest`, `sha256`, `cleanupReceipt`, `mode`, `base`, `reviewBase`, and `head`, and verify they match step 1 before dispatch.
@@ -99,15 +101,17 @@ If an axis report fails validation or `evidence.mjs reconcile` (including a bare
 
 **Review-state table.** This table is the single source of truth for review status. Each review slot of the selected round sits in exactly one row: the row whose condition holds. Callers report that row's status cell verbatim with its report cell, and take its next action. `HEAD` moving invalidates the round instead: select a new round and evaluate every slot afresh.
 
-| Slot | Kind | Required |
-| --- | --- | --- |
-| Standards | axis | always |
-| Spec | axis | always |
-| Parent critic | critic | always |
-| Parent design critic | critic | design-level work |
-| Worker critic | critic | never |
+Select one role for the round: `WORKER-CORRECTION` or `PARENT-ADMISSION`. This role is independent of the evidence mode (`whole` or `corrective`).
 
-For design-level work the parent runs the second critic via `@frontier` in the `Parent design critic` slot. Otherwise that slot is absent and is never dispatched. Each optional worker critic has its own `Worker critic` slot; a retry replaces an attempt in that slot, not the slot itself. Facts, per slot and attempt:
+| Slot | Kind | WORKER-CORRECTION | PARENT-ADMISSION |
+| --- | --- | --- | --- |
+| Standards | axis | always | always |
+| Spec | axis | always | always |
+| Parent critic | critic | never | always |
+| Parent design critic | critic | never | design-level work |
+| Worker critic | critic | worker can spawn critic | never |
+
+In `PARENT-ADMISSION`, for design-level work the parent runs the second critic via `@frontier` in the `Parent design critic` slot. Otherwise that slot is absent and is never dispatched. The `Worker critic` slot is required for `WORKER-CORRECTION` when available; temporary quota parking does not make it optional. A retry replaces an attempt in its slot, not the slot itself. Facts, per slot and attempt:
 
 - `axis`, `critic`: the slot's kind; `required`: the slot's required cell holds for this round
 - `dispatched`: the current attempt was dispatched; `awaiting`: it is queued or running and no final report has arrived; `handle`: it has an identifiable, reconcilable transcript handle; `reported`: the final response arrived, even if it lacks a valid report. A background attempt can be `awaiting` before its wake delivers a handle. An attempt with a handle is either `awaiting` or `reported`; a terminal error with a handle is a final response to validate.
@@ -130,9 +134,9 @@ For design-level work the parent runs the second critic via `@frontier` in the `
 
 - Paired retry: an axis rejection schedules a fresh attempt for both axes. On a critic rejection, re-verify the axes bundle and `HEAD` independently of their reports: if `HEAD` moved start a new round; if the axes bundle still verifies take the **Critic-only failure** row; otherwise schedule fresh attempts for both axes and this critic. Only otherwise valid axis receipts move to **Invalidated**; every other axis keeps its own row until redispatch. Superseded attempts cannot supply replacement receipts. Rebuild any failed bundle before redispatch. A receipt relying on a bundle that no longer verifies is itself invalidated; another critic's rejected report alone never invalidates a critic receipt.
 - Independence: classify each slot separately; never infer one slot's status from another's. Dispatch, reconcile and report each applicable critic regardless of axis status.
-- Patch: every required slot must be in **Retry succeeded** or **Accepted** before adjudication can authorize a fix; a `corrective` round can authorize only a corrective batch. A slot that is not required never blocks patch or admission, but an accepted optional receipt's findings still enter adjudication.
-- Admission: a `corrective` round never admits. Admission needs every required slot in an accepted row of a `whole` round from the original base to the final `HEAD`.
-- Worker and parent critics are separate slots. A worker critic never fills a parent critic slot; only the parent's own critic in an accepted row does.
+- Patch: in `WORKER-CORRECTION`, every required slot must be in **Retry succeeded** or **Accepted** before adjudication can authorize a fix; a `corrective` round can authorize only a corrective batch. A slot that is not required never blocks patch or admission, but an accepted optional receipt's findings still enter adjudication.
+- Admission: a `corrective` round never admits. Admission needs every required slot in an accepted row of a `whole` `PARENT-ADMISSION` round from the original base to the final `HEAD`.
+- Worker and parent critics are separate slots. A worker critic never fills a parent critic slot; only the parent's own critic in an accepted row does. A parent reviewing its own fixes uses the admission slot set for adjudication, but a `corrective` review of those fixes still cannot admit.
 
 ### 6. Aggregate
 

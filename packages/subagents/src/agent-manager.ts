@@ -1400,6 +1400,7 @@ export class AgentManager {
 		const detach = () => this.detachParentAbort(record);
 
 		record.ranThisRun = record.status === "running";
+		record.resultFinalizing = true;
 		const promise = runAgent(ctx, type, prompt, {
 			pi,
 			homeDir: options.homeDir ?? this.homeDir,
@@ -1634,6 +1635,7 @@ export class AgentManager {
 	 */
 	private settleRun(record: AgentRecord, guardCallback: boolean): void {
 		syncDeferredTodos(record);
+		record.resultFinalizing = false;
 		if (!record.isBackground) markConsumed(record, this.clock.now());
 		// Nobody waits on a settled run; a later foreground resume must not look
 		// like a spawn `sendToBackground` could hand off.
@@ -1831,7 +1833,7 @@ export class AgentManager {
 		// possible inline. Checked before anything below mutates the record, and
 		// both paths flip the status synchronously, so a second call made in the
 		// same tick is refused too. The caller decides whether to wait or steer.
-		if (record.status === "running" || record.status === "queued") return undefined;
+		if (record.status === "running" || record.status === "queued" || record.resultFinalizing) return undefined;
 		// Decided per run: a resume after the parent left Plan gets its full surface back.
 		// `spawn` sets `planQuery` on every record this manager holds.
 		this.decidePlanGate(record, record.planQuery!);
@@ -1965,6 +1967,7 @@ export class AgentManager {
 			}
 		}
 
+		record.resultFinalizing = true;
 		try {
 			// Positive evidence for the reap notice: only a live signal means the prompt runs.
 			record.ranThisRun = record.status === "running";
@@ -2002,6 +2005,7 @@ export class AgentManager {
 		}
 		syncDeferredTodos(record);
 		this.detachParentAbort(record);
+		record.resultFinalizing = false;
 		// The caller gets the settled record inline, whatever the outcome.
 		markConsumed(record, this.clock.now());
 
@@ -2100,6 +2104,7 @@ export class AgentManager {
 
 		const settle = () => {
 			syncDeferredTodos(record);
+			record.resultFinalizing = false;
 			detachParentSignal?.();
 			detachParentSignal = undefined;
 			// Final flush of streaming output file
@@ -2124,6 +2129,7 @@ export class AgentManager {
 		};
 
 		record.ranThisRun = true;
+		record.resultFinalizing = true;
 		const promise = resumeAgent(record.session, prompt, {
 			type: record.type,
 			maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
@@ -2573,37 +2579,18 @@ export class AgentManager {
 		return { notifying, silent: pending.length - notifying };
 	}
 
-	/**
-	 * Abort everything that cannot outlive its session and let the rest finish.
-	 * Survivors are running top-level background agents and their nested children:
-	 * they own their own session and report through a notification. Queued agents
-	 * would start later against a stale context, foreground agents belong to a
-	 * tool call that is being torn down, and workflow children die with their
-	 * workflow, so all of those are aborted. A QUEUED nested child is kept: its
-	 * parent is a survivor waiting on it (the process budget can queue one), and
-	 * if the parent is stopped instead, its settle aborts the child.
-	 *
-	 * @returns how many agents keep running.
-	 */
+	/** Keep only running background roots and descendants of surviving owners. */
 	detach(): number {
-		const keepQueued = ({ record }: QueueEntry): boolean =>
-			record.parentAgentId !== undefined && record.workflowId === undefined;
-		const dropped = this.queue.filter((entry) => !keepQueued(entry)).map(({ record }) => record);
-		this.dequeue((entry) => !keepQueued(entry));
-		for (const record of dropped) this.stopQueued(record);
-		let survivors = 0;
-		for (const record of this.agents.values()) {
-			if (record.status !== "running") continue;
-			const outlives = record.workflowId === undefined && (!!record.isBackground || record.parentAgentId !== undefined);
-			if (outlives) {
-				survivors++;
-				continue;
-			}
-			record.abortController?.abort();
-			record.status = "stopped";
-			record.completedAt = this.clock.now();
-		}
-		return survivors;
+		const survives = (record: AgentRecord): boolean => {
+			if (record.workflowId !== undefined) return false;
+			if (record.parentAgentId === undefined) return record.status === "running" && record.isBackground === true;
+			const owner = this.agents.get(record.parentAgentId);
+			return owner?.status === "running" && survives(owner);
+		};
+		const live = [...this.agents.values()].filter((r) => r.status === "running" || r.status === "queued");
+		const survivors = new Set(live.filter(survives));
+		for (const record of live) if (!survivors.has(record)) this.abort(record.id);
+		return live.filter((r) => survivors.has(r) && r.status === "running").length;
 	}
 
 	/** Abort all running and queued agents immediately. */
