@@ -47,8 +47,10 @@ Run each tool from the bundle's own `release/` copy (#1583):
 ```sh
 uv run --locked --project <bundle>/release pi-stack show --stack <bundle>/release/stacks/personal.json
 uv run --locked --project <bundle>/release pi-stack-install --packages-only --dev-bundle <bundle>
-uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays optional
+uv run --locked --project <bundle>/release pi-doctor --dev-bundle
 ```
+
+Callers must pass `--dev-bundle` in dev mode; dotfiles integration is tracked in nredd/dotfiles#271.
 
 - `pi-stack show --stack FILE` prints the pinned `show` JSON shape plus `"mode": "dev"`.
   `source_sha` is `null` (read the built commit from the bundle manifest `source.sha`),
@@ -144,11 +146,20 @@ world-readable files fail closed.
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE] [--dev-bundle] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
-  treated as owned and must be an exact semver npm pin (no range, tag or wildcard), otherwise
-  `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
+  treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
+  and no `--pin`, local bundle paths are also allowed: the package must remain within the bundle, have
+  a valid manifest record and matching lockfile version, and match the name and version inside its
+  SHA-512-checked bundle tarball. Package JSON must be UTF-8 and rejects nonstandard constants and
+  duplicate keys. Invalid archives and metadata produce an `owned-integrity` failure without suppressing
+  other rows. The doctor checks member extents, the gzip trailer and tar terminator, and caps compressed input at
+  64 MiB, decoded input at 256 MiB, and archive members at 100,000. Dev paths are unattested and
+  return `warn`, not verified integrity;
+  exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
+  always rejects local owned paths.
+  Invalid sources `fail`, with or without `--strict` and even without `--pin`; only the snapshot-evidence and
   installed-integrity comparison needs `--pin`; a missing `packages` key counts as no packages),
   `@nredd/pi-subscription-router` startup ordering and profile config,
   `@nredd/pi-subagents` model-tier bindings, and `tier-runtime`: when effective `agentModels`

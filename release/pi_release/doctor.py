@@ -14,17 +14,24 @@ References:
 from __future__ import annotations
 
 import argparse
+import gzip
+import io
 import json
 import os
 import re
 import stat
 import sys
+import tarfile
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
+from pi_release.dev_bundle import PackedPackage, relative_entry
+from pi_release.runtime_lock import sri
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
     NPM_SCHEME,
@@ -39,7 +46,7 @@ from pi_release.stack_cli import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterator, Mapping, Sequence
 
     from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
 
@@ -87,6 +94,9 @@ ENTERPRISE_MANIFEST = "enterprise-manifest"
 # pi-memory 0.4.2 in release/stacks/personal.json.
 MEMORY_TOOLS = frozenset({"memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"})
 MANIFEST_MAX_BYTES = 1024 * 1024
+DEV_ARCHIVE_COMPRESSED_LIMIT = 64 * 1024 * 1024
+DEV_ARCHIVE_DECODED_LIMIT = 256 * 1024 * 1024
+DEV_ARCHIVE_MEMBER_LIMIT = 100_000
 PACKAGE_SOURCE_SCHEME = re.compile(
     r"^(?:[A-Za-z][A-Za-z0-9+.-]*://|(?:npm|git|github|https|http|ssh|git\+[A-Za-z0-9+.-]+):)",
     re.IGNORECASE,
@@ -154,24 +164,318 @@ def _label(name: str) -> str:
     return ascii(name[:IDENTITY_DISPLAY_LIMIT])
 
 
-def _router_installed(agent_dir: Path, settings: Mapping[str, Any]) -> bool:
+def _bundle_path(root: Path, path: Path) -> Path:
+    """Resolve a bundle member and reject escapes.
+
+    Parameters:
+        root (Path): bundle root.
+        path (Path): member path.
+    Returns:
+        Path: resolved contained member.
+    Raises:
+        _Finding: the root or member is unavailable or escapes the root.
+    """
+    try:
+        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        resolved = path.resolve(strict=True)
+        _require(resolved.is_relative_to(root.resolve(strict=True)), "dev bundle path escapes root")
+        return resolved
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise _Finding("dev bundle path unavailable") from exc
+
+
+@contextmanager
+def _bundle_root(root: Path) -> Iterator[int]:
+    """Hold a real bundle directory open while its members are inspected.
+
+    Parameters:
+        root (Path): bundle root.
+    Returns:
+        Iterator[int]: held directory descriptor.
+    Raises:
+        _Finding: the root cannot be opened.
+    """
+    try:
+        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise _Finding("dev bundle root unavailable") from exc
+    try:
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None) -> bytes:
+    """Read a regular bundle member using no-follow directory descriptors.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): member path.
+        limit (int | None): optional maximum byte count.
+    Returns:
+        bytes: member contents.
+    Raises:
+        _Finding: the member is invalid, unavailable, or exceeds the limit.
+    """
+    _bundle_path(root, path)
+    try:
+        parts = path.relative_to(root).parts
+        _require(bool(parts) and all(part not in {"", ".", ".."} for part in parts), "invalid bundle path")
+        fd = os.dup(root_fd)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                os.close(fd)
+                fd = child
+            child = os.open(parts[-1], os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                _require(stat.S_ISREG(os.fstat(child).st_mode), "dev bundle member is not regular")
+                with os.fdopen(child, "rb", closefd=False) as stream:
+                    data = stream.read() if limit is None else stream.read(limit + 1)
+                _require(limit is None or len(data) <= limit, "dev bundle member too large")
+                return data
+            finally:
+                os.close(child)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError) as exc:
+        raise _Finding("dev bundle member unavailable") from exc
+
+
+@dataclass(frozen=True)
+class _DevPackage:
+    """An unattested bundle package whose archive identity was checked."""
+
+    name: str
+    version: str
+
+
+@dataclass(frozen=True)
+class _DevFailure:
+    """A cached failure reason without an exception traceback."""
+
+    reason: str
+
+
+_DEV_PACKAGE_CACHE: ContextVar[dict[tuple[Path, str], _DevPackage | _DevFailure | None] | None] = ContextVar(
+    "dev_package_cache", default=None
+)
+
+
+def _dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
+    """Reuse a package validation only within the current doctor run.
+
+    Parameters:
+        agent_dir (Path): agent directory for relative paths.
+        source (str): configured package source.
+    Returns:
+        _DevPackage | None: validated package, or None for a non-bundle source.
+    Raises:
+        _Finding: bundle validation fails.
+    """
+    cache = _DEV_PACKAGE_CACHE.get()
+    key = (agent_dir, source)
+    if cache is None:
+        return _load_dev_package(agent_dir, source)
+    if key not in cache:
+        try:
+            cache[key] = _load_dev_package(agent_dir, source)
+        except _Finding as exc:
+            cache[key] = _DevFailure(str(exc))
+    result = cache[key]
+    if isinstance(result, _DevFailure):
+        raise _Finding(result.reason)
+    return result
+
+
+def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
+    """Validate an unattested bundle package path against its manifest and lockfile.
+
+    Parameters:
+        agent_dir (Path): agent directory for relative paths.
+        source (str): configured package source.
+    Returns:
+        _DevPackage | None: validated package, or None for a non-bundle source.
+    Raises:
+        _Finding: bundle validation fails.
+    """
+    if PACKAGE_SOURCE_SCHEME.match(source):
+        return None
+    try:
+        path = Path(source).expanduser()
+    except (RuntimeError, ValueError, OSError) as exc:
+        raise _Finding("dev package path unavailable") from exc
+    if not path.is_absolute():
+        path = agent_dir / path
+    path = path.absolute()
+    if path.parent.name != "@nredd" or path.parent.parent.name != "node_modules":
+        return None
+    name = f"@nredd/{path.name}"
+    root = path.parent.parent.parent
+    try:
+        _bundle_path(root, path)
+        with _bundle_root(root) as root_fd:
+            return _inspect_dev_package(root, root_fd, path, name)
+    except _Finding:
+        raise
+    except Exception as exc:
+        raise _Finding(f"dev bundle invalid for {_label(name)}") from exc
+
+
+def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Reject duplicate object keys while decoding package JSON.
+
+    Parameters:
+        pairs (list[tuple[str, Any]]): object members in input order.
+    Returns:
+        dict[str, Any]: decoded object.
+    Raises:
+        ValueError: an object key is repeated.
+    """
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _bundle_json(root: Path, root_fd: int, path: Path) -> dict[str, Any]:
+    """Read a bounded JSON object from an already held bundle directory.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): member path.
+    Returns:
+        dict[str, Any]: decoded object.
+    Raises:
+        _Finding: the member or its JSON is invalid.
+    """
+    try:
+        value = json.loads(
+            _bundle_read(root, root_fd, path, MANIFEST_MAX_BYTES).decode("utf-8"),
+            parse_constant=_reject_json_constant,
+            object_pairs_hook=_unique_json_pairs,
+        )
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        raise _Finding("dev bundle JSON invalid") from exc
+    _require(isinstance(value, dict), "dev bundle JSON invalid")
+    return value
+
+
+def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _DevPackage:
+    """Validate a selected package using its held bundle directory.
+
+    Parameters:
+        root (Path): bundle root.
+        root_fd (int): held bundle directory descriptor.
+        path (Path): selected package directory.
+        name (str): expected package name.
+    Returns:
+        _DevPackage: validated unattested package identity.
+    Raises:
+        _Finding: package, lock, or archive validation fails.
+    """
+    package = _bundle_json(root, root_fd, path / "package.json")
+    bundle = _bundle_json(root, root_fd, root / "manifest.json")
+    lock = _bundle_json(root, root_fd, root / "package-lock.json")
+    entries = lock.get("packages")
+    packages = bundle.get("packages")
+    version = package.get("version")
+    _require(package.get("name") == name, f"dev package name differs for {_label(name)}")
+    if not isinstance(version, str) or EXACT_VERSION.fullmatch(version) is None:
+        raise _Finding(f"dev package version invalid for {_label(name)}")
+    if not isinstance(packages, dict) or name not in packages:
+        raise _Finding(f"dev bundle missing {_label(name)}")
+    installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
+    _require(
+        isinstance(installed, dict) and installed.get("version") == version,
+        f"dev package version differs for {_label(name)}",
+    )
+    try:
+        record = PackedPackage.model_validate(packages[name])
+        content = _bundle_read(
+            root, root_fd, root / relative_entry(record.tarball), DEV_ARCHIVE_COMPRESSED_LIMIT
+        )
+        _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
+        with gzip.GzipFile(fileobj=io.BytesIO(content)) as compressed:
+            decoded = compressed.read(DEV_ARCHIVE_DECODED_LIMIT + 1)
+        _require(len(decoded) <= DEV_ARCHIVE_DECODED_LIMIT, "dev archive decoded size exceeded")
+        with tarfile.open(fileobj=io.BytesIO(decoded), mode="r:") as archive:
+            members = []
+            for count, member in enumerate(archive, start=1):
+                _require(count <= DEV_ARCHIVE_MEMBER_LIMIT, "dev archive member count exceeded")
+                _require(member.isfile() or member.size == 0, "dev archive non-file member has data")
+                padded_size = ((member.size + 511) // 512) * 512
+                _require(
+                    0 <= member.offset_data <= len(decoded)
+                    and 0 <= member.size <= padded_size <= len(decoded) - member.offset_data,
+                    "dev archive member exceeds decoded input",
+                )
+                if member.name == "package/package.json":
+                    members.append(member)
+            _require(
+                decoded[archive.offset : archive.offset + 1024] == bytes(1024),
+                "dev archive terminator invalid",
+            )
+            _require(
+                len(members) == 1 and members[0].isfile() and members[0].size <= MANIFEST_MAX_BYTES,
+                "dev archive package manifest invalid",
+            )
+            stream = archive.extractfile(members[0])
+            if stream is None:
+                raise _Finding("dev archive package manifest invalid")
+            packed = json.loads(
+                stream.read().decode("utf-8"),
+                parse_constant=_reject_json_constant,
+                object_pairs_hook=_unique_json_pairs,
+            )
+        _require(
+            isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
+            f"dev archive identity differs for {_label(name)}",
+        )
+    except _Finding:
+        raise
+    except Exception as exc:
+        raise _Finding(f"dev archive invalid for {_label(name)}") from exc
+    return _DevPackage(name, version)
+
+
+def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: bool = False) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
-        bool: `True` when registered in `packages` and present under `npm/node_modules`.
+        bool: `True` when a registered npm or opted-in bundle router is installed.
     """
     packages = settings.get("packages")
     if not isinstance(packages, list):
         return False
-    registered = any(
-        (source := entry_source(pkg)) is not None and source.startswith(ROUTER_PREFIX) for pkg in packages
-    )
-    manifest = npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
-    return registered and manifest.is_file()
+    for pkg in packages:
+        source = entry_source(pkg)
+        if source is None:
+            continue
+        if (
+            source.startswith(ROUTER_PREFIX)
+            and (npm_root(agent_dir) / ROUTER_PACKAGE / "package.json").is_file()
+        ):
+            return True
+        if not dev_bundle:
+            continue
+        try:
+            dev = _dev_package(agent_dir, source)
+            if dev is not None and dev.name == ROUTER_PACKAGE:
+                return True
+        except (_Finding, OSError, ValueError, RuntimeError):
+            continue
+    return False
 
 
 def check_settings_keys(settings: Mapping[str, Any], schema_path: Path | None) -> CheckResult:
@@ -245,25 +549,31 @@ def _verify_owned_entries(
     return unavailable
 
 
-def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
-    """Select every owned package entry as an exact `(name, version)` pin.
-
-    Ownership is fail-closed (`is_owned_source`): every spelling that mentions the owner marker
-    must be an exact-version npm pin; the failure names the identity as written (capped, escaped).
+def _owned_package_pins(
+    agent_dir: Path, packages: list[Any], dev_bundle: bool
+) -> tuple[list[_OwnedPin], int]:
+    """Select exact owned npm pins and count validated unattested dev package paths.
 
     Parameters:
+        agent_dir (Path): Pi agent directory used to resolve relative paths.
         packages (list[Any]): raw `packages` array from `settings.json`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
-        list[_OwnedPin]: exact pins of owned npm entries.
+        tuple[list[_OwnedPin], int]: npm pins and validated dev package count.
 
     Raises:
-        _Finding: an owned entry is not an exact-version npm pin.
+        _Finding: an owned entry is neither an exact npm pin nor a valid dev package.
     """
     pins: list[_OwnedPin] = []
+    dev_count = 0
     for entry in packages:
         source = entry_source(entry)
         if source is None or not is_owned_source(source):
+            continue
+        dev = _dev_package(agent_dir, source) if dev_bundle else None
+        if dev is not None:
+            dev_count += 1
             continue
         match = NPM_PIN.fullmatch(source)
         if (
@@ -275,13 +585,16 @@ def _owned_package_pins(packages: list[Any]) -> list[_OwnedPin]:
                 f"owned package {_label(source_identity(source))} is not pinned to an exact snapshot version"
             )
         pins.append(_OwnedPin(match.group(1), match.group(2)))
-    return pins
+    return pins, dev_count
 
 
 def check_owned_integrity(
     agent_dir: Path,
     settings: Mapping[str, Any],
     owned_evidence: Sequence[OwnedPackageEvidence] | None,
+    *,
+    dev_bundle: bool = False,
+    pin_supplied: bool = False,
 ) -> CheckResult:
     """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
 
@@ -293,16 +606,22 @@ def check_owned_integrity(
         settings (Mapping[str, Any]): parsed `settings.json`.
         owned_evidence (Sequence[OwnedPackageEvidence] | None): snapshot evidence, or `None` when no
             verified snapshot was supplied.
+        dev_bundle (bool): opt in to validating unattested local bundle paths.
+        pin_supplied (bool): reject local paths when a promoted pin was supplied.
 
     Returns:
-        CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts packages whose installed
-            integrity matched the snapshot.
+        CheckResult: `skip`, `warn`, `pass`, or `fail`; dev paths warn without attestation and
+            `verified` counts packages whose installed integrity matched the snapshot.
     """
     try:
         packages = settings.get("packages", [])
         if not isinstance(packages, list):
             raise _Finding("`packages` must be an array")
-        selected = _owned_package_pins(packages)
+        selected, dev_count = _owned_package_pins(
+            agent_dir, packages, dev_bundle and not pin_supplied and owned_evidence is None
+        )
+        if dev_count:
+            return CheckResult(OWNED_INTEGRITY, "warn", f"{dev_count} dev packages validated (unattested)")
         if owned_evidence is None:
             return CheckResult(OWNED_INTEGRITY, "skip", "no verified stack snapshot supplied")
         if not selected:
@@ -326,27 +645,27 @@ def check_owned_integrity(
     except _Finding as exc:
         return CheckResult(OWNED_INTEGRITY, "fail", str(exc))
 
-    if unavailable > 0:
-        return CheckResult(
-            OWNED_INTEGRITY,
-            "warn",
-            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages",
-            len(selected) - unavailable,
-        )
     return CheckResult(
         OWNED_INTEGRITY,
-        "pass",
-        f"verified integrity of {len(selected)} owned packages",
-        len(selected),
+        "warn" if unavailable else "pass",
+        (
+            f"installed integrity unavailable for {unavailable} of {len(selected)} owned packages"
+            if unavailable
+            else f"verified integrity of {len(selected)} owned packages"
+        ),
+        len(selected) - unavailable,
     )
 
 
-def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckResult:
+def check_router_startup(
+    agent_dir: Path, settings: Mapping[str, Any], *, dev_bundle: bool = False
+) -> CheckResult:
     """Verify router startup defaults have the router installed and ordered ahead of physical models.
 
     Parameters:
         agent_dir (Path): Pi agent directory.
         settings (Mapping[str, Any]): parsed `settings.json`.
+        dev_bundle (bool): allow validated unattested local bundle paths.
 
     Returns:
         CheckResult: `skip`, `pass`, or `fail`.
@@ -357,7 +676,7 @@ def check_router_startup(agent_dir: Path, settings: Mapping[str, Any]) -> CheckR
         default_model = settings.get("defaultModel")
         _require(isinstance(default_model, str) and bool(default_model), "`defaultModel` must be nonempty")
         _require(
-            _router_installed(agent_dir, settings),
+            _router_installed(agent_dir, settings, dev_bundle),
             f"startup model `router/{default_model}` needs `{ROUTER_PACKAGE}` registered and installed",
         )
         profiles = _load_valid_router_profiles(agent_dir)
@@ -540,6 +859,7 @@ def _validate_tiers(
     settings: Mapping[str, Any],
     tiers: Mapping[str, Any],
     requested: set[str],
+    dev_bundle: bool = False,
 ) -> bool:
     """Validate all requested and declared model tiers, returning whether static tiers exist.
 
@@ -548,6 +868,7 @@ def _validate_tiers(
         settings (Mapping[str, Any]): parsed `settings.json`.
         tiers (Mapping[str, Any]): `modelTiers` mapping.
         requested (set[str]): `@tier` references collected from `agentModels` and `agents/*.md`.
+        dev_bundle (bool): allow validated unattested bundle paths.
 
     Returns:
         bool: `True` when at least one non-routed static tier is configured.
@@ -573,7 +894,8 @@ def _validate_tiers(
             continue
         _require(len(members) == 1, f"model tier '{tier}' cannot mix router and static members")
         _require(
-            _router_installed(agent_dir, settings), "routed model tier is unavailable: router not installed"
+            _router_installed(agent_dir, settings, dev_bundle),
+            "routed model tier is unavailable: router not installed",
         )
         if router_profiles is None:
             router_profiles = _load_valid_router_profiles(agent_dir)
@@ -618,6 +940,8 @@ def check_model_tiers(
     agent_dir: Path,
     settings: Mapping[str, Any],
     overlay_path: Path | None = None,
+    *,
+    dev_bundle: bool = False,
 ) -> CheckResult:
     """Validate `subagents.json` model-tier bindings and any referenced router profiles.
 
@@ -626,6 +950,7 @@ def check_model_tiers(
         settings (Mapping[str, Any]): parsed `settings.json`.
         overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
             `enterprise.local.json` shape); loaded through the shared validator.
+        dev_bundle (bool): allow validated unattested local bundle paths.
 
     Returns:
         CheckResult: `skip`, `warn`, `pass`, or `fail`; `verified` counts the tiers defined by
@@ -644,7 +969,7 @@ def check_model_tiers(
         requested = _requested_tiers(agent_dir, models)
         if not has_subagents and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
-        has_static = _validate_tiers(agent_dir, settings, tiers, requested)
+        has_static = _validate_tiers(agent_dir, settings, tiers, requested, dev_bundle)
     except _Finding as exc:
         return CheckResult(MODEL_TIERS, "fail", str(exc))
     # Only tiers the file itself defines and that survived the overlay merge unchanged count.
@@ -931,6 +1256,7 @@ def run_doctor(
     overlay_path: Path | None = None,
     env: Mapping[str, str] | None = None,
     strict: bool = False,
+    dev_bundle: bool = False,
 ) -> list[CheckResult]:
     """Run all read-only harness checks against `agent_dir`.
 
@@ -941,6 +1267,7 @@ def run_doctor(
         overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
             `enterprise.local.json` shape); loaded through the shared validator.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
+        dev_bundle (bool): opt in to unattested local bundle paths; ignored when `pin_path` is supplied.
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
             schema, pin, lockfile, owned selection, `subagents.json` or tier), becomes `fail`.
@@ -967,19 +1294,31 @@ def run_doctor(
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 
-    results.extend(
-        [
-            check_stack_shape(agent_dir, settings, snapshot, overlay_path),
-            check_retired_sources(settings),
-            check_enterprise_manifest(agent_dir),
-            check_settings_keys(settings, schema_path),
-            check_owned_integrity(agent_dir, settings, owned_evidence),
-            check_router_startup(agent_dir, settings),
-            check_model_tiers(agent_dir, settings, overlay_path),
-            check_tier_runtime(agent_dir, settings, overlay_path),
-            check_memory_pins(agent_dir, settings, os.environ if env is None else env),
-        ]
-    )
+    token = _DEV_PACKAGE_CACHE.set({})
+    try:
+        results.extend(
+            [
+                check_stack_shape(agent_dir, settings, snapshot, overlay_path),
+                check_retired_sources(settings),
+                check_enterprise_manifest(agent_dir),
+                check_settings_keys(settings, schema_path),
+                check_owned_integrity(
+                    agent_dir,
+                    settings,
+                    owned_evidence,
+                    dev_bundle=dev_bundle,
+                    pin_supplied=pin_path is not None,
+                ),
+                check_router_startup(agent_dir, settings, dev_bundle=dev_bundle and pin_path is None),
+                check_model_tiers(
+                    agent_dir, settings, overlay_path, dev_bundle=dev_bundle and pin_path is None
+                ),
+                check_tier_runtime(agent_dir, settings, overlay_path),
+                check_memory_pins(agent_dir, settings, os.environ if env is None else env),
+            ]
+        )
+    finally:
+        _DEV_PACKAGE_CACHE.reset(token)
     if strict:
         required = STRICT_REQUIRED_CHECKS
         for conditional in (TIER_RUNTIME, MEMORY_PINS):
@@ -1023,7 +1362,9 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser.add_argument(
         "--agent-dir", type=Path, help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
     )
-    parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
+    source.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
     parser.add_argument(
         "--overlay",
@@ -1051,6 +1392,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             overlay_path=args.overlay,
             env=values,
             strict=args.strict,
+            dev_bundle=args.dev_bundle,
         )
     except Exception:
         sys.stderr.write(f"pi-doctor: {UNEXPECTED_ERROR_MESSAGE}\n")

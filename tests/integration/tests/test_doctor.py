@@ -7,11 +7,16 @@ References:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import io
 import json
 import os
 import subprocess
 import sys
+import tarfile
+import textwrap
+import zlib
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +32,7 @@ from pi_release.doctor import (
     run_doctor,
 )
 from pi_release.promotion import OwnedPackageEvidence
+from pi_release.runtime_lock import sri
 
 from tests.stack_fixtures import INTEGRITY_A, INTEGRITY_B, make_snapshot_bytes, write_pin
 from tests.test_enterprise_local import CASES, materialize
@@ -95,6 +101,19 @@ def test_stack_shape_unfiltered_and_failures(tmp_path: Path) -> None:
     write_json(agent / "settings.json", {"packages": "bad"})
     assert _statuses(run_doctor(agent, pin_path=pin, env=env))["stack-shape"] == "fail"
     assert _statuses(run_doctor(agent))["retired-sources"] == "fail"
+    name = "@nredd/pi-preset"
+    root = tmp_path / "bundle"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_dev_archive(root, name, "1.0.0")
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_json(agent / "settings.json", {"packages": [str(package)]})
+    assert _statuses(run_doctor(agent, env=env, dev_bundle=True))["owned-integrity"] == "warn"
+    for dev_bundle in (False, True):
+        assert (
+            _statuses(run_doctor(agent, pin_path=pin, env=env, dev_bundle=dev_bundle))["owned-integrity"]
+            == "fail"
+        )
 
 
 @pytest.mark.parametrize(
@@ -926,6 +945,546 @@ def test_overlay_over_malformed_file_tiers_verifies_nothing(tmp_path: Path) -> N
     write_json(agent / "subagents.json", {"modelTiers": {"slow": ["a/c"]}})
     other = write_json(tmp_path / "other.json", {"version": 1, "subagents": {"agentModels": {}}})
     assert check_model_tiers(agent, {}, other).verified == 1
+
+
+def write_dev_archive(root: Path, name: str, version: str) -> None:
+    """Create a synthetic packed package and matching bundle record.
+
+    Parameters:
+        root (Path): bundle directory.
+        name (str): package name.
+        version (str): package version.
+    Returns:
+        None: archive and manifest are written.
+    """
+    data = json.dumps({"name": name, "version": version}).encode()
+    archive = root / "package.tgz"
+    with tarfile.open(archive, "w:gz") as output:
+        member = tarfile.TarInfo("package/package.json")
+        member.size = len(data)
+        output.addfile(member, io.BytesIO(data))
+        extra = tarfile.TarInfo("package/README.md")
+        output.addfile(extra, io.BytesIO(b""))
+        directory = tarfile.TarInfo("package/docs")
+        directory.type = tarfile.DIRTYPE
+        output.addfile(directory)
+    write_json(
+        root / "manifest.json",
+        {
+            "packages": {
+                name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+            }
+        },
+    )
+
+
+def test_dev_bundle_packages_validate_identity_and_version(tmp_path: Path) -> None:
+    """Unattested paths validate both the package identity and the bundle lock version."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    manifest = package / "package.json"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    write_json(root / "manifest.json", {"packages": {name: {}}})
+    lock = root / "package-lock.json"
+    write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    settings = {"packages": [str(package)]}
+    assert check_owned_integrity(tmp_path, settings, None).status == "fail"
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_dev_archive(root, name, "2.0.0")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_dev_archive(root, name, "1.0.0")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "warn"
+    write_json(manifest, {"name": "@nredd/other", "version": "1.0.0"})
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_json(manifest, {"name": name, "version": "2.0.0"})
+    write_dev_archive(root, name, "2.0.0")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_json(manifest, {"name": name, "version": "latest"})
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    write_json(root / "manifest.json", {"packages": {}})
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    lock.unlink()
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+@pytest.fixture
+def valid_doctor_bundle(tmp_path: Path) -> tuple[Path, Path, str]:
+    """Create a valid bundle selection for input validation tests."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    write_json(tmp_path / "settings.json", {"packages": [str(package)]})
+    return root, package, name
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["overflow", "suffix", "truncated", "trailer", "deflate", "nested", "recursion", "nan", "huge", "link"],
+)
+def test_dev_archive_invalid_inputs_preserve_doctor_rows(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+) -> None:
+    """Invalid archive data produces a failure row without suppressing the other checks."""
+    root, _package, name = valid_doctor_bundle
+    content = b'{"name":"@nredd/pi-preset","version":"1.0.0"}'
+    if case == "nan":
+        content = b'{"name":"@nredd/pi-preset","version":"1.0.0","value":NaN}'
+    if case == "nested":
+        content = (
+            b'{"name":"@nredd/pi-preset","version":"1.0.0","x":' + b"[" * 50000 + b"0" + b"]" * 50000 + b"}"
+        )
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w") as out:
+        member = tarfile.TarInfo("package/package.json")
+        member.size = len(content)
+        out.addfile(member, io.BytesIO(content))
+    raw = bytearray(buf.getvalue())
+    offset = 512 + ((len(content) + 511) // 512) * 512
+    if case == "suffix":
+        raw[offset : offset + 512] = b"x" * 512
+    if case in {"huge", "overflow"}:
+        member = tarfile.TarInfo("large")
+        member.size = (1 << 63) if case == "overflow" else len(raw) * 2
+        raw[offset : offset + 512] = member.tobuf(format=tarfile.GNU_FORMAT)
+    if case == "link":
+        member = tarfile.TarInfo("link")
+        member.type = tarfile.SYMTYPE
+        member.linkname = "target"
+        member.size = 1
+        raw[offset : offset + 512] = member.tobuf(format=tarfile.GNU_FORMAT)
+    compressed = bytearray(gzip.compress(bytes(raw)))
+    if case == "truncated":
+        del compressed[40:]
+    elif case == "trailer":
+        compressed[-8] ^= 255
+    elif case == "deflate":
+        compressed[10] |= 6
+        with pytest.raises(zlib.error):
+            gzip.decompress(compressed)
+    archive = root / "package.tgz"
+    archive.write_bytes(compressed)
+    write_json(
+        root / "manifest.json",
+        {
+            "packages": {
+                name: {"tarball": archive.name, "integrity": sri(bytes(compressed)), "extensions": []}
+            }
+        },
+    )
+    if case == "recursion":
+        original_loads = json.loads
+
+        def loads(value: Any, *args: Any, **kwargs: Any) -> Any:
+            """Simulate a decoder recursion failure for the packed manifest."""
+            if isinstance(value, str) and value == content.decode():
+                raise RecursionError("nested JSON")
+            return original_loads(value, *args, **kwargs)
+
+        monkeypatch.setattr(doctor.json, "loads", loads)
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    payload = json.loads(capsys.readouterr().out)
+    rows = {row["name"]: row["status"] for row in payload["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+@pytest.mark.parametrize("failure", ["metadata", "close"])
+def test_dev_bundle_metadata_and_cleanup_errors_preserve_rows(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    failure: str,
+) -> None:
+    """Unexpected metadata and descriptor errors preserve the other doctor rows."""
+    original_read = doctor._bundle_read
+    original_close = os.close
+    root_fds: set[int] = set()
+
+    def read(root: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+        """Inject a metadata failure or record the held directory descriptor."""
+        root_fds.add(fd)
+        if failure == "metadata" and path.name == "manifest.json":
+            raise MemoryError("fixture failure")
+        return original_read(root, fd, path, limit)
+
+    def close(fd: int) -> None:
+        """Close the descriptor and inject one root cleanup failure."""
+        original_close(fd)
+        if failure == "close" and fd in root_fds:
+            root_fds.remove(fd)
+            raise OSError("fixture cleanup failure")
+
+    monkeypatch.setattr(doctor, "_bundle_read", read)
+    monkeypatch.setattr(doctor.os, "close", close)
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert {"router-startup", "model-tiers", "tier-runtime", "memory-pins"} <= rows.keys()
+
+
+@pytest.mark.parametrize("exc", [KeyboardInterrupt, SystemExit])
+def test_dev_bundle_process_control_exceptions_propagate(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    exc: type[BaseException],
+) -> None:
+    """Process-control exceptions are not converted to check results."""
+    _root, package, _name = valid_doctor_bundle
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        """Raise the selected process-control exception."""
+        raise exc()
+
+    monkeypatch.setattr(doctor, "_bundle_read", fail)
+    with pytest.raises(exc):
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True)
+
+
+def test_dev_archive_unexpected_exception_preserves_rows(
+    valid_doctor_bundle: tuple[Path, Path, str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An archive reader error remains a structured doctor result."""
+
+    def fail(*args: Any, **kwargs: Any) -> Any:
+        """Raise an archive reader error for the test."""
+        raise ArithmeticError("archive reader error")
+
+    monkeypatch.setattr(doctor.tarfile, "open", fail)
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert "memory-pins" in rows
+
+
+@pytest.mark.parametrize("location", ["installed", "archive"])
+def test_dev_bundle_rejects_utf16_package_json(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, location: str
+) -> None:
+    """Both package manifests require UTF-8 rather than auto-detected encodings."""
+    root, package, name = valid_doctor_bundle
+    data = json.dumps({"name": name, "version": "1.0.0"}).encode("utf-16")
+    if location == "installed":
+        (package / "package.json").write_bytes(data)
+    else:
+        archive = root / "package.tgz"
+        with tarfile.open(archive, "w:gz") as output:
+            member = tarfile.TarInfo("package/package.json")
+            member.size = len(data)
+            output.addfile(member, io.BytesIO(data))
+        write_json(
+            root / "manifest.json",
+            {
+                "packages": {
+                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+                }
+            },
+        )
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
+@pytest.mark.parametrize("location", ["installed", "archive"])
+@pytest.mark.parametrize("extra", [b'"bad":NaN', b'"bad":Infinity', b'"name":"other"'])
+def test_dev_bundle_rejects_non_strict_package_json(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, location: str, extra: bytes
+) -> None:
+    """Both package manifests reject nonstandard values and duplicate object keys."""
+    root, package, name = valid_doctor_bundle
+    data = b'{"name":"@nredd/pi-preset","version":"1.0.0",' + extra + b"}"
+    if location == "installed":
+        (package / "package.json").write_bytes(data)
+    else:
+        archive = root / "package.tgz"
+        with tarfile.open(archive, "w:gz") as output:
+            member = tarfile.TarInfo("package/package.json")
+            member.size = len(data)
+            output.addfile(member, io.BytesIO(data))
+        write_json(
+            root / "manifest.json",
+            {
+                "packages": {
+                    name: {"tarball": archive.name, "integrity": sri(archive.read_bytes()), "extensions": []}
+                }
+            },
+        )
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
+def test_dev_package_cached_failure_is_fresh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cached failure stores its reason without retaining an exception traceback."""
+    calls: list[str] = []
+
+    def fail(agent: Path, source: str) -> Any:
+        """Record the selected source and return a fixture failure."""
+        calls.append(source)
+        raise doctor._Finding("invalid fixture")
+
+    monkeypatch.setattr(doctor, "_load_dev_package", fail)
+    cache: dict[Any, Any] = {}
+    token = doctor._DEV_PACKAGE_CACHE.set(cache)
+    try:
+        errors = []
+        for _ in range(2):
+            with pytest.raises(doctor._Finding) as result:
+                doctor._dev_package(tmp_path, "fixture")
+            errors.append(result.value)
+        assert calls == ["fixture"]
+        assert errors[0] is not errors[1]
+        assert all(not isinstance(value, BaseException) for value in cache.values())
+    finally:
+        doctor._DEV_PACKAGE_CACHE.reset(token)
+
+
+def test_dev_bundle_is_validated_once_per_doctor_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """One run reuses its dev package validation for startup and routed tiers."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    agent = tmp_path / "agent"
+    write_json(
+        agent / "settings.json",
+        {"packages": [str(package)], "defaultProvider": "router", "defaultModel": "default"},
+    )
+    write_json(
+        agent / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    write_json(
+        agent / "subagents.json", {"modelTiers": {"one": ["router/default"], "two": ["router/default"]}}
+    )
+    original = doctor._inspect_dev_package
+    calls = []
+
+    def inspect(root: Path, fd: int, path: Path, package_name: str) -> Any:
+        """Record and execute the selected package inspection."""
+        calls.append(package_name)
+        return original(root, fd, path, package_name)
+
+    monkeypatch.setattr(doctor, "_inspect_dev_package", inspect)
+    result = _statuses(run_doctor(agent, dev_bundle=True))
+    assert result["owned-integrity"] == "warn"
+    assert result["router-startup"] == result["model-tiers"] == "pass"
+    assert calls == [name]
+    run_doctor(agent, dev_bundle=True)
+    assert calls == [name, name]
+
+
+def test_dev_bundle_archive_failure_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Bad archive bytes, inaccessible members, and escaped metadata fail closed."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    settings = {"packages": [str(package)]}
+    archive = root / "package.tgz"
+    data = archive.read_bytes()
+    archive.write_bytes(b"corrupt")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    archive.write_bytes(data)
+    with monkeypatch.context() as patch:
+        patch.setattr(tarfile.TarFile, "extractfile", lambda *args: None)
+        assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    manifest = root / "manifest.json"
+    external = tmp_path / "external.json"
+    manifest.rename(external)
+    manifest.symlink_to(external)
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+def test_dev_bundle_unavailable_root_and_invalid_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed root open and malformed metadata produce failure rows."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    settings = {"packages": [str(package)]}
+    original = os.open
+
+    def open_root(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        """Fail the bundle directory open, leaving other opens unchanged."""
+        if path == root.resolve():
+            raise OSError("unavailable")
+        return original(path, flags, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(doctor.os, "open", open_root)
+        assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+    (root / "manifest.json").write_text("{")
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+def test_dev_bundle_checks_lock_before_archive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An incorrect lock entry is rejected before the archive is read."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "2.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    original = doctor._bundle_read
+    reads: list[Path] = []
+
+    def track(base: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+        """Record and execute a bundle member read."""
+        reads.append(path)
+        return original(base, fd, path, limit)
+
+    monkeypatch.setattr(doctor, "_bundle_read", track)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+    assert root / "package.tgz" not in reads
+
+
+@pytest.mark.parametrize(
+    "limit", ["DEV_ARCHIVE_COMPRESSED_LIMIT", "DEV_ARCHIVE_DECODED_LIMIT", "DEV_ARCHIVE_MEMBER_LIMIT"]
+)
+def test_dev_bundle_archive_budgets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: str) -> None:
+    """All archive budgets cause failure rows when exceeded."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    monkeypatch.setattr(doctor, limit, 0)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
+def test_dev_bundle_rejects_path_swap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A package manifest replaced after path validation cannot escape the bundle."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    manifest = write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    external = write_json(tmp_path / "external.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    original = doctor._bundle_path
+
+    def swap(base: Path, path: Path) -> Path:
+        """Replace the selected manifest after path resolution."""
+        resolved = original(base, path)
+        if path == manifest:
+            manifest.unlink()
+            manifest.symlink_to(external)
+        return resolved
+
+    monkeypatch.setattr(doctor, "_bundle_path", swap)
+    assert (
+        check_owned_integrity(tmp_path, {"packages": [str(package)]}, None, dev_bundle=True).status == "fail"
+    )
+
+
+@pytest.mark.parametrize("member", ["manifest.json", "package-lock.json"])
+def test_dev_bundle_metadata_fifo_fails_without_blocking(tmp_path: Path, member: str) -> None:
+    """A FIFO in either metadata position fails promptly instead of blocking the doctor."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-preset"
+    package = root / "node_modules" / name
+    write_json(package / "package.json", {"name": name, "version": "1.0.0"})
+    write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    write_dev_archive(root, name, "1.0.0")
+    (root / member).unlink()
+    os.mkfifo(root / member)
+    script = textwrap.dedent("""\
+        import pathlib
+        import sys
+        from pi_release.doctor import check_owned_integrity
+        p = pathlib.Path(sys.argv[1])
+        print(check_owned_integrity(p, {'packages': [sys.argv[2]]}, None, dev_bundle=True).status)
+    """)
+    result = subprocess.check_output(
+        [sys.executable, "-c", script, str(tmp_path), str(package)],
+        text=True,
+        stderr=subprocess.STDOUT,
+        timeout=3,
+    )
+    assert result.strip() == "fail"
+
+
+def test_dev_bundle_and_pin_are_mutually_exclusive(tmp_path: Path) -> None:
+    """The CLI rejects simultaneous dev and promoted snapshot options."""
+    with pytest.raises(SystemExit) as error:
+        main(["--agent-dir", str(tmp_path), "--pin", str(tmp_path / "pin"), "--dev-bundle"])
+    assert error.value.code == 2
+
+
+def test_dev_bundle_unknown_home_fails_as_row(tmp_path: Path) -> None:
+    """An unresolvable tilde is reported as a check failure, not an unexpected exception."""
+    settings = {"packages": ["~pi_doctor_nonexistent_nredd_user/node_modules/@nredd/pi-preset"]}
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "fail"
+
+
+def test_dev_router_registration_and_failures(tmp_path: Path) -> None:
+    """Router paths require a matching dev package and malformed candidates fail closed."""
+    root = tmp_path / "bundle"
+    name = "@nredd/pi-subscription-router"
+    package = root / "node_modules" / name
+    manifest = package / "package.json"
+    write_json(manifest, {"name": name, "version": "1.0.0"})
+    bundle = root / "manifest.json"
+    lock = root / "package-lock.json"
+    write_dev_archive(root, name, "1.0.0")
+    write_json(lock, {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
+    source = str(package.relative_to(tmp_path))
+    assert not doctor._router_installed(tmp_path, {"packages": [source]})
+    assert doctor._router_installed(tmp_path, {"packages": [None, "npm:other@1.0.0", source]}, True)
+    outside = tmp_path / "outside"
+    package.rename(outside)
+    package.symlink_to(outside, target_is_directory=True)
+    assert not doctor._router_installed(tmp_path, {"packages": [source]}, True)
+    linked = {"packages": [source], "defaultProvider": "router", "defaultModel": "default"}
+    assert check_router_startup(tmp_path, linked, dev_bundle=True).status == "fail"
+    package.unlink()
+    outside.rename(package)
+    assert not doctor._router_installed(tmp_path, {"packages": ["other/path"]}, True)
+    mixed = {"packages": [source, "npm:@nredd/pi-preset@1.0.0"]}
+    assert check_owned_integrity(tmp_path, mixed, None, dev_bundle=True).status == "warn"
+    write_json(
+        tmp_path / "subscription-router.json",
+        {"profiles": {"default": {"chain": [{"model": "anthropic/claude"}]}}},
+    )
+    write_json(tmp_path / "subagents.json", {"modelTiers": {"default": ["router/default"]}})
+    settings = {"packages": [source], "defaultProvider": "router", "defaultModel": "default"}
+    assert check_router_startup(tmp_path, settings, dev_bundle=True).status == "pass"
+    assert check_model_tiers(tmp_path, settings, dev_bundle=True).status == "pass"
+    write_json(bundle, {"packages": {}})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
+    assert not doctor._router_installed(tmp_path, {"packages": [source]}, True)
+    write_dev_archive(root, name, "1.0.0")
+    write_json(lock, {"packages": []})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
+    write_json(manifest, {"name": name})
+    assert check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True).status == "fail"
 
 
 OWNED_SPELLINGS: list[Any] = [
