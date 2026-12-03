@@ -1803,7 +1803,7 @@ exec "${realGit}" "$@"
 	// Reconcile CLI usage errors
 	assert.throws(
 		() => main(["reconcile", "--template", "bundle-v3", "only-one"]),
-		/usage: evidence\.mjs reconcile \[--version 4\]/,
+		/usage: evidence\.mjs reconcile \[--version 3\|4\]/,
 	);
 	assert.throws(() => main(["reconcile", "--template"]), /usage: evidence\.mjs reconcile/);
 	// Direct validateReport with default templateMode
