@@ -7,6 +7,7 @@ References:
 from __future__ import annotations
 
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -107,6 +108,7 @@ def test_npm_deadlines(
         env=sandbox.env() | dict.fromkeys(("TMPDIR", "TMP", "TEMP"), build_tmp),
         cwd=tmp_path,
         timeout=build,
+        capture_build_tail=True,
     )
     assert not Path(build_tmp).exists()
     assert [(call.args[0][1], call.kwargs["timeout"]) for call in run.call_args_list] == [
@@ -147,7 +149,9 @@ def test_hung_npm_build_reports_only_fixed_metadata(
         subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
     )
 
-    def hang(argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float) -> None:
+    def hang(
+        argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float, capture_build_tail: bool
+    ) -> None:
         """Leave scratch that is not evidence, then time out with partial output."""
         (Path(env["TMPDIR"]) / "module-cache").write_bytes(b"fixture-scratch")
         raise subprocess.TimeoutExpired(argv, timeout, output=stdout, stderr=stderr)
@@ -233,6 +237,74 @@ def test_timeout_log_write_failure_cleans_scratch(monkeypatch: pytest.MonkeyPatc
     assert not list(root.iterdir())
 
 
+@pytest.mark.parametrize("mask", [0o400, 0o077, 0o000])
+def test_timeout_log_forces_exact_private_modes(tmp_path: Path, mask: int) -> None:
+    """Restrictive and permissive caller umasks still produce readable private evidence."""
+    original = os.umask(mask)
+    try:
+        pc.save_private_build_log(b"out", b"err", tmp_path)
+        assert os.umask(mask) == mask
+    finally:
+        os.umask(original)
+    (directory,) = tmp_path.iterdir()
+    assert stat.S_IMODE(directory.stat().st_mode) == 0o700
+    assert stat.S_IMODE((directory / "build.log").stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("timed_out", [True, False])
+def test_scratch_cleanup_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, timed_out: bool) -> None:
+    """Keep the timeout and never surface the cleanup exception or its filename."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    npm = tmp_path / "npm"
+    sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
+    monkeypatch.setattr(
+        subprocess, "run", Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
+    )
+    build = Mock(
+        side_effect=subprocess.TimeoutExpired(str(npm), 1) if timed_out else None,
+        return_value=subprocess.CompletedProcess([], 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(pc, "run_own_group", build)
+    cleanup = Mock(side_effect=OSError(24, "too many open files", "fixture-private-path"))
+    monkeypatch.setattr(pc.shutil, "rmtree", cleanup)
+
+    with pytest.raises(pc.ContractError if timed_out else OSError) as error:
+        pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
+    cleanup.assert_called_once_with(build.call_args.kwargs["env"]["TMPDIR"])
+    if timed_out:
+        assert "timed out" in str(error.value)
+        assert str(error.value).endswith("\nscratch cleanup failed")
+        assert "fixture-private-path" not in str(error.value)
+
+
+def test_build_timeout_keeps_output_after_pipes_close(tmp_path: Path) -> None:
+    """Read both pipes to EOF before the child hangs in the final process wait."""
+    scratch = tmp_path / "build"
+    scratch.mkdir()
+    stdout = b"error: fixture-stdout\n\xff"
+    stderr = b"warning: fixture-stderr\n\xc3"
+    script = (
+        f"import os, time; os.write(1, {stdout!r}); os.write(2, {stderr!r}); "
+        "os.close(1); os.close(2); time.sleep(60)"
+    )
+    with pytest.raises(pc.ContractError, match="timed out after 2s") as error:
+        pc.run(
+            [sys.executable, "-c", script],
+            env={"TMPDIR": str(scratch)},
+            cwd=scratch,
+            timeout=2,
+            own_group=True,
+            report_timeout_output=True,
+        )
+    (log,) = tmp_path.glob("package-build-timeout-*/build.log")
+    assert log.read_bytes() == b"stdout:\n" + stdout + b"\nstderr:\n" + stderr
+    assert str(error.value).split("\n")[1:] == [
+        f"Private build log: '{log}'",
+        f"stdout tail: {len(stdout)} bytes; stderr tail: {len(stderr)} bytes",
+        "error records: 1; warning records: 1; BUILD FAILED seen: False",
+    ]
+
+
 def test_timeout_log_directory_failure_reports_unavailable(tmp_path: Path) -> None:
     """Report fixed metadata even if the evidence directory cannot be created."""
     error = subprocess.TimeoutExpired([], 1)
@@ -270,18 +342,15 @@ def test_pack_timeout_kills_npm_grandchild(monkeypatch: pytest.MonkeyPatch, tmp_
             """)
     )
     npm.chmod(0o755)
-    communicate = subprocess.Popen.communicate
+    capture = pc.capture_build_pipes
     with FifoWitness(tmp_path) as witness:
 
-        def communicate_after_start(
-            process: subprocess.Popen[str], input: str | None = None, timeout: float | None = None
-        ) -> tuple[str, str]:
+        def capture_after_start(process: subprocess.Popen[str], timeout: float) -> tuple[str, str]:
             """Start the test deadline only once the grandchild is holding the FIFO."""
-            if process.args == [str(npm), "run", "build", "--if-present"]:
-                assert witness.started(), "grandchild never wrote to the FIFO"
-            return communicate(process, input, timeout)
+            assert witness.started(), "grandchild never wrote to the FIFO"
+            return capture(process, timeout)
 
-        monkeypatch.setattr(subprocess.Popen, "communicate", communicate_after_start)
+        monkeypatch.setattr(pc, "capture_build_pipes", capture_after_start)
         with pytest.raises(pc.ContractError, match=r"npm run build` timed out after 1\.0s"):
             pc.pack(pc.COMPUTER_USE_CONTRACT, tmp_path, sandbox, tmp_path)
         assert witness.gone(), "grandchild survived the build timeout"

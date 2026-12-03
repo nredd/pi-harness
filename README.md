@@ -75,7 +75,9 @@ make help                    # every target
   timeout error contains only fixed metadata: the deadline, log location (or artifact ID for an unsafe
   or oversized path), byte counts, diagnostic counts, and whether `** BUILD FAILED **` was seen. Counts
   cover compiler location records, locationless `error:` and `warning:` records (including Rust codes),
-  `error TS` records, and npm errors. No build output is printed. CI loses the private log with the job.
+  `error TS` records, and npm errors. No build output is printed. Closing either output pipe before
+  the deadline does not discard bytes already captured. If scratch cleanup fails after a timeout,
+  the error adds a fixed notice. CI loses the private log with the job.
   Other package-contract commands report their deadline without including partial output.
 - `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;

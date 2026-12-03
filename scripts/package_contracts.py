@@ -143,6 +143,10 @@ class ContractError(RuntimeError):
     """A package contract was violated, or the harness could not establish it."""
 
 
+class BuildTimeoutError(ContractError):
+    """A build timeout with no child output in its public message."""
+
+
 @dataclass(frozen=True)
 class PackageContract:
     """Packaging expectations for one workspace package.
@@ -1967,9 +1971,11 @@ def save_private_build_log(stdout: bytes, stderr: bytes, tmpdir: Path) -> str:
     directory = None
     try:
         directory = Path(tempfile.mkdtemp(prefix="package-build-timeout-", dir=tmpdir))
+        directory.chmod(0o700)
         path = directory / "build.log"
         fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         with os.fdopen(fd, "wb") as log:
+            os.fchmod(log.fileno(), 0o600)
             log.write(b"stdout:\n" + stdout + b"\nstderr:\n" + stderr)
     except OSError:
         if directory is not None:
@@ -2043,7 +2049,9 @@ def run(
     if not Path(argv[0]).is_absolute():
         raise ValueError(f"Executable must be an absolute path: '{argv[0]}'")
     try:
-        if own_group:
+        if report_timeout_output:
+            done = run_own_group(argv, env=env, cwd=cwd, timeout=timeout, capture_build_tail=True)
+        elif own_group:
             done = run_own_group(argv, env=env, cwd=cwd, timeout=timeout)
         else:
             done = subprocess.run(
@@ -2059,7 +2067,7 @@ def run(
     except subprocess.TimeoutExpired as e:
         if report_timeout_output:
             summary = timeout_build_log(e, Path(env["TMPDIR"]).parent)
-            raise ContractError(f"`npm run build` timed out after {timeout}s\n{summary}") from None
+            raise BuildTimeoutError(f"`npm run build` timed out after {timeout}s\n{summary}") from None
         raise ContractError(f"`{' '.join(argv[:3])}` timed out after {timeout}s") from e
     if check and done.returncode != 0:
         raise ContractError(
@@ -2069,8 +2077,53 @@ def run(
     return done
 
 
+def capture_build_pipes(process: subprocess.Popen[str], timeout: float) -> tuple[str, str]:
+    """Drain both build pipes to bounded tails before waiting on the same deadline.
+
+    Parameters:
+        process (subprocess.Popen[str]): Build with both output streams piped.
+        timeout (float): Shared drain and wait budget in seconds.
+
+    Returns:
+        tuple[str, str]: Decoded output tails for normal exits.
+
+    Raises:
+        subprocess.TimeoutExpired: Deadline exceeded, with both original byte tails attached.
+    """
+    assert process.stdout is not None
+    assert process.stderr is not None
+    deadline = time.monotonic() + timeout
+    stdout, stderr = bytearray(), bytearray()
+    with selectors.DefaultSelector() as selector:
+        selector.register(process.stdout, selectors.EVENT_READ, stdout)
+        selector.register(process.stderr, selectors.EVENT_READ, stderr)
+        try:
+            while selector.get_map():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(process.args, timeout)
+                for key, _ in selector.select(remaining):
+                    chunk = os.read(key.fd, BUILD_TAIL_BYTES)
+                    if chunk:
+                        key.data.extend(chunk)
+                        # Keep one preceding byte so counts can reject a clipped first record.
+                        del key.data[: max(0, len(key.data) - BUILD_TAIL_BYTES - 1)]
+                    else:
+                        selector.unregister(key.fd)
+            process.wait(timeout=max(0, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as error:
+            raise subprocess.TimeoutExpired(process.args, timeout, bytes(stdout), bytes(stderr)) from error
+    return stdout.decode(errors="replace"), stderr.decode(errors="replace")
+
+
 def run_own_group(
-    argv: list[str], *, env: dict[str, str], cwd: Path, timeout: float, stdin_text: str | None = None
+    argv: list[str],
+    *,
+    env: dict[str, str],
+    cwd: Path,
+    timeout: float,
+    stdin_text: str | None = None,
+    capture_build_tail: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run `argv` as the leader of a new session; on timeout or interruption kill its whole group.
 
@@ -2092,6 +2145,8 @@ def run_own_group(
         timeout (float): Seconds before the group is killed.
         stdin_text (str | None): Text written to the child's stdin, which is then closed; `None` gives it
             `/dev/null`.
+        capture_build_tail (bool): Drain bounded binary tails instead of using `communicate`.
+            For builds with no stdin payload.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -2113,7 +2168,11 @@ def run_own_group(
         start_new_session=True,
     ) as process:
         try:
-            stdout, stderr = process.communicate(stdin_text, timeout=timeout)
+            stdout, stderr = (
+                capture_build_pipes(process, timeout)
+                if capture_build_tail
+                else process.communicate(stdin_text, timeout=timeout)
+            )
         except BaseException as e:
             if process.returncode is None:
                 process_group.kill_owned_group(process.pid, process_group.GROUP_LISTING_TIMEOUT_S)
@@ -2306,7 +2365,8 @@ def pack(
     if dist.exists():
         shutil.rmtree(dist)
     # The log is a sibling of disposable build scratch under the harness TMPDIR.
-    with tempfile.TemporaryDirectory(prefix="package-build-") as build_tmp:
+    build_tmp = tempfile.mkdtemp(prefix="package-build-")
+    try:
         run(
             [sandbox.tools.npm, "run", "build", "--if-present"],
             env=sandbox.env() | dict.fromkeys(("TMPDIR", "TMP", "TEMP"), build_tmp),
@@ -2317,6 +2377,14 @@ def pack(
             own_group=True,
             report_timeout_output=True,
         )
+    finally:
+        pending = sys.exception()
+        try:
+            shutil.rmtree(build_tmp)
+        except OSError:
+            if not isinstance(pending, BuildTimeoutError):
+                raise
+            pending.args = (f"{pending}\nscratch cleanup failed",)
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],
         env=sandbox.env(),
