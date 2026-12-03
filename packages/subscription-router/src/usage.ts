@@ -435,6 +435,14 @@ export class UsageService {
 		if (changed) this.notify();
 	}
 
+	/** Abort all reads on the current binding and discard cached evidence after a terminal denial. */
+	stopReads(provider: string): void {
+		const entry = this.collectors.get(provider);
+		if (!entry) return;
+		entry.reconfigured = true;
+		entry.unbind.abort();
+	}
+
 	/** Subscribe to changes in cached readings. */
 	subscribe(listener: () => void): () => void {
 		this.listeners.add(listener);

@@ -206,7 +206,8 @@ issue is named:
   at most 24 hours for a daily limit and 60 minutes otherwise (`failure.maxBlockMinutes` can only
   lower these caps and the 5-minute doubling backoff); read-confirmed marks use the provider's
   reported reset (or the 5-to-60-minute backoff when none is reported)
-- Auth failures (401/403) surface to the caller and never mark
+- Auth failures (401/403) surface to the caller and never create quota marks. A credential-level
+  service denial is handled separately (see [terminal provider denial](#terminal-provider-denial)).
 - Collectors register across extensions through the versioned registry in
   [collector extensions](#collector-extensions)
 - Credit and overage `pools` are display-only. In collector readings (`UsageService.decisionFor`),
@@ -321,6 +322,20 @@ At the caller's 20-second deadline, a still-pending newer read cannot hide alrea
 evidence: the caller uses the newest qualifying success in its supersession chain (or cache).
 Cancellation never uses this fallback, and neither deadline fallback nor supersession extends the wait.
 Confirmation evaluates that exact returned snapshot, not a potentially different shared cache entry.
+
+### Terminal provider denial
+
+A `403` with an affirmative service denial for the credential, rather than a temporary error or
+permission refusal for a request or model, stops the turn without retry or failover. The first
+failure surfaces a fixed diagnostic instead of the response body. Later requests skip all models
+of that provider across router profiles, including sticky continuations and admission checks.
+Collector reads for the provider stop, including explicit refreshes. Other providers stay eligible.
+
+Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
+`<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
+Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
+change provider state. If the marker cannot be written, the process keeps the denial in memory.
+Unrouted physical dispatches outside the router are not controlled by this latch.
 
 ### Confirming evidence
 

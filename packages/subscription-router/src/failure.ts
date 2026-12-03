@@ -1,5 +1,6 @@
 export type FailureClassification =
 	| { class: "billing"; scope: "provider"; cause: "billing" }
+	| { class: "provider-denied"; scope: "provider"; cause: "denial" }
 	| { class: "not-quota"; scope: "model"; cause: "other" }
 	| { class: "daily" | "rolling"; scope: "model"; cause: "quota"; resetAt: number }
 	| { class: "hinted"; scope: "model"; cause: "quota"; hintMs: number }
@@ -41,6 +42,10 @@ const LEADING_STATUS = /^(?:HTTP(?:\/\d(?:\.\d)?)?\s+)?([45]\d{2})(?=$|\s|:)(?!\
 // Unlisted labels are ignored by design (`Gateway error (503): ...` is prose): a new core wrapper
 // label must be added here.
 const PREFIXED_STATUS = /^(?:[^{}()\r\n]* API|OpenAI Decisions|llama\.cpp) error \(([45]\d{2})\): /;
+// Require an affirmative statement about service for the credential, not a request, model or permission.
+const SERVICE_DENIAL =
+	/^(?:forbidden:\s*)?(?:service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your )?(?:api )?credentials?(?:[.!](?=\s|$)|$)/i;
+const TEMPORARY_DENIAL = /\b(?:temporar(?:y|ily)|try again|retry (?:after|in))\b/i;
 const JSON_TOKEN =
 	/\s*(?:"(?:[^"\\\r\n]|\\.)*"|[{}[\],:]|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))/y;
 const CUT_MESSAGE = /^\s*,?\s*"message"\s*:\s*"(?:[^"\\\r\n]|\\.)*$/;
@@ -187,6 +192,17 @@ export function classify(errorMessage: string | undefined, now: number, minHintM
 	const message = `${prefix} ${prose}`.trim();
 	const signal = [...codes, message].join(" ");
 	const quota = { scope: "model", cause: "quota" } as const;
+	if (http === 403 && (typeof status !== "number" || status === 403)) {
+		const body =
+			prose ||
+			text
+				.slice(leading?.[0].length ?? 0)
+				.replace(/^\s*:\s*/, "")
+				.trim();
+		if (SERVICE_DENIAL.test(body) && !TEMPORARY_DENIAL.test(body) && delays.length === 0) {
+			return { class: "provider-denied", scope: "provider", cause: "denial" };
+		}
+	}
 	// Negative evidence wins even when the message contains quota/billing words or a retry hint.
 	if (
 		isNonQuotaStatus(http) ||

@@ -17,6 +17,7 @@ import {
 	getAgentDir,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { CODEX_PROVIDER } from "./codex-contract.ts";
 import { showCodexResets } from "./codex-reset-command.ts";
 import { CodexResets } from "./codex-resets.ts";
 import { collectedProviders, collectorFor } from "./collectors.ts";
@@ -30,7 +31,8 @@ import {
 	THINKING_LEVELS,
 } from "./config.ts";
 import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
-import { ExhaustionTracker } from "./exhaustion.ts";
+import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
+import { classify } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { SettleRecovery } from "./recovery.ts";
@@ -124,7 +126,7 @@ export type RouterUsage = Pick<
 	UsageService,
 	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
 > &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors">>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -175,8 +177,9 @@ function shared(): Shared {
 	const host = globalThis as typeof globalThis & { [SHARED_KEY]?: Shared };
 	if (!host[SHARED_KEY]) {
 		const usage = new UsageService();
-		const tracker = new ExhaustionTracker();
-		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(getAgentDir(), usage, tracker) };
+		const agentDir = getAgentDir();
+		const tracker = new ExhaustionTracker(Date.now, undefined, join(agentDir, "router-state", "provider-denials"));
+		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage, tracker) };
 	}
 	return host[SHARED_KEY];
 }
@@ -295,7 +298,32 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const state: Shared = options
 			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker(now) }
 			: shared();
-		const { usage, tracker } = state;
+		const { usage: cache, tracker } = state;
+		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch.
+		const usage: RouterUsage = {
+			get: (...args) => {
+				const [, provider] = args;
+				if (!tracker.isDenied(provider)) return cache.get(...args);
+				cache.stopReads?.(provider);
+				const at = now();
+				return Promise.resolve({
+					provider,
+					status: "unavailable",
+					message: PROVIDER_DENIED,
+					windows: [],
+					retrievedAt: at,
+					expiresAt: at,
+				});
+			},
+			peek: (provider) => (tracker.isDenied(provider) ? undefined : cache.peek(provider)),
+			decisionFor: (...args) => cache.decisionFor(...args),
+			observeResets: (provider) => cache.observeResets(provider),
+			format: (snapshot) => cache.format(snapshot),
+			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
+			invalidate: cache.invalidate?.bind(cache),
+			configureCollectors: cache.configureCollectors?.bind(cache),
+			stopReads: cache.stopReads?.bind(cache),
+		};
 		let codexResets = options?.codexResets;
 		if (!codexResets) {
 			state.codex ??= new CodexResets({ root: join(getAgentDir(), "router-codex-resets"), usage, tracker, now });
@@ -407,10 +435,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			].join("\n");
 		});
 
-		// A success between two ambiguous quota failures means they were not one exhaustion.
 		pi.on("message_end", (event) => {
 			const { message } = event;
-			if (message.role !== "assistant" || message.stopReason === "error" || message.stopReason === "aborted") return;
+			if (message.role !== "assistant" || message.stopReason === "aborted") return;
+			if (message.stopReason === "error") {
+				if (classify(message.errorMessage, message.timestamp).class !== "provider-denied") return;
+				const first = router.denyProvider(message.provider);
+				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
+				return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
+			}
+			// A success between two ambiguous quota failures means they were not one exhaustion.
 			history.succeeded({ provider: message.provider, id: message.model }, message.timestamp);
 		});
 
@@ -500,6 +534,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					return;
 				}
 				if (action === "resets codex") {
+					if (tracker.isDenied(CODEX_PROVIDER)) {
+						ctx.ui.notify(PROVIDER_DENIED, "error");
+						return;
+					}
 					await showCodexResets(pi, ctx, codexResets, now);
 					return;
 				}
@@ -543,7 +581,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (action === "reset") {
 					tracker.clear();
 					history.clear();
-					ctx.ui.notify("subscription-router: cleared LOCAL confirmed blocks only; provider quota unchanged", "info");
+					ctx.ui.notify(
+						"subscription-router: cleared LOCAL blocks and provider denials; provider state unchanged",
+						"info",
+					);
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {

@@ -19,7 +19,7 @@ export type FilterResult =
 	| { outcome: "reject"; reason: string; recheckAt?: number }
 	| { outcome: "unknown"; reason: string; rule: "pass" | "reject" };
 export interface SafetyFilter {
-	name: "registered-authenticated" | "confirmed-quota" | "cached-exhaustion";
+	name: "registered-authenticated" | "provider-denied" | "confirmed-quota" | "cached-exhaustion";
 	result: FilterResult;
 }
 export interface PolicyMember {
