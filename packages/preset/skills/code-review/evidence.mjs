@@ -75,7 +75,7 @@ function nativeTasks(anchor, requireAnchor = true) {
 }
 
 const bundlePrefix = "review-evidence-";
-const formatVersion = 3;
+const formatVersion = 4;
 const axes = ["Standards", "Spec", "critic"];
 const templateModes = ["bundle-v3"];
 const indexLineLimit = 12000;
@@ -891,7 +891,7 @@ function main(argv) {
 	if (args[0] === "--version") {
 		args.shift();
 		version = Number(args.shift());
-		if (version !== 4) fail("unsupported evidence version");
+		if (version !== 3 && version !== 4) fail("unsupported evidence version");
 	}
 	while (command === "prepare" && ["--context-lines", "--snapshot", "--max-pages"].includes(args[0])) {
 		const option = args.shift();
@@ -930,14 +930,14 @@ function main(argv) {
 			templateMode = args.shift() ?? "";
 		}
 		if (args.length !== 4) {
-			fail("usage: evidence.mjs reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
+			fail("usage: evidence.mjs reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
 		}
 		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode, version)));
 	} else if (command === "cleanup" && args.length === 3) {
 		cleanup(args[0], args[1], args[2]);
 	} else {
 		fail(
-			"usage: evidence.mjs prepare [--version 4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
+			"usage: evidence.mjs prepare [--version 3|4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 3|4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
 		);
 	}
 }

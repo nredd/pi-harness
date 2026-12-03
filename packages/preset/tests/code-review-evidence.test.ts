@@ -122,7 +122,13 @@ function fixture(objectFormat?: "sha256") {
 				process.exitCode = prevExit ?? 0;
 			}
 		});
-	const run = (...args: string[]): RunResult => invoke({ PI_SESSION_ID: rootSession }, ...args);
+	const run = (...args: string[]): RunResult => {
+		const legacy = ["prepare", "verify", "reconcile"].includes(args[0] ?? "") && args[1] !== "--version";
+		return invoke(
+			{ PI_SESSION_ID: rootSession },
+			...(legacy ? [args[0] ?? "", "--version", "3", ...args.slice(1)] : args),
+		);
+	};
 	const initArgs = objectFormat ? ["init", `--object-format=${objectFormat}`, "-q", repo] : ["init", "-q", repo];
 	execFileSync("git", initArgs, { env: baseEnv });
 	git("config", "user.name", "Fixture");
@@ -812,9 +818,33 @@ test("v4 rejects invalid options, mode-only changes remain inventoried, and lega
 	assert.match(readArtifact(receipt, "inventory").contents, /"hunks": 0/);
 	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
-	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () => prepare(repo, base, anchor, [], false, null));
+	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () =>
+		prepare(repo, base, anchor, [], false, null, { version: 3 }),
+	);
 	assert.equal(run("verify", legacy.directory, legacy.sha256).status, 0);
 	assert.equal(run("cleanup", anchor, legacy.directory, legacy.cleanupReceipt).status, 0);
+});
+
+test("default CLI and programmatic preparation use v4", () => {
+	const { repo, git, invoke, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const result = invoke({ PI_SESSION_ID: rootSession }, "prepare", repo, base, anchor);
+	assert.equal(result.status, 0, result.stderr);
+	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
+	assert.equal(readManifest(receipt).version, 4);
+	assert.equal(invoke({ PI_SESSION_ID: rootSession }, "verify", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(
+		invoke({ PI_SESSION_ID: rootSession }, "cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status,
+		0,
+	);
+	const direct = withEnv({ PI_SESSION_ID: rootSession }, () => prepare(repo, base, anchor, [], false, null));
+	assert.equal(readManifest(direct).version, 4);
+	assert.equal(invoke({ PI_SESSION_ID: rootSession }, "verify", direct.directory, direct.sha256).status, 0);
+	assert.equal(
+		invoke({ PI_SESSION_ID: rootSession }, "cleanup", anchor, direct.directory, direct.cleanupReceipt).status,
+		0,
+	);
 });
 
 test("v4 records change-scaled evidence without implicit snapshots", () => {
@@ -1754,6 +1784,8 @@ exec "${realGit}" "$@"
 	const badRev = invoke(
 		{ PI_SESSION_ID: rootSession, PATH: `${revBin}:${process.env.PATH ?? ""}` },
 		"verify",
+		"--version",
+		"3",
 		receipt.directory,
 		receipt.sha256,
 	);
@@ -2006,7 +2038,7 @@ describe("reconcile", () => {
 			0,
 		);
 		// verify returns pageContents used directly by reconcile
-		const verified = verify(receipt.directory, receipt.sha256);
+		const verified = verify(receipt.directory, receipt.sha256, 3);
 		assert.equal(verified.pageContents.size, manifest.entries.flatMap((e) => e.pages).length);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
@@ -2619,7 +2651,7 @@ describe("reconcile", () => {
 		);
 
 		// Direct reconcile call works cleanly
-		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk);
+		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk, "bundle-v3", 3);
 		assert.equal(direct.ok, true);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});

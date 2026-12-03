@@ -70,7 +70,7 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Prepare and reconcile portable evidence (`evidence.mjs`)
 
-Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and a native root-session anchor. Delegated sessions take the `tasks/` anchor and root ID from the `Review context:` line of their system prompt and export the ID as `PI_REVIEW_ROOT_SESSION_ID`. Root callers may still use a native Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`). The default remains v3; v4 requires `--version 4` until the default flips in a follow-up:
+Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and a native root-session anchor. Delegated sessions take the `tasks/` anchor and root ID from the `Review context:` line of their system prompt and export the ID as `PI_REVIEW_ROOT_SESSION_ID`. Root callers may still use a native Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`). The default is v4; pass `--version 3` explicitly only for legacy bundles:
 
 `evidence.mjs` checks anchor path shape, ownership and permissions, not the root provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`. A shell-capable worker already runs with the user’s privileges. For admission, the parent re-verifies against its own native root context; the worker’s claim alone does not bind the root.
 

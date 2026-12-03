@@ -56,13 +56,14 @@ declare module "*/skills/code-review/evidence.mjs" {
 		priorRef: string | null,
 		options?: { version?: number; contextLines?: number; maxPages?: number; snapshots?: string[] },
 	): PrepareReceipt;
-	export function verify(directory: string, expected: string): VerifyResult;
+	export function verify(directory: string, expected: string, version?: number): VerifyResult;
 	export function reconcile(
 		directory: string,
 		expected: string,
 		axis: string,
 		transcriptPath: string,
 		templateMode?: string,
+		version?: number,
 	): ReconcileResult;
 	export function cleanup(anchor: string, directory: string, receipt: string): void;
 	export function nativeTasks(anchor: string, requireTranscript?: boolean): string;
