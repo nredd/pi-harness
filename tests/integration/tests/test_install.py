@@ -3574,6 +3574,59 @@ def test_packages_only_refuses_pending_full_journal_on_unsupported_platform(
     assert tree(tmp_path) == before
 
 
+@pytest.mark.parametrize(("machine", "wsl"), [("aarch64", False), ("x86_64", True)])
+@pytest.mark.parametrize("plan_only", [True, False], ids=["plan", "yes"])
+def test_verified_entry_refuses_pending_full_journal(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    machine: str,
+    wsl: bool,
+    plan_only: bool,
+) -> None:
+    """A journal appearing during verification cannot bypass the shared recovery guard."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    interrupt(harness, monkeypatch)
+    journal = harness.layout.journal.read_bytes()
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: machine)
+    monkeypatch.setattr(install, "is_wsl", lambda: wsl)
+    monkeypatch.setattr(install, "require_core_compat", lambda *args: "1.3.0")
+    monkeypatch.setattr(install, "report_pending", lambda *args, **kwargs: pytest.fail("reported journal"))
+    opts = Options(SHA, True, plan_only, None, packages_only=True)
+    with pytest.raises(UnsupportedError, match="Pending journal requires"):
+        install.run_verified(
+            opts,
+            harness.env,
+            None,
+            harness.layout,
+            tools={"pi": "pi"},
+            verified=harness.verified,
+            missing_before_lock=frozenset(),
+        )
+    assert harness.layout.journal.read_bytes() == journal
+
+
+def test_pending_journal_entrypoints_use_shared_recovery() -> None:
+    """All pending report and recovery calls remain routed through the guarded entry."""
+    module = ast.parse(inspect.getsource(install))
+    callers: dict[str, set[str]] = {name: set() for name in ("recover", "report_pending", "rollback")}
+    for node in module.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for child in ast.walk(node):
+                if (
+                    isinstance(child, ast.Call)
+                    and isinstance(child.func, ast.Name)
+                    and child.func.id in callers
+                ):
+                    callers[child.func.id].add(node.name)
+    assert callers == {
+        "recover": {"run", "run_verified"},
+        "report_pending": {"recover"},
+        "rollback": {"recover", "apply"},
+    }
+
+
 @pytest.mark.parametrize("pending_journal", [False, True], ids=["no-journal-guard", "pending-regression"])
 @pytest.mark.parametrize("flags", [[], ["--plan"], ["--yes"]], ids=["normal", "plan", "yes"])
 def test_wsl_admission_precedes_pending_journal(

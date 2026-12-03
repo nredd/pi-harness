@@ -3425,24 +3425,40 @@ def recover(
     ask: Callable[[str], str] | None,
     *,
     anchors: AnchoredStore | None = None,
-) -> None:
-    """Restore an interrupted switch, with consent, before anything else runs.
+    plan_only: bool = False,
+    check_only: bool = False,
+) -> bool:
+    """Report or restore an interrupted switch after full-platform admission.
 
     Parameters:
         layout (Layout): installer paths, with the lock held.
         assume_yes (bool): `--yes` was passed.
         ask (Callable[[str], str] | None): interactive prompt, `None` without a terminal.
         anchors (AnchoredStore | None): parents held by the surrounding installer lock.
+        plan_only (bool): report the journal without restoring it.
+        check_only (bool): check admission without reporting or restoring.
+
+    Returns:
+        bool: whether a pending journal was found.
 
     Raises:
         ConsentError: the restore was not agreed to.
         RollbackError: the journal is not trusted (nothing changed) or a step could not be restored.
     """
     if not layout.journal.exists(follow_symlinks=False):
-        return
-    report_pending(layout, restoring=True)
-    consent(Plan(overwrites=["restore the state replaced by the interrupted install"]), assume_yes, ask)
-    LOGGER.info(f"Restored {', '.join(rollback(layout, anchors=anchors)) or 'nothing'}")
+        return False
+    problems = platform_problems(platform.system(), platform.machine(), wsl=None, packages_only=False)
+    if problems:
+        raise UnsupportedError(
+            f"Pending journal requires a full-install supported platform: {problems[0]}; nothing changed"
+        )
+    if check_only:
+        return True
+    report_pending(layout, restoring=not plan_only)
+    if not plan_only:
+        consent(Plan(overwrites=["restore the state replaced by the interrupted install"]), assume_yes, ask)
+        LOGGER.info(f"Restored {', '.join(rollback(layout, anchors=anchors)) or 'nothing'}")
+    return True
 
 
 def report_pending(layout: Layout, restoring: bool) -> None:
@@ -3507,19 +3523,14 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     layout = Layout.from_env(env, Path.home(), opts.bin_dir)
     missing_before_lock = missing_permanent_directories(layout)
     if layout.journal.exists(follow_symlinks=False):
-        if opts.packages_only:
-            problems = platform_problems(platform.system(), platform.machine(), wsl=None, packages_only=False)
-            if problems:
-                raise UnsupportedError(
-                    f"Pending journal requires a full-install supported platform: {problems[0]}; "
-                    "nothing changed"
-                )
         if opts.plan_only:
-            report_pending(layout, restoring=False)
-            return ExitCode.OK
-        # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
-        with locked(layout) as anchors:
-            recover(layout, opts.assume_yes, ask, anchors=anchors)
+            if recover(layout, opts.assume_yes, ask, plan_only=True):
+                return ExitCode.OK
+        else:
+            recover(layout, opts.assume_yes, ask, check_only=True)
+            # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
+            with locked(layout) as anchors:
+                recover(layout, opts.assume_yes, ask, anchors=anchors)
     extra = (
         {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
         if opts.packages_only
@@ -3607,6 +3618,8 @@ def run_verified(
     """
     core_version = require_core_compat(tools["pi"], layout, verified.stack) if opts.packages_only else None
     if opts.plan_only:
+        if recover(layout, opts.assume_yes, ask, plan_only=True):
+            return ExitCode.OK
         report_plan(
             plan_install(
                 layout, verified, missing_before_lock=missing_before_lock, packages_only=opts.packages_only
