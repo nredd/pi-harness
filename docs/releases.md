@@ -360,8 +360,8 @@ failed a one-minute poll and passed on a failed-jobs rerun that skipped re-publi
 
 - Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` before running the npm
   audit, which needs that endpoint too. Retry only HTTP 404 every 15 s, with a separate 15-minute
-  deadline for retries measured from the start of the metadata poll, not added after it. Each request
-  retains its 30 s socket timeout. Polling never retries publication or changes the verified artifact.
+  deadline for retries measured from the start of the metadata poll, not added after it. A scheduled
+  retry may start up to 1 s late to allow for wake-up delay. Each request retains its 30 s socket timeout. Polling never retries publication or changes the verified artifact.
   This is a best-effort budget, not a guaranteed fit in the 20-minute publish job: metadata sleeps
   alone can take 600 s, one attestation request can take 30 s, and install and audit each allow 300 s,
   totaling 1230 s before setup, publication, metadata requests, and other work.

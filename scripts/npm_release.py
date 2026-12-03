@@ -57,6 +57,7 @@ REGISTRY_POLL_INTERVAL_S = 15
 REGISTRY_POLL_ATTEMPTS = 41  # 40 waits x 15 s = 10 minutes
 ATTESTATION_POLL_INTERVAL_S = 15
 ATTESTATION_POLL_WINDOW_S = 15 * 60
+ATTESTATION_WAKE_GRACE_S = 1
 STRICT = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
@@ -928,7 +929,7 @@ def wait_for_attestations(target: Target, deadline: float) -> bytes:
                 raise
             e.close()
             time.sleep(min(ATTESTATION_POLL_INTERVAL_S, remaining))
-            if time.monotonic() > deadline:
+            if time.monotonic() > deadline + ATTESTATION_WAKE_GRACE_S:
                 raise
 
 

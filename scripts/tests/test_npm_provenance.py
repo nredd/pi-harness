@@ -551,14 +551,17 @@ def test_post_publish_attestation_poll_window(
     assert probes == list(range(600, expected_last_probe + 1, 15))
 
 
+@pytest.mark.parametrize(("oversleep", "succeeds"), [(0.001, True), (2.0, False)])
 def test_attestation_poll_uses_final_partial_interval(
-    identity: nr.Identity, monkeypatch: pytest.MonkeyPatch
+    identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, oversleep: float, *, succeeds: bool
 ) -> None:
     """Probe at the deadline when request time makes the retry interval uneven.
 
     Parameters:
         identity (Identity): Pinned release identity.
         monkeypatch (pytest.MonkeyPatch): Replaces time and the endpoint.
+        oversleep (float): Scheduling delay after sleeping.
+        succeeds (bool): Whether the wake is within the grace.
 
     Returns:
         None.
@@ -576,7 +579,7 @@ def test_attestation_poll_uses_final_partial_interval(
             None.
         """
         nonlocal now
-        now += seconds
+        now += seconds + oversleep
 
     def fetch(target: nr.Target) -> bytes:
         """Return the bundle only at the deadline.
@@ -599,5 +602,10 @@ def test_attestation_poll_uses_final_partial_interval(
     monkeypatch.setattr(nr.time, "monotonic", lambda: now)
     monkeypatch.setattr(nr.time, "sleep", sleep)
     monkeypatch.setattr(nr, "fetch_attestations", fetch)
-    assert nr.wait_for_attestations(identity.target, 900) == b"bundle"
-    assert probes == [892, 900]
+    if succeeds:
+        assert nr.wait_for_attestations(identity.target, 900) == b"bundle"
+        assert probes == [892, 900 + oversleep]
+    else:
+        with pytest.raises(HTTPError):
+            nr.wait_for_attestations(identity.target, 900)
+        assert probes == [892]
