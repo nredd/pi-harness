@@ -354,9 +354,12 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
     """
     try:
         with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
-            info = archive.getmember("package/package.json")
-            member = archive.extractfile(info)
-            manifest = json.load(member) if member is not None else None
+            try:
+                info = archive.getmember("package/package.json")
+                member = archive.extractfile(info)
+                manifest = json.load(member) if member is not None else None
+            except tarfile.ReadError as exc:
+                raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     except (EOFError, KeyError, RecursionError, ValueError) as exc:
         raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):

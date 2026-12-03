@@ -6,6 +6,7 @@ References:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
@@ -15,7 +16,7 @@ import subprocess
 import sys
 import tarfile
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pi_release import dev_bundle
@@ -35,6 +36,9 @@ from pi_release.runtime_lock import sri
 from pi_release.stack import stack_digest
 
 RELEASE = Path(__file__).resolve().parents[3] / "release"
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 HARNESS_SHA = "c" * 40
 
 
@@ -531,19 +535,12 @@ def rewrite(output: Path, edit: Any) -> None:
         ("corrupt", "digest"),
         ("renamed", "another name"),
         ("version", "another name"),
-        ("packed-array", "not a readable JSON object"),
-        ("packed-link", "not a readable JSON object"),
-        ("packed-recursion", "not a readable JSON object"),
-        ("packed-syntax", "not a readable JSON object"),
-        ("packed-truncated", "not a readable JSON object"),
         ("core-pi", r"core/pi"),
         ("outside-link", "escapes"),
         ("source", "source"),
     ],
 )
-def test_verify_bundle_fails_closed(
-    toolchain: Toolchain, tmp_path: Path, caplog: pytest.LogCaptureFixture, case: str, match: str
-) -> None:
+def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
     """Each consumer-visible invariant has its own refusal."""
     output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
@@ -563,44 +560,6 @@ def test_verify_bundle_fails_closed(
         rewrite(output, lambda raw: raw["packages"][tui].update(raw["packages"][ai]))
     if case == "version":
         rewrite(output, lambda raw: raw["packages"][ai].update(version="2.0.0"))
-    if case.startswith("packed-"):
-        manifest = {
-            "packed-array": b"[]",
-            "packed-link": b"",
-            "packed-recursion": b"[" * 100_000 + b"]" * 100_000,
-            "packed-syntax": b"{",
-            "packed-truncated": json.dumps({"name": ai, "version": "1.0.0"}).encode(),
-        }[case]
-        buffer = io.BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            if case == "packed-link":
-                member = tarfile.TarInfo("package/package.json")
-                member.type = tarfile.LNKTYPE
-                member.linkname = "/synthetic/private-path"
-                archive.addfile(member)
-            else:
-                archive_file(archive, "package/package.json", manifest)
-        contents = buffer.getvalue()[:10] if case == "packed-truncated" else buffer.getvalue()
-        tarball.write_bytes(contents)
-
-        def update_digests(raw: dict[str, Any]) -> None:
-            """Keep both manifest digests in sync with the modified tarball.
-
-            Parameters:
-                raw (dict[str, Any]): bundle manifest.
-            """
-            raw["packages"][ai] |= {
-                "sha256": hashlib.sha256(contents).hexdigest(),
-                "integrity": sri(contents),
-            }
-
-        rewrite(output, update_digests)
-        caplog.clear()
-        assert main(["verify", str(output)]) == 1
-        assert caplog.messages == [
-            "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
-        ]
-        assert all(record.exc_info is None for record in caplog.records)
     if case == "core-pi":
         rewrite(output, lambda raw: raw.update(core_bin="core/pi"))
     if case == "outside-link":
@@ -608,6 +567,81 @@ def test_verify_bundle_fails_closed(
     if case == "source":
         rewrite(output, lambda raw: raw["source"].update(sha="d" * 40))
     with pytest.raises((ValueError, OSError), match=match):
+        verify_bundle(output)
+
+
+def packed_manifest_archive(contents: bytes) -> bytes:
+    """Pack the supplied manifest bytes into a gzip archive.
+
+    Parameters:
+        contents (bytes): packed manifest bytes.
+    Returns:
+        bytes: compressed tar archive.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive_file(archive, "package/package.json", contents)
+    return buffer.getvalue()
+
+
+def packed_dangling_link() -> bytes:
+    """Return an archive with an unresolved packed manifest link."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        member = tarfile.TarInfo("package/package.json")
+        member.type = tarfile.LNKTYPE
+        member.linkname = "/synthetic/private-path"
+        archive.addfile(member)
+    return buffer.getvalue()
+
+
+def packed_short_member() -> bytes:
+    """Return a valid gzip stream with a truncated tar member."""
+    member = tarfile.TarInfo("package/package.json")
+    member.size = 64
+    return gzip.compress(member.tobuf() + b"x")
+
+
+@pytest.mark.parametrize(
+    "archive_factory",
+    [
+        pytest.param(lambda: packed_manifest_archive(b"[]"), id="array"),
+        pytest.param(packed_dangling_link, id="dangling-link"),
+        pytest.param(lambda: packed_manifest_archive(b"[" * 100_000 + b"]" * 100_000), id="recursion"),
+        pytest.param(lambda: packed_manifest_archive(b"{"), id="syntax"),
+        pytest.param(lambda: packed_manifest_archive(b"{}")[:10], id="truncated-gzip"),
+        pytest.param(packed_short_member, id="short-member"),
+    ],
+)
+def test_verify_bundle_refuses_bad_packed_manifest(
+    toolchain: Toolchain,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    archive_factory: Callable[[], bytes],
+) -> None:
+    """Packed manifest failures return a fixed refusal with matching archive digests."""
+    output = built(toolchain, tmp_path)
+    ai = "@earendil-works/pi-ai"
+    tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
+    contents = archive_factory()
+    tarball.write_bytes(contents)
+
+    def update_digests(raw: dict[str, Any]) -> None:
+        """Keep both manifest digests in sync with the modified tarball.
+
+        Parameters:
+            raw (dict[str, Any]): bundle manifest.
+        """
+        raw["packages"][ai] |= {"sha256": hashlib.sha256(contents).hexdigest(), "integrity": sri(contents)}
+
+    rewrite(output, update_digests)
+    caplog.clear()
+    assert main(["verify", str(output)]) == 1
+    assert caplog.messages == [
+        "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
+    with pytest.raises(ValueError, match="not a readable JSON object"):
         verify_bundle(output)
 
 
