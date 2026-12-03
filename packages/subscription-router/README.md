@@ -325,11 +325,11 @@ Confirmation evaluates that exact returned snapshot, not a potentially different
 
 ### Terminal provider denial
 
-A `403` with an affirmative service denial for the credential, rather than a temporary error or
-permission refusal for a request or model, stops the turn without retry or failover. The first
-failure surfaces a fixed diagnostic instead of the response body. Later requests skip all models
-of that provider across router profiles, including sticky continuations and admission checks.
-Collector reads for the provider stop, including explicit refreshes. Other providers stay eligible.
+When the router receives a `403` with a recognized affirmative service denial for the credential,
+rather than a temporary error or permission refusal for a request or model, it latches the provider
+and surfaces a fixed diagnostic instead of the response body. Later router selections and admission
+checks skip that provider across profiles, including sticky continuations. Collector refreshes are
+blocked, and reads recheck the latch before publishing. Other providers stay eligible.
 
 Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
 `<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
@@ -338,8 +338,13 @@ change provider state. If the marker cannot be written, the process keeps the de
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
 Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
 marker fails, other processes cannot observe that denial and the cross-process guarantee does not apply.
-There is no shared coordinator.
-Unrouted physical dispatches outside the router are not controlled by this latch.
+There is no shared coordinator. Unrouted physical dispatches are outside the router latch.
+
+Known limits: core can retry with a fresh command-supplied credential before the router sees a 403,
+and a routed request can cross the final send boundary after another session latches a denial.
+These core boundaries are tracked in [#1658](https://github.com/nredd/pi-harness/issues/1658).
+Some core transports can also discard HTTP status before the router receives an error; the router
+cannot classify a statusless error as a 403.
 
 ### Confirming evidence
 

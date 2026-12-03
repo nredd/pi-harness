@@ -649,7 +649,7 @@ export class UsageService {
 		const startedMono = this.monotonicNow();
 		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
 			.then(async (outcome) => {
-				if (registration.signal.aborted) return retired();
+				if (registration.signal.aborted || this.denialGuard(provider)) return retired();
 				this.evidence.set(outcome.snapshot, registration);
 				this.readOrder.set(outcome.snapshot, order);
 				entry.snapshot = outcome.snapshot;

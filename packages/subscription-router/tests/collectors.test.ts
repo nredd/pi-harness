@@ -72,6 +72,29 @@ it("shares the registry with an extension that does not import the router", asyn
 	expect(await usage.get(ctx, provider)).toMatchObject({ status: "available", ...reading });
 });
 
+it("does not publish a collector result after a shared denial", async ({ onTestFinished }) => {
+	const { usage } = harness();
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	install({
+		...fake,
+		read: async () => {
+			started.resolve();
+			return pending.promise;
+		},
+	});
+	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
+	const reader = new ExhaustionTracker(Date.now, undefined, dir);
+	const writer = new ExhaustionTracker(Date.now, undefined, dir);
+	usage.setDenialGuard((id) => reader.isDenied(id));
+	const inFlight = usage.get(ctx, provider);
+	await started.promise;
+	writer.deny(provider);
+	pending.resolve(reading);
+	expect((await inFlight).status).toBe("unavailable");
+	expect(usage.peek(provider)).toBeUndefined();
+});
+
 it("rechecks a shared denial after credential lookup before collector dispatch", async ({ onTestFinished }) => {
 	const { usage, getAccessToken } = harness();
 	const pending = deferred<string>();

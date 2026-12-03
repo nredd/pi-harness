@@ -110,7 +110,7 @@ describe("Router.route", () => {
 		await expect(retry(SONNET_55, "403: Service access denied for this credential.")).rejects.toThrow(
 			"explicit reset required",
 		);
-		await expect(retry(SONNET_5, "503: unavailable")).rejects.toThrow("explicit reset required");
+		await expect(retry(SONNET_5, "503: unavailable")).rejects.toThrow("Provider route blocked.");
 		expect(refreshed).toEqual([]);
 		const sameProvider = { ...PROFILE, chain: [SONNET_55, SONNET_5] };
 		expect(router.admit("router/default", new Map([[PROFILE.id, sameProvider]]), env)).toEqual({

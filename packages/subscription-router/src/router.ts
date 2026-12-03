@@ -433,10 +433,10 @@ export class Router {
 				failed.message.stopReason === "error" &&
 				classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
 			) {
-				this.denyProvider(provider);
-				throw new Error(PROVIDER_DENIED);
+				const first = this.denyProvider(provider);
+				throw new Error(first ? PROVIDER_DENIED : "Provider route blocked.");
 			}
-			if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_DENIED);
+			if (this.tracker.isDenied(provider)) throw new Error("Provider route blocked.");
 			const entry = profile.chain.find((item) => sameModel(item, failed.model));
 			if (entry) {
 				const confirmed =
@@ -444,7 +444,7 @@ export class Router {
 					(await this.confirm(failed.model, env, request.signal, failed.message.timestamp, failed.message));
 				request.signal?.throwIfAborted();
 				env.assertCurrent?.();
-				if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_DENIED);
+				if (this.tracker.isDenied(provider)) throw new Error("Provider route blocked.");
 				if (!confirmed) {
 					if (profile.policy) {
 						const picked = this.pick(profile, env, undefined, { reason, retryUnconfirmed: refKey(entry) });

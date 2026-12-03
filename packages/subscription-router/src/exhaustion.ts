@@ -111,6 +111,7 @@ export class ExhaustionTracker {
 				}
 			} catch {
 				// Storage failure must not make the denied credential usable in this process.
+				console.warn("subscription-router: denial marker could not be saved; other processes may not be blocked.");
 			}
 		}
 		this.localDenials.add(provider);
