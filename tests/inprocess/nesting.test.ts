@@ -29,7 +29,7 @@ afterAll(async () => {
 	await home.cleanup();
 });
 
-it("child refuses promoted workflow and background Agent with reasons", async () => {
+it("child refuses promoted workflow and enforces the background Agent allowlist", async () => {
 	const answer = await ask(h, "general-purpose", [
 		toolCall("search_tools", { query: "workflow", kind: "tool" }),
 		toolCall("workflow", { script: "export const meta = { name: 'x', description: 'x' }" }),
@@ -37,5 +37,7 @@ it("child refuses promoted workflow and background Agent with reasons", async ()
 		report,
 	]);
 	expect(answer).toContain("Workflows are not available inside a subagent");
-	expect(answer).toContain("Background agents are not available inside a subagent");
+	expect(answer).toContain(
+		'Nested agent type "general-purpose" is not allowed for this parent. Allowed: code-reviewer, critic.',
+	);
 });

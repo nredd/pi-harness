@@ -319,6 +319,8 @@ describe("Workflow end to end", () => {
 			const sawNested = await waitFor(() => childPrompts.some((prompt) => prompt.includes("NESTED-TASK-MARKER")));
 			expect(sawNested, `child prompts seen: ${childPrompts.length}`).toBe(true);
 			await run.manager?.waitForAll();
+			const rootId = run.parentSession.sessionManager.getSessionId();
+			expect(childPrompts[0]).toContain(`/${rootId}/tasks; PI_REVIEW_ROOT_SESSION_ID=${rootId}`);
 
 			// The nested child's agent is journaled as this run's own — one run, one
 			// counter — which is the whole claim of same-worker nesting.

@@ -336,12 +336,20 @@ and one full reviewed HEAD, binds both axis diffs and prompts to that entire ran
 reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
 deltas are supplemental only. Top-level parents
 launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
-Delegated workers can do the same when the runtime supports it (#1490), using the root anchor from
-`Review context:` and the native transcript handles delivered on wake. Use blocking calls when
-required, including Plan mode. Without reconcilable native handles, hand the pinned round back to
-the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
-which returns its SHA-bound `- No spec available.` receipt. A permitted worker critic is supplementary;
-the continuing parent runs its own required critics independently of the axes.
+Delegated workers can do the same when the runtime supports it (#1490). Each completion wakes only
+the immediate parent and delivers its native `Output file:` handle when available. Delegated
+sessions inherit the native root task directory and ID in `Review context:` even when their own
+transcript is disabled (#1593). Plan mode is foreground-only.
+An outstanding attempt waits for its wake; a finished attempt without a reconcilable handle goes
+back to the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
+which returns its SHA-bound `- No spec available.` receipt. The shipped worker runs a critic alongside both axes, adjudicates and fixes confirmed findings
+without parent permission, and returns only final exact-HEAD reconciled receipts. The parent handles
+safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
+both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
+the parent critic and the parent design critic for design-level work. `evidence.mjs` checks anchor
+path shape, ownership and permissions, not the provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`.
+The parent binds the root at admission by re-verifying from its own native context; shell-capable
+workers already run with the user’s privileges.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
 only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.
@@ -450,8 +458,9 @@ evidence. The review-state table in `code-review` step 5 is the single source of
 status. `ship-issue` prints each slot’s exact status on its own line, distinguishing a running
 review from a missing handle or rejected report. Paired retries schedule both axes but invalidate
 only valid receipts. A critic failure with a verified axes bundle and unchanged HEAD retries only
-the affected critic. Both axes and the parent critic are required; design-level work also requires
-the parent design critic. Optional worker critics never fill those slots. Corrective rounds can
+the affected critic. `PARENT-ADMISSION` requires both axes and the parent critic, plus the parent
+design critic for design-level work. `WORKER-CORRECTION` requires both axes and the worker critic
+when the worker can spawn one. A worker critic never fills a parent slot. Corrective rounds can
 authorize fixes but never admit. `packages/preset/tests/resources.test.ts` checks that reachable
 slot states match exactly one table row, and tests required-slot gating.
 `get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics

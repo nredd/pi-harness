@@ -255,6 +255,8 @@ export interface AgentRecord {
 	joinMode?: JoinMode;
 	/** Set when result was already consumed via get_subagent_result — suppresses completion notification. */
 	resultConsumed?: boolean;
+	/** The runner still owns the result, even if a stop or terminal status is visible. */
+	resultFinalizing?: boolean;
 	/**
 	 * Set when the completion notice was sent to the parent, whole or clipped, failures
 	 * included. Unlike `resultConsumed` it does not mean FleetView acknowledged it; the
@@ -386,6 +388,13 @@ export interface AgentRecord {
 	 * directory as their ancestors' instead of the child session's own id.
 	 */
 	rootSessionId?: string;
+	/** Whether this nested invocation opted out of its own transcript. Retained on resume. */
+	transcriptOff?: boolean;
+	/**
+	 * Root review evidence context this agent's session was told (#1593): its own
+	 * transcript when top-level, its parent's unchanged when nested.
+	 */
+	reviewContext?: import("./review-context.ts").ReviewContext;
 	/**
 	 * Root session that scopes this agent's roster membership. Inherited from the parent record for nested
 	 * children, otherwise the spawning session's id. Unrelated to `rootSessionId`.

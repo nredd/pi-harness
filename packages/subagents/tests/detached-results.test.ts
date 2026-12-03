@@ -182,9 +182,10 @@ describe("AgentManager.detach", () => {
 		const queue = Reflect.get(manager, "queue") as ReturnType<typeof entry>[];
 		agents.set("q", { id: "q", status: "queued", isBackground: true });
 		agents.set("child", { id: "child", status: "queued", parentAgentId: "bg" });
+		agents.set("bg", { id: "bg", status: "running", isBackground: true });
 		queue.push(entry("q"), entry("child"));
 
-		expect(manager.detach()).toBe(0);
+		expect(manager.detach()).toBe(1);
 		expect(onQueuedStop.mock.calls.map(([record]) => [record.id, record.status])).toEqual([["q", "stopped"]]);
 		expect(agents.get("child")?.status).toBe("queued");
 		expect((Reflect.get(manager, "queue") as ReturnType<typeof entry>[]).map((e) => e.id)).toEqual(["child"]);

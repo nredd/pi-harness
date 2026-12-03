@@ -1196,14 +1196,14 @@ test("index limits measure encoded bytes rather than source characters and clean
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
-test("requires a private native transcript anchor from the root, including for nested callers", () => {
+test("requires a private native task or transcript anchor from the root", () => {
 	const { repo, native, tasks, anchor, invoke, run } = fixture();
 	const prep = ["prepare", repo, "HEAD"];
 	assert.match(invoke({}, ...prep, anchor).stderr, /root Pi session ID required/);
 	const child = { PI_SESSION_ID: "child-session" };
-	assert.match(invoke(child, ...prep, anchor).stderr, /root Pi session.s tasks/);
-	assert.match(run(...prep, tasks).stderr, /absolute Agent Output file/);
-	assert.match(run(...prep, "relative.output").stderr, /absolute Agent Output file/);
+	assert.match(invoke(child, ...prep, anchor).stderr, /root Pi session tasks directory/);
+	assert.match(invoke(child, ...prep, tasks).stderr, /root Pi session tasks directory/);
+	assert.match(run(...prep, "relative.output").stderr, /absolute root Pi session tasks directory/);
 	assert.match(run(...prep, join(tasks, "missing.output")).stderr, /ENOENT/);
 	const link = join(tasks, "link.output");
 	symlinkSync(anchor, link);
@@ -1214,13 +1214,14 @@ test("requires a private native transcript anchor from the root, including for n
 	chmodSync(native, 0o700);
 	chmodSync(tasks, 0o777);
 	assert.match(run(...prep, anchor).stderr, /unsafe native task path/);
+	assert.match(run(...prep, tasks).stderr, /unsafe native task path/);
 	chmodSync(tasks, 0o755);
 	const inTree = transcriptFixture(repo);
 	assert.match(run(...prep, inTree.anchor).stderr, /outside the working tree/);
-	const inherited = invoke({ ...child, PI_REVIEW_ROOT_SESSION_ID: rootSession }, ...prep, anchor);
+	const inherited = invoke({ ...child, PI_REVIEW_ROOT_SESSION_ID: rootSession }, ...prep, tasks);
 	assert.match(inherited.stderr, /git rev-parse failed/);
 	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
-	// Direct nativeTasks with requireTranscript = false
+	// Cleanup accepts a vanished transcript but still validates the containing task directory.
 	withEnv({ PI_SESSION_ID: rootSession, PI_REVIEW_ROOT_SESSION_ID: undefined }, () => {
 		assert.ok(nativeTasks(join(tasks, "gone.output"), false).endsWith("tasks"));
 	});

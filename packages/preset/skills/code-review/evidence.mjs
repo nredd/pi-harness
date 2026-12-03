@@ -41,7 +41,7 @@ const text = (bytes) => {
 
 const sha = (repo, ref) => git(repo, "rev-parse", "--verify", `${ref}^{commit}`).toString().trim();
 
-// The caller must take the anchor from a genuine Agent tool result. The filesystem
+// The caller must take the anchor from native session context or an Agent tool result. The filesystem
 // guard proves placement and privacy, not the provenance of a caller-supplied string.
 function owned(path, directory, forbiddenMode) {
 	const stat = lstatSync(path);
@@ -50,26 +50,27 @@ function owned(path, directory, forbiddenMode) {
 	}
 }
 
-function nativeTasks(anchor, requireTranscript = true) {
+function nativeTasks(anchor, requireAnchor = true) {
 	const session = process.env.PI_REVIEW_ROOT_SESSION_ID ?? process.env.PI_SESSION_ID;
 	if (!session || !/^[a-z0-9][a-z0-9-]*$/i.test(session)) fail("root Pi session ID required");
-	const tasks = dirname(anchor);
+	const tasksAnchor = basename(anchor) === "tasks";
+	const tasks = tasksAnchor ? anchor : dirname(anchor);
 	const sessionDir = dirname(tasks);
 	if (
 		!isAbsolute(anchor) ||
 		resolve(anchor) !== anchor ||
-		!/^.+\.output$/.test(basename(anchor)) ||
+		(!tasksAnchor && !/^.+\.output$/.test(basename(anchor))) ||
 		basename(tasks) !== "tasks" ||
 		basename(sessionDir) !== session
 	) {
-		fail("expected an absolute Agent Output file in the root Pi session’s tasks directory");
+		fail("expected the absolute root Pi session tasks directory or an Agent Output file inside it");
 	}
 	const cwdDir = dirname(sessionDir);
 	// The owner-only transcript root protects native descendants, which Pi creates
 	// with the process umask (often 0755 and 0644, respectively).
 	owned(dirname(cwdDir), true, 0o077);
 	for (const path of [cwdDir, sessionDir, tasks]) owned(path, true, 0o022);
-	if (requireTranscript) owned(anchor, false, 0o022);
+	if (requireAnchor && !tasksAnchor) owned(anchor, false, 0o022);
 	return realpathSync(tasks);
 }
 

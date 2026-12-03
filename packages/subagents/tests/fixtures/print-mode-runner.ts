@@ -525,6 +525,17 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	};
 }
 
+export function messageText(message: Context["messages"][number]): string {
+	const content = message.content;
+	return typeof content === "string"
+		? content
+		: content.flatMap((part) => ("text" in part ? [part.text] : [])).join("");
+}
+
+export function fauxToolResults(context: Context, tool: string): string[] {
+	return context.messages.filter((m) => m.role === "toolResult" && m.toolName === tool).map(messageText);
+}
+
 /**
  * Extract the text of every `Agent` tool result in a session's history. This is
  * the real end-to-end observable: for a foreground spawn it contains the child's

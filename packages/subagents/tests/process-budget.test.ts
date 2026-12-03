@@ -1046,6 +1046,21 @@ describe("process budget lease release", () => {
 		expect(budgetUsage().active).toBe(0);
 	});
 
+	it("drops a queued descendant of a foreground parent on detach", async () => {
+		setBudgetPolicy({ maxActive: 2, nestedReserve: 1, maxDepth: 2 });
+		const m = newManager();
+		const p = m.spawn(pi, ctx, "general-purpose", "foreground", { description: "foreground", isBackground: false });
+		const child = () =>
+			m.spawn(pi, ctx, "general-purpose", "review", { description: "review", depth: 2, parentAgentId: p });
+		const running = child();
+		const queued = child();
+		await flush();
+		expect(m.getRecord(queued)?.status).toBe("queued");
+		expect(m.detach()).toBe(0);
+		for (const id of [p, running, queued]) expect(m.getRecord(id)?.status).toBe("stopped");
+		expect(budgetUsage().pending).toBe(0);
+	});
+
 	it("keeps a survivor's queued nested child through detach", async () => {
 		setBudgetPolicy({ maxActive: 3, nestedReserve: 1, maxDepth: 2 });
 		const m = newManager();
