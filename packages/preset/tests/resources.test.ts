@@ -1675,13 +1675,38 @@ test("footer code imports only node built-ins, declared peers, and its own sibli
 	]);
 });
 
-test("code-review binds both axes to one immutable whole-PR range", () => {
+test("code-review pins the diff and commit range for each mode", () => {
 	const review = readText("skills/code-review/SKILL.md");
-	assert.match(review, /git rev-parse HEAD/);
-	assert.match(review, /git diff <reviewed-base>\.\.\.<reviewed-head>/);
-	const promptBinding =
-		/The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command/g;
-	assert.equal(review.match(promptBinding)?.length, 2, "both axis prompts carry the immutable range");
+	const pin = section(review, "1. Pin the fixed point");
+	assert.ok(pin.includes("`git rev-parse HEAD`"));
+	const rangeCases = [
+		["whole", "<reviewed-base>...<reviewed-head>", "<reviewed-base>..<reviewed-head>"],
+		["corrective", "<review-base>..<reviewed-head>", "<review-base>..<reviewed-head>"],
+	] as const;
+	for (const [mode, diff, commits] of rangeCases) {
+		const rule = must(pin.split("\n").find((line) => line.startsWith(`- \`${mode}\`:`)));
+		assert.ok(rule.includes(`\`git diff ${diff}\``), `${mode}: diff range`);
+		assert.ok(rule.includes(`\`git log ${commits} --oneline\``), `${mode}: commit range`);
+		assert.equal(rule.includes("`<review-base>` is the prior reviewed HEAD"), mode === "corrective");
+	}
+});
+
+test("both axis prompts use only the verified bundle range and carry the original base separately", () => {
+	const review = readText("skills/code-review/SKILL.md");
+	const dispatch = section(review, REVIEW_STEP).split("**Review-state table.**")[0];
+	assert.ok(dispatch);
+	assert.match(
+		dispatch,
+		/Both axis prompts include the selected mode, full review-base and reviewed HEAD SHAs, and the full original reviewed-base SHA as a separate field/,
+	);
+	assert.ok(
+		dispatch.includes(
+			"Include only the selected mode's immutable diff command and matching commit list from step 1, bound to the same range as the verified bundle",
+		),
+	);
+	assert.match(dispatch, /\*\*Standards prompt\*\* \(`Axis: Standards`\)/);
+	assert.match(dispatch, /\*\*Spec prompt\*\* \(`Axis: Spec`\)/);
+	assert.doesNotMatch(dispatch, /whole-PR diff|`git (?:diff|log) /);
 });
 
 test("shipping policy pins role ownership, no-wake waits and artifact hygiene", () => {

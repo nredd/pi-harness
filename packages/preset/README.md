@@ -331,10 +331,11 @@ pi-subagents' default-agent test shares it.
 
 `code-review` v4 bundles scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. The default remains v3; v4 requires `--version 4` until the default flips in a follow-up. Source labels matching `Object.prototype` properties are reserved.
 
-`code-review` captures the original PR merge-base
-and one full reviewed HEAD, binds both axis diffs and prompts to that entire range, and discards both
-reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
-deltas are supplemental only. Top-level parents
+`code-review` pins the original PR merge-base and the full reviewed HEAD, and discards both axis
+reports if HEAD changes. Whole mode binds both prompts to the original base through the reviewed HEAD.
+Corrective mode binds both prompts’ diff and commit list to the prior reviewed HEAD through the
+intermediate HEAD, matching the bundle, and carries the original base separately. Corrective rounds
+are supplemental only; admission still needs a whole round on the final HEAD. Top-level parents
 launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
 Delegated workers can do the same when the runtime supports it (#1490). Each completion wakes only
 the immediate parent and delivers its native `Output file:` handle when available. Delegated

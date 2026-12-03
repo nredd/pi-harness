@@ -28,9 +28,12 @@ Disable replacement objects (`export GIT_NO_REPLACE_OBJECTS=1`) for every caller
 
 **Original base rule.** For a PR or intended PR, `<reviewed-base>` is the original base: the merge-base recorded before its first shipping review round. It is authoritative and never overwritten. Only when no base is recorded and no review round exists yet, compute `GIT_NO_REPLACE_OBJECTS=1 git merge-base <target> <head>` once against the PR or intended target base and immediately record its full SHA as `<reviewed-base>`, and preserve it across every later HEAD change, carrying it into PR receipts and handback. Accept a caller-supplied base only if it equals the record; a conflict stops the round. If a prior round exists but its record is missing, keep the round pending and recover it from PR receipts or an earlier handback; never recompute. Verify HEAD descends from it and stop otherwise.
 
-Bind the diff command to those immutable values: `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the original merge-base). Also note the matching commits via `git log <reviewed-base>..<reviewed-head> --oneline`.
+Select the mode and pin its review base before building evidence. Use the full SHAs in the selected diff command and matching commit list:
 
-Before going further, confirm the fixed point resolves, all changes are committed, and the diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again; if it differs from `<reviewed-head>`, discard both reports and restart from this step with the preserved `<reviewed-base>`. A corrective-delta review is supplemental only and never replaces either required whole-PR axis.
+- `whole`: `<review-base>` equals `<reviewed-base>`. Use `git diff <reviewed-base>...<reviewed-head>` (three-dot, so the comparison is against the merge-base) and `git log <reviewed-base>..<reviewed-head> --oneline`.
+- `corrective`: `<review-base>` is the prior reviewed HEAD. Verify `<reviewed-base>` is an ancestor of `<review-base>` and `<review-base>` is an ancestor of `<reviewed-head>`. Use `git diff <review-base>..<reviewed-head>` and `git log <review-base>..<reviewed-head> --oneline`. Keep `<reviewed-base>` as the separate original base, not the start of the corrective range.
+
+Before going further, confirm the selected refs resolve, all changes are committed, and the selected diff is non-empty. A bad ref or empty diff should fail here, not inside two parallel sub-agents. Before aggregating, resolve `HEAD` again; if it differs from `<reviewed-head>`, discard both reports and restart from this step with the preserved `<reviewed-base>`. A corrective-delta review is supplemental only and never replaces either required whole-PR axis.
 
 ### 2. Identify the spec source
 
@@ -85,15 +88,10 @@ A top-level parent spawns two `Agent` calls in one message, both `subagent_type:
 
 For every invocation, including non-shipping reviews, record axis, mode, both bases, HEAD, manifest digest, identity and model.
 
-**Standards prompt** (`Axis: Standards`) includes:
+Both axis prompts include the selected mode, full review-base and reviewed HEAD SHAs, and the full original reviewed-base SHA as a separate field. Include only the selected mode's immutable diff command and matching commit list from step 1, bound to the same range as the verified bundle. Also include the verified `manifest.json` path, SHA-256 digest, and required page list for that axis.
 
-- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both, plus the selected mode (`whole` or `corrective`), review-base SHA, and the verified `manifest.json` path, SHA-256 digest, and required Standards page list.
-- The bundled standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
-
-**Spec prompt** (`Axis: Spec`) includes:
-
-- The full original reviewed-base SHA, full reviewed HEAD SHA, and immutable whole-PR diff command and commit list bound to both, plus the selected mode (`whole` or `corrective`), review-base SHA, and the verified `manifest.json` path, SHA-256 digest, and required Spec page list.
-- The bundled spec with line numbers so findings can quote them.
+- **Standards prompt** (`Axis: Standards`): also include the bundled standards-source files you found in step 3, **plus the smell baseline from step 3** pasted in full (the sub-agent has no other access to it).
+- **Spec prompt** (`Axis: Spec`): also include the bundled spec with line numbers so findings can quote them.
 
 Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full reviewed HEAD (with mode and both bases) so it returns the authentic SHA-bound no-spec skeleton. An unlocated spec without confirmation is not verified absence; ask before dispatch. A delegated worker asks its parent for that confirmation rather than claiming absence.
 
