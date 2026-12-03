@@ -25,7 +25,7 @@ import {
 } from "./schedule.ts";
 import { cleanRecovery, ExportRefusal, exportStats, IncompleteScan, importStats, restoreSnapshot } from "./snapshot.ts";
 import { reportSubagents } from "./subagents.ts";
-import { SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
+import { refusalTrailer, SYNC_ERROR_PREFIX, syncUsage } from "./sync.ts";
 
 export const SCHEDULER_UNAVAILABLE = "scheduler unavailable; run pi-stats-export sync manually";
 
@@ -260,7 +260,7 @@ export function scheduleErrorMessage(message: string): string {
 }
 /**
  * Run `main`, converting failures to one diagnostic and a nonzero process exit code. An export refusal
- * ends with one fixed `pi-stats-refusal: {"code":...}` line; no such line means the cause is unclassified.
+ * ends with one fixed `pi-stats-refusal: {"code":...,"retry":...}` line; no such line means the cause is unclassified.
  * Diagnostics can quote raw paths, so each is escaped to one line and a path holding a newline cannot
  * forge the trailer. Only the fixed usage text and the JSON-quoted scan protocol keep their line breaks.
  */
@@ -276,7 +276,7 @@ export async function run(): Promise<void> {
 			console.error(scheduleErrorMessage(message));
 		} else {
 			console.error(message === USAGE || error instanceof IncompleteScan ? message : oneLine(message));
-			if (error instanceof ExportRefusal) console.error(`pi-stats-refusal: ${JSON.stringify({ code: error.refusal })}`);
+			if (error instanceof ExportRefusal) console.error(refusalTrailer(error.refusal));
 		}
 		process.exitCode = 1;
 	}

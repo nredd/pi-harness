@@ -710,8 +710,13 @@ deleted/former-root bad records remain fail-closed with an unknown line. Wrapper
 forward this bounded protocol; forwarding arbitrary exporter stderr is not safe.
 
 An export refused until the owner acts exits 1 and ends stderr with exactly one
-`pi-stats-refusal: {"code":...}` line after the message. Retrying it unchanged does not help until the owner acts (but see the
-clock-dependent note below). Codes:
+`pi-stats-refusal: {"code":...,"retry":...}` line after the message. `retry` is the exporter's own retry class, so a
+scheduler needs no fingerprinting of its own: `"never-until-changed"` (every code except `watermark-ahead`, and every
+`clean-recovery` refusal) means retrying unchanged never helps; the refusal clears only when the exporter version,
+the arguments, or the repaired history, outbox or export state change. `"after-time"` (`watermark-ahead` only) clears
+as the clock passes the recorded watermark, so retry on a bounded schedule. No refusal is `"now"`: a failure with no
+trailer is unclassified (lock contention, transient I/O) and is retried. `--replace-harnesses` stays strictly manual and
+is never implied by `retry`. Codes:
 `history-unreadable`, `history-over-budget` (a published history, or the scan being published, does not fit
 the 128 MiB expanded machine budget), `manifest-retired-format` (the published manifest is the retired v1 or
 v2 format: only `--replace-harnesses` publishes, dropping that history), `manifest-missing`,

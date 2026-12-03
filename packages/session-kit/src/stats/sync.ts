@@ -56,6 +56,10 @@ export function refusalRetryPolicy(code: RefusalCode): RefusalRetryPolicy {
 	return code === "watermark-ahead" ? "after-time" : "never-until-changed";
 }
 
+/** The fixed final stderr line of a refused export or cleanup: its code plus the exporter-owned retry class (#1494). */
+export const refusalTrailer = (code: RefusalCode): string =>
+	`pi-stats-refusal: ${JSON.stringify({ code, retry: refusalRetryPolicy(code) })}`;
+
 /** The one fixed message for an export refusal; `classifySyncStderr` matches it exactly. */
 export const refusalMessage = (code: ExportRefusalCode): string =>
 	`Export refused (${code}): ${EXPORT_REFUSAL_HINTS[code]}; state retained [export-refused]`;
@@ -172,7 +176,10 @@ export function hasPathControls(value: string): boolean {
 	return false;
 }
 
-/** Parse only a complete final `pi-stats-refusal: {"code":"..."}` line from an exit-1 exporter run. */
+/**
+ * Parse only a complete final `pi-stats-refusal: {"code":"...","retry":"..."}` line from an exit-1 exporter run.
+ * `retry` is optional (older exporters omit it) but must equal this kit's policy for the code when present.
+ */
 export function parseRefusalTrailer(stderr: string, status: number | null): ExportRefusalCode | "" {
 	if (status !== 1) return "";
 	const last =
@@ -187,8 +194,12 @@ export function parseRefusalTrailer(stderr: string, status: number | null): Expo
 		const value: unknown = JSON.parse(last.slice(prefix.length));
 		if (!value || typeof value !== "object" || Array.isArray(value)) return "";
 		const record = value as Record<string, unknown>;
-		if (Object.keys(record).length !== 1 || typeof record.code !== "string") return "";
-		return Object.hasOwn(EXPORT_REFUSAL_HINTS, record.code) ? (record.code as ExportRefusalCode) : "";
+		const keys = Object.keys(record);
+		if (typeof record.code !== "string" || !Object.hasOwn(EXPORT_REFUSAL_HINTS, record.code)) return "";
+		const code = record.code as ExportRefusalCode;
+		if (keys.length !== ("retry" in record ? 2 : 1) || ("retry" in record && record.retry !== refusalRetryPolicy(code)))
+			return "";
+		return code;
 	} catch {
 		return "";
 	}

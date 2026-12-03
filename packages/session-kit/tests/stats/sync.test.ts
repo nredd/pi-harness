@@ -20,6 +20,7 @@ import {
 	parseSyncArgs,
 	RefusedExport,
 	refusalRetryPolicy,
+	refusalTrailer,
 	syncUsage,
 	verifyPublicationFiles,
 } from "../../src/stats/sync.ts";
@@ -166,6 +167,26 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 			expect(parseRefusalTrailer(`noise\npi-stats-refusal: { "code" : "${code}" } \r\n\n`, 1)).toBe(code);
 		}
 		expect(refusalRetryPolicy("recovery-harness-lost")).toBe("never-until-changed");
+		expect(refusalTrailer("watermark-ahead")).toBe('pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time"}');
+		for (const code of [
+			...(Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[]),
+			"recovery-outbox-missing",
+			"recovery-snapshot-unverified",
+			"recovery-set-unrecorded",
+			"recovery-harness-lost",
+		] as const) {
+			const retry = code === "watermark-ahead" ? "after-time" : "never-until-changed";
+			expect(refusalTrailer(code)).toBe(`pi-stats-refusal: ${JSON.stringify({ code, retry })}`);
+		}
+		for (const code of Object.keys(EXPORT_REFUSAL_HINTS) as ExportRefusalCode[])
+			expect(parseRefusalTrailer(`${refusalTrailer(code)}\n`, 1)).toBe(code);
+		for (const retry of ["now", "never-until-changed", 1])
+			expect(parseRefusalTrailer(`pi-stats-refusal: ${JSON.stringify({ code: "watermark-ahead", retry })}\n`, 1)).toBe(
+				"",
+			);
+		expect(parseRefusalTrailer('pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time","x":1}\n', 1)).toBe(
+			"",
+		);
 
 		for (const [stderr, status] of [
 			['pi-stats-refusal: {"code":"not-a-real-code"}\n', 1],
