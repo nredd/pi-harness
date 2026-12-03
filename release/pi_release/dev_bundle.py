@@ -29,6 +29,7 @@ from pi_release.runtime_lock import sri
 from pi_release.stack import Stack, canonical_stack_bytes, stack_digest
 
 LOGGER = logging.getLogger(__name__)
+PACKED_MANIFEST_REFUSAL = "Packed `package.json` is not a readable JSON object"
 CORE_PACKAGES = ("coding-agent", "tui", "agent", "ai")
 PRESET_FILTERS = {"extensions/expanded-footer.ts": "src/index.ts"}
 COMPUTER_USE_PREBUILTS = tuple(f"prebuilt/macos/{arch}/bridge" for arch in ("arm64", "x64"))
@@ -334,9 +335,6 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
     return bundle, stack
 
 
-PACKED_MANIFEST_REFUSAL = "Packed `package.json` is not a readable JSON object"
-
-
 class PackedManifestError(ValueError):
     """A packed manifest could not be read or is not a JSON object."""
 
@@ -360,7 +358,7 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
             member = archive.extractfile(info)
             manifest = json.load(member) if member is not None else None
     except (EOFError, KeyError, RecursionError, ValueError) as exc:
-        raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: {exc}") from exc
+        raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):
         raise PackedManifestError(PACKED_MANIFEST_REFUSAL)
     return manifest.get("name"), manifest.get("version")
