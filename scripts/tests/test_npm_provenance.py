@@ -13,6 +13,7 @@ import io
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -399,11 +400,12 @@ def test_post_publish_gate_requires_signature_and_binding(
     events: list[str] = []
     content, statement = adapt_bundle(identity)
 
-    def signatures(candidate: nr.Identity) -> None:
+    def signatures(candidate: nr.Identity, before_audit: Callable[[], None]) -> None:
         """Record npm verification, optionally refusing the signature.
 
         Parameters:
             candidate (Identity): Release under audit.
+            before_audit (Callable[[], None]): Attestation check after installation.
 
         Returns:
             None: For the simulated successful audit.
@@ -412,6 +414,8 @@ def test_post_publish_gate_requires_signature_and_binding(
             ReleaseError: For the simulated invalid signature.
         """
         assert candidate == identity
+        events.append("install")
+        before_audit()
         events.append("signatures")
         if failure == "signature":
             raise nr.ReleaseError("invalid signature")
@@ -446,7 +450,7 @@ def test_post_publish_gate_requires_signature_and_binding(
         ]
     )
     assert result == (0 if failure == "none" else 1)
-    assert events == ["metadata", "fetch", "signatures"]
+    assert events == ["metadata", "install", "fetch", "signatures"]
 
 
 @pytest.mark.parametrize(
@@ -539,7 +543,21 @@ def test_post_publish_attestation_poll_window(
     monkeypatch.setattr(nr.time, "sleep", sleep)
     monkeypatch.setattr(nr, "wait_for_registry", metadata)
     monkeypatch.setattr(nr, "fetch_attestations", fetch)
-    monkeypatch.setattr(nr, "verify_signatures", audits.append)
+
+    def signatures(candidate: nr.PublishedIdentity, before_audit: Callable[[], None]) -> None:
+        """Run the attestation check before recording the audit.
+
+        Parameters:
+            candidate (PublishedIdentity): Pinned identity.
+            before_audit (Callable[[], None]): Attestation check.
+
+        Returns:
+            None.
+        """
+        before_audit()
+        audits.append(candidate)
+
+    monkeypatch.setattr(nr, "verify_signatures", signatures)
     if succeeds:
         nr.verify_published(tmp_path, identity)
         assert audits == [identity]
@@ -549,6 +567,92 @@ def test_post_publish_attestation_poll_window(
         assert exc.value.code == status
         assert not audits
     assert probes == list(range(600, expected_last_probe + 1, 15))
+
+
+def test_late_attestation_does_not_delay_install(
+    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Install while the endpoint propagates, leaving the audit within the job budget.
+
+    Parameters:
+        tmp_path (Path): Stand-in checkout.
+        identity (Identity): Pinned release.
+        monkeypatch (pytest.MonkeyPatch): Replaces clock and network/npm boundaries.
+
+    Returns:
+        None.
+    """
+    now = 30.0
+    calls: list[tuple[str, float]] = []
+    content, statement = adapt_bundle(identity)
+
+    def sleep(seconds: float) -> None:
+        """Advance fake time.
+
+        Parameters:
+            seconds (float): Sleep duration.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += seconds
+
+    def metadata(_repo: Path, _identity: nr.Identity) -> None:
+        """Simulate metadata propagation.
+
+        Parameters:
+            _repo (Path): Checkout.
+            _identity (Identity): Pinned release.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += 600
+
+    def command(project: Path, _tool: str, *args: str) -> str:
+        """Simulate npm installation and audit with their real ordering.
+
+        Parameters:
+            project (Path): Throwaway project.
+            _tool (str): Executable.
+            *args (str): Command arguments.
+
+        Returns:
+            str: npm output.
+        """
+        nonlocal now
+        calls.append((args[0], now))
+        if args[0] == "install":
+            now += 290
+            write_signature_install_tree(project, identity, "valid")
+            return "installed"
+        now += 20
+        return VERIFIED_REPORT
+
+    def fetch(_target: nr.Target) -> bytes:
+        """Return an attestation available at elapsed job time 915 seconds.
+
+        Parameters:
+            _target (Target): Selected package.
+
+        Returns:
+            bytes: Encoded provenance bundle.
+        """
+        calls.append(("fetch", now))
+        assert now >= 915
+        return encode_bundle(content, statement)
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "wait_for_registry", metadata)
+    monkeypatch.setattr(nr, "command", command)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+    nr.verify_published(tmp_path, identity)
+    assert calls == [("install", 630), ("fetch", 920), ("audit", 920)]
+    assert now == 940
+    assert now < 1200
 
 
 @pytest.mark.parametrize(("oversleep", "succeeds"), [(0.001, True), (2.0, False)])

@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -790,7 +790,7 @@ def wait_for_registry(repo: Path, identity: Identity) -> None:
             attempt += 1
 
 
-def verify_signatures(identity: PublishedIdentity) -> None:
+def verify_signatures(identity: PublishedIdentity, before_audit: Callable[[], None] | None = None) -> None:
     """Use npm to verify the release subject even when it has runtime dependencies.
 
     The ordinary install keeps the dependency closure intact and proves the selected
@@ -801,6 +801,7 @@ def verify_signatures(identity: PublishedIdentity) -> None:
 
     Parameters:
         identity (PublishedIdentity): Exact released version and verified tarball integrity.
+        before_audit (Callable[[], None] | None): Optional check after preparation and before audit.
 
     Returns:
         None: npm has verified the selected package signature and attestation.
@@ -867,6 +868,8 @@ def verify_signatures(identity: PublishedIdentity) -> None:
         subject_root_bytes = {
             path: path.read_bytes() for path in (subject / "package.json", subject / "package-lock.json")
         }
+        if before_audit is not None:
+            before_audit()
         report = command(
             subject,
             "npm",
@@ -906,12 +909,12 @@ def fetch_attestations(target: Target) -> bytes:
     return content
 
 
-def wait_for_attestations(target: Target, deadline: float) -> bytes:
+def wait_for_attestations(target: Target, nominal_deadline: float) -> bytes:
     """Wait for the canonical attestation endpoint before npm audits it.
 
     Parameters:
         target (Target): Exact public package version.
-        deadline (float): Monotonic deadline for starting another request.
+        nominal_deadline (float): Monotonic retry deadline; scheduled retries have a one-second wake grace.
 
     Returns:
         bytes: First available bounded attestation response.
@@ -924,12 +927,12 @@ def wait_for_attestations(target: Target, deadline: float) -> bytes:
         try:
             return fetch_attestations(target)
         except urllib.error.HTTPError as e:
-            remaining = deadline - time.monotonic()
+            remaining = nominal_deadline - time.monotonic()
             if e.code != HTTPStatus.NOT_FOUND or remaining <= 0:
                 raise
             e.close()
             time.sleep(min(ATTESTATION_POLL_INTERVAL_S, remaining))
-            if time.monotonic() > deadline + ATTESTATION_WAKE_GRACE_S:
+            if time.monotonic() > nominal_deadline + ATTESTATION_WAKE_GRACE_S:
                 raise
 
 
@@ -1012,9 +1015,22 @@ def verify_published(repo: Path, identity: Identity) -> None:
     # Start both budgets here so the longer endpoint window does not stack on top of metadata polling.
     deadline = time.monotonic() + ATTESTATION_POLL_WINDOW_S
     wait_for_registry(repo, identity)
-    content = wait_for_attestations(identity.target, deadline)
-    verify_signatures(identity)
-    verify_provenance(identity, content)
+    content: list[bytes] = []
+
+    def await_attestation() -> None:
+        """Fetch the attestation after installing the pinned audit subject.
+
+        Returns:
+            None.
+
+        Raises:
+            OSError: If the attestation endpoint cannot be read.
+            ReleaseError: If the response exceeds the size limit.
+        """
+        content.append(wait_for_attestations(identity.target, deadline))
+
+    verify_signatures(identity, await_attestation)
+    verify_provenance(identity, content[0])
     LOGGER.info("Verified npm registry signatures, Sigstore attestations and tagged-source binding")
 
 
