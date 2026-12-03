@@ -58,22 +58,27 @@ Callers of `pi-doctor` must pass `--dev-bundle` in dev mode (`pi-stack show` use
   `snapshot_sha256` is the canonical stack digest (`stack_digest`) and `owned_packages` is
   empty. `FILE` must be a regular file, not a symlink, holding a valid shippable `personal`
   stack. `--stack` and `--pin` are mutually exclusive
-- `pi-doctor --stack FILE` (DEV ONLY, UNATTESTED; mutually exclusive with `--pin`) adds the
-  `managed-settings` row: it validates `FILE` like `pi-stack show --stack` (a failure is a
-  `dev-stack` row) and compares installed `settings.json` with what the stack manages, as
-  `pi-stack-install` writes it: every `settings` key (nested objects may carry extra keys) and every
-  `packages` declaration (exactly one entry per source identity, equal to the declaration). Extra
-  installed keys and packages, e.g. local overlays, are not drift. After a `--dev-bundle` install an
-  owned package is a bundle path source `<root>/node_modules/@nredd/<name>` (absolute, `~`, or
-  agent-relative with or without a leading `./`): it matches the declaration
-  `npm:@nredd/<name>@<version>` by identity (`owned_path_identity`) and package filters, not version
-  (a release npm source still matches exactly). The path is only parsed, never read, and path
-  sources containing a `..` or inner `.` component (or empty inner components) are not recognized, so
-  the entry is reported missing: Pi normalizes them lexically while path validation may resolve
-  symlinks. Validating those sources is a separate check, tracked in nredd/pi-harness#1596. Failures
-  name keys and package identities, never values. Without `--stack` the row is `skip` and `--pin`
-  runs are unchanged. Handing the stack-owned part of dotfiles settings to this row is tracked in
-  nredd/dotfiles#266
+- `pi-doctor --stack FILE` (DEV ONLY, UNATTESTED) is mutually exclusive with `--pin`. It validates
+  `FILE` like `pi-stack show --stack`; an invalid file produces a `dev-stack` failure and skips
+  `managed-settings`. With a valid stack the `managed-settings` row compares each managed `settings`
+  key using the installer's deep-merge rules: extra object keys are allowed, arrays must match in
+  order, and JSON booleans are distinct from numbers at every depth. It requires exactly one
+  installed entry per managed package identity; extra settings keys and unrelated packages are not
+  drift. npm declarations must match exactly, including version and filters.
+  A local source matches an owned package by identity, not version, only if it has the shape
+  `<bundle>/node_modules/@nredd/<package>` and passes the [path allowlist](#stack-cache-and-doctor) below.
+  The bundle prefix may be absolute or agent-relative (with or without one leading `./`); spellings
+  with `:`, `~`, dot or empty components, or trailing `/` are not recognized. A rejected path cannot
+  satisfy a declaration: if no entry matches, the row reports the managed identity as missing,
+  without echoing the path. For a filtered local source, the comparison maps explicit extension
+  selectors in the declaration through that package's `filter_mapping` in the bundle's
+  `manifest.json`, as described in [Development bundles](#development-bundles). Without a usable
+  mapping it compares the original filters; empty arrays and other resource filters are unchanged.
+  The row reports drift by managed key or identity, not by installed value. It skips without
+  `--stack`. The independent `--dev-bundle` flag can be used with `--stack`: it opts the other doctor
+  checks into local bundle handling and does not change the managed-settings comparison.
+  `--stack` alone does not opt those checks into local bundle handling. Dotfiles delegation is
+  tracked separately in nredd/dotfiles#266.
 - `pi-stack-install --packages-only --dev-bundle DIR` takes no stack SHA. `DIR` must be a real
   directory. The stack is `DIR/release/stacks/personal.json`, checked against the manifest
   `stack_sha256`. Each owned (`@nredd/`) stack source installs from its bundle tarball at the

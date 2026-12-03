@@ -14,54 +14,41 @@ References:
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from pi_release.local_source import normalize_local_source
 from pi_release.settings import deep_merge
 from pi_release.stack import package_declarations, source_string
 from pi_release.stack_cli import entry_source, source_identity
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
+    from collections.abc import Callable, Mapping
 
     from pi_release.stack import Stack
 
 IDENTITY_DISPLAY_LIMIT = 80
-OWNED_SCOPE = "@nredd"
-MIN_PATH_PARTS = 3
+BUNDLE_PACKAGE_PARENT = ("node_modules", "@nredd")
+MIN_BUNDLE_PARTS = 4
 
 
-def owned_path_identity(source: str) -> str | None:
-    """Return the canonical `npm:@nredd/<name>` identity of a dev-bundle package path source.
-
-    A dev bundle installs owned packages as path sources `<root>/node_modules/@nredd/<name>`
-    (`pi-stack-install --dev-bundle`). The path is only parsed, never read: package manifest and
-    lockfile validation belongs to `pi-doctor --dev-bundle` (#1596), which composes with this row.
+def _bundle_package(source: str) -> tuple[Path, str] | None:
+    """Recognize the bundle layout only after the shared local-source allowlist accepts it.
 
     Parameters:
         source (str): configured package source string.
 
     Returns:
-        str | None: `npm:@nredd/<name>`, or `None` unless `source` is such a path. Absolute, `~`,
-            `./`-prefixed and bare agent-relative spellings are equivalent. Fails closed (`None`) on
-            any `..` or inner `.` component or inner empty component: Pi normalizes those lexically
-            while path validation resolves symlinks, so the two could inspect different bundles.
+        tuple[Path, str] | None: bundle root (absolute or agent-relative) and scoped package name.
     """
-    if ":" in source:
+    normalized = normalize_local_source(source)
+    if normalized is None:
         return None
-    parts = source.removeprefix("./").split("/")
-    if parts[-1] == "":
-        parts.pop()
-    if len(parts) < MIN_PATH_PARTS or parts[0] in {".", ".."} or any(p in {"", ".", ".."} for p in parts[1:]):
+    path = Path(normalized)
+    parts = path.parts[1:] if path.is_absolute() else path.parts
+    if len(parts) < MIN_BUNDLE_PARTS or parts[-3:-1] != BUNDLE_PACKAGE_PARENT:
         return None
-    *_, grand, scope, name = parts
-    if scope != OWNED_SCOPE or grand != "node_modules":
-        return None
-    return f"npm:{OWNED_SCOPE}/{name}"
-
-
-def _installed_identity(source: str) -> str:
-    """Return the identity of an installed source: owned dev-bundle path, else version-free."""
-    return owned_path_identity(source) or source_identity(source)
+    return path.parents[2], f"@nredd/{path.name}"
 
 
 def render_managed_settings(stack: Stack) -> dict[str, Any]:
@@ -89,26 +76,66 @@ def _label(value: str) -> str:
     return ascii(value[:IDENTITY_DISPLAY_LIMIT])
 
 
-def _declares(entry: Any, expected: Any) -> bool:
-    """Return whether installed `entry` equals the declaration `expected`.
+def _json_equal(actual: Any, expected: Any) -> bool:
+    """Compare JSON values recursively, distinguishing booleans from numbers.
 
-    A release npm source must match exactly, version included. A dev-bundle path source has no
-    version to compare, so only its identity (already matched) and package filters are compared.
+    Parameters:
+        actual (Any): installed JSON value.
+        expected (Any): managed JSON value.
+
+    Returns:
+        bool: whether the values have equal JSON types and contents.
     """
-    source = entry_source(entry)
-    if source is None or owned_path_identity(source) is None:
-        return bool(entry == expected)
+    if isinstance(actual, bool) != isinstance(expected, bool):
+        return False
+    if isinstance(actual, dict) and isinstance(expected, dict):
+        return actual.keys() == expected.keys() and all(
+            _json_equal(actual[key], expected[key]) for key in actual
+        )
+    if isinstance(actual, list) and isinstance(expected, list):
+        return len(actual) == len(expected) and all(
+            _json_equal(a, b) for a, b in zip(actual, expected, strict=True)
+        )
+    return bool(actual == expected)
+
+
+def _declares(
+    entry: Any,
+    expected: Any,
+    bundle: tuple[Path, str] | None,
+    filter_mapping: Callable[[Path, str], Mapping[str, str]],
+) -> bool:
+    """Compare exact declarations or, for a matched bundle source, just the package filters.
+
+    Parameters:
+        entry (Any): installed package declaration.
+        expected (Any): stack package declaration.
+        bundle (tuple[Path, str] | None): installed bundle root and package name, if applicable.
+        filter_mapping (Callable[[Path, str], Mapping[str, str]]): bundle extension selector lookup.
+
+    Returns:
+        bool: whether the installed declaration matches.
+    """
+    if bundle is None:
+        return _json_equal(entry, expected)
     if isinstance(entry, str) or isinstance(expected, str):
         return isinstance(entry, str) and isinstance(expected, str)
-    return bool({**entry, "source": ""} == {**expected, "source": ""})
+    mapped = {**expected, "source": ""}
+    if extensions := expected.get("extensions"):
+        aliases = filter_mapping(*bundle)
+        mapped["extensions"] = [aliases.get(selector, selector) for selector in extensions]
+    return _json_equal({**entry, "source": ""}, mapped)
 
 
-def managed_settings_drift(installed: Mapping[str, Any], stack: Stack) -> list[str]:
+def managed_settings_drift(
+    installed: Mapping[str, Any], stack: Stack, filter_mapping: Callable[[Path, str], Mapping[str, str]]
+) -> list[str]:
     """List what differs between `installed` and the settings `stack` manages.
 
     Parameters:
         installed (Mapping[str, Any]): parsed installed `settings.json`.
         stack (Stack): validated stack to compare against.
+        filter_mapping (Callable[[Path, str], Mapping[str, str]]): bundle extension selector lookup.
 
     Returns:
         list[str]: printable drift descriptions (names only, never values); empty when none.
@@ -118,20 +145,25 @@ def managed_settings_drift(installed: Mapping[str, Any], stack: Stack) -> list[s
     packages = installed.get("packages", [])
     if not isinstance(packages, list):
         return ["`packages` must be an array"]
+    by_identity: dict[str, list[tuple[Any, tuple[Path, str] | None]]] = {}
+    for entry in packages:
+        source = entry_source(entry)
+        if source is not None:
+            bundle = _bundle_package(source)
+            identity = f"npm:{bundle[1]}" if bundle is not None else source_identity(source)
+            by_identity.setdefault(identity, []).append((entry, bundle))
     for expected in managed["packages"]:
         wanted = source_identity(entry_source(expected) or "")
-        found = [
-            entry
-            for entry in packages
-            if (source := entry_source(entry)) is not None and _installed_identity(source) == wanted
-        ]
+        found = by_identity.get(wanted, [])
         if not found:
             drift.append(f"package {_label(wanted)} is missing")
-        elif len(found) > 1 or not _declares(found[0], expected):
+        elif len(found) > 1 or not _declares(found[0][0], expected, found[0][1], filter_mapping):
             drift.append(f"package {_label(wanted)} differs")
     settings = {key: value for key, value in managed.items() if key != "packages"}
     merged = deep_merge(dict(installed), settings)
     drift.extend(
-        f"setting {_label(key)} differs" for key in settings if merged.get(key) != installed.get(key)
+        f"setting {_label(key)} differs"
+        for key in settings
+        if key not in installed or not _json_equal(installed[key], merged[key])
     )
     return drift

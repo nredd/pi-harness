@@ -1248,10 +1248,31 @@ def check_stack_shape(
     return CheckResult("stack-shape", "pass", "filtered declarations match snapshot", len(filtered))
 
 
-def check_managed_settings(settings: Mapping[str, Any], stack: Stack | None) -> CheckResult:
+def _bundle_filter_mapping(root: Path, package: str) -> dict[str, str]:
+    """Read extension selector aliases without treating the manifest as integrity evidence.
+
+    Parameters:
+        root (Path): bundle directory from the configured package source.
+        package (str): scoped package name.
+
+    Returns:
+        dict[str, str]: aliases, or an empty mapping when no usable package record is available.
+    """
+    try:
+        with _bundle_root(root) as root_fd:
+            records = _bundle_json(root, root_fd, root / "manifest.json").get("packages")
+        if not isinstance(records, dict) or package not in records:
+            return {}
+        return PackedPackage.model_validate(records[package]).filter_mapping
+    except (_Finding, ValueError):
+        return {}
+
+
+def check_managed_settings(agent_dir: Path, settings: Mapping[str, Any], stack: Stack | None) -> CheckResult:
     """Compare installed settings with the settings a stack manages (opt-in via `--stack`).
 
     Parameters:
+        agent_dir (Path): agent directory for resolving relative package sources.
         settings (Mapping[str, Any]): parsed `settings.json`.
         stack (Stack | None): stack to render, or `None` when no dev stack was supplied.
 
@@ -1260,7 +1281,9 @@ def check_managed_settings(settings: Mapping[str, Any], stack: Stack | None) -> 
     """
     if stack is None:
         return CheckResult(MANAGED_SETTINGS, "skip", "no usable dev stack supplied")
-    drift = managed_settings_drift(settings, stack)
+    drift = managed_settings_drift(
+        settings, stack, lambda root, package: _bundle_filter_mapping(agent_dir / root, package)
+    )
     if drift:
         return CheckResult(MANAGED_SETTINGS, "fail", "; ".join(drift))
     verified = len(stack.sources) + len(stack.settings)
@@ -1345,7 +1368,7 @@ def run_doctor(
         results.extend(
             [
                 check_stack_shape(agent_dir, settings, snapshot, overlay_path),
-                check_managed_settings(settings, managed_stack),
+                check_managed_settings(agent_dir, settings, managed_stack),
                 check_retired_sources(settings),
                 check_enterprise_manifest(agent_dir),
                 check_settings_keys(settings, schema_path),

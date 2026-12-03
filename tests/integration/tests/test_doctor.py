@@ -32,7 +32,7 @@ from pi_release.doctor import (
     run_doctor,
 )
 from pi_release.local_source import normalize_local_source
-from pi_release.managed_settings import owned_path_identity, render_managed_settings
+from pi_release.managed_settings import render_managed_settings
 from pi_release.promotion import OwnedPackageEvidence
 from pi_release.runtime_lock import sri
 from pi_release.stack import Stack
@@ -2256,6 +2256,7 @@ def test_managed_settings_passes_for_the_dev_render_and_tolerates_local_extras(t
     """Installed settings equal to the dev render, plus local keys and packages, are not drift."""
     agent, stack_file, rendered = _dev_stack_agent(tmp_path)
     settings = json.loads((agent / "settings.json").read_text())
+    settings["packages"].append({"localMetadata": True})
     write_json(agent / "settings.json", {**settings, "someLocalKey": 1})
     result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
     assert result.status == "pass"
@@ -2298,9 +2299,10 @@ def test_managed_settings_fails_closed_on_bad_inputs(
     assert results["managed-settings"].status == "skip"
     write_json(agent / "settings.json", {"packages": "nope"})
     assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "fail"
-    with pytest.raises(SystemExit):
+    with pytest.raises(SystemExit) as error:
         main(["--agent-dir", str(agent), "--stack", str(stack_file), "--pin", str(tmp_path / "pin.json")])
-    capsys.readouterr()
+    assert error.value.code == 2
+    assert "argument --stack: not allowed with argument --pin" in capsys.readouterr().err
 
 
 def test_managed_settings_cli_reports_drift(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -2389,29 +2391,104 @@ def test_managed_settings_path_source_keeps_filters(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    ("source", "expected"),
+    ("source", "accepted"),
     [
-        ("/abs/bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
-        ("~/bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
-        ("./bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
-        ("bundle/node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
-        ("bundle/node_modules/@nredd/pi-todo/", "npm:@nredd/pi-todo"),
-        ("node_modules/@nredd/pi-todo", "npm:@nredd/pi-todo"),
-        ("hop/../bundle/node_modules/@nredd/pi-todo", None),
-        ("../bundle/node_modules/@nredd/pi-todo", None),
-        ("a/./b/node_modules/@nredd/pi-todo", None),
-        ("././bundle/node_modules/@nredd/pi-todo", None),
-        ("bundle//node_modules/@nredd/pi-todo", None),
-        ("//bundle/node_modules/@nredd/pi-todo", None),
-        ("bundle/node_modules/@nredd/..", None),
-        ("bundle/node_modules/@other/pi-todo", None),
-        ("bundle/modules/@nredd/pi-todo", None),
-        ("npm:@nredd/pi-todo@1.0.0", None),
-        ("git:github.com/x/node_modules/@nredd/pi-todo", None),
-        ("@nredd/pi-todo", None),
-        ("", None),
+        ("/abs/bundle/node_modules/@nredd/pi-todo", True),
+        ("./bundle/node_modules/@nredd/pi-todo", True),
+        ("bundle/node_modules/@nredd/pi-todo", True),
+        ("~/bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle/node_modules/@nredd/pi-todo/", False),
+        ("node_modules/@nredd/pi-todo", False),
+        ("/node_modules/@nredd/pi-todo", False),
+        ("/abs/SENTINEL:bundle/node_modules/@nredd/pi-todo", False),
+        ("\ufeffbundle/node_modules/@nredd/pi-todo", False),
+        ("/abs/SENTINEL\u00a0bundle/node_modules/@nredd/pi-todo", False),
+        ("hop/../bundle/node_modules/@nredd/pi-todo", False),
+        ("a/./b/node_modules/@nredd/pi-todo", False),
+        ("././bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle//node_modules/@nredd/pi-todo", False),
+        ("//bundle/node_modules/@nredd/pi-todo", False),
+        ("bundle/node_modules/@nredd/..", False),
+        ("bundle/node_modules/@other/pi-todo", False),
+        ("bundle/modules/@nredd/pi-todo", False),
+        ("git:github.com/x/node_modules/@nredd/pi-todo", False),
     ],
 )
-def test_owned_path_identity_spellings(source: str, expected: str | None) -> None:
-    """Equivalent path spellings match; `..`, inner `.`, empty and non-path sources fail closed."""
-    assert owned_path_identity(source) == expected
+def test_managed_settings_local_source_spellings(tmp_path: Path, source: str, accepted: bool) -> None:
+    """The row accepts only allowlisted local sources with the bundle layout."""
+    agent, stack_file, settings = _dev_stack_agent(tmp_path)
+    index = next(
+        i for i, entry in enumerate(settings["packages"]) if str(entry).startswith("npm:@nredd/pi-todo@")
+    )
+    settings["packages"][index] = source
+    write_json(agent / "settings.json", settings)
+    result = doctor.check_managed_settings(agent, settings, doctor.read_dev_stack(stack_file))
+    expected = (
+        ("pass", "installed settings match the managed render")
+        if accepted
+        else ("fail", "package 'npm:@nredd/pi-todo' is missing")
+    )
+    assert (result.status, result.reason) == expected
+
+
+@pytest.mark.parametrize(("expected", "actual"), [(True, True), (True, 1), (False, False), (False, 0)])
+def test_managed_settings_compares_nested_json_types(
+    tmp_path: Path, expected: bool, actual: bool | int
+) -> None:
+    """Bool and number differ inside nested arrays and objects; extra object keys are tolerated."""
+    agent, stack_file, settings = _dev_stack_agent(tmp_path)
+    document = json.loads(stack_file.read_text())
+    document["settings"]["example"] = {"nested": [{"enabled": expected, "count": 1}]}
+    write_json(stack_file, document)
+    settings["example"] = {"nested": [{"enabled": actual, "count": 1.0}], "local": False}
+    result = doctor.check_managed_settings(agent, settings, doctor.read_dev_stack(stack_file))
+    verdict = (
+        ("pass", "installed settings match the managed render")
+        if actual is expected
+        else ("fail", "setting 'example' differs")
+    )
+    assert (result.status, result.reason) == verdict
+
+
+@pytest.mark.parametrize("case", ["mapped", "unmapped", "no-record", "no-table", "bad-record"])
+def test_managed_settings_maps_bundle_extension_selectors(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], case: str
+) -> None:
+    """Only explicit extension selectors map; both CLI flags can run their independent checks."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    root = agent / "bundle"
+    name = "@nredd/pi-preset"
+    source = _make_dev_bundle(root, name)
+    manifest = root / "manifest.json"
+    bundle = json.loads(manifest.read_text())
+    legacy = "extensions/expanded-footer.ts"
+    mapped = "src/index.ts"
+    document = json.loads(stack_file.read_text())
+    preset = next(item for item in document["sources"] if isinstance(item, dict))
+    preset["extensions"] = [legacy, "extensions/*.ts"]
+    preset["skills"] = []
+    write_json(stack_file, document)
+    settings = render_managed_settings(doctor.read_dev_stack(stack_file))
+    index = next(i for i, entry in enumerate(settings["packages"]) if isinstance(entry, dict))
+    entry = settings["packages"][index]
+    if case == "no-record":
+        bundle["packages"].pop(name)
+    elif case == "no-table":
+        bundle.pop("packages")
+    else:
+        bundle["packages"][name]["filter_mapping"] = {legacy: mapped} if case != "bad-record" else []
+    write_json(manifest, bundle)
+    settings["packages"][index] = {
+        **entry,
+        "source": source.relative_to(agent).as_posix(),
+        "extensions": [mapped, "extensions/*.ts"] if case != "unmapped" else entry["extensions"],
+    }
+    write_json(agent / "settings.json", settings)
+    main(["--agent-dir", str(agent), "--stack", str(stack_file), "--dev-bundle", "--json"], {})
+    checks = {row["name"]: row for row in json.loads(capsys.readouterr().out)["checks"]}
+    if case == "mapped":
+        assert checks["managed-settings"]["status"] == "pass"
+        assert checks["owned-integrity"]["status"] == "warn"
+    else:
+        assert checks["managed-settings"]["status"] == "fail"
+        assert checks["managed-settings"]["reason"] == "package 'npm:@nredd/pi-preset' differs"
