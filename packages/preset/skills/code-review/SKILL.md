@@ -67,15 +67,21 @@ Each smell reads *what it is* → *how to fix*; match it against the diff:
 
 ### 4. Prepare and reconcile portable evidence (`evidence.mjs`)
 
-Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and an actual root-session Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`; nested callers receive the anchor and `PI_REVIEW_ROOT_SESSION_ID` from the parent). The default remains v3; v4 requires `--version 4` until the default flips in a follow-up:
+Because `code-reviewer` is isolated to `tools: read` (`extensions: false`), the caller runs Git and prepares an immutable evidence bundle outside the working tree using this skill's sibling `evidence.mjs` script and an actual root-session Agent `Output file:` anchor (`<root>/<cwd>/<root-session-id>/tasks/*.output`; delegated sessions take the anchor and root ID from `Review context:` when available, otherwise from the parent, and export the ID as `PI_REVIEW_ROOT_SESSION_ID`). The default remains v3; v4 requires `--version 4` until the default flips in a follow-up:
 
-- **Prepare:** `node <skill-dir>/evidence.mjs prepare --version 4 [--context-lines N] [--max-pages N] [--snapshot [AXIS[,AXIS]:|optional:]repo/path ...] [--pr | --corrective <prior-head>] <repo> <base> <anchor> [[AXIS[,AXIS]:|optional:]LABEL=/abs/path ...]`. Pass `--pr` for whole-PR reviews (required to enforce ancestry) and `--corrective <prior-head>` for corrective reviews; omit `--pr` only for non-PR three-dot reviews. Bundle the relevant standards and spec, and copy relevant surrounding source when needed, never only as `optional:`. Standards and Spec receive the normal diff; the critic receives the wider context diff (default 40 lines). All receive commits and the path inventory. Snapshots are explicit. The default cap is 48 required pages per axis, at most 96; split oversized changes by path group, not corrective rounds. Retain the printed `directory`, `manifest`, `sha256`, `cleanupReceipt`, `mode`, `base`, `reviewBase`, and `head`, and verify they match step 1 before dispatch.
-- **Verify & reconcile:** Run `node <skill-dir>/evidence.mjs verify --version 4 <dir> <sha256>` before dispatch, and `node <skill-dir>/evidence.mjs reconcile --version 4 <dir> <sha256> <axis> <transcript.jsonl>` after every axis (and shipping `critic`) returns. `reconcile` re-verifies the bundle and `HEAD`, proves one complete native `read` per required page, and validates the 3-SHA round-binding headers and strict report skeleton. If `verify` or `reconcile` fails, keep the round pending and obtain valid replacement evidence for the same selected mode, original base, review base and HEAD per the `Finding disposition` rule in `/skill:shipping-contract`. If `HEAD` moved, invalidate the round and select a new one.
-- **Cleanup:** Once consumers finish (for shipping critics, retain the bundle until critic reconciliation passes or round invalidation), run `node <skill-dir>/evidence.mjs cleanup <anchor> <dir> <cleanup-receipt>` on success, failure, or invalidation; never remove the transcript anchor.
+Never infer bundle or transcript paths, accept transcript paths from agent-written prose, search for an arbitrary `.output`, create a substitute directory, or rely on live working-tree files. A fresh root session with no Agent handback yet runs one bounded read-only Scout first to obtain the anchor. Copy relevant source at the pinned commits, including surrounding code needed to interpret changes, and the exact spec and standards with provenance and line numbers into the bundle, not merely links. Never pass a truncated tool result as evidence. Binary/submodule/unsupported changes require explicit additional evidence.
+
+- **Prepare:** `node <skill-dir>/evidence.mjs prepare --version 4 [--context-lines N] [--max-pages N] [--snapshot [AXIS[,AXIS]:|optional:]repo/path ...] [--pr | --corrective <prior-head>] <repo> <base> <anchor> [[AXIS[,AXIS]:|optional:]LABEL=/abs/path ...]`. Pass `--pr` for whole-PR reviews (required to enforce ancestry) and `--corrective <prior-head>` for corrective reviews; omit `--pr` only for non-PR three-dot reviews. Bundle the relevant standards and spec, and copy relevant surrounding source when needed, never only as `optional:`. Standards and Spec receive the normal diff; the critic receives the wider context diff (default 40 lines). All receive commits and the path inventory. Snapshots are explicit. Labels `diff`, `commits`, `head-file`, `context` and `inventory` are reserved. The default cap is 48 required pages per axis, at most 96; split oversized changes by path group, not corrective rounds. Retain the printed `directory`, `manifest`, `sha256`, `cleanupReceipt`, `mode`, `base`, `reviewBase`, and `head`, and verify they match step 1 before dispatch.
+- **Verify & reconcile:** Run `node <skill-dir>/evidence.mjs verify --version 4 <dir> <sha256>` before dispatch, and `node <skill-dir>/evidence.mjs reconcile --version 4 <dir> <sha256> <axis> <transcript.jsonl>` after every axis (and shipping `critic`) returns. `reconcile` re-verifies the bundle and `HEAD`, proves one complete native `read` per required page, and validates the 3-SHA round-binding headers and strict report skeleton. If `verify` or `reconcile` fails, keep the round pending and obtain valid replacement evidence for the same selected mode, original base, review base and HEAD per the `Finding disposition` rule in `/skill:shipping-contract` and the step 5 review-state table. If `HEAD` moved, invalidate the round and select a new one.
+
+Each agent's final report must be the last message, tool-free, with a normal stop.
+- **Cleanup:** Once consumers finish (for shipping critics, retain the bundle until all required critic receipts reconcile or the round is invalidated), run `node <skill-dir>/evidence.mjs cleanup <anchor> <dir> <cleanup-receipt>` on success, failure, or invalidation; never remove the transcript anchor or another caller's bundle. Report any cleanup failure.
 
 ### 5. Spawn both sub-agents in parallel
 
-A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session omits `run_in_background`, uses the supported blocking calls, and consumes both inline results before returning. The configured `agentModels` route selects the reviewer model. The agent is read-only and already carries the 3-SHA output template, the hard/judgement rule and the word cap: do NOT restate them. Each prompt names its axis and supplies only the axis material. If the review route is quota-parked, wait; do not silently substitute a model.
+A top-level parent spawns two `Agent` calls in one message, both `subagent_type: "code-reviewer"`, `run_in_background: true`, and no `model` override. A delegated session uses background calls when the runtime supports them (#1490), consuming both wakes and their native transcript handles before returning. Use blocking calls when required by the runtime, including Plan mode. Reconcile the native transcripts in either case. An agent-written path is not a native handle; use the **No handle** row when the runtime does not return a reconcilable handle. The configured `agentModels` route selects the reviewer model. The agent is read-only and already carries the 3-SHA output template, the hard/judgement rule and the word cap: do NOT restate them. Each prompt names its axis and supplies only the axis material. If the review route is quota-parked, wait; do not silently substitute a model.
+
+For every invocation, including non-shipping reviews, record axis, mode, both bases, HEAD, manifest digest, identity and model.
 
 **Standards prompt** (`Axis: Standards`) includes:
 
@@ -89,7 +95,44 @@ A top-level parent spawns two `Agent` calls in one message, both `subagent_type:
 
 Always invoke the Spec sub-agent. When absence is verified in step 2, explicitly supply "No spec available." and the full reviewed HEAD (with mode and both bases) so it returns the authentic SHA-bound no-spec skeleton. An unlocated spec without confirmation is not verified absence; ask before dispatch. A delegated worker asks its parent for that confirmation rather than claiming absence.
 
-If a sub-agent returns something that does not match the template or fails `evidence.mjs reconcile` (including a bare verdict with no `Checked:` list), report it verbatim under its axis, say so, and re-run that axis; do not reformat or re-derive findings.
+If an axis report fails validation or `evidence.mjs reconcile` (including a bare verdict with no `Checked:` list), report it verbatim and place it in the review-state table below; do not reformat or re-derive findings. Compare all four round values (mode, original base, review base, HEAD) to the invocation and verified evidence, including for no-spec reports. Each reported Git object ID must exactly match its full pinned manifest value (40 or 64 lowercase hexadecimal characters), never an abbreviation. Do not aggregate an incomplete report as a pass.
+
+**Review-state table.** This table is the single source of truth for review status. Each review slot of the selected round sits in exactly one row: the row whose condition holds. Callers report that row's status cell verbatim with its report cell, and take its next action. `HEAD` moving invalidates the round instead: select a new round and evaluate every slot afresh.
+
+| Slot | Kind | Required |
+| --- | --- | --- |
+| Standards | axis | always |
+| Spec | axis | always |
+| Parent critic | critic | always |
+| Parent design critic | critic | design-level work |
+| Worker critic | critic | never |
+
+For design-level work the parent runs the second critic via `@frontier` in the `Parent design critic` slot. Otherwise that slot is absent and is never dispatched. Each optional worker critic has its own `Worker critic` slot; a retry replaces an attempt in that slot, not the slot itself. Facts, per slot and attempt:
+
+- `axis`, `critic`: the slot's kind; `required`: the slot's required cell holds for this round
+- `dispatched`: the current attempt was dispatched; `handle`: it has an identifiable, reconcilable transcript handle; `reported`: its final report arrived
+- `reconciled`: `verify`, `reconcile` and report validation passed and the reviewer reported no missing or insufficient evidence
+- `replacement`: the current attempt follows a discarded attempt in this round
+- `axes-ok`: the axes bundle still passes `verify`
+- `invalidated`: a reconciled receipt was discarded by the retry rules below. It stays set until the slot is redispatched
+
+| State | Condition | Status | Report | Next action |
+| --- | --- | --- | --- | --- |
+| **Not required** | `!required && !dispatched` | `NOT REQUIRED` | Nothing further. | None; the slot never blocks. |
+| **Not dispatched** | `required && !dispatched` | `PENDING (not dispatched)` | Why it is not dispatched, and the next owner and action. | Dispatch it on a verified bundle bound to the selected round. |
+| **No handle** | `dispatched && !handle` | `PENDING (no handle)` | The missing-handle reason, any returned output verbatim (never as a receipt), and the next owner and action. | Redispatch with an identifiable handle; a delegated caller hands the pinned round and prerequisites back to the root for dispatch. |
+| **Running** | `handle && !reported` | `PENDING (running)` | The transcript handle. | Wait for the final report. A running slot never holds back dispatching any other slot, including a critic. |
+| **Rejected** | `axis && handle && reported && !reconciled \|\| critic && handle && reported && !reconciled && !axes-ok` | `PENDING (rejected)` | The transcript handle and the rejected output verbatim. | Apply the paired retry rule below. |
+| **Critic-only failure** | `critic && handle && reported && !reconciled && axes-ok` | `PENDING (critic retry)` | The transcript handle and the rejected output verbatim. | Keep every axis row; retry only this critic slot on a verified bundle bound to the same round. |
+| **Invalidated** | `reconciled && invalidated` | `PENDING (invalidated)` | The transcript handle, the discarded receipt verbatim (never as a receipt) and its cause. | Redispatch it on a verified bundle, rebuilt when needed. |
+| **Retry succeeded** | `reconciled && !invalidated && replacement` | `ACCEPTED (replacement)` | Its receipt fields and the discarded attempts verbatim. | None. |
+| **Accepted** | `reconciled && !invalidated && !replacement` | `ACCEPTED` | Its receipt fields. | None. |
+
+- Paired retry: an axis rejection schedules a fresh attempt for both axes. On a critic rejection, re-verify the axes bundle and `HEAD` independently of their reports: if `HEAD` moved start a new round; if the axes bundle still verifies take the **Critic-only failure** row; otherwise schedule fresh attempts for both axes and this critic. Only otherwise valid axis receipts move to **Invalidated**; every other axis keeps its own row until redispatch. Superseded attempts cannot supply replacement receipts. Rebuild any failed bundle before redispatch. A receipt relying on a bundle that no longer verifies is itself invalidated; another critic's rejected report alone never invalidates a critic receipt.
+- Independence: classify each slot separately; never infer one slot's status from another's. Dispatch, reconcile and report each applicable critic regardless of axis status.
+- Patch: every required slot must be in **Retry succeeded** or **Accepted** before adjudication can authorize a fix; a `corrective` round can authorize only a corrective batch. A slot that is not required never blocks patch or admission, but an accepted optional receipt's findings still enter adjudication.
+- Admission: a `corrective` round never admits. Admission needs every required slot in an accepted row of a `whole` round from the original base to the final `HEAD`.
+- Worker and parent critics are separate slots. A worker critic never fills a parent critic slot; only the parent's own critic in an accepted row does.
 
 ### 6. Aggregate
 
