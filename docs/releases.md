@@ -369,8 +369,10 @@ instead of skipping. Both checks run only where the helpers are compiled: `nativ
 (hosted `xcode-27`, macOS arm64) and the release `verify` job for
 `@nredd/pi-computer-use` tags (`publish.yml`, `runs-on: xcode-27`, hosted macOS arm64). `verify` refuses a non-macOS host
 before compiling (`build_native_workspace`) and other packages pack no macOS helper, so it never passes without
-running them. Rosetta 2 on those images is NOT verified: no run on them has happened yet, so an absent Rosetta
-shows up as the named failure.
+running them. Rosetta 2 is present on the hosted `xcode-27` image: `native-helper.yml` `build` on main (run
+47010445975, image `xcode-27-arm64` `20261123.0387`) reported `arm64 runtime build` and `x64 runtime build` (the
+latter through `/usr/bin/arch -x86_64`) with the expected identity. A future image without Rosetta shows up as the
+named failure. The release `verify` job runs on the same label but has not itself run this check yet.
 Fat binaries are rejected by the earlier
 thin Mach-O check. Re-signing or repacking a binary with the same literal proves nothing about provenance.
 The release `verify` stage runs the same Mach-O, packed-literal and runtime checks. Compilation and these
