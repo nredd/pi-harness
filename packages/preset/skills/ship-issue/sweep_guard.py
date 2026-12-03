@@ -1,4 +1,4 @@
-"""Report JSON Lines sweep verdicts; never remove, prune, fetch or update refs.
+"""Report JSON Lines sweep verdicts or handback checks without modifying the worktree.
 
 References:
 - https://git-scm.com/docs/git-worktree
@@ -114,6 +114,7 @@ LINK_RULES = {
 CHUNK = 1 << 20
 HASHES = {b"sha1": ("sha1", 40), b"sha256": ("sha256", 64)}
 STAGE = re.compile(rb"(100644|100755|120000) ([a-f0-9]+) 0\t(.+)", re.DOTALL)
+TREE_BLOB = re.compile(rb"(100644|100755|120000) blob ([a-f0-9]+)\t(.+)", re.DOTALL)
 PR_FIELDS = "headRefName,headRepository,headRepositoryOwner,headRefOid,state,url"
 OPERATIONS = (
     "rebase-apply",
@@ -827,17 +828,17 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     return store
 
 
-def check_content(path: Path) -> None:
-    """Hash tracked worktree entries raw and compare them with their index blobs.
+def check_content(path: Path, head: str | None = None) -> None:
+    """Compare raw tracked bytes and modes against the index or the named commit tree.
 
     Object IDs are computed in process from unfollowed directory descriptors,
     `lstat`, `readlink` and raw reads, so no clean filter, textconv or stat cache
-    (`core.trustctime`) is consulted. Unmerged, gitlink or other unexpected index
-    entries keep, as does any entry or chunk that exceeds the content time or byte
-    budget. The scan stops at the first entry that keeps.
+    (`core.trustctime`) is consulted. Unmerged, gitlink or unexpected entries
+    and entries exceeding time or byte budgets are not verified.
 
     Parameters:
         path: Path, Resolved candidate checkout.
+        head: str | None, Pinned commit for handback, or `None` for the sweep.
     Returns:
         None.
     Raises:
@@ -846,9 +847,15 @@ def check_content(path: Path) -> None:
         OSError: A tracked entry cannot be read.
     """
     algorithm, width = object_format(path)
-    records = git(path, "ls-files", "--stage", "-z").split(b"\0")
+    if head is None:
+        source, pattern = "index", STAGE
+        data = git(path, "ls-files", "--stage", "-z")
+    else:
+        source, pattern = "handed-back HEAD", TREE_BLOB
+        data = git(path, "ls-tree", "-r", "-z", head, "--")
+    records = data.split(b"\0")
     if records[-1]:
-        raise KeepError("incomplete index inventory")
+        raise KeepError(f"incomplete {source} inventory")
     remaining = MAX_CONTENT_BYTES
     deadline = time.monotonic() + TIMEOUT
     for index, record in enumerate(records[:-1], start=1):
@@ -856,17 +863,19 @@ def check_content(path: Path) -> None:
         # bounds the work an unsupported early return or STAGE mismatch would skip.
         if index > MAX_TREE_ENTRIES or time.monotonic() > deadline:
             raise KeepError(INCOMPLETE_CONTENT_SCAN)
-        if record.startswith(GITLINK):
+        if head is None and record.startswith(GITLINK):
             # Proven by `check_submodules`; no worktree file backs the entry.
             continue
-        match = STAGE.fullmatch(record)
+        match = pattern.fullmatch(record)
         if match is None or len(match[2]) != width:
-            raise KeepError(f"unsupported index entry: {record!r}")
+            raise KeepError(f"unsupported {source} entry: {record!r}")
         mode, oid, remaining = blob(
             path, match[3], algorithm, remaining=remaining, deadline=deadline
         )
         if (mode, oid) != (match[1], match[2].decode()):
-            raise KeepError(f"tracked content or mode differs from index: {match[3]!r}")
+            raise KeepError(
+                f"tracked content or mode differs from {source}: {match[3]!r}"
+            )
         # The last entry has no next iteration; its EOF read or final revalidation
         # may have crossed the deadline after the last in-blob clock check.
         if time.monotonic() > deadline:
@@ -1046,7 +1055,22 @@ def stamp(info: os.stat_result) -> tuple[int, ...]:
     )
 
 
-def check_staged(path: Path) -> None:
+def check_untracked(path: Path) -> None:
+    """Report any other path, ignored or not; handback allows no regenerable paths.
+
+    Parameters:
+        path: Path, Candidate checkout.
+    Returns:
+        None.
+    Raises:
+        KeepError: Git reports other paths or cannot list them.
+    """
+    found = git(path, "ls-files", "--others", "-z")
+    if found:
+        raise KeepError(f"untracked or ignored paths: {found!r}")
+
+
+def check_staged(path: Path, head: str = "HEAD") -> None:
     """Hold if any index entry, including intent-to-add, differs from HEAD.
 
     The plumbing cached comparison reads only tree and index object IDs; it never
@@ -1054,12 +1078,22 @@ def check_staged(path: Path) -> None:
 
     Parameters:
         path: Path, Candidate checkout.
+        head: str, Commit to compare with the index.
     Returns:
         None.
     Raises:
         KeepError: The index differs from HEAD or Git cannot compare them.
     """
-    if git(path, "diff-index", "--cached", "--name-only", "-z", "HEAD", "--"):
+    if git(
+        path,
+        "diff-index",
+        "--cached",
+        "--name-only",
+        "--ignore-submodules=none",
+        "-z",
+        head,
+        "--",
+    ):
         raise KeepError("staged changes: index differs from HEAD")
 
 
@@ -2094,6 +2128,77 @@ def keep(
     verdict(path, "keep", str(exc), scope_known=scope_known, later=later, notes=notes)
 
 
+def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
+    """Collect independent handback checks for one registered checkout and commit.
+
+    Parameters:
+        repo: Path, Repository owning the worktree.
+        path: Path, Exact registered checkout path.
+        head: str, Full object ID supplied by the caller.
+    Returns:
+        dict[str, str | None]: Each check's refusal reason, or `None` for a match.
+    Raises:
+        KeepError: The target or its HEAD cannot be bound to the handback.
+        OSError: The checkout path cannot be resolved.
+    """
+    if not OID.fullmatch(os.fsencode(head)):
+        raise KeepError("handback requires a full lowercase commit object ID")
+    if path.absolute() != path.resolve(strict=True) or not any(
+        registered == path.absolute() and fields[0] != b"bare"
+        for registered, fields in inventory(repo)
+    ):
+        raise KeepError("no matching exact registered worktree")
+    path = path.absolute()
+    if git(path, "rev-parse", "--show-toplevel") != os.fsencode(path) + b"\n" or git(
+        path, "rev-parse", "--path-format=absolute", "--git-common-dir"
+    ) != git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"):
+        raise KeepError("registered worktree does not bind to this repository")
+    expected = head.encode() + b"\n"
+    if git(path, "rev-parse", "--verify", "HEAD^{commit}") != expected:
+        raise KeepError("HEAD does not match the handed-back commit")
+    checks = {}
+    for name, check in (
+        ("staged", lambda: check_staged(path, head)),
+        ("untracked", lambda: check_untracked(path)),
+        ("tracked", lambda: check_content(path, head)),
+    ):
+        try:
+            check()
+        except SCAN_ERRORS as exc:
+            checks[name] = str(exc)
+        else:
+            checks[name] = None
+    if git(path, "rev-parse", "--verify", "HEAD^{commit}") != expected:
+        raise KeepError("HEAD changed during the handback check")
+    return checks
+
+
+def report_handback(opts: argparse.Namespace, checks: dict[str, str | None]) -> int:
+    """Write a handback receipt, not a sweep or cleanup authorization.
+
+    Parameters:
+        opts: argparse.Namespace, Handback path and commit.
+        checks: dict[str, str | None], Individual outcomes or a prerequisite refusal.
+    Returns:
+        int: Zero only when every check succeeded.
+    Raises:
+        OSError: The output stream cannot be written.
+    """
+    verified = all(reason is None for reason in checks.values())
+    sys.stdout.write(
+        json.dumps(
+            {
+                "worktree": str(opts.worktree),
+                "head": opts.handback_head,
+                "handback": "verified" if verified else "incomplete",
+                "checks": checks,
+            }
+        )
+        + "\n"
+    )
+    return 0 if verified else 1
+
+
 def parse_args() -> argparse.Namespace:
     """Build the command-line parser and parse the arguments.
 
@@ -2106,7 +2211,10 @@ def parse_args() -> argparse.Namespace:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repo", type=Path)
-    parser.add_argument("base_repo", help="owner/repo or host/owner/repo for GitHub")
+    parser.add_argument(
+        "base_repo",
+        help="owner/repo or host/owner/repo for GitHub (unused in handback mode)",
+    )
     parser.add_argument(
         "--worktree", type=Path, help="evaluate only this exact registered path"
     )
@@ -2127,7 +2235,36 @@ def parse_args() -> argparse.Namespace:
         "and `eligible` stays unreachable until a sound closure mechanism lands "
         "(#1536); repeatable, absent by default",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--handback-head",
+        help="verify one registered --worktree against this full commit ID without sweep checks",
+    )
+    opts = parser.parse_args()
+    if opts.handback_head is not None and opts.worktree is None:
+        parser.error("--handback-head requires --worktree")
+    return opts
+
+
+def configure_git(override: str | None) -> None:
+    """Verify the hardened Git prerequisites and select the executable.
+
+    Parameters:
+        override: str | None, Absolute fixture override for Git.
+    Returns:
+        None.
+    Raises:
+        KeepError: Repository overrides or an unsupported Git are present.
+    """
+    overrides = sorted(REPO_ENV.intersection(os.environ))
+    if overrides:
+        raise KeepError(f"unexpected Git repository overrides: {', '.join(overrides)}")
+    executable = binary(GIT_LOCATIONS if override is None else (override,), "git")
+    version = GIT_VERSION.fullmatch(
+        out(executable, "git --version", "--version", tool="git")
+    )
+    if version is None or (int(version[1]), int(version[2])) < (2, 36):
+        raise KeepError("git too old to neutralize fsmonitor safely")
+    GIT_BINARY.set(executable)
 
 
 def main(
@@ -2152,22 +2289,12 @@ def main(
     opts = parse_args()
     opts.borrower_gitdirs = borrower_gitdirs
     scope_known = borrower_gitdirs is not None
-    scope = open_scope(opts.scan_roots)
     try:
-        overrides = sorted(REPO_ENV.intersection(os.environ))
-        if overrides:
-            raise KeepError(
-                f"unexpected Git repository overrides: {', '.join(overrides)}"
+        configure_git(git_binary)
+        if opts.handback_head is not None:
+            return report_handback(
+                opts, check_handback(opts.repo, opts.worktree, opts.handback_head)
             )
-        executable = binary(
-            GIT_LOCATIONS if git_binary is None else (git_binary,), "git"
-        )
-        version = GIT_VERSION.fullmatch(
-            out(executable, "git --version", "--version", tool="git")
-        )
-        if version is None or (int(version[1]), int(version[2])) < (2, 36):
-            raise KeepError("git too old to neutralize fsmonitor safely")
-        GIT_BINARY.set(executable)
         opts.gh = binary(
             tuple(str(path / "gh") for path in BIN_DIRS)
             if gh_binary is None
@@ -2190,6 +2317,8 @@ def main(
         opts.hold = {path.resolve() for path in opts.hold}
         selected = opts.worktree.resolve() if opts.worktree is not None else None
     except SCAN_ERRORS as exc:
+        if opts.handback_head is not None:
+            return report_handback(opts, {"prerequisite": str(exc)})
         verdict(
             opts.worktree or opts.repo,
             "keep",
@@ -2197,6 +2326,7 @@ def main(
             scope_known=scope_known,
         )
         return 1
+    scope = open_scope(opts.scan_roots)
     global_hold = None
     try:
         check_admin(opts.repo, common, records)

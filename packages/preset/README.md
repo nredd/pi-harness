@@ -486,7 +486,21 @@ Limits:
   true. It is a reason, never removal authority.
 - The guard omits `git status`. Attributes
   or driver configuration could change after an attribute scan and cause `git status` to run a
-  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, inspect named paths including ignored and out-of-tree artifacts. With Git 2.36+, use `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> ls-files --others -z` and `git --no-optional-locks --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.untrackedCache=false -C <worktree> diff-index --cached --name-only -z HEAD --` for untracked, ignored and staged paths. Tracked worktree content is not verified by these commands; the guard may stop before its content comparison for an open PR or hold. Report that gap and treat handback evidence as incomplete, not clean.
+  clean filter. Never run standalone `git status` or `git diff` on a retained worktree to fill that sweep report gap. For the separate handback check, run:
+
+  ```sh
+  python3 -I -S <trusted-skill-dir>/sweep_guard.py <repo-path> <owner/repo> \
+    --worktree <registered-worktree-path> --handback-head <full-commit-id>
+  ```
+
+  Handback mode requires the same Git 2.36+ and hardened local reads, but does not use `gh`,
+  `lsof`, PR state, holds or activity. Use the exact registered path, not a symlink alias. The
+  JSON receipt reports `staged`, `untracked` (including ignored paths) and `tracked` independently:
+  `null` means that check passed. Tracked bytes and modes are compared directly with the handed-back
+  commit tree, so a stale staged entry does not hide a tracked match and still makes the overall
+  receipt `incomplete`. Gitlinks and failed raw comparisons are not verified. Exit `0` means all
+  checks passed; exit `1` means `incomplete`. This is not a lock, a cleanup receipt or deletion
+  authority. Inspect named paths separately, including ignored and out-of-tree artifacts.
 - The scan is NOT atomic against concurrent writers. Deepest-first parent revalidation narrows,
   but does not close, the race window. Any future deletion must separately exclude writers through
   removal.
