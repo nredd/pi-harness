@@ -241,6 +241,10 @@ make help                    # every target
 - Shared tool and cache setup: [setup-ci-tools](.github/actions/setup-ci-tools/action.yml).
 - Other workflow policy: [installer](.github/workflows/installer.yml), [core forks](.github/workflows/forks.yml),
   [publishing](.github/workflows/publish.yml), [runner rescue](.github/workflows/runner-rescue.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
+- The path-filtered `Installer` workflow is not required. Its default promotion includes an attested
+  dependency graph, so it exercises packages-only, fresh install and rerun, existing-config consent,
+  and interrupted install and recovery. A manual `stack_sha` override can still select the legacy
+  snapshot-only release, which skips those four scenarios but still tests legacy rejection.
 - [Publish coverage](.github/workflows/coverage-publish.yml) updates one comment per PR, including forks. It checks producer provenance but does not verify the PR-reported numbers. macOS is not run on PRs; WSL2 is no longer scheduled. The comment and step summary link only validated baseline SHAs and CI attempts from successful `main` pushes. They omit the baseline section if the PR artifact was not fetched or the tested SHA is unavailable. Cancelled macOS cells can use an older successful run (up to 10 runs inspected). Missing, invalid or expired artifacts (90-day retention) are `unavailable`. Baselines are producer-reported, selected by run recency, not the PR merge base. Deltas require matching instrumentation and counters. Required checks, not the comment, gate merges. See [coverage](docs/coverage.md).
 - Owned packages publish through `publish.yml` from a signed tag; core ships through
   `nredd/tap/pi-coding-agent`. Procedure: [releases](docs/releases.md)
