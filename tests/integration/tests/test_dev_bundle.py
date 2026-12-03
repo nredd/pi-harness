@@ -24,6 +24,7 @@ from pi_release.dev_bundle import (
     read_bundle,
     relative_entry,
     run,
+    tarball_identity,
     verify_bundle,
 )
 from pi_release.runtime_lock import sri
@@ -517,3 +518,14 @@ def test_verify_command(toolchain: Toolchain, tmp_path: Path, caplog: pytest.Log
     (output / "manifest.json").write_text("{}")
     assert main(["verify", str(output)]) == 1
     assert "verification failed" in caplog.text
+
+
+def test_tarball_identity_requires_a_manifest_file() -> None:
+    """A directory standing in for the packed `package.json` is rejected, not parsed."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        member = tarfile.TarInfo("package/package.json")
+        member.type = tarfile.DIRTYPE
+        archive.addfile(member)
+    with pytest.raises(ValueError, match="not a file"):
+        tarball_identity(buffer.getvalue())
