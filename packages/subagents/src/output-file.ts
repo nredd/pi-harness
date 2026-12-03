@@ -588,7 +588,9 @@ export function streamToOutputFile(
 		}
 		if ((event.type === "turn_end" || event.type === "compaction_start") && mode === "unknown") {
 			mode = "legacy";
-			console.warn("[pi-subagents] Core does not emit message_recorded; using legacy transcript streaming.");
+			console.warn(
+				"[pi-subagents] No message_recorded before first turn or compaction; using legacy transcript streaming.",
+			);
 		}
 		if (mode !== "legacy") return;
 		if (event.type === "turn_end") flush();
