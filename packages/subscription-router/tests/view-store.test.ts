@@ -12,12 +12,6 @@ import { type RegistryContext, UsageService } from "../src/usage.ts";
 import { bindViewStore, MAX_VIEW_BYTES } from "../src/view-store.ts";
 import { readRouterQuota } from "./fixtures/view-reader.ts";
 
-// Keep the synthetic Gemini reading independent of when a built-in collector ships.
-vi.mock("../src/builtin-collectors.ts", async (original) => {
-	const { BUILTIN_COLLECTORS } = await original<typeof import("../src/builtin-collectors.ts")>();
-	return { BUILTIN_COLLECTORS: BUILTIN_COLLECTORS.filter(({ provider }) => provider !== "antigravity") };
-});
-
 const SHARED_KEY = Symbol.for("pi-subscription-router.shared");
 const host = globalThis as typeof globalThis & { [SHARED_KEY]?: unknown };
 const statePath = (root: string) => join(root, "router-state", "v1");
