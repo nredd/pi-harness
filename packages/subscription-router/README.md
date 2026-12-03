@@ -338,7 +338,7 @@ change provider state. If the marker cannot be written, the process keeps the de
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
 Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
 marker fails, other processes cannot observe that denial and the cross-process guarantee does not apply.
-TODO(redd): Revisit this boundary when the pending shared-coordinator decision is made.
+There is no shared coordinator.
 Unrouted physical dispatches outside the router are not controlled by this latch.
 
 ### Confirming evidence
