@@ -130,9 +130,9 @@ CREDENTIAL_KEY_ONLY = re.compile(rf"[\"']?{CREDENTIAL_KEY}[\"']?", re.IGNORECASE
 URL_CREDENTIAL_QUERY = re.compile(
     r"[?&](?:access_token|token|sig|signature|key|password|secret|code|auth)=", re.IGNORECASE
 )
-OPAQUE_CREDENTIAL = re.compile(
-    r"[A-Za-z0-9+/=_-]{40}|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE | re.ASCII
-)
+GITHUB_CREDENTIAL = re.compile(r"gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE | re.ASCII)
+OPAQUE_RUN = re.compile(r"[A-Za-z0-9+/=_-]{40,}")
+OPAQUE_CONTINUATION = re.compile(r"\S{4,}")
 LINE_ENDINGS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
@@ -1982,17 +1982,22 @@ def suppress_credential_lines(text: str) -> str:
                 block_end = ""
         else:
             key_only = CREDENTIAL_KEY_ONLY.fullmatch(stripped) is not None
-            continuation = (
+            continuation = bool(stripped) and (
                 next_value
-                or (continuation and body.startswith((" ", "\t")))
+                or (
+                    continuation
+                    and (body.startswith((" ", "\t")) or OPAQUE_CONTINUATION.fullmatch(stripped) is not None)
+                )
                 or key_only
                 or CREDENTIAL_FIELD.search(body) is not None
                 or URL_CREDENTIAL_QUERY.search(body) is not None
-                or OPAQUE_CREDENTIAL.search(body) is not None
+                or GITHUB_CREDENTIAL.search(body) is not None
                 or redact_url_userinfo(body) != body
             )
             next_value = continuation and (key_only or stripped.endswith((":", "=")))
-        clean.append("[line redacted]" + line[len(body) :] if continuation else line)
+        clean.append(
+            "[line redacted]" + line[len(body) :] if continuation else OPAQUE_RUN.sub("[opaque]", line)
+        )
     return "".join(clean)
 
 

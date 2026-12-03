@@ -166,7 +166,7 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
 )
 def test_timeout_redacts_before_taking_tails(line: str) -> None:
     """Suppress a sensitive line before a cutoff that would retain its secret suffix."""
-    suffix = "\n" + "é" * 1984
+    suffix = "\nok " + "é" * 1981
     assert pc.timeout_log_tail((line + suffix).encode()) == "[line redacted]" + suffix
 
 
@@ -181,13 +181,30 @@ def test_timeout_redacts_before_taking_tails(line: str) -> None:
 )
 def test_timeout_redacts_credential_blocks_and_continuations(block: str, open_block: bool) -> None:
     """Suppress all credential continuations, even when the original tail starts mid-block."""
-    suffix = "\n" + "é" * 1984
+    suffix = "\nok " + "é" * 1981
     expected = "".join(
         "[line redacted]" + line[len(line.rstrip("\r\n")) :] for line in block.splitlines(True)
     )
     assert pc.timeout_log_tail(block) == expected
     tail = "\n[line redacted]" if open_block else suffix
     assert pc.timeout_log_tail(block + suffix) == (expected + tail)[-2000:]
+
+
+def test_timeout_suppresses_short_opaque_continuations() -> None:
+    """Suppress adjacent short tokens and indentation until a blank or prose line."""
+    assert (
+        pc.timeout_log_tail("_auth=RklY\nVFVSRQ==\nafter")
+        == "[line redacted]\n[line redacted]\n[line redacted]"
+    )
+    text = "_auth=RklY\nVFVSRQ==\n  wrapped text\n  \nvisible\n_auth=RklY\nnormal prose\nvisible"
+    expected = "[line redacted]\n" * 3 + "  \nvisible\n[line redacted]\nnormal prose\nvisible"
+    assert pc.timeout_log_tail(text) == expected
+
+
+def test_timeout_keeps_compiler_error_with_long_path() -> None:
+    """Mask only the opaque run on a diagnostic with no credential field."""
+    text = "/workspace/src/" + "a" * 60 + "/file.swift:12: error: oops\npassword=fixture"
+    assert pc.timeout_log_tail(text) == "[opaque].swift:12: error: oops\n[line redacted]"
 
 
 def test_timeout_preserves_compiler_diagnostics() -> None:
