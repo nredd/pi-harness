@@ -50,7 +50,7 @@ uv run --locked --project <bundle>/release pi-stack-install --packages-only --de
 uv run --locked --project <bundle>/release pi-doctor --dev-bundle
 ```
 
-Callers must pass `--dev-bundle` in dev mode; dotfiles integration is tracked in nredd/dotfiles#271.
+Callers of `pi-doctor` must pass `--dev-bundle` in dev mode (`pi-stack show` uses `--stack FILE` instead); dotfiles integration is tracked in nredd/dotfiles#271.
 
 - `pi-stack show --stack FILE` prints the pinned `show` JSON shape plus `"mode": "dev"`.
   `source_sha` is `null` (read the built commit from the bundle manifest `source.sha`),
