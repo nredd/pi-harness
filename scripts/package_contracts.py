@@ -116,15 +116,24 @@ PI_TIMEOUT_S = 120
 PROC_ROOT = Path("/proc")
 NPM_TIMEOUT_S = 300
 COMPUTER_USE_BUILD_TIMEOUT_S = 900
-TIMEOUT_CREDENTIAL = re.compile(
+# Start only at a key boundary; possessive runs never backtrack through long keys or values.
+CREDENTIAL_VALUE = re.compile(
     r"""
-    (?P<label>\bAuthorization[ \t]*:[ \t]*)[^\r\n]*
-    | (?P<value_label>\b(?:(?:token|password|_authToken|_auth)[ \t]*=[ \t]*|Bearer[ \t]+))
-        (?: "[^"\r\n]*"? | '[^'\r\n]*'? | [^\s&;,'"<>]+ )
-    | (?: gh[pousr]_[A-Za-z0-9]+ | github_pat_[A-Za-z0-9_]+ )
+    (?P<label>
+        (?<![\w.-]) (?P<quote>["']?)
+        (?=[\w.-]*?(?:auth|token|secret|passw|credential|apikey|api_key)) [\w.-]++
+        (?P=quote) [ \t]*+ [=:] [ \t]*+
+        (?: (?:Basic|Bearer|Token) [ \t]++ )?
+        | \b(?:Basic|Bearer|Token) [ \t]++
+    )
+    (?: "(?: [^"\\\r\n]++ | \\[^\r\n]? )*+ "?
+        | '(?: [^'\\\r\n]++ | \\[^\r\n]? )*+ '?
+        | [^\s&;,'"<>}\]]++
+    )
     """,
     re.VERBOSE | re.IGNORECASE,
 )
+GITHUB_CREDENTIAL = re.compile(r"gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE)
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -1944,7 +1953,8 @@ def timeout_log_tail(output: bytes | str | None) -> str:
         str: Redacted diagnostic tail, or empty text when nothing was captured.
     """
     text = output.decode(errors="replace") if isinstance(output, bytes) else output or ""
-    return TIMEOUT_CREDENTIAL.sub(r"\g<label>\g<value_label>[redacted]", redact_diagnostic(text))[-2000:]
+    text = CREDENTIAL_VALUE.sub(r"\g<label>[redacted]", redact_diagnostic(text))
+    return GITHUB_CREDENTIAL.sub("[redacted]", text)[-2000:]
 
 
 def run(
@@ -1955,6 +1965,7 @@ def run(
     timeout: float,
     check: bool = True,
     own_group: bool = False,
+    report_timeout_output: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run an absolute-path command without a shell.
 
@@ -1967,6 +1978,7 @@ def run(
         own_group (bool): Run through `run_own_group`, so a Python-level timeout or
             `KeyboardInterrupt` kills the child's whole process group while its leader is
             unreaped. Default `subprocess.run` kills only the child.
+        report_timeout_output (bool): Include redacted partial output in timeout diagnostics.
 
     Returns:
         subprocess.CompletedProcess[str]: Captured text output.
@@ -1992,10 +2004,10 @@ def run(
                 stdin=subprocess.DEVNULL,
             )
     except subprocess.TimeoutExpired as e:
-        raise ContractError(
-            f"`{' '.join(argv[:3])}` timed out after {timeout}s\n"
-            f"stdout: {timeout_log_tail(e.stdout)}\nstderr: {timeout_log_tail(e.stderr)}"
-        ) from e
+        message = f"`{' '.join(argv[:3])}` timed out after {timeout}s"
+        if report_timeout_output:
+            message += f"\nstdout: {timeout_log_tail(e.stdout)}\nstderr: {timeout_log_tail(e.stderr)}"
+        raise ContractError(message) from e
     if check and done.returncode != 0:
         raise ContractError(
             f"`{' '.join(argv[:3])}` exited {done.returncode}\n"
@@ -2248,6 +2260,7 @@ def pack(
         if contract.directory == "computer-use"
         else timeout,
         own_group=True,
+        report_timeout_output=True,
     )
     done = run(
         [sandbox.tools.npm, "pack", "--json", "--ignore-scripts", "--pack-destination", dest],

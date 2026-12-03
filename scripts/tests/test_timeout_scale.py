@@ -10,6 +10,7 @@ import json
 import subprocess
 import sys
 import textwrap
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -75,7 +76,7 @@ def test_npm_deadlines(
     sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
     contract = pc.COMPUTER_USE_CONTRACT
     artifact = pc.PackedArtifact(contract, tmp_path / "x.tgz", "1.0.0", "sha512-x", "0" * 40, 1, ())
-    timed_out = subprocess.TimeoutExpired(str(npm), expected)
+    timed_out = subprocess.TimeoutExpired(str(npm), expected, output=b"stdout noise", stderr=b"stderr noise")
     run = Mock(
         side_effect=[
             subprocess.CompletedProcess([], 0, stdout=PREVIEW),
@@ -91,8 +92,9 @@ def test_npm_deadlines(
 
     with pytest.raises(pc.ContractError, match="timed out"):
         pc.pack(contract, tmp_path, sandbox, tmp_path)
-    with pytest.raises(pc.ContractError, match="timed out"):
+    with pytest.raises(pc.ContractError, match="timed out") as registry_error:
         pc.ensure_stock_pi(tmp_path / "stock", sandbox)
+    assert str(registry_error.value) == f"`{npm} install --ignore-scripts` timed out after {float(expected)}s"
     with pytest.raises(pc.ContractError, match="timed out"):
         pc.install_alone(artifact, sandbox, tmp_path / "project")
     with pytest.raises(pc.ContractError, match="timed out"):
@@ -134,11 +136,20 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
     ("line", "redacted"),
     [
         ("https://fixture-user:fixture-password@example.test/", "https://example.test/"),
-        ("Authorization: Basic fixture-basic", "Authorization: [redacted]"),
+        ("Authorization: Basic fixture-basic", "Authorization: Basic [redacted]"),
+        ("Authorization: Bearer fixture-bearer", "Authorization: Bearer [redacted]"),
+        ('{"authorization":"Basic dXNlcjpwYXNz"}', '{"authorization":[redacted]}'),
+        ('{"client.credentials":"fixture with \\"quoted\\" text"}', '{"client.credentials":[redacted]}'),
+        ("Basic fixture-basic", "Basic [redacted]"),
         ("Bearer fixture-bearer", "Bearer [redacted]"),
+        ("Token fixture-opaque", "Token [redacted]"),
         ("token=fixture-token&next=yes", "token=[redacted]&next=yes"),
         ('password="fixture with space"', "password=[redacted]"),
-        ("//example.test/:_authToken = fixture-npm", "//example.test/:_authToken = [redacted]"),
+        ("npm_config__authToken=fixture-secret", "npm_config__authToken=[redacted]"),
+        ("//registry.npmjs.org/:_authToken=fixture-npm", "//registry.npmjs.org/:_authToken=[redacted]"),
+        ("NPM_CONFIG_my-SECRET: fixture-secret", "NPM_CONFIG_my-SECRET: [redacted]"),
+        ("serviceApiKey=fixture-apikey", "serviceApiKey=[redacted]"),
+        ("service_api_key: fixture-apikey", "service_api_key: [redacted]"),
         ("_auth=fixture-base64==", "_auth=[redacted]"),
         ("ghp_" + "A" * 36, "[redacted]"),
         ("github_pat_" + "A_B" * 20, "[redacted]"),
@@ -146,8 +157,16 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
 )
 def test_timeout_redacts_before_taking_tails(line: str, redacted: str) -> None:
     """Keep useful context without leaking the visible suffix of a bisected credential."""
-    suffix = "\n" + "x" * 1990
+    suffix = "\n" + "x" * 1994
     assert pc.timeout_log_tail(line + suffix) == (redacted + suffix)[-2000:]
+
+
+@pytest.mark.parametrize("text", ["token=" * 166_667, "x" * 1_000_000, 'password="' + "x" * 1_000_000])
+def test_timeout_redaction_bounds_cpu_work(text: str) -> None:
+    """Scan megabyte runs without backtracking across keys or unterminated values."""
+    start = time.process_time()
+    pc.timeout_log_tail(text)
+    assert time.process_time() - start < 0.75
 
 
 def test_pack_timeout_kills_npm_grandchild(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

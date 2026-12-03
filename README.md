@@ -71,6 +71,7 @@ make help                    # every target
   compilation. The multiplier defaults to `1`, requires a finite number `>= 1`, and caps at `10`; e.g.
   `PI_TIMEOUT_SCALE=3` gives the `computer-use` build 2700s. On timeout the packer kills the build's
   process group and reports the last 2,000 characters of each captured stream after credential redaction.
+  Other package-contract commands report their deadline without including partial output.
 - `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;
   folding edits source fragments only, never publishes or releases. Edits to enrolled packages'
