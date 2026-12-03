@@ -400,25 +400,26 @@ def test_post_publish_gate_requires_signature_and_binding(
     events: list[str] = []
     content, statement = adapt_bundle(identity)
 
-    def signatures(candidate: nr.Identity, before_audit: Callable[[], None]) -> None:
+    def signatures(candidate: nr.Identity, before_audit: Callable[[], bytes]) -> bytes:
         """Record npm verification, optionally refusing the signature.
 
         Parameters:
             candidate (Identity): Release under audit.
-            before_audit (Callable[[], None]): Attestation check after installation.
+            before_audit (Callable[[], bytes]): Attestation check after installation.
 
         Returns:
-            None: For the simulated successful audit.
+            bytes: Fetched attestation.
 
         Raises:
             ReleaseError: For the simulated invalid signature.
         """
         assert candidate == identity
         events.append("install")
-        before_audit()
+        result = before_audit()
         events.append("signatures")
         if failure == "signature":
             raise nr.ReleaseError("invalid signature")
+        return result
 
     def fetch(target: nr.Target) -> bytes:
         """Return the actual-bundle shape or the previously insufficient metadata-only shape.
@@ -544,18 +545,19 @@ def test_post_publish_attestation_poll_window(
     monkeypatch.setattr(nr, "wait_for_registry", metadata)
     monkeypatch.setattr(nr, "fetch_attestations", fetch)
 
-    def signatures(candidate: nr.PublishedIdentity, before_audit: Callable[[], None]) -> None:
+    def signatures(candidate: nr.PublishedIdentity, before_audit: Callable[[], bytes]) -> bytes:
         """Run the attestation check before recording the audit.
 
         Parameters:
             candidate (PublishedIdentity): Pinned identity.
-            before_audit (Callable[[], None]): Attestation check.
+            before_audit (Callable[[], bytes]): Attestation check.
 
         Returns:
-            None.
+            bytes: Fetched attestation.
         """
-        before_audit()
+        result = before_audit()
         audits.append(candidate)
+        return result
 
     monkeypatch.setattr(nr, "verify_signatures", signatures)
     if succeeds:
@@ -569,8 +571,9 @@ def test_post_publish_attestation_poll_window(
     assert probes == list(range(600, expected_last_probe + 1, 15))
 
 
+@pytest.mark.parametrize("install_seconds", [290, 301])
 def test_late_attestation_does_not_delay_install(
-    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, install_seconds: int
 ) -> None:
     """Install while the endpoint propagates, leaving the audit within the job budget.
 
@@ -578,6 +581,7 @@ def test_late_attestation_does_not_delay_install(
         tmp_path (Path): Stand-in checkout.
         identity (Identity): Pinned release.
         monkeypatch (pytest.MonkeyPatch): Replaces clock and network/npm boundaries.
+        install_seconds (int): Simulated install duration.
 
     Returns:
         None.
@@ -625,7 +629,7 @@ def test_late_attestation_does_not_delay_install(
         nonlocal now
         calls.append((args[0], now))
         if args[0] == "install":
-            now += 290
+            now += install_seconds
             write_signature_install_tree(project, identity, "valid")
             return "installed"
         now += 20
@@ -641,7 +645,8 @@ def test_late_attestation_does_not_delay_install(
             bytes: Encoded provenance bundle.
         """
         calls.append(("fetch", now))
-        assert now >= 915
+        if now < 930:
+            raise HTTPError("https://registry.example/", 404, "not available", Message(), None)
         return encode_bundle(content, statement)
 
     monkeypatch.setattr(nr.time, "monotonic", lambda: now)
@@ -649,10 +654,15 @@ def test_late_attestation_does_not_delay_install(
     monkeypatch.setattr(nr, "wait_for_registry", metadata)
     monkeypatch.setattr(nr, "command", command)
     monkeypatch.setattr(nr, "fetch_attestations", fetch)
-    nr.verify_published(tmp_path, identity)
-    assert calls == [("install", 630), ("fetch", 920), ("audit", 920)]
-    assert now == 940
-    assert now < 1200
+    if install_seconds == 301:
+        with pytest.raises(nr.ReleaseError, match="deadline expired before the first request"):
+            nr.verify_published(tmp_path, identity)
+        assert calls == [("install", 630)]
+    else:
+        nr.verify_published(tmp_path, identity)
+        assert calls == [("install", 630), ("fetch", 920), ("fetch", 930), ("audit", 930)]
+        assert now == 950
+        assert now < 1200
 
 
 @pytest.mark.parametrize(("oversleep", "succeeds"), [(0.001, True), (2.0, False)])

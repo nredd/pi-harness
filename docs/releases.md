@@ -364,7 +364,8 @@ failed a one-minute poll and passed on a failed-jobs rerun that skipped re-publi
 - Copy only that installed subject and its exact lock entry into a second throwaway audit project.
   Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` before running the audit.
   Retry only HTTP 404 every 15 s, with a 15-minute nominal deadline measured from the start of metadata
-  polling, including the install. A scheduled retry may start up to 1 s late for wake-up delay; each
+  polling, including the install. If installation exhausts the deadline, no first request is made.
+  A scheduled retry may start up to 1 s late for wake-up delay; each
   request retains its 30 s socket timeout. Polling never retries publication or changes the artifact.
   This is best effort, not a guaranteed fit in the 20-minute job: 600 s of metadata sleeps, a 300 s
   install, a 30 s attestation request and a 300 s audit total 1230 s before setup, publication, metadata

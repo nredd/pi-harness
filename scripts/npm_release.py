@@ -790,7 +790,9 @@ def wait_for_registry(repo: Path, identity: Identity) -> None:
             attempt += 1
 
 
-def verify_signatures(identity: PublishedIdentity, before_audit: Callable[[], None] | None = None) -> None:
+def verify_signatures(
+    identity: PublishedIdentity, before_audit: Callable[[], bytes] | None = None
+) -> bytes | None:
     """Use npm to verify the release subject even when it has runtime dependencies.
 
     The ordinary install keeps the dependency closure intact and proves the selected
@@ -801,13 +803,14 @@ def verify_signatures(identity: PublishedIdentity, before_audit: Callable[[], No
 
     Parameters:
         identity (PublishedIdentity): Exact released version and verified tarball integrity.
-        before_audit (Callable[[], None] | None): Optional check after preparation and before audit.
+        before_audit (Callable[[], bytes] | None): Optional attestation fetch before audit.
 
     Returns:
-        None: npm has verified the selected package signature and attestation.
+        bytes | None: Fetched attestation, or None when no callback was supplied, after npm verification.
 
     Raises:
-        ReleaseError: If the installed subject or npm verification report is incomplete.
+        OSError: If the attestation fetch or audit project filesystem operations fail.
+        ReleaseError: If the installed subject, attestation response or npm verification report is invalid.
         subprocess.CalledProcessError: If npm installation or cryptographic verification fails.
     """
     with tempfile.TemporaryDirectory(prefix="npm-signatures-") as temporary:
@@ -868,8 +871,7 @@ def verify_signatures(identity: PublishedIdentity, before_audit: Callable[[], No
         subject_root_bytes = {
             path: path.read_bytes() for path in (subject / "package.json", subject / "package-lock.json")
         }
-        if before_audit is not None:
-            before_audit()
+        content = before_audit() if before_audit is not None else None
         report = command(
             subject,
             "npm",
@@ -885,6 +887,7 @@ def verify_signatures(identity: PublishedIdentity, before_audit: Callable[[], No
         required = {"1 package has a verified registry signature", "1 package has a verified attestation"}
         if not required <= set(report.splitlines()):
             raise ReleaseError("npm must verify the selected release signature AND attestation")
+        return content
 
 
 def fetch_attestations(target: Target) -> bytes:
@@ -921,8 +924,10 @@ def wait_for_attestations(target: Target, nominal_deadline: float) -> bytes:
 
     Raises:
         OSError: If the endpoint stays absent or the fetch otherwise fails.
-        ReleaseError: If the response exceeds the size limit.
+        ReleaseError: If the deadline has passed or the response exceeds the size limit.
     """
+    if time.monotonic() > nominal_deadline:
+        raise ReleaseError("Attestation polling deadline expired before the first request")
     while True:
         try:
             return fetch_attestations(target)
@@ -1015,22 +1020,23 @@ def verify_published(repo: Path, identity: Identity) -> None:
     # Start both budgets here so the longer endpoint window does not stack on top of metadata polling.
     deadline = time.monotonic() + ATTESTATION_POLL_WINDOW_S
     wait_for_registry(repo, identity)
-    content: list[bytes] = []
 
-    def await_attestation() -> None:
+    def await_attestation() -> bytes:
         """Fetch the attestation after installing the pinned audit subject.
 
         Returns:
-            None.
+            bytes: The bounded attestation response.
 
         Raises:
             OSError: If the attestation endpoint cannot be read.
-            ReleaseError: If the response exceeds the size limit.
+            ReleaseError: If the deadline expires or the response exceeds the size limit.
         """
-        content.append(wait_for_attestations(identity.target, deadline))
+        return wait_for_attestations(identity.target, deadline)
 
-    verify_signatures(identity, await_attestation)
-    verify_provenance(identity, content[0])
+    content = verify_signatures(identity, await_attestation)
+    if content is None:
+        raise ReleaseError("Signature audit did not return the fetched attestation")
+    verify_provenance(identity, content)
     LOGGER.info("Verified npm registry signatures, Sigstore attestations and tagged-source binding")
 
 
