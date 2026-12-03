@@ -516,8 +516,8 @@ export function writeInitialEntry(path: string, agentId: string, prompt: string,
 }
 
 /**
- * Subscribe to session events and flush new messages to the output file on each turn_end.
- * Returns a cleanup function that does a final flush and unsubscribes.
+ * Append finalized records when available; otherwise use the legacy projection cursor.
+ * Returns a cleanup function that flushes the legacy cursor and unsubscribes.
  */
 export function streamToOutputFile(
 	session: AgentSession,
@@ -526,7 +526,7 @@ export function streamToOutputFile(
 	cwd: string,
 	startIndex?: number,
 ): () => void {
-	// Index of the first message this stream is responsible for. A resume hands
+	// Legacy cursor: index of the first message this stream is responsible for. A resume hands
 	// in the session's length as of just before the run: the session already
 	// holds every prior turn, and re-emitting those would duplicate history that
 	// is already in the file. A spawn has already written its prompt as the
@@ -534,6 +534,8 @@ export function streamToOutputFile(
 	// first flush, because pi puts a system message ahead of it and adds both
 	// only once the prompt runs.
 	let writtenCount = startIndex;
+	let mode: "unknown" | "recorded" | "legacy" = "unknown";
+	let skipSpawnPrompt = startIndex === undefined;
 
 	const flush = () => {
 		const messages = session.messages;
@@ -564,6 +566,31 @@ export function streamToOutputFile(
 	};
 
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+		if (event.type === "message_recorded" && mode !== "legacy") {
+			mode = "recorded";
+			if (event.entry.type !== "message") return;
+			const msg = event.entry.message;
+			if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "toolResult") return;
+			if (msg.role === "user" && skipSpawnPrompt) {
+				skipSpawnPrompt = false;
+				return;
+			}
+			try {
+				appendFileSync(
+					path,
+					`${JSON.stringify({ isSidechain: true, agentId, type: msg.role, message: msg, timestamp: new Date().toISOString(), cwd })}\n`,
+					"utf-8",
+				);
+			} catch {
+				/* ignore write errors */
+			}
+			return;
+		}
+		if ((event.type === "turn_end" || event.type === "compaction_start") && mode === "unknown") {
+			mode = "legacy";
+			console.warn("[pi-subagents] Core does not emit message_recorded; using legacy transcript streaming.");
+		}
+		if (mode !== "legacy") return;
 		if (event.type === "turn_end") flush();
 		// Compaction replaces session.messages with a shorter, summarized array,
 		// leaving writtenCount past the new end — without re-anchoring, the flush
@@ -584,7 +611,7 @@ export function streamToOutputFile(
 	});
 
 	return () => {
-		flush();
+		if (mode !== "recorded") flush();
 		unsubscribe();
 	};
 }

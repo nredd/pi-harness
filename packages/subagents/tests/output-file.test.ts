@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeCwd, streamToOutputFile, writeInitialEntry } from "../src/output-file.ts";
 
 describe("encodeCwd", () => {
@@ -126,6 +126,46 @@ describe("streamToOutputFile", () => {
 		expect(entries.map((e) => e.type)).toEqual(["user", "assistant", "user", "toolResult"]);
 		expect(entries.every((e) => e.agentId === "agent-1" && e.isSidechain === true)).toBe(true);
 		expect(entries.every((e) => e.cwd === "/work")).toBe(true);
+	});
+
+	it("records finalized messages across compaction without replaying the projection", () => {
+		const session = makeFakeSession();
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		const user = { role: "user", content: "do the thing" };
+		const first = { role: "assistant", content: "before" };
+		const second = { role: "assistant", content: "after" };
+		session.fire({ type: "message_recorded", entry: { type: "message", message: user } });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: first } });
+		session.push(user, first);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([]);
+		session.fire({ type: "compaction_end", result: {} });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: second } });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"before",
+			"after",
+		]);
+	});
+
+	it("selects legacy on early compaction and never switches writers", () => {
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([{ role: "user", content: "go" }]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			const message = { role: "assistant", content: "first" };
+			session.push(message);
+			session.fire({ type: "compaction_start" });
+			session.fire({ type: "message_recorded", entry: { type: "message", message } });
+			session.fire({ type: "turn_end" });
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(warn).toHaveBeenCalledTimes(1);
+		} finally {
+			warn.mockRestore();
+		}
 	});
 
 	it("never re-emits messages already flushed on a previous turn_end", () => {
