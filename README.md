@@ -227,6 +227,8 @@ make help                    # every target
 
 ## CI and release
 
+- The integration gate checks the personal and derived local `settings` keys against the
+  settings schema at each stack's selected core tag, using the same key check as `pi-doctor`.
 - What runs, what is NOT RUN, sharding, coverage and stack diagnostics: comments in [CI](.github/workflows/ci.yml).
   macOS runs `check-scripts` in its own shard, separate from `check-integration`,
   within the unchanged 30-minute budgets. Both full release/harness coverage passes and all Node/Bun
