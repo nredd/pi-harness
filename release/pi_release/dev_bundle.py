@@ -360,6 +360,8 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
                 manifest = json.load(member) if member is not None else None
             except tarfile.ReadError as exc:
                 raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
+    except PackedManifestError:
+        raise
     except (EOFError, KeyError, RecursionError, ValueError) as exc:
         raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):

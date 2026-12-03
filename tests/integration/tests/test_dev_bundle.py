@@ -525,23 +525,15 @@ def rewrite(output: Path, edit: Any) -> None:
     (output / "manifest.json").write_text(json.dumps(raw))
 
 
-@pytest.mark.parametrize(
-    ("case", "match"),
-    [
-        ("absolute", "Unsafe"),
-        ("traversal", "Unsafe"),
-        ("missing", "regular file|No such file|Not a"),
-        ("empty", "empty"),
-        ("corrupt", "digest"),
-        ("renamed", "another name"),
-        ("version", "another name"),
-        ("core-pi", r"core/pi"),
-        ("outside-link", "escapes"),
-        ("source", "source"),
-    ],
-)
-def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
-    """Each consumer-visible invariant has its own refusal."""
+def check_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
+    """Check a non-archive corruption case.
+
+    Parameters:
+        toolchain (Toolchain): synthetic build toolchain.
+        tmp_path (Path): temporary output directory.
+        case (str): corruption case.
+        match (str): expected refusal pattern.
+    """
     output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
     tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
@@ -585,7 +577,11 @@ def packed_manifest_archive(contents: bytes) -> bytes:
 
 
 def packed_dangling_link() -> bytes:
-    """Return an archive with an unresolved packed manifest link."""
+    """Return an archive with an unresolved packed manifest link.
+
+    Returns:
+        bytes: compressed tar archive.
+    """
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         member = tarfile.TarInfo("package/package.json")
@@ -596,34 +592,66 @@ def packed_dangling_link() -> bytes:
 
 
 def packed_short_member() -> bytes:
-    """Return a valid gzip stream with a truncated tar member."""
+    """Return a valid gzip stream with a truncated tar member.
+
+    Returns:
+        bytes: compressed tar archive.
+    """
     member = tarfile.TarInfo("package/package.json")
     member.size = 64
     return gzip.compress(member.tobuf() + b"x")
 
 
 @pytest.mark.parametrize(
-    "archive_factory",
+    ("case", "match"),
     [
-        pytest.param(lambda: packed_manifest_archive(b"[]"), id="array"),
-        pytest.param(packed_dangling_link, id="dangling-link"),
-        pytest.param(lambda: packed_manifest_archive(b"[" * 100_000 + b"]" * 100_000), id="recursion"),
-        pytest.param(lambda: packed_manifest_archive(b"{"), id="syntax"),
-        pytest.param(lambda: packed_manifest_archive(b"{}")[:10], id="truncated-gzip"),
-        pytest.param(packed_short_member, id="short-member"),
+        ("absolute", "Unsafe"),
+        ("traversal", "Unsafe"),
+        ("missing", "regular file|No such file|Not a"),
+        ("empty", "empty"),
+        ("corrupt", "digest"),
+        ("renamed", "another name"),
+        ("version", "another name"),
+        ("core-pi", r"core/pi"),
+        ("outside-link", "escapes"),
+        ("source", "source"),
+        pytest.param(lambda: packed_manifest_archive(b"[]"), "not a readable JSON object", id="array"),
+        pytest.param(packed_dangling_link, "not a readable JSON object", id="dangling-link"),
+        pytest.param(
+            lambda: packed_manifest_archive(b"[" * 100_000 + b"]" * 100_000),
+            "not a readable JSON object",
+            id="recursion",
+        ),
+        pytest.param(lambda: packed_manifest_archive(b"{"), "not a readable JSON object", id="syntax"),
+        pytest.param(
+            lambda: packed_manifest_archive(b"{}")[:10], "not a readable JSON object", id="truncated-gzip"
+        ),
+        pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
     ],
 )
-def test_verify_bundle_refuses_bad_packed_manifest(
+def test_verify_bundle_fails_closed(
     toolchain: Toolchain,
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
-    archive_factory: Callable[[], bytes],
+    case: str | Callable[[], bytes],
+    match: str,
 ) -> None:
-    """Packed manifest failures return a fixed refusal with matching archive digests."""
+    """Each consumer-visible invariant has its own refusal.
+
+    Parameters:
+        toolchain (Toolchain): synthetic build toolchain.
+        tmp_path (Path): temporary output directory.
+        caplog (pytest.LogCaptureFixture): captured log records.
+        case (str | Callable[[], bytes]): corruption case or archive factory.
+        match (str): expected refusal pattern.
+    """
+    if isinstance(case, str):
+        check_verify_bundle_fails_closed(toolchain, tmp_path, case, match)
+        return
     output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
     tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
-    contents = archive_factory()
+    contents = case()
     tarball.write_bytes(contents)
 
     def update_digests(raw: dict[str, Any]) -> None:
