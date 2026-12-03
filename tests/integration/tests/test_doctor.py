@@ -1387,7 +1387,7 @@ def test_dev_bundle_is_validated_once_per_doctor_run(tmp_path: Path, monkeypatch
         return original(root, fd, path, package_name)
 
     monkeypatch.setattr(doctor, "_inspect_dev_package", inspect)
-    result = _statuses(run_doctor(agent, dev_bundle=True))
+    result = _statuses(run_doctor(agent, dev_bundle=True, strict=True))
     assert result["owned-integrity"] == "warn"
     assert result["router-startup"] == result["model-tiers"] == "pass"
     assert calls == [name]
@@ -1551,6 +1551,73 @@ def _make_dev_bundle(root: Path, name: str = "@nredd/pi-preset") -> Path:
     write_json(root / "package-lock.json", {"packages": {f"node_modules/{name}": {"version": "1.0.0"}}})
     write_dev_archive(root, name, "1.0.0")
     return package
+
+
+@pytest.mark.parametrize(
+    ("scenario", "failed_row"),
+    [
+        ("valid", None),
+        ("no-schema", "settings-keys"),
+        ("empty-tiers", "model-tiers"),
+        ("invalid-bundle", "owned-integrity"),
+        ("npm-only", "owned-integrity"),
+        ("missing-runtime", "tier-runtime"),
+    ],
+)
+def test_strict_dev_bundle_cli(tmp_path: Path, scenario: str, failed_row: str | None) -> None:
+    """The installed CLI accepts only the validated dev warning as strict evidence's exception."""
+    root = tmp_path / "bundle"
+    package = _make_dev_bundle(root)
+    packages = [
+        "npm:@nredd/pi-preset@1.0.0" if scenario == "npm-only" else str(package.relative_to(tmp_path))
+    ]
+    write_json(tmp_path / "settings.json", {"packages": packages})
+    schema = write_json(tmp_path / "schema.json", {"properties": {"packages": {}}})
+    write_json(
+        tmp_path / "subagents.json",
+        {
+            "modelTiers": {} if scenario == "empty-tiers" else {"fast": ["fixture/model"]},
+            "agentModels": {"worker": "@fast"} if scenario == "missing-runtime" else {},
+        },
+    )
+    if scenario == "invalid-bundle":
+        (root / "manifest.json").unlink()
+
+    result = subprocess.run(
+        [
+            str(Path(sys.executable).with_name("pi-doctor")),
+            "--agent-dir",
+            str(tmp_path),
+            "--json",
+            "--dev-bundle",
+            "--strict",
+            *(["--schema", str(schema)] if scenario != "no-schema" else []),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=15,
+        check=False,
+    )
+    assert result.stderr == ""
+    report = json.loads(result.stdout)
+    assert result.returncode == int(failed_row is not None), report
+    assert report["ok"] is (failed_row is None)
+    rows = {row["name"]: row for row in report["checks"]}
+    assert {name for name, row in rows.items() if row["status"] == "fail"} == (
+        {failed_row} if failed_row else set()
+    )
+    if failed_row != "owned-integrity":
+        assert rows["owned-integrity"] == {
+            "name": "owned-integrity",
+            "status": "warn",
+            "reason": "1 dev packages validated (unattested)",
+            "verified": 0,
+        }
+    if scenario in {"no-schema", "empty-tiers", "npm-only"}:
+        assert failed_row is not None
+        assert "--strict: nothing was verified" in rows[failed_row]["reason"]
+    if scenario == "invalid-bundle":
+        assert "--strict" not in rows["owned-integrity"]["reason"]
 
 
 def test_dev_bundle_symlink_dotdot_prefix_is_not_validated(tmp_path: Path) -> None:
