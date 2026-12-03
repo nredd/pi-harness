@@ -20,6 +20,7 @@
 
 
 ### Changed
+- Backfill unchanged sealed legacy rows only after a previous export recorded their unique scanned origin. ([#1360](https://github.com/nredd/pi-harness/issues/1360))
 - Bound sealed usage snapshot shards by compacting late deltas without rewriting the base shard or losing archived calls. ([#1033](https://github.com/nredd/pi-harness/issues/1033))
 - Test against the pinned core `v1.3.0-nredd.13` release tarballs. ([#1041](https://github.com/nredd/pi-harness/issues/1041))
 - Publish a usage export whose clock is behind the last published export within the same UTC month at `max(now, published exportedAt + 1)` with a warning and exit 0 instead of refusing it, and an explicit `--replace-harnesses` replacement after it in any month, so viewers holding the superseded manifest import it; an ordinary export whose next instant falls in a later month than its clock stays refused (it would seal months the clock has not left), quota expiry keeps the wall clock, and a published `exportedAt` more than 366 days ahead or past year 9999 is refused, replacement included, with no supported in-place repair yet ([#1252](https://github.com/nredd/pi-harness/issues/1252), [#1327](https://github.com/nredd/pi-harness/issues/1327)).
@@ -28,6 +29,8 @@
 
 
 ### Fixed
+- Invoke the exporter directly with a stable or explicitly selected Node path and defer observed running wrapper-based jobs and recover disabled launchd jobs during migration ([#1558](https://github.com/nredd/pi-harness/issues/1558)).
+- Distinguish watchdog retry exhaustion from missed reconciliation and allow stale checkpoints to recover without resuming the assignment. ([#1590](https://github.com/nredd/pi-harness/issues/1590))
 - Suggest `search_tools` for unavailable tools only when it is active, without claiming the missing name is deferred. ([#849](https://github.com/nredd/pi-harness/issues/849))
 - Keep missing harnesses marked lost after repeated unreadable usage sync manifests, without publishing a false freshness timestamp. ([#1033](https://github.com/nredd/pi-harness/issues/1033))
 - Keep the host error when sanitizing would leave an empty or altered tool name. ([#1127](https://github.com/nredd/pi-harness/issues/1127))
