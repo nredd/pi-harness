@@ -30,7 +30,8 @@ jobs:
     # Swift compiles both architectures on macOS; no signing keys or desktop setup.
     # Keep release verification and publishing hosted for OIDC and attestation.
     runs-on: ${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}
-    timeout-minutes: 30
+    # Leave room after the longer computer-use check for the separate native build and packed contracts.
+    timeout-minutes: ${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 75 || 30 }}
     permissions:
       contents: read
       actions: read

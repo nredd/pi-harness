@@ -1101,6 +1101,7 @@ def test_verify_checks_then_packs_and_routes_exact_bytes(
         """
         if tool == "npm":
             assert args in verify_args
+            assert timeout == (2600 if contract.name == "@nredd/pi-computer-use" else 1200)
             events.append(args[0])
             return "substituted package check"
         if tool == "node" and descriptor.native_build_commands:
@@ -1236,20 +1237,29 @@ def test_plan_mode_descriptor_pins_its_own_commands_and_routing() -> None:
     assert descriptor.stock_gate is pc.scenario_plan_mode
 
 
-@pytest.mark.parametrize("failure", ["ci", "run"])
+@pytest.mark.parametrize(
+    ("failure", "error"),
+    [
+        ("ci", subprocess.CalledProcessError),
+        ("run", subprocess.CalledProcessError),
+        ("run", subprocess.TimeoutExpired),
+    ],
+)
 def test_check_failure_never_packs(
     repo: Path,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     failure: str,
+    error: type[subprocess.CalledProcessError] | type[subprocess.TimeoutExpired],
 ) -> None:
-    """Real subprocess failures stop the release before any output is created.
+    """Subprocess failures, including a timeout, stop the release before any output is created.
 
     Parameters:
         repo (Path): Source fixture.
         tmp_path (Path): Artifact parent.
         monkeypatch (pytest.MonkeyPatch): Substitutes a failed install or check.
         failure (str): Command to fail.
+        error (type[CalledProcessError] | type[TimeoutExpired]): Subprocess failure class.
 
     Returns:
         None: A failed package check produces no release artifact.
@@ -1262,22 +1272,26 @@ def test_check_failure_never_packs(
             _repo (Path): Unused checkout.
             _tool (str): Unused executable name.
             *args (str): Arguments selecting the simulated command.
-            timeout (int): Unused subprocess timeout.
+            timeout (int): Subprocess timeout in seconds.
 
         Returns:
             str: Synthetic successful output for the other command.
 
         Raises:
+            subprocess.TimeoutExpired: For a check that exhausts its budget.
             subprocess.CalledProcessError: For the selected failed command.
         """
         if args[0] == failure:
+            if error is subprocess.TimeoutExpired:
+                raise subprocess.TimeoutExpired(["npm", *args], timeout)
             raise subprocess.CalledProcessError(1, ["npm", *args], "check failed")
         return "okay"
 
     monkeypatch.setattr(nr, "command", fail)
     output = tmp_path / "artifacts"
-    target = nr.resolve_target(repo, TAG)
-    with pytest.raises(subprocess.CalledProcessError):
+    tag = "@nredd/pi-computer-use@1.2.3" if error is subprocess.TimeoutExpired else TAG
+    target = nr.resolve_target(repo, tag)
+    with pytest.raises(error):
         nr.verify(repo, target, output)
     assert not output.exists()
 

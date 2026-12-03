@@ -255,8 +255,8 @@ Core stays `v1.3.0-nredd.10`. `release/stacks/runtime-locks.json` is regenerated
 `@nredd/pi-resource-sampler`.
 
 `scripts/release_descriptors.py` is the publisher's data registry. Each entry supplies a package name,
-repository-relative workspace, shell-free verify commands, packed-artifact contract gates, and optional
-native-artifact glob requirements. The publisher rejects unknown tags, a workspace outside the checkout,
+repository-relative workspace, shell-free verify commands with a per-command timeout, packed-artifact
+contract gates, and optional native-artifact glob requirements. The publisher rejects unknown tags, a workspace outside the checkout,
 package/tag skew, or missing native files before it packs. Adding a package means adding its descriptor
 and package contract, not another name-specific workflow or Python branch. `@nredd/pi-subagents`
 uses `packages/subagents` and its native `npm run check` (Biome, TypeScript, Vitest and pinned-Bun
@@ -286,6 +286,18 @@ and re-signs with the existing local keychain identity. CI compilation authorize
 action, new signer/TCC identity, grant reset, registration or private-key export. Adopting upstream's
 CI signer remains an owner decision because it changes TCC identity. Publication does not establish
 desktop/TCC acceptance.
+
+Publish `verify` gives each descriptor verify command 1200 seconds by default and 2600 seconds for
+`@nredd/pi-computer-use`. In [run 47101258739](https://github.com/nredd/pi-harness/actions/runs/47101258739),
+both attempts hit the 1200-second check limit; the rerun took 1295 seconds overall with setup
+and install before failing. The [frozen candidate CI run](https://github.com/nredd/pi-harness/actions/runs/47092620342)
+completed the macOS computer-use `check-ts` step in 1157 seconds within its 30-minute shard budget.
+Vitest accounted for about 991 seconds there (505 Node, 32 async Node, 454 Bun); the publish logs
+have no per-suite timings. The new ceiling is about twice the observed publish elapsed time to
+allow for runner variance. Only the computer-use publish `verify`
+job gets a 75-minute limit, leaving time for the still-separately-bounded native build and packed
+contracts after the check. Other `verify` jobs retain 30 minutes. An install or check timeout stops
+verification before packing.
 
 Computer-use platform notes:
 
