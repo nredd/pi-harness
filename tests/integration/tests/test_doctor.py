@@ -57,6 +57,23 @@ def install_router(agent_dir: Path) -> None:
     )
 
 
+def test_model_tiers_reports_inaccessible_agents_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a failed directory probe without propagating its path."""
+    original = Path.is_dir
+
+    def is_dir(path: Path) -> bool:
+        if path == tmp_path / "agents":
+            raise PermissionError("private path")
+        return original(path)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    row = check_model_tiers(tmp_path, {})
+    assert row.status == "fail"
+    assert row.reason == "cannot inspect agents directory"
+
+
 def test_stack_shape_snapshot_contract(tmp_path: Path) -> None:
     """Filtered snapshot declarations and the preset agent allowlist are enforced."""
     agent, pin, _schema, env = _strict_agent(tmp_path, filtered=True)

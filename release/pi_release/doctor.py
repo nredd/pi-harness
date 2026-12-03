@@ -892,17 +892,20 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
     """
     requested = {value for value in agent_models.values() if isinstance(value, str) and value.startswith("@")}
     agents_dir = agent_dir / "agents"
-    if agents_dir.is_dir():
-        for md_path in sorted(agents_dir.glob("*.md")):
-            try:
-                content = md_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise _Finding("cannot read agent file") from exc
-            normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
-            header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
-            match = FRONTMATTER_MODEL.search(header)
-            if match is not None:
-                requested.add(match.group(1))
+    try:
+        agent_files = sorted(agents_dir.glob("*.md")) if agents_dir.is_dir() else []
+    except OSError as exc:
+        raise _Finding("cannot inspect agents directory") from exc
+    for md_path in agent_files:
+        try:
+            content = md_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise _Finding("cannot read agent file") from exc
+        normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
+        header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
+        match = FRONTMATTER_MODEL.search(header)
+        if match is not None:
+            requested.add(match.group(1))
     return requested
 
 
