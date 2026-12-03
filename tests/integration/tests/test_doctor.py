@@ -1147,6 +1147,51 @@ def test_dev_archive_rejects_invalid_gzip_header(
     assert "gzip header invalid" in result.reason
 
 
+@pytest.mark.parametrize("mode", ["extra", "name", "comment", "hcrc", "all", "concatenated"])
+def test_dev_archive_accepts_optional_gzip_headers_and_members(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, mode: str
+) -> None:
+    """Accept valid optional gzip fields and concatenated members with matching digests."""
+    root, _package, name = valid_doctor_bundle
+    archive = root / "package.tgz"
+    original = gzip.compress(gzip.decompress(archive.read_bytes()))
+    if mode == "concatenated":
+        decoded = gzip.decompress(original)
+        split = len(decoded) // 2
+        compressed = gzip.compress(decoded[:split]) + gzip.compress(decoded[split:])
+    else:
+        flags = {"extra": 4, "name": 8, "comment": 16, "hcrc": 2, "all": 30}[mode]
+        header = bytearray(original[:10])
+        header[3] = flags
+        if flags & 4:
+            header.extend(b"\x03\x00abc")
+        if flags & 8:
+            header.extend(b"package.tgz\x00")
+        if flags & 16:
+            header.extend(b"comment\x00")
+        if flags & 2:
+            header.extend((zlib.crc32(header) & 0xFFFF).to_bytes(2, "little"))
+        compressed = bytes(header) + original[10:]
+    archive.write_bytes(compressed)
+    write_json(root / "manifest.json", {"packages": {name: dev_record(archive, "1.0.0")}})
+    settings = json.loads((tmp_path / "settings.json").read_text())
+    assert check_owned_integrity(tmp_path, settings, None, dev_bundle=True).status == "warn"
+
+
+def test_dev_archive_truncated_gzip_header_fails_as_row(
+    valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A truncated gzip header fails without suppressing other doctor rows."""
+    root, _package, name = valid_doctor_bundle
+    archive = root / "package.tgz"
+    archive.write_bytes(b"\x1f\x8b\x08")
+    write_json(root / "manifest.json", {"packages": {name: dev_record(archive, "1.0.0")}})
+    assert main(["--agent-dir", str(tmp_path), "--dev-bundle", "--json"]) == 1
+    rows = {row["name"]: row["status"] for row in json.loads(capsys.readouterr().out)["checks"]}
+    assert rows["owned-integrity"] == "fail"
+    assert "tier-runtime" in rows
+
+
 @pytest.mark.parametrize("field", ["sha256", "version"])
 def test_dev_record_must_match_archive(
     valid_doctor_bundle: tuple[Path, Path, str], tmp_path: Path, field: str
@@ -1536,6 +1581,69 @@ def test_dev_bundle_ambiguous_spellings_fail(tmp_path: Path, template: str) -> N
     source = template.format(root=tmp_path / "bundle")
     row = check_owned_integrity(tmp_path, {"packages": [source]}, None, dev_bundle=True)
     assert row.status == "fail"
+
+
+@pytest.mark.parametrize(
+    "variant", [(False, "prefix"), (True, "prefix"), (False, "basename"), (True, "basename")]
+)
+@pytest.mark.parametrize(
+    "failure", ["name", "version", "missing", "lock", "record", "integrity", "digest", "archive", "cleanup"]
+)
+def test_dev_package_failure_never_leaks_local_canary(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    variant: tuple[bool, str],
+    failure: str,
+) -> None:
+    """Dev-package failures never print directory prefixes or package basenames in CLI output."""
+    as_json, canary = variant
+    name = "@nredd/private-canary" if canary == "basename" else "@nredd/pi-preset"
+    root = tmp_path / ("private-canary" if canary == "prefix" else "bundle")
+    package = _make_dev_bundle(root, name)
+    write_json(tmp_path / "settings.json", {"packages": [str(package)]})
+    manifest = root / "manifest.json"
+    record = json.loads(manifest.read_text())
+    if failure in {"name", "version"}:
+        write_json(package / "package.json", {"name": "other"} if failure == "name" else {"name": name})
+    elif failure == "missing":
+        write_json(manifest, {"packages": {}})
+    elif failure == "lock":
+        write_json(root / "package-lock.json", {"packages": {}})
+    elif failure == "record":
+        record["packages"][name].pop("version")
+        write_json(manifest, record)
+    elif failure in {"integrity", "digest"}:
+        record["packages"][name]["integrity" if failure == "integrity" else "sha256"] = "0" * 64
+        write_json(manifest, record)
+    elif failure == "archive":
+        (root / "package.tgz").unlink()
+    else:
+        original_read = doctor._bundle_read
+        original_close = os.close
+        root_fds: set[int] = set()
+
+        def read(root: Path, fd: int, path: Path, limit: int | None = None) -> bytes:
+            """Record the held root descriptor."""
+            root_fds.add(fd)
+            return original_read(root, fd, path, limit)
+
+        def close(fd: int) -> None:
+            """Inject a root cleanup error after closing the descriptor."""
+            original_close(fd)
+            if fd in root_fds:
+                root_fds.remove(fd)
+                raise OSError("private-canary")
+
+        monkeypatch.setattr(doctor, "_bundle_read", read)
+        monkeypatch.setattr(doctor.os, "close", close)
+    argv = ["--agent-dir", str(tmp_path), "--dev-bundle"]
+    if as_json:
+        argv.append("--json")
+    assert main(argv) == 1
+    captured = capsys.readouterr()
+    assert "private-canary" not in captured.out + captured.err
+    assert "owned-integrity" in captured.out
 
 
 @pytest.mark.parametrize("spelling", ["absolute", "relative", "dot-relative"])

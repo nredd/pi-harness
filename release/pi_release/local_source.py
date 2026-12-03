@@ -1,8 +1,8 @@
 """Single allowlist spelling rule for local package sources and agent directories.
 
 Pi resolves a configured local source with `resolvePathFromBase`: it trims the string with
-JavaScript `trim()` (which strips Unicode spaces such as U+FEFF and NBSP that Python's `strip()`
-keeps), expands `~`, then collapses `..` *lexically* before touching the filesystem. A checker that
+JavaScript `trim()` (which strips U+FEFF, unlike Python's `strip()`), expands `~`, then collapses
+`..` *lexically* before touching the filesystem. A checker that
 resolves through the filesystem (symlink first) can therefore validate a different tree than Pi
 loads. Blacklisting bad characters has repeatedly missed cases, so this module is a conservative
 ALLOWLIST and fails closed:

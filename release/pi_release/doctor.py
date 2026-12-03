@@ -325,7 +325,7 @@ def _load_dev_package(agent_dir: Path, source: str) -> _DevPackage | None:
     except _Finding:
         raise
     except Exception as exc:
-        raise _Finding(f"dev bundle invalid for {_label(name)}") from exc
+        raise _Finding("dev bundle invalid") from exc
 
 
 def _unique_json_pairs(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -389,25 +389,25 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
     entries = lock.get("packages")
     packages = bundle.get("packages")
     version = package.get("version")
-    _require(package.get("name") == name, f"dev package name differs for {_label(name)}")
+    _require(package.get("name") == name, "dev package name differs")
     if not isinstance(version, str) or EXACT_VERSION.fullmatch(version) is None:
-        raise _Finding(f"dev package version invalid for {_label(name)}")
+        raise _Finding("dev package version invalid")
     if not isinstance(packages, dict) or name not in packages:
-        raise _Finding(f"dev bundle missing {_label(name)}")
+        raise _Finding("dev bundle package missing")
     installed = entries.get(f"node_modules/{name}") if isinstance(entries, dict) else None
     _require(
         isinstance(installed, dict) and installed.get("version") == version,
-        f"dev package version differs for {_label(name)}",
+        "dev package version differs",
     )
     try:
         record = PackedPackage.model_validate(packages[name])
         content = _bundle_read(
             root, root_fd, root / relative_entry(record.tarball), DEV_ARCHIVE_COMPRESSED_LIMIT
         )
-        _require(sri(content) == record.integrity, f"dev archive integrity differs for {_label(name)}")
+        _require(sri(content) == record.integrity, "dev archive integrity differs")
         _require(
             hashlib.sha256(content).hexdigest() == record.sha256 and record.version == version,
-            f"dev archive record differs for {_label(name)}",
+            "dev archive record differs",
         )
         _require(
             len(content) >= 4 and content[:3] == b"\x1f\x8b\x08" and content[3] & 0xE0 == 0,
@@ -447,12 +447,12 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
             )
         _require(
             isinstance(packed, dict) and packed.get("name") == name and packed.get("version") == version,
-            f"dev archive identity differs for {_label(name)}",
+            "dev archive identity differs",
         )
     except _Finding:
         raise
     except Exception as exc:
-        raise _Finding(f"dev archive invalid for {_label(name)}") from exc
+        raise _Finding("dev archive invalid") from exc
     return _DevPackage(name, version)
 
 

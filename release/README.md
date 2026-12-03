@@ -196,8 +196,9 @@ world-readable files fail closed.
   always rejects local owned paths, and combining `--pin` with `--dev-bundle` is a usage error (exit 2).
   Local sources (bundle paths, `tier-runtime` candidates and an explicit agent directory) are checked
   against a conservative allowlist before any filesystem access
-  (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or an agent-relative path
-  with at most one leading `./`, every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
+  (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or a relative path
+  with at most one leading `./`. Relative package sources resolve against the agent directory; relative
+  `--agent-dir` and `PI_CODING_AGENT_DIR` overrides resolve against the process working directory. Every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
   U+FEFF and NBSP, no control or non-ASCII characters, backslash, `:`, `%`, `$` or `~`), and no `.`, `..`
   or empty component or trailing slash. Bare `./`, `.`, and empty paths are rejected. Pi trims with
   JavaScript `trim()` and collapses `..` lexically
