@@ -1025,6 +1025,8 @@ def _effective_subagents(
         try:
             overlay = enterprise_local.validate(overlay_path)
         except enterprise_local.EnterpriseLocalError as exc:
+            if exc.reason == "cannot be read":
+                raise _path_failure() from exc
             raise _Finding("invalid enterprise overlay") from exc
         effective = base | (overlay.subagents or {})
     _require(
@@ -1288,8 +1290,9 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
     """Check the local manifest without disclosing its contents."""
     try:
         manifest = enterprise_local.load(agent_dir)
-    except enterprise_local.EnterpriseLocalError:
-        return CheckResult(ENTERPRISE_MANIFEST, "fail", "invalid enterprise manifest")
+    except enterprise_local.EnterpriseLocalError as exc:
+        reason = str(_path_failure()) if exc.reason == "cannot be read" else "invalid enterprise manifest"
+        return CheckResult(ENTERPRISE_MANIFEST, "fail", reason)
     if manifest is None:
         return CheckResult(ENTERPRISE_MANIFEST, "skip", "no enterprise manifest present")
     return CheckResult(ENTERPRISE_MANIFEST, "pass", "enterprise manifest is valid", 1)

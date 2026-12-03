@@ -75,6 +75,22 @@ def test_model_tiers_reports_inaccessible_agents_directory(
     assert row.reason == "filesystem or URL unavailable"
 
 
+def test_unreadable_enterprise_manifest_has_fixed_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable enterprise manifest uses the common path failure reason."""
+
+    def unreadable(_path: Path) -> None:
+        raise doctor.enterprise_local.EnterpriseLocalError("cannot be read")
+
+    monkeypatch.setattr(doctor.enterprise_local, "load", unreadable)
+    row = doctor.check_enterprise_manifest(tmp_path)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    monkeypatch.setattr(doctor.enterprise_local, "validate", unreadable)
+    row = check_model_tiers(tmp_path, {}, tmp_path / "overlay.json")
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
 def test_missing_bundle_root_has_fixed_reason(tmp_path: Path) -> None:
     """Missing bundle roots use the shared path-free reason in both helpers."""
     root = tmp_path / "missing"
@@ -355,7 +371,9 @@ def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path)
         for name in ("model-tiers", "tier-runtime"):
             assert (results[name].status, results[name].reason) == (
                 "fail",
-                "invalid enterprise overlay",
+                "filesystem or URL unavailable"
+                if overlay == tmp_path / "missing"
+                else "invalid enterprise overlay",
             )
     overlay = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "skip"
@@ -890,7 +908,7 @@ def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
 
     missing = check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json")
     assert missing.status == "fail"
-    assert "overlay" in missing.reason
+    assert missing.reason == "filesystem or URL unavailable"
     assert check_model_tiers(tmp_path, settings, tmp_path).status == "fail"
 
     present = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
