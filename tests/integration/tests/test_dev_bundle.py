@@ -584,7 +584,11 @@ def test_verify_bundle_fails_closed(
         tarball.write_bytes(contents)
 
         def update_digests(raw: dict[str, Any]) -> None:
-            """Keep both manifest digests in sync with the modified tarball."""
+            """Keep both manifest digests in sync with the modified tarball.
+
+            Parameters:
+                raw (dict[str, Any]): bundle manifest.
+            """
             raw["packages"][ai] |= {
                 "sha256": hashlib.sha256(contents).hexdigest(),
                 "integrity": sri(contents),
@@ -696,6 +700,18 @@ def test_verify_command(toolchain: Toolchain, tmp_path: Path, caplog: pytest.Log
     (output / "manifest.json").write_text("{}")
     assert main(["verify", str(output)]) == 1
     assert "verification failed" in caplog.text
+
+
+def test_tarball_identity_accepts_a_manifest_link() -> None:
+    """A link to a readable packed manifest retains its supported behavior."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive_file(archive, "package/target.json", b'{"name":"example","version":"1"}')
+        member = tarfile.TarInfo("package/package.json")
+        member.type = tarfile.LNKTYPE
+        member.linkname = "package/target.json"
+        archive.addfile(member)
+    assert tarball_identity(buffer.getvalue()) == ("example", "1")
 
 
 def test_tarball_identity_requires_a_manifest_file() -> None:
