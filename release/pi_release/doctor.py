@@ -174,6 +174,40 @@ def _label(name: str) -> str:
     return ascii(name[:IDENTITY_DISPLAY_LIMIT])
 
 
+def join_lexical(base: str | Path, rel: str) -> Path:
+    """Join POSIX path segments without resolving symlinks, matching Node's path.join.
+
+    Parameters:
+        base (str | Path): base path.
+        rel (str): relative path segment.
+
+    Returns:
+        Path: lexically normalized path.
+    """
+    base = str(base)
+    base = "/" + base.lstrip("/") if base.startswith("/") else base
+    return Path(os.path.normpath(f"{base}/{rel}"))
+
+
+def resolve_contained(base: Path, rel: Path) -> Path:
+    """Resolve a bundle member and require it to remain under its real root.
+
+    Parameters:
+        base (Path): bundle root.
+        rel (Path): member relative to the root.
+
+    Returns:
+        Path: resolved contained member.
+
+    Raises:
+        _Finding: the member escapes the root.
+        OSError: the root or member cannot be resolved.
+    """
+    resolved = (base / rel).resolve(strict=True)
+    _require(resolved.is_relative_to(base.resolve(strict=True)), "dev bundle path escapes root")
+    return resolved
+
+
 def _bundle_path(root: Path, path: Path) -> Path:
     """Resolve a bundle member and reject escapes.
 
@@ -187,9 +221,7 @@ def _bundle_path(root: Path, path: Path) -> Path:
     """
     try:
         _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
-        resolved = path.resolve(strict=True)
-        _require(resolved.is_relative_to(root.resolve(strict=True)), "dev bundle path escapes root")
-        return resolved
+        return resolve_contained(root, path.relative_to(root))
     except (OSError, RuntimeError, ValueError) as exc:
         raise _Finding("dev bundle path unavailable") from exc
 
@@ -1130,10 +1162,8 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
         return override
     root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
-        # Node's POSIX join collapses repeated leading slashes and `..` without following links.
-        root = "/" + root.lstrip("/") if root.startswith("/") else root
-        nested = Path(os.path.normpath(f"{root}/agent/deferred-tools.json"))
-        flat = Path(os.path.normpath(f"{root}/deferred-tools.json"))
+        nested = join_lexical(root, "agent/deferred-tools.json")
+        flat = join_lexical(root, "deferred-tools.json")
         for candidate in (nested, flat):
             try:
                 candidate.lstat()
@@ -1158,9 +1188,7 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
                 configured = unquote(parsed_url.path, errors="strict")
             except UnicodeDecodeError as exc:
                 raise _Finding("invalid agent directory file URL") from exc
-        # Match Node's lexical path.join rather than resolving `..` through symlinks.
-        configured = "/" + configured.lstrip("/") if configured.startswith("/") else configured
-        return Path(os.path.normpath(f"{configured}/deferred-tools.json"))
+        return join_lexical(configured, "deferred-tools.json")
     return agent_dir / "deferred-tools.json"
 
 
