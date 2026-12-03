@@ -334,6 +334,10 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
     return bundle, stack
 
 
+class PackedManifestError(ValueError):
+    """A packed manifest could not be read or is not a JSON object."""
+
+
 def tarball_identity(contents: bytes) -> tuple[object, object]:
     """Read the packed `package.json` name and version from tarball bytes.
 
@@ -350,12 +354,13 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
     refusal = "Packed `package.json` is not a readable JSON object"
     try:
         with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
-            member = archive.extractfile("package/package.json")
+            info = archive.getmember("package/package.json")
+            member = archive.extractfile(info) if info.isfile() else None
             manifest = json.load(member) if member is not None else None
-    except (EOFError, RecursionError, ValueError) as exc:
-        raise ValueError(refusal) from exc
+    except (EOFError, KeyError, RecursionError, ValueError) as exc:
+        raise PackedManifestError(f"{refusal}: {exc}") from exc
     if not isinstance(manifest, dict):
-        raise ValueError(refusal)
+        raise PackedManifestError(refusal)
     return manifest.get("name"), manifest.get("version")
 
 
@@ -451,6 +456,11 @@ def main(argv: list[str] | None = None) -> int:
         options = checker.parse_args(arguments[1:])
         try:
             verify_bundle(options.directory, checkout=options.root)
+        except PackedManifestError:
+            LOGGER.error(
+                "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+            )
+            return 1
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as exc:
             LOGGER.error(f"Dev bundle verification failed: {exc}")
             return 1

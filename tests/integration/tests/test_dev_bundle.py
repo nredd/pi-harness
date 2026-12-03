@@ -532,6 +532,7 @@ def rewrite(output: Path, edit: Any) -> None:
         ("renamed", "another name"),
         ("version", "another name"),
         ("packed-array", "not a readable JSON object"),
+        ("packed-link", "not a readable JSON object"),
         ("packed-recursion", "not a readable JSON object"),
         ("packed-syntax", "not a readable JSON object"),
         ("packed-truncated", "not a readable JSON object"),
@@ -565,26 +566,37 @@ def test_verify_bundle_fails_closed(
     if case.startswith("packed-"):
         manifest = {
             "packed-array": b"[]",
+            "packed-link": b"",
             "packed-recursion": b"[" * 100_000 + b"]" * 100_000,
             "packed-syntax": b"{",
             "packed-truncated": json.dumps({"name": ai, "version": "1.0.0"}).encode(),
         }[case]
         buffer = io.BytesIO()
         with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
-            archive_file(archive, "package/package.json", manifest)
+            if case == "packed-link":
+                member = tarfile.TarInfo("package/package.json")
+                member.type = tarfile.LNKTYPE
+                member.linkname = "/synthetic/private-path"
+                archive.addfile(member)
+            else:
+                archive_file(archive, "package/package.json", manifest)
         contents = buffer.getvalue()[:10] if case == "packed-truncated" else buffer.getvalue()
         tarball.write_bytes(contents)
-        rewrite(
-            output,
-            lambda raw: raw["packages"][ai].update(
-                sha256=hashlib.sha256(contents).hexdigest(), integrity=sri(contents)
-            ),
-        )
+
+        def update_digests(raw: dict[str, Any]) -> None:
+            """Keep both manifest digests in sync with the modified tarball."""
+            raw["packages"][ai] |= {
+                "sha256": hashlib.sha256(contents).hexdigest(),
+                "integrity": sri(contents),
+            }
+
+        rewrite(output, update_digests)
         caplog.clear()
         assert main(["verify", str(output)]) == 1
         assert caplog.messages == [
             "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
         ]
+        assert all(record.exc_info is None for record in caplog.records)
     if case == "core-pi":
         rewrite(output, lambda raw: raw.update(core_bin="core/pi"))
     if case == "outside-link":
