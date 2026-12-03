@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -358,10 +359,8 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
                 info = archive.getmember("package/package.json")
                 member = archive.extractfile(info)
                 manifest = json.load(member) if member is not None else None
-            except tarfile.ReadError as exc:
-                raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
-    except PackedManifestError:
-        raise
+            except (OSError, tarfile.TarError, zlib.error) as exc:
+                raise ValueError(str(exc)) from exc
     except (EOFError, KeyError, RecursionError, ValueError) as exc:
         raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):

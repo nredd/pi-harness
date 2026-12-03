@@ -11,6 +11,7 @@ import hashlib
 import io
 import json
 import platform
+import random
 import shutil
 import subprocess
 import sys
@@ -525,18 +526,19 @@ def rewrite(output: Path, edit: Any) -> None:
     (output / "manifest.json").write_text(json.dumps(raw))
 
 
-def check_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
+def check_verify_bundle_fails_closed(
+    output: Path, tarball: Path, tmp_path: Path, case: str, match: str
+) -> None:
     """Check a non-archive corruption case.
 
     Parameters:
-        toolchain (Toolchain): synthetic build toolchain.
+        output (Path): built bundle directory.
+        tarball (Path): selected package archive.
         tmp_path (Path): temporary output directory.
         case (str): corruption case.
         match (str): expected refusal pattern.
     """
-    output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
-    tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
     if case == "absolute":
         rewrite(output, lambda raw: raw["packages"][ai].update(tarball="/etc/hosts"))
     if case == "traversal":
@@ -602,6 +604,18 @@ def packed_short_member() -> bytes:
     return gzip.compress(member.tobuf() + b"x")
 
 
+def packed_corrupt_deflate() -> bytes:
+    """Create an archive with corruption after a readable gzip header.
+
+    Returns:
+        bytes: compressed tar archive with damaged DEFLATE data.
+    """
+    payload = json.dumps({"padding": random.Random(1608).randbytes(60_000).hex()}).encode()
+    data = bytearray(packed_manifest_archive(payload))
+    data[10_000:10_004] = b"\xff" * 4
+    return bytes(data)
+
+
 @pytest.mark.parametrize(
     ("case", "match"),
     [
@@ -627,6 +641,7 @@ def packed_short_member() -> bytes:
             lambda: packed_manifest_archive(b"{}")[:10], "not a readable JSON object", id="truncated-gzip"
         ),
         pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
+        pytest.param(packed_corrupt_deflate, "not a readable JSON object", id="corrupt-deflate"),
     ],
 )
 def test_verify_bundle_fails_closed(
@@ -645,12 +660,12 @@ def test_verify_bundle_fails_closed(
         case (str | Callable[[], bytes]): corruption case or archive factory.
         match (str): expected refusal pattern.
     """
-    if isinstance(case, str):
-        check_verify_bundle_fails_closed(toolchain, tmp_path, case, match)
-        return
     output = built(toolchain, tmp_path)
     ai = "@earendil-works/pi-ai"
     tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
+    if isinstance(case, str):
+        check_verify_bundle_fails_closed(output, tarball, tmp_path, case, match)
+        return
     contents = case()
     tarball.write_bytes(contents)
 
