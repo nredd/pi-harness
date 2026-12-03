@@ -1164,7 +1164,7 @@ def test_dev_archive_accepts_optional_gzip_headers_and_members(
         header = bytearray(original[:10])
         header[3] = flags
         if flags & 4:
-            header.extend(b"\x03\x00abc")
+            header.extend(b"\x07\x00AB\x03\x00abc")
         if flags & 8:
             header.extend(b"package.tgz\x00")
         if flags & 16:

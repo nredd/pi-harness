@@ -178,14 +178,17 @@ world-readable files fail closed.
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
   treated as owned and must be an exact semver npm pin (no range, tag or wildcard). With `--dev-bundle`
-  and no `--pin`, local bundle paths are also allowed: the package must remain within the bundle, have
-  a valid manifest record and matching lockfile version, and match the name and version inside its
-  SHA-512-checked bundle tarball. Package JSON must be UTF-8 and rejects nonstandard constants and
-  duplicate keys. Archive and metadata failures detected by these checks produce an `owned-integrity`
+  and no `--pin`, local bundle paths are also allowed: the selected package must have the layout
+  `<bundle>/node_modules/@nredd/<package>` and remain within the bundle. Its installed name and exact
+  version must match the `package/package.json` inside its bundle tarball; the lockfile entry must match
+  that version, and the manifest record's version, SHA-512 integrity and SHA-256 digest must also match. Bundle metadata and installed
+  and packed package JSON are limited to 1 MiB each, must be UTF-8 JSON objects, and reject nonstandard
+  constants and duplicate keys. Archive and metadata failures detected by these checks produce an `owned-integrity`
   failure without suppressing other rows. The doctor checks the first gzip header's magic, method and
   reserved flags, member extents, the gzip trailer and tar terminator, and caps compressed input at
   64 MiB, decoded input at 256 MiB, and archive entries yielded by `tarfile` at 100,000 (extended-header metadata is bounded by the decoded-size cap). Dev paths are unattested and
-  return `warn`, not verified integrity. Trust model: the doctor validates a local dev bundle owned by
+  return `warn`, not verified integrity (with `--strict`, that zero-verification warning becomes a
+  failure). Trust model: the doctor validates a local dev bundle owned by
   the same user; dev-package validation by `owned-integrity` reads each member through one held root
   descriptor with no-follow semantics. The independent `tier-runtime` check reads its configured
   subagents manifest by path and follows symlinks, under the same-user trust model.
@@ -194,8 +197,8 @@ world-readable files fail closed.
   self-referential manifest, so the result is point-in-time and at best `warn (unattested)`;
   exact npm pins may coexist, but are not integrity-verified without a snapshot. A supplied `--pin`
   always rejects local owned paths, and combining `--pin` with `--dev-bundle` is a usage error (exit 2).
-  Local sources (bundle paths, `tier-runtime` candidates and an explicit agent directory) are checked
-  against a conservative allowlist before any filesystem access
+  Before probing a local bundle path or a `tier-runtime` local candidate, or using an explicit agent
+  directory, the doctor checks its spelling against a conservative allowlist
   (`pi_release.local_source.normalize_local_source`): an absolute POSIX path or a relative path
   with at most one leading `./`. Relative package sources resolve against the agent directory; relative
   `--agent-dir` and `PI_CODING_AGENT_DIR` overrides resolve against the process working directory. Every component `[A-Za-z0-9._@+-]+` (no whitespace of any kind, including
