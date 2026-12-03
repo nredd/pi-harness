@@ -10,13 +10,10 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
-from pi_release.doctor import MANIFEST_MAX_BYTES, join_lexical, run_doctor
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from pi_release.doctor import MANIFEST_MAX_BYTES, _deferred_tools_path, join_lexical, run_doctor
 
 TOOLS = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
 PACKAGES = ["npm:pi-deferred-context-engine@0.5.0", {"source": "npm:pi-memory@0.4.2"}]
@@ -169,6 +166,25 @@ def test_encoded_slash_is_rejected_even_when_target_exists(tmp_path: Path) -> No
     agent = tmp_path / "agent" / "child"
     write_json(agent / "deferred-tools.json", valid())
     assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("/child", "%2fchild")}) == "fail"
+
+
+def test_file_url_dot_segments_cannot_false_pass(tmp_path: Path) -> None:
+    """A URL whose normalization differs from Node cannot select a valid wrong policy."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "cfg" / "deferred-tools.json", valid())
+    write_json(tmp_path / "a" / "cfg" / "deferred-tools.json", valid() | {"alwaysActive": []})
+    url = f"file://{tmp_path}/a//../cfg"
+    row = next(
+        row for row in run_doctor(tmp_path, env={"PI_CODING_AGENT_DIR": url}) if row.name == "memory-pins"
+    )
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_file_url_localhost_root_is_absolute(tmp_path: Path) -> None:
+    """A host-only file URL resolves to the filesystem root, not the working directory."""
+    assert _deferred_tools_path(tmp_path, {"PI_CODING_AGENT_DIR": "file://localhost"}) == Path(
+        "/deferred-tools.json"
+    )
 
 
 def test_file_url_normalization_matches_node(tmp_path: Path) -> None:

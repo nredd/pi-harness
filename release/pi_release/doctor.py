@@ -1219,6 +1219,37 @@ def check_tier_runtime(
         return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
+def _file_url_path(url: str) -> str:
+    """Accept only file URLs whose Python and Node path interpretations agree.
+
+    Parameters:
+        url (str): file URL from the agent directory override.
+
+    Returns:
+        str: decoded absolute path.
+
+    Raises:
+        _Finding: the URL is invalid or its normalization is ambiguous.
+    """
+    try:
+        parsed = urlparse(url)
+        if (
+            parsed.netloc.lower() not in ("", "localhost")
+            or "%2f" in parsed.path.lower()
+            or INVALID_URL_ESCAPE.search(parsed.path)
+            or "\\" in url
+            or url != url.strip()
+            or any(ord(char) < 0x20 for char in url)
+        ):
+            raise _path_failure()
+        path = unquote(parsed.path, errors="strict") or "/"
+        if "//" in path or any(part in {".", ".."} for part in path.split("/")):
+            raise _path_failure()
+        return path
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise _path_failure() from exc
+
+
 def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
     """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does.
 
@@ -1250,21 +1281,8 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
         if configured == "~" or configured.startswith("~/"):
             configured = str(Path.home()) + configured[1:]
         elif configured.startswith("file://"):
-            # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
-            parsed_url = urlparse(configured)
-            if (
-                parsed_url.netloc.lower() not in ("", "localhost")
-                or "%2f" in parsed_url.path.lower()
-                or INVALID_URL_ESCAPE.search(parsed_url.path)
-                or "\\" in configured
-                or configured != configured.strip()
-                or any(ord(char) < 0x20 for char in configured)
-            ):
-                raise _path_failure()
-            try:
-                configured = unquote(parsed_url.path, errors="strict")
-            except UnicodeDecodeError as exc:
-                raise _path_failure() from exc
+            # The engine uses Node's fileURLToPath before path.join.
+            configured = _file_url_path(configured)
         return join_lexical(configured, "deferred-tools.json")
     return agent_dir / "deferred-tools.json"
 

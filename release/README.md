@@ -257,7 +257,8 @@ world-readable files fail closed.
   it joins paths lexically like the engine before looking for the nested config, then the flat
   config. It does not fall back if the nested entry exists but cannot be read. The
   `PI_CODING_AGENT_DIR` join is also lexical. Nonlocal or malformed file URLs and ambiguous raw
-  whitespace or backslashes fail closed. Deferred-tool JSON rejects nonstandard numeric constants,
+  whitespace, backslashes, repeated separators, or dot segments fail closed rather than selecting
+  a different path from Node. Deferred-tool JSON rejects nonstandard numeric constants,
   as the engine does. Without an override it reads the agent directory. Its skip remains legal under `--strict`.
   `router-startup` stays conditional. An explicit `--overlay` that is absent or invalid always
   fails. Doctor maps filesystem and file-URL failures to `filesystem or URL unavailable` in text
