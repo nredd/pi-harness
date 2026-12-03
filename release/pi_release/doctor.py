@@ -1148,9 +1148,16 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
         elif configured.startswith("file://"):
             # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
             parsed_url = urlparse(configured)
-            if parsed_url.netloc not in ("", "localhost") or "%2f" in parsed_url.path.lower():
+            if (
+                parsed_url.netloc not in ("", "localhost")
+                or "%2f" in parsed_url.path.lower()
+                or re.search(r"%(?![0-9a-fA-F]{2})", parsed_url.path)
+            ):
                 raise _Finding("invalid agent directory file URL")
-            configured = unquote(parsed_url.path)
+            try:
+                configured = unquote(parsed_url.path, errors="strict")
+            except UnicodeDecodeError as exc:
+                raise _Finding("invalid agent directory file URL") from exc
         # Match Node's lexical path.join rather than resolving `..` through symlinks.
         configured = "/" + configured.lstrip("/") if configured.startswith("/") else configured
         return Path(os.path.normpath(f"{configured}/deferred-tools.json"))

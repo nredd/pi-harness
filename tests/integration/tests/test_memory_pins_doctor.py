@@ -154,6 +154,14 @@ def test_agent_dir_remote_file_url_fails(tmp_path: Path) -> None:
     assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://remote{tmp_path}"}) == "fail"
 
 
+def test_agent_dir_malformed_file_url_fails(tmp_path: Path) -> None:
+    """Reject malformed URL escapes even when the literal directory exists."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    agent = tmp_path / "agent%zz"
+    write_json(agent / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("%25zz", "%zz")}) == "fail"
+
+
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
 def test_invalid_utf8_fails(tmp_path: Path, bytes_hex: str) -> None:
     """Invalid UTF-8 is reported as a failed check."""
