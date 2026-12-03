@@ -789,6 +789,7 @@ def test_run_doctor_and_main_cli(tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert report["ok"] is True
     assert {item["name"]: item["status"] for item in report["checks"]} == {
         "stack-shape": "pass",
+        "managed-settings": "skip",
         "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
@@ -1117,6 +1118,7 @@ def test_strict_green_when_every_required_check_verifies_items(tmp_path: Path) -
     results = run_doctor(agent, pin_path=pin_path, schema_path=schema, env=env, strict=True)
     assert _statuses(results) == {
         "stack-shape": "pass",
+        "managed-settings": "skip",
         "retired-sources": "pass",
         "enterprise-manifest": "skip",
         "settings-keys": "pass",
@@ -1265,3 +1267,93 @@ def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
     result = check_model_tiers(tmp_path, {})
     assert result.status == "fail"
     assert result.reason == "cannot read agent file 'bad.md'"
+
+
+DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json"
+
+
+def _dev_stack_agent(tmp_path: Path) -> tuple[Path, Path, dict[str, Any]]:
+    """Build an agent dir whose settings equal the managed render of a dev stack copy.
+
+    Returns the agent dir, the dev stack file (a bundle-style copy) and the stack JSON.
+    """
+    from pi_release.managed_settings import render_managed_settings
+    from pi_release.stack import Stack
+
+    stack_file = tmp_path / "bundle" / "release" / "stacks" / "personal.json"
+    stack_file.parent.mkdir(parents=True)
+    stack_file.write_bytes(DEV_PERSONAL.read_bytes())
+    stack = Stack.model_validate_json(stack_file.read_bytes())
+    agent = tmp_path / "agent"
+    local = {"packages": ["npm:@example/local-extra@1.0.0"], "lastChangelogVersion": "9.9.9"}
+    rendered = render_managed_settings(stack)
+    write_json(agent / "settings.json", {**rendered, "packages": [*rendered["packages"], *local["packages"]]})
+    return agent, stack_file, rendered
+
+
+def test_managed_settings_skips_without_a_dev_stack(tmp_path: Path) -> None:
+    """The row is opt-in: no `--stack` means `skip`."""
+    agent, _stack_file, _rendered = _dev_stack_agent(tmp_path)
+    assert _statuses(run_doctor(agent))["managed-settings"] == "skip"
+
+
+def test_managed_settings_passes_for_the_dev_render_and_tolerates_local_extras(tmp_path: Path) -> None:
+    """Installed settings equal to the dev render, plus local keys and packages, are not drift."""
+    agent, stack_file, rendered = _dev_stack_agent(tmp_path)
+    settings = json.loads((agent / "settings.json").read_text())
+    write_json(agent / "settings.json", {**settings, "someLocalKey": 1})
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert result.status == "pass"
+    assert result.verified == len(rendered["packages"]) + len(rendered) - 1
+
+
+@pytest.mark.parametrize("drift", ["missing", "version", "setting", "filter"])
+def test_managed_settings_fails_on_dev_stack_drift(tmp_path: Path, drift: str) -> None:
+    """Missing or changed packages and changed managed settings fail without echoing values."""
+    agent, stack_file, rendered = _dev_stack_agent(tmp_path)
+    settings = json.loads((agent / "settings.json").read_text())
+    packages = settings["packages"]
+    key = next(iter(k for k in rendered if k != "packages"))
+    if drift == "missing":
+        packages.pop(0)
+    elif drift == "version":
+        first = packages[0]
+        packages[0] = (
+            {**first, "source": first["source"] + "-drift"} if isinstance(first, dict) else first + "-drift"
+        )
+    elif drift == "setting":
+        settings[key] = "SECRET-drifted-value"
+    else:
+        packages.append(packages[0])
+    write_json(agent / "settings.json", settings)
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert result.status == "fail"
+    assert "SECRET" not in result.reason
+    assert ("differs" in result.reason) or ("missing" in result.reason)
+
+
+def test_managed_settings_fails_closed_on_bad_inputs(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """An invalid dev stack or non-array `packages` fails; `--stack` conflicts with `--pin`."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    bad = write_json(tmp_path / "bad.json", {"schema_version": 1})
+    results = {item.name: item for item in run_doctor(agent, stack_path=bad)}
+    assert results["dev-stack"].status == "fail"
+    assert results["managed-settings"].status == "skip"
+    write_json(agent / "settings.json", {"packages": "nope"})
+    assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "fail"
+    with pytest.raises(SystemExit):
+        main(["--agent-dir", str(agent), "--stack", str(stack_file), "--pin", str(tmp_path / "pin.json")])
+    capsys.readouterr()
+
+
+def test_managed_settings_cli_reports_drift(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`pi-doctor --stack` reports PASS on the render and exits 1 with a `managed-settings` FAIL on drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    argv = ["--agent-dir", str(agent), "--stack", str(stack_file)]
+    main(argv, {})
+    assert "PASS  managed-settings:" in capsys.readouterr().out
+    settings = json.loads((agent / "settings.json").read_text())
+    settings["packages"].pop(0)
+    write_json(agent / "settings.json", settings)
+    assert main(argv, {}) == 1
+    assert "FAIL  managed-settings: package" in capsys.readouterr().out

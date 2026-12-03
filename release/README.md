@@ -55,6 +55,16 @@ uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays
   `snapshot_sha256` is the canonical stack digest (`stack_digest`) and `owned_packages` is
   empty. `FILE` must be a regular file, not a symlink, holding a valid shippable `personal`
   stack. `--stack` and `--pin` are mutually exclusive
+- `pi-doctor --stack FILE` (DEV ONLY, UNATTESTED; mutually exclusive with `--pin`) adds the
+  `managed-settings` row: it validates `FILE` like `pi-stack show --stack` (a failure is a
+  `dev-stack` row) and compares installed `settings.json` with what the stack manages, as
+  `pi-stack-install` writes it: every `settings` key (nested objects may carry extra keys) and every
+  `packages` declaration (exactly one entry per source identity, equal to the declaration). Extra
+  installed keys and packages, e.g. local overlays, are not drift. Failures name keys and
+  package identities, never values. Without `--stack` the row is `skip` and `--pin` runs are
+  unchanged. It composes with `--dev-bundle` (package path validation, #1596): pass both
+  `pi-doctor --dev-bundle --stack <bundle>/release/stacks/personal.json`. Dotfiles keeps only its own
+  base settings and overlays, and delegates the stack-owned part to this row (nredd/dotfiles#266)
 - `pi-stack-install --packages-only --dev-bundle DIR` takes no stack SHA. `DIR` must be a real
   directory. The stack is `DIR/release/stacks/personal.json`, checked against the manifest
   `stack_sha256`. Each owned (`@nredd/`) stack source installs from its bundle tarball at the
@@ -144,7 +154,7 @@ world-readable files fail closed.
 - `pi-stack show|sync|repin|pin --pin <file>`: verify, cache (under `$PI_STACK_CACHE` or
   `${XDG_CACHE_HOME:-~/.cache}/pi-stack`), inspect and repin against attested `stack/<sha>`
   snapshots using `pi_release.promotion` and `pi_release.release`
-- `pi-doctor [--agent-dir DIR] [--pin FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
+- `pi-doctor [--agent-dir DIR] [--pin FILE | --stack FILE] [--schema FILE] [--overlay FILE] [--json] [--strict]`:
   read-only checks for settings schema keys, owned npm package SHA-512 integrity against the
   cached promoted snapshot (any `packages` source mentioning `nredd`, in any spelling or case, is
   treated as owned and must be an exact semver npm pin (no range, tag or wildcard), otherwise
@@ -176,7 +186,7 @@ world-readable files fail closed.
   tier, router profile and package names taken from the local configuration being checked.
 
   Doctor rows are `enterprise-manifest`, `settings-keys`, `owned-integrity`, `router-startup`,
-  `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, and `retired-sources`. With `--pin`,
+  `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, `managed-settings` and `retired-sources`. With `--pin`,
   `stack-shape` compares filtered declarations to the verified snapshot and accepts the effective
   `packageAgents` set to `false` or an allowlist naming only the snapshot preset. An enterprise
   overlay takes precedence; preset short names, full npm names and source strings match without

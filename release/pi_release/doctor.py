@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import unquote, urlparse
 
 from pi_release import enterprise_local
+from pi_release.managed_settings import managed_settings_drift
 from pi_release.stack import package_agents_policy, package_declarations, source_string
 from pi_release.stack_cli import (
     NPM_SCHEME,
@@ -35,6 +36,7 @@ from pi_release.stack_cli import (
     entry_source,
     is_owned_source,
     load_cached_snapshot,
+    read_dev_stack,
     source_identity,
 )
 
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
 
     from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
+    from pi_release.stack import Stack
 
 Status = Literal["pass", "warn", "fail", "skip"]
 
@@ -73,6 +76,7 @@ SETTINGS_KEYS = "settings-keys"
 OWNED_INTEGRITY = "owned-integrity"
 ROUTER_STARTUP = "router-startup"
 MODEL_TIERS = "model-tiers"
+MANAGED_SETTINGS = "managed-settings"
 STRICT_REQUIRED_CHECKS = frozenset({SETTINGS_KEYS, OWNED_INTEGRITY, MODEL_TIERS})
 INVALID_ROUTER_CONFIG = "routed model tier is unavailable: invalid router config"
 
@@ -908,6 +912,25 @@ def check_stack_shape(
     return CheckResult("stack-shape", "pass", "filtered declarations match snapshot", len(filtered))
 
 
+def check_managed_settings(settings: Mapping[str, Any], stack: Stack | None) -> CheckResult:
+    """Compare installed settings with the settings a stack manages (opt-in via `--stack`).
+
+    Parameters:
+        settings (Mapping[str, Any]): parsed `settings.json`.
+        stack (Stack | None): stack to render, or `None` when no dev stack was supplied.
+
+    Returns:
+        CheckResult: `skip`, `pass`, or `fail`; `verified` counts the managed keys and packages.
+    """
+    if stack is None:
+        return CheckResult(MANAGED_SETTINGS, "skip", "no dev stack supplied")
+    drift = managed_settings_drift(settings, stack)
+    if drift:
+        return CheckResult(MANAGED_SETTINGS, "fail", "; ".join(drift))
+    verified = len(stack.sources) + len(stack.settings)
+    return CheckResult(MANAGED_SETTINGS, "pass", "installed settings match the managed render", verified)
+
+
 def check_retired_sources(settings: Mapping[str, Any]) -> CheckResult:
     """Reject retired package source identities independently of snapshot availability."""
     packages = settings.get("packages", [])
@@ -929,6 +952,7 @@ def run_doctor(
     pin_path: Path | None = None,
     schema_path: Path | None = None,
     overlay_path: Path | None = None,
+    stack_path: Path | None = None,
     env: Mapping[str, str] | None = None,
     strict: bool = False,
 ) -> list[CheckResult]:
@@ -940,6 +964,9 @@ def run_doctor(
         schema_path (Path | None): optional `settings.schema.json` for settings key validation.
         overlay_path (Path | None): optional local enterprise manifest (versioned, owner-only
             `enterprise.local.json` shape); loaded through the shared validator.
+        stack_path (Path | None): UNATTESTED dev stack file (e.g. a bundle's
+            `release/stacks/personal.json`) rendered for `managed-settings`. Opt-in: with no stack the row
+            is `skip`, so `--pin` runs are unchanged. Mutually exclusive with `pin_path` in the CLI.
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
         strict (bool): require every check in `STRICT_REQUIRED_CHECKS` to have verified at least one
             item. A required check that skipped, or passed/warned having verified nothing (no
@@ -967,9 +994,17 @@ def run_doctor(
         except StackCliError as exc:
             results.append(CheckResult("stack-pin", "fail", str(exc)))
 
+    managed_stack: Stack | None = None
+    if stack_path is not None:
+        try:
+            managed_stack = read_dev_stack(stack_path)
+        except StackCliError as exc:
+            results.append(CheckResult("dev-stack", "fail", str(exc)))
+
     results.extend(
         [
             check_stack_shape(agent_dir, settings, snapshot, overlay_path),
+            check_managed_settings(settings, managed_stack),
             check_retired_sources(settings),
             check_enterprise_manifest(agent_dir),
             check_settings_keys(settings, schema_path),
@@ -1026,6 +1061,12 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
     parser.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
     parser.add_argument(
+        "--stack",
+        type=Path,
+        help="DEV ONLY, UNATTESTED: source-tree or dev-bundle stack file rendered for `managed-settings` "
+        "(mutually exclusive with --pin)",
+    )
+    parser.add_argument(
         "--overlay",
         type=Path,
         help="Optional local enterprise manifest (versioned, owner-only `enterprise.local.json` shape); "
@@ -1040,6 +1081,8 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "memory-pins when memory and the deferred engine are selected",
     )
     args = parser.parse_args(argv)
+    if args.stack is not None and args.pin is not None:
+        parser.error("argument --stack: not allowed with argument --pin")
 
     values = os.environ if env is None else env
     agent_dir = args.agent_dir.resolve() if args.agent_dir is not None else _default_agent_dir(values)
@@ -1049,6 +1092,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             pin_path=args.pin,
             schema_path=args.schema,
             overlay_path=args.overlay,
+            stack_path=args.stack,
             env=values,
             strict=args.strict,
         )
