@@ -7,6 +7,25 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isChildSession } from "./child.ts";
 
+/** A confirmed root invocation, scoped to one session manager. */
+export interface OrchestratorAssignment {
+	readonly sessionId: string;
+	readonly assignmentId: string;
+}
+
+const ORCHESTRATOR_ASSIGNMENTS = new WeakMap<object, OrchestratorAssignment>();
+
+/** Return the current confirmed invocation, if one is available in this runtime. */
+export function orchestratorAssignment(session: object): OrchestratorAssignment | undefined {
+	return ORCHESTRATOR_ASSIGNMENTS.get(session);
+}
+
+/** Publish or clear the watchdog's confirmed invocation. */
+export function setOrchestratorAssignment(session: object, assignment: OrchestratorAssignment | undefined): void {
+	if (assignment) ORCHESTRATOR_ASSIGNMENTS.set(session, assignment);
+	else ORCHESTRATOR_ASSIGNMENTS.delete(session);
+}
+
 /** `customType` of the session entry pi-plan-mode persists on every state change. */
 export const PLAN_STATE_ENTRY = "plan-mode-state";
 

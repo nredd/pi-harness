@@ -4,7 +4,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { Type } from "typebox";
 import { isChildSession, registerChildIdentity, registerParentTool } from "../child.ts";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
-import { coordination, planModeActive, watchQuota, watchStops } from "../shared.ts";
+import { coordination, planModeActive, setOrchestratorAssignment, watchQuota, watchStops } from "../shared.ts";
 import {
 	decide,
 	defer,
@@ -110,6 +110,7 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 			}
 		};
 	const disarm = (): void => {
+		if (context) setOrchestratorAssignment(context.sessionManager, undefined);
 		state = undefined;
 		wasParked = false;
 		pendingInvocation = undefined;
@@ -164,8 +165,8 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 	pi.on("session_start", rearm);
 	pi.on("session_tree", rearm);
 	pi.on("session_shutdown", () => {
-		context = undefined;
 		disarm();
+		context = undefined;
 	});
 	pi.on(
 		"input",
@@ -185,6 +186,12 @@ export function register(pi: ExtensionAPI, clock: Clock = realClock): void {
 		if (!pendingInvocation || text === pendingInvocation || text.startsWith("/orchestrator")) return;
 		pendingInvocation = undefined;
 		state = startAssignment(randomUUID());
+		if (context) {
+			setOrchestratorAssignment(context.sessionManager, {
+				sessionId: context.sessionManager.getSessionId(),
+				assignmentId: state.assignment,
+			});
+		}
 	};
 	pi.on(
 		"before_agent_start",

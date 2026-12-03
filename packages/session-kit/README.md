@@ -94,6 +94,10 @@ Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` on
 
 ## Orchestrator watchdog
 
+The watchdog exposes its confirmed assignment to other session-kit components in the current runtime.
+This in-memory signal is cleared on session tree changes and shutdown; it is not an authorization policy
+and does not persist across process restarts.
+
 A raw root `/orchestrator <scope>` arms a session-local watchdog, but only in `tui` or `rpc` mode and only
 when a prompt template named `orchestrator` exists. Print and JSON modes, child sessions and unknown commands
 are never armed. At a completed yield it asks the root to reconcile when something material changed since

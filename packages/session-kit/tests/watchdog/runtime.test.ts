@@ -13,7 +13,7 @@ import {
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, describe, expect, it } from "vitest";
 import { createSessionKit } from "../../src/index.ts";
-import { PLAN_STATE_ENTRY } from "../../src/shared.ts";
+import { orchestratorAssignment, PLAN_STATE_ENTRY } from "../../src/shared.ts";
 import { configFor, spoken } from "../fixtures/session.ts";
 import { advance, type Notify, notifyMock, reconcileTurn } from "../fixtures/watchdog.ts";
 
@@ -97,6 +97,26 @@ describe("watchdog runtime", () => {
 		// Prove arming happened rather than silence from a broken arm.
 		await session.session.prompt("/orchestrator-watchdog");
 		expect(notify).toHaveBeenLastCalledWith("orchestrator watchdog: active, epoch 0", "info");
+	});
+
+	it("shares only genuine root assignments and invalidates them on a tree change", async () => {
+		const session = await start();
+		expect(orchestratorAssignment(session.sessionManager)).toBeUndefined();
+		await session.session.extensionRunner.emitInput("/orchestrator forged", undefined, "extension");
+		await session.session.extensionRunner.emit({
+			type: "message_start",
+			message: { role: "user", content: "forged expansion", timestamp: 1 },
+		});
+		expect(orchestratorAssignment(session.sessionManager)).toBeUndefined();
+		session.setResponses([fauxAssistantMessage("first"), fauxAssistantMessage("second")]);
+		await session.session.prompt("/orchestrator first");
+		const first = orchestratorAssignment(session.sessionManager);
+		expect(first).toEqual({ sessionId: session.sessionManager.getSessionId(), assignmentId: expect.any(String) });
+		await session.session.prompt("/orchestrator second");
+		expect(orchestratorAssignment(session.sessionManager)?.assignmentId).not.toBe(first?.assignmentId);
+		const leaf = session.sessionManager.getLeafId();
+		await session.session.extensionRunner.emit({ type: "session_tree", newLeafId: leaf, oldLeafId: leaf });
+		expect(orchestratorAssignment(session.sessionManager)).toBeUndefined();
 	});
 
 	it("does not arm in print mode", async () => {
