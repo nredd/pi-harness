@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeCwd, streamToOutputFile, writeInitialEntry } from "../src/output-file.ts";
 
 describe("encodeCwd", () => {
@@ -93,6 +93,8 @@ describe("streamToOutputFile", () => {
 		writeInitialEntry(outPath, "agent-1", "do the thing", "/work");
 	});
 
+	afterEach(() => vi.unstubAllEnvs());
+
 	function readEntries(): Record<string, unknown>[] {
 		return readFileSync(outPath, "utf-8")
 			.trim()
@@ -150,7 +152,8 @@ describe("streamToOutputFile", () => {
 		]);
 	});
 
-	it("warns once when cleanup selects the legacy writer", () => {
+	it("warns once when cleanup selects the legacy writer in debug mode", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			const session = makeFakeSession([
@@ -164,6 +167,34 @@ describe("streamToOutputFile", () => {
 			expect(warn).toHaveBeenCalledTimes(1);
 		} finally {
 			warn.mockRestore();
+		}
+	});
+
+	it("skips system messages in legacy mode", () => {
+		const session = makeFakeSession([{ role: "user", content: "go" }]);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		session.push({ role: "system", content: "loadout" }, { role: "assistant", content: "done" });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => entry.type)).toEqual(["user", "assistant"]);
+	});
+
+	it("keeps legacy transcript streaming silent on stderr by default", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "");
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([{ role: "user", content: "go" }]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			session.push({ role: "assistant", content: "done" });
+			session.fire({ type: "turn_end" });
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(stderr).not.toHaveBeenCalled();
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+			stderr.mockRestore();
 		}
 	});
 
@@ -182,6 +213,7 @@ describe("streamToOutputFile", () => {
 	});
 
 	it("selects legacy on early compaction and never switches writers", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
 		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 		try {
 			const session = makeFakeSession([{ role: "user", content: "go" }]);

@@ -540,7 +540,9 @@ export function streamToOutputFile(
 	const selectLegacy = () => {
 		if (mode !== "unknown") return;
 		mode = "legacy";
-		console.warn("[pi-subagents] No message_recorded before legacy transcript streaming was selected.");
+		if (process.env.PI_SUBAGENTS_DEBUG === "1") {
+			console.warn("[pi-subagents] No message_recorded before legacy transcript streaming was selected.");
+		}
 	};
 
 	const append = (message: unknown, type: "assistant" | "user" | "toolResult") => {
