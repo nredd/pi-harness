@@ -27,6 +27,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from changelog_fragments import PACKAGES as FRAGMENT_PACKAGES
 from runner_pools import (
     POOLS,
     CellKey,
@@ -52,15 +53,7 @@ TESTED_DOCUMENTATION = frozenset(
         "packages/session-kit/README.md",
         "packages/todo/README.md",
         # Enrolled changelogs are inputs to `check-changelog-fragments`, even without fragment edits.
-        "packages/subagents/CHANGELOG.md",
-        "packages/session-kit/CHANGELOG.md",
-        "packages/dev-tools/CHANGELOG.md",
-        "packages/todo/CHANGELOG.md",
-        "packages/plan-mode/CHANGELOG.md",
-        "packages/resource-sampler/CHANGELOG.md",
-        "packages/preset/CHANGELOG.md",
-        "packages/subscription-router/CHANGELOG.md",
-        "packages/computer-use/CHANGELOG.md",
+        *(f"{package}/CHANGELOG.md" for package in FRAGMENT_PACKAGES),
     }
 )
 # Tool pins and root manifests read by both the WSL bootstrap and the stack job.
