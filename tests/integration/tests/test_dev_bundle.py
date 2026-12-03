@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -686,6 +687,28 @@ def test_verify_bundle_fails_closed(
     assert all(record.exc_info is None for record in caplog.records)
     with pytest.raises(ValueError, match="not a readable JSON object"):
         verify_bundle(output)
+
+
+def test_verify_bundle_refuses_archive_open_zlib_error(
+    toolchain: Toolchain,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A decompression error opening a packed archive receives the fixed refusal."""
+    output = built(toolchain, tmp_path)
+
+    def fail_open(*args: Any, **kwargs: Any) -> None:
+        """Simulate a decompressor failure while opening the packed archive."""
+        raise zlib.error("simulated")
+
+    monkeypatch.setattr(tarfile, "open", fail_open)
+    caplog.clear()
+    assert main(["verify", str(output)]) == 1
+    assert caplog.messages == [
+        "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 def test_verify_bundle_refuses_a_dangling_shim(toolchain: Toolchain, tmp_path: Path) -> None:

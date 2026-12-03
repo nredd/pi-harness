@@ -172,7 +172,8 @@ package's `sha256` to its tarball right before install, install. To repeat the c
 require `source_sha` and `core_sha` to match that checkout's HEADs. Both are development
 evidence, never release attestation. If a packed `package.json` is missing, its link cannot be
 resolved, its tar member lookup or read fails, or it cannot be decoded as a JSON object, `verify`
-exits 1 with a fixed refusal, without a traceback or local path. Archive-open failures are reported
+exits 1 with a fixed refusal, without a traceback or local path. A decompression error or premature
+EOF while opening the archive receives the same refusal; other archive-open failures are reported
 separately.
 
 Dirty trees: path builds stay clean-only. There is no `--allow-dirty` snapshot mode, because
