@@ -87,7 +87,7 @@ from timeout_scale import scaled_timeout
 # `scripts/` is shadowed.
 sys.path.append(str(Path(__file__).resolve().parents[1] / "release"))
 from pi_release import process_group
-from pi_release.release import redact_diagnostic
+from pi_release.release import redact_diagnostic, redact_url_userinfo
 
 LOGGER = logging.getLogger(__name__)
 
@@ -116,24 +116,24 @@ PI_TIMEOUT_S = 120
 PROC_ROOT = Path("/proc")
 NPM_TIMEOUT_S = 300
 COMPUTER_USE_BUILD_TIMEOUT_S = 900
-# Start only at a key boundary; possessive runs never backtrack through long keys or values.
-CREDENTIAL_VALUE = re.compile(
-    r"""
-    (?P<label>
-        (?<![\w.-]) (?P<quote>["']?)
-        (?=[\w.-]*?(?:auth|token|secret|passw|credential|apikey|api_key)) [\w.-]++
-        (?P=quote) [ \t]*+ [=:] [ \t]*+
-        (?: (?:Basic|Bearer|Token) [ \t]++ )?
-        | \b(?:Basic|Bearer|Token) [ \t]++
-    )
-    (?: "(?: [^"\\\r\n]++ | \\[^\r\n]? )*+ "?
-        | '(?: [^'\\\r\n]++ | \\[^\r\n]? )*+ '?
-        | [^\s&;,'"<>}\]]++
-    )
-    """,
-    re.VERBOSE | re.IGNORECASE,
+# Start at key boundaries and scan each key without backtracking through its suffix.
+CREDENTIAL_KEY = (
+    r"(?:(?>[\w.-]*?(?:auth|token|secret|passw|credential|api[-_ ]?key"
+    r"|cookie|signature|session|bearer|basic))"
+    r"[\w.-]*+|sig\b|private[ _-]key\b)"
 )
-GITHUB_CREDENTIAL = re.compile(r"gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE)
+CREDENTIAL_FIELD = re.compile(
+    rf"(?<![\w.-])[\"']?{CREDENTIAL_KEY}[\"']?(?:[ \t]*+[=:]|[ \t]++[A-Za-z0-9+/=_-]{{8,}})",
+    re.IGNORECASE,
+)
+CREDENTIAL_KEY_ONLY = re.compile(rf"[\"']?{CREDENTIAL_KEY}[\"']?", re.IGNORECASE)
+URL_CREDENTIAL_QUERY = re.compile(
+    r"[?&](?:access_token|token|sig|signature|key|password|secret|code|auth)=", re.IGNORECASE
+)
+OPAQUE_CREDENTIAL = re.compile(
+    r"[A-Za-z0-9+/=_-]{40}|gh[pousr]_[A-Za-z0-9]+|github_pat_[A-Za-z0-9_]+", re.IGNORECASE | re.ASCII
+)
+LINE_ENDINGS = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 CODE_SUFFIXES = (".ts", ".mts", ".js", ".mjs")
 NO_PROXY_VALUE = "127.0.0.1,localhost"
 # Defense in depth for clients honoring proxy variables; this is not a network sandbox.
@@ -1953,8 +1953,47 @@ def timeout_log_tail(output: bytes | str | None) -> str:
         str: Redacted diagnostic tail, or empty text when nothing was captured.
     """
     text = output.decode(errors="replace") if isinstance(output, bytes) else output or ""
-    text = CREDENTIAL_VALUE.sub(r"\g<label>[redacted]", redact_diagnostic(text))
-    return GITHUB_CREDENTIAL.sub("[redacted]", text)[-2000:]
+    return redact_diagnostic(suppress_credential_lines(text))[-2000:]
+
+
+def suppress_credential_lines(text: str) -> str:
+    """Suppress credential-bearing lines, blocks and adjacent value continuations.
+
+    Parameters:
+        text (str): Decoded build output before truncation.
+
+    Returns:
+        str: Diagnostic text with sensitive lines replaced and line endings preserved.
+    """
+    clean: list[str] = []
+    block_end = ""
+    continuation = False
+    next_value = False
+    for line in text.splitlines(keepends=True):
+        body = line.rstrip(LINE_ENDINGS)
+        stripped = body.strip()
+        _, begin, label = body.partition("-----BEGIN ")
+        if begin and not block_end:
+            block_end = f"-----END {label.partition('-----')[0]}-----"
+        if block_end:
+            continuation = True
+            next_value = False
+            if block_end in body:
+                block_end = ""
+        else:
+            key_only = CREDENTIAL_KEY_ONLY.fullmatch(stripped) is not None
+            continuation = (
+                next_value
+                or (continuation and body.startswith((" ", "\t")))
+                or key_only
+                or CREDENTIAL_FIELD.search(body) is not None
+                or URL_CREDENTIAL_QUERY.search(body) is not None
+                or OPAQUE_CREDENTIAL.search(body) is not None
+                or redact_url_userinfo(body) != body
+            )
+            next_value = continuation and (key_only or stripped.endswith((":", "=")))
+        clean.append("[line redacted]" + line[len(body) :] if continuation else line)
+    return "".join(clean)
 
 
 def run(

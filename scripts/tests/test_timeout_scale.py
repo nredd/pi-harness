@@ -117,10 +117,12 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
     npm = tmp_path / "npm"
     sandbox = pc.Sandbox(tmp_path / "sandbox", pc.Tools(npm, npm, npm))
     stdout = "old output" + "é" * 2000 + "building helper"
-    stderr = "old errors" + "å" * 2000 + "Swift stalled"
+    stderr = "old errors" + "å" * 2000 + "Swift stalled �"
     run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=PREVIEW))
     build_run = Mock(
-        side_effect=subprocess.TimeoutExpired(str(npm), 1800, output=stdout.encode(), stderr=stderr.encode())
+        side_effect=subprocess.TimeoutExpired(
+            str(npm), 1800, output=stdout.encode(), stderr=stderr[:-1].encode() + b"\xc3"
+        )
     )
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(pc, "run_own_group", build_run)
@@ -133,35 +135,70 @@ def test_hung_npm_build_reports_log_tails(monkeypatch: pytest.MonkeyPatch, tmp_p
 
 
 @pytest.mark.parametrize(
-    ("line", "redacted"),
+    "line",
     [
-        ("https://fixture-user:fixture-password@example.test/", "https://example.test/"),
-        ("Authorization: Basic fixture-basic", "Authorization: Basic [redacted]"),
-        ("Authorization: Bearer fixture-bearer", "Authorization: Bearer [redacted]"),
-        ('{"authorization":"Basic dXNlcjpwYXNz"}', '{"authorization":[redacted]}'),
-        ('{"client.credentials":"fixture with \\"quoted\\" text"}', '{"client.credentials":[redacted]}'),
-        ("Basic fixture-basic", "Basic [redacted]"),
-        ("Bearer fixture-bearer", "Bearer [redacted]"),
-        ("Token fixture-opaque", "Token [redacted]"),
-        ("token=fixture-token&next=yes", "token=[redacted]&next=yes"),
-        ('password="fixture with space"', "password=[redacted]"),
-        ("npm_config__authToken=fixture-secret", "npm_config__authToken=[redacted]"),
-        ("//registry.npmjs.org/:_authToken=fixture-npm", "//registry.npmjs.org/:_authToken=[redacted]"),
-        ("NPM_CONFIG_my-SECRET: fixture-secret", "NPM_CONFIG_my-SECRET: [redacted]"),
-        ("serviceApiKey=fixture-apikey", "serviceApiKey=[redacted]"),
-        ("service_api_key: fixture-apikey", "service_api_key: [redacted]"),
-        ("_auth=fixture-base64==", "_auth=[redacted]"),
-        ("ghp_" + "A" * 36, "[redacted]"),
-        ("github_pat_" + "A_B" * 20, "[redacted]"),
+        "https://fixture-user:fixture-password@example.test/",
+        "Authorization: Basic fixture-basic",
+        "Authorization: Bearer fixture-bearer",
+        '{"authorization":"Basic dXNlcjpwYXNz"}',
+        '{"client.credentials":"fixture with \\"quoted\\" text"}',
+        "Basic fixture-basic",
+        "Bearer fixture-bearer",
+        "Token fixture-opaque",
+        "token=fixture-token&next=yes",
+        'password="fixture with space"',
+        "PASSWORD=fixture first second",
+        "npm_config__authToken=fixture-secret",
+        "//registry.npmjs.org/:_authToken=fixture-npm",
+        "NPM_CONFIG_my-SECRET: fixture-secret",
+        "serviceApiKey=fixture-apikey",
+        "service_api_key: fixture-apikey",
+        "_auth=fixture-base64",
+        "X-API-Key: fixture",
+        "API key: fixture",
+        "Cookie: session=fixture",
+        "Set-Cookie: sid=fixture; HttpOnly",
+        "https://example.test/?x=1&sig=fixture",
+        "https://example.test/?code=fixture",
+        "ghp_" + "A" * 36,
+        "github_pat_" + "A_B" * 20,
     ],
 )
-def test_timeout_redacts_before_taking_tails(line: str, redacted: str) -> None:
-    """Keep useful context without leaking the visible suffix of a bisected credential."""
-    suffix = "\n" + "x" * 1994
-    assert pc.timeout_log_tail(line + suffix) == (redacted + suffix)[-2000:]
+def test_timeout_redacts_before_taking_tails(line: str) -> None:
+    """Suppress a sensitive line before a cutoff that would retain its secret suffix."""
+    suffix = "\n" + "é" * 1984
+    assert pc.timeout_log_tail((line + suffix).encode()) == "[line redacted]" + suffix
 
 
-@pytest.mark.parametrize("text", ["token=" * 166_667, "x" * 1_000_000, 'password="' + "x" * 1_000_000])
+@pytest.mark.parametrize(
+    ("block", "open_block"),
+    [
+        ("CLIENT_SECRET:\n-----BEGIN PRIVATE KEY-----\nshort payload\n-----END PRIVATE KEY-----", False),
+        ("_auth=fixture-base64==\nfirst unindented value\n  short wrapped value\n" + "Ab/+" * 10, False),
+        ("CLIENT_SECRET\r\nfixture first second\r\n\twrapped value", False),
+        ("-----BEGIN PRIVATE KEY-----\nshort payload\n-----END OTHER-----\nshort final payload", True),
+    ],
+)
+def test_timeout_redacts_credential_blocks_and_continuations(block: str, open_block: bool) -> None:
+    """Suppress all credential continuations, even when the original tail starts mid-block."""
+    suffix = "\n" + "é" * 1984
+    expected = "".join(
+        "[line redacted]" + line[len(line.rstrip("\r\n")) :] for line in block.splitlines(True)
+    )
+    assert pc.timeout_log_tail(block) == expected
+    tail = "\n[line redacted]" if open_block else suffix
+    assert pc.timeout_log_tail(block + suffix) == (expected + tail)[-2000:]
+
+
+def test_timeout_preserves_compiler_diagnostics() -> None:
+    """Keep a useful file path and ordinary prose, including syntax-error tokens."""
+    text = "src/main.swift:17: error: invalid argument\nSyntaxError: Unexpected token '}'\n"
+    assert pc.timeout_log_tail("PASSWORD=fixture\n" + text) == "[line redacted]\n" + text
+
+
+@pytest.mark.parametrize(
+    "text", ["token=" * 166_667, "token" * 200_000, "x" * 1_000_000, 'password="' + "x" * 1_000_000]
+)
 def test_timeout_redaction_bounds_cpu_work(text: str) -> None:
     """Scan megabyte runs without backtracking across keys or unterminated values."""
     start = time.process_time()
