@@ -3193,10 +3193,9 @@ def test_lock_rejects_untrusted_regular_file(
     lock = harness.layout.root / "lock"
     lock.parent.mkdir(parents=True)
     lock.write_text("keep me")
+    lock.chmod(0o600 if untrusted == "owner" else 0o666)
     if untrusted == "owner":
         monkeypatch.setattr(install.os, "getuid", lambda: lock.stat().st_uid + 1)
-    else:
-        lock.chmod(0o666)
     with (
         pytest.raises(UnsupportedError, match="must be a regular file you own"),
         install.locked(harness.layout),
@@ -3205,12 +3204,20 @@ def test_lock_rejects_untrusted_regular_file(
     assert lock.read_text() == "keep me"
 
 
-def test_lock_keeps_bytes_and_excludes_contenders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("mask", [0o002, 0o022], ids=["umask-0002", "umask-0022"])
+def test_lock_keeps_bytes_and_excludes_contenders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mask: int
+) -> None:
     """The lock is never truncated, including by a losing contender."""
     harness = Harness(tmp_path, monkeypatch)
     lock = harness.layout.root / "lock"
     lock.parent.mkdir(parents=True)
-    lock.write_text("keep me")
+    previous = os.umask(mask)
+    try:
+        lock.write_text("keep me")
+    finally:
+        os.umask(previous)
+    lock.chmod(0o600)
     with (
         install.locked(harness.layout),
         pytest.raises(InstallError, match="Another installer"),
