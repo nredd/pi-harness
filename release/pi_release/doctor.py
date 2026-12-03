@@ -524,7 +524,15 @@ def _regular_file(path: Path) -> bool:
     """
     try:
         return stat.S_ISREG(path.stat().st_mode)
-    except (FileNotFoundError, NotADirectoryError):
+    except FileNotFoundError as exc:
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as probe_error:
+            raise _path_failure() from probe_error
+        raise _path_failure() from exc
+    except NotADirectoryError:
         return False
     except (OSError, ValueError) as exc:
         raise _path_failure() from exc
@@ -1017,20 +1025,7 @@ def _has_subagents(agent_dir: Path) -> bool:
     Raises:
         _Finding: the file cannot be inspected.
     """
-    try:
-        return stat.S_ISREG((agent_dir / "subagents.json").stat().st_mode)
-    except FileNotFoundError as exc:
-        try:
-            (agent_dir / "subagents.json").lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            return False
-        except OSError as probe_error:
-            raise _path_failure() from probe_error
-        raise _path_failure() from exc
-    except NotADirectoryError:
-        return False
-    except OSError as exc:
-        raise _path_failure() from exc
+    return _regular_file(agent_dir / "subagents.json")
 
 
 class _Subagents(NamedTuple):

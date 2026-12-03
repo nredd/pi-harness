@@ -94,6 +94,17 @@ def test_subagents_probe_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
         doctor._has_subagents(tmp_path)
 
 
+def test_dangling_owned_lockfile_is_not_absent(tmp_path: Path) -> None:
+    """A dangling lockfile cannot turn failed integrity evidence into an absence warning."""
+    lock = npm_root(tmp_path) / ".package-lock.json"
+    lock.parent.mkdir(parents=True)
+    lock.symlink_to(lock.parent / "missing")
+    package = "@nredd/pi-preset@1.0.0"
+    evidence = [OwnedPackageEvidence.model_construct(package=package, integrity="fixture")]
+    row = check_owned_integrity(tmp_path, {"packages": [f"npm:{package}"]}, evidence)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
 def test_dangling_subagents_link_fails_both_rows(tmp_path: Path) -> None:
     """A dangling configured subagents file is not treated as absent."""
     write_json(tmp_path / "settings.json", {})
