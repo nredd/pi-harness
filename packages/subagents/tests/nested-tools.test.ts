@@ -1,4 +1,4 @@
-import { mkdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -13,6 +13,7 @@ import {
 	NESTED_WORKFLOW_ERROR,
 	NESTED_WORKFLOW_NO_AGENT_ERROR,
 	type NestedAgentManager,
+	NO_TRANSCRIPT_LINE,
 	setMaxSubagentDepth,
 } from "../src/nested-tools.ts";
 import { encodeCwd, transcriptRoot } from "../src/output-file.ts";
@@ -398,7 +399,15 @@ describe("child-safe nested Agent tools", () => {
 		}
 	});
 
-	it("refuses a background launch with an explanation and never spawns", async () => {
+	it("launches a background child owned by this parent, with its transcript, and returns at once (#1490)", async () => {
+		records.set("parent-1", { id: "parent-1", status: "running", rootSessionId: "root-session" });
+		spawn.mockImplementation((_pi, _ctx, type, _prompt, options) => {
+			records.set("child-1", { id: "child-1", type, status: "running", parentAgentId: options.parentAgentId });
+			options.onPrepare?.("child-1");
+			return "child-1";
+		});
+		const cwdRoot = join(transcriptRoot(), encodeCwd(cwd));
+		onTestFinished(() => rmSync(cwdRoot, { recursive: true, force: true }));
 		const [agent] = tools(["scout"]);
 		const launched = await execute(agent, {
 			subagent_type: "scout",
@@ -406,11 +415,157 @@ describe("child-safe nested Agent tools", () => {
 			prompt: "Find them",
 			run_in_background: true,
 		});
-		expect(launched.isError).toBe(true);
-		expect(launched.content[0].text).toBe(NESTED_BACKGROUND_ERROR);
-		expect(launched.content[0].text).toContain("Omit run_in_background");
+
+		expect(launched.isError).toBe(false);
+		const outputFile = records.get("child-1").outputFile;
+		expect(outputFile).toContain(join("root-session", "tasks", "child-1.output"));
+		expect(launched.content[0].text).toContain("Agent started in background.\nAgent ID: child-1\n");
+		expect(launched.content[0].text).toContain(`Output file: ${outputFile}\n`);
+		expect(launched.content[0].text).toContain("You will be notified when it completes");
+		expect(launched.details).toMatchObject({ agentId: "child-1", outputFile });
+		expect(spawnAndWait).not.toHaveBeenCalled();
+		expect(spawn.mock.calls[0]![2]).toBe("scout");
+		// Detached from this tool call: no signal, so ending the call cannot stop the child.
+		expect(spawn.mock.calls[0]![4]).toMatchObject({ isBackground: true, parentAgentId: "parent-1", depth: 2 });
+		expect(spawn.mock.calls[0]![4].signal).toBeUndefined();
+		expect(manager.awaitStartup).toHaveBeenCalledWith("child-1");
+	});
+
+	it("says a background child is queued, and omits a transcript it does not have", async () => {
+		spawn.mockImplementation((_pi, _ctx, type, _prompt, options) => {
+			records.set("child-1", { id: "child-1", type, status: "queued", parentAgentId: options.parentAgentId });
+			return "child-1";
+		});
+		const [agent] = tools(["scout"]);
+		const launched = await execute(agent, {
+			subagent_type: "scout",
+			description: "later",
+			prompt: "Go",
+			run_in_background: true,
+		});
+		expect(launched.content[0].text).toContain("Agent queued in background.\nAgent ID: child-1\nType: scout\n");
+		expect(launched.content[0].text).not.toContain("Output file");
+		expect(launched.details).toEqual({ agentId: "child-1" });
+	});
+
+	it("reports a background child whose record is already gone, and a background resume the manager refuses", async () => {
+		spawn.mockImplementation(() => "vanished");
+		const [agent] = tools(["scout"]);
+		const launched = await execute(agent, {
+			subagent_type: "scout",
+			description: "gone",
+			prompt: "Go",
+			run_in_background: true,
+		});
+		expect(launched).toMatchObject({ isError: true, content: [{ text: "Nested agent vanished did not start." }] });
+
+		records.set("child-2", {
+			id: "child-2",
+			type: "scout",
+			status: "completed",
+			parentAgentId: "parent-1",
+			session: {},
+		});
+		vi.mocked(manager.resume).mockResolvedValueOnce(undefined);
+		const resumed = await execute(agent, {
+			resume: "child-2",
+			subagent_type: "scout",
+			description: "again",
+			prompt: "Again",
+			run_in_background: true,
+		});
+		expect(resumed).toMatchObject({ isError: true, content: [{ text: 'Failed to resume nested agent "child-2".' }] });
+		// No transcript to extend, so nothing is streamed on start.
+		const [, , , options] = vi.mocked(manager.resume).mock.calls[0]!;
+		options?.onStarted?.();
+		expect(records.get("child-2").outputCleanup).toBeUndefined();
+	});
+
+	it("reports a background startup failure as a tool error", async () => {
+		vi.mocked(manager.awaitStartup).mockRejectedValueOnce(new Error("worktree copy failed"));
+		const [agent] = tools(["scout"]);
+		const launched = await execute(agent, {
+			subagent_type: "scout",
+			description: "find files",
+			prompt: "Find them",
+			run_in_background: true,
+		});
+		expect(launched).toMatchObject({ isError: true, content: [{ text: "worktree copy failed" }] });
+	});
+
+	it("keeps a Plan-mode parent foreground-only and never spawns (#1490)", async () => {
+		records.set("parent-1", { id: "parent-1", status: "running", planGate: { policy: { mode: "plan" } } });
+		const [agent] = tools(["scout"]);
+		for (const params of [
+			{ subagent_type: "scout", description: "find files", prompt: "Find them", run_in_background: true },
+			{ resume: "child-1", subagent_type: "scout", description: "again", prompt: "Again", run_in_background: true },
+		]) {
+			const launched = await execute(agent, params);
+			expect(launched.isError).toBe(true);
+			expect(launched.content[0].text).toBe(NESTED_BACKGROUND_ERROR);
+			expect(launched.content[0].text).toContain("Plan mode");
+		}
 		expect(spawn).not.toHaveBeenCalled();
 		expect(spawnAndWait).not.toHaveBeenCalled();
+		expect(manager.resume).not.toHaveBeenCalled();
+	});
+
+	it("keeps the depth cap for background launches", async () => {
+		const [agent] = tools(["scout"], 2, 2);
+		const launched = await execute(agent, {
+			subagent_type: "scout",
+			description: "too deep",
+			prompt: "Go",
+			run_in_background: true,
+		});
+		expect(launched.isError).toBe(true);
+		expect(launched.content[0].text).toContain("Nested subagent call blocked (depth=2, max=2)");
+		expect(spawn).not.toHaveBeenCalled();
+	});
+
+	it("resumes a finished child in the background, streaming the new turns to its transcript", async () => {
+		const session = { messages: [] as unknown[], subscribe: vi.fn(() => () => {}) };
+		records.set("child-1", {
+			id: "child-1",
+			type: "scout",
+			status: "completed",
+			parentAgentId: "parent-1",
+			outputFile: join(cwd, "child-1.output"),
+			session,
+		});
+		vi.mocked(manager.resume).mockImplementation(async (id, _prompt, _signal, options) => {
+			const record = records.get(id);
+			record.status = "running";
+			(options as { onStarted?: () => void }).onStarted?.();
+			return record;
+		});
+		const [agent] = tools(["scout"]);
+		const resumed = await execute(agent, {
+			resume: "child-1",
+			subagent_type: "scout",
+			description: "again",
+			prompt: "Again",
+			run_in_background: true,
+		});
+
+		expect(resumed.isError).toBe(false);
+		expect(resumed.content[0].text).toContain("Agent resumed in background.\nAgent ID: child-1\n");
+		expect(resumed.content[0].text).toContain(`Output file: ${join(cwd, "child-1.output")}\n`);
+		const [, , signal, options] = vi.mocked(manager.resume).mock.calls[0]!;
+		expect(signal).toBeUndefined();
+		expect(options).toMatchObject({ isBackground: true });
+		expect(session.subscribe).toHaveBeenCalledTimes(1);
+		expect(records.get("child-1").outputCleanup).toEqual(expect.any(Function));
+	});
+
+	it("marks a settled child read when get_subagent_result returns it, so no wake repeats it", async () => {
+		records.set("done", { id: "done", status: "completed", result: "r", parentAgentId: "parent-1" });
+		records.set("busy", { id: "busy", status: "running", parentAgentId: "parent-1" });
+		const [, getResult] = tools();
+		await execute(getResult, { agent_id: "done" });
+		await execute(getResult, { agent_id: "busy" });
+		expect(records.get("done").resultConsumed).toBe(true);
+		expect(records.get("busy").resultConsumed).toBeUndefined();
 	});
 
 	it("runs an explicit run_in_background: false, and a background-by-config agent, in the foreground", async () => {
@@ -823,6 +978,44 @@ describe("child-safe nested Agent tools", () => {
 		expect((await execute(getResult, { agent_id: "empty" })).content[0].text).toBe("No output.");
 	});
 
+	it("streams a blocking resume into the child's transcript and returns its path", async () => {
+		const outputFile = join(cwd, "child-1.output");
+		writeFileSync(outputFile, "");
+		const listeners: Array<(event: { type: string }) => void> = [];
+		const session = {
+			messages: [{ role: "user", content: "first" }] as unknown[],
+			subscribe: vi.fn((fn: (event: { type: string }) => void) => {
+				listeners.push(fn);
+				return () => listeners.splice(listeners.indexOf(fn), 1);
+			}),
+		};
+		records.set("child-1", {
+			id: "child-1",
+			type: "scout",
+			status: "completed",
+			parentAgentId: "parent-1",
+			outputFile,
+			session,
+		});
+		vi.mocked(manager.resume).mockImplementation(async (id) => {
+			session.messages.push({ role: "user", content: "Again" }, { role: "assistant", content: [] });
+			return { ...records.get(id), status: "completed", result: "second answer" };
+		});
+		const [agent] = tools(["scout"]);
+		const result = await execute(agent, {
+			resume: "child-1",
+			subagent_type: "scout",
+			description: "d",
+			prompt: "Again",
+		});
+
+		expect(result.content[0].text).toBe(`Output file: ${outputFile}\n\nsecond answer`);
+		// Only this run's turns are appended, and the stream is closed once the call returns.
+		const lines = readFileSync(outputFile, "utf-8").trim().split("\n");
+		expect(lines.map((l) => JSON.parse(l).type)).toEqual(["user", "assistant"]);
+		expect(listeners).toHaveLength(0);
+	});
+
 	it("returns the resumed child's outcome when the manager resumes it", async () => {
 		const [agent] = tools(["scout"]);
 		await execute(agent, { subagent_type: "scout", description: "find files", prompt: "Find them" });
@@ -920,7 +1113,7 @@ describe("child-safe nested Agent tools", () => {
 		expect(top.lifetimeUsage).toEqual({ input: 7, output: 3, cacheWrite: 1 });
 	});
 
-	it("files a nested transcript under the root session, honoring output_transcript", async () => {
+	it("files a nested transcript under the root session and returns its path, honoring output_transcript", async () => {
 		records.set("parent-1", { id: "parent-1", status: "running", rootSessionId: "root-session" });
 		spawnAndWait.mockImplementation(async (_pi, _ctx, type, _prompt, options) => {
 			const record = { id: "child-1", type, status: "completed", result: "done", parentAgentId: options.parentAgentId };
@@ -933,15 +1126,20 @@ describe("child-safe nested Agent tools", () => {
 		const cwdRoot = join(transcriptRoot(), encodeCwd(cwd));
 		try {
 			const [agent] = tools();
-			await execute(agent, { subagent_type: "scout", description: "traced", prompt: "Do work" });
-			expect(records.get("child-1").outputFile).toContain(join("root-session", "tasks", "child-1.output"));
+			const traced = await execute(agent, { subagent_type: "scout", description: "traced", prompt: "Do work" });
+			const outputFile = records.get("child-1").outputFile;
+			expect(outputFile).toContain(join("root-session", "tasks", "child-1.output"));
+			// A blocking call hands back the path for `evidence.mjs reconcile` (#1593), ahead of the child's text.
+			expect(traced.content[0].text).toBe(`Output file: ${outputFile}\n\ndone`);
+			expect(traced.details).toEqual({ outputFile });
 
-			// The child's own frontmatter still wins.
+			// The child's own frontmatter still wins, and the result says why there is no path.
 			writeAgent("quiet", "output_transcript: false\n");
 			registerAgents(loadCustomAgents(cwd));
 			records.delete("child-1");
-			await execute(agent, { subagent_type: "quiet", description: "untraced", prompt: "Do work" });
+			const quiet = await execute(agent, { subagent_type: "quiet", description: "untraced", prompt: "Do work" });
 			expect(records.get("child-1").outputFile).toBeUndefined();
+			expect(quiet.content[0].text).toBe(`${NO_TRANSCRIPT_LINE}\n\ndone`);
 		} finally {
 			rmSync(cwdRoot, { recursive: true, force: true });
 		}
@@ -1002,7 +1200,7 @@ describe("setMaxSubagentDepth clamping", () => {
 
 describe("workflow refusal messages", () => {
 	it("points at Agent only when the child has it", () => {
-		expect(NESTED_WORKFLOW_ERROR).toContain("call Agent in the foreground");
+		expect(NESTED_WORKFLOW_ERROR).toContain("call Agent (blocking, or with run_in_background)");
 		expect(NESTED_WORKFLOW_NO_AGENT_ERROR).not.toMatch(/call Agent/i);
 		expect(NESTED_WORKFLOW_NO_AGENT_ERROR).toContain("no Agent tool");
 		expect(NESTED_WORKFLOW_NO_AGENT_ERROR).toContain("Do the work directly");

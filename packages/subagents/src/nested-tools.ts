@@ -18,6 +18,7 @@ import {
 	resolveEnabledTypeIn,
 	resolveTypeIn,
 } from "./agent-types.ts";
+import { markRead } from "./background-wake.ts";
 import { loadCustomAgents } from "./custom-agents.ts";
 import { errorMessage } from "./error-message.ts";
 import {
@@ -26,13 +27,8 @@ import {
 	resolveAgentInvocationConfig,
 	resolveTurnCap,
 } from "./invocation-config.ts";
-import {
-	type ModelSelection,
-	modelIdentityNote,
-	modelSelectionNote,
-	modelShadowNote,
-	selectModel,
-} from "./model-selection.ts";
+import { type ModelSelection, selectModel } from "./model-selection.ts";
+import { formatRecord } from "./nested-result.ts";
 import {
 	createOutputFilePath,
 	getOutputTranscriptDefault,
@@ -40,7 +36,6 @@ import {
 	writeInitialEntry,
 } from "./output-file.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
-import { getForegroundOutcomeNote, getStatusNote, partialOutputSuffix, withChildDeferredNote } from "./status-note.ts";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, ThinkingLevel } from "./types.ts";
 import { addUsage } from "./usage.ts";
 import { isWorktreeIsolationEnabled } from "./worktree.ts";
@@ -63,19 +58,28 @@ export function setMaxSubagentDepth(n: number): void {
 const NESTED_TOOL_NAMES = ["Agent", "get_subagent_result", "steer_subagent", "stop_subagent"] as const;
 
 /**
- * Why a subagent may not start background work. A detached child's completion
- * is delivered as a follow-up to the session that spawned it, and a subagent
- * session ends the moment it returns its answer, so the notice would go to a
- * session that no longer exists and the work would be aborted with its owner.
+ * Why a subagent under Plan mode may not start background work (#1490). Every other
+ * subagent may: its run stays open while a background child it started is
+ * outstanding, and the child's result arrives as its next input (`background-wake.ts`).
  */
 export const NESTED_BACKGROUND_ERROR =
-	"Background agents are not available inside a subagent: when you finish, this session ends and nothing is left to receive the result. " +
+	"Background agents are not available to a subagent running under Plan mode: Plan keeps delegated work in the foreground. " +
 	"Omit run_in_background; the call blocks and returns the child's result inline.";
 
-/** Same reasoning for workflow tools, which run in the background and notify on completion. */
+/**
+ * Workflow tools stay parent-only: a workflow reports through the top-level session's
+ * card, dialog and notification, none of which a subagent has.
+ */
 export const NESTED_WORKFLOW_ERROR =
-	"Workflows are not available inside a subagent: a workflow runs in the background and reports to the session that started it, " +
-	"and this session ends when you return your answer. Do the work directly, or call Agent in the foreground.";
+	"Workflows are not available inside a subagent: a workflow reports to the top-level session's workflow card and notification, " +
+	"which a subagent does not have. Do the work directly, or call Agent (blocking, or with run_in_background).";
+
+/**
+ * Leads a nested result whose agent writes no transcript because the user turned
+ * transcripts off, so a caller looking for the path learns why there is none.
+ */
+export const NO_TRANSCRIPT_LINE =
+	"Output file: none (transcripts are off for this agent: `output_transcript: false` or the `outputTranscript` setting)";
 
 /**
  * `NESTED_WORKFLOW_ERROR` for a child that was never given `Agent` (depth cap,
@@ -83,8 +87,8 @@ export const NESTED_WORKFLOW_ERROR =
  * sends it hunting, and then shelling out to a CLI that escapes every limit.
  */
 export const NESTED_WORKFLOW_NO_AGENT_ERROR =
-	"Workflows are not available inside a subagent: a workflow runs in the background and reports to the session that started it, " +
-	"and this session ends when you return your answer. Nested subagents are disabled for this session, so there is no Agent tool either. " +
+	"Workflows are not available inside a subagent: a workflow reports to the top-level session's workflow card and notification, " +
+	"which a subagent does not have. Nested subagents are disabled for this session, so there is no Agent tool either. " +
 	"Do the work directly.";
 
 interface NestedSpawnOptions {
@@ -130,7 +134,7 @@ export interface NestedAgentManager extends RefManager {
 		id: string,
 		prompt: string,
 		signal?: AbortSignal,
-		options?: { maxTurns?: number; requiredTools?: string[] },
+		options?: { maxTurns?: number; requiredTools?: string[]; isBackground?: boolean; onStarted?: () => void },
 	): Promise<AgentRecord | undefined>;
 	/** Stop a running or queued agent; false when it was neither. */
 	abort(id: string, by?: AgentRecord["stoppedBy"]): boolean;
@@ -162,46 +166,38 @@ function textResult(text: string, isError = false) {
 }
 
 /**
- * How the caller received this record, which decides the outcome wording.
- *
- *   - "inline": a foreground spawn or a resume. The full output is in this very
- *     result and no agent id was handed back, so the note must say there is
- *     nothing left to fetch — otherwise the parent invents an id, calls
- *     `get_subagent_result`, and hits "not owned by this parent" (#174, the same
- *     trap the top-level foreground path fell into).
- *   - "fetched": `get_subagent_result` on a background child. The parent holds a
- *     valid id and can poll again, so the background wording applies.
+ * An inline nested result led by the child's transcript path, which a caller hands to
+ * `evidence.mjs reconcile` (#1593). `transcriptOff` says why a spawn has no path; a
+ * child with neither (no root session to file under) gets no line.
  */
-type ResultPosition = "inline" | "fetched";
-
-function formatRecord(record: AgentRecord, position: ResultPosition, definitionModel?: string): string {
-	// Read off the record, so a fetched or resumed child reports what ran, not
-	// what the current call would have configured.
-	const note = [modelShadowNote(definitionModel, record), modelSelectionNote(record), modelIdentityNote(record)]
-		.filter(Boolean)
-		.join("\n");
-	return note ? `${note}\n\n${formatOutcome(record, position)}` : formatOutcome(record, position);
+function transcriptResult(text: string, isError: boolean, outputFile: string | undefined, transcriptOff = false) {
+	if (outputFile) {
+		return {
+			content: [{ type: "text" as const, text: `Output file: ${outputFile}\n\n${text}` }],
+			isError,
+			details: { outputFile },
+		};
+	}
+	return textResult(transcriptOff ? `${NO_TRANSCRIPT_LINE}\n\n${text}` : text, isError);
 }
 
-function formatOutcome(record: AgentRecord, position: ResultPosition): string {
-	if (record.status === "error") {
-		return withChildDeferredNote(
-			`Agent failed: ${record.error ?? "unknown error"}${partialOutputSuffix(record)}`,
-			record.deferredTodos,
-		);
-	}
-	if (record.status === "queued" || record.status === "running") {
-		return `Agent ${record.id} is ${record.status}.`;
-	}
-	// A truncated run must not read as a finished one. The top-level path carries
-	// this in its result headline; a nested result has no headline, so the note
-	// leads — appended, it would look like part of the child's own output.
-	const text = record.result?.trim() || record.error?.trim() || "No output.";
-	const note =
-		position === "inline"
-			? getForegroundOutcomeNote(record.status, record.stoppedBy)
-			: getStatusNote(record.status, record.stoppedBy);
-	return withChildDeferredNote(note ? `Nested agent${note}.\n\n${text}` : text, record.deferredTodos);
+/** What the caller sees for a child it no longer waits on, spawned or resumed in the background. */
+function backgroundResult(verb: "started" | "resumed", record: AgentRecord) {
+	const queued = record.status === "queued";
+	const text =
+		`Agent ${queued ? "queued" : verb} in background.\n` +
+		`Agent ID: ${record.id}\n` +
+		`Type: ${record.type}\n` +
+		`Description: ${record.description}\n` +
+		(record.outputFile ? `Output file: ${record.outputFile}\n` : "") +
+		"\nYou will be notified when it completes: your run stays open until every background agent you started has finished, " +
+		"and each result arrives as your next input. End your turn to wait; do not poll or sleep. " +
+		"Use get_subagent_result to read it earlier, steer_subagent to message it, or stop_subagent to stop it.";
+	return {
+		content: [{ type: "text" as const, text }],
+		isError: false,
+		details: { agentId: record.id, ...(record.outputFile ? { outputFile: record.outputFile } : {}) },
+	};
 }
 
 type NestedRegistryScope = Pick<NestedToolContext, "homeDir" | "configCwd" | "projectTrusted">;
@@ -281,7 +277,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			run_in_background: Type.Optional(
 				Type.Boolean({
 					description:
-						"Not supported inside a subagent: nested spawns always block and return the child's result inline. Passing true returns an error.",
+						"Run the nested agent in the background and return its id and transcript path at once. Its result arrives as your next input when it finishes; your run stays open until then. Unavailable under Plan mode.",
 				}),
 			),
 			resume: Type.Optional(Type.String({ description: "Resume a nested agent owned by this parent." })),
@@ -291,7 +287,11 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			...requiredToolsParam,
 		}),
 		execute: async (_toolCallId, params, signal, _onUpdate, ctx) => {
-			if (params.run_in_background === true) return textResult(NESTED_BACKGROUND_ERROR, true);
+			const background = params.run_in_background === true;
+			// Plan keeps delegated work inline; everyone else may detach (#1490).
+			if (background && context.manager.getRecord(context.parentAgentId)?.planGate?.policy) {
+				return textResult(NESTED_BACKGROUND_ERROR, true);
+			}
 			if (params.resume) {
 				const ref = childRef(params.resume);
 				// Two resumes of one child in the same turn (parallel tool calls) would
@@ -319,12 +319,42 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				if (resumeToolRefusal !== undefined) return textResult(resumeToolRefusal, true);
 				// The lower of the request (else the limit the child was spawned with)
 				// and the definition cap, as on the top-level resume path.
-				const resumed = await context.manager.resume(existing.id, params.prompt, signal, {
-					maxTurns: resolveTurnCap(params.max_turns ?? existing.invocation?.maxTurns, resumeConfig?.maxTurns),
-					requiredTools,
-				});
+				const maxTurns = resolveTurnCap(params.max_turns ?? existing.invocation?.maxTurns, resumeConfig?.maxTurns);
+				// The resumed turns join the child's transcript, so the path returned below
+				// covers this run too. Only the turns from here on are appended.
+				const streamResume = () =>
+					existing.outputFile && existing.session
+						? streamToOutputFile(
+								existing.session,
+								existing.outputFile,
+								existing.id,
+								ctx.cwd,
+								existing.session.messages.length,
+							)
+						: undefined;
+				if (background) {
+					// No signal: the resumed run must outlive this tool call, like a background spawn.
+					const resumed = await context.manager.resume(existing.id, params.prompt, undefined, {
+						maxTurns,
+						requiredTools,
+						isBackground: true,
+						onStarted: () => {
+							existing.outputCleanup = streamResume();
+						},
+					});
+					return resumed
+						? backgroundResult("resumed", resumed)
+						: textResult(`Failed to resume nested agent "${params.resume}".`, true);
+				}
+				const stopStreaming = streamResume();
+				let resumed: AgentRecord | undefined;
+				try {
+					resumed = await context.manager.resume(existing.id, params.prompt, signal, { maxTurns, requiredTools });
+				} finally {
+					stopStreaming?.();
+				}
 				return resumed
-					? textResult(formatRecord(resumed, "inline"), resumed.status === "error")
+					? transcriptResult(formatRecord(resumed, "inline"), resumed.status === "error", existing.outputFile)
 					: textResult(`Failed to resume nested agent "${params.resume}".`, true);
 			}
 
@@ -447,10 +477,8 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			// explain itself. Filed under the ROOT session and this branch's config
 			// root, so a nested transcript lands in the same `tasks/` directory as its
 			// ancestors' rather than in a directory of its own.
-			const transcriptSessionId =
-				rootSessionId !== undefined && (config?.outputTranscript ?? getOutputTranscriptDefault())
-					? rootSessionId
-					: undefined;
+			const transcriptOff = !(config?.outputTranscript ?? getOutputTranscriptDefault());
+			const transcriptSessionId = rootSessionId !== undefined && !transcriptOff ? rootSessionId : undefined;
 			let childId: string | undefined;
 			const attachTranscript = (id: string): void => {
 				childId = id;
@@ -477,12 +505,30 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 			// report it as a tool error, like the top-level Agent tool does, instead of
 			// letting it escape into the child's turn.
 			try {
+				if (background) {
+					// Detached: no signal, so ending this tool call cannot stop the child. It
+					// is stopped with this parent instead, when the parent's run settles.
+					const id = context.manager.spawn(context.pi, ctx, resolvedType, params.prompt, {
+						...options,
+						isBackground: true,
+						onPrepare: attachTranscript,
+					});
+					await context.manager.awaitStartup(id);
+					const record = context.manager.getRecord(id);
+					if (!record) return textResult(`Nested agent ${id} did not start.`, true);
+					return backgroundResult("started", record);
+				}
 				const { record } = await context.manager.spawnAndWait(context.pi, ctx, resolvedType, params.prompt, {
 					...options,
 					signal,
 					onPrepare: attachTranscript,
 				});
-				return textResult(formatRecord(record, "inline", config?.model), record.status === "error");
+				return transcriptResult(
+					formatRecord(record, "inline", config?.model),
+					record.status === "error",
+					record.outputFile,
+					transcriptOff,
+				);
 			} catch (err) {
 				return textResult(errorMessage(err), true);
 			}
@@ -512,7 +558,9 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 				}
 				if (record.promise) await abortable(record.promise, signal);
 			}
-			return textResult(formatRecord(record, "fetched"), record.status === "error");
+			// Read now: a background child's wake must not hand the same result over again.
+			if (record.status !== "queued" && record.status !== "running") markRead(record);
+			return transcriptResult(formatRecord(record, "fetched"), record.status === "error", record.outputFile);
 		},
 	});
 

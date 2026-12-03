@@ -141,7 +141,7 @@ concurrency, persistence or wire format, auth), add a second
 `Agent(subagent_type: "critic", model: "@frontier")`; for the parent this fills the table's `Parent design critic` slot. Name tiers, never model ids. If either route
 is quota-parked, wait; do not silently substitute a model or another tier.
 
-Follow `code-review` steps 4 and 5 for review context, dispatch, native transcript reconciliation, and handback; bind mode, original base, review base and HEAD. On non-admissible intermediate HEADs, corrective rounds review the prior reviewed HEAD to the intermediate HEAD; admission needs every required slot accepted in a whole round on the final HEAD from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
+Follow `code-review` steps 4 and 5 for inherited review context, background wakes or foreground-only dispatch under Plan, native transcript reconciliation, and handback; bind mode, original base, review base and HEAD. On non-admissible intermediate HEADs, corrective rounds review the prior reviewed HEAD to the intermediate HEAD; admission needs every required slot accepted in a whole round on the final HEAD from the original base. Pass the issue/spec and repo rules; do not use the ambiguous `/code-review` workflow command.
 
 The critic is supplementary, never a substitute for either axis. It is read-only and already
 carries the refute-before-report rule; bind its invocation and evidence bundle per the `Critic` rule in `/skill:shipping-contract`. Its receipt preserves

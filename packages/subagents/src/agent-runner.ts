@@ -24,6 +24,7 @@ import {
 import { Type } from "typebox";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
+import type { BackgroundWake } from "./background-wake.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
@@ -53,6 +54,7 @@ import {
 	validateStaticChildTools,
 } from "./required-tools.ts";
 import { createHomeResourceLoader } from "./resource-loader.ts";
+import { type ReviewContext, reviewContextLine } from "./review-context.ts";
 import { createRosterTools } from "./roster-tools.ts";
 import { WRITER_CLAIM_MARKER_TYPE } from "./saved-child-session.ts";
 import { preloadSkills } from "./skill-loader.ts";
@@ -652,6 +654,13 @@ export interface RunOptions {
 	 * session and read per call; the manager sets `policy` per run.
 	 */
 	planGate?: PlanGate;
+	/** Root review evidence context for this session's system prompt (#1593); undefined says it is unavailable. */
+	reviewContext?: ReviewContext;
+	/**
+	 * This agent's own background children (#1490). After every prompt the run waits on
+	 * it and prompts each wake, so it settles only once none is outstanding.
+	 */
+	backgroundWake?: BackgroundWake;
 	/** Runtime bridge for opt-in child-safe nested delegation. */
 	nestedRuntime?: {
 		manager: NestedAgentManager;
@@ -861,6 +870,32 @@ function finalTurnError(session: AgentSession, startIndex: number): string | und
  */
 function mayFollowUp(session: AgentSession, startIndex: number, signal: AbortSignal | undefined): boolean {
 	return !signal?.aborted && staleCtxOutcome(session, startIndex) === undefined;
+}
+
+/**
+ * Keep a run open while it owns outstanding background children (#1490): prompt each
+ * wake as the agent's next input, as a completion notice wakes the top-level session.
+ * Stops at the turn cap, an abort or a failed turn; the settle that follows stops
+ * whatever is still outstanding.
+ */
+export async function drainBackgroundWakes(
+	session: AgentSession,
+	wake: BackgroundWake | undefined,
+	run: { steered: boolean; aborted: boolean },
+	startIndex: number,
+	signal: AbortSignal | undefined,
+): Promise<void> {
+	if (wake === undefined) return;
+	while (
+		!run.steered &&
+		!run.aborted &&
+		mayFollowUp(session, startIndex, signal) &&
+		finalTurnError(session, startIndex) === undefined
+	) {
+		const prompt = await wake.next(signal);
+		if (prompt === undefined) return;
+		await session.prompt(prompt);
+	}
 }
 
 /** Bounded activity only: tool arguments, results and unknown names are never copied. */
@@ -1111,6 +1146,7 @@ async function runClaimedAgent(
 	if (options.worktreeBase) extras.worktreeBase = options.worktreeBase;
 	if (options.workflow && !options.structuredOutput) extras.workflowChild = true;
 	if (options.planGate?.policy) extras.planMode = true;
+	extras.reviewContext = reviewContextLine(options.reviewContext);
 
 	// Resolved here, not by each caller: mention and RPC spawns pass no `isolated`,
 	// and the agent file's value must hold on every path.
@@ -1644,6 +1680,7 @@ async function runClaimedAgent(
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
 		// parent is already gone is not prompted at all.
 		if (options.signal?.aborted !== true) await session.prompt(effectivePrompt);
+		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 
 		// A cap fired. The wrap-up steer is only a request: a model deep in a tool
 		// loop keeps calling tools through the grace turns and is then aborted
@@ -1731,6 +1768,7 @@ export async function resumeAgent(
 		| "onAssistantUsage"
 		| "onCompaction"
 		| "signal"
+		| "backgroundWake"
 	> & {
 		/** The agent's type, for its own `max_turns`. */
 		type: SubagentType;
@@ -1783,6 +1821,7 @@ async function resumeClaimedAgent(
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await session.prompt(prompt);
+		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
 			run.finalizing = true;
 			if (await forceFinalReport(session, startLen, options.signal)) run.aborted = false;

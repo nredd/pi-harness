@@ -776,6 +776,7 @@ const FACTS = [
 	"critic",
 	"required",
 	"dispatched",
+	"awaiting",
 	"handle",
 	"reported",
 	"reconciled",
@@ -875,6 +876,7 @@ const restatedPairedRetry = (text: string): string[] =>
 /** One review attempt's own facts; `bundleOk` is whether the bundle it read still passes `verify`. */
 interface Attempt {
 	dispatched: boolean;
+	awaiting: boolean;
 	handle: boolean;
 	reported: boolean;
 	reconciled: boolean;
@@ -891,15 +893,18 @@ const ATTEMPTS: Attempt[] = BOOLS.flatMap((dispatched) =>
 			BOOLS.flatMap((reconciled) =>
 				BOOLS.flatMap((replacement) =>
 					BOOLS.flatMap((invalidated) =>
-						BOOLS.map((bundleOk) => ({
-							dispatched,
-							handle,
-							reported,
-							reconciled,
-							replacement,
-							invalidated,
-							bundleOk,
-						})),
+						BOOLS.flatMap((bundleOk) =>
+							BOOLS.map((awaiting) => ({
+								dispatched,
+								awaiting,
+								handle,
+								reported,
+								reconciled,
+								replacement,
+								invalidated,
+								bundleOk,
+							})),
+						),
 					),
 				),
 			),
@@ -907,7 +912,9 @@ const ATTEMPTS: Attempt[] = BOOLS.flatMap((dispatched) =>
 	),
 ).filter(
 	(a) =>
-		(a.dispatched || (!a.handle && !a.reported && !a.replacement)) &&
+		(a.dispatched || (!a.awaiting && !a.handle && !a.reported && !a.replacement)) &&
+		(!a.awaiting || !a.reported) &&
+		(!a.handle || a.awaiting || a.reported) &&
 		(!a.reconciled || (a.handle && a.reported)) &&
 		(!a.invalidated || a.reconciled) &&
 		// A receipt on a bundle that no longer verifies is discarded.
@@ -941,6 +948,7 @@ const reachableCases = (slots: string[][]): SlotCase[] => {
 		critic: kind === "critic",
 		required,
 		dispatched: a.dispatched,
+		awaiting: a.awaiting,
 		handle: a.handle,
 		reported: a.reported,
 		reconciled: a.reconciled,
@@ -985,8 +993,8 @@ const holds = (row: StateRow, facts: Facts): boolean =>
 /** Expected lifecycle outcome independent of the parsed Markdown predicates. */
 const expectedState = ({ attempt, facts }: SlotCase): string => {
 	if (!attempt.dispatched) return facts.required ? "Not dispatched" : "Not required";
+	if (attempt.awaiting) return "Running";
 	if (!attempt.handle) return "No handle";
-	if (!attempt.reported) return "Running";
 	if (attempt.reconciled) {
 		if (attempt.invalidated) return "Invalidated";
 		return attempt.replacement ? "Retry succeeded" : "Accepted";
@@ -1044,8 +1052,9 @@ test("review-state disjointness catches overlap, gaps and unknown facts; negativ
 	const cases: [string, string, RegExp][] = [
 		// A replacement also matching the first-attempt row (finding 3).
 		["`reconciled && !invalidated && !replacement`", "`reconciled && !invalidated`", /\[Retry succeeded, Accepted\]/],
-		// A dispatched slot with a handle and no report yet (finding 2).
-		["`handle && !reported`", "`handle && !reported && reconciled`", /-> \[\]/],
+		// A background slot awaiting a wake can lack a handle without being eligible for redispatch.
+		["`awaiting` |", "`awaiting && handle` |", /-> \[\], expected Running/],
+		["`dispatched && !awaiting && !handle`", "`dispatched && !handle`", /\[No handle, Running\]/],
 		// Rejection without the critic-only split.
 		[
 			"`axis && handle && reported && !reconciled \\|\\| critic && handle && reported && !reconciled && !axes-ok`",
@@ -1078,19 +1087,26 @@ test("disjoint predicates still have to classify first attempts and retries corr
 
 test("rejecting one axis relabels only an otherwise valid peer receipt (finding 1)", () => {
 	const base = { axis: true, critic: false, required: true, dispatched: true, replacement: false, "axes-ok": true };
-	const peer = (handle: boolean, reported: boolean, reconciled: boolean, invalidated: boolean): string[] =>
-		rowFor(REVIEW_TABLE, { ...base, handle, reported, reconciled, invalidated });
-	// The peer of a rejected axis: no handle, still running, or itself rejected keep their own rows.
-	assert.deepEqual(peer(false, false, false, false), ["No handle"]);
-	assert.deepEqual(peer(true, false, false, false), ["Running"]);
-	assert.deepEqual(peer(true, true, false, false), ["Rejected"]);
-	assert.deepEqual(peer(true, true, true, true), ["Invalidated"]);
+	const peer = (
+		handle: boolean,
+		awaiting: boolean,
+		reported: boolean,
+		reconciled: boolean,
+		invalidated: boolean,
+	): string[] => rowFor(REVIEW_TABLE, { ...base, handle, awaiting, reported, reconciled, invalidated });
+	// No handle on return is distinct from an outstanding attempt waiting for its wake.
+	assert.deepEqual(peer(false, false, true, false, false), ["No handle"]);
+	assert.deepEqual(peer(false, true, false, false, false), ["Running"]);
+	assert.deepEqual(peer(true, true, false, false, false), ["Running"]);
+	assert.deepEqual(peer(true, false, true, false, false), ["Rejected"]);
+	assert.deepEqual(peer(true, false, true, true, true), ["Invalidated"]);
 	// The critic's failed-bundle branch: a rejected critic with a failing axes bundle stays Rejected.
 	const critic = {
 		...base,
 		axis: false,
 		critic: true,
 		handle: true,
+		awaiting: false,
 		reported: true,
 		reconciled: false,
 		invalidated: false,
@@ -1166,6 +1182,7 @@ test("missing handles are reported as a reason and next owner, never demanded; n
 		const handleless = ["Not required", "Not dispatched", "No handle"].includes(row.name);
 		assert.equal(/transcript handle/.test(row.report), !handleless && row.status.startsWith("`PENDING"), row.name);
 		if (row.status.startsWith("`PENDING") && handleless) assert.match(row.report, /next owner and action/, row.name);
+		if (row.name === "Running") assert.match(row.report, /if available; otherwise the native attempt ID/, row.name);
 	}
 	assert.notDeepEqual(handleDemands(`${body} Every pending line names its concrete review handles.`), []);
 });
@@ -1265,21 +1282,17 @@ test("a worker critic never masks a parent critic slot; negative controls", () =
 	]);
 });
 
-/** Patch and admission outcomes for one round, from the parsed slot table and prose gate rules. */
-const gateOutcome = (
-	prose: string,
-	slots: string[][],
-	rows: Map<string, string>,
-	design: boolean,
-	mode: string,
-): { patch: boolean; admit: boolean } => {
+/** Parse the gate policy once, then evaluate it for each tuple of slot rows. */
+const gateEvaluator = (prose: string, slots: string[][]) => {
 	const patchRule = sentences(prose).find((s) => s.startsWith("Patch: every required slot must be in")) ?? "";
 	const acceptedRows = new Set([...patchRule.matchAll(/\*\*([^*]+)\*\*/g)].map((m) => m[1]));
-	const patch = slots.every(
-		([slot = "", , rule = ""]) => !slotRequired(rule, design) || acceptedRows.has(rows.get(slot) ?? ""),
-	);
 	const correctiveAdmits = !prose.includes("Admission: a `corrective` round never admits.");
-	return { patch, admit: patch && (mode === "whole" || correctiveAdmits) };
+	return (rows: Map<string, string>, design: boolean, mode: string): { patch: boolean; admit: boolean } => {
+		const patch = slots.every(
+			([slot = "", , rule = ""]) => !slotRequired(rule, design) || acceptedRows.has(rows.get(slot) ?? ""),
+		);
+		return { patch, admit: patch && (mode === "whole" || correctiveAdmits) };
+	};
 };
 
 test("required slots gate patch and admission; optional slots never block; negative controls", () => {
@@ -1296,6 +1309,7 @@ test("required slots gate patch and admission; optional slots never block; negat
 		reachable.set(key, set);
 	}
 	const violations = (text: string): string[] => {
+		const gateOutcome = gateEvaluator(text, slots);
 		const found = new Set<string>();
 		for (const design of BOOLS) {
 			const choices = slots.map(([slot = ""]) => [...(reachable.get(`${slot}/${design}`) ?? [])]);
@@ -1305,7 +1319,7 @@ test("required slots gate patch and admission; optional slots never block; negat
 						([slot = "", , rule = ""]) => !slotRequired(rule, design) || accepted.includes(chosen.get(slot) ?? ""),
 					);
 					for (const mode of ["whole", "corrective"]) {
-						const { patch, admit } = gateOutcome(text, slots, chosen, design, mode);
+						const { patch, admit } = gateOutcome(chosen, design, mode);
 						if (patch !== required) found.add("patch needs exactly the required accepted slots");
 						if (admit !== (required && mode === "whole")) found.add("only whole rounds admit");
 					}

@@ -336,10 +336,11 @@ and one full reviewed HEAD, binds both axis diffs and prompts to that entire ran
 reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
 deltas are supplemental only. Top-level parents
 launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
-Delegated workers can do the same when the runtime supports it (#1490), using the root anchor from
-`Review context:` and the native transcript handles delivered on wake. Use blocking calls when
-required, including Plan mode. Without reconcilable native handles, hand the pinned round back to
-the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
+Delegated workers can do the same when the runtime supports it (#1490). Each completion wakes only
+the immediate parent and delivers its native `Output file:` handle when available. Delegated
+sessions inherit the root anchor and ID in `Review context:` (#1593). Plan mode is foreground-only.
+An outstanding attempt waits for its wake; a finished attempt without a reconcilable handle goes
+back to the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
 which returns its SHA-bound `- No spec available.` receipt. A permitted worker critic is supplementary;
 the continuing parent runs its own required critics independently of the axes.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted

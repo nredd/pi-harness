@@ -28,6 +28,7 @@ import type { AgentSession, ExtensionAPI, ExtensionContext } from "@earendil-wor
 import { AgentRoster } from "./agent-roster.ts";
 import { type AssistantMessageInfo, resumeAgent, runAgent, type ToolActivity } from "./agent-runner.ts";
 import { getAgentConfig } from "./agent-types.ts";
+import { type BackgroundWake, createBackgroundWake } from "./background-wake.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
 import { errorMessage } from "./error-message.ts";
@@ -48,6 +49,7 @@ import {
 	selectModel,
 } from "./model-selection.ts";
 import { type TierDisclosure, tierDisclosure } from "./model-tiers.ts";
+import { formatRecord } from "./nested-result.ts";
 import { appendModelFallbackEntry, appendModelTierEntry } from "./output-file.ts";
 import { type PlanToolPolicy, queryPlanPolicy } from "./plan-mode-children.ts";
 import {
@@ -62,6 +64,7 @@ import {
 } from "./process-budget.ts";
 import { describeBlock } from "./quota-admission.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
+import { reviewContextFor } from "./review-context.ts";
 import { isStaleCtxError } from "./stale-ctx.ts";
 import { readChildDeferredTodos } from "./status-note.ts";
 import type {
@@ -1390,6 +1393,11 @@ export class AgentManager {
 		const detach = () => this.detachParentAbort(record);
 
 		record.ranThisRun = record.status === "running";
+		// After `onPrepare` wrote the transcript: a top-level agent anchors on its own.
+		record.reviewContext = reviewContextFor(
+			record,
+			record.parentAgentId === undefined ? undefined : this.agents.get(record.parentAgentId),
+		);
 		const promise = runAgent(ctx, type, prompt, {
 			pi,
 			homeDir: options.homeDir ?? this.homeDir,
@@ -1403,6 +1411,8 @@ export class AgentManager {
 			thinkingLevel: options.thinkingLevel,
 			structuredOutput: options.structuredOutput,
 			planGate: record.planGate,
+			reviewContext: record.reviewContext,
+			backgroundWake: this.backgroundWakeFor(id),
 			resumeSessionFile: options.resumeSessionFile,
 			verifyResumeFile: options.verifyResumeFile,
 			nested: options.parentAgentId !== undefined,
@@ -1649,6 +1659,17 @@ export class AgentManager {
 			// a running parent is blocked on, with nothing else left to pump.
 			this.drainQueue();
 		}
+	}
+
+	/**
+	 * What `id`'s runner drains between prompts: its own background children's
+	 * results, worded as `get_subagent_result` would fetch them (#1490).
+	 */
+	private backgroundWakeFor(id: string): BackgroundWake {
+		return createBackgroundWake(this, id, {
+			format: (record) => formatRecord(record, "fetched"),
+			now: () => this.clock.now(),
+		});
 	}
 
 	/**
@@ -1973,6 +1994,7 @@ export class AgentManager {
 						options?.onCompaction?.(info);
 					},
 					signal: abortController.signal,
+					backgroundWake: this.backgroundWakeFor(id),
 				}),
 			);
 		} catch (err) {
@@ -2125,6 +2147,7 @@ export class AgentManager {
 				options.onCompaction?.(info);
 			},
 			signal: abortController.signal,
+			backgroundWake: this.backgroundWakeFor(id),
 		})
 			.then((outcome) => {
 				this.settleOutcome(record, outcome);

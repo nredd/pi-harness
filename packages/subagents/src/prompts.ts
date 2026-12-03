@@ -43,6 +43,12 @@ export interface PromptExtras {
 	 * cap, quota admission and usage reporting.
 	 */
 	nestingDisabled?: boolean;
+	/**
+	 * The `Review context:` line (#1593): root anchor and `PI_REVIEW_ROOT_SESSION_ID`
+	 * for `evidence.mjs`, or why there is none. In the system prompt so compaction
+	 * keeps it; skipped when the inherited parent prompt already carries it.
+	 */
+	reviewContext?: string;
 }
 
 /**
@@ -105,6 +111,12 @@ Do not emulate subagents by running another agent CLI (e.g. \`claude -p\`) from 
 </nesting_disabled>`
 		: "";
 
+	// A nested append-mode child inherits its parent's line verbatim; once is enough.
+	const reviewBlock =
+		extras?.reviewContext && !(config.promptMode === "append" && parentSystemPrompt?.includes(extras.reviewContext))
+			? `\n\n${extras.reviewContext}`
+			: "";
+
 	// Build optional extras suffix
 	const extraSections: string[] = [];
 	if (extras?.memoryBlock) {
@@ -149,6 +161,7 @@ You are operating as a sub-agent invoked to handle a specific task.
 			"\n\n" +
 			activeAgentTag +
 			envBlock +
+			reviewBlock +
 			worktreeBlock +
 			planModeBlock +
 			workflowBlock +
@@ -167,6 +180,7 @@ ${envBlock}`;
 	return (
 		activeAgentTag +
 		replaceHeader +
+		reviewBlock +
 		worktreeBlock +
 		planModeBlock +
 		workflowBlock +

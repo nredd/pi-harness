@@ -243,13 +243,14 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
 		).toBe(true);
 	});
 
-	it("refuses a nested background launch with an explanation the model can act on", async () => {
-		let refusal = "";
+	it("runs a nested background launch and wakes the delegator with its result (#1490)", async () => {
+		let launch = "";
+		let wake = "";
 		run = await runWithAgents(
 			{ delegator: "allowed_subagents: all\n", leaf: "" },
 			async (ctx) => {
 				const route = userPrompt(ctx);
-				if (route === "leaf-child") return "LEAF_SHOULD_NOT_RUN";
+				if (route === "leaf-child") return "LEAF_BACKGROUND_RESULT";
 				if (route === "delegator-child") {
 					const agents = toolResults(ctx, "Agent");
 					if (agents.length === 0) {
@@ -260,7 +261,12 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
 							run_in_background: true,
 						});
 					}
-					refusal = agents[0]!;
+					const woken = ctx.messages.filter((m) => m.role === "user").slice(1);
+					if (woken.length === 0) {
+						launch = agents[0]!;
+						return "DELEGATOR_WAITING";
+					}
+					wake = JSON.stringify(woken.map((m) => (m as { content?: unknown }).content));
 					return "DELEGATOR_DONE";
 				}
 				if (toolResults(ctx, "Agent").length === 0) {
@@ -276,7 +282,10 @@ describe("PR #164 nested agents through the real print-mode boundary", () => {
 			{ prompt: "root-nested-background", maxModelCalls: 16 },
 		);
 
-		expect(refusal).toContain("Background agents are not available inside a subagent");
+		expect(launch).toContain("started in background");
+		expect(wake).toContain("LEAF_BACKGROUND_RESULT");
+		// The delegator's answer after the wake, not the one it gave while waiting, reached the root.
 		expect(run.responseText).toContain("DELEGATOR_DONE");
+		expect(run.responseText).not.toContain("DELEGATOR_WAITING");
 	});
 });

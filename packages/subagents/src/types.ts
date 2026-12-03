@@ -387,6 +387,11 @@ export interface AgentRecord {
 	 */
 	rootSessionId?: string;
 	/**
+	 * Root review evidence context this agent's session was told (#1593): its own
+	 * transcript when top-level, its parent's unchanged when nested.
+	 */
+	reviewContext?: import("./review-context.ts").ReviewContext;
+	/**
 	 * Root session that scopes this agent's roster membership. Inherited from the parent record for nested
 	 * children, otherwise the spawning session's id. Unrelated to `rootSessionId`.
 	 */
