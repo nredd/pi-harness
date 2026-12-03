@@ -49,7 +49,7 @@ import sys
 import tarfile
 import tempfile
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import IntEnum
@@ -153,6 +153,13 @@ MODE_PACKAGES_ONLY = "packages-only"
 MODE_DEV = "dev-packages-only"
 OWNED_SCOPE = "@nredd/"
 JOURNAL_FILE = "transaction.json"
+# `--packages-only` on a platform a full install refuses journals here, never in `JOURNAL_FILE`.
+UNSUPPORTED_JOURNAL_FILE = "transaction-unsupported-platform.json"
+FOREIGN_JOURNAL = (
+    "Pending transaction '{journal}' belongs to the other platform admission (full-install supported "
+    "vs `--packages-only` on a platform a full install refuses); rerun where it started to restore it, "
+    "nothing changed"
+)
 # Only the owner may write or read the journal: it names every path a restore deletes.
 JOURNAL_MODE = 0o600
 MAX_JOURNAL_BYTES = 1024 * 1024
@@ -241,20 +248,28 @@ def expand_tilde(value: str, home: Path) -> Path:
 
 @dataclass(frozen=True)
 class Layout:
-    """Every path the installer owns or edits."""
+    """Every path the installer owns or edits.
+
+    `unsupported_platform` selects the transaction namespace once per run: a packages-only run on
+    a platform a full install refuses journals in its own file, and `locked` refuses the other.
+    """
 
     root: Path
     agent_dir: Path
     bin_dir: Path
+    unsupported_platform: bool = False
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], home: Path, bin_dir: Path | None) -> Layout:
+    def from_env(
+        cls, env: Mapping[str, str], home: Path, bin_dir: Path | None, *, unsupported_platform: bool = False
+    ) -> Layout:
         """Resolve the layout from the environment Pi itself honors.
 
         Parameters:
             env (Mapping[str, str]): process environment.
             home (Path): the user's home directory.
             bin_dir (Path | None): explicit link directory, default `~/.local/bin`.
+            unsupported_platform (bool): packages-only on a platform a full install refuses.
 
         Returns:
             Layout: the resolved paths.
@@ -271,7 +286,7 @@ class Layout:
             else home / ".pi" / "agent"
         )
         links = bin_dir or home / ".local" / "bin"
-        return cls((data / "pi-stack").resolve(), agent.resolve(), links.resolve())
+        return cls((data / "pi-stack").resolve(), agent.resolve(), links.resolve(), unsupported_platform)
 
     @property
     def backups(self) -> Path:
@@ -306,8 +321,13 @@ class Layout:
 
     @property
     def journal(self) -> Path:
-        """Switch-over journal; present only while a switch is incomplete."""
-        return self.root / JOURNAL_FILE
+        """Switch-over journal of this run's namespace; present only while a switch is incomplete."""
+        return self.root / (UNSUPPORTED_JOURNAL_FILE if self.unsupported_platform else JOURNAL_FILE)
+
+    @property
+    def foreign_journal(self) -> Path:
+        """The other namespace's journal, which only `locked` may look at, and only to refuse."""
+        return self.root / (JOURNAL_FILE if self.unsupported_platform else UNSUPPORTED_JOURNAL_FILE)
 
 
 @dataclass(frozen=True)
@@ -411,20 +431,17 @@ def node_version(node: str) -> tuple[int, int, int]:
     raise failure from failure.__cause__
 
 
-def platform_problems(system: str, machine: str, *, wsl: bool | None, packages_only: bool) -> list[str]:
-    """Return platform admission failures without probing WSL for packages-only runs.
+def platform_problems(system: str, machine: str, *, wsl: bool | None) -> list[str]:
+    """Return why a full install refuses this platform, in order.
 
     Parameters:
         system (str): operating system name.
         machine (str): architecture name.
         wsl (bool | None): injected WSL result, or `None` to detect it.
-        packages_only (bool): skip full-install platform admission.
 
     Returns:
-        list[str]: admission failures in order.
+        list[str]: admission failures, empty on a full-install supported platform.
     """
-    if packages_only:
-        return []
     problems = []
     if (system, machine) not in SUPPORTED_PLATFORMS:
         supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
@@ -459,7 +476,7 @@ def preflight(
     Raises:
         UnsupportedError: the platform is unsupported, this is WSL, or a tool is missing.
     """
-    problems = platform_problems(system, machine, wsl=wsl, packages_only=packages_only)
+    problems = [] if packages_only else platform_problems(system, machine, wsl=wsl)
     tools = {}
     required = REQUIRED_TOOLS | ({"pi": PI_REASON} if packages_only else {})
     for name, reason in required.items():
@@ -555,21 +572,25 @@ def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
     return reported
 
 
-def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False) -> None:
+def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False) -> bool:
     """Admit the platform and required Unix primitives before any layout or journal access.
 
     Recovery deliberately precedes external-tool preflight, but must never bypass this gate.
+    This is the run's only admission decision; its result selects the `Layout` namespace.
 
     Parameters:
         wsl (bool | None): test injection; `None` physically detects WSL on Linux.
-        packages_only (bool): skip platform and WSL admission, not Unix primitive checks.
+        packages_only (bool): admit a platform a full install refuses, never missing primitives.
+
+    Returns:
+        bool: a full install refuses this platform, so only packages-only got this far.
 
     Raises:
         UnsupportedError: the platform or a required Unix primitive is unavailable.
     """
     system, machine = platform.system(), platform.machine()
-    problems = platform_problems(system, machine, wsl=wsl, packages_only=packages_only)
-    if problems:
+    problems = platform_problems(system, machine, wsl=wsl)
+    if problems and not packages_only:
         raise UnsupportedError(f"{problems[0].partition('; tested:')[0]}, nothing changed")
     required = ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_NOCTTY", "getuid", "fchmod")
     missing = [f"os.{name}" for name in required if not hasattr(os, name)]
@@ -581,6 +602,7 @@ def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False
         )
     if missing:
         raise UnsupportedError(f"Required Unix primitives unavailable: {', '.join(missing)}; nothing changed")
+    return bool(problems)
 
 
 def required_node(tarball: Path) -> tuple[int, int, int]:
@@ -3407,6 +3429,8 @@ def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise InstallError(f"Another installer holds '{path}'") from error
+            if layout.foreign_journal.exists(follow_symlinks=False):
+                raise UnsupportedError(FOREIGN_JOURNAL.format(journal=layout.foreign_journal))
             yield held
             try:
                 held.check()
@@ -3425,40 +3449,24 @@ def recover(
     ask: Callable[[str], str] | None,
     *,
     anchors: AnchoredStore | None = None,
-    plan_only: bool = False,
-    check_only: bool = False,
-) -> bool:
-    """Report or restore an interrupted switch after full-platform admission.
+) -> None:
+    """Restore an interrupted switch, with consent, before anything else runs.
 
     Parameters:
         layout (Layout): installer paths, with the lock held.
         assume_yes (bool): `--yes` was passed.
         ask (Callable[[str], str] | None): interactive prompt, `None` without a terminal.
         anchors (AnchoredStore | None): parents held by the surrounding installer lock.
-        plan_only (bool): report the journal without restoring it.
-        check_only (bool): check admission without reporting or restoring.
-
-    Returns:
-        bool: whether a pending journal was found.
 
     Raises:
         ConsentError: the restore was not agreed to.
         RollbackError: the journal is not trusted (nothing changed) or a step could not be restored.
     """
     if not layout.journal.exists(follow_symlinks=False):
-        return False
-    problems = platform_problems(platform.system(), platform.machine(), wsl=None, packages_only=False)
-    if problems:
-        raise UnsupportedError(
-            f"Pending journal requires a full-install supported platform: {problems[0]}; nothing changed"
-        )
-    if check_only:
-        return True
-    report_pending(layout, restoring=not plan_only)
-    if not plan_only:
-        consent(Plan(overwrites=["restore the state replaced by the interrupted install"]), assume_yes, ask)
-        LOGGER.info(f"Restored {', '.join(rollback(layout, anchors=anchors)) or 'nothing'}")
-    return True
+        return
+    report_pending(layout, restoring=True)
+    consent(Plan(overwrites=["restore the state replaced by the interrupted install"]), assume_yes, ask)
+    LOGGER.info(f"Restored {', '.join(rollback(layout, anchors=anchors)) or 'nothing'}")
 
 
 def report_pending(layout: Layout, restoring: bool) -> None:
@@ -3517,20 +3525,18 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     Raises:
         InstallError: any refused or failed step, typed by outcome.
     """
-    require_unix_runtime(packages_only=opts.packages_only)
+    unsupported_platform = require_unix_runtime(packages_only=opts.packages_only)
     if opts.source_sha is not None and SHA_PATTERN.fullmatch(opts.source_sha) is None:
         raise UnsupportedError(f"Stack SHA must be 40 lowercase hex characters, got '{opts.source_sha}'")
-    layout = Layout.from_env(env, Path.home(), opts.bin_dir)
+    layout = Layout.from_env(env, Path.home(), opts.bin_dir, unsupported_platform=unsupported_platform)
     missing_before_lock = missing_permanent_directories(layout)
     if layout.journal.exists(follow_symlinks=False):
         if opts.plan_only:
-            if recover(layout, opts.assume_yes, ask, plan_only=True):
-                return ExitCode.OK
-        else:
-            recover(layout, opts.assume_yes, ask, check_only=True)
-            # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
-            with locked(layout) as anchors:
-                recover(layout, opts.assume_yes, ask, anchors=anchors)
+            report_pending(layout, restoring=False)
+            return ExitCode.OK
+        # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
+        with locked(layout) as anchors:
+            recover(layout, opts.assume_yes, ask, anchors=anchors)
     extra = (
         {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
         if opts.packages_only
@@ -3618,14 +3624,20 @@ def run_verified(
     """
     core_version = require_core_compat(tools["pi"], layout, verified.stack) if opts.packages_only else None
     if opts.plan_only:
-        if recover(layout, opts.assume_yes, ask, plan_only=True):
-            return ExitCode.OK
-        report_plan(
-            plan_install(
-                layout, verified, missing_before_lock=missing_before_lock, packages_only=opts.packages_only
-            ),
-            verified,
-        )
+        # A full install's transaction could be mid-switch on this host: plan under its lock.
+        with locked(layout) if layout.unsupported_platform else nullcontext():
+            if layout.journal.exists(follow_symlinks=False):
+                report_pending(layout, restoring=False)
+                return ExitCode.OK
+            report_plan(
+                plan_install(
+                    layout,
+                    verified,
+                    missing_before_lock=missing_before_lock,
+                    packages_only=opts.packages_only,
+                ),
+                verified,
+            )
         return ExitCode.OK
     with locked(layout) as anchors:
         # Another run may have been interrupted while this one verified.

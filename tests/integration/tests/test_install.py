@@ -591,6 +591,7 @@ def test_packages_only_admits_unlisted_platform_and_wsl(
     monkeypatch.setattr(install.platform, "system", lambda: "Linux")
     monkeypatch.setattr(install.platform, "machine", lambda: machine)
     monkeypatch.setattr(install, "is_wsl", lambda: wsl)
+    assert install.require_unix_runtime(wsl=wsl, packages_only=True) is True
     assert REAL_PREFLIGHT("Linux", machine, lambda name: f"/bin/{name}", wsl=wsl, packages_only=True)["pi"]
     with pytest.raises(UnsupportedError):
         REAL_PREFLIGHT("Linux", machine, lambda name: f"/bin/{name}", wsl=wsl)
@@ -604,6 +605,13 @@ def test_packages_only_still_requires_unix_primitives(monkeypatch: pytest.Monkey
     monkeypatch.delattr(install.os, "O_NOFOLLOW")
     with pytest.raises(UnsupportedError, match="O_NOFOLLOW"):
         install.require_unix_runtime(wsl=True, packages_only=True)
+
+
+def test_supported_platform_keeps_the_full_install_namespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Packages-only on a supported platform shares the full install's journal, as before."""
+    model_supported_platform(monkeypatch)
+    assert install.require_unix_runtime(packages_only=True) is False
+    assert install.require_unix_runtime() is False
 
 
 def test_fresh_install_reproduces_snapshot(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2042,17 +2050,18 @@ def test_symlinked_settings_are_refused_before_any_change(
     assert not (agent / "npm").exists()
 
 
-def interrupt(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
+def interrupt(harness: Harness, monkeypatch: pytest.MonkeyPatch, *, layout: Layout | None = None) -> None:
     """Kill a switch at the link step, after packages and settings moved, leaving its journal.
 
     Parameters:
         harness (Harness): seeded HOME.
         monkeypatch (pytest.MonkeyPatch): module patcher.
+        layout (Layout | None): journal namespace, default the harness's supported-platform layout.
 
     Returns:
         None: the interrupted switch leaves its journal for recovery.
     """
-    layout = harness.layout
+    layout = layout or harness.layout
     plan = plan_install(layout, harness.verified)
     layout.root.mkdir(parents=True, exist_ok=True)
     staged = install.stage(layout, harness.verified, plan, layout.root / "staging" / "x")
@@ -3555,76 +3564,180 @@ def test_preflight_makes_a_relative_discovery_absolute(
     assert install.node_version(tools["node"]) == (22, 19, 0)
 
 
-@pytest.mark.parametrize(("machine", "wsl"), [("aarch64", False), ("x86_64", True)])
-@pytest.mark.parametrize("flag", ["--plan", "--yes"])
-def test_packages_only_refuses_pending_full_journal_on_unsupported_platform(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, wsl: bool, flag: str
-) -> None:
-    """A packages-only request cannot report or restore a full install on an unsupported host."""
-    harness = Harness(tmp_path, monkeypatch)
-    seed_existing(harness.home)
-    interrupt(harness, monkeypatch)
+def model_unsupported_platform(monkeypatch: pytest.MonkeyPatch, machine: str, wsl: bool) -> None:
+    """Model a Linux host a full install refuses: ARM64, WSL, or both.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): module patcher.
+        machine (str): modeled `platform.machine()`.
+        wsl (bool): modeled physical WSL detection.
+
+    Returns:
+        None: the modeled platform is active until the patch scope ends.
+    """
     monkeypatch.setattr(install.platform, "system", lambda: "Linux")
     monkeypatch.setattr(install.platform, "machine", lambda: machine)
     monkeypatch.setattr(install, "is_wsl", lambda: wsl)
-    for name in ("XDG_DATA_HOME", "PI_CODING_AGENT_DIR"):
-        monkeypatch.delenv(name, raising=False)
-    before = tree(tmp_path)
-    assert install.main([SHA, "--packages-only", flag]) == ExitCode.UNSUPPORTED
-    assert tree(tmp_path) == before
 
 
-@pytest.mark.parametrize(("machine", "wsl"), [("aarch64", False), ("x86_64", True)])
+def without_lock(captured: dict[str, str | bytes]) -> dict[str, str | bytes]:
+    """Drop the installer lock file, which taking the lock may create.
+
+    Parameters:
+        captured (dict[str, str | bytes]): `tree` output.
+
+    Returns:
+        dict[str, str | bytes]: the same tree without the lock file.
+    """
+    return {key: value for key, value in captured.items() if not key.endswith("pi-stack/lock")}
+
+
+@pytest.mark.parametrize("host", [("aarch64", False), ("x86_64", True)], ids=["arm64", "wsl"])
 @pytest.mark.parametrize("plan_only", [True, False], ids=["plan", "yes"])
-def test_verified_entry_refuses_pending_full_journal(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    machine: str,
-    wsl: bool,
-    plan_only: bool,
+@pytest.mark.parametrize("timing", ["pending", "during-pi-check", "during-failing-pi-check"])
+def test_unsupported_packages_only_never_reads_a_full_install_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, host: tuple[str, bool], plan_only: bool, timing: str
 ) -> None:
-    """A journal appearing during verification cannot bypass the shared recovery guard."""
+    """A full install's journal, pending or appearing mid-run, is refused unread and never planned against."""
     harness = Harness(tmp_path, monkeypatch)
     seed_existing(harness.home)
+    fake_pi(tmp_path / "bin", monkeypatch)
     interrupt(harness, monkeypatch)
-    journal = harness.layout.journal.read_bytes()
-    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(install.platform, "machine", lambda: machine)
-    monkeypatch.setattr(install, "is_wsl", lambda: wsl)
-    monkeypatch.setattr(install, "require_core_compat", lambda *args: "1.3.0")
-    monkeypatch.setattr(install, "report_pending", lambda *args, **kwargs: pytest.fail("reported journal"))
-    opts = Options(SHA, True, plan_only, None, packages_only=True)
-    with pytest.raises(UnsupportedError, match="Pending journal requires"):
-        install.run_verified(
-            opts,
-            harness.env,
-            None,
-            harness.layout,
-            tools={"pi": "pi"},
-            verified=harness.verified,
-            missing_before_lock=frozenset(),
-        )
-    assert harness.layout.journal.read_bytes() == journal
+    full = harness.layout.journal
+    journal, before = full.read_bytes(), tree(harness.home)
+    model_unsupported_platform(monkeypatch, *host)
+    if timing != "pending":
+        parked = full.with_name("parked")
+        full.rename(parked)
+
+        def appear(*args: object) -> str:
+            """Let another installer's interrupted switch land during the caller-owned `pi` check.
+
+            Parameters:
+                *args (object): ignored compatibility check inputs.
+
+            Returns:
+                str: the matching core version.
+
+            Raises:
+                UnsupportedError: the modeled `pi` check fails.
+            """
+            parked.rename(full)
+            if timing == "during-failing-pi-check":
+                raise UnsupportedError("caller-owned pi is incompatible")
+            return "1.3.0"
+
+        monkeypatch.setattr(install, "require_core_compat", appear)
+    read: list[Path] = []
+    real_read = install.read_journal
+    monkeypatch.setattr(install, "read_journal", lambda path: read.append(path) or real_read(path))
+    monkeypatch.setattr(install, "plan_install", lambda *args, **kwargs: pytest.fail("planned"))
+    expected = "caller-owned pi" if timing == "during-failing-pi-check" else "belongs to the other platform"
+    with pytest.raises(UnsupportedError, match=expected):
+        harness.run(packages_only=True, plan_only=plan_only, yes=not plan_only)
+    assert read == []
+    assert full.read_bytes() == journal
+    assert without_lock(tree(harness.home)) == without_lock(before)
 
 
-def test_pending_journal_entrypoints_use_shared_recovery() -> None:
-    """All pending report and recovery calls remain routed through the guarded entry."""
+def test_unsupported_packages_only_plans_under_the_installer_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--plan` cannot observe a tree another installer is switching: it needs the shared lock."""
+    harness = Harness(tmp_path, monkeypatch)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    model_unsupported_platform(monkeypatch, "aarch64", False)
+    monkeypatch.setattr(install, "plan_install", lambda *args, **kwargs: pytest.fail("planned"))
+    with install.locked(harness.layout), pytest.raises(InstallError, match="Another installer holds"):
+        harness.run(packages_only=True, plan_only=True)
+
+
+def test_unsupported_packages_only_restores_only_its_own_journal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its own crash is restored on the same host; a supported-platform run refuses it under the lock."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    fake_pi(tmp_path / "bin", monkeypatch)
+    own = replace(harness.layout, unsupported_platform=True)
+    interrupt(harness, monkeypatch, layout=own)
+    assert own.journal.name == install.UNSUPPORTED_JOURNAL_FILE
+    assert not harness.layout.journal.exists()
+    before = tree(harness.home)
+    for packages_only in (False, True):
+        with pytest.raises(UnsupportedError, match="belongs to the other platform"):
+            harness.run(packages_only=packages_only, yes=True)
+        assert without_lock(tree(harness.home)) == without_lock(before)
+    model_unsupported_platform(monkeypatch, "aarch64", True)
+    assert harness.run(packages_only=True, yes=True) == ExitCode.OK
+    assert not own.journal.exists()
+    assert not harness.layout.journal.exists()
+
+
+def test_unsupported_platform_journal_namespace_is_structural() -> None:
+    """Enumerate journal access: only `Layout` names a journal file, only `locked` sees the other one.
+
+    A run's namespace is fixed when `run` builds its one `Layout` from `require_unix_runtime`, so a
+    new recovery or planning entry cannot reach the full-install journal from packages-only on a
+    refused platform without changing this inventory.
+    """
     module = ast.parse(inspect.getsource(install))
-    callers: dict[str, set[str]] = {name: set() for name in ("recover", "report_pending", "rollback")}
-    for node in module.body:
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            for child in ast.walk(node):
-                if (
-                    isinstance(child, ast.Call)
-                    and isinstance(child.func, ast.Name)
-                    and child.func.id in callers
-                ):
-                    callers[child.func.id].add(node.name)
-    assert callers == {
-        "recover": {"run", "run_verified"},
-        "report_pending": {"recover"},
-        "rollback": {"recover", "apply"},
+    journal_files: set[str] = set()
+    foreign: set[str] = set()
+    journal_users: set[str] = set()
+    layouts: set[str] = set()
+    for function in ast.walk(module):
+        if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        # A journal is only ever reached through a `Layout`: a typed parameter, or `run`'s own.
+        layout_names = {
+            arg.arg
+            for arg in [*function.args.args, *function.args.kwonlyargs]
+            if arg.annotation is not None and ast.unparse(arg.annotation) == "Layout"
+        } | {
+            target.id
+            for node in ast.walk(function)
+            if isinstance(node, ast.Assign) and ast.unparse(node.value).startswith("Layout.from_env(")
+            for target in node.targets
+            if isinstance(target, ast.Name)
+        }
+        for node in ast.walk(function):
+            if isinstance(node, ast.Name) and node.id in {"JOURNAL_FILE", "UNSUPPORTED_JOURNAL_FILE"}:
+                journal_files.add(function.name)
+            elif isinstance(node, ast.Attribute) and node.attr == "foreign_journal":
+                foreign.add(function.name)
+            elif isinstance(node, ast.Attribute) and node.attr == "journal":
+                assert isinstance(node.value, ast.Name), ast.unparse(node)
+                assert node.value.id in layout_names, ast.unparse(node)
+                journal_users.add(function.name)
+            elif isinstance(node, ast.Call) and ast.unparse(node.func) in {
+                "Layout",
+                "Layout.from_env",
+                "cls",
+            }:
+                layouts.add(function.name)
+            elif isinstance(node, ast.Call) and ast.unparse(node.func) == "replace" and node.args:
+                assert ast.unparse(node.args[0]) != "layout", ast.unparse(node)
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert not {install.JOURNAL_FILE, install.UNSUPPORTED_JOURNAL_FILE} & set(
+                    node.value.split()
+                ), node.value
+    assert journal_files == {"journal", "foreign_journal"}
+    assert foreign == {"locked"}
+    assert journal_users == {
+        "__init__",
+        "load_journal",
+        "recover",
+        "report_pending",
+        "rollback",
+        "run",
+        "run_verified",
     }
+    assert layouts == {"from_env", "run"}
+    run = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "run")
+    assert ast.unparse(run.body[1]) == (
+        "unsupported_platform = require_unix_runtime(packages_only=opts.packages_only)"
+    )
 
 
 @pytest.mark.parametrize("pending_journal", [False, True], ids=["no-journal-guard", "pending-regression"])
