@@ -485,24 +485,49 @@ def test_post_publish_attestation_poll_window(
     Returns:
         None.
     """
-    now = 0
-    probes: list[int] = []
+    now = 0.0
+    probes: list[float] = []
     audits: list[nr.PublishedIdentity] = []
     content, statement = adapt_bundle(identity)
 
-    def sleep(seconds: int) -> None:
-        """Advance the fake clock by `seconds` plus any scheduling delay."""
+    def sleep(seconds: float) -> None:
+        """Advance the fake clock with scheduling delay.
+
+        Parameters:
+            seconds (float): Requested sleep duration.
+
+        Returns:
+            None.
+        """
         nonlocal now
         now += seconds + oversleep
 
     def metadata(_repo: Path, candidate: nr.Identity) -> None:
-        """Make metadata appear ten minutes into the check for the pinned `candidate`."""
+        """Make metadata appear ten minutes into the check.
+
+        Parameters:
+            _repo (Path): Stand-in checkout.
+            candidate (Identity): Pinned identity.
+
+        Returns:
+            None.
+        """
         nonlocal now
         assert candidate == identity
         now += 600
 
     def fetch(target: nr.Target) -> bytes:
-        """Serve an HTTP error until `target` has propagated, then its real bundle shape."""
+        """Serve the bundle after propagation.
+
+        Parameters:
+            target (Target): Pinned package version.
+
+        Returns:
+            bytes: Encoded attestation bundle.
+
+        Raises:
+            HTTPError: If the bundle has not propagated.
+        """
         assert target == identity.target
         assert not audits
         probes.append(now)
@@ -524,3 +549,55 @@ def test_post_publish_attestation_poll_window(
         assert exc.value.code == status
         assert not audits
     assert probes == list(range(600, expected_last_probe + 1, 15))
+
+
+def test_attestation_poll_uses_final_partial_interval(
+    identity: nr.Identity, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Probe at the deadline when request time makes the retry interval uneven.
+
+    Parameters:
+        identity (Identity): Pinned release identity.
+        monkeypatch (pytest.MonkeyPatch): Replaces time and the endpoint.
+
+    Returns:
+        None.
+    """
+    now = 892.0
+    probes: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        """Advance fake time.
+
+        Parameters:
+            seconds (float): Requested sleep duration.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += seconds
+
+    def fetch(target: nr.Target) -> bytes:
+        """Return the bundle only at the deadline.
+
+        Parameters:
+            target (Target): Pinned package version.
+
+        Returns:
+            bytes: Synthetic bundle.
+
+        Raises:
+            HTTPError: If propagation is incomplete.
+        """
+        assert target == identity.target
+        probes.append(now)
+        if now < 898:
+            raise HTTPError("https://registry.example/", 404, "not available", Message(), None)
+        return b"bundle"
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+    assert nr.wait_for_attestations(identity.target, 900) == b"bundle"
+    assert probes == [892, 900]

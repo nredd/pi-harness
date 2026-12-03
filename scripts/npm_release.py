@@ -923,10 +923,11 @@ def wait_for_attestations(target: Target, deadline: float) -> bytes:
         try:
             return fetch_attestations(target)
         except urllib.error.HTTPError as e:
-            if e.code != HTTPStatus.NOT_FOUND or time.monotonic() + ATTESTATION_POLL_INTERVAL_S > deadline:
+            remaining = deadline - time.monotonic()
+            if e.code != HTTPStatus.NOT_FOUND or remaining <= 0:
                 raise
             e.close()
-            time.sleep(ATTESTATION_POLL_INTERVAL_S)
+            time.sleep(min(ATTESTATION_POLL_INTERVAL_S, remaining))
             if time.monotonic() > deadline:
                 raise
 
