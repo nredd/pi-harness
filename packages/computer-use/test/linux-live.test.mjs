@@ -3,11 +3,12 @@
 // It runs only inside the D-Bus session `tests/fixtures/linux-live.mjs` starts (`npm run test:linux-live`);
 // everywhere else Vitest reports it skipped.
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { constants as fsConstants } from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
 
@@ -16,6 +17,11 @@ const LIVE_SCENARIO_TIMEOUT_MS = 5 * 60 * 1000;
 const LIVE_EXPECT_TIMEOUT_MS = 5000;
 const LIVE_READINESS_TIMEOUT_MS = 15_000;
 const LIVE_POLL_INTERVAL_MS = 150;
+// Desktop services (WM, AT-SPI bus, Xfconf) get a cold-start budget before any window is launched; the
+// 2026-12 CI flakes were Application Finder blocking ~14s on a cold Xfconf activation.
+const LIVE_SERVICE_TIMEOUT_MS = 60_000;
+const LIVE_PROBE_TIMEOUT_MS = 5000;
+const execFileAsync = promisify(execFile);
 
 describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 	"live Linux E2E (inside the launcher's D-Bus session)",
@@ -94,7 +100,9 @@ describe.skipIf(process.env.PI_CU_LINUX_LIVE_SESSION !== "1")(
 					await runLiveJournal(env);
 					processes.push(start("/usr/libexec/at-spi-bus-launcher", ["--launch-immediately", "--a11y=1"], env));
 					processes.push(start("/usr/bin/xfwm4", ["--replace", "--compositor=off"], env));
-					// Start concurrently; the bounded accessible-root poll below observes actual session readiness.
+					// Wait on real service readiness before launching windows, so the root polls below only
+					// measure the application, not cold desktop services.
+					await waitForDesktopServices(env);
 
 					processes.push(start("/usr/bin/xfce4-appfinder", ["--disable-server"], env));
 					const appFinder = await waitForRoot(
@@ -511,6 +519,78 @@ async function rootsFrom(tool, executeFind) {
  */
 async function waitForRoot(tool, executeFind, predicate) {
 	return await waitFor(async () => (await rootsFrom(tool, executeFind)).find(predicate), "accessible root");
+}
+
+/**
+ * Run a short readiness probe command.
+ * @param {string} command Probe executable.
+ * @param {string[]} args Probe arguments.
+ * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @returns {Promise<string>} Probe stdout.
+ * @throws {Error} If the probe exits non-zero, is missing or times out.
+ */
+async function probe(command, args, env) {
+	return (await execFileAsync(command, args, { env, timeout: LIVE_PROBE_TIMEOUT_MS, encoding: "utf8" })).stdout;
+}
+
+/**
+ * Block until the window manager, AT-SPI bus and Xfconf service are actually answering.
+ * @param {NodeJS.ProcessEnv} env Isolated desktop environment.
+ * @returns {Promise<void>} Readiness of every service.
+ * @throws {Error} If a service never becomes ready; the label names it.
+ */
+async function waitForDesktopServices(env) {
+	await waitFor(
+		async () => /window id # 0x[0-9a-f]+/i.test(await probe("xprop", ["-root", "_NET_SUPPORTING_WM_CHECK"], env)),
+		"window manager (_NET_SUPPORTING_WM_CHECK)",
+		LIVE_SERVICE_TIMEOUT_MS,
+	);
+	await waitFor(
+		async () =>
+			/true/.test(
+				await probe(
+					"gdbus",
+					[
+						"call",
+						"--session",
+						"--dest",
+						"org.freedesktop.DBus",
+						"--object-path",
+						"/org/freedesktop/DBus",
+						"--method",
+						"org.freedesktop.DBus.NameHasOwner",
+						"org.a11y.Bus",
+					],
+					env,
+				),
+			),
+		"AT-SPI bus (org.a11y.Bus)",
+		LIVE_SERVICE_TIMEOUT_MS,
+	);
+	// Activates xfconfd and returns once the name is owned (non-zero exit otherwise).
+	await waitFor(
+		async () =>
+			/uint32 [12]/.test(
+				await probe(
+					"gdbus",
+					[
+						"call",
+						"--session",
+						"--dest",
+						"org.freedesktop.DBus",
+						"--object-path",
+						"/org/freedesktop/DBus",
+						"--method",
+						"org.freedesktop.DBus.StartServiceByName",
+						"org.xfce.Xfconf",
+						"0",
+					],
+					env,
+				),
+			),
+		"Xfconf service (org.xfce.Xfconf)",
+		LIVE_SERVICE_TIMEOUT_MS,
+	);
 }
 
 /**

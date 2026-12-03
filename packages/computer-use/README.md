@@ -1374,7 +1374,7 @@ On Windows, development uses the Windows platform backend/helper and the active 
 
 On Linux, install Rust/Cargo and run `npm run build:linux`, `npm test -- test/platform-linux.test.mjs --coverage.enabled=false`, and `npm test -- test/async.test.mjs test/cleanup.test.mjs test/linux-build-scripts.test.mjs --coverage.enabled=false`. Live checks must run inside the target user's graphical D-Bus session. The helper installs to `~/.pi/agent/helpers/pi-computer-use/linux-bridge`.
 
-For an isolated X11 acceptance run, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, and xfce4-terminal, then build and install the helper before running the explicitly gated live suite:
+For an isolated X11 acceptance run, install Xvfb, xfwm4, the AT-SPI2 runtime, xfce4-appfinder, xfce4-terminal, `xprop` (x11-utils) and `gdbus` (libglib2.0-bin), then build and install the helper before running the explicitly gated live suite:
 
 ```bash
 npm run build:linux
@@ -1382,7 +1382,7 @@ node scripts/setup-helper.mjs --platform linux
 npm run test:linux-live
 ```
 
-The harness creates its own D-Bus and Xvfb session. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
+The harness creates its own D-Bus and Xvfb session and waits for the window manager, AT-SPI bus and Xfconf to answer before launching windows. It fails rather than silently passing when the live flag, helper, accessibility bridge, or required X11 applications are unavailable.
 
 ## macOS release signing
 

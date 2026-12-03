@@ -38,7 +38,7 @@ jobs:
       - name: Install isolated X11 desktop dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y xvfb xfwm4 xfce4-appfinder xfce4-terminal at-spi2-core dbus-x11 libgtk-3-bin
+          sudo apt-get install -y xvfb xfwm4 xfce4-appfinder xfce4-terminal at-spi2-core dbus-x11 libgtk-3-bin x11-utils libglib2.0-bin
       - run: npm ci --ignore-scripts
       - name: Build and install Linux helper
         working-directory: packages/computer-use
