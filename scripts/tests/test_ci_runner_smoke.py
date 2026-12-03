@@ -29,6 +29,8 @@ import ci_runner_smoke
 SCRIPT = Path(ci_runner_smoke.__file__).resolve()
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
 BASH = "/bin/bash"
+# The Bash target regex accepts it, but the resolver rejects a 64-byte DNS label locally.
+UNRESOLVABLE_HOST = "a" * 64 + ".invalid."
 # The oracle runs the original loop under a `timeout` stand-in, so it needs no GNU coreutils.
 ORACLE_PATH: list[str] = []
 
@@ -61,15 +63,10 @@ def listener() -> Iterator[str]:
         yield f"127.0.0.1:{server.getsockname()[1]}"
 
 
-@contextmanager
-def closed_target() -> Iterator[str]:
-    """Yield a loopback `host:port` that refuses connections.
-
-    The socket stays bound but never listens, so no other process can take the port mid-test.
-    """
-    with closing(socket.socket()) as probe:
-        probe.bind(("127.0.0.1", 0))
-        yield f"127.0.0.1:{probe.getsockname()[1]}"
+def closed_target() -> str:
+    """Release an ephemeral loopback listener so macOS refuses instead of timing out."""
+    with listener() as target:
+        return target
 
 
 def python_probe(neutral: list[str], extra: str) -> tuple[int, str, str]:
@@ -84,13 +81,14 @@ def python_probe(neutral: list[str], extra: str) -> tuple[int, str, str]:
 def oracle(neutral: list[str], extra: str) -> tuple[int, str, str]:
     """Run the original Bash loop against the same loopback targets."""
     cmd = [BASH, "-e", str(FIXTURES / "runner-smoke-probe.bash.txt")]
-    env = {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral), "TCP_TIMEOUT": "60"}
+    env = {"SMOKE_EXTRA_TARGETS": extra, "NEUTRAL_TARGETS": " ".join(neutral)}
     return run(cmd, env | {"PATH": ORACLE_PATH[0]})
 
 
 def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
     """Match Bash on status, streams and per-target order for every verdict."""
-    with listener() as open_target, closed_target() as closed:
+    with listener() as open_target:
+        closed = closed_target()
         for neutral, extra in (
             ([closed], ""),
             ([open_target], ""),
@@ -102,11 +100,10 @@ def test_tcp_parity_for_blocked_reachable_and_malformed_targets() -> None:
 
 def test_tcp_parity_for_unresolvable_target() -> None:
     """Treat a name that cannot resolve as blocked, like Bash."""
-    extra = "no-such-host.invalid:80"
-    with closed_target() as closed:
-        neutral = [closed]
-        assert python_probe(neutral, extra) == oracle(neutral, extra)
-        assert python_probe(neutral, extra)[0] == 0
+    extra = f"{UNRESOLVABLE_HOST}:80"
+    closed = closed_target()
+    expected = (0, f"blocked: {closed}\nblocked: {extra}\n", "")
+    assert python_probe([closed], extra) == oracle([closed], extra) == expected
 
 
 @pytest.mark.parametrize("port", ["0", "65536", "99999", "100000"])
@@ -190,22 +187,21 @@ def test_connect_tcp_reaches_a_listener_without_any_coreutils() -> None:
 
 
 def test_connect_tcp_reads_a_refusing_port_as_blocked() -> None:
-    """A bound, non-listening socket refuses the connection."""
-    with closed_target() as closed:
-        assert ci_runner_smoke.connect_tcp(parse(closed)) is False
-
-
-@pytest.mark.parametrize(
-    "target",
-    [
-        ci_runner_smoke.Target("no-such-host.invalid", 80),
-        ci_runner_smoke.Target("a" * 64 + ".invalid", 80),
-    ],
-    ids=["unresolvable", "overlong-label"],
-)
-def test_connect_tcp_reads_unusable_targets_as_blocked(target: ci_runner_smoke.Target) -> None:
-    """An unresolvable name and an invalid hostname reach nothing."""
+    """The loopback endpoint refuses immediately, rather than just timing out."""
+    target = parse(closed_target())
+    with pytest.raises(ConnectionRefusedError):
+        socket.create_connection(target, timeout=2).close()
     assert ci_runner_smoke.connect_tcp(target) is False
+
+
+def test_connect_tcp_reads_resolver_error_as_blocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unresolvable name reaches nothing; inject the DNS failure offline."""
+
+    def unresolved(*_args: object, **_kwargs: object) -> list[object]:
+        raise socket.gaierror(socket.EAI_NONAME, "Name or service not known")
+
+    monkeypatch.setattr(socket, "getaddrinfo", unresolved)
+    assert ci_runner_smoke.connect_tcp(ci_runner_smoke.Target("no-such-host.invalid", 80)) is False
 
 
 def test_unicode_error_is_blocked_without_thread_exception(monkeypatch: pytest.MonkeyPatch) -> None:
