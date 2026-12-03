@@ -39,8 +39,6 @@ function bucketFields({
 function snapshotFields(snapshot: UsageSnapshot) {
 	const { status, retrievedAt, expiresAt, windows, meters, pools } = snapshot;
 	return {
-		// Only this provider needs a marker to distinguish fresh readings from the removed built-in.
-		registeredCollector: snapshot.provider === "antigravity" ? true : undefined,
 		snapshot: {
 			status,
 			retrievedAt,
@@ -87,6 +85,8 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: Exha
 		const reading = readings.get(provider);
 		const base = {
 			provider,
+			// Distinguish every current row, including marks-only rows, from the removed built-in.
+			currentRouterView: provider === "antigravity" ? true : undefined,
 			display: { full: reading ? displayName(usage, reading) : provider },
 			marks: marks
 				.filter((mark) => mark.provider === provider)

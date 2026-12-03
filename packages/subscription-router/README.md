@@ -534,8 +534,10 @@ resets. Malformed readings return a sanitized error (or retain the previous read
 reported basis; extensions cannot set snapshot metadata.
 
 When `/stats` reads the persisted view, it ignores unmarked rows for the removed `antigravity`
-collector. Other providers and rows marked as registered collectors remain visible. A custom
-collector for `antigravity` publishes a fresh, marked reading when it next runs.
+collector. Other providers and rows marked by the current writer remain visible, including
+marks-only rows. A custom collector for `antigravity` publishes a fresh reading when it next runs.
+Restart Pi after upgrading all router copies: an older copy loaded first retains its old registry
+and can still reserve the removed collector ID.
 
 Use public, documented, supported quota surfaces. Do not use subscription OAuth from third-party
 code for providers whose terms restrict it. Without supported quota evidence, quota stays

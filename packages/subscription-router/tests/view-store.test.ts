@@ -5,6 +5,7 @@ import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, vi } from "vitest";
+import { readRouterQuota as readStatsQuota } from "../../session-kit/src/stats/router-quota.ts";
 import { registerCollector } from "../src/collectors.ts";
 import { ExhaustionTracker } from "../src/exhaustion.ts";
 import subscriptionRouter from "../src/index.ts";
@@ -92,6 +93,15 @@ it("matches the fresh writer fixture without changing usage RPC", async ({ onTes
 	}
 });
 
+it("preserves new antigravity marks in stats without a reading", async ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-marks-", onTestFinished);
+	const tracker = new ExhaustionTracker(() => NOW);
+	const store = bindViewStore(root, new UsageService(), tracker);
+	tracker.mark({ provider: "antigravity", id: "synthetic" }, decision);
+	await store.flush();
+	expect((await readStatsQuota(root, NOW)).map((row) => row.label)).toEqual(["antigravity daily"]);
+});
+
 it("publishes the latest marks and clears them without a usage read", async ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-quota-", onTestFinished);
 	const tracker = new ExhaustionTracker(() => NOW);
@@ -169,7 +179,7 @@ it("oversized reading does not retain cleared blocks", async ({ onTestFinished }
 	const usage = makeUsage();
 	const tracker = new ExhaustionTracker(() => NOW);
 	const store = bindViewStore(root, usage, tracker);
-	const giant = "large-source";
+	const giant = "antigravity";
 	const families = Array.from({ length: 128 }, (_, i) => String(i).padEnd(256, "界"));
 	onTestFinished(
 		registerCollector({
@@ -196,13 +206,14 @@ it("oversized reading does not retain cleared blocks", async ({ onTestFinished }
 	await usage.get(ctx, model.provider);
 	tracker.mark({ ...model, provider: giant }, decision);
 	await store.flush();
-	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["faux weekly", "large-source daily"]);
+	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["faux weekly", "antigravity daily"]);
 
 	const oversized = await usage.get(ctx, giant);
 	expect(oversized.status).toBe("available");
 	expect(Buffer.byteLength(JSON.stringify(oversized))).toBeGreaterThan(MAX_VIEW_BYTES);
 	await store.flush();
-	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["faux weekly", "large-source daily"]);
+	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["faux weekly", "antigravity daily"]);
+	expect((await readStatsQuota(root, NOW)).map(({ label }) => label)).toEqual(["faux weekly", "antigravity daily"]);
 	percent = 70;
 	usage.invalidate(model.provider);
 	await usage.get(ctx, model.provider);

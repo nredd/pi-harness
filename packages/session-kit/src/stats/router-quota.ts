@@ -72,8 +72,9 @@ function projectViews(value: unknown, now: number): QuotaRow[] {
 	const rows: QuotaRow[] = [];
 	for (const view of list(value).map(asRecordOf)) {
 		if (!text(view.provider)) continue;
-		// The removed built-in wrote no provenance marker; later collector readings do.
-		if (view.provider === "antigravity" && view.registeredCollector !== true) continue;
+		// The removed built-in wrote neither current-writer nor transitional collector markers.
+		if (view.provider === "antigravity" && view.currentRouterView !== true && view.registeredCollector !== true)
+			continue;
 		const display = asRecordOf(view.display).full;
 		const provider = part(text(display) ? display : view.provider);
 		const snapshot = asRecordOf(view.snapshot);

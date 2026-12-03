@@ -35,6 +35,24 @@ it.each([
 	}
 });
 
+it("explains an old-first registry that still reserves the removed collector", async () => {
+	const old = {
+		...methods,
+		version: 1,
+		register: () => {
+			throw new Error('Cannot register collector "antigravity": ID is reserved for a built-in.');
+		},
+	};
+	Object.defineProperty(globalThis, key, { value: old, configurable: true, writable: true });
+	try {
+		vi.resetModules();
+		const { registerCollector } = await import("../src/collectors.ts");
+		expect(() => registerCollector({ ...fake, provider: "antigravity" })).toThrow(/restart/i);
+	} finally {
+		Reflect.deleteProperty(globalThis, key);
+	}
+});
+
 it("locks the installed registry and shares it with same-realm reloads", async () => {
 	vi.resetModules();
 	const first = await import("../src/collectors.ts");

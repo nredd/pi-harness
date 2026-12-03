@@ -195,7 +195,19 @@ const registry = sharedRegistry();
  * returned handle's `replace` keeps alias grants; a plain re-registration revokes them.
  */
 export function registerCollector(collector: Collector): CollectorHandle {
-	return registry.register(collector);
+	try {
+		return registry.register(collector);
+	} catch (error) {
+		if (
+			error instanceof Error &&
+			error.message === 'Cannot register collector "antigravity": ID is reserved for a built-in.'
+		) {
+			throw new Error("An older collector registry is still loaded; restart Pi after upgrading all router copies.", {
+				cause: error,
+			});
+		}
+		throw error;
+	}
 }
 
 /** The registration that inherited `registration`'s alias grants through its owner's `replace`. */
