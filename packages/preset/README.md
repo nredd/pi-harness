@@ -6,7 +6,7 @@ it is not an automatic machine-configuration installer. The personal stack still
 `skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
 The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shipping.md` at
 `284d4548052d5bd60b6dcfaf2a86389c7aec77d5`, with the original-base clause replaced by a
-`code-review` step 1 pointer and the axis retry reference corrected to step 5. The shipping skills
+`code-review` step 1 pointer and the retry reference pointing at the step 5 review-state table. The shipping skills
 also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
 `Closes`/`Refs`.
 Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
@@ -335,12 +335,13 @@ pi-subagents' default-agent test shares it.
 and one full reviewed HEAD, binds both axis diffs and prompts to that entire range, and discards both
 reports if HEAD changes. Renewed axes retain the original base through the new final HEAD; corrective
 deltas are supplemental only. Top-level parents
-launch the separate Standards and Spec `code-reviewer` calls without a model override; delegated
-workers use blocking calls and consume their inline results. Verified absence of a spec still
-invokes the Spec reviewer, which returns its SHA-bound `- No spec available.` receipt. `ship-issue`
-runs one supplementary critic only when the caller's allowed-subagent list permits it; a worker
-restricted to `code-reviewer` keeps its permissions and returns `Parent critic: PENDING`. Either way
-the continuing parent runs its independent final critic after exact-HEAD review.
+launch separate Standards and Spec `code-reviewer` calls in the background without a model override.
+Delegated workers can do the same when the runtime supports it (#1490), using the root anchor from
+`Review context:` and the native transcript handles delivered on wake. Use blocking calls when
+required, including Plan mode. Without reconcilable native handles, hand the pinned round back to
+the root using the review-state table. Verified absence of a spec still invokes the Spec reviewer,
+which returns its SHA-bound `- No spec available.` receipt. A permitted worker critic is supplementary;
+the continuing parent runs its own required critics independently of the axes.
 Parent sessions keep ownership through the single PR's terminal outcome; auto-merge is permitted
 only when applicable protection is readable, effective and not bypassable by the merging caller, and required checks enforce fresh review receipts for every new HEAD.
 Otherwise the parent waits for complete exact-HEAD CI and merges explicitly.
@@ -441,6 +442,23 @@ Limits:
 - The guard does not check `core.ignorecase` or `core.symlinks`; the CLI authorizes nothing.
   A verdict is a snapshot, not a lock. The installed `git prune-merged-worktrees` command and
   older copies of the skills are unchanged; migrate those separately before retiring the legacy helper.
+
+The preset is the single source for the shipping skills, contract and agents; the former dotfiles
+copies are retired and their policy-only rules live here (#1560). Review evidence includes pinned
+surrounding source and explicit evidence for binary or submodule changes; truncated results are not
+evidence. The review-state table in `code-review` step 5 is the single source of truth for review
+status. `ship-issue` prints each slot’s exact status on its own line, distinguishing a running
+review from a missing handle or rejected report. Paired retries schedule both axes but invalidate
+only valid receipts. A critic failure with a verified axes bundle and unchanged HEAD retries only
+the affected critic. Both axes and the parent critic are required; design-level work also requires
+the parent design critic. Optional worker critics never fill those slots. Corrective rounds can
+authorize fixes but never admit. `packages/preset/tests/resources.test.ts` checks that reachable
+slot states match exactly one table row, and tests required-slot gating.
+`get-it-merged` treats a required merge queue as deferred admission, dispatches parent critics
+independently of axis status, and reconciles them before adjudication; critic reuse requires
+matching mode, both bases and HEAD. Shared critic, disposition and tracker rules stay in `shipping-contract`; the skills add only their distinct procedure. `ship-issue` keeps the test-first, mutation-check and self-review implementation rules. The
+architect requires a concrete change case for each candidate and explains what it would not change.
+
 Critic receipts retain the original SHA-bound
 invocation and tool-routing metadata, accepting its native findings-only output rather than a
 fabricated `Checked:` checklist. A future configurable role is not permission to silently
