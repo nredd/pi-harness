@@ -229,7 +229,8 @@ def _bundle_path(root: Path, path: Path) -> Path:
         _Finding: the root or member is unavailable or escapes the root.
     """
     try:
-        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        if not root.is_dir() or root.is_symlink():
+            raise _path_failure()
         return resolve_contained(root, path.relative_to(root))
     except (OSError, RuntimeError, ValueError) as exc:
         raise _path_failure() from exc
@@ -247,7 +248,8 @@ def _bundle_root(root: Path) -> Iterator[int]:
         _Finding: the root cannot be opened.
     """
     try:
-        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        if not root.is_dir() or root.is_symlink():
+            raise _path_failure()
         fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (OSError, ValueError, RuntimeError) as exc:
         raise _path_failure() from exc

@@ -75,6 +75,15 @@ def test_model_tiers_reports_inaccessible_agents_directory(
     assert row.reason == "filesystem or URL unavailable"
 
 
+def test_missing_bundle_root_has_fixed_reason(tmp_path: Path) -> None:
+    """Missing bundle roots use the shared path-free reason in both helpers."""
+    root = tmp_path / "missing"
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._bundle_path(root, root / "member")
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"), doctor._bundle_root(root):
+        pass
+
+
 def test_agent_directory_probe_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A failed lstat or dangling link is reported, while a plain file is ignored."""
     agents = tmp_path / "agents"
