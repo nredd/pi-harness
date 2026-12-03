@@ -122,6 +122,13 @@ afterEach(() => {
 });
 
 describe("router usage RPC", () => {
+	it("rejects an all-denied profile before session start", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "openai-codex", id: "test" }] };
+		const h = await harness(false, [profile]);
+		h.tracker.deny("openai-codex");
+		expect((await h.admit({ model: "router/default" })).data).toMatchObject({ ok: false, wait: false });
+	});
+
 	it("rejects a denied physical provider before session start", async () => {
 		const h = await harness(false);
 		h.tracker.deny("openai-codex");

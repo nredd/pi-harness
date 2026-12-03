@@ -302,6 +302,7 @@ export class UsageService {
 	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
 	private nextReadOrder = 0;
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
+	private denialGuard: (provider: string) => boolean = () => false;
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
 	private readonly generations = new Map<string, number>();
@@ -331,6 +332,8 @@ export class UsageService {
 		for (const [provider, entry] of this.collectors) {
 			if (entry.registration === registrationFor(collectorIdFor(provider, providers))) continue;
 			entry.reconfigured = true;
+			this.invalidate(provider);
+			this.lastManualRefreshAt.delete(provider);
 			this.collectors.delete(provider);
 			stale.push(entry);
 		}
@@ -433,6 +436,11 @@ export class UsageService {
 		this.inFlight.delete(provider);
 		this.backoff.delete(provider);
 		if (changed) this.notify();
+	}
+
+	/** Check shared denial state immediately before handing a credential to a collector. */
+	setDenialGuard(guard: (provider: string) => boolean): void {
+		this.denialGuard = guard;
 	}
 
 	/** Abort all reads on the current binding and discard cached evidence after a terminal denial. */
@@ -604,6 +612,7 @@ export class UsageService {
 		const entry: CollectorBinding = { registration, binding, unbind, reconfigured: false };
 		this.collectors.set(provider, entry);
 		const retire = () => {
+			if (this.collectors.get(provider) !== entry) return;
 			this.invalidate(provider);
 			this.lastManualRefreshAt.delete(provider);
 			if (this.collectors.get(provider) === entry) this.collectors.delete(provider);
@@ -745,6 +754,7 @@ export class UsageService {
 			clearTimeout(lookupTimer);
 		}
 		if (!token) return unfetched("unavailable", "No OAuth credential is available for this provider.");
+		if (this.denialGuard(provider)) return unfetched("unavailable", "Provider route blocked.");
 
 		const failure = (message: string, retryAfter?: number): FetchOutcome => ({
 			snapshot: errorSnapshot(provider, "error", now, message),

@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from "node:fs";
+import { readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it } from "vitest";
@@ -18,7 +18,19 @@ it("shares an empty durable marker with a new tracker until the owner resets it"
 	expect(files).toHaveLength(1);
 	expect(statSync(join(dir, files[0] as string)).size).toBe(0);
 	reopened.clear();
+	expect(source.isDenied("example")).toBe(true);
+	source.clear();
 	expect(source.isDenied("example")).toBe(false);
+});
+
+it("retains the denial if a file occupies the marker directory", ({ onTestFinished }) => {
+	const root = makeTestTempDir("router-denial-", onTestFinished);
+	const dir = join(root, "markers");
+	writeFileSync(dir, "obstruction");
+	const tracker = new ExhaustionTracker(Date.now, undefined, dir);
+	tracker.deny("example");
+	rmSync(dir);
+	expect(tracker.isDenied("example")).toBe(true);
 });
 
 it("retains a local latch when a marker cannot be written", ({ onTestFinished }) => {

@@ -336,6 +336,9 @@ Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share lo
 Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
 change provider state. If the marker cannot be written, the process keeps the denial in memory.
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
+Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
+marker fails, other processes cannot observe that denial and the cross-process guarantee does not apply.
+TODO(redd): Revisit this boundary when the pending shared-coordinator decision is made.
 Unrouted physical dispatches outside the router are not controlled by this latch.
 
 ### Confirming evidence

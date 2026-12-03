@@ -262,7 +262,21 @@ export class Router {
 	 * admitted, so the child fails with the real cause instead of a bogus
 	 * "quota exhausted, unknown reset".
 	 */
+	/** Registry-independent terminal boundary for both cold and warm admission. */
+	admitDenial(ref: string, profiles: ReadonlyMap<string, Profile>): Admission | undefined {
+		const parsed = parseRef(ref);
+		if (!parsed) return undefined;
+		if (parsed.provider !== ROUTER_PROVIDER)
+			return this.tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : undefined;
+		const profile = profiles.get(parsed.id);
+		return profile?.chain.length && profile.chain.every((entry) => this.tracker.isDenied(entry.provider))
+			? { ok: false, wait: false }
+			: undefined;
+	}
+
 	admit(ref: string, profiles: ReadonlyMap<string, Profile>, env: RouteEnv): Admission {
+		const denied = this.admitDenial(ref, profiles);
+		if (denied) return denied;
 		const parsed = parseRef(ref);
 		if (!parsed) return { ok: true };
 		const { provider, id } = parsed;

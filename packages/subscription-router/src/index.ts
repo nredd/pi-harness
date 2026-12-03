@@ -126,7 +126,7 @@ export type RouterUsage = Pick<
 	UsageService,
 	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
 > &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads">>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -299,6 +299,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker(now) }
 			: shared();
 		const { usage: cache, tracker } = state;
+		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
 		// All extension reads, including explicit tool/command/RPC refreshes, go through the same latch.
 		const usage: RouterUsage = {
 			get: (...args) => {
@@ -629,10 +630,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
-			if (!ctx) {
-				const parsed = parseRef(ref);
-				return parsed && tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : { ok: true };
-			}
+			const denied = router.admitDenial(ref, profileById);
+			if (denied) return denied;
+			if (!ctx) return { ok: true };
 			if (params.refresh === true) {
 				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
 			}
