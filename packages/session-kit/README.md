@@ -719,8 +719,9 @@ so retry on a bounded schedule (a recheck, not a guarantee, see below). A wrappe
 the class, but resuming a `never-until-changed` refusal automatically still needs a change signal; the bundled
 scheduler keeps its fingerprints and outbox signature for that. The two-field line is the current format; a
 legacy code-only line is still accepted by `sync`, which then falls back to this kit's class for the code. A
-`retry` value outside the two classes, an unknown code, or any extra or repeated member leaves the line
-unclassified (retryable). No refusal is `"now"`: a failure with no trailer is unclassified (lock contention,
+`retry` value outside the two classes, an unknown code, any extra or repeated member, or multiple
+`pi-stats-refusal:` lines leaves the result ambiguous and unclassified (retryable). The producer is trusted:
+a single valid trailer's `retry` is authoritative. No refusal is `"now"`: a failure with no trailer is unclassified (lock contention,
 transient I/O) and is retried. `--replace-harnesses` stays strictly manual and is never implied by `retry`. Codes:
 `history-unreadable`, `history-over-budget` (a published history, or the scan being published, does not fit
 the 128 MiB expanded machine budget), `manifest-retired-format` (the published manifest is the retired v1 or

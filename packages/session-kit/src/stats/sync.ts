@@ -191,10 +191,9 @@ export interface ParsedRefusal {
 }
 
 const JSON_STRING = String.raw`"(?:[^"\\\u0000-\u001f]|\\.)*"`;
-const FLAT_STRING_OBJECT_RE = new RegExp(
-	`^\\{\\s*(?:${JSON_STRING}\\s*:\\s*${JSON_STRING}\\s*(?:,\\s*${JSON_STRING}\\s*:\\s*${JSON_STRING}\\s*)*)?\\}$`,
-);
-const JSON_MEMBER_KEY_RE = new RegExp(`(${JSON_STRING})\\s*:\\s*${JSON_STRING}`, "g");
+const JSON_MEMBER = `(${JSON_STRING})\\s*:\\s*${JSON_STRING}`;
+const FLAT_STRING_OBJECT_RE = new RegExp(`^[ \\t]*\\{\\s*(?:${JSON_MEMBER}\\s*(?:,\\s*${JSON_MEMBER}\\s*)*)?\\}$`);
+const JSON_MEMBER_KEY_RE = new RegExp(JSON_MEMBER, "g");
 
 /** Whether a flat all-string JSON object text repeats a member name (`JSON.parse` would keep only the last). */
 function hasDuplicateMember(text: string): boolean {
@@ -215,25 +214,30 @@ function hasDuplicateMember(text: string): boolean {
  */
 export function parseRefusalTrailer(stderr: string, status: number | null): ParsedRefusal | undefined {
 	if (status !== 1) return undefined;
-	const last =
-		stderr
-			.split("\n")
-			.map((line) => line.trimEnd())
-			.filter(Boolean)
-			.at(-1) ?? "";
+	const lines = stderr
+		.split("\n")
+		.map((line) => line.trimEnd())
+		.filter(Boolean);
+	if (lines.filter((line) => line.startsWith(REFUSAL_PREFIX.trimEnd())).length !== 1) return undefined;
+	// The one required trailer ensures `lines` is nonempty.
+	const last = lines[lines.length - 1] as string;
 	if (!last.startsWith(REFUSAL_PREFIX)) return undefined;
 	const text = last.slice(REFUSAL_PREFIX.length);
-	if (!FLAT_STRING_OBJECT_RE.test(text) || hasDuplicateMember(text)) return undefined;
-	const record = JSON.parse(text) as Record<string, string>;
-	const keys = Object.keys(record);
-	if (!keys.every((key) => key === "code" || key === "retry")) return undefined;
-	const { code, retry } = record;
-	if (typeof code !== "string" || !Object.hasOwn(EXPORT_REFUSAL_HINTS, code)) return undefined;
-	if (retry === undefined)
-		return { code: code as ExportRefusalCode, retry: refusalRetryPolicy(code as ExportRefusalCode) };
-	return (REFUSAL_RETRY_POLICIES as readonly string[]).includes(retry)
-		? { code: code as ExportRefusalCode, retry: retry as RefusalRetryPolicy }
-		: undefined;
+	try {
+		if (!FLAT_STRING_OBJECT_RE.test(text) || hasDuplicateMember(text)) return undefined;
+		const record = JSON.parse(text) as Record<string, string>;
+		const keys = Object.keys(record);
+		if (!keys.every((key) => key === "code" || key === "retry")) return undefined;
+		const { code, retry } = record;
+		if (typeof code !== "string" || !Object.hasOwn(EXPORT_REFUSAL_HINTS, code)) return undefined;
+		if (retry === undefined)
+			return { code: code as ExportRefusalCode, retry: refusalRetryPolicy(code as ExportRefusalCode) };
+		return (REFUSAL_RETRY_POLICIES as readonly string[]).includes(retry)
+			? { code: code as ExportRefusalCode, retry: retry as RefusalRetryPolicy }
+			: undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /** Forward only the exporter's bounded `pi-stats-scan:` protocol, never arbitrary stderr. */

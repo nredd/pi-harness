@@ -189,6 +189,11 @@ describe("refusal policy, trailers, scan diagnostics and arg parsing", () => {
 			expect(refusalTrailer(code)).toBe(`pi-stats-refusal: {"code":"${code}","retry":"never-until-changed"}`);
 		}
 
+		expect(parseRefusalTrailer('pi-stats-refusal:  \t{"code":"watermark-ahead"}', 1)).toEqual({
+			code: "watermark-ahead",
+			retry: "after-time",
+		});
+
 		// The exporter owns the decision: a known code with a different valid retry class is honored.
 		expect(
 			parseRefusalTrailer('pi-stats-refusal: {"code":"watermark-ahead","retry":"never-until-changed"}\n', 1),
@@ -564,6 +569,23 @@ describe("syncUsage end-to-end", () => {
 		expect(argv).toHaveLength(Object.keys(EXPORT_REFUSAL_HINTS).length);
 		expect(argv.every((a) => !a.includes("--replace-harnesses"))).toBe(true);
 		expect(git(remote, "rev-parse", "pi-usage")).toBe(tip);
+
+		// Malformed JSON and ambiguous trailers must never leak exporter text or classify a refusal.
+		for (const trailer of [
+			'pi-stats-refusal: {"co\\qde":"history-unreadable"}',
+			'pi-stats-refusal: {"code":"history-\\qunreadable"}',
+			'pi-stats-refusal: {"code":\u00a0"history-unreadable"}',
+			'pi-stats-refusal: {"code":"watermark-ahead","retry":"after-time"}\npi-stats-refusal: {"code":"watermark-ahead","retry":"never-until-changed"}',
+		]) {
+			refuse(`private exporter text\n${trailer}\n`, 1);
+			const failure = await syncUsage({ env }).then(
+				() => "unexpected success",
+				(error: Error) => error.message,
+			);
+			expect(failure).toMatch(/failed \(1\); state retained$/);
+			expect(failure).not.toContain("private exporter text");
+			expect(failure).not.toContain("pi-stats-refusal");
+		}
 
 		// Invalid trailer stays unclassified.
 		refuse('pi-stats-refusal: {"code":"unknown"}\n', 1);

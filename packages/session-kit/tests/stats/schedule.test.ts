@@ -732,6 +732,13 @@ describe("synchronizeSchedule and CLI sync/schedule integration", () => {
 		rmSync(join(state, "last-run.json"), { force: true });
 		spawnCalls = spawnedBefore;
 
+		// A conflicting exporter trailer is unclassified by sync and its fixed failure cannot latch.
+		expect(
+			synchronizeSchedule({ home, spawn: countingSpawn(1, `${SYNC_ERROR_PREFIX}export failed (1); state retained\n`) }),
+		).toBe(1);
+		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
+		spawnCalls -= 2;
+
 		// Malformed or non-object last-run.json fails open to spawning sync.
 		writeFileSync(join(state, "last-run.json"), "[]", { mode: 0o600 });
 		expect(synchronizeSchedule({ home, spawn: countingSpawn(0, "") })).toBe(0);
@@ -1150,6 +1157,7 @@ describe("refusal latch self-clearing, status and reset", () => {
 		const log = vi.spyOn(console, "log").mockImplementation(() => {});
 		const error = vi.spyOn(console, "error").mockImplementation(() => {});
 		const { home, tick } = setup();
+		process.env.HOME = home;
 		expect(tick("history-over-budget")).toBe(1);
 		process.argv = ["node", join(dir, "nonexistent-cli"), "schedule", "status"];
 		await main(home);
