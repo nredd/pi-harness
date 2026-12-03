@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from http import HTTPStatus
 from pathlib import Path, PurePosixPath
 from typing import Annotated, Literal
@@ -790,9 +790,7 @@ def wait_for_registry(repo: Path, identity: Identity) -> None:
             attempt += 1
 
 
-def verify_signatures(
-    identity: PublishedIdentity, before_audit: Callable[[], bytes] | None = None
-) -> bytes | None:
+def verify_signatures(identity: PublishedIdentity, deadline: float | None = None) -> bytes | None:
     """Use npm to verify the release subject even when it has runtime dependencies.
 
     The ordinary install keeps the dependency closure intact and proves the selected
@@ -803,7 +801,7 @@ def verify_signatures(
 
     Parameters:
         identity (PublishedIdentity): Exact released version and verified tarball integrity.
-        before_audit (Callable[[], bytes] | None): Optional attestation fetch before audit.
+        deadline (float | None): Shared nominal deadline for the attestation fetch, if required.
 
     Returns:
         bytes | None: Fetched attestation, or None when no callback was supplied, after npm verification.
@@ -871,7 +869,7 @@ def verify_signatures(
         subject_root_bytes = {
             path: path.read_bytes() for path in (subject / "package.json", subject / "package-lock.json")
         }
-        content = before_audit() if before_audit is not None else None
+        content = wait_for_attestations(identity.target, deadline) if deadline is not None else None
         report = command(
             subject,
             "npm",
@@ -1021,19 +1019,7 @@ def verify_published(repo: Path, identity: Identity) -> None:
     deadline = time.monotonic() + ATTESTATION_POLL_WINDOW_S
     wait_for_registry(repo, identity)
 
-    def await_attestation() -> bytes:
-        """Fetch the attestation after installing the pinned audit subject.
-
-        Returns:
-            bytes: The bounded attestation response.
-
-        Raises:
-            OSError: If the attestation endpoint cannot be read.
-            ReleaseError: If the deadline expires or the response exceeds the size limit.
-        """
-        return wait_for_attestations(identity.target, deadline)
-
-    content = verify_signatures(identity, await_attestation)
+    content = verify_signatures(identity, deadline)
     if content is None:
         raise ReleaseError("Signature audit did not return the fetched attestation")
     verify_provenance(identity, content)

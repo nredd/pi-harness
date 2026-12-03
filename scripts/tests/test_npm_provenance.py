@@ -13,7 +13,6 @@ import io
 import json
 import subprocess
 import sys
-from collections.abc import Callable
 from email.message import Message
 from pathlib import Path
 from typing import Any
@@ -379,7 +378,7 @@ def test_attestation_fetch_uses_canonical_bounded_endpoint(
             nr.fetch_attestations(identity.target)
 
 
-@pytest.mark.parametrize("failure", ["none", "signature", "metadata-only"])
+@pytest.mark.parametrize("failure", ["none", "signature", "metadata-only", "missing-content"])
 def test_post_publish_gate_requires_signature_and_binding(
     tmp_path: Path,
     identity: nr.Identity,
@@ -400,26 +399,26 @@ def test_post_publish_gate_requires_signature_and_binding(
     events: list[str] = []
     content, statement = adapt_bundle(identity)
 
-    def signatures(candidate: nr.Identity, before_audit: Callable[[], bytes]) -> bytes:
+    def signatures(candidate: nr.Identity, deadline: float) -> bytes | None:
         """Record npm verification, optionally refusing the signature.
 
         Parameters:
             candidate (Identity): Release under audit.
-            before_audit (Callable[[], bytes]): Attestation check after installation.
+            deadline (float): Shared attestation deadline.
 
         Returns:
-            bytes: Fetched attestation.
+            bytes | None: Fetched attestation, or None for a failed handoff.
 
         Raises:
             ReleaseError: For the simulated invalid signature.
         """
         assert candidate == identity
         events.append("install")
-        result = before_audit()
+        result = nr.wait_for_attestations(candidate.target, deadline)
         events.append("signatures")
         if failure == "signature":
             raise nr.ReleaseError("invalid signature")
-        return result
+        return None if failure == "missing-content" else result
 
     def fetch(target: nr.Target) -> bytes:
         """Return the actual-bundle shape or the previously insufficient metadata-only shape.
@@ -545,17 +544,17 @@ def test_post_publish_attestation_poll_window(
     monkeypatch.setattr(nr, "wait_for_registry", metadata)
     monkeypatch.setattr(nr, "fetch_attestations", fetch)
 
-    def signatures(candidate: nr.PublishedIdentity, before_audit: Callable[[], bytes]) -> bytes:
+    def signatures(candidate: nr.PublishedIdentity, deadline: float) -> bytes:
         """Run the attestation check before recording the audit.
 
         Parameters:
             candidate (PublishedIdentity): Pinned identity.
-            before_audit (Callable[[], bytes]): Attestation check.
+            deadline (float): Shared attestation deadline.
 
         Returns:
             bytes: Fetched attestation.
         """
-        result = before_audit()
+        result = nr.wait_for_attestations(candidate.target, deadline)
         audits.append(candidate)
         return result
 
@@ -636,7 +635,7 @@ def test_late_attestation_does_not_delay_install(
         return VERIFIED_REPORT
 
     def fetch(_target: nr.Target) -> bytes:
-        """Return an attestation available at elapsed job time 915 seconds.
+        """Return an attestation available at elapsed job time 930 seconds.
 
         Parameters:
             _target (Target): Selected package.
@@ -696,7 +695,7 @@ def test_attestation_poll_uses_final_partial_interval(
         now += seconds + oversleep
 
     def fetch(target: nr.Target) -> bytes:
-        """Return the bundle only at the deadline.
+        """Return the bundle from fake time 898 onward.
 
         Parameters:
             target (Target): Pinned package version.
