@@ -3555,6 +3555,25 @@ def test_preflight_makes_a_relative_discovery_absolute(
     assert install.node_version(tools["node"]) == (22, 19, 0)
 
 
+@pytest.mark.parametrize(("machine", "wsl"), [("aarch64", False), ("x86_64", True)])
+@pytest.mark.parametrize("flag", ["--plan", "--yes"])
+def test_packages_only_refuses_pending_full_journal_on_unsupported_platform(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, machine: str, wsl: bool, flag: str
+) -> None:
+    """A packages-only request cannot report or restore a full install on an unsupported host."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    interrupt(harness, monkeypatch)
+    monkeypatch.setattr(install.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(install.platform, "machine", lambda: machine)
+    monkeypatch.setattr(install, "is_wsl", lambda: wsl)
+    for name in ("XDG_DATA_HOME", "PI_CODING_AGENT_DIR"):
+        monkeypatch.delenv(name, raising=False)
+    before = tree(tmp_path)
+    assert install.main([SHA, "--packages-only", flag]) == ExitCode.UNSUPPORTED
+    assert tree(tmp_path) == before
+
+
 @pytest.mark.parametrize("pending_journal", [False, True], ids=["no-journal-guard", "pending-regression"])
 @pytest.mark.parametrize("flags", [[], ["--plan"], ["--yes"]], ids=["normal", "plan", "yes"])
 def test_wsl_admission_precedes_pending_journal(

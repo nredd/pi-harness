@@ -411,6 +411,29 @@ def node_version(node: str) -> tuple[int, int, int]:
     raise failure from failure.__cause__
 
 
+def platform_problems(system: str, machine: str, *, wsl: bool | None, packages_only: bool) -> list[str]:
+    """Return platform admission failures without probing WSL for packages-only runs.
+
+    Parameters:
+        system (str): operating system name.
+        machine (str): architecture name.
+        wsl (bool | None): injected WSL result, or `None` to detect it.
+        packages_only (bool): skip full-install platform admission.
+
+    Returns:
+        list[str]: admission failures in order.
+    """
+    if packages_only:
+        return []
+    problems = []
+    if (system, machine) not in SUPPORTED_PLATFORMS:
+        supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
+        problems.append(f"platform '{system}/{machine}' is not supported; tested: {supported}")
+    if wsl if wsl is not None else system == "Linux" and is_wsl():
+        problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
+    return problems
+
+
 def preflight(
     system: str,
     machine: str,
@@ -436,13 +459,7 @@ def preflight(
     Raises:
         UnsupportedError: the platform is unsupported, this is WSL, or a tool is missing.
     """
-    problems = []
-    if not packages_only and (system, machine) not in SUPPORTED_PLATFORMS:
-        supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
-        problems.append(f"platform '{system}/{machine}' is not supported; tested: {supported}")
-    detected = not packages_only and (wsl if wsl is not None else system == "Linux" and is_wsl())
-    if detected:
-        problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
+    problems = platform_problems(system, machine, wsl=wsl, packages_only=packages_only)
     tools = {}
     required = REQUIRED_TOOLS | ({"pi": PI_REASON} if packages_only else {})
     for name, reason in required.items():
@@ -551,13 +568,9 @@ def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False
         UnsupportedError: the platform or a required Unix primitive is unavailable.
     """
     system, machine = platform.system(), platform.machine()
-    if not packages_only and (system, machine) not in SUPPORTED_PLATFORMS:
-        raise UnsupportedError(f"platform '{system}/{machine}' is not supported, nothing changed")
-    detected = not packages_only and (wsl if wsl is not None else system == "Linux" and is_wsl())
-    if detected:
-        raise UnsupportedError(
-            "Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS, nothing changed"
-        )
+    problems = platform_problems(system, machine, wsl=wsl, packages_only=packages_only)
+    if problems:
+        raise UnsupportedError(f"{problems[0].partition('; tested:')[0]}, nothing changed")
     required = ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_NOCTTY", "getuid", "fchmod")
     missing = [f"os.{name}" for name in required if not hasattr(os, name)]
     if fcntl is None:
@@ -3494,6 +3507,13 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     layout = Layout.from_env(env, Path.home(), opts.bin_dir)
     missing_before_lock = missing_permanent_directories(layout)
     if layout.journal.exists(follow_symlinks=False):
+        if opts.packages_only:
+            problems = platform_problems(platform.system(), platform.machine(), wsl=None, packages_only=False)
+            if problems:
+                raise UnsupportedError(
+                    f"Pending journal requires a full-install supported platform: {problems[0]}; "
+                    "nothing changed"
+                )
         if opts.plan_only:
             report_pending(layout, restoring=False)
             return ExitCode.OK
