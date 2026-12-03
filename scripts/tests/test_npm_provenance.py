@@ -570,9 +570,9 @@ def test_post_publish_attestation_poll_window(
     assert probes == list(range(600, expected_last_probe + 1, 15))
 
 
-@pytest.mark.parametrize("install_seconds", [290, 301])
+@pytest.mark.parametrize(("install_seconds", "status"), [(290, 200), (301, 200), (290, 404), (290, 500)])
 def test_late_attestation_does_not_delay_install(
-    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, install_seconds: int
+    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, install_seconds: int, status: int
 ) -> None:
     """Install while the endpoint propagates, leaving the audit within the job budget.
 
@@ -581,6 +581,7 @@ def test_late_attestation_does_not_delay_install(
         identity (Identity): Pinned release.
         monkeypatch (pytest.MonkeyPatch): Replaces clock and network/npm boundaries.
         install_seconds (int): Simulated install duration.
+        status (int): Terminal HTTP error, or 200 for eventual success.
 
     Returns:
         None.
@@ -642,10 +643,15 @@ def test_late_attestation_does_not_delay_install(
 
         Returns:
             bytes: Encoded provenance bundle.
+
+        Raises:
+            HTTPError: When the simulated endpoint is unavailable.
         """
         calls.append(("fetch", now))
-        if now < 930:
-            raise HTTPError("https://registry.example/", 404, "not available", Message(), None)
+        if status != 200 or now < 930:
+            raise HTTPError(
+                "https://registry.example/", status if status != 200 else 404, "unavailable", Message(), None
+            )
         return encode_bundle(content, statement)
 
     monkeypatch.setattr(nr.time, "monotonic", lambda: now)
@@ -657,6 +663,15 @@ def test_late_attestation_does_not_delay_install(
         with pytest.raises(nr.ReleaseError, match="deadline expired before the first request"):
             nr.verify_published(tmp_path, identity)
         assert calls == [("install", 630)]
+    elif status != 200:
+        with pytest.raises(HTTPError) as exc:
+            nr.verify_published(tmp_path, identity)
+        assert exc.value.code == status
+        assert calls == (
+            [("install", 630), ("fetch", 920), ("fetch", 930)]
+            if status == 404
+            else [("install", 630), ("fetch", 920)]
+        )
     else:
         nr.verify_published(tmp_path, identity)
         assert calls == [("install", 630), ("fetch", 920), ("fetch", 930), ("audit", 930)]

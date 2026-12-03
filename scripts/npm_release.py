@@ -801,10 +801,11 @@ def verify_signatures(identity: PublishedIdentity, deadline: float | None = None
 
     Parameters:
         identity (PublishedIdentity): Exact released version and verified tarball integrity.
-        deadline (float | None): Shared nominal deadline for the attestation fetch, if required.
+        deadline (float | None): Shared nominal attestation deadline; None skips polling for stack-check,
+            which verifies an already-published package and fetches its attestation separately.
 
     Returns:
-        bytes | None: Fetched attestation, or None when no callback was supplied, after npm verification.
+        bytes | None: Fetched attestation, or None when the deadline was omitted, after npm verification.
 
     Raises:
         OSError: If the attestation fetch or audit project filesystem operations fail.
