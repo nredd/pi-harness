@@ -1378,3 +1378,59 @@ def test_managed_settings_covers_packages_a_dev_stack_adds(tmp_path: Path) -> No
         {**settings, "packages": [*settings["packages"], "npm:@example/dev-only@1.0.0"]},
     )
     assert _statuses(run_doctor(agent, stack_path=stack_file))["managed-settings"] == "pass"
+
+
+def _to_bundle_paths(agent: Path, bundle: Path) -> None:
+    """Rewrite every owned `npm:@nredd/<name>@x` package into a dev-bundle path source."""
+    settings = json.loads((agent / "settings.json").read_text())
+    for index, entry in enumerate(settings["packages"]):
+        source = entry if isinstance(entry, str) else entry["source"]
+        if not source.startswith("npm:@nredd/"):
+            continue
+        path = str(bundle / "node_modules" / "@nredd" / source.removeprefix("npm:@nredd/").rsplit("@", 1)[0])
+        settings["packages"][index] = path if isinstance(entry, str) else {**entry, "source": path}
+    write_json(agent / "settings.json", settings)
+
+
+def test_managed_settings_accepts_dev_bundle_path_sources(tmp_path: Path) -> None:
+    """Owned packages installed as bundle paths match their `npm:@nredd/<name>` declarations."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+    assert (result.status, result.reason) == ("pass", "installed settings match the managed render")
+
+
+def test_managed_settings_fails_on_wrong_dev_bundle_path(tmp_path: Path) -> None:
+    """A path to another package, a non-bundle path, or a path plus npm duplicate is drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    pristine = json.loads((agent / "settings.json").read_text())
+    todo = str(tmp_path / "bundle" / "node_modules" / "@nredd" / "pi-todo")
+    other = str(tmp_path / "bundle" / "node_modules" / "@nredd" / "pi-other")
+    for mutate, expected in (
+        (lambda pk: pk.__setitem__(pk.index(todo), other), "package 'npm:@nredd/pi-todo' is missing"),
+        (lambda pk: pk.__setitem__(pk.index(todo), "/elsewhere/pi-todo"), "pi-todo' is missing"),
+        (lambda pk: pk.append("npm:@nredd/pi-todo@2.15.0"), "package 'npm:@nredd/pi-todo' differs"),
+    ):
+        packages = list(pristine["packages"])
+        mutate(packages)
+        write_json(agent / "settings.json", {**pristine, "packages": packages})
+        result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+        assert result.status == "fail"
+        assert expected in result.reason
+
+
+def test_managed_settings_path_source_keeps_filters(tmp_path: Path) -> None:
+    """A path source is compared on package filters: dropped or changed filters are drift."""
+    agent, stack_file, _rendered = _dev_stack_agent(tmp_path)
+    _to_bundle_paths(agent, tmp_path / "bundle")
+    pristine = json.loads((agent / "settings.json").read_text())
+    index = next(i for i, entry in enumerate(pristine["packages"]) if isinstance(entry, dict))
+    entry = pristine["packages"][index]
+    for changed in (entry["source"], {**entry, "extensions": ["src/other.ts"]}):
+        packages = list(pristine["packages"])
+        packages[index] = changed
+        write_json(agent / "settings.json", {**pristine, "packages": packages})
+        result = {item.name: item for item in run_doctor(agent, stack_path=stack_file)}["managed-settings"]
+        assert result.status == "fail"
+        assert "pi-preset' differs" in result.reason

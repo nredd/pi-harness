@@ -14,6 +14,7 @@ References:
 
 from __future__ import annotations
 
+import posixpath
 from typing import TYPE_CHECKING, Any
 
 from pi_release.settings import deep_merge
@@ -26,6 +27,35 @@ if TYPE_CHECKING:
     from pi_release.stack import Stack
 
 IDENTITY_DISPLAY_LIMIT = 80
+OWNED_SCOPE = "@nredd"
+PATH_PREFIXES = ("/", "~", "./", "../")
+
+
+def owned_path_identity(source: str) -> str | None:
+    """Return the canonical `npm:@nredd/<name>` identity of a dev-bundle package path source.
+
+    A dev bundle installs owned packages as path sources `<root>/node_modules/@nredd/<name>`
+    (`pi-stack-install --dev-bundle`). The path is only parsed, never read: package manifest and
+    lockfile validation belongs to `pi-doctor --dev-bundle` (#1596), which composes with this row.
+
+    Parameters:
+        source (str): configured package source string.
+
+    Returns:
+        str | None: `npm:@nredd/<name>`, or `None` unless `source` is such a path.
+    """
+    if not source.startswith(PATH_PREFIXES):
+        return None
+    parent, name = posixpath.split(posixpath.normpath(source))
+    grand, scope = posixpath.split(parent)
+    if scope != OWNED_SCOPE or posixpath.basename(grand) != "node_modules" or not name:
+        return None
+    return f"npm:{OWNED_SCOPE}/{name}"
+
+
+def _installed_identity(source: str) -> str:
+    """Return the identity of an installed source: owned dev-bundle path, else version-free."""
+    return owned_path_identity(source) or source_identity(source)
 
 
 def render_managed_settings(stack: Stack) -> dict[str, Any]:
@@ -53,6 +83,20 @@ def _label(value: str) -> str:
     return ascii(value[:IDENTITY_DISPLAY_LIMIT])
 
 
+def _declares(entry: Any, expected: Any) -> bool:
+    """Return whether installed `entry` equals the declaration `expected`.
+
+    A release npm source must match exactly, version included. A dev-bundle path source has no
+    version to compare, so only its identity (already matched) and package filters are compared.
+    """
+    source = entry_source(entry)
+    if source is None or owned_path_identity(source) is None:
+        return bool(entry == expected)
+    if isinstance(entry, str) or isinstance(expected, str):
+        return isinstance(entry, str) and isinstance(expected, str)
+    return bool({**entry, "source": ""} == {**expected, "source": ""})
+
+
 def managed_settings_drift(installed: Mapping[str, Any], stack: Stack) -> list[str]:
     """List what differs between `installed` and the settings `stack` manages.
 
@@ -73,11 +117,11 @@ def managed_settings_drift(installed: Mapping[str, Any], stack: Stack) -> list[s
         found = [
             entry
             for entry in packages
-            if (source := entry_source(entry)) is not None and source_identity(source) == wanted
+            if (source := entry_source(entry)) is not None and _installed_identity(source) == wanted
         ]
         if not found:
             drift.append(f"package {_label(wanted)} is missing")
-        elif len(found) > 1 or found[0] != expected:
+        elif len(found) > 1 or not _declares(found[0], expected):
             drift.append(f"package {_label(wanted)} differs")
     settings = {key: value for key, value in managed.items() if key != "packages"}
     merged = deep_merge(dict(installed), settings)

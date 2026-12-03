@@ -60,7 +60,11 @@ uv run --locked --project <bundle>/release pi-doctor  # unchanged; `--pin` stays
   `dev-stack` row) and compares installed `settings.json` with what the stack manages, as
   `pi-stack-install` writes it: every `settings` key (nested objects may carry extra keys) and every
   `packages` declaration (exactly one entry per source identity, equal to the declaration). Extra
-  installed keys and packages, e.g. local overlays, are not drift. Failures name keys and
+  installed keys and packages, e.g. local overlays, are not drift. After a `--dev` install an owned
+  package is a bundle path source `<root>/node_modules/@nredd/<name>`: it matches the declaration
+  `npm:@nredd/<name>@<version>` by name and package filters, not version (a release npm source
+  still matches exactly); the path is only parsed, package manifests are validated by
+  `--dev-bundle`. Failures name keys and
   package identities, never values. Without `--stack` the row is `skip` and `--pin` runs are
   unchanged. It composes with `--dev-bundle` (package path validation, #1596): pass both
   `pi-doctor --dev-bundle --stack <bundle>/release/stacks/personal.json`. Dotfiles keeps only its own
