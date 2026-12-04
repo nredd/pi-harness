@@ -37,7 +37,7 @@ def test_stage_exception_is_named_without_its_message(capsys: pytest.CaptureFixt
     """Exceptions from a step never expose their private diagnostics."""
 
     def fail(_: str) -> bool:
-        raise OSError("/home/private secret-host")
+        raise OSError("/fixture/private secret-host")
 
     assert verify_host.report({}, fail) == 1
     output = capsys.readouterr().out
@@ -51,7 +51,7 @@ def test_facts_are_whitelisted_and_success_is_named(capsys: pytest.CaptureFixtur
     status = verify_host.report(
         {
             "system": "Linux\nsecret-host",
-            "machine": "/home/private",
+            "machine": "/fixture/private",
             "wsl": "yes",
             "umask": "0022",
             "filesystem": "secret-host",
@@ -62,7 +62,7 @@ def test_facts_are_whitelisted_and_success_is_named(capsys: pytest.CaptureFixtur
     output = capsys.readouterr().out
     assert status == 0
     assert "secret-host" not in output
-    assert "/home/private" not in output
+    assert "/fixture/private" not in output
     assert "extra" not in output
     assert "system: unknown" in output
     assert "machine: unknown" in output

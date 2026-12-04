@@ -17,7 +17,9 @@ import verify_host
 @pytest.mark.parametrize(
     ("system", "release", "response", "expected", "wsl"),
     [
-        ("Linux", "microsoft-wsl2", "ext4\n", "ext4", "yes"),
+        ("Linux", "5.15.0-microsoft-standard-wsl2", "ext4\n", "ext4", "2"),
+        ("Linux", "4.4.0-microsoft", "ext4\n", "ext4", "1"),
+        ("Linux", "unknown-microsoft-kernel", "ext4\n", "ext4", "unknown"),
         ("Linux", "generic", "overlayfs\n", "overlayfs", "no"),
         ("Darwin", "generic", plistlib.dumps({"FilesystemType": "apfs"}).decode(), "apfs", "no"),
         ("Darwin", "generic", "invalid", "unknown", "no"),
@@ -32,7 +34,7 @@ def test_facts(
     monkeypatch.setattr(verify_host.platform, "release", lambda: release)
     monkeypatch.setattr(verify_host.platform, "machine", lambda: "arm64")
     monkeypatch.setattr(verify_host.shutil, "which", lambda _: "/fixture/tool")
-    monkeypatch.setattr(verify_host, "mountpoint", lambda _: "/")
+    monkeypatch.setattr(verify_host, "mountpoint", lambda _path, _env: "/")
     monkeypatch.setattr(
         verify_host,
         "execute",
@@ -47,6 +49,7 @@ def test_darwin_probes_mount_not_home(tmp_path: Path, monkeypatch: pytest.Monkey
     """diskutil receives a mount point, not an ordinary home directory."""
     monkeypatch.setattr(verify_host.platform, "system", lambda: "Darwin")
     monkeypatch.setattr(verify_host.shutil, "which", lambda _: "/fixture/diskutil")
+    monkeypatch.setattr(verify_host, "mountpoint", lambda _path, _env: "/System/Volumes/Data")
     calls: list[list[str]] = []
 
     def execute(argv: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
@@ -55,13 +58,35 @@ def test_darwin_probes_mount_not_home(tmp_path: Path, monkeypatch: pytest.Monkey
 
     monkeypatch.setattr(verify_host, "execute", execute)
     assert verify_host.facts({"HOME": str(tmp_path)})["filesystem"] == "apfs"
-    assert Path(calls[0][-1]).is_mount()
-    assert calls[0][-1] != str(tmp_path)
+    assert calls[0][-1] == "/System/Volumes/Data"
 
 
-def test_mountpoint_missing_path(tmp_path: Path) -> None:
-    """A missing home path does not become a filesystem fact."""
-    assert verify_host.mountpoint(str(tmp_path / "missing")) is None
+@pytest.mark.parametrize(
+    ("output", "status", "expected"),
+    [
+        (
+            "Filesystem 1024-blocks Used Available Capacity Mounted on\n"
+            "/dev/disk 1 1 0 100% /System/Volumes/Data\n",
+            0,
+            "/System/Volumes/Data",
+        ),
+        ("bad", 0, None),
+        ("bad", 1, None),
+    ],
+)
+def test_mountpoint(output: str, status: int, expected: str | None, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The df volume is used, and malformed results fail closed."""
+    monkeypatch.setattr(verify_host.shutil, "which", lambda _: "/fixture/df")
+    monkeypatch.setattr(
+        verify_host, "execute", lambda argv, **_: subprocess.CompletedProcess(argv, status, output, "")
+    )
+    assert verify_host.mountpoint("/private/home", {}) == expected
+
+
+def test_mountpoint_missing_tool(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A missing df cannot produce a filesystem fact."""
+    monkeypatch.setattr(verify_host.shutil, "which", lambda _: None)
+    assert verify_host.mountpoint("/private/home", {}) is None
 
 
 def test_facts_without_tool_or_home(monkeypatch: pytest.MonkeyPatch) -> None:
