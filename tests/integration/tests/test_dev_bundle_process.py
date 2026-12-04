@@ -21,11 +21,13 @@ from typing import cast
 
 import pytest
 from pi_release.install import SUPPORTED_PLATFORMS
+from pi_release.paths import is_wsl
 
 ROOT = Path(__file__).resolve().parents[3]
 
 
 HOST_PLATFORM = (platform.system(), platform.machine())
+HOST_IS_WSL = HOST_PLATFORM[0] == "Linux" and is_wsl()
 PACKAGES = (
     ("coding-agent", "pi-coding-agent"),
     ("tui", "pi-tui"),
@@ -35,24 +37,50 @@ PACKAGES = (
 
 
 def run(cwd: Path, env: dict[str, str], *args: str) -> str:
-    """Run a real command and retain its diagnostics on failure."""
+    """Run a real command and retain its diagnostics on failure.
+
+    Parameters:
+        cwd (Path): working directory.
+        env (dict[str, str]): isolated environment; its `PATH` resolves the executable.
+        *args (str): executable name followed by its arguments.
+
+    Returns:
+        str: combined stdout and stderr.
+
+    Raises:
+        subprocess.CalledProcessError: the command exited nonzero.
+        subprocess.TimeoutExpired: the command ran past 90 seconds.
+    """
     executable = shutil.which(args[0], path=env["PATH"])
-    assert executable is not None, f"Missing executable: {args[0]}"
+    assert executable is not None, f"Missing executable: '{args[0]}'"
     return subprocess.check_output(
         [executable, *args[1:]], cwd=cwd, env=env, text=True, stderr=subprocess.STDOUT, timeout=90
     )
 
 
 def write_package_json(path: Path, value: dict[str, object]) -> None:
-    """Write a synthetic npm manifest."""
+    """Write a synthetic npm manifest.
+
+    Parameters:
+        path (Path): `package.json` destination; parents are created.
+        value (dict[str, object]): manifest content.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value) + "\n")
 
 
 def isolated_env(tmp_path: Path) -> dict[str, str]:
-    """Build a command environment with private HOME, git and npm state."""
+    """Build a command environment with private HOME, git and npm state.
+
+    Parameters:
+        tmp_path (Path): test-owned directory that holds the private home.
+
+    Returns:
+        dict[str, str]: the environment.
+    """
     home = tmp_path / "home"
     home.mkdir()
+    # NOTE: the fixture deliberately builds its own PATH (interpreter bin first, then the inherited PATH).
     return {
         "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
         "HOME": str(home),
@@ -72,7 +100,12 @@ def isolated_env(tmp_path: Path) -> dict[str, str]:
 
 
 def write_core(core: Path, env: dict[str, str]) -> None:
-    """Create the plain `git init` fixture core with four synthetic packages."""
+    """Create the nested `git init` fixture core with four synthetic packages.
+
+    Parameters:
+        core (Path): directory to create, committed in its own repository.
+        env (dict[str, str]): isolated environment.
+    """
     core.mkdir(parents=True)
     run(core, env, "git", "init", "-q")
     write_package_json(core / "package.json", {"private": True, "scripts": {"build:offline": 'node -e ""'}})
@@ -91,7 +124,11 @@ def write_core(core: Path, env: dict[str, str]) -> None:
 
 
 def write_owned_package(checkout: Path) -> None:
-    """Create the one synthetic owned package with its prebuilt bridges."""
+    """Create the one synthetic owned package with its prebuilt bridges.
+
+    Parameters:
+        checkout (Path): checkout root receiving the root manifest and package.
+    """
     write_package_json(checkout / "package.json", {"private": True, "scripts": {"build": 'node -e ""'}})
     package_dir = checkout / "packages/computer-use"
     write_package_json(
@@ -107,7 +144,11 @@ def write_owned_package(checkout: Path) -> None:
 
 
 def write_release_stack(checkout: Path) -> None:
-    """Copy the release tooling and narrow its stack to the synthetic package."""
+    """Copy the release tooling and narrow its stack to the synthetic package.
+
+    Parameters:
+        checkout (Path): checkout root receiving `release/`.
+    """
     shutil.copytree(
         ROOT / "release",
         checkout / "release",
@@ -123,7 +164,14 @@ def write_release_stack(checkout: Path) -> None:
 
 
 def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    """Create a benign checkout and isolated command environment."""
+    """Create a benign checkout and isolated command environment.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+
+    Returns:
+        tuple[Path, dict[str, str]]: the committed checkout and its environment.
+    """
     env = isolated_env(tmp_path)
     checkout = tmp_path / "checkout"
     write_core(checkout / "forks/pi", env)
@@ -142,7 +190,11 @@ class Registry(BaseHTTPRequestHandler):
     integrity = ""
 
     def do_GET(self) -> None:
-        """Return fixture metadata or its actual npm tarball."""
+        """Return fixture metadata or its actual npm tarball.
+
+        Returns:
+            None: the response is written to the socket, unknown paths get a 404.
+        """
         if self.path.startswith("/@earendil-works%2fpi-ai"):
             port = cast("ThreadingHTTPServer", self.server).server_port
             body = json.dumps(
@@ -171,16 +223,22 @@ class Registry(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def log_message(self, format: str, *args: object) -> None:
-        """Keep the fixture server quiet."""
+        """Keep the fixture server quiet.
+
+        Parameters:
+            format (str): ignored log format.
+            *args (object): ignored log arguments.
+        """
 
 
 @pytest.mark.skipif(shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
+@pytest.mark.skipif(HOST_IS_WSL, reason="installer plan refuses WSL")
 @pytest.mark.skipif(
     HOST_PLATFORM not in SUPPORTED_PLATFORMS,
     reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
 )
 def test_real_dev_bundle_installer_plan(tmp_path: Path) -> None:
-    """Pack a synthetic checkout with a plain-git core and plan its one owned package."""
+    """Pack a synthetic checkout with a nested-git Gitlink core and plan its one owned package."""
     checkout, env = fixture_checkout(tmp_path)
     model = tmp_path / "model"
     write_package_json(model / "package.json", {"name": "@earendil-works/pi-ai", "version": "1.3.0"})
