@@ -10,6 +10,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -18,10 +19,22 @@ from pathlib import Path
 from threading import Thread
 from typing import cast
 
+import pytest
+from pi_release.install import SUPPORTED_PLATFORMS
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
-def command(cwd: Path, env: dict[str, str], *args: str) -> str:
+HOST_PLATFORM = (platform.system(), platform.machine())
+PACKAGES = (
+    ("coding-agent", "pi-coding-agent"),
+    ("tui", "pi-tui"),
+    ("agent", "pi-agent-core"),
+    ("ai", "pi-ai"),
+)
+
+
+def run(cwd: Path, env: dict[str, str], *args: str) -> str:
     """Run a real command and retain its diagnostics on failure."""
     executable = shutil.which(args[0], path=env["PATH"])
     assert executable is not None, f"Missing executable: {args[0]}"
@@ -30,17 +43,17 @@ def command(cwd: Path, env: dict[str, str], *args: str) -> str:
     )
 
 
-def manifest(path: Path, value: dict[str, object]) -> None:
+def write_package_json(path: Path, value: dict[str, object]) -> None:
     """Write a synthetic npm manifest."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value) + "\n")
 
 
-def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
-    """Create a benign checkout and isolated command environment."""
+def isolated_env(tmp_path: Path) -> dict[str, str]:
+    """Build a command environment with private HOME, git and npm state."""
     home = tmp_path / "home"
     home.mkdir()
-    env = {
+    return {
         "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
         "HOME": str(home),
         "TMPDIR": str(tmp_path),
@@ -56,40 +69,45 @@ def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
         "npm_config_registry": "http://127.0.0.1:9/",
         "npm_config_fetch_retries": "0",
     }
-    checkout = tmp_path / "checkout"
-    core = checkout / "forks/pi"
+
+
+def write_core(core: Path, env: dict[str, str]) -> None:
+    """Create the plain `git init` fixture core with four synthetic packages."""
     core.mkdir(parents=True)
-    command(core, env, "git", "init", "-q")
-    manifest(core / "package.json", {"private": True, "scripts": {"build:offline": 'node -e ""'}})
-    command(core, env, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
-    for directory, name in (
-        ("coding-agent", "pi-coding-agent"),
-        ("tui", "pi-tui"),
-        ("agent", "pi-agent-core"),
-        ("ai", "pi-ai"),
-    ):
-        package = core / "packages" / directory
-        data: dict[str, object] = {"name": f"@earendil-works/{name}", "version": "1.3.0"}
+    run(core, env, "git", "init", "-q")
+    write_package_json(core / "package.json", {"private": True, "scripts": {"build:offline": 'node -e ""'}})
+    run(core, env, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
+    for directory, name in PACKAGES:
+        package_dir = core / "packages" / directory
+        manifest: dict[str, object] = {"name": f"@earendil-works/{name}", "version": "1.3.0"}
         if directory == "coding-agent":
-            data["bin"] = {"pi": "dist/bundle/cli.js"}
-            cli = package / "dist/bundle/cli.js"
+            manifest["bin"] = {"pi": "dist/bundle/cli.js"}
+            cli = package_dir / "dist/bundle/cli.js"
             cli.parent.mkdir(parents=True)
             cli.write_text("#!/usr/bin/env node\nconsole.log('1.3.0');\n")
-        manifest(package / "package.json", data)
-    command(core, env, "git", "add", ".")
-    command(core, env, "git", "commit", "-qm", "Fixture core")
-    manifest(checkout / "package.json", {"private": True, "scripts": {"build": 'node -e ""'}})
-    package = checkout / "packages/computer-use"
-    manifest(
-        package / "package.json",
+        write_package_json(package_dir / "package.json", manifest)
+    run(core, env, "git", "add", ".")
+    run(core, env, "git", "commit", "-qm", "Fixture core")
+
+
+def write_owned_package(checkout: Path) -> None:
+    """Create the one synthetic owned package with its prebuilt bridges."""
+    write_package_json(checkout / "package.json", {"private": True, "scripts": {"build": 'node -e ""'}})
+    package_dir = checkout / "packages/computer-use"
+    write_package_json(
+        package_dir / "package.json",
         {"name": "@nredd/pi-computer-use", "version": "1.0.0", "pi": {"extensions": ["src/index.ts"]}},
     )
-    (package / "src").mkdir()
-    (package / "src/index.ts").write_text("export default () => {};\n")
+    (package_dir / "src").mkdir()
+    (package_dir / "src/index.ts").write_text("export default () => {};\n")
     for arch in ("arm64", "x64"):
-        bridge = package / "prebuilt/macos" / arch / "bridge"
+        bridge = package_dir / "prebuilt/macos" / arch / "bridge"
         bridge.parent.mkdir(parents=True)
         bridge.write_text("fixture\n")
+
+
+def write_release_stack(checkout: Path) -> None:
+    """Copy the release tooling and narrow its stack to the synthetic package."""
     shutil.copytree(
         ROOT / "release",
         checkout / "release",
@@ -97,77 +115,103 @@ def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
             ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".ty_cache", ".coverage*"
         ),
     )
-    stack = checkout / "release/stacks/personal.json"
-    data = json.loads(stack.read_text())
-    data["sources"] = ["npm:@nredd/pi-computer-use@1.0.0"]
-    data["disabled_extensions"] = {}
-    stack.write_text(json.dumps(data))
-    command(checkout, env, "git", "init", "-q")
-    command(checkout, env, "git", "add", ".")
-    command(checkout, env, "git", "commit", "-qm", "Fixture checkout")
+    stack_path = checkout / "release/stacks/personal.json"
+    stack = json.loads(stack_path.read_text())
+    stack["sources"] = ["npm:@nredd/pi-computer-use@1.0.0"]
+    stack["disabled_extensions"] = {}
+    stack_path.write_text(json.dumps(stack))
+
+
+def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Create a benign checkout and isolated command environment."""
+    env = isolated_env(tmp_path)
+    checkout = tmp_path / "checkout"
+    write_core(checkout / "forks/pi", env)
+    write_owned_package(checkout)
+    write_release_stack(checkout)
+    run(checkout, env, "git", "init", "-q")
+    run(checkout, env, "git", "add", ".")
+    run(checkout, env, "git", "commit", "-qm", "Fixture checkout")
     return checkout, env
 
 
+class Registry(BaseHTTPRequestHandler):
+    """Serve only the synthetic model-data package on loopback."""
+
+    archive = b""
+    integrity = ""
+
+    def do_GET(self) -> None:
+        """Return fixture metadata or its actual npm tarball."""
+        if self.path.startswith("/@earendil-works%2fpi-ai"):
+            port = cast("ThreadingHTTPServer", self.server).server_port
+            body = json.dumps(
+                {
+                    "name": "@earendil-works/pi-ai",
+                    "versions": {
+                        "1.3.0": {
+                            "name": "@earendil-works/pi-ai",
+                            "version": "1.3.0",
+                            "dist": {
+                                "tarball": f"http://127.0.0.1:{port}/model.tgz",
+                                "integrity": self.integrity,
+                            },
+                        }
+                    },
+                }
+            ).encode()
+        elif self.path == "/model.tgz":
+            body = self.archive
+        else:
+            self.send_error(404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        """Keep the fixture server quiet."""
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
+@pytest.mark.skipif(
+    HOST_PLATFORM not in SUPPORTED_PLATFORMS,
+    reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
+)
 def test_real_dev_bundle_installer_plan(tmp_path: Path) -> None:
-    """Pack a synthetic Gitlinked checkout and plan its one owned package."""
+    """Pack a synthetic checkout with a plain-git core and plan its one owned package."""
     checkout, env = fixture_checkout(tmp_path)
     model = tmp_path / "model"
-    manifest(model / "package.json", {"name": "@earendil-works/pi-ai", "version": "1.3.0"})
+    write_package_json(model / "package.json", {"name": "@earendil-works/pi-ai", "version": "1.3.0"})
     data_dir = model / "dist/providers/data"
     data_dir.mkdir(parents=True)
     (data_dir / "models.json").write_text("{}\n")
-    packed = json.loads(command(model, env, "npm", "pack", "--ignore-scripts", "--json"))
+    packed = json.loads(run(model, env, "npm", "pack", "--ignore-scripts", "--json"))
     archive = (model / packed[0]["filename"]).read_bytes()
-    integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode()
-
-    class Registry(BaseHTTPRequestHandler):
-        """Serve only the synthetic model-data package on loopback."""
-
-        def do_GET(self) -> None:
-            """Return fixture metadata or its actual npm tarball."""
-            if self.path.startswith("/@earendil-works%2fpi-ai"):
-                url = f"http://127.0.0.1:{cast('ThreadingHTTPServer', self.server).server_port}/model.tgz"
-                body = json.dumps(
-                    {
-                        "name": "@earendil-works/pi-ai",
-                        "versions": {
-                            "1.3.0": {
-                                "name": "@earendil-works/pi-ai",
-                                "version": "1.3.0",
-                                "dist": {"tarball": url, "integrity": integrity},
-                            }
-                        },
-                    }
-                ).encode()
-            elif self.path == "/model.tgz":
-                body = archive
-            else:
-                self.send_error(404)
-                return
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
-
-        def log_message(self, format: str, *args: object) -> None:
-            """Keep the fixture server quiet."""
+    handler = type(
+        "FixtureRegistry",
+        (Registry,),
+        {
+            "archive": archive,
+            "integrity": "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode(),
+        },
+    )
 
     bundle = tmp_path / "bundle"
-    with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.timeout = 1
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         env["npm_config_registry"] = f"http://127.0.0.1:{server.server_port}/"
         try:
-            command(checkout, env, "pi-dev-bundle", "--root", str(checkout), "--output", str(bundle))
+            run(checkout, env, "pi-dev-bundle", "--root", str(checkout), "--output", str(bundle))
         finally:
             server.shutdown()
             thread.join(timeout=5)
             assert not thread.is_alive()
     env["PATH"] = str(bundle / "core/node_modules/.bin") + os.pathsep + env["PATH"]
-    output = command(
-        checkout, env, "pi-stack-install", "--packages-only", "--dev-bundle", str(bundle), "--plan"
-    )
+    output = run(checkout, env, "pi-stack-install", "--packages-only", "--dev-bundle", str(bundle), "--plan")
     assert "packages in order:" in output
     assert "npm:@nredd/pi-computer-use@1.0.0" in output
     assert "install 1 packages in stack order" in output
