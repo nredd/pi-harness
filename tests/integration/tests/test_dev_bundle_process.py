@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[3]
 
 HOST_PLATFORM = (platform.system(), platform.machine())
 HOST_IS_WSL = HOST_PLATFORM[0] == "Linux" and is_wsl()
-# On CI a missing prerequisite must fail, never silently skip.
+# On CI a missing prerequisite (`gh`) must fail, never silently skip. Platform/WSL refusals are intended.
 IN_CI = bool(os.environ.get("CI"))
 VERSION = "1.3.0"
 MODEL_PACKAGE = "@earendil-works/pi-ai"
@@ -236,9 +236,9 @@ class Registry(BaseHTTPRequestHandler):
 
 
 @pytest.mark.skipif(not IN_CI and shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
-@pytest.mark.skipif(not IN_CI and HOST_IS_WSL, reason="installer plan refuses WSL")
+@pytest.mark.skipif(HOST_IS_WSL, reason="installer plan refuses WSL")
 @pytest.mark.skipif(
-    not IN_CI and HOST_PLATFORM not in SUPPORTED_PLATFORMS,
+    HOST_PLATFORM not in SUPPORTED_PLATFORMS,
     reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
 )
 def test_real_dev_bundle_installer_plan(tmp_path: Path) -> None:
