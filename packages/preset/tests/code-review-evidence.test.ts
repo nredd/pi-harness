@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import * as evidence from "../skills/code-review/evidence.mjs";
 import {
 	completeRead,
 	dispatch,
@@ -444,6 +445,47 @@ for (const mutation of [
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 }
+
+test("v4 pins normal diff context despite Git configuration", () => {
+	const { repo, git, run, anchor } = fixture();
+	const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
+	const base = commitFile(repo, git, "text", lines.join(""), "base");
+	lines[15] = "changed\n";
+	commitFile(repo, git, "text", lines.join(""), "change");
+	git("config", "diff.context", "100");
+	const prepared = run("prepare", "--version", "4", repo, base, anchor);
+	assert.equal(prepared.status, 0, prepared.stderr);
+	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+	const diff = readArtifact(receipt, "diff").contents;
+	assert.match(diff, /@@ -13,7 \+13,7 @@/);
+	git("config", "diff.context", "0");
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+});
+
+test("v4 refuses changed blobs containing binary data outside the diff", () => {
+	const { repo, git, run, anchor } = fixture();
+	const content = `${"a".repeat(9000)}\n${"b".repeat(100)}\0\n${"middle\n".repeat(100)}old\n`;
+	const base = commitFile(repo, git, "data", content, "base");
+	commitFile(repo, git, "data", content.replace("old", "new"), "change");
+	const result = run("prepare", "--version", "4", repo, base, anchor);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /binary change requires explicit evidence/);
+});
+
+test("v4 verification inventory refuses ordinary binary blobs", () => {
+	const { repo, git, baseEnv } = fixture();
+	const base = commitFile(repo, git, "data", "ordinary text\n", "base");
+	writeFileSync(join(repo, "data"), Buffer.from([0, 1, 2, 3]));
+	git("add", "data");
+	git("commit", "-qm", "binary");
+	const head = git("rev-parse", "HEAD");
+	const { inventoryArtifact } = evidence as unknown as {
+		inventoryArtifact: (repo: string, base: string, head: string) => unknown;
+	};
+	withEnv(baseEnv, () => {
+		assert.throws(() => inventoryArtifact(repo, base, head), /binary change requires explicit evidence/);
+	});
+});
 
 test("v4 scales with small changes and binds context, snapshots, and versions", () => {
 	const { repo, git, run, anchor } = fixture();

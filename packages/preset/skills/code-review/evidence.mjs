@@ -148,7 +148,7 @@ function snapshotObject(repo, head, path, error) {
 	return { mode: match[1], blob: match[2], bytes: git(repo, "cat-file", "blob", match[2]) };
 }
 
-function rangeArtifacts(repo, reviewBase, mergeBase, head) {
+function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 	return [
 		[
 			"diff",
@@ -161,6 +161,7 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head) {
 				"--full-index",
 				"--binary",
 				"--find-renames",
+				...(version === 4 ? ["--unified=3"] : []),
 				mergeBase,
 				head,
 				"--",
@@ -209,6 +210,11 @@ function inventoryArtifact(repo, mergeBase, head) {
 		};
 		const before = object(mergeBase);
 		const after = object(head);
+		for (const entry of [before, after]) {
+			if (entry && git(repo, "cat-file", "blob", entry.blob).includes(0)) {
+				fail(`binary change requires explicit evidence: ${path}`);
+			}
+		}
 		const patch = text(
 			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", "--unified=3", mergeBase, head, "--", path),
 		);
@@ -238,7 +244,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 			pr ? "original PR base is not an ancestor of reviewed HEAD" : "review base is not an ancestor of reviewed HEAD",
 		);
 	}
-	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head);
+	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head, options.version);
 	const diff = artifacts[0][2];
 	if (!diff.length) fail("empty diff");
 	if (/^GIT binary patch$|^Binary files .* differ$/m.test(text(diff))) {
@@ -623,6 +629,7 @@ function verify(directory, expected, version = formatVersion) {
 		manifest.reviewBase,
 		manifest.mergeBase,
 		manifest.head,
+		version,
 	)) {
 		const matches = entries.filter((entry) => entry.kind === kind);
 		if (
@@ -957,6 +964,7 @@ export {
 	completeRead,
 	dispatch,
 	extractText,
+	inventoryArtifact,
 	main,
 	nativeTasks,
 	nextPageEnd,
