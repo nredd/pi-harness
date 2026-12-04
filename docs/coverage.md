@@ -618,6 +618,53 @@ declarations, `generated` for tool output such as `docs/next-env.d.ts`. A dead g
 `coverage/policy.json`, each with a tracking issue and reason (today: `forks/`, #693). An entry must be a normalised, existing directory or gitlink, unique, and may not equal, sit inside or contain a package root or any owned file. Every gitlink (submodule, e.g. `forks/pi`) must be covered by an entry or the audit fails, so dropping the `forks` entry is caught. The audit does not check that the tracking issue is still open (the gate has no network). Shell
 scripts under `scripts/` are the `shell-scripts` package, `pending` with no coverage claim (#695).
 No shell producer, inventory or budget changes are implied; PowerShell and WSL execution are no longer CI targets.
+
+At `a7c09098d8e9ecc092fe8303016d1fe17fa01cf6`, the tracked shell inventory is
+`packages/dev-tools/tests/fixtures/process-group.sh` (test fixture, unmeasured),
+`scripts/forks_apt.sh` and `scripts/ubuntu_apt.sh` (pending, unmeasured apt logic), and
+`scripts/install_gh_linux.sh` and `scripts/merge-pr.sh` (pending, unmeasured bootstraps). The
+latter delegate to measured `scripts/install_gh_linux.py` and `scripts/merge-pr.ts` respectively;
+that does not measure the shell wrappers. There are no tracked `.ps1`, `.psm1` or `.psd1` files.
+The old `packages/computer-use/scripts/make-signing-cert.sh` was retired; its replacement
+`scripts/make-signing-cert.mjs` is in the measured `computer-use-vitest` signal, whose goal is
+excluded. Static lint and behavior tests are not execution-coverage producers for shell.
+
+The same snapshot has 153 workflow/composite `run` steps, 350 physical script lines including
+blank and comment lines. They are all unmeasured YAML, even when a step calls a measured script.
+The steps over 10 physical lines are `ci.yml` jobs `computer-use-windows` step 5 (12),
+`owned-ubuntu` step 10 (11), `owned-macos` step 10 (11), and `native-helper.yml` job
+`windows-helper` steps 6 and 8 (13 each). Step numbers are one-based, including `uses` steps;
+these are candidates for inspection, not a decision to port or an assertion of executable lines.
+
+Reproduce the tracked inventory and list every inline block, including shell declarations and
+physical line counts, from the checkout root (the YAML parser comes from the locked integration
+project). This reads the index's tracked paths and the working-tree content, not a historical
+commit; use a clean checkout of the desired revision for a snapshot. Expressions are printed,
+not evaluated, and shell defaults are not resolved by this inventory.
+
+```sh
+git ls-files '*.sh' '*.bash' '*.ps1' '*.psm1' '*.psd1'
+uv run --locked --project tests/integration python -c '
+import pathlib, subprocess, yaml
+paths = subprocess.check_output(["git", "ls-files", "-z"], text=True).split("\0")
+for name in paths:
+    path = pathlib.Path(name)
+    if not name or not ("/.github/workflows/" in "/" + name or "/.github/actions/" in "/" + name):
+        continue
+    if path.suffix not in {".yml", ".yaml"}:
+        continue
+    data = yaml.safe_load(path.read_text())
+    groups = [(job, value.get("steps", [])) for job, value in data.get("jobs", {}).items()]
+    groups += [("composite", data.get("runs", {}).get("steps", []))]
+    for job, steps in groups:
+        for number, step in enumerate(steps, 1):
+            if "run" in step:
+                lines = len(step["run"].splitlines())
+                shell = step.get("shell", "default")
+                label = step.get("name", step.get("id", "(unnamed)"))
+                print(f"{name}: {job} step {number}: {lines} lines, shell={shell}, {label}")
+'
+```
 `computer-use` owns `native/macos/*.swift`, so new Swift files join its inventory.
 Makefiles (extensionless, no shebang) and YAML, including workflow and action inline `run:` steps, are inert by decision and not inventoried: measuring them is the open #695 owner decision. `test_makefiles_and_yaml_are_inert_by_decision_until_695` pins the exact tracked set (3 Makefiles, every `.github/**/*.yml` at the root and under `packages/computer-use` and `packages/subagents`), so a new one is a deliberate choice. Each file must be in a measured/pending inventory or have an explicit
 reasoned exclusion. Conventional test files (including pytest `conftest.py` and Swift `*_tests.swift`) are out of scope; arbitrary new implementation files
