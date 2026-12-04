@@ -555,6 +555,7 @@ def test_ported_computer_suites_are_conventional_tests() -> None:
     # The 26 ported suites plus #551, #637, #672, #646 and #648, by stem and directory: each #871 slice
     # moves its stems from `in_test` to `in_tests`, so the pin proves where and in which format each lives.
     in_tests = {
+        "bounded-output",
         "managed-browser-headless",
         "managed-browser-launch",
         "managed-browser-observe",
@@ -566,7 +567,6 @@ def test_ported_computer_suites_are_conventional_tests() -> None:
         "act-outcomes",
         "app-policy",
         "async",
-        "bounded-output",
         "cleanup",
         "desktop-tools",
         "find-params",

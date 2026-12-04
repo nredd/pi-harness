@@ -14,6 +14,7 @@
     "test/**/*.ts",
     "*.ts",
     "scripts/make-signing-cert.mjs",
+    "tests/bounded-output.test.ts",
     "tests/configuration-reference-docs.test.ts",
     "tests/desktop-input-stop.test.ts",
     "tests/linux-kill-grace.test.ts",
