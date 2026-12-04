@@ -867,6 +867,56 @@ describe("SubagentScheduler — quota-parked jobs", () => {
 		expect(manager.spawn).toHaveBeenCalledTimes(1);
 	});
 
+	it("reclaims a crashed revalidation without spending its saved slot", async () => {
+		const target = savedPark("crashed", 3_600_000, {
+			lastStatus: "running",
+			lastSlot: Date.now() + 3_600_000,
+			runOwner: { pid: 99999999, leaseUntil: Date.now() - 1 },
+		});
+		const bus = start(() => ({ ok: true }));
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(store.get("crashed")).toMatchObject({ enabled: true, quotaParked: true });
+		expect(manager.spawn).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(target - Date.now() + 1);
+		expect(manager.spawn).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not disable a park claimed by another scheduler during refresh", async () => {
+		savedPark("shared", 3_600_000);
+		const bus = start(() => "silent");
+		const other = new SubagentScheduler();
+		const c = {
+			cwd: "/tmp",
+			model: MODEL,
+			modelRegistry: { find: vi.fn(), getAll: () => [], getAvailable: () => [] },
+			sessionManager: { getSessionId: () => "sess-1" },
+		} as any;
+		other.start({ events: bus.events } as any, c, manager, store);
+		const claim = store.claim.bind(store);
+		vi.spyOn(store, "claim").mockImplementation((...args) => {
+			const result = claim(...args);
+			if (!result) scheduler.stop();
+			return result;
+		});
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS + 1);
+		expect(store.get("shared")?.enabled).toBe(true);
+		other.stop();
+		scheduler.stop();
+		expect(store.get("shared")?.enabled).toBe(true);
+	});
+
+	it("refreshes an unbudgeted re-enabled park after rollback while preserving its target", async () => {
+		savedPark("disabled", 60_000, { enabled: false });
+		const bus = start(() => ({ ok: true }));
+		vi.setSystemTime(Date.now() - 3_600_000);
+		scheduler.updateJob("disabled", { enabled: true });
+		await vi.advanceTimersByTimeAsync(PARKED_RESUME_DELAY_MS);
+		expect(bus.requests).toEqual([expect.objectContaining({ refresh: true })]);
+		expect(manager.spawn).not.toHaveBeenCalled();
+		expect(store.get("disabled")?.enabled).toBe(true);
+	});
+
 	it("re-admits, never errors, a quota park re-enabled after its saved target passed", async () => {
 		const bus = start(() => ({ ok: true }));
 		savedPark("expired", -60_000, { enabled: false });
