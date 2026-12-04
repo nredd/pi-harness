@@ -1,4 +1,4 @@
-"""Sandbox and faux-script builders shared by the fleet latency and PTY benchmarks.
+"""Sandbox and faux-script builders shared by the PTY benchmark.
 
 `shared` sandboxes use one `PI_CODING_AGENT_DIR` and session dir, as real use does;
 `isolated` ones each get their own `$HOME`.

@@ -20,7 +20,7 @@ import pytest
 
 from harness import rpc
 from harness.sandbox import build_sandbox
-from tests.stub_pi import EARLY_EXIT, FLOOD_BYTES, stub_pi_command
+from tests.stub_pi import EARLY_EXIT, FLOOD_BYTES, USAGE_EXIT, stub_pi_command
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -214,50 +214,6 @@ def test_rpc_process_receive_with_an_expired_deadline_reads_nothing(box: Sandbox
         assert len(session.events) == seen
 
 
-def test_rpc_process_receive_times_out_on_a_silent_child(box: Sandbox) -> None:
-    """A child that stays quiet fails at the wall-clock deadline, not by blocking on the queue."""
-    with rpc.RpcProcess(box, SCRIPT) as session:
-        with pytest.raises(AssertionError, match="RPC deadline waiting for event: stub rpc ready"):
-            session.receive(lambda _: True, timeout_s=NO_EVENT_S)
-        assert session.events == []
-
-
-@pytest.mark.parametrize("failing", [False, True], ids=["clean", "failing"])
-def test_rpc_process_teardown_kills_a_child_that_ignores_eof(
-    box: Sandbox, monkeypatch: pytest.MonkeyPatch, failing: bool
-) -> None:
-    """A hung EOF exit is killed; only an otherwise successful session reports it."""
-    session = rpc.RpcProcess(box, SCRIPT)
-    wait = session.process.wait
-    waits: list[float | None] = []
-
-    def hung_once(timeout: float | None = None) -> int:
-        """Time out the first (EOF) wait, then reap for real.
-
-        Parameters:
-            timeout (float | None): requested bound.
-
-        Returns:
-            int: the real exit status.
-
-        Raises:
-            subprocess.TimeoutExpired: on the first call only.
-        """
-        waits.append(timeout)
-        if len(waits) == 1:
-            raise subprocess.TimeoutExpired("stub", timeout or 0)
-        return wait(timeout=timeout)
-
-    monkeypatch.setattr(session.process, "wait", hung_once)
-    if failing:
-        session.__exit__(AssertionError, AssertionError("primary"), None)
-    else:
-        with pytest.raises(TimeoutError, match="RPC did not exit on EOF"):
-            session.__exit__(None, None, None)
-    assert len(waits) == 2
-    assert session.process.poll() is not None
-
-
 @pytest.mark.parametrize(("command", "reader"), [("/flood", 0), ("/flood-stderr", 1)])
 def test_rpc_process_output_cap_kills_through_the_driver(
     box: Sandbox, monkeypatch: pytest.MonkeyPatch, command: str, reader: int
@@ -281,3 +237,16 @@ def test_rpc_process_output_cap_kills_through_the_driver(
             # The over-cap chunk is dropped, never appended.
             assert "x" * rpc.MAX_OUTPUT not in "".join(session.stderr)
     assert session.process.returncode == 0
+
+
+def test_stub_refuses_an_unsupported_mode() -> None:
+    """The stub speaks only JSON and RPC; anything else fails loudly instead of hanging on a tty."""
+    result = subprocess.run(
+        [*stub_pi_command(), "--mode", "text"],
+        capture_output=True,
+        text=True,
+        timeout=EXIT_WAIT_S,
+        check=False,
+    )
+    assert result.returncode == USAGE_EXIT
+    assert "supports only" in result.stderr

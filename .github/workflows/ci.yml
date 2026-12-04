@@ -976,7 +976,7 @@ jobs:
   # drivers of 8 pairs each (qmd failure shim for the concurrent run), all passed. Recorded local logs:
   # `/tmp/fix-tui-repro.log`, `/tmp/fix-tui-repeat.log`, `/tmp/fix-tui-stress-a.log` and
   # `/tmp/fix-tui-stress-b.log`; these workstation logs are not durable CI artifacts.
-  # This is not a native-crash reproduction or a fix. Synthetic abort and timeout tests prove the
+  # This is not a native-crash reproduction or a fix. Synthetic startup exit and timeout tests prove the
   # original nonzero/timeout failure and raw evidence survive cleanup; no assertions, deadlines, Bun
   # pins or runtime behavior are relaxed. The exact native trigger and a failing-CI capture
   # remain unresolved. No capacity cancellation is classified as this failure.

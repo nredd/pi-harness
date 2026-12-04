@@ -70,7 +70,7 @@ def check_against_baseline(metric: str, value: float) -> None:
     """Fail when `value` regressed past the stored baseline, or record it when updating.
 
     Parameters:
-        metric (str): baseline key, e.g. `startup_first_frame_s`.
+        metric (str): baseline key, e.g. `ttft_s`.
         value (float): measured median.
 
     Raises:
