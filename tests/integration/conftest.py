@@ -31,7 +31,7 @@ UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 
 @pytest.fixture(scope="session")
 def awake_host() -> Iterator[None]:
-    """Keep detached TUI children and timing probes out of macOS maintenance sleep."""
+    """Keep timing probes out of macOS maintenance sleep."""
     with keep_awake():
         yield
 
@@ -205,7 +205,6 @@ def save_sandbox_artifacts(box: Sandbox, nodeid: str) -> None:
                 "*.stderr",
                 "*.jsonl",
                 "*.txt",
-                "*.ansi",
             )
             for path in box.root.glob(pattern)
         }
