@@ -6,13 +6,14 @@
  * read-confirmed mark carries no `evidence` field; a failure-inferred one says
  * `inferred`, how it expires and why. A transient per-minute 429 never removes a
  * model from its chain. A mark with a known collector reset uses a
- * monotonic-projected deadline. A mark without a reset backs off exponentially,
+ * monotonic-projected deadline and stays blocked after its anchor diverges
+ * until a new read revalidates the affected window. A mark without a reset backs off exponentially,
  * 5 minutes doubling up to 60, keyed on how often the same scope was re-confirmed.
  */
 
 import { addAbortListener } from "node:events";
 import type { EvidenceDecision } from "./evidence.ts";
-import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, type ResetAnchor, type ResetDeadline } from "./reset-deadline.ts";
 import {
 	COLLECTOR_EVIDENCE,
 	COLLECTOR_FRESHNESS,
@@ -55,7 +56,7 @@ function scopeKey(provider: string, families: readonly string[] | undefined): st
 
 /** Tracks confirmed exhaustion so routing can skip blocked families without a network read. */
 export class ExhaustionTracker {
-	private readonly marks = new Map<string, { mark: ExhaustionMark; deadline?: ResetDeadline }>();
+	private readonly marks = new Map<string, { mark: ExhaustionMark; deadline?: ResetDeadline; anchor?: ResetAnchor }>();
 	private readonly lifetimes = new Map<string, Disposable>();
 	/** Failures (`model@timestamp`) already counted by each live evidence-carrying mark. */
 	private readonly counted = new Map<string, ReadonlySet<string>>();
@@ -77,7 +78,10 @@ export class ExhaustionTracker {
 		const freshness = decision[COLLECTOR_FRESHNESS];
 		if (freshness && freshness(now) <= now) return undefined;
 		const anchor = decision[COLLECTOR_RESET];
-		const resetAt = anchor?.(now) ?? decision.resetAt;
+		const observation = anchor?.(now);
+		const resetAt = observation?.at ?? decision.resetAt;
+		// A diverged anchor is no longer evidence of when the window resets: confirm nothing.
+		if (observation?.unverified) return undefined;
 		if ((anchor || decision.expiry === "hinted" || decision.expiry === "window-reset") && (resetAt ?? -Infinity) <= now)
 			return undefined;
 		return this.write(model, decision, now, resetAt);
@@ -86,7 +90,7 @@ export class ExhaustionTracker {
 	/** Record a confirmed block for the scope of `decision` and return the mark. Routing uses `record`. */
 	mark(model: ModelRef, decision: EvidenceDecision): ExhaustionMark {
 		const now = this.now();
-		return this.write(model, decision, now, decision[COLLECTOR_RESET]?.(now) ?? decision.resetAt);
+		return this.write(model, decision, now, decision[COLLECTOR_RESET]?.(now).at ?? decision.resetAt);
 	}
 
 	private write(model: ModelRef, decision: EvidenceDecision, now: number, resetAt: number | undefined): ExhaustionMark {
@@ -134,7 +138,8 @@ export class ExhaustionTracker {
 		this.detach(key);
 		this.marks.set(key, {
 			mark,
-			deadline: resetKnown ? decision[COLLECTOR_RESET] : anchorElapsed(backoff, this.monotonicNow(), this.monotonicNow),
+			anchor: resetKnown ? decision[COLLECTOR_RESET] : undefined,
+			deadline: resetKnown ? undefined : anchorElapsed(backoff, this.monotonicNow(), this.monotonicNow),
 		});
 		if (failure === undefined) this.counted.delete(key);
 		else this.counted.set(key, new Set(counted).add(failure));
@@ -148,10 +153,18 @@ export class ExhaustionTracker {
 		return mark;
 	}
 
-	/** Project a read-confirmed deadline without changing the stored mark or its evidence. */
-	private project({ mark, deadline }: { mark: ExhaustionMark; deadline?: ResetDeadline }, now: number): ExhaustionMark {
-		const until = deadline?.(now) ?? mark.until;
-		return until === mark.until ? mark : { ...mark, until };
+	/**
+	 * An unverified reset is not evidence of a refill. Keep a short rolling retry deadline until
+	 * a fresh matching window revalidates it; an eligible alternative can still be selected.
+	 */
+	private project(
+		{ mark, deadline, anchor }: { mark: ExhaustionMark; deadline?: ResetDeadline; anchor?: ResetAnchor },
+		now: number,
+	): ExhaustionMark {
+		const observation = anchor?.(now);
+		if (observation?.unverified) return { ...mark, until: now + BACKOFF_BASE_MS, resetKnown: false };
+		const projected = observation?.at ?? deadline?.(now) ?? mark.until;
+		return projected === mark.until ? mark : { ...mark, until: projected };
 	}
 
 	/** The live mark covering `model`, if any. Expired marks are kept so a quick re-confirmation grows the backoff. */
@@ -166,6 +179,32 @@ export class ExhaustionTracker {
 			if (!mark.families || mark.families.some((family) => modelMatchesFamily(model.id, family))) first = mark;
 		}
 		return first;
+	}
+
+	/** Whether a read-confirmed mark needs an authoritative new reading. */
+	needsRevalidation(provider: string): boolean {
+		const now = this.now();
+		return [...this.marks.values()].some(
+			({ mark, anchor }) => mark.provider === provider && !mark.evidence && anchor?.(now).unverified === true,
+		);
+	}
+
+	/** Clear only unverified read-confirmed marks covered by a new authoritative reading. */
+	revalidate(snapshot: UsageSnapshot): void {
+		const now = this.now();
+		if (!isFreshReading(snapshot, now)) return;
+		for (const [key, { mark, anchor }] of this.marks) {
+			if (mark.provider !== snapshot.provider || mark.evidence || !anchor?.(now).unverified) continue;
+			if (
+				snapshot.windows.some(
+					(window) =>
+						window.name === mark.window &&
+						window.scope === (mark.families?.length ? "model" : "provider") &&
+						scopeKey(snapshot.provider, window.scope === "model" ? window.families : undefined) === key,
+				)
+			)
+				this.remove(key);
+		}
 	}
 
 	/** Live marks, for status output. */

@@ -16,6 +16,7 @@ it("recovers R1 at 20s with R2 still fetching until 24s", async () => {
 		);
 	const usage = new UsageService({
 		now: () => now,
+		monotonicNow: () => now - epoch,
 		getAccessToken: async () => {
 			if (++lookups === 3) await new Promise((resolve) => setTimeout(resolve, 9_000));
 			return "synthetic";

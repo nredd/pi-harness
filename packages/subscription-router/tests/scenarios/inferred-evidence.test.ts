@@ -95,6 +95,7 @@ class Scenario {
 		const { clock, options } = this;
 		const usage = new UsageService({
 			now: clock.now,
+			monotonicNow: clock.monotonicNow,
 			getAccessToken: async (_ctx, provider) => options.tokens?.[provider],
 			fetch: async (url) => {
 				this.fetches.push(url);

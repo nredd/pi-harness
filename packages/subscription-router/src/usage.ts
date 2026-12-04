@@ -29,7 +29,7 @@ import type { ProviderConfig } from "./config.ts";
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
 import { type ModelRef, refKey } from "./model-ref.ts";
-import { anchorElapsed, anchorReset, type ResetDeadline } from "./reset-deadline.ts";
+import { anchorElapsed, anchorReset, type ResetAnchor, type ResetDeadline } from "./reset-deadline.ts";
 
 export { COLLECTED_PROVIDERS } from "./collectors.ts";
 
@@ -179,7 +179,7 @@ export const COLLECTOR_FRESHNESS = Symbol.for("pi-subscription-router.collector-
 /** Whether a model must not be dispatched on included quota right now, and why. */
 export interface UsageDecision {
 	[COLLECTOR_EVIDENCE]?: AbortSignal;
-	[COLLECTOR_RESET]?: ResetDeadline;
+	[COLLECTOR_RESET]?: ResetAnchor;
 	[COLLECTOR_FRESHNESS]?: ResetDeadline;
 	block: boolean;
 	message?: string;
@@ -246,6 +246,8 @@ export interface UsageGetOptions {
 	force?: boolean;
 	/** Bypass the TTL, but reuse a read from the last minute. */
 	fresh?: boolean;
+	/** Start a new read even when cached or in-flight evidence is recent. Failure backoff still applies. */
+	revalidate?: boolean;
 	/**
 	 * Epoch ms. Reuse a cached or in-flight read only if it started at or after
 	 * this, e.g. the failure a confirmation is about. Concurrent confirmations of
@@ -298,7 +300,7 @@ export class UsageService {
 	private readonly revoked = new Set<string>();
 	private readonly evidence = new WeakMap<UsageSnapshot, CollectorRegistration | undefined>();
 	// Stale snapshots retain the same normalized window objects and their original reset budgets.
-	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
+	private readonly resets = new WeakMap<UsageWindow, ResetAnchor>();
 	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
 	private nextReadOrder = 0;
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
@@ -351,7 +353,7 @@ export class UsageService {
 		const generation = this.generations.get(provider) ?? 0;
 		const cached = this.cache.get(provider);
 		const force = options.force === true;
-		if (!force && cached?.status === "available") {
+		if (!force && !options.revalidate && cached?.status === "available" && !this.diverged(cached, now)) {
 			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
 			const reusable =
 				options.notBefore === undefined ||
@@ -369,7 +371,7 @@ export class UsageService {
 			}
 			this.lastManualRefreshAt.set(provider, now);
 		}
-		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore);
+		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore, options.revalidate);
 		const failed = () => errorSnapshot(provider, "error", now, "Usage request failed.");
 		const snapshot = await waitForCaller(refresh.read, options.signal, failed, () => {
 			// The one outer deadline owns fallback selection. Inner waits must not
@@ -461,9 +463,20 @@ export class UsageService {
 		const cached = this.cache.get(provider);
 		if (!cached) return undefined;
 		const now = this.transport.now();
-		return (cached[READING_FRESHNESS] as ResetDeadline)(now) > now
-			? cached
-			: this.withStale(cached, provider, now, "Cached usage data is stale.");
+		if (!((cached[READING_FRESHNESS] as ResetDeadline)(now) > now))
+			return this.withStale(cached, provider, now, "Cached usage data is stale.");
+		return cached;
+	}
+
+	/** Whether `provider`'s cached reading holds a diverged reset anchor, so admission must read it again. */
+	needsRevalidation(provider: string): boolean {
+		const cached = this.cache.get(provider);
+		return cached !== undefined && this.diverged(cached, this.transport.now());
+	}
+
+	/** Whether any collected reset in `snapshot` latched wall/monotonic divergence, so it needs a new read. */
+	private diverged(snapshot: UsageSnapshot, now: number): boolean {
+		return snapshot.windows.some((window) => this.resets.get(window)?.(now).unverified === true);
 	}
 
 	/** Observe cached reset budgets even when a confirmed mark takes precedence. */
@@ -479,7 +492,8 @@ export class UsageService {
 	 * Whether `model` is blocked on included quota, from cached data only. Blocks
 	 * when a matching window is exhausted in fresh data, or in stale data whose
 	 * known reset is still ahead (staleness cannot refill a window early). Stale
-	 * data with an unknown or past reset, missing data, and failed reads fail open.
+	 * data with an unknown or past reset, a reset whose anchor's clocks diverged (unverified until
+	 * a new read), missing data, and failed reads fail open.
 	 * An unlimited plan never blocks; a credit balance never bypasses a window.
 	 */
 	decisionFor(model: ModelRef, snapshot = this.peek(model.provider)): UsageDecision {
@@ -491,15 +505,23 @@ export class UsageService {
 		// Record forward steps for every reset before choosing the first blocker.
 		const projected = snapshot.windows.map((window) => {
 			const deadline = this.resets.get(window);
-			return { window, deadline, resetAt: deadline?.(now) ?? window.resetAt };
+			const observation = deadline?.(now);
+			return {
+				window,
+				deadline,
+				resetAt: observation?.at ?? window.resetAt,
+				unverified: observation?.unverified === true,
+			};
 		});
-		for (const { window, deadline, resetAt } of projected) {
+		for (const { window, deadline, resetAt, unverified } of projected) {
 			if (
 				!(window.usedPercent >= 100) ||
 				(window.scope !== "provider" && !window.families?.some((family) => modelMatchesFamily(model.id, family)))
 			)
 				continue;
 			if (resetAt === undefined ? snapshot.status !== "available" || freshUntil <= now : resetAt <= now) continue;
+			// A diverged anchor is unverified: fail open until a new read revalidates the reset.
+			if (unverified) continue;
 			const reset = resetAt === undefined ? "an unknown time" : new Date(resetAt).toISOString();
 			const decision: UsageDecision = {
 				block: true,
@@ -609,9 +631,11 @@ export class UsageService {
 		registration: CollectorRegistration,
 		now: number,
 		notBefore?: number,
+		revalidate = false,
 	): UsageRead {
 		const existing = this.inFlight.get(provider);
 		if (
+			!revalidate &&
 			existing &&
 			(notBefore === undefined ||
 				followsFailure(existing.startedAt, this.monotonicNow() - existing.startedMono, notBefore, now))

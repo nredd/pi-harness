@@ -30,6 +30,7 @@ it.each([
 		);
 	const usage = new UsageService({
 		now: () => now,
+		monotonicNow: () => now,
 		getAccessToken: async () => "synthetic",
 		fetch: () => new Promise<Response>((resolve) => pending.push(resolve)),
 	});

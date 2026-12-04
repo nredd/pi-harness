@@ -124,7 +124,7 @@ export type RouterUsage = Pick<
 	UsageService,
 	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
 > &
-	Partial<Pick<UsageService, "invalidate" | "configureCollectors">>;
+	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "needsRevalidation">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
 export interface SubscriptionRouterOptions {
@@ -585,13 +585,25 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		// `{ model: "provider/id", refresh?: boolean }` -> `Admission`. Before the first
 		// session_start there is no context to read usage through, so everything is admitted.
+		// A cached reset whose clocks diverged is revalidated by a read even without `refresh`.
 		handleRpc(pi, RPC_ADMIT, async (params): Promise<AdmitReply> => {
 			const ctx = registry;
 			const ref = typeof params.model === "string" ? params.model : "";
 			if (!ctx) return { ok: true };
-			if (params.refresh === true) {
-				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
-			}
+			const reads = admitProviders(ref, profileById, declarations).filter(
+				(provider) =>
+					params.refresh === true ||
+					usage.needsRevalidation?.(provider) === true ||
+					tracker.needsRevalidation(provider),
+			);
+			await Promise.all(
+				reads.map(async (provider) => {
+					const revalidate = tracker.needsRevalidation(provider);
+					const snapshot = await usage.get(ctx, provider, { revalidate });
+					if (revalidate && usage.peek(provider) === snapshot && usage.needsRevalidation?.(provider) === false)
+						tracker.revalidate(snapshot);
+				}),
+			);
 			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };

@@ -273,8 +273,20 @@ cached usage already shows its window exhausted, or when it has no credentials. 
 usage fails open, except stale data whose known reset is still ahead. Each fresh read anchors
 accepted reset timestamps to monotonic time. Cached reads (including after failed refreshes)
 and confirmed blocks advertise the remaining wait in the current wall clock without rewriting
-the provider timestamp. A wall-clock step forward can shorten that wait; stepping back cannot
-extend or revive it.
+the provider timestamp. A forward wall-clock step can shorten that wait while the elapsed-time
+difference remains within 200 ms plus 0.1% of elapsed time; stepping back cannot extend or revive it.
+
+Each reset observation returns its projection and verification together from one monotonic sample.
+An anchor whose wall and monotonic elapsed times diverge by more than 200 ms plus 0.1% of elapsed
+time (rate drift) latches unverified: a suspend the monotonic clock missed, or a wall step. An
+unverified reset is not evidence of refill. Cached eligibility ignores that reset and confirmation
+records nothing, but an existing confirmed block stays blocked until a new authoritative reading
+covers its window and scope. The router prefers an eligible alternative; otherwise it refuses dispatch
+and advertises a rolling five-minute retry, not a provider reset. A failed read cannot clear the block.
+`get` stops reusing the reading, while `peek` retains its independent freshness status so unrelated
+fresh no-reset windows still block. The `router:rpc:admit` RPC starts a new read for an unverified
+confirmed block, even without `refresh`, and rechecks the fresh window before deciding
+([#1447](https://github.com/nredd/pi-harness/issues/1447)).
 
 Limits:
 
@@ -286,9 +298,14 @@ Limits:
   a read from before the failure can be credited. A rollback within the slack can misorder likewise
   ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
-  freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
-  also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
-  are not verified suspend-inclusive on macOS ([#1447](https://github.com/nredd/pi-harness/issues/1447)).
+  freshness and no-reset backoff can outlast their nominal real-time durations. `performance.now()`
+  and `process.hrtime()` are not verified suspend-inclusive on macOS. Known resets detect this through
+  divergence (above); confirmed blocks stay closed pending RPC revalidation. The synchronous route
+  path cannot read the network and may remain blocked until RPC revalidation or an explicit router reset. A suspend shorter than the drift allowance (0.1% of
+  elapsed time) goes unnoticed and can block that long past real expiry. A wall rollback followed by
+  an equal unobserved suspend also cancels in the net comparison, making both clock readings identical
+  to a shorter ordinary interval. A 30-minute reset can therefore remain blocked after 35 real minutes;
+  no suspend-inclusive elapsed clock or resume event is verified here.
 - `subagents` parks live quota waits against elapsed time using the admission RPC's relative `waitMs`
   budget. On restart it revalidates each saved park with `refresh: true`, but an `ok` reply is not
   proof (inferred marks are memory-only and a failed provider read admits), so it keeps waiting for

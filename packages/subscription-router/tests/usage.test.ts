@@ -1052,7 +1052,7 @@ describe("Anthropic snapshots without a 5h window", () => {
 		expect(service.decisionFor(SONNET)).toEqual({ block: false });
 	});
 
-	it("keeps an Anthropic reset bounded on rollback using the default elapsed clock", async () => {
+	it("treats an Anthropic reset as unverified after rollback using the default elapsed clock", async () => {
 		let wall = T0;
 		let elapsed = 0;
 		const resetAt = T0 + 2 * MINUTE;
@@ -1069,11 +1069,13 @@ describe("Anthropic snapshots without a 5h window", () => {
 		try {
 			await usage.get(ctx, SONNET.provider);
 			expect(admit()).toEqual({ ok: false, resetAt, wait: true });
-			wall = T0 - 2 * MINUTE;
+			// Both clocks ticking together keep the verified block.
+			wall = T0 + MINUTE;
 			elapsed = MINUTE;
-			expect(admit()).toEqual({ ok: false, resetAt: T0 - MINUTE, wait: true });
-			elapsed = 2 * MINUTE;
+			expect(admit()).toEqual({ ok: false, resetAt, wait: true });
+			wall = T0 - MINUTE;
 			expect(admit()).toEqual({ ok: true, resolvedModel: ref });
+			expect(usage.needsRevalidation(SONNET.provider)).toBe(true);
 		} finally {
 			clock.mockRestore();
 		}

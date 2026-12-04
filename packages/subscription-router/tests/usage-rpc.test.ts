@@ -814,6 +814,85 @@ describe("router usage RPC", () => {
 		},
 	);
 
+	it("revalidates a diverged cached reset before admission without refresh", async () => {
+		// The RPC derives `waitMs` from the router's default wall clock.
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		let resetAt = T0 + 10 * MINUTE;
+		h.fetch.mockImplementation(
+			async () =>
+				new Response(JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(resetAt).toISOString() } })),
+		);
+		await h.usage.get({} as never, "anthropic");
+		h.fetch.mockClear();
+		const refused = { ok: false, resetAt, waitMs: 10 * MINUTE, wait: true };
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toEqual(refused);
+		// A verified anchor never costs a read.
+		expect(h.fetch).not.toHaveBeenCalled();
+		// Suspend: the wall clock moved five minutes the monotonic clock missed.
+		h.setWall(T0 + 5 * MINUTE);
+		vi.setSystemTime(T0 + 5 * MINUTE);
+		resetAt = T0 + 20 * MINUTE;
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toEqual({
+			ok: false,
+			resetAt,
+			waitMs: 15 * MINUTE,
+			wait: true,
+		});
+		expect(h.fetch).toHaveBeenCalledOnce();
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false, resetAt });
+		expect(h.fetch).toHaveBeenCalledOnce();
+	});
+
+	it("revalidates a diverged confirmed mark and keeps it on read failure", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		let fail = false;
+		let utilization = 100;
+		h.fetch.mockImplementation(async () =>
+			fail
+				? new Response(null, { status: 503 })
+				: new Response(
+						JSON.stringify({ five_hour: { utilization, resets_at: new Date(T0 + 10 * MINUTE).toISOString() } }),
+					),
+		);
+		const model = { provider: "anthropic", id: "sonnet" };
+		await h.usage.get({} as never, model.provider);
+		h.tracker.record(model, h.usage.decisionFor(model));
+		h.setWall(T0 + MINUTE);
+		vi.setSystemTime(T0 + MINUTE);
+		fail = true;
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		expect(h.tracker.blocking(model)).toBeDefined();
+		fail = false;
+		utilization = 0;
+		h.advance(2 * MINUTE);
+		vi.setSystemTime(T0 + 3 * MINUTE);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: true });
+		expect(h.tracker.blocking(model)).toBeUndefined();
+	});
+
+	it("retains a diverged mark when the new reading is not the routing cache", async () => {
+		vi.useFakeTimers({ now: T0 });
+		const h = await harness(true);
+		h.fetch.mockImplementation(
+			async () =>
+				new Response(
+					JSON.stringify({
+						five_hour: { utilization: 100, resets_at: new Date(T0 + 10 * MINUTE).toISOString() },
+					}),
+				),
+		);
+		const model = { provider: "anthropic", id: "sonnet" };
+		await h.usage.get({} as never, model.provider);
+		h.tracker.record(model, h.usage.decisionFor(model));
+		h.setWall(T0 + MINUTE);
+		vi.setSystemTime(T0 + MINUTE);
+		vi.spyOn(h.usage, "peek").mockReturnValue(undefined);
+		expect((await h.admit({ model: "anthropic/sonnet" })).data).toMatchObject({ ok: false });
+		expect(h.tracker.blocking(model)).toBeDefined();
+	});
+
 	it("runs the admission RPC only after session context exists", async () => {
 		const profile: Profile = {
 			id: "default",
