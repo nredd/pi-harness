@@ -11,7 +11,7 @@ import {
 import type { Profile } from "../../src/config.ts";
 import { ExhaustionTracker } from "../../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../src/index.ts";
-import { type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
+import { type FailureBoundary, type UsageGetOptions, UsageService, type UsageSnapshot } from "../../src/usage.ts";
 
 /** Fixed quota time; core retry timing is separately disabled with `baseDelayMs: 0`. */
 export class Clock extends FakeClock {
@@ -25,6 +25,8 @@ export class CachedUsage extends UsageService {
 	readonly snapshots = new Map<string, UsageSnapshot>();
 	readonly reads: { provider: string; options: UsageGetOptions }[] = [];
 	onRefresh?: (provider: string) => void | Promise<void>;
+	/** Every `get` is a new read begun after the caller captured its boundary. */
+	private readonly served = new WeakSet<UsageSnapshot>();
 
 	constructor(readonly clock: Clock) {
 		super({
@@ -71,7 +73,13 @@ export class CachedUsage extends UsageService {
 			retrievedAt: this.clock.now(),
 			expiresAt: this.clock.now(),
 		};
-		return { ...snapshot, retrievedAt: this.clock.now() };
+		const served = { ...snapshot, retrievedAt: this.clock.now() };
+		this.served.add(served);
+		return served;
+	}
+
+	override followsBoundary(snapshot: UsageSnapshot, _boundary: FailureBoundary): boolean {
+		return this.served.has(snapshot);
 	}
 }
 

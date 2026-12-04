@@ -240,6 +240,9 @@ interface FetchOutcome {
 	retryAfterMs?: number;
 }
 
+/** Opaque, process-local observation of a failure; wall steps cannot reorder reads against it. */
+export type FailureBoundary = object;
+
 /** Options for `UsageService.get`. */
 export interface UsageGetOptions {
 	/** User-initiated; limited to once per minute per provider. */
@@ -252,6 +255,11 @@ export interface UsageGetOptions {
 	 * the same failure still share one request.
 	 */
 	notBefore?: number;
+	/**
+	 * From `failureBoundary()` on this service. Replaces every `notBefore` wall comparison with initiation
+	 * order; an unknown boundary yields an `error` snapshot.
+	 */
+	boundary?: FailureBoundary;
 	/** Detaches only this caller; a shared in-flight read continues. */
 	signal?: AbortSignal;
 }
@@ -301,6 +309,8 @@ export class UsageService {
 	private readonly resets = new WeakMap<UsageWindow, ResetDeadline>();
 	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
 	private nextReadOrder = 0;
+	/** The last read initiated before each failure boundary was captured. */
+	private readonly boundaries = new WeakMap<FailureBoundary, number>();
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
@@ -316,6 +326,23 @@ export class UsageService {
 			getAccessToken: (ctx, provider) => ctx.modelRegistry.getApiKeyForProvider(provider),
 		},
 	) {}
+
+	/**
+	 * Capture when a failure becomes observable in this process. Capturing after the provider failed is
+	 * conservative: a read begun in between is not credited, which costs a read, never a false confirmation.
+	 */
+	failureBoundary(): FailureBoundary {
+		const boundary = {};
+		this.boundaries.set(boundary, this.nextReadOrder);
+		return boundary;
+	}
+
+	/** Whether this service initiated `snapshot`'s read strictly after `boundary`, regardless of wall time. */
+	followsBoundary(snapshot: UsageSnapshot, boundary: FailureBoundary): boolean {
+		const order = this.readOrder.get(snapshot);
+		const before = this.boundaries.get(boundary);
+		return order !== undefined && before !== undefined && order > before;
+	}
 
 	/**
 	 * Apply provider declarations before serving reads for this config. A configured alias is a
@@ -346,6 +373,8 @@ export class UsageService {
 	async get(ctx: RegistryContext, provider: string, options: UsageGetOptions = {}): Promise<UsageSnapshot> {
 		const now = this.transport.now();
 		if (options.signal?.aborted) return errorSnapshot(provider, "error", now, "Usage request was cancelled.");
+		if (options.boundary && !this.boundaries.has(options.boundary))
+			return errorSnapshot(provider, "error", now, "Unknown usage failure boundary.");
 		const collector = this.currentCollector(provider);
 		if (!collector) return unmeasured(provider, now, "No subscription usage collector exists for this provider.");
 		const generation = this.generations.get(provider) ?? 0;
@@ -353,9 +382,10 @@ export class UsageService {
 		const force = options.force === true;
 		if (!force && cached?.status === "available") {
 			const remaining = (cached[READING_FRESHNESS] as ResetDeadline)(now) - now;
-			const reusable =
-				options.notBefore === undefined ||
-				followsFailure(cached.retrievedAt, CACHE_TTL_MS - remaining, options.notBefore, now);
+			const reusable = options.boundary
+				? this.followsBoundary(cached, options.boundary)
+				: options.notBefore === undefined ||
+					followsFailure(cached.retrievedAt, CACHE_TTL_MS - remaining, options.notBefore, now);
 			if (reusable && remaining > (options.fresh ? CACHE_TTL_MS - FRESH_REUSE_WINDOW_MS : 0)) return cached;
 		}
 		const backoff = this.backoff.get(provider);
@@ -369,32 +399,42 @@ export class UsageService {
 			}
 			this.lastManualRefreshAt.set(provider, now);
 		}
-		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore);
+		const refresh = this.refresh(ctx, provider, collector, now, options.notBefore, options.boundary);
 		const failed = () => errorSnapshot(provider, "error", now, "Usage request failed.");
-		const snapshot = await waitForCaller(refresh.read, options.signal, failed, () => {
-			// The one outer deadline owns fallback selection. Inner waits must not
-			// race it with separate timers or extend it for each newer owner.
+		const eligibleOrder = (candidate: UsageSnapshot | undefined): number | undefined => {
+			if (candidate?.status !== "available") return undefined;
+			const order = this.readOrder.get(candidate);
+			if (order === undefined || order < refresh.order || !isFreshReading(candidate, this.transport.now()))
+				return undefined;
+			const eligible = options.boundary
+				? this.followsBoundary(candidate, options.boundary)
+				: options.notBefore === undefined || candidate.retrievedAt >= options.notBefore;
+			return eligible ? order : undefined;
+		};
+		const select = () => {
 			let fallback: UsageSnapshot | undefined;
+			let newestOrder = -Infinity;
 			const consider = (candidate: UsageSnapshot | undefined) => {
-				if (
-					candidate &&
-					isFreshReading(candidate, this.transport.now()) &&
-					candidate.retrievedAt >= Math.max(refresh.startedAt, options.notBefore ?? refresh.startedAt) &&
-					(this.readOrder.get(candidate) as number) >= refresh.order &&
-					(!fallback || (this.readOrder.get(candidate) as number) > (this.readOrder.get(fallback) as number))
-				)
+				const order = eligibleOrder(candidate);
+				if (candidate && order !== undefined && order > newestOrder) {
 					fallback = candidate;
+					newestOrder = order;
+				}
 			};
 			for (let entry: UsageRead | undefined = refresh; entry; entry = entry.newer) consider(entry.snapshot);
 			consider(this.cache.get(provider));
 			return fallback;
-		});
+		};
+		const snapshot = await waitForCaller(refresh.read, options.signal, failed, select);
 		if (!options.signal?.aborted && collector.signal.aborted) {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
 		if (generation !== (this.generations.get(provider) ?? 0) && !options.signal?.aborted) {
 			const current = this.peek(provider);
-			return current?.status === "available" && current.retrievedAt >= (options.notBefore ?? 0)
+			return current?.status === "available" &&
+				(options.boundary
+					? this.followsBoundary(current, options.boundary)
+					: current.retrievedAt >= (options.notBefore ?? 0))
 				? current
 				: errorSnapshot(
 						provider,
@@ -411,6 +451,16 @@ export class UsageService {
 				options.signal?.aborted ? "Usage request was cancelled." : "Usage request timed out.",
 			);
 		}
+		// The timestamp floor constrains substitution, not this caller's own unsuperseded read.
+		if (!refresh.newer && snapshot === refresh.snapshot) return this.observed(snapshot);
+		const selected = select();
+		if (selected) return this.observed(selected);
+		if (
+			snapshot.status === "available" &&
+			isFreshReading(snapshot, this.transport.now()) &&
+			eligibleOrder(snapshot) === undefined
+		)
+			return failed();
 		return this.observed(snapshot);
 	}
 
@@ -609,18 +659,29 @@ export class UsageService {
 		registration: CollectorRegistration,
 		now: number,
 		notBefore?: number,
+		boundary?: FailureBoundary,
 	): UsageRead {
+		// Sample injected clocks before inspecting or reserving read ownership.
+		const startedMono = this.monotonicNow();
 		const existing = this.inFlight.get(provider);
 		if (
 			existing &&
-			(notBefore === undefined ||
-				followsFailure(existing.startedAt, this.monotonicNow() - existing.startedMono, notBefore, now))
+			(boundary
+				? existing.order > (this.boundaries.get(boundary) as number)
+				: notBefore === undefined ||
+					followsFailure(existing.startedAt, startedMono - existing.startedMono, notBefore, now))
 		)
 			return existing;
 		const retired = () => errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		const order = ++this.nextReadOrder;
-		const startedMono = this.monotonicNow();
-		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
+		// Publish ownership before credential lookup or any other injected code can reenter.
+		let resolveFetch!: (outcome: FetchOutcome) => void;
+		let rejectFetch!: (error: unknown) => void;
+		const fetch = new Promise<FetchOutcome>((resolve, reject) => {
+			resolveFetch = resolve;
+			rejectFetch = reject;
+		});
+		const refresh = fetch
 			.then(async (outcome) => {
 				if (registration.signal.aborted) return retired();
 				this.evidence.set(outcome.snapshot, registration);
@@ -632,23 +693,8 @@ export class UsageService {
 					// Follow only later owners, never older reads: the dependency graph
 					// is acyclic. The caller's total wait is bounded across supersessions.
 					const newer = this.inFlight.get(provider);
-					const latest = newer ? await newer.read : this.cache.get(provider);
-					const freshEnough = (snapshot: UsageSnapshot | undefined): snapshot is UsageSnapshot =>
-						snapshot !== undefined &&
-						isFreshReading(snapshot, this.transport.now()) &&
-						(this.readOrder.get(snapshot) as number) >= order &&
-						snapshot.retrievedAt >= Math.max(now, notBefore ?? now);
-					if (freshEnough(latest)) return latest;
-					// This caller can use its exact live result, but must not overwrite
-					// the newer owner's cache or clear the newer failure's backoff.
-					if (freshEnough(outcome.snapshot)) return outcome.snapshot;
-					if (latest) return latest;
-					return errorSnapshot(
-						provider,
-						"error",
-						this.transport.now(),
-						"Usage request was superseded by a newer read.",
-					);
+					// Selection belongs to each caller; this shared promise only follows ownership.
+					return (newer ? await newer.read : this.cache.get(provider)) ?? outcome.snapshot;
 				}
 				if (outcome.snapshot.status === "available" && !isFreshReading(outcome.snapshot, this.transport.now())) {
 					// The fetch resolved after the reading's elapsed budget: keep the data, never as available.
@@ -683,6 +729,7 @@ export class UsageService {
 		const entry: UsageRead = { order, startedAt: now, startedMono, read: refresh };
 		if (existing) existing.newer = entry;
 		this.inFlight.set(provider, entry);
+		void this.fetchSnapshot(ctx, provider, registration, now).then(resolveFetch, rejectFetch);
 		return entry;
 	}
 

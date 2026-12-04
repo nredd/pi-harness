@@ -764,10 +764,12 @@ describe("router usage RPC", () => {
 				chain: [{ provider: "anthropic", id: "sonnet" }],
 			};
 			const h = await harness(false, [profile]);
-			h.fetch.mockResolvedValue(
-				new Response(
-					JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(EXHAUSTED_RESET).toISOString() } }),
-				),
+			// The warm read predates the failure, so confirmation needs its own read.
+			h.fetch.mockImplementation(
+				async () =>
+					new Response(
+						JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(EXHAUSTED_RESET).toISOString() } }),
+					),
 			);
 			const notify = vi.fn();
 			const ctx = {
@@ -806,11 +808,13 @@ describe("router usage RPC", () => {
 			);
 			expect(outcome).toBeUndefined();
 			if (cancelled) expect(notify).not.toHaveBeenCalled();
-			else
+			else {
+				expect(h.fetch).toHaveBeenCalledTimes(2);
 				expect(notify).toHaveBeenCalledWith(
 					expect.stringContaining("router/default: every model is unavailable"),
 					"error",
 				);
+			}
 		},
 	);
 

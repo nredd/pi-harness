@@ -279,12 +279,19 @@ extend or revive it.
 Limits:
 
 - A clock already skewed when the read starts can still misstate the initial wait.
-- Reads are ordered by initiation sequence, and a cached or in-flight read counts for a failure only if the
-  wall clock advanced at least as far as the monotonic clock since it began (200 ms slack). That catches a
-  net single-direction rollback (it costs an extra read, never a false confirmation). It cannot see opposing
-  wall steps around a failure (e.g. back 60 s, failure, forward 60 s): net advance then equals elapsed time, so
-  a read from before the failure can be credited. A rollback within the slack can misorder likewise
-  ([#1462](https://github.com/nredd/pi-harness/issues/1462) tracks the remainder).
+- Router confirmations capture a process-local failure boundary when the failure is observed. Cache reuse,
+  in-flight sharing, timeout fallback, post-invalidation substitution and final read acceptance then credit
+  only reads initiated after that boundary, regardless of wall-clock steps (rollback, or back and forward
+  around the failure). A read that started between the provider failure and its observation is not credited:
+  that costs an extra read, never a false confirmation. Repeated confirmations of the same message share
+  its boundary; shared read ownership remains ordered even when injected clocks or collectors reenter.
+  Injected usage services without boundary support cannot confirm a read. Configured failure
+  evidence remains available independently, including after a read error when fallback is enabled. Wall
+  timestamps remain for display and provenance.
+- Direct `UsageService.get` callers that pass only `notBefore` keep the wall check: a cached or in-flight read
+  counts only if the wall clock advanced at least as far as the monotonic clock since it began (200 ms slack).
+  That catches a net single-direction rollback but not opposing wall steps or a rollback within the slack.
+  Timeout and superseded-read fallback check each candidate against the caller's own explicit floor.
 - Elapsed time is measured by the process's monotonic clock. If it pauses during sleep, cached
   freshness and no-reset backoff can outlast their nominal real-time durations; known resets can
   also stay blocked past real expiry after a rollback. `performance.now()` and `process.hrtime()`
@@ -313,13 +320,15 @@ agrees across a wall-only step; only timestamp-only snapshots fall back to `wall
 (`scoreQuota`, `evaluatePolicy`, `remainingMetric`) take the caller's captured observation (`fresh`) and
 never read a clock for it. Failed refreshes still make cached usage stale.
 
-The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data read after the failure: a cached or in-flight read from before the
-error's timestamp doesn't count, while simultaneous failures still share one request. A failed or
-backed-off read confirms nothing. If a later failure supersedes an in-flight read, earlier callers
-follow the newer read (or its fresh cached result), rather than treating supersession as failure.
-If that newer read is unavailable, an earlier caller may use its own successful snapshot started at
-or after its `notBefore` boundary. This fallback never writes shared cache or backoff state: the
-newer failure's backoff remains in force. A newer successful snapshot remains authoritative.
+The `read` adapter ([confirming evidence](#confirming-evidence)) needs live data initiated after the
+observed failure boundary. Repeated confirmations of the same failure message share a boundary and
+can share one request; distinct failures have distinct boundaries. Direct timestamp-only callers
+instead use their own `notBefore` floor for reuse and substitution. A fresh unsuperseded read they
+started themselves does not need to satisfy that floor. A failed or backed-off read confirms nothing
+unless configured fallback continues the evidence chain. When a newer read supersedes an in-flight
+read, each caller selects its newest eligible successful snapshot, including an earlier success if
+the successor is unavailable or ineligible. Fallback never writes shared cache or backoff state: the
+newer failure's backoff remains in force.
 At the caller's 20-second deadline, a still-pending newer read cannot hide already completed live
 evidence: the caller uses the newest qualifying success in its supersession chain (or cache).
 Cancellation never uses this fallback, and neither deadline fallback nor supersession extends the wait.
