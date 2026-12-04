@@ -6,6 +6,8 @@
 - No default binary, home, credentials or package set. Inputs are `PI_BIN` and `--stack <file>`; the release fetcher accepts `--tag` or an initialized `--gitlink`. Nothing discovers the owner's Pi, dotfiles, tap or Brewfile
 - Do not run real Pi processes on the owner's swap-bound Mac. `make check-integration` runs formatter, linter, ty and infrastructure units only; CI owns scenarios. The live-session drivers (`tmux`, `rpc`, `headless`, `interactive`, `probe`, `fleet_load`) run against `tests/stub_pi.py`, a stdlib stand-in for the JSON, RPC and TUI surfaces, each pane on a private tmux server the test starts and proves gone (#383). So the gate needs `tmux`, never Pi. No test signals a real process: sessions end on EOF or their own exit, kill paths use recording fakes and deadlines a fake clock
 
+The real-process `tests/test_dev_bundle_process.py` fixture runs `pi-dev-bundle` and `pi-stack-install --packages-only --dev-bundle ... --plan` in a throwaway HOME, with one synthetic owned package and four synthetic core packages. It runs real npm pack and tar validation, serving a synthetic model-data tarball from a fixture-owned loopback registry without external network access. It does not build the real Gitlinked core or activate an installation. Run it independently with `uv run --locked pytest tests/test_dev_bundle_process.py`. `make check-integration` collects it in both Python test passes, in the Ubuntu owned Python shard on PRs and the macOS owned Python shard on main when those gates run. Full real-core coverage remains outside this fixture.
+
 Inputs and installation:
 
 ```sh
