@@ -18,8 +18,6 @@ from textwrap import dedent
 import pytest
 
 from harness.runtime_hooks import runtime_hooks
-from harness.startup import Sample
-from scenarios import test_startup as readiness_scenario
 
 ROOT = Path(__file__).resolve().parents[3]
 ENGINES = ["node", "bun", "compiled-bun"]
@@ -160,76 +158,6 @@ def test_bun_drops_a_quoted_preload_silently(compiled_entrypoint: Path, tmp_path
     preload.write_text(PRELOAD)
     env = {"HOME": str(tmp_path), "BUN_OPTIONS": f'--preload "{preload}"'}
     assert report("compiled-bun", compiled_entrypoint, tmp_path, env) == {"preload": None, "gc": "undefined"}
-
-
-@pytest.mark.parametrize("engine", ["node", "compiled-bun"])
-def test_readiness_guard_acknowledges_on_each_runtime(
-    engine: str, compiled_entrypoint: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Run the exact readiness guard on Node and an actual compiled Bun fixture.
-
-    Parameters:
-        engine (str): native runtime receiving the guard.
-        compiled_entrypoint (Path): small compiled report fixture.
-        tmp_path (Path): synthetic readiness HOME.
-        monkeypatch (pytest.MonkeyPatch): substitutes only the sampler's CLI process.
-    """
-    entry = tmp_path / "entry.mjs"
-    entry.write_text(ENTRYPOINT)
-    node = shutil.which("node")
-    assert node is not None
-    command = [node, str(entry)] if engine == "node" else [str(compiled_entrypoint)]
-
-    def run_guard(argv: list[str], *, env: dict[str, str], frame_pattern: str) -> Sample:
-        """Execute the real preload before the small report entrypoint.
-
-        Parameters:
-            argv (list[str]): unused native Pi command, replaced only in this unit seam.
-            env (dict[str, str]): scenario-generated environment, including both hooks.
-            frame_pattern (str): sampler's footer pattern.
-
-        Returns:
-            Sample: synthetic timing values, never a latency measurement.
-        """
-        subprocess.run(command, env=env, check=True, capture_output=True, timeout=10)
-        return Sample(0.1, 0.2, 0.3, {})
-
-    monkeypatch.setattr(readiness_scenario, "pi_command", lambda: ["fixture"])
-    monkeypatch.setattr(readiness_scenario, "sample", run_guard)
-    readiness_scenario.test_startup_readiness_native_dispatch_without_network(tmp_path)
-
-
-@pytest.mark.parametrize("ack", [None, "wrong-nonce"])
-def test_readiness_guard_cannot_pass_without_loaded_ack(
-    ack: str | None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Absent/wrong guard admission fails even when no network log exists.
-
-    Parameters:
-        ack (str | None): absent or malformed guard acknowledgement.
-        tmp_path (Path): synthetic HOME and marker directory.
-        monkeypatch (pytest.MonkeyPatch): replaces dispatch without running a preload.
-    """
-
-    def unguarded_sample(argv: list[str], *, env: dict[str, str], frame_pattern: str) -> Sample:
-        """Simulate successful readiness with an unadmitted network guard.
-
-        Parameters:
-            argv (list[str]): unused process command.
-            env (dict[str, str]): scenario marker paths.
-            frame_pattern (str): unused footer regex.
-
-        Returns:
-            Sample: synthetic successful dispatch.
-        """
-        if ack is not None:
-            Path(env["GUARD_LOADED"]).write_text(ack)
-        return Sample(0.1, 0.2, 0.3, {})
-
-    monkeypatch.setattr(readiness_scenario, "pi_command", lambda: ["fixture"])
-    monkeypatch.setattr(readiness_scenario, "sample", unguarded_sample)
-    with pytest.raises(AssertionError, match="Network guard preload"):
-        readiness_scenario.test_startup_readiness_native_dispatch_without_network(tmp_path)
 
 
 @pytest.mark.parametrize("engine", ["node", "compiled-bun"])

@@ -56,7 +56,7 @@ put the why in the commit.
 ## Development
 
 Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13.15`
-(`.python-version`) under `uv`, Bun `1.4.4` (`.bun-version`), Git, `tmux`, macOS or Linux.
+(`.python-version`) under `uv`, Bun `1.4.4` (`.bun-version`), Git, macOS or Linux.
 
 ```sh
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)

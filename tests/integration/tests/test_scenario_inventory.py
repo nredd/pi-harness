@@ -33,7 +33,7 @@ def test_manifest_references_existing_tests() -> None:
 
 def test_every_scenario_is_selected_or_has_a_documented_exclusion() -> None:
     """Match the CI file glob, stack markers and exhaustive reasoned README exclusions."""
-    selected = {*ROOT.glob("scenarios/test_*.py"), ROOT / "scenarios/tui/test_footer_resize.py"}
+    selected = {*ROOT.glob("scenarios/test_*.py")}
     for path in selected:
         tree = ast.parse(path.read_text())
         assert any(

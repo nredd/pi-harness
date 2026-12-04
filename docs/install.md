@@ -180,7 +180,7 @@ public artifact under unchanged signer/ref policy ([receipt](https://github.com/
 It does not inherit other Windows profile/cache state, tool configuration, debug hooks or tokens.
 This does not change installer platform admission: Windows installation remains unsupported.
 
-`promotion.py.run_command`/`descends_from` are separate promotion CLI Git/build infrastructure, not installer children. The installer reaches promotion's read-only snapshot/core validation (`verify_core_assets`), whose downloads and provenance use the shared release helpers, not `run_command`. Other harness spawns in `sandbox.py` (`Sandbox.env`), `publish_gate`, `power`, `stats`, `rpc`, `git_fixture`, `tmux` and `headless` are test/benchmark/promotion infrastructure. They retain their separate environment policies and are NOT covered by the installer-child claim. `uvx`/Git that fetch the installer run before the installer starts and are outside its subprocess boundary too.
+`promotion.py.run_command`/`descends_from` are separate promotion CLI Git/build infrastructure, not installer children. The installer reaches promotion's read-only snapshot/core validation (`verify_core_assets`), whose downloads and provenance use the shared release helpers, not `run_command`. Other harness spawns in `sandbox.py` (`Sandbox.env`), `publish_gate`, `power`, `stats`, `rpc`, `git_fixture` and `headless` are test/benchmark/promotion infrastructure. They retain their separate environment policies and are NOT covered by the installer-child claim. `uvx`/Git that fetch the installer run before the installer starts and are outside its subprocess boundary too.
 
 ## Network trust
 

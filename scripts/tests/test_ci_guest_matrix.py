@@ -1716,7 +1716,7 @@ def test_all_original_cases_and_new_applicable_gates_share_the_boundary() -> Non
     # The candidate `--bun-auth-adapter` lane is gone (#14): auth cases run inside standalone D/E.
     assert not any("--bun-auth-adapter" in step["run"] for step in stack["steps"] if "run" in step)
     for step in runs:
-        assert "pytest scenarios/test_*.py scenarios/tui/test_footer_resize.py" in step["run"]
+        assert "pytest scenarios/test_*.py" in step["run"]
         assert "-m stack -n 2 --dist loadfile" in step["run"]
         assert "matrix.os" not in step["if"]  # No WSL-only elision.
     assert '--stack "../../release/stacks/${{ matrix.stack }}.json"' in runs[0]["run"]

@@ -19,8 +19,8 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from harness import rpc
-from tests.stub_pi import EARLY_EXIT, FLOOD_BYTES, stub_pi_command
-from tests.stub_pi_session import stub_sandbox
+from harness.sandbox import build_sandbox
+from tests.stub_pi import EARLY_EXIT, FLOOD_BYTES, USAGE_EXIT, stub_pi_command
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -45,7 +45,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         Sandbox: fresh home.
     """
     monkeypatch.setattr(rpc, "pi_command", stub_pi_command)
-    return stub_sandbox(tmp_path)
+    return build_sandbox(tmp_path / "box")
 
 
 def finish_on_eof(client: rpc.Rpc) -> int:
@@ -237,3 +237,16 @@ def test_rpc_process_output_cap_kills_through_the_driver(
             # The over-cap chunk is dropped, never appended.
             assert "x" * rpc.MAX_OUTPUT not in "".join(session.stderr)
     assert session.process.returncode == 0
+
+
+def test_stub_refuses_an_unsupported_mode() -> None:
+    """The stub speaks only JSON and RPC; anything else fails loudly instead of hanging on a tty."""
+    result = subprocess.run(
+        [*stub_pi_command(), "--mode", "text"],
+        capture_output=True,
+        text=True,
+        timeout=EXIT_WAIT_S,
+        check=False,
+    )
+    assert result.returncode == USAGE_EXIT
+    assert "supports only" in result.stderr

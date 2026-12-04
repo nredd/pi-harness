@@ -3,7 +3,7 @@
 PYTEST := uv run --locked pytest
 STACK_ARGS = --stack "$(STACK)"
 RUNTIME ?= node
-STACK_FILES = scenarios/test_*.py scenarios/tui/test_footer_resize.py
+STACK_FILES = scenarios/test_*.py
 
 help:  ## List targets
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -20,7 +20,7 @@ lint:  ## Lint with ruff
 type:  ## Type check with ty
 	uv run --locked ty check
 
-test:  ## Infrastructure units only, no Pi or tmux
+test:  ## Infrastructure units only, no Pi
 	$(PYTEST) tests -v
 	$(MAKE) -C ../.. check-probes
 

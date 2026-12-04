@@ -10,7 +10,6 @@ import json
 import re
 import shutil
 import subprocess
-import time
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -22,47 +21,18 @@ from harness.paths import FAUX_EXTENSION, REPO_ROOT, pi_command
 from harness.rpc import RpcProcess
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
-
     from harness.sandbox import Sandbox
-    from harness.tmux import TmuxPane
 
 pytestmark = pytest.mark.stack
 SCRIPT: dict[str, Any] = {"providers": {"faux": {"models": ["main"], "steps": [{"text": "STACK-OK"}]}}}
 
 
-def wait_dead(pane: TmuxPane) -> int:
-    """Require a real TUI process to exit and expose its exit status.
-
-    Parameters:
-        pane (TmuxPane): private tmux pane.
-
-    Returns:
-        int: child's status.
-
-    Raises:
-        AssertionError: the process does not exit and record status before the deadline.
-    """
-    deadline = time.monotonic() + 30
-    assert pane.exit_status_path is not None
-    while time.monotonic() < deadline:
-        if pane.exit_status_path.is_file() and not pane.is_alive():
-            return int(pane.exit_status_path.read_text().strip())
-        time.sleep(0.05)
-    try:
-        capture = pane.capture()
-    except (RuntimeError, OSError, UnicodeError):
-        capture = "Pane capture unavailable"
-    raise AssertionError(f"TUI never reported its exit status: {capture}")
-
-
-@pytest.mark.parametrize("mode", ["text", "json", "rpc", "tui"])
-def test_extensions_load_without_warnings(sandbox: Sandbox, tui: Callable[..., TmuxPane], mode: str) -> None:
+@pytest.mark.parametrize("mode", ["text", "json", "rpc"])
+def test_extensions_load_without_warnings(sandbox: Sandbox, mode: str) -> None:
     """Actual package discovery is quiet in every CLI mode, with no GUI-helper side effects.
 
     Parameters:
         sandbox (Sandbox): private installed stack.
-        tui (Callable[..., TmuxPane]): private terminal launcher.
         mode (str): real CLI output mode.
     """
     if mode == "json":
@@ -86,7 +56,7 @@ def test_extensions_load_without_warnings(sandbox: Sandbox, tui: Callable[..., T
         assert done.returncode == 0, done.stderr
         assert done.stdout.strip() == "STACK-OK"
         assert not done.stderr.strip(), done.stderr
-    elif mode == "rpc":
+    else:
         with RpcProcess(sandbox, SCRIPT) as rpc:
             rpc.send({"id": "state", "type": "get_state"})
             state = rpc.receive(lambda event: event.get("id") == "state")
@@ -94,11 +64,6 @@ def test_extensions_load_without_warnings(sandbox: Sandbox, tui: Callable[..., T
             rpc.prompt()
         assert rpc.process.returncode == 0
         assert not "".join(rpc.stderr).strip()
-    else:
-        pane = tui(SCRIPT, extra_args=["--no-approve"])
-        pane.send_keys("C-d")
-        assert wait_dead(pane) == 0
-        assert not (sandbox.root / "pi0.stderr").read_text().strip()
     assert not list((sandbox.home / "Applications").glob("*.app"))
 
 

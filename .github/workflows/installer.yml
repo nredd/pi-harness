@@ -21,7 +21,6 @@ name: Installer
       - tests/integration/conftest.py
       - tests/integration/harness/__init__.py
       - release/pi_release/install.py
-      - tests/integration/harness/interactive.py
       - tests/integration/harness/isolation.py
       - tests/integration/harness/paths.py
       - tests/integration/harness/power.py
@@ -30,7 +29,6 @@ name: Installer
       - release/pi_release/release.py
       - tests/integration/harness/sandbox.py
       - release/pi_release/stack.py
-      - tests/integration/harness/tmux.py
       - tests/integration/pyproject.toml
       - tests/integration/scenarios/installer/**
       - tests/integration/uv.lock
@@ -55,7 +53,6 @@ name: Installer
       - tests/integration/conftest.py
       - tests/integration/harness/__init__.py
       - release/pi_release/install.py
-      - tests/integration/harness/interactive.py
       - tests/integration/harness/isolation.py
       - tests/integration/harness/paths.py
       - tests/integration/harness/power.py
@@ -64,7 +61,6 @@ name: Installer
       - release/pi_release/release.py
       - tests/integration/harness/sandbox.py
       - release/pi_release/stack.py
-      - tests/integration/harness/tmux.py
       - tests/integration/pyproject.toml
       - tests/integration/scenarios/installer/**
       - tests/integration/uv.lock

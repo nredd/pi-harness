@@ -222,41 +222,6 @@ def launch_bun(tmp_path: Path, *args: str) -> list[str]:
     return json.loads(receipt.read_text())
 
 
-def assert_bounded_apt(script: str) -> None:
-    """Assert every apt-get call fails fast on a stalled mirror or held dpkg lock.
-
-    Parameters:
-        script (str): Shell text of a CI step.
-    Returns:
-        None: Every apt-get call is bounded.
-    Raises:
-        AssertionError: An apt-get call lacks the retry, timeout or lock options.
-    """
-    calls = [line for line in script.splitlines() if "apt-get" in line]
-    assert calls
-    for call in calls:
-        for option in ("Acquire::Retries=3", "Acquire::http::Timeout=30", "DPkg::Lock::Timeout=120"):
-            assert f"-o {option}" in call
-
-
-def test_tmux_apt_steps_skip_present_tools_and_are_bounded() -> None:
-    """Assert tmux apt steps skip when installed and carry bounds (#655).
-
-    Parameters:
-        None.
-    Returns:
-        None: Each apt step skips present tools and is bounded.
-    Raises:
-        AssertionError: An apt step can stall for the whole job budget.
-    """
-    ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    for name in ("owned-shards-ubuntu", "stack"):
-        step = step_named(ci["jobs"][name]["steps"], "Install tmux (Linux)")
-        assert step["timeout-minutes"] == 5
-        assert "command -v tmux" in step["run"]
-        assert_bounded_apt(step["run"])
-
-
 def test_bun_launcher_owns_istanbul_reporters_and_directory(tmp_path: Path) -> None:
     """Bind the Bun signal's provider, both reporters and output directory to the launcher.
 
