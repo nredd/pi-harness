@@ -134,6 +134,9 @@ no virtual models. An invalid file is rejected whole and reported on session sta
 }
 ```
 
+Before configuring a chain, review the [provider expectations](#chain-entry-provider-expectations)
+for API-key-backed and consumer-subscription-backed entries.
+
 The shipped [cheap profile](examples/subscription-router.json) is opt-in: merge its `profiles.cheap` into this file to register `router/cheap`. It uses `strategy: "ordered"`, Haiku 5.5 then GPT 6 Luna, and `exhaustionPolicy: "wait"`. This keeps dispatch inside the inexpensive model class and prefers the first healthy entry, rather than letting headroom reorder the chain. It never borrows `default`, `deep` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Models and pricing are explicit configuration, not a live price catalog. Nothing is installed or registered just by importing the router.
 
 The shipped [frontier profile](examples/subscription-router.json) is opt-in the same way: merge `profiles.frontier` to register `router/frontier` for the hardest design and architecture work, which skills and agents reach as `@frontier`, never by model id. It uses `strategy: "balanced"`, Fable 5.1 and GPT 6 Astra, `exhaustionPolicy: "wait"`, no `maxWaitMinutes` and no `thinking` pin. The two are peers, so headroom picks rather than chain order. It never borrows `deep`, `default` or `review`; if both are exhausted admission parks or fails under the ordinary policy. Fable is not free headroom: it spends the provider-wide Anthropic `five_hour` / `seven_day` windows that `default` and `deep` share, and is also capped by its own Fable-scoped weekly window (`seven_day_fable`, below).
@@ -1041,6 +1044,38 @@ Legacy `balanced` keeps its fixed 20% margin. Versioned policies support the exp
 `switchMargin` described [here](#routing-policies-v1); cross-process anti-herding remains unimplemented.
 Neither changing the margin nor random tie-breaking alone establishes a global capacity guarantee
 with delayed account-wide telemetry.
+
+## Chain entry provider expectations
+
+A `model` entry identifies a route, not its billing agreement or permission to automate.
+Before routing workers, reviewers or critics through an entry, check the provider's current
+terms for the specific product, credentials, client and use. Several profiles and processes
+can consume the same allowance. The router does not reserve capacity or enforce a provider's
+concurrency allowance; a usage window or a rate limit is not a concurrency grant.
+
+- **API-key-backed, metered use:** OpenAI bills its API separately from ChatGPT subscriptions;
+  API rate limits vary by organization, project and model and can be shared across models
+  ([billing](https://help.openai.com/en/articles/9039756-billing-settings-in-chatgpt-vs-platform),
+  [rate limits](https://platform.openai.com/docs/guides/rate-limits)). Anthropic's API has
+  organization spend and rate limits, with optional workspace limits; short bursts can hit
+  limits even below a per-minute rate ([rate limits](https://docs.anthropic.com/en/api/rate-limits)).
+  Check the applicable agreement and actual limits rather than treating either API's rate
+  figures as a permitted number of parallel workers.
+- **Consumer-subscription-backed use:** A subscription is not an API billing arrangement or
+  blanket permission for third-party automation. Anthropic's
+  [consumer terms](https://www.anthropic.com/legal/consumer-terms) prohibit automated access
+  except via an API key or where explicitly permitted; its
+  [Claude Code guidance](https://support.claude.com/en/articles/11145838-use-claude-code-with-your-pro-max-or-ultra-plan)
+  describes supported use and shared plan limits. OpenAI documents
+  [Codex with ChatGPT plans](https://help.openai.com/en/articles/11369540-using-codex-with-your-chatgpt-plan),
+  with plan-dependent limits; its [consumer terms](https://openai.com/policies/terms-of-use/)
+  prohibit automatically extracting data or output and circumventing restrictions. A provider's
+  support for its own client does not establish permission for a different integration. Verify
+  explicit authorization for the intended client and automation before using it.
+
+These links describe provider policies, not router enforcement or a promise of available
+concurrency. Terms and limits change; check the applicable regional and product terms. Per-profile
+subscription opt-in and reporting are not implemented by this documentation (see [#1639](https://github.com/nredd/pi-harness/issues/1639)).
 
 ## Changelog fragments
 
