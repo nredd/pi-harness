@@ -32,16 +32,16 @@ The integration core Gitlink's exact-tag lookup uses a minimal explicit Git envi
 
 ## Changelog fragments
 
-`packages/{subagents,session-kit,dev-tools,todo,plan-mode,resource-sampler,preset,subscription-router}`
+`packages/{subagents,session-kit,dev-tools,todo,plan-mode,resource-sampler,preset,subscription-router,computer-use}`
 use fragments; the [subagents README](../packages/subagents/README.md#changelog-fragments) defines the
-unchanged closed filename and one-bullet grammar. `computer-use` is not enrolled yet (several open
-PRs edit its Unreleased block). For enrolled packages, add a fragment for new changes rather than
+unchanged closed filename and one-bullet grammar. `computer-use` had no pending Unreleased entries at
+enrollment. For enrolled packages, add a fragment for new changes rather than
 editing the shared Unreleased block. Legacy bullets that carry no matching issue link stay in the
 Unreleased block (`preset` has seven, `subscription-router` all of its bullets), so only edits to
 those bullets can still conflict. `make check-changelog-fragments` is read-only and part of
 `make check-scripts`.
 `make fold-changelog` is an explicit source-maintenance command, never an automatic release step.
-Every enrolled package other than `subagents` ships `CHANGELOG.md` and none packs `changes/`.
+`session-kit`, `todo`, `preset` and `subscription-router` ship `CHANGELOG.md`; none packs `changes/`.
 A release cut from `main` without folding ships a changelog missing its pending fragments. Run `make fold-changelog` during release prep and commit the result
 before tagging. The release preparation for #1557 folds the pending fragments into versioned changelogs.
 

@@ -27,6 +27,7 @@ PACKAGES = (
     "packages/resource-sampler",
     "packages/preset",
     "packages/subscription-router",
+    "packages/computer-use",
 )
 CATEGORIES = ("added", "changed", "fixed", "refactored", "removed", "deprecated", "security")
 FRAGMENT_NAME = re.compile(r"([1-9][0-9]*)\.(added|changed|fixed|refactored|removed|deprecated|security)\.md")

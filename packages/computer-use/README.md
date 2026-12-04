@@ -349,6 +349,14 @@ The published tarball still includes macOS helpers, built rather than committed.
 Upstream sync retirement belongs to #895, independently of this layout change. Historical upstream
 prose below is retained verbatim, not a claim that the retired website or sync commands remain supported.
 
+## Changelog fragments
+
+Add new changes as `changes/<issue>.<category>.md` fragments rather than editing `[Unreleased]`.
+The [fragment format](https://github.com/nredd/pi-harness/blob/main/packages/subagents/README.md#changelog-fragments)
+and [folding procedure](https://github.com/nredd/pi-harness/blob/main/docs/releases.md#changelog-fragments)
+are shared across packages.
+`[Unreleased]` was empty when this package was enrolled.
+
 ## Checks and release
 
 `npm run check` runs the deterministic package checks, including the same JS/TS runtime suite on Node
