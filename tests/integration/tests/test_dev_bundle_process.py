@@ -28,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[3]
 
 HOST_PLATFORM = (platform.system(), platform.machine())
 HOST_IS_WSL = HOST_PLATFORM[0] == "Linux" and is_wsl()
+# On CI a missing prerequisite must fail, never silently skip.
+IN_CI = bool(os.environ.get("CI"))
+VERSION = "1.3.0"
+MODEL_PACKAGE = "@earendil-works/pi-ai"
 PACKAGES = (
     ("coding-agent", "pi-coding-agent"),
     ("tui", "pi-tui"),
@@ -80,7 +84,7 @@ def isolated_env(tmp_path: Path) -> dict[str, str]:
     """
     home = tmp_path / "home"
     home.mkdir()
-    # NOTE: the fixture deliberately builds its own PATH (interpreter bin first, then the inherited PATH).
+    # NOTE(redd): the fixture deliberately builds its own PATH (interpreter bin, then inherited PATH).
     return {
         "PATH": str(Path(sys.executable).parent) + os.pathsep + os.environ["PATH"],
         "HOME": str(home),
@@ -112,12 +116,12 @@ def write_core(core: Path, env: dict[str, str]) -> None:
     run(core, env, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
     for directory, name in PACKAGES:
         package_dir = core / "packages" / directory
-        manifest: dict[str, object] = {"name": f"@earendil-works/{name}", "version": "1.3.0"}
+        manifest: dict[str, object] = {"name": f"@earendil-works/{name}", "version": VERSION}
         if directory == "coding-agent":
             manifest["bin"] = {"pi": "dist/bundle/cli.js"}
             cli = package_dir / "dist/bundle/cli.js"
             cli.parent.mkdir(parents=True)
-            cli.write_text("#!/usr/bin/env node\nconsole.log('1.3.0');\n")
+            cli.write_text(f"#!/usr/bin/env node\nconsole.log('{VERSION}');\n")
         write_package_json(package_dir / "package.json", manifest)
     run(core, env, "git", "add", ".")
     run(core, env, "git", "commit", "-qm", "Fixture core")
@@ -195,15 +199,15 @@ class Registry(BaseHTTPRequestHandler):
         Returns:
             None: the response is written to the socket, unknown paths get a 404.
         """
-        if self.path.startswith("/@earendil-works%2fpi-ai"):
+        if self.path.startswith("/" + MODEL_PACKAGE.replace("/", "%2f")):
             port = cast("ThreadingHTTPServer", self.server).server_port
             body = json.dumps(
                 {
-                    "name": "@earendil-works/pi-ai",
+                    "name": MODEL_PACKAGE,
                     "versions": {
-                        "1.3.0": {
-                            "name": "@earendil-works/pi-ai",
-                            "version": "1.3.0",
+                        VERSION: {
+                            "name": MODEL_PACKAGE,
+                            "version": VERSION,
                             "dist": {
                                 "tarball": f"http://127.0.0.1:{port}/model.tgz",
                                 "integrity": self.integrity,
@@ -231,17 +235,21 @@ class Registry(BaseHTTPRequestHandler):
         """
 
 
-@pytest.mark.skipif(shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
-@pytest.mark.skipif(HOST_IS_WSL, reason="installer plan refuses WSL")
+@pytest.mark.skipif(not IN_CI and shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
+@pytest.mark.skipif(not IN_CI and HOST_IS_WSL, reason="installer plan refuses WSL")
 @pytest.mark.skipif(
-    HOST_PLATFORM not in SUPPORTED_PLATFORMS,
+    not IN_CI and HOST_PLATFORM not in SUPPORTED_PLATFORMS,
     reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
 )
 def test_real_dev_bundle_installer_plan(tmp_path: Path) -> None:
-    """Pack a synthetic checkout with a nested-git Gitlink core and plan its one owned package."""
+    """Pack a synthetic checkout with a nested-git Gitlink core and plan its one owned package.
+
+    Parameters:
+        tmp_path (Path): test-owned directory for the checkout, model package and bundle.
+    """
     checkout, env = fixture_checkout(tmp_path)
     model = tmp_path / "model"
-    write_package_json(model / "package.json", {"name": "@earendil-works/pi-ai", "version": "1.3.0"})
+    write_package_json(model / "package.json", {"name": MODEL_PACKAGE, "version": VERSION})
     data_dir = model / "dist/providers/data"
     data_dir.mkdir(parents=True)
     (data_dir / "models.json").write_text("{}\n")
