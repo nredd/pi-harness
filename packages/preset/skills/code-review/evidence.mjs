@@ -134,6 +134,7 @@ function contextDiff(repo, base, head, lines, path) {
 		"--binary",
 		"--find-renames",
 		`-U${lines}`,
+		"--inter-hunk-context=0",
 		base,
 		head,
 		"--",
@@ -161,7 +162,7 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 				"--full-index",
 				"--binary",
 				"--find-renames",
-				...(version === 4 ? ["--unified=3"] : []),
+				...(version === 4 ? ["--unified=3", "--inter-hunk-context=0"] : []),
 				mergeBase,
 				head,
 				"--",
@@ -216,7 +217,19 @@ function inventoryArtifact(repo, mergeBase, head) {
 			}
 		}
 		const patch = text(
-			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", "--unified=3", mergeBase, head, "--", path),
+			git(
+				repo,
+				"diff",
+				...diffFlags,
+				"--no-color",
+				"--no-renames",
+				"--unified=3",
+				"--inter-hunk-context=0",
+				mergeBase,
+				head,
+				"--",
+				path,
+			),
 		);
 		return { path, before, after, hunks: (patch.match(/^@@ /gm) ?? []).length };
 	});

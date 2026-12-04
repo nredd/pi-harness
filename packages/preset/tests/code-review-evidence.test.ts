@@ -448,17 +448,21 @@ for (const mutation of [
 
 test("v4 pins normal diff context despite Git configuration", () => {
 	const { repo, git, run, anchor } = fixture();
-	const lines = Array.from({ length: 30 }, (_, i) => `line ${i}\n`);
+	const lines = Array.from({ length: 150 }, (_, i) => `line ${i}\n`);
 	const base = commitFile(repo, git, "text", lines.join(""), "base");
 	lines[15] = "changed\n";
+	lines[120] = "also changed\n";
 	commitFile(repo, git, "text", lines.join(""), "change");
 	git("config", "diff.context", "100");
+	git("config", "diff.interHunkContext", "200");
 	const prepared = run("prepare", "--version", "4", repo, base, anchor);
 	assert.equal(prepared.status, 0, prepared.stderr);
 	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
 	const diff = readArtifact(receipt, "diff").contents;
 	assert.match(diff, /@@ -13,7 \+13,7 @@/);
+	assert.equal((diff.match(/^@@ /gm) ?? []).length, 2);
 	git("config", "diff.context", "0");
+	git("config", "diff.interHunkContext", "0");
 	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
 });
 
