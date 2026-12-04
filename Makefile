@@ -83,7 +83,7 @@ report-script-coverage:
 check-coverage:  ## Account for existing reports without running any tests; compare budgets to BASE, else HEAD's merge base with origin/main; COVERAGE_OS=darwin|linux names the reports' OS, COVERAGE_HOST the CI host class, COVERAGE_SKIPPED_GATES the gates the CI plan skipped
 	uv run --locked --project tests/integration python scripts/coverage_accounting.py $(if $(filter undefined,$(origin BASE)),--compare-ref origin/main,--base "$(BASE)")$(if $(COVERAGE_OS), --os "$(COVERAGE_OS)")$(if $(COVERAGE_HOST), --host "$(COVERAGE_HOST)")$(if $(COVERAGE_SKIPPED_GATES), --skipped-gates "$(COVERAGE_SKIPPED_GATES)")
 
-check-integration:  ## Integration and release units; requires initialized `forks/pi` Gitlink and tmux (stub pi on private servers; no real pi or scenarios)
+check-integration:  ## Integration and release units; requires initialized `forks/pi` Gitlink (no real pi or scenarios)
 	$(call PY_GATE,release,,-c pyproject.toml ../tests/integration/tests,pi_release)
 	$(call PY_GATE,tests/integration,,tests,harness)
 	$(MAKE) check-probes

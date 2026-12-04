@@ -111,7 +111,7 @@ files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tes
 both engines on core `v1.3.0-nredd.10` release tarballs. They use exported `createHarness`
 and `createInteractiveHarness`/`VirtualTerminal`, real child sessions and git, one injected extension
 clock, promise-held tools/streams and raw SGR mouse input. Homes, settings and provider credentials
-are fixtures; no installed pi, tmux or real-clock sleeps are needed. Existing old-host strict-mode
+are fixtures; no installed pi or real-clock sleeps are needed. Existing old-host strict-mode
 coverage explicitly removes the optional SDK export; the shared faux runtime uses the host's real
 `withBeforeProviderRequest` facade.
 

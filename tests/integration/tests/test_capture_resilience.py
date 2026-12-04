@@ -18,10 +18,6 @@ from pi_release.credentials import require_safe_diagnostic
 import conftest
 from harness import rpc
 from harness.sandbox import build_sandbox
-from harness.tmux import PaneExitEvidence, TmuxPane
-from scenarios import test_stack as stack
-from scenarios import test_startup as startup
-from scenarios.test_stack import wait_dead
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -43,7 +39,6 @@ def fail_with_cleanup(cleanup: Callable[[], None]) -> None:
     "name",
     [
         "pi.exit",
-        "pi.pane.json",
         "pi.stderr",
         "pi.txt",
         "script-pi.json",
@@ -108,47 +103,6 @@ def test_shared_scanner_preserves_safe_non_utf8_and_reuses_release_policy() -> N
         require_safe_diagnostic(b"Bearer " + b"A" * 32)
 
 
-@pytest.mark.parametrize("failure", [FileNotFoundError("missing tmux"), RuntimeError("gone"), OSError("I/O")])
-def test_tmux_query_failure_cannot_prevent_teardown(tmp_path: Path, failure: Exception) -> None:
-    """Missing executable/server/I/O failure still attempts kill and removes the socket tree."""
-    socket = tmp_path / "socket"
-    socket.mkdir()
-    pane = TmuxPane(socket / "pi.sock", "pi", exit_status_path=tmp_path / "pi.exit")
-    calls = MagicMock(side_effect=[failure, failure])
-    pane._tmux = calls
-    with pytest.raises(AssertionError, match="PRIMARY"):
-        fail_with_cleanup(pane.kill)
-    assert calls.call_args_list[-1].args == ("kill-server",)
-    assert not socket.exists()
-    report = PaneExitEvidence.model_validate_json((tmp_path / "pi.pane.json").read_bytes())
-    assert report.tmux_error
-
-
-def test_invalid_utf8_marker_is_reported_not_swallowed_or_treated_as_status(tmp_path: Path) -> None:
-    """The original marker stays raw and invalid; report validation is explicit."""
-    socket = tmp_path / "socket"
-    socket.mkdir()
-    marker = tmp_path / "pi.exit"
-    marker.write_bytes(b"\xff")
-    pane = TmuxPane(socket / "pi.sock", "pi", exit_status_path=marker)
-    pane._tmux = MagicMock(return_value="1")
-
-    def invalid_marker_failure() -> None:
-        """Retain the real invalid-marker verdict while still executing teardown."""
-        try:
-            wait_dead(pane)
-        finally:
-            pane.kill()
-
-    with pytest.raises(UnicodeDecodeError):
-        invalid_marker_failure()
-    report = PaneExitEvidence.model_validate_json((tmp_path / "pi.pane.json").read_bytes())
-    assert report.exit_status is None
-    assert report.exit_status_error
-    assert marker.read_bytes() == b"\xff"
-    assert not socket.exists()
-
-
 @pytest.mark.parametrize("operation", ["open", "write", "flush"])
 def test_rpc_evidence_writer_failure_keeps_draining_and_child_exit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
@@ -197,98 +151,3 @@ def test_rpc_evidence_writer_failure_keeps_draining_and_child_exit(
     finally:
         process.process.kill()
         process.__exit__(AssertionError, AssertionError("PRIMARY"), None)
-
-
-@pytest.mark.parametrize("operation", ["missing-tmux", "decode", "write"])
-def test_fixture_teardown_capture_failure_kills_every_pane(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
-) -> None:
-    """Exercise the real fixture teardown generator, including subsequent owned panes."""
-    box = build_sandbox(tmp_path / "box")
-    panes = [
-        TmuxPane(
-            tmp_path / f"socket-{index}/pi.sock", f"pi{index}", exit_status_path=box.root / f"pi{index}.exit"
-        )
-        for index in range(2)
-    ]
-    queries: list[MagicMock] = []
-    for pane in panes:
-        pane.socket.parent.mkdir()
-        query = MagicMock(return_value="dead=0")
-        queries.append(query)
-        pane._tmux = query
-        pane.capture = MagicMock(
-            return_value="screen",
-            side_effect=(
-                FileNotFoundError("tmux")
-                if operation == "missing-tmux"
-                else UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
-                if operation == "decode"
-                else None
-            ),
-        )
-    if operation == "write":
-        monkeypatch.setattr(Path, "write_text", MagicMock(side_effect=OSError("disk full")))
-    monkeypatch.setattr(conftest, "launch_tui", MagicMock(side_effect=panes))
-    request = MagicMock(spec=pytest.FixtureRequest)
-    request.node.rep_call.failed = True
-    request.node.nodeid = "synthetic-capture-failure"
-    fixture = conftest.tui._get_wrapped_function()(box, request, None)
-    launcher = next(fixture)
-    launcher({})
-    launcher({})
-    with pytest.raises(StopIteration):
-        next(fixture)
-    for pane, query in zip(panes, queries, strict=True):
-        assert query.call_args_list[-1].args == ("kill-server",)
-        assert not pane.socket.parent.exists()
-
-
-@pytest.mark.parametrize("operation", ["missing-tmux", "decode", "write"])
-def test_startup_teardown_capture_preserves_primary_failure(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str
-) -> None:
-    """The direct startup owner also captures under the existing primary exception."""
-    box = build_sandbox(tmp_path / "box")
-    pane = TmuxPane(tmp_path / "socket/pi.sock", "pi", exit_status_path=box.root / "pi.exit")
-    pane.socket.parent.mkdir()
-    pane._tmux = MagicMock(return_value="dead=0")
-    pane.capture = MagicMock(
-        return_value="screen",
-        side_effect=(
-            FileNotFoundError("tmux")
-            if operation == "missing-tmux"
-            else UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid")
-            if operation == "decode"
-            else None
-        ),
-    )
-    pane.wait_for = MagicMock(return_value="STARTUP-OK")
-    pane.send_keys = MagicMock()
-    monkeypatch.setattr(startup, "launch_tui", MagicMock(return_value=pane))
-    monkeypatch.setattr(startup, "wait_dead", MagicMock(side_effect=AssertionError("PRIMARY")))
-    if operation == "write":
-        original = Path.write_text
-
-        def fail_screen(path: Path, data: str, *args: Any, **kwargs: Any) -> int:
-            """Leave scenario setup real; fail only diagnostic screenshot writes."""
-            if path.suffix in {".txt", ".ansi"}:
-                raise OSError("disk full")
-            return original(path, data, *args, **kwargs)
-
-        monkeypatch.setattr(Path, "write_text", fail_screen)
-    with pytest.raises(AssertionError, match="PRIMARY"):
-        startup.test_fatal_startup_modes(box, "tui", "session_start", False)
-    assert pane._tmux.call_args_list[-1].args == ("kill-server",)
-    assert not pane.socket.parent.exists()
-
-
-def test_wait_dead_capture_failure_keeps_exit_status_assertion(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A failed final screenshot must not replace the original status timeout assertion."""
-    pane = TmuxPane(tmp_path / "pi.sock", "pi", exit_status_path=tmp_path / "absent.exit")
-    pane.capture = MagicMock(side_effect=FileNotFoundError("tmux"))
-    monkeypatch.setattr(stack.time, "monotonic", MagicMock(side_effect=[0, 31]))
-    with pytest.raises(AssertionError, match="TUI never reported its exit status: Pane capture unavailable"):
-        wait_dead(pane)

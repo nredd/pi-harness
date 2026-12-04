@@ -65,7 +65,6 @@ ALLOWED = frozenset(
 # entry must still appear in its file, so a stale entry fails instead of lingering as a blind spot. An entry
 # for production source (not a fixture or test) is allowed only with a comment saying why it is public.
 FIXTURE_VALUES: dict[str, frozenset[str]] = {
-    "tests/integration/tests/test_startup.py": frozenset({"x"}),
     "packages/computer-use/test/macos-helper-client.test.mjs": frozenset({"u"}),
     "packages/dev-tools/tests/fixtures/cargo/check.jsonl": frozenset({"user"}),
     "packages/dev-tools/tests/fixtures/cargo/clippy-good.jsonl": frozenset({"user"}),

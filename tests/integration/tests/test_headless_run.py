@@ -17,8 +17,8 @@ import pytest
 from harness import headless
 from harness.headless import RunResult, ToolOutcome, content_text, run_headless
 from harness.paths import FAUX_EXTENSION
+from harness.sandbox import build_sandbox
 from tests.stub_pi import stub_pi_command
-from tests.stub_pi_session import stub_sandbox
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -59,7 +59,7 @@ def box(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Sandbox:
         Sandbox: fresh home.
     """
     monkeypatch.setattr(headless, "pi_command", stub_pi_command)
-    return stub_sandbox(tmp_path)
+    return build_sandbox(tmp_path / "box")
 
 
 def test_run_headless_parses_the_event_stream(box: Sandbox) -> None:

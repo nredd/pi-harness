@@ -18,7 +18,6 @@ from textwrap import dedent
 from typing import TYPE_CHECKING, Any, Final, Literal, TypedDict
 
 from harness.fleet_load import make_sandboxes, streaming_script
-from harness.interactive import FIRST_FRAME_PATTERN
 from harness.latency import Reading, combine, latency_args, read_records, summarize
 from harness.paths import FAUX_EXTENSION, pi_command
 from harness.pty_driver import Child, Drain, PtyFleet
@@ -33,6 +32,8 @@ LARGEST_FLEET = 8
 FLEET_SIZES = (1, 4, LARGEST_FLEET)
 WINDOW_S = 6.0
 KEY_INTERVAL_S = 0.15
+# The footer names the selected model once the first frame is drawn.
+FIRST_FRAME = b"main"
 COVERAGE_TOLERANCE_MS = 1000
 ROUNDING_TOLERANCE_MS = 2
 MIN_PAINT_SAMPLES = 4
@@ -368,8 +369,7 @@ def _measure_cell(fleet: PtyFleet, outs: list[Path], report: Path, cap: int | No
     delivery: Drain | None = None
     outcome: CellOutcome = {}
     try:
-        # Match the first-frame footer seam: PTY bytes are not a tmux screen capture.
-        fleet.wait_for(FIRST_FRAME_PATTERN.replace(r"\b", "").encode())
+        fleet.wait_for(FIRST_FRAME)
         fleet.drain(1.0)
         since_ms = time.time() * 1000
         before = tuple(fleet.counts)

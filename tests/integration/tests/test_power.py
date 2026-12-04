@@ -18,7 +18,7 @@ from harness import power
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="macOS wake assertions")
 def test_runner_holds_assertion(awake_host: None) -> None:
-    """Direct pytest invocations keep detached tmux benchmarks out of maintenance sleep.
+    """Direct pytest invocations keep detached benchmarks out of maintenance sleep.
 
     Parameters:
         awake_host (None): fixture holding this runner's wake assertion.

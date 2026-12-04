@@ -16,25 +16,17 @@ from pi_release.credentials import require_safe_diagnostic
 from pi_release.files import entry_kind, read_regular_bytes
 from pi_release.stack import find_package
 
-from harness.interactive import FIRST_FRAME_PATTERN, SOCKET_ROOT, launch_tui
 from harness.isolation import check_tier
 from harness.paths import ARTIFACTS_DIR, pi_command
 from harness.power import keep_awake
 from harness.sandbox import Sandbox, build_sandbox, install_stack
-from harness.tmux import reap_stale_servers
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterator
-
-    from harness.tmux import TmuxPane
+    from collections.abc import Generator, Iterator
 
 LOGGER = logging.getLogger(__name__)
 
 UNSAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
-
-
-# Older than any single run, so a concurrent run's live panes are never reaped.
-STALE_TMUX_AGE_S = 6 * 3600
 
 
 @pytest.fixture(scope="session")
@@ -42,12 +34,6 @@ def awake_host() -> Iterator[None]:
     """Keep detached TUI children and timing probes out of macOS maintenance sleep."""
     with keep_awake():
         yield
-
-
-@pytest.fixture(scope="session")
-def reap_stale_tmux() -> None:
-    """Kill tmux servers that aborted earlier runs left behind."""
-    reap_stale_servers(SOCKET_ROOT, STALE_TMUX_AGE_S)
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -148,70 +134,6 @@ def sandbox(tmp_path: Path, template_home: Path, request: pytest.FixtureRequest)
         save_sandbox_artifacts(box, request.node.nodeid)
 
 
-@pytest.fixture
-def tui(
-    sandbox: Sandbox, request: pytest.FixtureRequest, reap_stale_tmux: None
-) -> Iterator[Callable[..., TmuxPane]]:
-    """Yield a launcher for interactive pi panes; save captures on failure and kill them all.
-
-    Parameters:
-        sandbox (Sandbox): sandbox the panes run in.
-        request (pytest.FixtureRequest): used to inspect the test outcome.
-        reap_stale_tmux (None): fixture cleaning only abandoned harness servers.
-
-    Yields:
-        Callable[..., TmuxPane]: `launch_tui` bound to the sandbox.
-    """
-    panes: list[TmuxPane] = []
-
-    def launch(
-        script: dict[str, Any],
-        *,
-        width: int = 120,
-        height: int = 40,
-        model: str = "faux/main",
-        extra_args: list[str] | None = None,
-        env: dict[str, str] | None = None,
-        wait_pattern: str | None = FIRST_FRAME_PATTERN,
-    ) -> TmuxPane:
-        """Start and retain a private pane for teardown and failure capture.
-
-        Parameters:
-            script (dict[str, Any]): faux provider script.
-            width (int): initial terminal columns.
-            height (int): initial terminal rows.
-            model (str): explicit provider/model identity.
-            extra_args (list[str] | None): additional CLI arguments.
-            env (dict[str, str] | None): deliberate child environment overrides.
-            wait_pattern (str | None): first-frame readiness pattern, or no wait.
-
-        Returns:
-            TmuxPane: running private terminal.
-        """
-        pane = launch_tui(
-            sandbox,
-            script,
-            name=f"pi{len(panes)}",
-            width=width,
-            height=height,
-            model=model,
-            extra_args=extra_args,
-            env=env,
-            wait_pattern=wait_pattern,
-        )
-        panes.append(pane)
-        return pane
-
-    yield launch
-    failed = test_failed(request)
-    for pane in panes:
-        try:
-            if failed:
-                pane.save_screen_evidence(sandbox.root, pane.name)
-        finally:
-            pane.kill()
-
-
 def test_failed(request: pytest.FixtureRequest) -> bool:
     """Report whether the test's setup or call phase failed.
 
@@ -285,7 +207,6 @@ def save_sandbox_artifacts(box: Sandbox, nodeid: str) -> None:
                 "*.txt",
                 "*.ansi",
                 "*.exit",
-                "*.pane.json",
             )
             for path in box.root.glob(pattern)
         }

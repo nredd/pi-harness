@@ -892,7 +892,6 @@ def test_install_docs_define_scope_and_independent_authentication(topic: str) ->
             "stats",
             "rpc",
             "git_fixture",
-            "tmux",
             "headless",
             "NOT covered",
         )

@@ -33,7 +33,6 @@ def _tool(name: str, fallback: str) -> str:
     return shutil.which(name) or fallback
 
 
-TMUX_BIN = _tool("tmux", "/opt/homebrew/bin/tmux")
 GIT_BIN = _tool("git", "/usr/bin/git")
 NODE_BIN = _tool("node", "/opt/homebrew/bin/node")
 GH_BIN = _tool("gh", "/opt/homebrew/bin/gh")

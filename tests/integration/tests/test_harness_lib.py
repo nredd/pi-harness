@@ -1,32 +1,18 @@
-"""Unit tests of surviving terminal, merge, golden and baseline infrastructure."""
+"""Unit tests of surviving merge, golden and baseline infrastructure."""
 
 from __future__ import annotations
 
 import json
-import os
 from typing import TYPE_CHECKING
 
 import pytest
 
 from harness import bench, golden
 from harness.sandbox import deep_merge
-from harness.tmux import reap_stale_servers, sgr_mouse, strip_ansi
 from harness.transcript import collapsed_entries, entry_key, one_line_violations, transcript_region
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-
-def test_sgr_mouse_is_one_based() -> None:
-    assert sgr_mouse(0, 0, 0) == b"\x1b[<0;1;1M"
-    assert sgr_mouse(64 | 8, 9, 4, release=True) == b"\x1b[<72;10;5m"
-    with pytest.raises(ValueError, match="non-negative"):
-        sgr_mouse(0, -1, 0)
-
-
-def test_strip_ansi_removes_csi_and_osc8() -> None:
-    styled = "\x1b[1;38;2;1;2;3mbold\x1b[0m \x1b]8;;https://x\x07link\x1b]8;;\x07"
-    assert strip_ansi(styled) == "bold link"
 
 
 def test_deep_merge_recurses_and_overrides() -> None:
@@ -112,25 +98,3 @@ def test_transcript_static_entries_stay_one_line() -> None:
     assert len(problems) == 2
     assert "spills" in problems[0]
     assert "outside" in problems[1]
-
-
-def test_reap_stale_servers_spares_fresh_dirs(tmp_path: Path) -> None:
-    old, fresh, other = (tmp_path / name for name in ("pih-old", "pih-fresh", "unrelated"))
-    for directory in (old, fresh, other):
-        directory.mkdir()
-    os.utime(old, (0, 0))
-    os.utime(other, (0, 0))
-    assert reap_stale_servers(tmp_path, max_age_s=3600) == [old]
-    assert not old.exists()
-    assert fresh.exists()
-    assert other.exists()
-
-
-def test_reap_stale_servers_reports_nothing_when_every_dir_is_fresh(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    (tmp_path / "pih-fresh").mkdir()
-    with caplog.at_level("WARNING"):
-        assert reap_stale_servers(tmp_path, max_age_s=3600) == []
-    assert (tmp_path / "pih-fresh").is_dir()
-    assert "Reaped" not in caplog.text

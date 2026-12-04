@@ -1,16 +1,14 @@
-"""Stdlib-only stand-in for `pi`, so the live-session drivers run without a real Pi process.
+"""Stdlib-only stand-in for `pi`, so the headless and RPC drivers run without a real Pi process.
 
 Run as a script through `PI_BIN`-style argv (`stub_pi_command()`); imported, it only exposes
-that command. It speaks the three surfaces the drivers consume:
+that command. It speaks the two surfaces the drivers consume:
 
 - `--mode json -p <prompts>`: the JSON event stream `harness.headless` parses
 - `--mode rpc`: JSONL commands on stdin, `response`/agent events on stdout (`harness.rpc`)
-- no `--mode`: a line-based TUI on a tty, for `harness.tmux`/`harness.interactive`, that also
-  writes the render (`HARNESS_PROBE_OUT`) and latency (`PI_LATENCY_PROBE`) probe records
 
 The model side is the `HARNESS_SCRIPT` the drivers write (`providers/faux.ts` format: `text` and
 `tools` steps). Stub-only tool fields: `result` (text), `isError`, `endError`, `structured`.
-Deterministic by construction: no clocks in any payload except the latency `t` stamp.
+Deterministic by construction: no clocks in any payload.
 
 References:
 - https://github.com/earendil-works/pi/blob/main/packages/coding-agent/docs/json.md
@@ -21,26 +19,15 @@ from __future__ import annotations
 
 import json
 import os
-import re
-import shutil
-import signal
 import sys
-import termios
-import time
-import tty
 from pathlib import Path
 from typing import Any
 
 STUB = Path(__file__).resolve()
-MOUSE_REPORT = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
-LATENCY_INDEX = re.compile(r"latency-(\d+)")
-BYTES_PER_MB = 1024 * 1024
 # Stub exit status for an explicit early exit; distinct from any signal-derived code.
 EARLY_EXIT = 3
+USAGE_EXIT = 2
 FLOOD_BYTES = 4096
-# The footer styles the model name, so a styled capture differs from a plain one.
-BOLD = "\x1b[1m"
-RESET = "\x1b[0m"
 
 
 def stub_pi_command() -> list[str]:
@@ -195,108 +182,6 @@ def run_rpc() -> int:
     return 0
 
 
-class Tui:
-    """Line-based TUI: paints a footer, echoes submitted lines and mouse reports, writes probes."""
-
-    def __init__(self) -> None:
-        """Read probe destinations from the environment."""
-        self.probe_out = os.environ.get("HARNESS_PROBE_OUT")
-        latency = os.environ.get("PI_LATENCY_PROBE")
-        self.latency_out = Path(latency) if latency else None
-        match = LATENCY_INDEX.search(latency or "")
-        self.pane_index = int(match.group(1)) if match else 0
-
-    def paint(self, text: str) -> None:
-        """Write one screen line.
-
-        Parameters:
-            text (str): line content.
-        """
-        os.write(1, f"{text}\r\n".encode())
-
-    def footer(self) -> None:
-        """Paint the footer naming the model and the terminal size."""
-        size = shutil.get_terminal_size()
-        self.paint(f"stub pi model {BOLD}main{RESET} {size.columns}x{size.lines}")
-
-    def record_latency(self) -> None:
-        """Append one latency `summary` window whose figures depend only on the pane index."""
-        if self.latency_out is None:
-            return
-        i = self.pane_index
-        record = {
-            "kind": "summary",
-            "t": time.time() * 1000,
-            "window_s": 0.5,
-            "loop_lag_ms": {"p99": 1.0 + i, "max": 10.0 + i},
-            "stalls": [],
-            "write": {"bytes": 100, "max_block_ms": 3.0 + i},
-            "input_to_paint_ms": [4.0 + i],
-        }
-        with self.latency_out.open("a") as handle:
-            handle.write(json.dumps(record) + "\n")
-
-    def record_probe(self, frames: int) -> None:
-        """Append one render-probe reading with frame times `1..frames` ms.
-
-        Parameters:
-            frames (int): frames requested by `/harness-probe`.
-        """
-        if self.probe_out is None:
-            return
-        record = {
-            "frames_ms": list(range(1, frames + 1)),
-            "steady_frames_ms": [value / 2 for value in range(1, frames + 1)],
-            "heap_used": 3 * BYTES_PER_MB,
-            "gc": True,
-        }
-        with Path(self.probe_out).open("a") as handle:
-            handle.write(json.dumps(record) + "\n")
-
-    def submit(self, text: str) -> int | None:
-        """Handle one submitted line.
-
-        Parameters:
-            text (str): line without control bytes.
-
-        Returns:
-            int | None: exit status when the line ends the session.
-        """
-        self.record_latency()
-        if text == "quit":
-            return EARLY_EXIT
-        if text.startswith("/harness-probe"):
-            self.record_probe(int(text.split()[1]))
-        self.paint(f"> {text}")
-        return None
-
-    def run(self) -> int:
-        """Read raw tty input until EOF or `quit`.
-
-        Returns:
-            int: 0 at EOF, `EARLY_EXIT` on `quit`.
-        """
-        tty.setcbreak(0, termios.TCSANOW)
-        signal.signal(signal.SIGWINCH, lambda *_: self.footer())
-        if self.latency_out is not None:
-            with self.latency_out.open("a") as handle:
-                handle.write(json.dumps({"kind": "start", "t": time.time() * 1000}) + "\n")
-        self.footer()
-        buffer = b""
-        while chunk := os.read(0, 4096):
-            buffer += chunk
-            for report in MOUSE_REPORT.finditer(buffer):
-                button, column, row, kind = report.groups()
-                self.paint(f"mouse b={int(button)} x={int(column)} y={int(row)} {kind.decode()}")
-            buffer = MOUSE_REPORT.sub(b"", buffer)
-            while (end := buffer.find(b"\n")) >= 0:
-                line, buffer = buffer[:end], buffer[end + 1 :]
-                status = self.submit(line.replace(b"\x1b", b"").replace(b"\r", b"").decode())
-                if status is not None:
-                    return status
-        return 0
-
-
 def main(argv: list[str]) -> int:
     """Dispatch on `--mode`.
 
@@ -311,7 +196,8 @@ def main(argv: list[str]) -> int:
         return run_json(argv)
     if mode == "rpc":
         return run_rpc()
-    return Tui().run()
+    sys.stderr.write("stub pi supports only `--mode json` and `--mode rpc`\n")
+    return USAGE_EXIT
 
 
 if __name__ == "__main__":
