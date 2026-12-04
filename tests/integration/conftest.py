@@ -206,7 +206,6 @@ def save_sandbox_artifacts(box: Sandbox, nodeid: str) -> None:
                 "*.jsonl",
                 "*.txt",
                 "*.ansi",
-                "*.exit",
             )
             for path in box.root.glob(pattern)
         }

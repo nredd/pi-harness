@@ -38,7 +38,6 @@ def fail_with_cleanup(cleanup: Callable[[], None]) -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "pi.exit",
         "pi.stderr",
         "pi.txt",
         "script-pi.json",

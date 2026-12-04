@@ -1,4 +1,4 @@
-"""Helpers for the quota-footer scenarios: usage fixture state and pane environment.
+"""Helpers for the usage fixture: router-contract state and child environment.
 
 The router stand-in is `providers/usage_fixture.ts`.
 
@@ -332,12 +332,12 @@ def install_usage_fixture(box: Sandbox, *, keep_router: bool = False) -> UsageFi
 
 
 def fixture_env(fixture: UsageFixture) -> dict[str, str]:
-    """Environment for a pane running the fixture.
+    """Environment for a child process running the fixture.
 
     Parameters:
         fixture (UsageFixture): state and log locations.
 
     Returns:
-        dict[str, str]: variables to pass to `launch_tui(env=...)`.
+        dict[str, str]: variables to pass as the child's environment.
     """
     return {"HARNESS_USAGE_STATE": str(fixture.state_path), "HARNESS_USAGE_LOG": str(fixture.log_path)}

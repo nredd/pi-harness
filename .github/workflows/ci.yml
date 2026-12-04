@@ -915,8 +915,8 @@ jobs:
   #
   # ## Startup exit failure evidence
   #
-  # The existing per-scenario artifacts retain `*.exit` wrapper status files when present, and raw
-  # startup/RPC `*.stderr`. Only these named artifact patterns are added to the existing
+  # The `*.exit` wrapper status marker was retired with tmux (#1664); historical artifacts may still carry
+  # it. Current per-scenario artifacts retain raw startup/RPC `*.stderr`. Only named artifact patterns are in the
   # allowlist, never arbitrary JSON, environment dumps or a recursive sandbox HOME. Every candidate's
   # complete raw bytes, including existing sessions/screens, are scanned **before publication**.
   # `pi_release.credentials.require_safe_diagnostic` is the shared publication policy: it reuses
@@ -963,8 +963,8 @@ jobs:
   # Both include a curl-shim `Bad file descriptor` error. Bun's macOS crash reporter invokes curl
   # ([here](https://github.com/oven-sh/bun/blob/0d9b296af33f2b851fcbf4df3e9ec89751734ba4/src/crash_handler/crash_handler.zig));
   # that downstream error is not evidence that an extension's curl caused the crash. The historical
-  # artifacts lack `*.exit`; they cannot distinguish a live crashed process
-  # from a dead wrapper or missing status file. RPC does not use that wrapper at all.
+  # artifacts lack the `*.exit` marker; they cannot distinguish a live crashed process
+  # from a dead wrapper or missing status file. RPC never used that wrapper.
   #
   # A local rebuild of Gitlink `2bfb8e7c61d35167b09f8ce70693df39660fc197` with Bun `1.3.14` and frozen
   # release model data passed 29 original TUI and 29 RPC startup calls, including two concurrent drivers.

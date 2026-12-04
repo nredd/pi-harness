@@ -24,20 +24,20 @@ if TYPE_CHECKING:
 RAW_STDERR = b"native panic\r\n\xffraw-tail\n"
 
 
-def test_artifact_allowlist_preserves_exit_evidence_not_home(
+def test_artifact_allowlist_preserves_named_evidence_not_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Add named exit artifacts without allowing arbitrary JSON or recursive HOME copies."""
+    """Copy named evidence artifacts without allowing arbitrary JSON or recursive HOME copies."""
     box = build_sandbox(tmp_path / "box")
     destination = tmp_path / "saved"
     destination.mkdir()
     monkeypatch.setattr(conftest, "artifact_dir", lambda _: destination)
-    for name in ("pi.exit", "startup-rpc.stderr"):
+    for name in ("pi.ansi", "startup-rpc.stderr"):
         (box.root / name).write_bytes(RAW_STDERR)
     (box.root / "private.json").write_text("DO-NOT-COPY")
     (box.agent_dir / "auth.json").write_text("DO-NOT-COPY")
     conftest.save_sandbox_artifacts(box, "fake-case")
-    assert {path.name for path in destination.iterdir()} == {"pi.exit", "startup-rpc.stderr"}
+    assert {path.name for path in destination.iterdir()} == {"pi.ansi", "startup-rpc.stderr"}
     assert (destination / "startup-rpc.stderr").read_bytes() == RAW_STDERR
 
 
