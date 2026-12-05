@@ -350,18 +350,14 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
         tuple[object, object]: packed `name` and `version`.
 
     Raises:
-        PackedManifestError: the bytes are not a readable archive, or the packed `package.json` is
-            not a readable JSON object.
+        PackedManifestError: the bytes are not a readable gzip archive (`npm pack` output), or the
+            packed `package.json` is not a readable JSON object.
     """
     try:
-        with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
-            try:
-                info = archive.getmember("package/package.json")
-                member = archive.extractfile(info)
-                manifest = json.load(member) if member is not None else None
-            except (OSError, tarfile.TarError, zlib.error) as exc:
-                raise ValueError(str(exc)) from exc
-    except (EOFError, KeyError, RecursionError, ValueError, tarfile.TarError, zlib.error) as exc:
+        with tarfile.open(fileobj=io.BytesIO(contents), mode="r:gz") as archive:
+            member = archive.extractfile(archive.getmember("package/package.json"))
+            manifest = json.load(member) if member is not None else None
+    except (EOFError, KeyError, OSError, RecursionError, ValueError, tarfile.TarError, zlib.error) as exc:
         raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):
         raise PackedManifestError(PACKED_MANIFEST_REFUSAL)
@@ -405,7 +401,6 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
         ValueError: any check fails.
         OSError: a file cannot be read.
         subprocess.CalledProcessError: the core CLI fails to run.
-        tarfile.TarError: a tarball is unreadable.
     """
     bundle, _ = read_bundle(directory)
     root = directory.resolve()

@@ -594,6 +594,18 @@ def packed_dangling_link() -> bytes:
     return buffer.getvalue()
 
 
+def packed_xz_archive() -> bytes:
+    """Return a valid archive compressed with a format other than gzip.
+
+    Returns:
+        bytes: xz-compressed tar archive.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:xz") as archive:
+        archive_file(archive, "package/package.json", b"{}")
+    return buffer.getvalue()
+
+
 def packed_short_member() -> bytes:
     """Return a valid gzip stream with a truncated tar member.
 
@@ -642,6 +654,7 @@ def packed_corrupt_deflate() -> bytes:
             lambda: packed_manifest_archive(b"{}")[:10], "not a readable JSON object", id="truncated-gzip"
         ),
         pytest.param(lambda: b"not an archive", "not a readable JSON object", id="garbage"),
+        pytest.param(packed_xz_archive, "not a readable JSON object", id="non-gzip"),
         pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
         pytest.param(packed_corrupt_deflate, "not a readable JSON object", id="corrupt-deflate"),
     ],
