@@ -2561,6 +2561,11 @@ def test_shipped_skills_keep_sweep_and_handback_separate() -> None:
     remaining = prose.replace(warning, "")
     assert "git status" not in remaining
     assert "git diff" not in remaining
+    # Callers never inspect a retained worktree; only the conflict gate check is allowed.
+    for caller in (worker, parent):
+        stray = " ".join(caller.replace("`", "").split()).replace("git diff --check", "")
+        assert "git status" not in stray
+        assert "git diff" not in stray
 
 
 def test_shipped_program_uses_python_38_grammar() -> None:

@@ -6,7 +6,7 @@ description: Investigate a question against high-trust primary sources and captu
 Research is delegated, not done inline. Dispatch the work with a fresh context window:
 
 - One question, a few sources: `Agent` with `subagent_type: "researcher"` and `run_in_background: true`, so you keep working while it reads. The `researcher` agent searches with `web_search` and `source_check`, fetches with `fetch_content`, and returns cited findings.
-- A broad or multi-angle question: run the `deep-research` workflow (`workflow` tool, `name: "deep-research"`) instead of hand-rolling fan-out.
+- A broad or multi-angle question: run the saved `deep-research` workflow (the session's workflow tool, `name: "deep-research"`) instead of hand-rolling fan-out. If the session registers no such workflow, use the `researcher` route above.
 
 Either way the research follows three rules:
 

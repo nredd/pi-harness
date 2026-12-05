@@ -2119,6 +2119,7 @@ test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-t
 		assert.ok(!/\b[Hh][Tt][Mm][Ll] report\b/.test(text), `${rel}: HTML report`);
 	}
 	assert.ok(readText("skills/research/SKILL.md").includes('name: "deep-research"'));
+	assert.ok(readText("skills/shipping-contract/SKILL.md").includes("A parent that fixes inline uses the `PARENT-ADMISSION` slot set"));
 	assert.ok(readText("skills/tdd/SKILL.md").includes("state the proposed seams to the parent"));
 });
 
