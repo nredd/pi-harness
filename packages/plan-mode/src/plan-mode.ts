@@ -109,7 +109,7 @@ import {
 	restorePlanModeState,
 } from "./state.ts";
 import { planModeToolAvailability } from "./tool-availability.ts";
-import { canSelectToolInPlanMode, classifyPlanModeTool } from "./tool-policy.ts";
+import { canSelectToolInPlanMode, classifyPlanModeTool, isPlanWebTool } from "./tool-policy.ts";
 import {
 	compareTools,
 	filterAvailableSelectedToolNames,
@@ -1881,7 +1881,13 @@ export default function planMode(pi: ExtensionAPI, dependencies: PlanModeDepende
 
 	function availablePlanPolicyTools() {
 		const activeNames = new Set(safeGetActiveTools());
-		return selectableTools().filter((tool) => planModeToolAvailability(tool, activeNames) === "available");
+		// pi-web-access starts its tools inactive behind `web_enable` on models with mid-conversation
+		// tool changes, so the by-name web tools are admitted at freeze time while inactive. The
+		// execution hook still refuses a call until the tool is active.
+		return selectableTools().filter((tool) => {
+			const availability = planModeToolAvailability(tool, activeNames);
+			return availability === "available" || (availability === "inactive" && isPlanWebTool(tool));
+		});
 	}
 
 	function safeGetAllTools() {

@@ -181,7 +181,7 @@ export async function isolateStackHome(
  * but session_start STILL probes qmd. A first-on-PATH failing executable replaces that
  * external dependency for both parent and child loaders, with a log proving it was used.
  */
-export function isolateResearchPackages(root: string): () => void {
+export function isolateResearchPackages(root: string, toolActivation: "eager" | "auto" = "eager"): () => void {
 	const bin = join(root, "bin");
 	const memory = join(root, "memory");
 	mkdirSync(bin, { recursive: true });
@@ -192,7 +192,7 @@ export function isolateResearchPackages(root: string): () => void {
 	});
 	writeFileSync(
 		join(root, "agent/web-search.json"),
-		JSON.stringify({ toolActivation: "eager", allowBrowserCookies: false, autoOpenBrowser: false }),
+		JSON.stringify({ toolActivation, allowBrowserCookies: false, autoOpenBrowser: false }),
 	);
 	const previous = new Map<string, string | undefined>();
 	for (const [key, value] of Object.entries({
@@ -306,6 +306,7 @@ export async function loadThirdParty(name: "workflow" | "deferred" | "web" | "me
 
 export interface StackOptions {
 	cwd?: string;
+	fauxProvider?: HarnessOptions["fauxProvider"];
 	factories: ExtensionFactory[];
 	settings?: HarnessOptions["settings"];
 	useModelRuntimeStream?: boolean;

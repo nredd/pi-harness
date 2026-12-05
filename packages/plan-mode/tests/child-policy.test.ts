@@ -9,7 +9,7 @@ import {
 	type PlanModeStateSnapshot,
 } from "../src/child-policy.ts";
 import planMode from "../src/plan-mode.ts";
-import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
+import { builtinTool, createPlanContext, createPlanPi, extensionTool, PLAN_WEB_TOOLS } from "./fixtures/support.ts";
 
 function query(mock: ReturnType<typeof createPlanPi>) {
 	const replies: PlanModeStateSnapshot[] = [];
@@ -151,6 +151,24 @@ test("the child policy admits what Plan would and nothing else", () => {
 		evaluate(call("ssh_exec", sshExec, { host: "nas", command: "rm -rf /" })) ?? "",
 		/^Plan mode blocks ssh_exec calls outside its reviewed remote inspection policy\.\nBlocked: /u,
 	);
+});
+
+test("the child policy admits trusted web tools by name with an empty selection", () => {
+	const evaluate = createChildToolPolicy({ selected: new Map(), settings: {}, homeDir: "/home/u" });
+	for (const name of PLAN_WEB_TOOLS) {
+		assert.equal(evaluate(call(name, extensionTool(name), { query: "x" })), undefined);
+		// With nothing selected, a project-scope copy is refused. (A copy at the very path the planner
+		// selected would be admitted through the selection, like any opt-in tool.)
+		const projectCopy = {
+			...extensionTool(name),
+			sourceInfo: { source: "auto", scope: "project", path: `/repo/.pi/extensions/${name}.ts` },
+		};
+		assert.match(evaluate(call(name, projectCopy)) ?? "", /does not admit it/u);
+	}
+	// By-name admission covers web only: other unannotated tools and mutators stay refused.
+	assert.match(evaluate(call("web_fetch", extensionTool("web_fetch"))) ?? "", /does not admit it/u);
+	assert.match(evaluate(call("write", builtinTool("write"))) ?? "", /^Plan mode blocks mutating tool 'write'/u);
+	assert.match(evaluate(call("edit", builtinTool("edit"))) ?? "", /^Plan mode blocks mutating tool 'edit'/u);
 });
 
 for (const reason of ["reload", "resume"] as const) {

@@ -80,6 +80,7 @@ export async function agentStack(
 		factories?: ExtensionFactory[];
 		packages?: string[];
 		subagents?: Record<string, unknown>;
+		fauxProvider?: Parameters<typeof startStack>[0]["fauxProvider"];
 	} = {},
 ): Promise<Harness> {
 	const agentDir = join(root, "agent");
@@ -94,6 +95,7 @@ export async function agentStack(
 	});
 	return startStack({
 		cwd: root,
+		fauxProvider: options.fauxProvider,
 		factories: [...(options.first ?? []), await loadFork("pi-subagents"), ...(options.factories ?? [])],
 	});
 }
