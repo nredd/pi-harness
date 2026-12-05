@@ -606,6 +606,24 @@ def packed_xz_archive() -> bytes:
     return buffer.getvalue()
 
 
+def packed_truncated_sparse() -> bytes:
+    """Return a gzip stream ending inside a GNU sparse header, which `tarfile` reports as `IndexError`.
+
+    Returns:
+        bytes: compressed truncated tar archive.
+    """
+    header = bytearray(512)
+    header[0:20] = b"package/package.json"
+    header[100:107] = b"0000644"
+    header[124:135] = b"00000000000"
+    header[156:157] = tarfile.GNUTYPE_SPARSE
+    header[257:265] = tarfile.GNU_MAGIC
+    header[482] = 1
+    header[148:156] = b"        "
+    header[148:156] = f"{sum(header):06o}\0 ".encode()
+    return gzip.compress(bytes(header))
+
+
 def packed_short_member() -> bytes:
     """Return a valid gzip stream with a truncated tar member.
 
@@ -655,6 +673,7 @@ def packed_corrupt_deflate() -> bytes:
         ),
         pytest.param(lambda: b"not an archive", "not a readable JSON object", id="garbage"),
         pytest.param(packed_xz_archive, "not a readable JSON object", id="non-gzip"),
+        pytest.param(packed_truncated_sparse, "not a readable JSON object", id="truncated-sparse"),
         pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
         pytest.param(packed_corrupt_deflate, "not a readable JSON object", id="corrupt-deflate"),
     ],
