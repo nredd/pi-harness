@@ -1154,9 +1154,7 @@ def test_handback_checks_real_git_states(
 
 def test_handback_accepts_main_checkout(wt: Worktrees) -> None:
     """Verify a clean main checkout with its normal `.git` directory."""
-    code, (result,) = run(
-        wt, "--worktree", str(wt.repo), "--handback-head", str(wt.pr["headRefOid"])
-    )
+    code, (result,) = run(wt, "--worktree", str(wt.repo), "--handback-head", str(wt.pr["headRefOid"]))
     assert code == 0
     assert result["handback"] == "verified"
     assert result["checks"] == {"staged": None, "untracked": None, "tracked": None}
@@ -1188,9 +1186,7 @@ def test_handback_rejects_redirected_git_metadata(wt: Worktrees, kind: str) -> N
 
 
 @pytest.mark.parametrize("state", ["uninitialized", "clean", "dirty"])
-def test_handback_proves_gitlinks_and_checks_later_entries(
-    wt: Worktrees, state: str
-) -> None:
+def test_handback_proves_gitlinks_and_checks_later_entries(wt: Worktrees, state: str) -> None:
     """Prove a gitlink like the sweep, and still compare entries sorted after it."""
     if state == "uninitialized":
         record_gitlink(wt)
@@ -1211,9 +1207,7 @@ def test_handback_proves_gitlinks_and_checks_later_entries(
         assert "zlater" in reason
     (wt.path / "zlater").write_text("later\n")
     code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
-    assert (code, result["handback"]) == (
-        (1, "incomplete") if state == "dirty" else (0, "verified")
-    )
+    assert (code, result["handback"]) == ((1, "incomplete") if state == "dirty" else (0, "verified"))
 
 
 def test_handback_bypasses_configured_programs(wt: Worktrees) -> None:
