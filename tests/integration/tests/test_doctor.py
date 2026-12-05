@@ -57,6 +57,194 @@ def install_router(agent_dir: Path) -> None:
     )
 
 
+def test_model_tiers_reports_inaccessible_agents_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a failed directory probe without propagating its path."""
+    (tmp_path / "agents").mkdir()
+    original = Path.iterdir
+
+    def iterdir(path: Path) -> Any:
+        """Inject a directory-read permission error."""
+        if path == tmp_path / "agents":
+            raise PermissionError("private path")
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    row = check_model_tiers(tmp_path, {})
+    assert row.status == "fail"
+    assert row.reason == "filesystem or URL unavailable"
+
+
+def test_subagents_probe_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Handle a non-directory parent and inaccessible lstat after a failed stat."""
+    parent = tmp_path / "file"
+    parent.write_text("", encoding="utf-8")
+    assert not doctor._has_subagents(parent)
+    original = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        """Inject an inaccessible directory entry."""
+        if path == tmp_path / "subagents.json":
+            raise PermissionError("private")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._has_subagents(tmp_path)
+
+
+@pytest.mark.parametrize("agent_file", [False, True])
+def test_doctor_fifo_input_fails_without_blocking(tmp_path: Path, agent_file: bool) -> None:
+    """FIFO settings and agent files fail promptly instead of hanging doctor."""
+    if agent_file:
+        write_json(tmp_path / "settings.json", {})
+        fifo = tmp_path / "agents" / "worker.md"
+        fifo.parent.mkdir()
+    else:
+        fifo = tmp_path / "settings.json"
+    os.mkfifo(fifo)
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._read_regular_text(fifo)
+    script = "from pi_release.doctor import main; import sys; raise SystemExit(main(sys.argv[1:], {}))"
+    proc = subprocess.run(
+        [sys.executable, "-c", script, "--agent-dir", str(tmp_path), "--json"],
+        capture_output=True,
+        text=True,
+        timeout=3,
+        check=False,
+    )
+    assert proc.returncode == 1
+    assert "filesystem or URL unavailable" in proc.stdout
+    assert proc.stderr == ""
+
+
+def test_dangling_owned_lockfile_is_not_absent(tmp_path: Path) -> None:
+    """A dangling lockfile cannot turn failed integrity evidence into an absence warning."""
+    lock = npm_root(tmp_path) / ".package-lock.json"
+    lock.parent.mkdir(parents=True)
+    lock.symlink_to(lock.parent / "missing")
+    package = "@nredd/pi-preset@1.0.0"
+    evidence = [OwnedPackageEvidence.model_construct(package=package, integrity="fixture")]
+    row = check_owned_integrity(tmp_path, {"packages": [f"npm:{package}"]}, evidence)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_dangling_subagents_link_fails_both_rows(tmp_path: Path) -> None:
+    """A dangling configured subagents file is not treated as absent."""
+    write_json(tmp_path / "settings.json", {})
+    (tmp_path / "subagents.json").symlink_to(tmp_path / "missing")
+    rows = {row.name: row for row in run_doctor(tmp_path)}
+    for name in ("model-tiers", "tier-runtime"):
+        assert (rows[name].status, rows[name].reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_unreadable_enterprise_manifest_has_fixed_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An unreadable enterprise manifest uses the common path failure reason."""
+
+    def unreadable(_path: Path) -> None:
+        """Inject an unreadable manifest error."""
+        raise doctor.enterprise_local.EnterpriseLocalError("cannot be read")
+
+    monkeypatch.setattr(doctor.enterprise_local, "load", unreadable)
+    row = doctor.check_enterprise_manifest(tmp_path)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    monkeypatch.setattr(doctor.enterprise_local, "validate", unreadable)
+    row = check_model_tiers(tmp_path, {}, tmp_path / "overlay.json")
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_router_and_lockfile_probe_errors_are_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inaccessible router and lockfile probes fail rows without suppressing JSON output."""
+    original_stat = Path.stat
+
+    def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        """Inject permission failures into the two file probes."""
+        if path.name in {"package.json", ".package-lock.json"}:
+            raise PermissionError("private")
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", stat_path)
+    router = {
+        "defaultProvider": "router",
+        "defaultModel": "default",
+        "packages": ["npm:@nredd/pi-subscription-router@1.0.0"],
+    }
+    row = check_router_startup(tmp_path, router)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    package = "@nredd/pi-preset@1.0.0"
+    evidence = [OwnedPackageEvidence.model_construct(package=package, integrity="fixture")]
+    row = check_owned_integrity(tmp_path, {"packages": [f"npm:{package}"]}, evidence)
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_path_probe_and_bundle_close_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """File inspection and bundle descriptor close errors use the fixed reason."""
+    file = tmp_path / "file"
+    file.write_text("", encoding="utf-8")
+    assert doctor._regular_file(file)
+    assert not doctor._regular_file(tmp_path / "missing")
+    original_stat = Path.stat
+
+    def stat_path(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        """Inject an inaccessible file probe."""
+        if path == file:
+            raise PermissionError("private")
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "stat", stat_path)
+        with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+            doctor._regular_file(file)
+    original_close = os.close
+
+    def close(fd: int) -> None:
+        """Close the descriptor before injecting a close error."""
+        original_close(fd)
+        raise OSError("private")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "close", close)
+        with (
+            pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"),
+            doctor._bundle_root(tmp_path),
+        ):
+            pass
+
+
+def test_missing_bundle_root_has_fixed_reason(tmp_path: Path) -> None:
+    """Missing bundle roots use the shared path-free reason in both helpers."""
+    root = tmp_path / "missing"
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"):
+        doctor._bundle_path(root, root / "member")
+    with pytest.raises(doctor._Finding, match=r"^filesystem or URL unavailable$"), doctor._bundle_root(root):
+        pass
+
+
+def test_agent_directory_probe_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A failed lstat or dangling link is reported, while a plain file is ignored."""
+    agents = tmp_path / "agents"
+    agents.write_text("not a directory", encoding="utf-8")
+    assert check_model_tiers(tmp_path, {}).status == "skip"
+    agents.unlink()
+    agents.symlink_to(tmp_path / "missing")
+    row = check_model_tiers(tmp_path, {})
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+    original = Path.lstat
+
+    def lstat(path: Path) -> os.stat_result:
+        """Inject an agent-directory inspection error."""
+        if path == agents:
+            raise PermissionError("private path")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", lstat)
+    row = check_model_tiers(tmp_path, {})
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
 def test_stack_shape_snapshot_contract(tmp_path: Path) -> None:
     """Filtered snapshot declarations and the preset agent allowlist are enforced."""
     agent, pin, _schema, env = _strict_agent(tmp_path, filtered=True)
@@ -307,7 +495,9 @@ def test_tier_runtime_rejects_nonregular_overlay_without_reading(tmp_path: Path)
         for name in ("model-tiers", "tier-runtime"):
             assert (results[name].status, results[name].reason) == (
                 "fail",
-                "invalid enterprise overlay",
+                "filesystem or URL unavailable"
+                if overlay == tmp_path / "missing"
+                else "invalid enterprise overlay",
             )
     overlay = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
     assert _statuses(run_doctor(tmp_path, overlay_path=overlay))["tier-runtime"] == "skip"
@@ -404,8 +594,13 @@ def test_manifest_fdopen_failure_does_not_leak(tmp_path: Path, monkeypatch: pyte
     write_json(tmp_path / "settings.json", {"packages": ["./dev"]})
     write_json(tmp_path / "subagents.json", {"agentModels": {"worker": "@fast"}})
 
-    def fail_fdopen(*_args: Any, **_kwargs: Any) -> Any:
-        raise OSError("fdopen failed")
+    original_fdopen = os.fdopen
+
+    def fail_fdopen(*args: Any, **kwargs: Any) -> Any:
+        """Fail binary manifest wrapping without intercepting other doctor reads."""
+        if len(args) > 1 and args[1] == "rb":
+            raise OSError("fdopen failed")
+        return original_fdopen(*args, **kwargs)
 
     before = len(list(Path("/dev/fd").iterdir()))
     monkeypatch.setattr(doctor.os, "fdopen", fail_fdopen)
@@ -642,7 +837,7 @@ def test_check_model_tiers_and_router_profile_validation(tmp_path: Path) -> None
     (agents_dir / "broken.md").write_bytes(b"\xff\xfe")
     broken_res = check_model_tiers(tmp_path, settings)
     assert broken_res.status == "fail"
-    assert "cannot read agent file" in broken_res.reason
+    assert broken_res.reason == "filesystem or URL unavailable"
     (agents_dir / "broken.md").unlink()
     (agents_dir / "bom.md").unlink()
 
@@ -842,7 +1037,7 @@ def test_explicit_overlay_missing_or_not_a_file_fails(tmp_path: Path) -> None:
 
     missing = check_model_tiers(tmp_path, settings, tmp_path / "nonexistent-overlay.json")
     assert missing.status == "fail"
-    assert "overlay" in missing.reason
+    assert missing.reason == "filesystem or URL unavailable"
     assert check_model_tiers(tmp_path, settings, tmp_path).status == "fail"
 
     present = write_json(tmp_path / "overlay.json", {"version": 1, "subagents": {}})
@@ -2257,6 +2452,109 @@ def test_doctor_stack_pin_failure_never_echoes_snapshot_values(
     assert "SENTINEL" not in captured.out + captured.err
 
 
+@pytest.mark.parametrize("mode", [[], ["--json"]], ids=["text", "json"])
+@pytest.mark.parametrize("unreadable", [False, True], ids=["missing", "unreadable"])
+@pytest.mark.parametrize(
+    ("row", "reason"),
+    [
+        ("settings", "filesystem or URL unavailable"),
+        ("settings-keys", "filesystem or URL unavailable"),
+        ("stack-pin", "filesystem or URL unavailable"),
+        ("cache", "filesystem or URL unavailable"),
+        ("dev-stack", "filesystem or URL unavailable"),
+        ("memory-pins", "filesystem or URL unavailable"),
+    ],
+)
+def test_doctor_filesystem_failures_withhold_paths(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    mode: list[str],
+    unreadable: bool,
+    *,
+    row: str,
+    reason: str,
+) -> None:
+    """Missing and unreadable fixture inputs fail in both formats without echoing any path.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        capsys (pytest.CaptureFixture[str]): captured output.
+        mode (list[str]): output format arguments.
+        unreadable (bool): whether to create an unreadable input.
+        row (str): input fixture selector.
+        reason (str): expected failure reason.
+    """
+    if unreadable and os.geteuid() == 0:
+        pytest.skip("root can read mode-zero files")
+    root = tmp_path / "local-path-canary"
+    agent = root / "agent"
+    agent.mkdir(parents=True)
+    args = ["--agent-dir", str(agent), *mode]
+    env: dict[str, str] = {}
+    target = root / "input.json"
+    if row != "settings":
+        write_json(agent / "settings.json", {"packages": ["npm:pi-memory", "npm:pi-deferred-context-engine"]})
+    if row == "settings":
+        target = agent / "settings.json"
+    elif row == "settings-keys":
+        args += ["--schema", str(target)]
+    elif row == "stack-pin":
+        args += ["--pin", str(target)]
+    elif row == "cache":
+        _, pin = make_snapshot_bytes()
+        args += ["--pin", str(write_pin(root / "pin.json", pin))]
+        env["PI_STACK_CACHE"] = str(root)
+        target = root / f"{pin.snapshot_sha256}.json"
+        row = "stack-pin"
+    elif row == "dev-stack":
+        args += ["--stack", str(target)]
+    else:
+        env["PI_DEFERRED_TOOLS_CONFIG"] = str(target)
+    if unreadable:
+        write_json(target, {}).chmod(0)
+        with pytest.raises(PermissionError):
+            target.read_bytes()
+    assert main(args, env) == 1
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert "local-path-canary" not in captured.out
+    if mode:
+        assert {"name": row, "status": "fail", "reason": reason, "verified": 0} in json.loads(captured.out)[
+            "checks"
+        ]
+    else:
+        assert f"FAIL  {row}: {reason}" in captured.out.splitlines()
+
+
+@pytest.mark.parametrize("mode", [[], ["--json"]], ids=["text", "json"])
+def test_inaccessible_subagents_produces_row(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], mode: list[str]
+) -> None:
+    """An inaccessible symlink target produces fixed rows without exposing the path.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        capsys (pytest.CaptureFixture[str]): captured output.
+        mode (list[str]): output format arguments.
+    """
+    if os.geteuid() == 0:
+        pytest.skip("root can search mode-zero directories")
+    write_json(tmp_path / "settings.json", {})
+    private = tmp_path / "local-path-canary"
+    private.mkdir()
+    write_json(private / "config.json", {})
+    (tmp_path / "subagents.json").symlink_to(private / "config.json")
+    private.chmod(0)
+    try:
+        assert main(["--agent-dir", str(tmp_path), *mode], {}) == 1
+        captured = capsys.readouterr()
+        assert captured.err == ""
+        assert "local-path-canary" not in captured.out
+        assert "filesystem or URL unavailable" in captured.out
+    finally:
+        private.chmod(0o700)
+
+
 def test_main_maps_unexpected_exceptions_to_fixed_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2273,21 +2571,25 @@ def test_main_maps_unexpected_exceptions_to_fixed_message(
 
 
 def test_read_json_object_withholds_undecodable_bytes(tmp_path: Path) -> None:
-    """A non-UTF-8 config yields a fixed `cannot read` reason with no byte content."""
+    """A non-UTF-8 config yields the fixed path-free reason."""
     agent = tmp_path / "agent"
     agent.mkdir()
     (agent / "settings.json").write_bytes(b'{"k": "\xff\xfeSENTINEL"}')
     (result,) = run_doctor(agent)
-    assert (result.name, result.status, result.reason) == ("settings", "fail", "cannot read settings.json")
+    assert (result.name, result.status, result.reason) == (
+        "settings",
+        "fail",
+        "filesystem or URL unavailable",
+    )
 
 
 def test_undecodable_agent_file_reason_is_fixed_text(tmp_path: Path) -> None:
-    """A non-UTF-8 agent file fails with its file name only, never the offending bytes."""
+    """A non-UTF-8 agent file yields the fixed path-free reason."""
     (tmp_path / "agents").mkdir()
     (tmp_path / "agents" / "bad.md").write_bytes(b"---\nmodel: SENTINEL\xff\xfe\n---\n")
     result = check_model_tiers(tmp_path, {})
     assert result.status == "fail"
-    assert result.reason == "cannot read agent file 'bad.md'"
+    assert result.reason == "filesystem or URL unavailable"
 
 
 DEV_PERSONAL = Path(__file__).resolve().parents[3] / "release" / "stacks" / "personal.json"

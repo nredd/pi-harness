@@ -257,14 +257,21 @@ world-readable files fail closed.
   oversized JSON integers fail the affected check instead of producing the unexpected-error exit.
   `memory-pins` runs only when both `pi-memory` and `pi-deferred-context-engine` are selected:
   it checks the active deferred-tools config for session promotion, all five memory pins and no
-  matching blocks. It honors the engine's file and config-directory environment overrides;
-  otherwise it reads the agent directory. Its skip remains legal under `--strict`.
-  `router-startup` stays conditional. An explicit
-  `--overlay` that is absent or invalid always fails. `pi-stack` diagnostics and
-  `pi-doctor` stack-pin failures never echo fetched snapshot, pin or stdin content, nor
-  download, attestation or validation exception text (only the error class); unexpected errors
-  print one fixed message and exit `1`. Doctor results do list unknown settings keys, model
-  tier, router profile and package names taken from the local configuration being checked.
+  matching blocks. File overrides are used as written. For `PI_CONFIG_DIR` and `OMP_CONFIG_DIR`,
+  it joins paths lexically like the engine before looking for the nested config, then the flat
+  config. It does not fall back if the nested entry exists but cannot be read. The
+  `PI_CODING_AGENT_DIR` join is also lexical. Nonlocal or malformed file URLs and ambiguous raw
+  whitespace, backslashes, repeated separators, or dot segments fail closed rather than selecting
+  a different path from Node. Deferred-tool JSON rejects nonstandard numeric constants,
+  as the engine does. Without an override it reads the agent directory. Its skip remains legal under `--strict`.
+  `router-startup` stays conditional. An explicit `--overlay` that is absent or invalid always
+  fails. Dangling configured file links fail rather than being treated as absent, and settings
+  and agent files must be regular files so a FIFO cannot block doctor. Doctor maps
+  filesystem and file-URL failures to `filesystem or URL unavailable` in text
+  and JSON, without echoing input paths or raw exception text. `pi-stack` diagnostics and `pi-doctor` stack-pin
+  failures never echo fetched snapshot, pin or stdin content. Unexpected errors print one fixed
+  message and exit `1`. Doctor results do list unknown settings keys, model tier, router profile
+  and package names taken from the local configuration being checked.
 
   Doctor rows are `enterprise-manifest`, `settings-keys`, `owned-integrity`, `router-startup`,
   `model-tiers`, `tier-runtime`, `memory-pins`, `stack-shape`, `managed-settings` and `retired-sources`. With `--pin`,

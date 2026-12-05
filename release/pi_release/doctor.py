@@ -68,6 +68,7 @@ EXACT_VERSION = re.compile(
 )
 TIER_ID = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 PROVIDER_ID = re.compile(r"^[^\s/]+$")
+INVALID_URL_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 MODEL_REF = re.compile(r"^[^\s/]+/\S+$")
 FRONTMATTER_MODEL = re.compile(r"""^model:\s*["']?(@[^\s"']*)["']?\s*$""", re.MULTILINE)
 VALID_THINKING_LEVELS = frozenset({"off", "minimal", "low", "medium", "high", "xhigh", "max"})
@@ -114,6 +115,15 @@ class _Finding(Exception):
     """Internal fail-closed check failure converted into a `CheckResult`."""
 
 
+def _path_failure() -> _Finding:
+    """Map filesystem and file-URL failures to one path-free diagnostic.
+
+    Returns:
+        _Finding: fixed diagnostic without local path or exception details.
+    """
+    return _Finding("filesystem or URL unavailable")
+
+
 @dataclass(frozen=True)
 class CheckResult:
     """Outcome of one read-only harness doctor check."""
@@ -142,6 +152,30 @@ def _require(condition: bool, reason: str) -> None:
         raise _Finding(reason)
 
 
+def _read_regular_text(path: Path) -> str:
+    """Read a UTF-8 regular file without blocking on special files.
+
+    Parameters:
+        path (Path): file to read.
+
+    Returns:
+        str: decoded file contents.
+
+    Raises:
+        _Finding: the opened input is not a regular file.
+        OSError: the input cannot be opened or read.
+        UnicodeDecodeError: the input is not UTF-8.
+    """
+    fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _path_failure()
+        with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+            return stream.read()
+    finally:
+        os.close(fd)
+
+
 def _read_json_object(path: Path, label: str) -> dict[str, Any]:
     """Read a JSON object from `path`, raising `_Finding` on I/O, syntax or type errors.
 
@@ -156,11 +190,9 @@ def _read_json_object(path: Path, label: str) -> dict[str, Any]:
         _Finding: the file cannot be read or decoded, is invalid JSON, or is not a JSON object.
     """
     try:
-        parsed = json.loads(path.read_text(encoding="utf-8"))
-    except UnicodeDecodeError as exc:
-        raise _Finding(f"cannot read {label}") from exc
+        parsed = json.loads(_read_regular_text(path))
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Finding(f"cannot read {label}: {exc}") from exc
+        raise _path_failure() from exc
     _require(isinstance(parsed, dict), f"{label} must be a JSON object")
     return parsed
 
@@ -175,6 +207,41 @@ def _label(name: str) -> str:
     return ascii(name[:IDENTITY_DISPLAY_LIMIT])
 
 
+def join_lexical(base: str | Path, rel: str) -> Path:
+    """Join POSIX path segments without resolving symlinks, matching Node's path.join.
+
+    Parameters:
+        base (str | Path): base path.
+        rel (str): relative path segment.
+
+    Returns:
+        Path: lexically normalized path.
+    """
+    base = str(base)
+    base = "/" + base.lstrip("/") if base.startswith("/") else base
+    joined = f"{base.rstrip('/')}/{rel}" if base.startswith("/") else f"{base}/{rel}" if base else rel
+    return Path(os.path.normpath(joined))
+
+
+def resolve_contained(base: Path, rel: Path) -> Path:
+    """Resolve a bundle member and require it to remain under its real root.
+
+    Parameters:
+        base (Path): bundle root.
+        rel (Path): member relative to the root.
+
+    Returns:
+        Path: resolved contained member.
+
+    Raises:
+        _Finding: the member escapes the root.
+        OSError: the root or member cannot be resolved.
+    """
+    resolved = (base / rel).resolve(strict=True)
+    _require(resolved.is_relative_to(base.resolve(strict=True)), "dev bundle path escapes root")
+    return resolved
+
+
 def _bundle_path(root: Path, path: Path) -> Path:
     """Resolve a bundle member and reject escapes.
 
@@ -187,12 +254,11 @@ def _bundle_path(root: Path, path: Path) -> Path:
         _Finding: the root or member is unavailable or escapes the root.
     """
     try:
-        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
-        resolved = path.resolve(strict=True)
-        _require(resolved.is_relative_to(root.resolve(strict=True)), "dev bundle path escapes root")
-        return resolved
+        if not root.is_dir() or root.is_symlink():
+            raise _path_failure()
+        return resolve_contained(root, path.relative_to(root))
     except (OSError, RuntimeError, ValueError) as exc:
-        raise _Finding("dev bundle path unavailable") from exc
+        raise _path_failure() from exc
 
 
 @contextmanager
@@ -207,14 +273,18 @@ def _bundle_root(root: Path) -> Iterator[int]:
         _Finding: the root cannot be opened.
     """
     try:
-        _require(root.is_dir() and not root.is_symlink(), "dev bundle root unavailable")
+        if not root.is_dir() or root.is_symlink():
+            raise _path_failure()
         fd = os.open(root.resolve(strict=True), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except (OSError, ValueError, RuntimeError) as exc:
-        raise _Finding("dev bundle root unavailable") from exc
+        raise _path_failure() from exc
     try:
         yield fd
     finally:
-        os.close(fd)
+        try:
+            os.close(fd)
+        except OSError as exc:
+            raise _path_failure() from exc
 
 
 def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None) -> bytes:
@@ -252,7 +322,7 @@ def _bundle_read(root: Path, root_fd: int, path: Path, limit: int | None = None)
         finally:
             os.close(fd)
     except (OSError, ValueError) as exc:
-        raise _Finding("dev bundle member unavailable") from exc
+        raise _path_failure() from exc
 
 
 @dataclass(frozen=True)
@@ -464,6 +534,34 @@ def _inspect_dev_package(root: Path, root_fd: int, path: Path, name: str) -> _De
     return _DevPackage(name, version)
 
 
+def _regular_file(path: Path) -> bool:
+    """Inspect a file without silently treating access errors as absence.
+
+    Parameters:
+        path (Path): file to inspect.
+
+    Returns:
+        bool: whether the path names a regular file.
+
+    Raises:
+        _Finding: the file cannot be inspected.
+    """
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except FileNotFoundError as exc:
+        try:
+            path.lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            return False
+        except OSError as probe_error:
+            raise _path_failure() from probe_error
+        raise _path_failure() from exc
+    except NotADirectoryError:
+        return False
+    except (OSError, ValueError) as exc:
+        raise _path_failure() from exc
+
+
 def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: bool = False) -> bool:
     """Return whether `@nredd/pi-subscription-router` is both configured and installed.
 
@@ -482,9 +580,8 @@ def _router_installed(agent_dir: Path, settings: Mapping[str, Any], dev_bundle: 
         source = entry_source(pkg)
         if source is None:
             continue
-        if (
-            source.startswith(ROUTER_PREFIX)
-            and (npm_root(agent_dir) / ROUTER_PACKAGE / "package.json").is_file()
+        if source.startswith(ROUTER_PREFIX) and _regular_file(
+            npm_root(agent_dir) / ROUTER_PACKAGE / "package.json"
         ):
             return True
         if not dev_bundle:
@@ -656,7 +753,7 @@ def check_owned_integrity(
             )
 
         lock_path = npm_root(agent_dir) / ".package-lock.json"
-        if not lock_path.is_file():
+        if not _regular_file(lock_path):
             return CheckResult(OWNED_INTEGRITY, "warn", "installed integrity unavailable (no npm lockfile)")
         lock_doc = _read_json_object(lock_path, "npm hidden lockfile")
         lock_entries = lock_doc.get("packages")
@@ -861,17 +958,28 @@ def _requested_tiers(agent_dir: Path, agent_models: Mapping[str, Any]) -> set[st
     """
     requested = {value for value in agent_models.values() if isinstance(value, str) and value.startswith("@")}
     agents_dir = agent_dir / "agents"
-    if agents_dir.is_dir():
-        for md_path in sorted(agents_dir.glob("*.md")):
-            try:
-                content = md_path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError) as exc:
-                raise _Finding(f"cannot read agent file '{md_path.name}'") from exc
-            normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
-            header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
-            match = FRONTMATTER_MODEL.search(header)
-            if match is not None:
-                requested.add(match.group(1))
+    try:
+        agents_dir.lstat()
+    except FileNotFoundError:
+        return requested
+    except OSError as exc:
+        raise _path_failure() from exc
+    try:
+        if not stat.S_ISDIR(agents_dir.stat().st_mode):
+            return requested
+        agent_files = sorted(path for path in agents_dir.iterdir() if path.name.endswith(".md"))
+    except OSError as exc:
+        raise _path_failure() from exc
+    for md_path in agent_files:
+        try:
+            content = _read_regular_text(md_path)
+        except (OSError, UnicodeDecodeError) as exc:
+            raise _path_failure() from exc
+        normalized = content.removeprefix("\ufeff").replace("\r\n", "\n")
+        header = normalized.split("\n---", 1)[0] if normalized.startswith("---\n") else ""
+        match = FRONTMATTER_MODEL.search(header)
+        if match is not None:
+            requested.add(match.group(1))
     return requested
 
 
@@ -928,7 +1036,31 @@ def _validate_tiers(
     return has_static
 
 
-def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
+def _has_subagents(agent_dir: Path) -> bool:
+    """Inspect the subagents file without exposing filesystem errors in doctor rows.
+
+    Parameters:
+        agent_dir (Path): Pi agent directory.
+
+    Returns:
+        bool: whether the subagents file is regular.
+
+    Raises:
+        _Finding: the file cannot be inspected.
+    """
+    return _regular_file(agent_dir / "subagents.json")
+
+
+@dataclass(frozen=True)
+class _Subagents:
+    """Presence and configurations for the effective subagents file."""
+
+    present: bool
+    base: dict[str, Any]
+    effective: dict[str, Any]
+
+
+def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> _Subagents:
     """Read and validate the base and effective subagents configuration.
 
     Parameters:
@@ -936,25 +1068,28 @@ def _effective_subagents(agent_dir: Path, overlay_path: Path | None) -> tuple[di
         overlay_path (Path | None): optional overlay file.
 
     Returns:
-        tuple[dict[str, Any], dict[str, Any]]: base and effective configurations.
+        _Subagents: file presence, base and effective configurations.
 
     Raises:
         _Finding: an explicit overlay is not a regular file or configuration is invalid.
     """
     path = agent_dir / "subagents.json"
-    base = _read_json_object(path, "subagents.json") if path.is_file() else {}
+    has_subagents = _has_subagents(agent_dir)
+    base = _read_json_object(path, "subagents.json") if has_subagents else {}
     effective = base
     if overlay_path is not None:
         try:
             overlay = enterprise_local.validate(overlay_path)
         except enterprise_local.EnterpriseLocalError as exc:
+            if exc.reason == "cannot be read":
+                raise _path_failure() from exc
             raise _Finding("invalid enterprise overlay") from exc
         effective = base | (overlay.subagents or {})
     _require(
         isinstance(effective.get("agentModels", {}), dict),
         "`modelTiers` and `agentModels` must be objects",
     )
-    return base, effective
+    return _Subagents(has_subagents, base, effective)
 
 
 def check_model_tiers(
@@ -978,17 +1113,15 @@ def check_model_tiers(
             `subagents.json` itself that were validated. Overlay tiers never count, and it is `0`
             when `subagents.json` is missing.
     """
-    subagents_path = agent_dir / "subagents.json"
-    has_subagents = subagents_path.is_file()
     has_overlay = overlay_path is not None
     try:
-        base, effective = _effective_subagents(agent_dir, overlay_path)
-        file_tiers = base.get("modelTiers", {})
-        tiers = effective.get("modelTiers", {})
-        models = effective.get("agentModels", {})
+        subagents = _effective_subagents(agent_dir, overlay_path)
+        file_tiers = subagents.base.get("modelTiers", {})
+        tiers = subagents.effective.get("modelTiers", {})
+        models = subagents.effective.get("agentModels", {})
         _require(isinstance(tiers, dict), "`modelTiers` and `agentModels` must be objects")
         requested = _requested_tiers(agent_dir, models)
-        if not has_subagents and not has_overlay and not requested:
+        if not subagents.present and not has_overlay and not requested:
             return CheckResult(MODEL_TIERS, "skip", "no `subagents.json` present")
         has_static = _validate_tiers(agent_dir, settings, tiers, requested, dev_bundle)
     except _Finding as exc:
@@ -1041,7 +1174,7 @@ def _read_package_manifest(path: Path) -> dict[str, Any]:
         _require(isinstance(parsed, dict), "subagents package manifest unavailable")
         return parsed
     except (OSError, ValueError, RecursionError) as exc:
-        raise _Finding("subagents package manifest unavailable") from exc
+        raise _path_failure() from exc
 
 
 def check_tier_runtime(
@@ -1059,7 +1192,7 @@ def check_tier_runtime(
         CheckResult: `skip`, `pass`, or `fail`; `verified` is one for a supported runtime, else zero.
     """
     try:
-        _, effective = _effective_subagents(agent_dir, overlay_path)
+        effective = _effective_subagents(agent_dir, overlay_path).effective
         models = effective.get("agentModels", {})
         if not any(isinstance(value, str) and value.startswith("@") for value in models.values()):
             return CheckResult(TIER_RUNTIME, "skip", "no agent model references a tier")
@@ -1105,7 +1238,38 @@ def check_tier_runtime(
         return CheckResult(TIER_RUNTIME, "fail", str(exc))
 
 
-def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
+def _file_url_path(url: str) -> str:
+    """Accept only file URLs whose Python and Node path interpretations agree.
+
+    Parameters:
+        url (str): file URL from the agent directory override.
+
+    Returns:
+        str: decoded absolute path.
+
+    Raises:
+        _Finding: the URL is invalid or its normalization is ambiguous.
+    """
+    try:
+        parsed = urlparse(url)
+        if (
+            parsed.netloc.lower() not in ("", "localhost")
+            or "%2f" in parsed.path.lower()
+            or INVALID_URL_ESCAPE.search(parsed.path)
+            or "\\" in url
+            or url != url.strip()
+            or any(ord(char) < 0x20 for char in url)
+        ):
+            raise _path_failure()
+        path = unquote(parsed.path, errors="strict") or "/"
+        if "//" in path or any(part in {".", ".."} for part in path.split("/")):
+            raise _path_failure()
+        return path
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise _path_failure() from exc
+
+
+def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> str | Path:
     """Resolve the Pi config path as pi-deferred-context-engine 0.5.0 does.
 
     Parameters:
@@ -1113,24 +1277,33 @@ def _deferred_tools_path(agent_dir: Path, env: Mapping[str, str]) -> Path:
         env (Mapping[str, str]): process environment.
 
     Returns:
-        Path: selected deferred-tools config path.
+        str | Path: literal file override or selected deferred-tools config path.
+    Raises:
+        _Finding: a file URL is malformed or ambiguous.
+        OSError: a config candidate cannot be inspected for reasons other than absence.
     """
     override = env.get("PI_DEFERRED_TOOLS_CONFIG") or env.get("OMP_DEFERRED_TOOLS_CONFIG")
     if override:
-        return Path(override)
+        return override
     root = env.get("PI_CONFIG_DIR") or env.get("OMP_CONFIG_DIR")
     if root:
-        nested = Path(root) / "agent" / "deferred-tools.json"
-        flat = Path(root) / "deferred-tools.json"
-        return nested if os.path.lexists(nested) or not os.path.lexists(flat) else flat
+        nested = join_lexical(root, "agent/deferred-tools.json")
+        flat = join_lexical(root, "deferred-tools.json")
+        for candidate in (nested, flat):
+            try:
+                candidate.lstat()
+            except FileNotFoundError:
+                continue
+            return candidate
+        return nested
     configured = env.get("PI_CODING_AGENT_DIR")
     if configured:
         if configured == "~" or configured.startswith("~/"):
             configured = str(Path.home()) + configured[1:]
         elif configured.startswith("file://"):
-            # pi-deferred-context-engine 0.5.0: lib/config-paths.js:80 uses fileURLToPath.
-            configured = unquote(urlparse(configured).path)
-        return Path(configured) / "deferred-tools.json"
+            # The engine uses Node's fileURLToPath before path.join.
+            configured = _file_url_path(configured)
+        return join_lexical(configured, "deferred-tools.json")
     return agent_dir / "deferred-tools.json"
 
 
@@ -1166,7 +1339,7 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
         finally:
             os.close(fd)
         _require(len(content) <= MANIFEST_MAX_BYTES, "deferred-tools.json exceeds size limit")
-        cfg = json.loads(content.decode("utf-8"))
+        cfg = json.loads(content.decode("utf-8"), parse_constant=_reject_json_constant)
         _require(isinstance(cfg, dict), "deferred-tools.json must be a JSON object")
         _require(cfg.get("promotionLifetime") == "session", "`promotionLifetime` must be session")
         for key in ("alwaysActive", "neverDefer", "blockedTools", "blockedPrefixes"):
@@ -1184,8 +1357,10 @@ def check_memory_pins(agent_dir: Path, settings: Mapping[str, Any], env: Mapping
                     not any(tool.startswith(prefix) for prefix in values if prefix for tool in MEMORY_TOOLS),
                     "memory tool matches blocked prefix",
                 )
-    except (_Finding, OSError, ValueError, RecursionError) as exc:
+    except _Finding as exc:
         return CheckResult(MEMORY_PINS, "fail", str(exc))
+    except (OSError, ValueError, RecursionError):
+        return CheckResult(MEMORY_PINS, "fail", str(_path_failure()))
     return CheckResult(MEMORY_PINS, "pass", "memory tools are pinned", len(MEMORY_TOOLS))
 
 
@@ -1193,8 +1368,9 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
     """Check the local manifest without disclosing its contents."""
     try:
         manifest = enterprise_local.load(agent_dir)
-    except enterprise_local.EnterpriseLocalError:
-        return CheckResult(ENTERPRISE_MANIFEST, "fail", "invalid enterprise manifest")
+    except enterprise_local.EnterpriseLocalError as exc:
+        reason = str(_path_failure()) if exc.reason == "cannot be read" else "invalid enterprise manifest"
+        return CheckResult(ENTERPRISE_MANIFEST, "fail", reason)
     if manifest is None:
         return CheckResult(ENTERPRISE_MANIFEST, "skip", "no enterprise manifest present")
     return CheckResult(ENTERPRISE_MANIFEST, "pass", "enterprise manifest is valid", 1)
@@ -1231,7 +1407,7 @@ def check_stack_shape(
             effective_overlay = overlay_path
             if effective_overlay is None and os.path.lexists(fixed_manifest):
                 effective_overlay = fixed_manifest
-            _, subagents = _effective_subagents(agent_dir, effective_overlay)
+            subagents = _effective_subagents(agent_dir, effective_overlay).effective
             value = subagents.get("packageAgents", True)
             preset_names: set[str] = set()
             for entry in stack.sources:
@@ -1361,15 +1537,15 @@ def run_doctor(
         try:
             snapshot = load_cached_snapshot(pin_path, env)
             owned_evidence = snapshot.gates.owned_packages
-        except StackCliError as exc:
-            results.append(CheckResult("stack-pin", "fail", str(exc)))
+        except (StackCliError, OSError, ValueError):
+            results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
 
     managed_stack: Stack | None = None
     if stack_path is not None:
         try:
             managed_stack = read_dev_stack(stack_path)
-        except StackCliError as exc:
-            results.append(CheckResult("dev-stack", "fail", str(exc)))
+        except StackCliError:
+            results.append(CheckResult("dev-stack", "fail", str(_path_failure())))
 
     token = _DEV_PACKAGE_CACHE.set({})
     try:

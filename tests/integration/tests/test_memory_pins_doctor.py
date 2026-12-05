@@ -10,13 +10,10 @@ import json
 import os
 import subprocess
 import sys
-from typing import TYPE_CHECKING
+from pathlib import Path
 
 import pytest
-from pi_release.doctor import MANIFEST_MAX_BYTES, run_doctor
-
-if TYPE_CHECKING:
-    from pathlib import Path
+from pi_release.doctor import MANIFEST_MAX_BYTES, _deferred_tools_path, join_lexical, run_doctor
 
 TOOLS = ["memory_write", "memory_read", "memory_search", "memory_status", "scratchpad"]
 PACKAGES = ["npm:pi-deferred-context-engine@0.5.0", {"source": "npm:pi-memory@0.4.2"}]
@@ -92,6 +89,136 @@ def test_config_paths(tmp_path: Path) -> None:
     assert result(agent, {"PI_CONFIG_DIR": str(root)}) == "fail"
     assert result(agent, {"PI_CODING_AGENT_DIR": str(agent)}) == "pass"
     assert result(agent, {"PI_CODING_AGENT_DIR": agent.as_uri()}) == "pass"
+
+
+@pytest.mark.parametrize("key", ["PI_CONFIG_DIR", "OMP_CONFIG_DIR"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_cfg_root_joins_lexically(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, absolute: bool
+) -> None:
+    """The engine collapses `link/..` before looking up either config candidate.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        monkeypatch (pytest.MonkeyPatch): environment isolation fixture.
+        key (str): config directory override name.
+        absolute (bool): whether the override is absolute.
+    """
+    monkeypatch.chdir(tmp_path)
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "deep", target_is_directory=True)
+    write_json(tmp_path / "real" / "cfg" / "agent" / "deferred-tools.json", valid())
+    flat = tmp_path / "cfg" / "deferred-tools.json"
+    write_json(flat, valid() | {"alwaysActive": []})
+    root = f"//{str(tmp_path).lstrip('/')}/link/../cfg" if absolute else "link/../cfg"
+    assert result(tmp_path, {key: root}) == "fail"
+    write_json(flat, valid())
+    nested = flat.parent / "agent" / flat.name
+    write_json(nested, valid() | {"neverDefer": []})
+    assert result(tmp_path, {key: root}) == "fail"
+    nested.unlink()
+    assert result(tmp_path, {key: root}) == "pass"
+    literal = f"{root}/agent/deferred-tools.json"
+    assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": literal}) == "pass"
+    assert result(tmp_path, {"PI_DEFERRED_TOOLS_CONFIG": f"{literal}/"}) == "fail"
+
+
+def test_agent_dir_joins_lexically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The agent directory join collapses dot segments before following links.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+        monkeypatch (pytest.MonkeyPatch): working directory fixture.
+    """
+    monkeypatch.chdir(tmp_path)
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    (tmp_path / "real" / "deep").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(tmp_path / "real" / "deep", target_is_directory=True)
+    write_json(tmp_path / "real" / "cfg" / "deferred-tools.json", valid())
+    write_json(tmp_path / "cfg" / "deferred-tools.json", valid() | {"alwaysActive": []})
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": "link/../cfg"}) == "fail"
+
+
+def test_agent_dir_remote_file_url_fails(tmp_path: Path) -> None:
+    """Reject a remote file URL even if its path names a valid local config.
+
+    Parameters:
+        tmp_path (Path): isolated filesystem root.
+    """
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://remote{tmp_path}"}) == "fail"
+
+
+@pytest.mark.parametrize("escape", ["%zz", "%ff", "%2f"])
+def test_agent_dir_malformed_file_url_fails(tmp_path: Path, escape: str) -> None:
+    """Reject invalid URL escapes even when the literal directory exists."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    agent = tmp_path / f"agent{escape}"
+    write_json(agent / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("%25", "%")}) == "fail"
+
+
+def test_encoded_slash_is_rejected_even_when_target_exists(tmp_path: Path) -> None:
+    """An encoded slash cannot select an otherwise valid policy."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    agent = tmp_path / "agent" / "child"
+    write_json(agent / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": agent.as_uri().replace("/child", "%2fchild")}) == "fail"
+
+
+def test_file_url_dot_segments_cannot_false_pass(tmp_path: Path) -> None:
+    """A URL whose normalization differs from Node cannot select a valid wrong policy."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "cfg" / "deferred-tools.json", valid())
+    write_json(tmp_path / "a" / "cfg" / "deferred-tools.json", valid() | {"alwaysActive": []})
+    url = f"file://{tmp_path}/a//../cfg"
+    row = next(
+        row for row in run_doctor(tmp_path, env={"PI_CODING_AGENT_DIR": url}) if row.name == "memory-pins"
+    )
+    assert (row.status, row.reason) == ("fail", "filesystem or URL unavailable")
+
+
+def test_file_url_localhost_root_is_absolute(tmp_path: Path) -> None:
+    """A host-only file URL resolves to the filesystem root, not the working directory."""
+    assert _deferred_tools_path(tmp_path, {"PI_CODING_AGENT_DIR": "file://localhost"}) == Path(
+        "/deferred-tools.json"
+    )
+
+
+def test_file_url_normalization_matches_node(tmp_path: Path) -> None:
+    """Ambiguous file URLs cannot select a different policy from Node's URL parser."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    good = tmp_path / "good"
+    write_json(good / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://LOCALHOST{good}"}) == "pass"
+    write_json(tmp_path / "good " / "deferred-tools.json", valid())
+    write_json(good / "deferred-tools.json", valid() | {"alwaysActive": []})
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://{good} "}) == "fail"
+    write_json(tmp_path / "good\\child" / "deferred-tools.json", valid())
+    assert result(tmp_path, {"PI_CODING_AGENT_DIR": f"file://{good}\\child"}) == "fail"
+
+
+def test_lexical_root_matches_node() -> None:
+    """An absolute filesystem root never gains a second leading slash."""
+    assert str(join_lexical("/", "agent/deferred-tools.json")) == "/agent/deferred-tools.json"
+
+
+def test_nonstandard_json_constants_fail(tmp_path: Path) -> None:
+    """Reject constants that Python accepts but Node's JSON.parse rejects."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    write_json(tmp_path / "deferred-tools.json", valid() | {"extra": float("nan")})
+    assert result(tmp_path, {}) == "fail"
+
+
+def test_nested_candidate_not_directory_fails_without_flat_fallback(tmp_path: Path) -> None:
+    """An ENOTDIR probe fails rather than falling back to the flat configuration."""
+    write_json(tmp_path / "settings.json", {"packages": PACKAGES})
+    root = tmp_path / "config"
+    write_json(root / "deferred-tools.json", valid())
+    (root / "agent").write_text("not a directory", encoding="utf-8")
+    assert result(tmp_path, {"PI_CONFIG_DIR": str(root)}) == "fail"
 
 
 @pytest.mark.parametrize("bytes_hex", ["ff", "c328"])
