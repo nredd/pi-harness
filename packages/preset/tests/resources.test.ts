@@ -418,7 +418,12 @@ test("the shipping contract is discoverable and every caller names it", () => {
 	assert.ok(body.includes("Workers link their PR and report blockers"));
 	assert.ok(body.includes("required checks that enforce fresh review receipts for every new HEAD"));
 	assert.ok(readText("skills/ship-issue/SKILL.md").includes("`Tracker owner` rule in `/skill:shipping-contract`"));
-	assert.ok(readText("skills/get-it-merged/SKILL.md").includes("`Parent` rule in `/skill:shipping-contract`"));
+	const mergeSkill = readText("skills/get-it-merged/SKILL.md");
+	assert.ok(mergeSkill.includes("`Parent` rule in `/skill:shipping-contract`"));
+	assert.match(
+		mergeSkill,
+		/On `MERGED`:[^\n]*`Tracker owner` rule in `\/skill:shipping-contract`[^\n]*return to step 3/,
+	);
 	assert.deepEqual(list(frontmatterOf("agents/orchestrator.md").frontmatter.skills), ["shipping-contract"]);
 	for (const rel of [
 		"prompts/orchestrator.md",
