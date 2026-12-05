@@ -390,8 +390,28 @@ never authorizes removing a worktree or scratch; verified task-artifact hygiene 
 ownership and retained directory holds with `--hold`; `lsof` only sees processes visible to the
 caller. The guard requires one hour of quiet on the checkout and Git activity markers. Exit `0`
 means a scan produced verdicts; unreadable inventory or no matching worktree exits `1`.
-Gitlinks and retained submodule
-metadata stay put without running submodule status. Nested `.git` files or directories, incomplete
+Every check after the remote proof runs and
+each check's first keep reason is reported, in check order; `lsof` runs once per scan, not per worktree. A verdict may
+also carry a `notes` list of non-blocking facts. `refs/stash` is repo-wide and removing a worktree
+cannot lose it, so a stash keeps only when its reflog subject names the candidate's branch
+(`On <branch>:` or `WIP on <branch>:`); the repo-wide stash count is always a note. A gitlink
+no longer keeps on sight, and no submodule status runs. An uninitialized gitlink (an empty directory
+with no retained store) needs nothing. An initialized submodule must keep its store below the
+candidate's admin `modules` directory with no alternates or nested submodule, have `HEAD` equal to the
+recorded commit, no local branch or detached `HEAD` commit outside its remotes (tags excluded, since a
+fork's upstream tags are not on its remote branches), a `HEAD` reflog naming no commit outside every
+ref, no unfinished operation, no ref beyond branches and tags (a stash included), no linked
+worktree, no `info/grafts` or `shallow` file, a store that is its own common directory (not a linked
+worktree of another gitdir), and a worktree that
+passes the same raw checks as the candidate's (including conversion attributes and configuration).
+A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
+or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
+(`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.native-lint`, `.ruff_cache`,
+`.pytest_cache`, `.ty_cache`, `tests/integration/artifacts`, `coverage/summary.json`, `.coverage`
+and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
+are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
+directory or anything else (e.g. `.env`)
+keeps. Untracked paths that no ignore rule covers always keep. Nested `.git` files or directories, incomplete
 walks, malformed inventory or HEAD logs (including non-UTF-8 branch names or log records and
 inventory or log IDs of the wrong width for the repository), unreachable old or new HEAD log IDs, and conversion
 attributes (including `text=auto`), conversion configuration or mismatched index/worktree line
@@ -403,7 +423,7 @@ unmerged and gitlink entries, and entries hidden by `skip-worktree` or `assume-u
 keep, as does a `HEAD` the comparison cannot read; the cached `git diff-index` compares object IDs
 and reads no worktree files. This is defense in depth for a future `eligible` path; today it only
 names the keep reason.
-After the earlier holds pass, the guard hashes tracked entries in process as raw Git blobs (file
+The guard hashes tracked entries in process as raw Git blobs (file
 bytes, or a symlink's target string, with no filters or stat cache) and compares each with its
 index object ID and mode, stopping at the first entry that keeps. A same-size edit with a restored
 mtime under `core.trustctime=false` therefore keeps. Parent directories are opened without
@@ -443,9 +463,9 @@ Limits:
   descended; a directory merely named `objects` elsewhere is walked. Pointer files must be regular
   files (a FIFO or device keeps without being opened). The repository and the candidate must both
   lie inside a declared root, or the verdict keeps with `outside the declared scan root`. Scan-root
-  reasons are appended after existing keep reasons only for candidates that reach the walk check.
-  Earlier keeps (including main, locked, detached, remote and Git safety checks) are reported
-  exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
+  reasons are appended after the other keep reasons of every candidate that reaches the post-remote
+  checks (not main, locked, detached, unlinked or held by a global prune check); the other reasons
+  are reported exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
   `unusable scan root: ...` to every worktree's verdict; it does not fail the run.
   Symlinked Git metadata names, an unreadable directory, an unparseable pointer, a missing or
   non-directory root, and a walk over `MAX_TREE_ENTRIES` or the 30-second deadline

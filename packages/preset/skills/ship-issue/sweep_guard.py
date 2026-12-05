@@ -18,6 +18,7 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from contextlib import ExitStack
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -62,6 +63,27 @@ INCOMPLETE_SCAN_ROOT = "incomplete scan root scan"
 UNKNOWN_SCOPE = "cannot establish a complete external borrower scope"
 STATUS_NOT_COLLECTED = "status not collected: `git status` was not run"
 INCOMPLETE_CONTENT_SCAN = "incomplete tracked content scan"
+# Ignored paths a rebuild restores; any other ignored path (e.g. `.env`) keeps.
+REGENERABLE_DIRS = frozenset(
+    (
+        b"node_modules",
+        b".venv",
+        b"__pycache__",
+        b"dist",
+        b"coverage",
+        b".native-lint",
+        b"prebuilt",
+        b".ruff_cache",
+        b".pytest_cache",
+        b".ty_cache",
+    )
+)
+REGENERABLE_PATHS = frozenset(
+    (b"tests/integration/artifacts", b"coverage/summary.json")
+)
+REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
+GITLINK = b"160000 "
+SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")
 METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
 GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
 POINTER_BYTES = 4096
@@ -237,8 +259,8 @@ def git(
 ) -> bytes:
     """Run local Git reads without optional writes or configured helpers.
 
-    The fixed builtins read refs, config, worktree inventory and the raw index;
-    prune is dry-run only. Attribute and EOL queries do not run filters, the
+    The fixed builtins read refs, config, worktree inventory, the raw index and the
+    stash reflog; prune is dry-run only. Attribute and EOL queries do not run filters, the
     reflog is read directly, and remote get-url only resolves config. The only diff
     is a cached `diff-index` of object IDs. No status, worktree diff, textconv,
     signature checks or submodule commands run. Transport (even
@@ -458,8 +480,60 @@ def check_admin(
     git(repo, "worktree", "prune", "--dry-run", "--verbose", silent=True)
 
 
+@dataclass
+class Processes:
+    """Process working directories, read once per scan and shared by every candidate.
+
+    Deliberately mutable: `resolved` fills `cwds` on first use, so a scan whose
+    candidates all keep earlier never runs `lsof`, and one outcome serves them all.
+    """
+
+    lsof: Path
+    cwds: list[Path] | KeepError | None = None
+
+    def resolved(self) -> list[Path]:
+        """Snapshot the working directories on first use, then reuse the outcome.
+
+        Parameters:
+            None.
+        Returns:
+            list[Path]: Resolved working directories of visible processes
+        Raises:
+            KeepError: The snapshot is unusable, now and for every later candidate.
+        """
+        if self.cwds is None:
+            try:
+                self.cwds = snapshot(self.lsof)
+            except SCAN_ERRORS as exc:
+                self.cwds = exc if isinstance(exc, KeepError) else KeepError(str(exc))
+        if isinstance(self.cwds, KeepError):
+            raise self.cwds
+        return self.cwds
+
+
+def snapshot(lsof: Path) -> list[Path]:
+    """Read every visible process's working directory with one `lsof` call.
+
+    Parameters:
+        lsof: Path, Absolute process snapshot command.
+    Returns:
+        list[Path]: Resolved working directories
+    Raises:
+        KeepError: `lsof` fails or reports no working directory at all.
+    """
+    cwd_fields = out(lsof, "lsof cwd", "-d", "cwd", "-F0n").split(b"\0")
+    cwd_paths = [
+        field[1:]
+        for item in cwd_fields
+        if (field := item.lstrip(b"\n")).startswith(b"n/")
+    ]
+    if not cwd_paths:
+        raise KeepError("no process cwd evidence")
+    return [Path(os.fsdecode(cwd)).resolve() for cwd in cwd_paths]
+
+
 def check_activity(
-    path: Path, admin: Path, holds: set[Path], now: float, lsof: Path
+    path: Path, admin: Path, holds: set[Path], now: float, processes: Processes
 ) -> None:
     """Hold known owned work, active process cwd paths and recently touched worktrees.
 
@@ -468,7 +542,7 @@ def check_activity(
         admin: Path, Candidate metadata directory.
         holds: set[Path], Known ownership and retention holds.
         now: float, Scan start time in epoch seconds.
-        lsof: Path, Absolute process snapshot command.
+        processes: Processes, Scan-wide process working directories.
     Returns:
         None.
     Raises:
@@ -478,15 +552,7 @@ def check_activity(
         raise KeepError("recorded owner or retained task-created directory")
     if inside(Path.cwd().resolve(), path):
         raise KeepError("current directory is inside worktree")
-    cwd_fields = out(lsof, "lsof cwd", "-d", "cwd", "-F0n").split(b"\0")
-    cwd_paths = [
-        field[1:]
-        for item in cwd_fields
-        if (field := item.lstrip(b"\n")).startswith(b"n/")
-    ]
-    if not cwd_paths:
-        raise KeepError("no process cwd evidence")
-    if any(inside(Path(os.fsdecode(cwd)).resolve(), path) for cwd in cwd_paths):
+    if any(inside(cwd, path) for cwd in processes.resolved()):
         raise KeepError("a process has its cwd inside")
     for marker in (path, admin / "HEAD", admin / "index", admin / "logs" / "HEAD"):
         if present(marker) and marker.stat().st_mtime >= now - QUIET_SECONDS:
@@ -503,11 +569,25 @@ def gitlinks(path: Path) -> list[Path]:
     Raises:
         KeepError: The evidence is unsafe or incomplete.
     """
-    return [
-        path / os.fsdecode(record.split(b"\t", 1)[1])
-        for record in git(path, "ls-files", "--stage", "-z").split(b"\0")
-        if record.startswith(b"160000 ")
-    ]
+    return [where for where, _ in gitlink_entries(path)]
+
+
+def gitlink_entries(path: Path) -> list[tuple[Path, bytes]]:
+    """Locate gitlinks with the commit each one records.
+
+    Parameters:
+        path: Path, Checkout whose index is read.
+    Returns:
+        list[tuple[Path, bytes]]: Gitlink path and recorded commit ID
+    Raises:
+        KeepError: The evidence is unsafe or incomplete.
+    """
+    entries = []
+    for record in git(path, "ls-files", "--stage", "-z").split(b"\0"):
+        if record.startswith(GITLINK):
+            meta, name = record.split(b"\t", 1)
+            entries.append((path / os.fsdecode(name), meta.split(b" ")[1]))
+    return entries
 
 
 def check_status(path: Path, admin: Path) -> None:
@@ -521,18 +601,31 @@ def check_status(path: Path, admin: Path) -> None:
     Raises:
         KeepError: The evidence is unsafe or incomplete.
     """
-    if present(admin / "modules"):
-        raise KeepError("retained submodule gitdir")
-    # Even a clean submodule can have unpublished refs; status could run its filters.
-    modules = gitlinks(path)
-    if modules:
-        raise KeepError(f"registered submodule: {modules!r}")
-    check_nested(path)
+    check_tree(path, check_submodules(path, admin))
+
+
+def check_tree(path: Path, skip: frozenset[Path]) -> None:
+    """Hold unless the tree is clean apart from regenerable ignored paths.
+
+    Parameters:
+        path: Path, Resolved checkout or proven submodule worktree.
+        skip: frozenset[Path], Proven submodule roots the nested walk must not enter.
+    Returns:
+        None.
+    Raises:
+        KeepError: The evidence is unsafe or incomplete.
+    """
     # Omit status: attributes or driver configuration can change after any preflight.
-    # Without exclude rules, ls-files reports ignored as well as other untracked paths.
-    untracked = git(path, "ls-files", "--others", "-z")
-    if untracked:
-        raise KeepError(f"untracked or ignored paths: {untracked!r}")
+    loose, ignored = untracked(path)
+    regenerable = [entry for entry in ignored if regenerable_entry(entry)]
+    skip = skip.union(
+        path / os.fsdecode(entry[:-1]) for entry in regenerable if entry[-1:] == b"/"
+    )
+    check_nested(path, skip)
+    blocked = [entry for entry in ignored if entry not in regenerable]
+    if loose or blocked:
+        listed = b"".join(entry + b"\0" for entry in [*loose, *blocked])
+        raise KeepError(f"untracked or ignored paths: {listed!r}")
     check_staged(path)
     # ls-files --eol classifies raw index blobs and worktree bytes; it does not convert them.
     check_eol(git(path, "ls-files", "--eol", "-z"))
@@ -551,6 +644,187 @@ def check_status(path: Path, admin: Path) -> None:
             "`core.filemode` is disabled; executable-bit changes may be hidden"
         )
     check_content(path)
+
+
+def untracked(path: Path) -> tuple[list[bytes], list[bytes]]:
+    """List untracked paths that no ignore rule covers, and those one does.
+
+    A directory that is entirely ignored is listed once, with a trailing slash. Git
+    also lists a directory that merely holds ignored paths, followed by those paths,
+    so a directory entry with an entry below it is a container and is dropped. Every
+    ignored path is still reported, so an ignore rule can never hide one from the
+    allowlist check.
+
+    Parameters:
+        path: Path, Checkout to list.
+    Returns:
+        tuple[list[bytes], list[bytes]]: Unignored entries and ignored entries
+    Raises:
+        KeepError: Git cannot list the paths.
+    """
+    loose = git(path, "ls-files", "--others", "--exclude-standard", "-z")
+    listing = ("ls-files", "--others", "--ignored", "--exclude-standard", "--directory")
+    ordered = sorted(entry for entry in git(path, *listing, "-z").split(b"\0") if entry)
+    ignored = [
+        entry
+        for entry, after in zip(ordered, [*ordered[1:], b""])
+        if not (entry[-1:] == b"/" and after.startswith(entry))
+    ]
+    return [entry for entry in loose.split(b"\0") if entry], ignored
+
+
+def regenerable_entry(entry: bytes) -> bool:
+    """Tell whether an ignored listing entry is a path a rebuild restores.
+
+    A collapsed directory matches by its name or exact path. A file matches by exact
+    path or a coverage data name, and nothing else does, so `.env` always keeps. Git
+    lists a symlink without a slash, so a directory symlink never matches a directory
+    name. The contents of a matched directory are not inspected: Git reports it only
+    when wholly ignored.
+
+    Parameters:
+        entry: bytes, Ignored path relative to the checkout, slash-terminated for a directory.
+    Returns:
+        bool: Whether the entry is on the regenerable allowlist
+    Raises:
+        None.
+    """
+    if entry[-1:] == b"/":
+        name = entry[:-1]
+        return name in REGENERABLE_PATHS or name.rpartition(b"/")[2] in REGENERABLE_DIRS
+    return (
+        entry in REGENERABLE_PATHS
+        or REGENERABLE_FILES.fullmatch(entry.rpartition(b"/")[2]) is not None
+    )
+
+
+def check_submodules(path: Path, admin: Path) -> frozenset[Path]:
+    """Prove every gitlink holds no unpublished work, instead of keeping on sight.
+
+    An uninitialized gitlink is an empty directory with no retained store and
+    needs nothing. An initialized one must pass `check_submodule`, and no other
+    store may remain below `modules`, so a deinitialized submodule keeps.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        admin: Path, Candidate metadata directory.
+    Returns:
+        frozenset[Path]: Roots of the initialized submodules that passed
+    Raises:
+        KeepError: A gitlink or retained store cannot be proven safe.
+    """
+    roots = set()
+    stores = set()
+    for sub, oid in gitlink_entries(path):
+        if present(sub / ".git"):
+            stores.add(check_submodule(sub, oid, admin))
+            roots.add(sub)
+        elif present(sub) and (
+            sub.is_symlink() or not sub.is_dir() or any(sub.iterdir())
+        ):
+            raise KeepError(f"gitlink path holds files but no repository: {str(sub)!r}")
+    modules = admin / "modules"
+    if present(modules):
+        retained = [store for store in module_stores(modules) if store not in stores]
+        if retained:
+            raise KeepError(f"retained submodule gitdir: {retained!r}")
+    return frozenset(roots)
+
+
+def module_stores(modules: Path) -> list[Path]:
+    """Find the submodule repositories kept below an admin dir, without following links.
+
+    Parameters:
+        modules: Path, The admin dir's `modules` directory.
+    Returns:
+        list[Path]: Resolved repository directories
+    Raises:
+        KeepError: A symlink hides part of the tree, or the walk is too large.
+        OSError: A directory cannot be read.
+    """
+    found = []
+    entries = 0
+    for directory, dirs, names in os.walk(modules, onerror=fail):
+        current = Path(directory)
+        entries += len(dirs) + len(names)
+        if entries > MAX_TREE_ENTRIES:
+            raise KeepError("incomplete submodule store scan")
+        if any((current / name).is_symlink() for name in dirs):
+            raise symlinked(current)
+        if "HEAD" in names and "objects" in dirs:
+            found.append(current.resolve())
+            # Keep looking for a second store hidden below this one.
+            dirs[:] = [name for name in dirs if name != "objects"]
+    return found
+
+
+def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
+    """Prove one initialized submodule holds nothing a removal would lose.
+
+    Its store must live below the candidate's admin dir, be the checkout's own
+    repository (its own common directory) and borrow no objects. Its `HEAD` must
+    equal the gitlink commit, no local branch or detached `HEAD` commit may lie
+    outside its remotes (tags excluded), its `HEAD` reflog may name no commit outside
+    every ref, it may hold no unfinished operation, no ref outside heads, remotes and
+    tags (a stash included), no nested submodule, linked worktree, graft or shallow
+    file, and its worktree must be clean by the same raw checks as the candidate's,
+    with no conversion attributes or configuration.
+
+    Parameters:
+        sub: Path, Submodule worktree below the resolved candidate.
+        oid: bytes, Commit the superproject records for it.
+        admin: Path, Candidate metadata directory.
+    Returns:
+        Path: Resolved store directory
+    Raises:
+        KeepError: Any proof fails or cannot be established.
+    """
+    if (sub / ".git").is_dir():
+        raise KeepError(f"submodule gitdir is embedded in its worktree: {str(sub)!r}")
+    store = pointer(sub / ".git", b"gitdir: ", "gitdir file")
+    if not inside(store, admin / "modules"):
+        raise KeepError(f"submodule gitdir is outside the candidate: {str(sub)!r}")
+    # Without a repository of its own, Git would resolve `sub` to the superproject. A
+    # store that is a linked worktree of another gitdir keeps its objects, alternates
+    # and refs in the common directory, which every check below would miss.
+    reported = git(
+        sub,
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--git-common-dir",
+    ).split(b"\n")
+    paths = [Path(os.fsdecode(line)).resolve() for line in reported[:3]]
+    if len(reported) != 4 or paths != [sub.resolve(), store, store]:
+        raise KeepError(f"submodule checkout is not its own repository: {str(sub)!r}")
+    if present(store / "modules") or gitlinks(sub):
+        raise KeepError(f"nested submodule: {str(sub)!r}")
+    if present(store / "worktrees"):
+        raise KeepError(f"submodule has linked worktrees: {str(sub)!r}")
+    if present(store / "info" / "grafts") or present(store / "shallow"):
+        raise KeepError(f"submodule history is grafted or shallow: {str(sub)!r}")
+    if present(store / "objects" / "info" / "alternates"):
+        raise KeepError(f"submodule borrows objects via alternates: {str(sub)!r}")
+    if git(sub, "rev-parse", "--verify", "HEAD").strip() != oid:
+        raise KeepError(f"submodule HEAD differs from its gitlink: {str(sub)!r}")
+    # `HEAD` too: a detached commit recorded as the gitlink may exist only here.
+    ahead = git(sub, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes")
+    if ahead != b"0\n":
+        raise KeepError(
+            f"submodule has local commits outside its remotes: {str(sub)!r}"
+        )
+    # Tags stay out of the count above (a fork's upstream tags are not on its remote
+    # branches), but any other namespace, a stash included, lives only in this store.
+    refs = git(sub, "for-each-ref", "--format=%(refname)").split(b"\n")
+    other = [ref for ref in refs if ref and not ref.startswith(SHARED_REFS)]
+    if other:
+        raise KeepError(f"submodule has refs beyond branches and tags: {other!r}")
+    check_operations(store)
+    check_reflog(sub, store, object_format(sub)[1])
+    check_tree(sub, frozenset())
+    check_conversion(sub)
+    return store
 
 
 def check_content(path: Path) -> None:
@@ -582,6 +856,9 @@ def check_content(path: Path) -> None:
         # bounds the work an unsupported early return or STAGE mismatch would skip.
         if index > MAX_TREE_ENTRIES or time.monotonic() > deadline:
             raise KeepError(INCOMPLETE_CONTENT_SCAN)
+        if record.startswith(GITLINK):
+            # Proven by `check_submodules`; no worktree file backs the entry.
+            continue
         match = STAGE.fullmatch(record)
         if match is None or len(match[2]) != width:
             raise KeepError(f"unsupported index entry: {record!r}")
@@ -808,11 +1085,12 @@ def check_eol(data: bytes) -> None:
             raise KeepError(f"index and worktree line endings differ: {name!r}")
 
 
-def check_nested(path: Path) -> None:
+def check_nested(path: Path, skip: frozenset[Path] = frozenset()) -> None:
     """Bound a no-symlink walk independently of Git's status traversal.
 
     Parameters:
         path: Path, Path being checked or reported.
+        skip: frozenset[Path], Proven submodule roots and regenerable ignored directories.
     Returns:
         None.
     Raises:
@@ -830,7 +1108,11 @@ def check_nested(path: Path) -> None:
                     raise KeepError("incomplete nested repository scan")
                 if directory != path and entry.name.lower() == ".git":
                     raise KeepError(f"nested Git metadata: {entry.path!r}")
-                if entry.name.lower() != ".git" and entry.is_dir(follow_symlinks=False):
+                if (
+                    entry.name.lower() != ".git"
+                    and entry.is_dir(follow_symlinks=False)
+                    and Path(entry.path) not in skip
+                ):
                     pending.append(Path(entry.path))
 
 
@@ -1241,6 +1523,8 @@ def check_scanned(path: Path, admin: Path, common: Path, links: list[Link]) -> N
 def check_history(path: Path, admin: Path, oid_width: int) -> None:
     """Protect worktree-local refs, operations, reflog-only commits and raw filtered files.
 
+    `refs/stash` is repo-wide, so `check_stash` owns it; removing a worktree cannot lose it.
+
     Parameters:
         path: Path, Path being checked or reported.
         admin: Path, Candidate metadata directory.
@@ -1257,17 +1541,100 @@ def check_history(path: Path, admin: Path, oid_width: int) -> None:
         "refs/worktree",
         "refs/bisect",
         "refs/rewritten",
-        "refs/stash",
     )
     if local_refs:
-        raise KeepError(f"worktree-local refs or stash: {local_refs!r}")
+        raise KeepError(f"worktree-local refs: {local_refs!r}")
+    check_operations(admin)
+    check_reflog(path, admin, oid_width)
+    check_conversion(path)
+
+
+def check_operations(gitdir: Path) -> None:
+    """Hold if an unfinished operation keeps state only in the metadata directory.
+
+    Parameters:
+        gitdir: Path, Metadata directory of a checkout or submodule.
+    Returns:
+        None.
+    Raises:
+        KeepError: A marker is present, or its absence cannot be established.
+    """
     for name in OPERATIONS:
-        if present(admin / name):
+        if present(gitdir / name):
             raise KeepError(f"in-progress operation `{name}`")
-    reflog = reflog_oids((admin / "logs" / "HEAD").read_bytes(), oid_width)
+
+
+def check_reflog(path: Path, gitdir: Path, oid_width: int) -> None:
+    """Hold if the `HEAD` reflog names a commit no ref reaches, which a removal would lose.
+
+    Parameters:
+        path: Path, Checkout or submodule worktree.
+        gitdir: Path, Its metadata directory, holding `logs/HEAD`.
+        oid_width: int, Hexadecimal object ID width in this repository.
+    Returns:
+        None.
+    Raises:
+        KeepError: The log is unreadable or names a commit outside every ref.
+        OSError: The log cannot be read.
+    """
+    reflog = reflog_oids((gitdir / "logs" / "HEAD").read_bytes(), oid_width)
     missing = sorted(reflog.difference(git(path, "rev-list", "--all").splitlines()))
     if missing:
         raise KeepError(f"HEAD reflog commits outside refs: {missing!r}")
+
+
+def check_stash(path: Path, branch: str, notes: list[str]) -> None:
+    """Keep only for a stash that names the branch; report the repo-wide count.
+
+    A stash is shared by every worktree and survives removing one, so an unrelated
+    stash proves nothing about the candidate. Git names a stash `On <branch>: ...`
+    or `WIP on <branch>: ...` in its reflog subject; the colon ends the branch name.
+
+    Parameters:
+        path: Path, Candidate checkout.
+        branch: str, Checked-out branch name.
+        notes: list[str], Receives the repo-wide stash count when there are stashes.
+    Returns:
+        None.
+    Raises:
+        KeepError: A stash names the branch, or the stash reflog is unreadable.
+    """
+    if not git(path, "for-each-ref", "--format=%(refname)", "refs/stash"):
+        return
+    log = git(
+        path,
+        "log",
+        "-z",
+        "--walk-reflogs",
+        "--no-show-signature",
+        "--no-textconv",
+        "--format=%gs",
+        "refs/stash",
+    )
+    subjects = [subject for subject in log.split(b"\0") if subject]
+    if not subjects:
+        raise KeepError("`refs/stash` has no readable reflog")
+    notes.append(f"repo-wide stash entries: {len(subjects)}")
+    named = [
+        subject
+        for prefix in (f"On {branch}:".encode(), f"WIP on {branch}:".encode())
+        for subject in subjects
+        if subject.startswith(prefix)
+    ]
+    if named:
+        raise KeepError(f"stash names branch `{branch}`: {named!r}")
+
+
+def check_conversion(path: Path) -> None:
+    """Hold on attributes or configuration that can make raw and filtered bytes differ.
+
+    Parameters:
+        path: Path, Checkout whose tracked paths are scanned.
+    Returns:
+        None.
+    Raises:
+        KeepError: A filter or conversion setting applies, or Git cannot be read.
+    """
     attrs = git(
         path, "check-attr", "-z", "--stdin", "-a", data=git(path, "ls-files", "-z")
     )
@@ -1547,6 +1914,24 @@ def check_declared(path: Path, admin: Path, common: Path, scope: Scope) -> None:
     check_scanned(path, admin, common, scope.links)
 
 
+def attempt(failures: list[str], check: Callable[[], str | None]) -> str | None:
+    """Run one independent check, recording its keep reason instead of stopping.
+
+    Parameters:
+        failures: list[str], Keep reasons so far, in order.
+        check: Callable[[], str | None], Check to run.
+    Returns:
+        str | None: The check's result, or None if it kept
+    Raises:
+        None.
+    """
+    try:
+        return check()
+    except SCAN_ERRORS as exc:
+        failures.append(str(exc))
+        return None
+
+
 def assess(
     path: Path,
     common: Path,
@@ -1555,8 +1940,12 @@ def assess(
     now: float,
     *,
     scope: Scope | None = None,
+    notes: list[str],
 ) -> str:
-    """Require every per-worktree check before allowing the candidate.
+    """Run every per-worktree check and report every reason that blocks the candidate.
+
+    Only the checks that find the branch, metadata directory and `HEAD` can stop the
+    others; after them each check runs and each failure is one reason.
 
     Parameters:
         path: Path, Candidate checkout.
@@ -1565,57 +1954,63 @@ def assess(
         opts: argparse.Namespace, Additional scan or command options.
         now: float, Scan start time in epoch seconds.
         scope: Scope | None, Declared scan roots.
+        notes: list[str], Receives non-blocking facts about the candidate.
     Returns:
         str: Description of remote proof
     Raises:
-        KeepError: A local or remote predicate failed.
+        Keeps: One or more predicates failed; later reasons follow the first.
+        KeepError: A predicate needed to run the others failed.
     """
     branch_ref = git(path, "symbolic-ref", "--quiet", "HEAD", missing=1).rstrip(b"\n")
     if not branch_ref.startswith(b"refs/heads/"):
         raise KeepError("detached HEAD")
+    branch = branch_ref[len(b"refs/heads/") :].decode("utf-8")
     admin = Path(
         os.fsdecode(git(path, "rev-parse", "--absolute-git-dir").rstrip(b"\n"))
     ).resolve(strict=True)
     if admin.parent != common / "worktrees":
         raise KeepError("not a linked worktree of this repository")
     head = git(path, "rev-parse", "--verify", "HEAD")
-    reason = check_remote(
-        path,
-        branch_ref[len(b"refs/heads/") :].decode("utf-8"),
-        opts.base_repo,
-        opts.gh,
+    failures: list[str] = []
+
+    def unchanged() -> None:
+        """Keep if the inventory or `HEAD` moved while the remote proof ran.
+
+        Parameters:
+            None.
+        Returns:
+            None.
+        Raises:
+            KeepError: The inventory or `HEAD` differs from the one assessed.
+        """
+        if inventory(opts.repo) != records or head != git(
+            path, "rev-parse", "--verify", "HEAD"
+        ):
+            raise KeepError("worktree inventory or HEAD changed during remote proof")
+
+    reason = attempt(
+        failures, lambda: check_remote(path, branch, opts.base_repo, opts.gh)
     )
-    fresh = inventory(opts.repo)
-    if fresh != records or head != git(path, "rev-parse", "--verify", "HEAD"):
-        raise KeepError("worktree inventory or HEAD changed during remote proof")
-    check_admin(opts.repo, common, fresh)
-    check_borrowed(path, admin, common, records, opts.borrower_gitdirs or ())
-    held = None
-    try:
-        check_activity(path, admin, opts.hold, now, opts.lsof)
-        check_history(path, admin, len(head.strip()))
-        check_status(path, admin)
-    except SCAN_ERRORS as exc:
-        held = exc
-    extra = None
+    attempt(failures, unchanged)
+    attempt(failures, lambda: check_admin(opts.repo, common, records))
+    borrowers = opts.borrower_gitdirs or ()
+    attempt(failures, lambda: check_borrowed(path, admin, common, records, borrowers))
+    attempt(
+        failures,
+        lambda: check_activity(path, admin, opts.hold, now, opts.processes),
+    )
+    attempt(failures, lambda: check_stash(path, branch, notes))
+    attempt(failures, lambda: check_history(path, admin, len(head.strip())))
+    attempt(failures, lambda: check_status(path, admin))
+    if not failures and opts.borrower_gitdirs is None:
+        failures.append(STATUS_NOT_COLLECTED)
     if scope is not None and scope.roots:
         # An extra keep-reason detector only: it follows every existing reason, and a
         # clean walk proves nothing, so the unknown-scope reason stays on every verdict.
-        try:
-            check_declared(path, admin, common, scope)
-        except SCAN_ERRORS as exc:
-            extra = exc
-    if held is not None and extra is not None:
-        raise Keeps(str(held), (str(extra),)) from extra
-    if held is not None:
-        raise held
-    if opts.borrower_gitdirs is None:
-        if extra is not None:
-            raise Keeps(STATUS_NOT_COLLECTED, (str(extra),)) from extra
-        raise KeepError(STATUS_NOT_COLLECTED)
-    if extra is not None:
-        raise extra
-    return reason
+        attempt(failures, lambda: check_declared(path, admin, common, scope))
+    if failures:
+        raise Keeps(failures[0], tuple(failures[1:]))
+    return reason or ""
 
 
 def verdict(
@@ -1625,6 +2020,7 @@ def verdict(
     *,
     scope_known: bool,
     later: tuple[str, ...] = (),
+    notes: tuple[str, ...] = (),
 ) -> None:
     """Write one machine-readable verdict, escaping unusual path characters.
 
@@ -1634,6 +2030,7 @@ def verdict(
         reason: str, Explanation of the result.
         scope_known: bool, Whether the caller supplied a closed borrower scope.
         later: tuple[str, ...], Further reasons reported after the first.
+        notes: tuple[str, ...], Non-blocking facts, reported only when there are any.
     Returns:
         None.
     Raises:
@@ -1643,10 +2040,14 @@ def verdict(
         reason = STATUS_NOT_COLLECTED
     reasons = [] if scope_known else [UNKNOWN_SCOPE]
     reasons = list(dict.fromkeys((*reasons, reason, *later)))
-    sys.stdout.write(
-        json.dumps({"worktree": str(path), "verdict": "keep", "reasons": reasons})
-        + "\n"
-    )
+    record: dict[str, object] = {
+        "worktree": str(path),
+        "verdict": "keep",
+        "reasons": reasons,
+    }
+    if notes:
+        record["notes"] = list(notes)
+    sys.stdout.write(json.dumps(record) + "\n")
 
 
 def open_scope(roots: list[Path]) -> Scope:
@@ -1666,7 +2067,14 @@ def open_scope(roots: list[Path]) -> Scope:
         return Scope(list(roots), unusable, unusable)
 
 
-def keep(path: Path, exc: Exception, scope: Scope, *, scope_known: bool) -> None:
+def keep(
+    path: Path,
+    exc: Exception,
+    scope: Scope,
+    *,
+    scope_known: bool,
+    notes: tuple[str, ...] = (),
+) -> None:
     """Report a keep, appending reasons that follow the first.
 
     Parameters:
@@ -1674,6 +2082,7 @@ def keep(path: Path, exc: Exception, scope: Scope, *, scope_known: bool) -> None
         exc: Exception, The first failed check.
         scope: Scope, Declared scan roots.
         scope_known: bool, Whether the caller supplied a closed borrower scope.
+        notes: tuple[str, ...], Non-blocking facts to report with the verdict.
     Returns:
         None.
     Raises:
@@ -1682,7 +2091,7 @@ def keep(path: Path, exc: Exception, scope: Scope, *, scope_known: bool) -> None
     later = getattr(exc, "later", ())
     if scope.unusable is not None:
         later = (*later, str(scope.unusable))
-    verdict(path, "keep", str(exc), scope_known=scope_known, later=later)
+    verdict(path, "keep", str(exc), scope_known=scope_known, later=later, notes=notes)
 
 
 def parse_args() -> argparse.Namespace:
@@ -1765,11 +2174,13 @@ def main(
             else (gh_binary,),
             "gh",
         )
-        opts.lsof = binary(
-            tuple(str(path / "lsof") for path in BIN_DIRS)
-            if lsof_binary is None
-            else (lsof_binary,),
-            "lsof",
+        opts.processes = Processes(
+            binary(
+                tuple(str(path / "lsof") for path in BIN_DIRS)
+                if lsof_binary is None
+                else (lsof_binary,),
+                "lsof",
+            )
         )
         records = inventory(opts.repo)
         common = (
@@ -1795,6 +2206,7 @@ def main(
     now = time.time()
     matched = False
     for index, (path, fields) in enumerate(records):
+        notes: list[str] = []
         try:
             if selected is not None and path.resolve() != selected:
                 continue
@@ -1808,12 +2220,20 @@ def main(
             if global_hold is not None:
                 raise KeepError(global_hold)
             reason = assess(
-                path.resolve(strict=True), common, records, opts, now, scope=scope
+                path.resolve(strict=True),
+                common,
+                records,
+                opts,
+                now,
+                scope=scope,
+                notes=notes,
             )
         except SCAN_ERRORS as exc:
-            keep(path, exc, scope, scope_known=scope_known)
+            keep(path, exc, scope, scope_known=scope_known, notes=tuple(notes))
         else:
-            verdict(path, "eligible", reason, scope_known=scope_known)
+            verdict(
+                path, "eligible", reason, scope_known=scope_known, notes=tuple(notes)
+            )
     if not matched:
         verdict(
             opts.worktree or opts.repo,
