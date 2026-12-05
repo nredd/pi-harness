@@ -6,6 +6,7 @@ import {
 	isBuiltinTool,
 	isDefaultAdmittedExtensionTool,
 	isPlanSshExecTool,
+	isPlanWebTool,
 	SAFE_BUILTIN_PLAN_TOOLS,
 } from "./tool-policy.ts";
 
@@ -27,7 +28,8 @@ export function toolPolicyLabel(tool: ToolInfo) {
 	const policy = classifyPlanModeTool(tool);
 	if (policy === "read-only") {
 		if (isBuiltinTool(tool)) return "built-in read-only";
-		return isPlanSshExecTool(tool) ? "read-only (gated ssh_exec)" : "read-only (annotated)";
+		if (isPlanSshExecTool(tool)) return "read-only (gated ssh_exec)";
+		return isPlanWebTool(tool) ? "read-only (trusted web)" : "read-only (annotated)";
 	}
 	if (policy === "limited") return "built-in limited";
 	if (policy === "blocked") return tool.sourceInfo?.source ? "built-in blocked" : "policy metadata unavailable";
@@ -104,8 +106,11 @@ export function filterAvailableSelectedToolNames(
  * The names Plan mode admits when the user has not curated a selection: the configured
  * `defaultPlanTools` (or the safe built-ins when unset), plus every extension tool that declares
  * `annotations.readOnlyHint`. `ssh_exec` is the narrow exception: Plan admits the trusted tool by
- * name and separately re-validates every host and remote command at execution. Annotations are
- * author assertions, not an operating-system sandbox; mutating tools otherwise stay unannotated.
+ * name and separately re-validates every host and remote command at execution. The unannotated
+ * pi-web-access tools (`web_search`, `fetch_content`, `get_search_content`, `source_check`) are
+ * admitted by name from a trusted source too. Listing them in `defaultPlanTools` stays harmless
+ * (names are deduplicated). Annotations are author assertions, not an operating-system sandbox;
+ * mutating tools otherwise stay unannotated.
  */
 export function defaultPlanModeToolNames(tools: ToolInfo[], configuredNames: string[] | undefined) {
 	const annotated = tools.filter(isDefaultAdmittedExtensionTool).map((tool) => tool.name);

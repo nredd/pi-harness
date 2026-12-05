@@ -163,9 +163,29 @@ export function isPlanSshExecTool(tool: ToolInfo) {
 	return tool.name === SSH_EXEC_TOOL_NAME && isTrustedExtensionTool(tool);
 }
 
+/**
+ * The pi-web-access research tools: network reads that never edit the workspace. The package
+ * registers them without `annotations`, so metadata cannot admit them.
+ */
+export const PLAN_WEB_TOOL_NAMES: ReadonlySet<string> = new Set([
+	"web_search",
+	"fetch_content",
+	"get_search_content",
+	"source_check",
+]);
+
+/**
+ * Plan admits the pi-web-access tools by name from a trusted extension source, like `ssh_exec`
+ * but with no input gate. Name-only matching: any trusted, user-installed extension that
+ * registers one of these names is admitted. Project-scope and built-in copies keep explicit opt-in.
+ */
+export function isPlanWebTool(tool: ToolInfo) {
+	return PLAN_WEB_TOOL_NAMES.has(tool.name) && isTrustedExtensionTool(tool);
+}
+
 /** The single default-admission decision for extension tools: Plan mode's list and labels both use it. */
 export function isDefaultAdmittedExtensionTool(tool: ToolInfo) {
-	return isAnnotatedReadOnlyTool(tool) || isPlanSshExecTool(tool);
+	return isAnnotatedReadOnlyTool(tool) || isPlanSshExecTool(tool) || isPlanWebTool(tool);
 }
 
 export function classifyPlanModeTool(tool: ToolInfo): PlanModeToolPolicy {

@@ -153,6 +153,23 @@ test("the child policy admits what Plan would and nothing else", () => {
 	);
 });
 
+test("the child policy admits trusted web tools by name with an empty selection", () => {
+	const evaluate = createChildToolPolicy({ selected: new Map(), settings: {}, homeDir: "/home/u" });
+	for (const name of ["web_search", "fetch_content", "get_search_content", "source_check"]) {
+		assert.equal(evaluate(call(name, extensionTool(name), { query: "x" })), undefined);
+		// A project-scope copy is not the trusted tool, selected or not.
+		const projectCopy = {
+			...extensionTool(name),
+			sourceInfo: { source: "auto", scope: "project", path: `/repo/.pi/extensions/${name}.ts` },
+		};
+		assert.match(evaluate(call(name, projectCopy)) ?? "", /does not admit it/u);
+	}
+	// By-name admission covers web only: other unannotated tools and mutators stay refused.
+	assert.match(evaluate(call("web_fetch", extensionTool("web_fetch"))) ?? "", /does not admit it/u);
+	assert.match(evaluate(call("write", builtinTool("write"))) ?? "", /^Plan mode blocks mutating tool 'write'/u);
+	assert.match(evaluate(call("edit", builtinTool("edit"))) ?? "", /^Plan mode blocks mutating tool 'edit'/u);
+});
+
 for (const reason of ["reload", "resume"] as const) {
 	test(`a Plan workflow restored on ${reason} answers state queries as active`, async () => {
 		const stateEntry = {

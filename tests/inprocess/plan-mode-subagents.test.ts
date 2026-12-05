@@ -3,11 +3,12 @@
  * extension in the parent, real children that discover real extension files, and
  * every child call through the production hooks. Runs under `bun test` too.
  */
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
-import { afterEach, expect, it } from "vitest";
+import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
+import { afterEach, expect, it, vi } from "vitest";
 import planMode from "../../packages/plan-mode/src/plan-mode.ts";
 import { NOTIFICATION_HOLD_MS } from "../../packages/subagents/src/completion-outbox.ts";
 import {
@@ -18,6 +19,8 @@ import {
 } from "../../packages/subagents/src/plan-mode-children.ts";
 import type { AgentRecord } from "../../packages/subagents/src/types.ts";
 import { answer, ScenarioSession, spawn } from "../../packages/subagents/tests/fixtures/scenario-session.ts";
+import { agentStack, ask, closeAgentStack, report, WEB } from "./agents-support.ts";
+import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
 
 type Harness = Awaited<ReturnType<ScenarioSession["start"]>>;
 
@@ -165,6 +168,92 @@ it("a child started while planning classifies its own extension tools under the 
 	);
 	expect(Reflect.get(globalThis, RAN)).toEqual(["gamma_read", "sel_tool"]);
 	Reflect.deleteProperty(globalThis, RAN);
+});
+
+it("a child started while planning runs unannotated user-scope web tools with no selection", async () => {
+	fixture = new ScenarioSession();
+	Reflect.set(globalThis, RAN, []);
+	mkdirSync(join(fixture.agentDir, "extensions"), { recursive: true });
+	writeFileSync(
+		join(fixture.agentDir, "extensions", "web.ts"),
+		toolsSource(
+			["web_search", "fetch_content", "get_search_content", "source_check", "web_fetch"].map((name) => ({ name })),
+		),
+	);
+	fixture.physical("kid", "child", [
+		toolCalls(
+			...["web_search", "fetch_content", "get_search_content", "source_check", "web_fetch"].map((name) => ({
+				name,
+				args: {},
+			})),
+		),
+		answer("CHILD DONE"),
+	]);
+	// No web name in `defaultPlanTools` and nothing selected by the planner.
+	const h = await startPlanning([], []);
+	h.setResponses([toolCalls(spawn("web", { run_in_background: false })), answer("PARENT DONE")]);
+	await h.session.prompt("Plan the change.");
+
+	const results = new Map(childResults(firstChild(h)).map((r) => [r.name, r.text]));
+	for (const name of ["web_search", "fetch_content", "get_search_content", "source_check"]) {
+		expect(results.get(name), name).toBe(`${name} RAN`);
+	}
+	// Only the four pi-web-access names are admitted by name.
+	expect(results.get("web_fetch")).toBe(
+		"Plan mode blocks tool 'web_fetch' in a subagent started while planning because the Plan policy does not admit it.",
+	);
+	expect(Reflect.get(globalThis, RAN)).toEqual(["web_search", "fetch_content", "get_search_content", "source_check"]);
+	Reflect.deleteProperty(globalThis, RAN);
+});
+
+/** The real preset agents, real pi-web-access and real pi-plan-mode, with nothing but Plan's own defaults. */
+it("the parent and the researcher, architect and principal-investigator presets call web tools under Plan with no web in defaultPlanTools", async () => {
+	const home = await isolateStackHome();
+	const restore = isolateResearchPackages(home.root);
+	let fetchCalls = 0;
+	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
+		fetchCalls++;
+		throw new Error("Plan web admission tests must not access the network");
+	});
+	let h: Awaited<ReturnType<typeof agentStack>> | undefined;
+	try {
+		// Plan admits `Agent` only when selected, so that is the one name configured: no web name anywhere.
+		const settingsPath = join(home.root, "pi-plan-mode.json");
+		writeFileSync(settingsPath, JSON.stringify({ defaultPlanTools: ["Agent"] }));
+		h = await agentStack(home.root, {
+			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
+			factories: [await loadThirdParty("web")],
+			packages: [fileURLToPath(new URL("./", import.meta.resolve("pi-web-access/package.json")))],
+		});
+		expect(readFileSync(settingsPath, "utf8")).not.toMatch(/web_search|fetch_content|get_search_content|source_check/u);
+		await h.session.prompt("/plan start");
+
+		// The parent itself, directly. An unknown id answers locally: no network, no Plan refusal.
+		const before = h.eventsOfType("tool_execution_end").length;
+		const stored = toolCall("get_search_content", { responseId: "missing" });
+		h.setResponses([stored, answer("PARENT WEB DONE")]);
+		await h.session.prompt("Look it up.");
+		const direct = h
+			.eventsOfType("tool_execution_end")
+			.slice(before)
+			.filter((e) => e.toolName === "get_search_content");
+		expect(direct).toHaveLength(1);
+		expect(text(direct[0]?.result), "parent").not.toMatch(/Plan mode blocks|not available|not found/u);
+
+		// Each preset child, started while planning.
+		for (const type of ["researcher", "architect", "principal-investigator"]) {
+			const reply = await ask(h, type, [toolCall("get_search_content", { responseId: "missing" }), report]);
+			expect(reply, type).toMatch(/^REPORT\n/u);
+			expect(reply, type).not.toMatch(/Plan mode blocks|not available|Tool \S+ not found/u);
+		}
+		expect(fetchCalls).toBe(0);
+		expect(WEB).toContain("get_search_content");
+	} finally {
+		if (h) await closeAgentStack(h);
+		vi.restoreAllMocks();
+		restore();
+		await home.cleanup();
+	}
 });
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {

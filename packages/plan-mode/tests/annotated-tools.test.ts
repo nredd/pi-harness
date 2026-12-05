@@ -10,8 +10,9 @@ import {
 	findBlockedSshExecCall,
 	isAnnotatedReadOnlyTool,
 	isPlanSshExecTool,
+	isPlanWebTool,
 } from "../src/tool-policy.ts";
-import { defaultPlanModeToolNames, toolPolicyLabel } from "../src/tool-selection.ts";
+import { defaultPlanModeToolNames, snapshotPlanModeSelectedNames, toolPolicyLabel } from "../src/tool-selection.ts";
 import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
 
 /** The mock event map erases handler results; restore the async tool-call contract for assertions. */
@@ -112,6 +113,56 @@ test("annotated reads and the separately gated ssh_exec are admitted by default"
 	assert.deepEqual(defaultPlanModeToolNames(tools, undefined), ["read", "bash", "git_status", "ssh_exec"]);
 	assert.deepEqual(defaultPlanModeToolNames(tools, ["read", "ls"]), ["read", "ls", "git_status", "ssh_exec"]);
 	assert.deepEqual(defaultPlanModeToolNames(tools, ["git_status"]), ["git_status", "ssh_exec"]);
+});
+
+const WEB_TOOLS = ["web_search", "fetch_content", "get_search_content", "source_check"];
+
+test("trusted pi-web-access tools are admitted by name without an annotation", () => {
+	// pi-web-access registers these with no `annotations`, so metadata alone never admits them.
+	const web = WEB_TOOLS.map((name) => extensionTool(name));
+	for (const tool of web) {
+		assert.equal(isAnnotatedReadOnlyTool(tool), false);
+		assert.equal(isPlanWebTool(tool), true);
+		assert.equal(classifyPlanModeTool(tool), "read-only");
+		assert.equal(toolPolicyLabel(tool), "read-only (trusted web)");
+	}
+	const tools = [builtinTool("read"), builtinTool("bash"), ...web] as ToolInfo[];
+	assert.deepEqual(defaultPlanModeToolNames(tools, undefined), ["read", "bash", ...WEB_TOOLS]);
+	assert.deepEqual(defaultPlanModeToolNames(tools, ["read"]), ["read", ...WEB_TOOLS]);
+	// Backward compatibility: a config that already lists web tools yields each name once.
+	assert.deepEqual(defaultPlanModeToolNames(tools, ["read", "web_search"]), [
+		"read",
+		"web_search",
+		...WEB_TOOLS.slice(1),
+	]);
+	assert.deepEqual(defaultPlanModeToolNames([web[0] as ToolInfo], ["read", "web_search"]), ["read", "web_search"]);
+	// A curated `/plan tools` selection wins for the planner: web is not added to it.
+	assert.deepEqual([...snapshotPlanModeSelectedNames(tools, { selectedToolNames: ["read"] })], ["read"]);
+	assert.deepEqual([...snapshotPlanModeSelectedNames(tools, { defaultPlanTools: ["read"] })], ["read", ...WEB_TOOLS]);
+	// An annotated copy keeps the web label: by-name admission wins over the generic hint.
+	assert.equal(classifyPlanModeTool(annotated("web_search", true)), "read-only");
+	// Other names stay opt-in, and the other gated or mutating tools are untouched.
+	assert.equal(isPlanWebTool(extensionTool("web_fetch")), false);
+	assert.equal(classifyPlanModeTool(extensionTool("web_fetch")), "user-opt-in");
+	assert.equal(isPlanWebTool(annotated("ssh_exec", false)), false);
+	// Untrusted sources never borrow the exception: project scope and built-in (native MCP) stay opt-in.
+	const projectWeb = {
+		...extensionTool("web_search"),
+		sourceInfo: { source: "auto", scope: "project", origin: "top-level", path: "/repo/.pi/extensions/web.ts" },
+	} as ToolInfo;
+	const mcpWeb = {
+		...extensionTool("web_search"),
+		sourceInfo: { source: "builtin", scope: "temporary", origin: "top-level", path: "builtin:mcp" },
+	} as ToolInfo;
+	for (const tool of [projectWeb, mcpWeb]) {
+		assert.equal(isPlanWebTool(tool), false);
+		assert.equal(classifyPlanModeTool(tool), "user-opt-in");
+		assert.deepEqual(defaultPlanModeToolNames([tool], ["read"]), ["read"]);
+	}
+	assert.equal(classifyPlanModeTool({ ...extensionTool("web_search"), sourceInfo: undefined } as ToolInfo), "blocked");
+	// Mutating built-ins stay blocked whatever else is admitted.
+	assert.equal(classifyPlanModeTool(builtinTool("edit")), "blocked");
+	assert.equal(classifyPlanModeTool(builtinTool("write")), "blocked");
 });
 
 test("ssh_exec is gated on a configured host and the remote reviewed policy", () => {
