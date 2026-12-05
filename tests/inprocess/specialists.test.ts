@@ -92,7 +92,7 @@ it.each(Object.keys(SURFACES))("specialists expose their declared surfaces: %s",
 	for (const tool of surface.forbidden) expect(offered, `${type} offered ${tool}`).not.toContain(tool);
 });
 
-it.each(["architect", "critic", "principal-investigator", "researcher"])(
+it.each(["architect", "critic", "principal-investigator", "researcher", "verifier"])(
 	"read-only specialists reject explicit writes: %s",
 	async (type) => {
 		const path = join(home.root, "protected.txt");
