@@ -363,8 +363,8 @@ never authorizes removing a worktree or scratch; verified task-artifact hygiene 
 ownership and retained directory holds with `--hold`; `lsof` only sees processes visible to the
 caller. The guard requires one hour of quiet on the checkout and Git activity markers. Exit `0`
 means a scan produced verdicts; unreadable inventory or no matching worktree exits `1`.
-Every check after the remote proof runs and every
-keep reason is reported, in check order; `lsof` runs once per scan, not per worktree. A verdict may
+Every check after the remote proof runs and
+each check's first keep reason is reported, in check order; `lsof` runs once per scan, not per worktree. A verdict may
 also carry a `notes` list of non-blocking facts. `refs/stash` is repo-wide and removing a worktree
 cannot lose it, so a stash keeps only when its reflog subject names the candidate's branch
 (`On <branch>:` or `WIP on <branch>:`); the repo-wide stash count is always a note. A gitlink
@@ -381,7 +381,8 @@ or anything else unproven keeps. Ignored paths keep unless every one is on the r
 (`node_modules`, `.venv`, `__pycache__`, `dist`, `coverage`, `prebuilt`, `.native-lint`, `.ruff_cache`,
 `.pytest_cache`, `.ty_cache`, `tests/integration/artifacts`, `coverage/summary.json`, `.coverage`
 and `.coverage.*`): a directory matches only when Git reports it as wholly ignored, so its contents
-are not inspected, and a symlink, a partially ignored directory or anything else (e.g. `.env`)
+are not inspected, and a directory symlink (Git lists it without a slash), a partially ignored
+directory or anything else (e.g. `.env`)
 keeps. Untracked paths that no ignore rule covers always keep. Nested `.git` files or directories, incomplete
 walks, malformed inventory or HEAD logs (including non-UTF-8 branch names or log records and
 inventory or log IDs of the wrong width for the repository), unreachable old or new HEAD log IDs, and conversion

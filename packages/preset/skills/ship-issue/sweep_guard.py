@@ -83,7 +83,6 @@ REGENERABLE_PATHS = frozenset(
 )
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
-STORE_DATA = frozenset(("objects",))
 SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")
 METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
 GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
@@ -678,9 +677,10 @@ def regenerable_entry(entry: bytes) -> bool:
     """Tell whether an ignored listing entry is a path a rebuild restores.
 
     A collapsed directory matches by its name or exact path. A file matches by exact
-    path or a coverage data name; a symlink never matches (Git lists it without a
-    slash), and neither does anything else, so `.env` always keeps. The contents of
-    a matched directory are not inspected: Git reports it only when wholly ignored.
+    path or a coverage data name, and nothing else does, so `.env` always keeps. Git
+    lists a symlink without a slash, so a directory symlink never matches a directory
+    name. The contents of a matched directory are not inspected: Git reports it only
+    when wholly ignored.
 
     Parameters:
         entry: bytes, Ignored path relative to the checkout, slash-terminated for a directory.
@@ -754,7 +754,7 @@ def module_stores(modules: Path) -> list[Path]:
         if "HEAD" in names and "objects" in dirs:
             found.append(current.resolve())
             # Keep looking for a second store hidden below this one.
-            dirs[:] = [name for name in dirs if name not in STORE_DATA]
+            dirs[:] = [name for name in dirs if name != "objects"]
     return found
 
 
@@ -797,6 +797,8 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
         raise KeepError(f"nested submodule: {str(sub)!r}")
     if present(store / "worktrees"):
         raise KeepError(f"submodule has linked worktrees: {str(sub)!r}")
+    if present(store / "info" / "grafts") or present(store / "shallow"):
+        raise KeepError(f"submodule history is grafted or shallow: {str(sub)!r}")
     if present(store / "objects" / "info" / "alternates"):
         raise KeepError(f"submodule borrows objects via alternates: {str(sub)!r}")
     if git(sub, "rev-parse", "--verify", "HEAD").strip() != oid:

@@ -1653,6 +1653,16 @@ def test_submodule_stopped_am_keeps(wt: Worktrees) -> None:
     keep(wt, "in-progress operation `rebase-apply`")
 
 
+@pytest.mark.parametrize("kind", ["grafts", "shallow"])
+def test_submodule_with_rewritten_or_cut_history_keeps(wt: Worktrees, kind: str) -> None:
+    sub = add_submodule(wt)
+    store = store_of(sub)
+    (store / "info").mkdir(exist_ok=True)
+    (store / ("info/grafts" if kind == "grafts" else "shallow")).write_text("")
+    quiet(wt)
+    keep(wt, "submodule history is grafted or shallow")
+
+
 @pytest.mark.parametrize("where", ["hidden", "logs/hidden"])
 def test_store_hidden_below_a_proven_store_keeps(wt: Worktrees, where: str) -> None:
     add_submodule(wt)
