@@ -516,8 +516,8 @@ export function writeInitialEntry(path: string, agentId: string, prompt: string,
 }
 
 /**
- * Subscribe to session events and flush new messages to the output file on each turn_end.
- * Returns a cleanup function that does a final flush and unsubscribes.
+ * Append finalized records when available; otherwise use the legacy projection cursor.
+ * Returns a cleanup function that flushes the legacy cursor and unsubscribes.
  */
 export function streamToOutputFile(
 	session: AgentSession,
@@ -526,7 +526,7 @@ export function streamToOutputFile(
 	cwd: string,
 	startIndex?: number,
 ): () => void {
-	// Index of the first message this stream is responsible for. A resume hands
+	// Legacy cursor: index of the first message this stream is responsible for. A resume hands
 	// in the session's length as of just before the run: the session already
 	// holds every prior turn, and re-emitting those would duplicate history that
 	// is already in the file. A spawn has already written its prompt as the
@@ -534,36 +534,61 @@ export function streamToOutputFile(
 	// first flush, because pi puts a system message ahead of it and adds both
 	// only once the prompt runs.
 	let writtenCount = startIndex;
+	let mode: "unknown" | "recorded" | "legacy" = "unknown";
+	let skipSpawnPrompt = startIndex === undefined;
 
-	const flush = () => {
+	const selectLegacy = () => {
+		if (mode !== "unknown") return;
+		mode = "legacy";
+		if (process.env.PI_SUBAGENTS_DEBUG === "1") {
+			console.warn("[pi-subagents] No message_recorded before legacy transcript streaming was selected.");
+		}
+	};
+
+	const append = (message: unknown, type: "assistant" | "user" | "toolResult") => {
+		const entry = { isSidechain: true, agentId, type, message, timestamp: new Date().toISOString(), cwd };
+		try {
+			appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf-8");
+		} catch {
+			/* ignore write errors */
+		}
+	};
+
+	/** Write the unflushed tail of the legacy projection; true when any message was appended. */
+	const flush = (): boolean => {
 		const messages = session.messages;
 		if (writtenCount === undefined) {
 			const prompt = messages.findIndex((m) => m.role === "user");
-			if (prompt === -1) return;
+			if (prompt === -1) return false;
 			writtenCount = prompt + 1;
 		}
+		let wrote = false;
 		while (writtenCount < messages.length) {
 			const msg = messages[writtenCount++]!;
 			// Pi's prompt and tool-loadout records; a Claude Code transcript has no
 			// such entry.
 			if (msg.role === "system") continue;
-			const entry = {
-				isSidechain: true,
-				agentId,
-				type: msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult",
-				message: msg,
-				timestamp: new Date().toISOString(),
-				cwd,
-			};
-			try {
-				appendFileSync(path, `${JSON.stringify(entry)}\n`, "utf-8");
-			} catch {
-				/* ignore write errors */
-			}
+			append(msg, msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult");
+			wrote = true;
 		}
+		return wrote;
 	};
 
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+		if (event.type === "message_recorded" && mode !== "legacy") {
+			mode = "recorded";
+			if (event.entry.type !== "message") return;
+			const msg = event.entry.message;
+			if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "toolResult") return;
+			if (msg.role === "user" && skipSpawnPrompt) {
+				skipSpawnPrompt = false;
+				return;
+			}
+			append(msg, msg.role);
+			return;
+		}
+		if (event.type === "turn_end" && mode === "unknown") selectLegacy();
+		if (mode === "recorded") return;
 		if (event.type === "turn_end") flush();
 		// Compaction replaces session.messages with a shorter, summarized array,
 		// leaving writtenCount past the new end — without re-anchoring, the flush
@@ -575,7 +600,10 @@ export function streamToOutputFile(
 		// anchoring synchronously would sit one past the trimmed array and skip
 		// the first post-compaction message. Aborted/failed compactions leave
 		// session.messages untouched, so only successful ones re-anchor.
-		if (event.type === "compaction_start") flush();
+		// Pi can also compact at run start, before it records the run's messages: with nothing
+		// unflushed there is no evidence of a stock Pi yet, so stay undecided and let a later
+		// message_recorded select the recorded writer. The cursor still re-anchors below.
+		if (event.type === "compaction_start" && flush()) selectLegacy();
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			queueMicrotask(() => {
 				writtenCount = session.messages.length;
@@ -584,7 +612,10 @@ export function streamToOutputFile(
 	});
 
 	return () => {
-		flush();
+		if (mode !== "recorded") {
+			selectLegacy();
+			flush();
+		}
 		unsubscribe();
 	};
 }

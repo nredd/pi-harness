@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeCwd, streamToOutputFile, writeInitialEntry } from "../src/output-file.ts";
 
 describe("encodeCwd", () => {
@@ -93,6 +93,8 @@ describe("streamToOutputFile", () => {
 		writeInitialEntry(outPath, "agent-1", "do the thing", "/work");
 	});
 
+	afterEach(() => vi.unstubAllEnvs());
+
 	function readEntries(): Record<string, unknown>[] {
 		return readFileSync(outPath, "utf-8")
 			.trim()
@@ -126,6 +128,151 @@ describe("streamToOutputFile", () => {
 		expect(entries.map((e) => e.type)).toEqual(["user", "assistant", "user", "toolResult"]);
 		expect(entries.every((e) => e.agentId === "agent-1" && e.isSidechain === true)).toBe(true);
 		expect(entries.every((e) => e.cwd === "/work")).toBe(true);
+	});
+
+	it("records finalized messages across compaction without replaying the projection", () => {
+		const session = makeFakeSession();
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		const user = { role: "user", content: "do the thing" };
+		const first = { role: "assistant", content: "before" };
+		const second = { role: "assistant", content: "after" };
+		session.fire({ type: "message_recorded", entry: { type: "message", message: user } });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: first } });
+		session.push(user, first);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([]);
+		session.fire({ type: "compaction_end", result: {} });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: second } });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"before",
+			"after",
+		]);
+	});
+
+	it("warns once when cleanup selects the legacy writer in debug mode", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([
+				{ role: "user", content: "go" },
+				{ role: "assistant", content: "tail" },
+			]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			cleanup();
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(warn).toHaveBeenCalledTimes(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("skips system messages in legacy mode", () => {
+		const session = makeFakeSession([{ role: "user", content: "go" }]);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		session.push({ role: "system", content: "loadout" }, { role: "assistant", content: "done" });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => entry.type)).toEqual(["user", "assistant"]);
+	});
+
+	it("keeps legacy transcript streaming silent on stderr by default", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "");
+		const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([{ role: "user", content: "go" }]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			session.push({ role: "assistant", content: "done" });
+			session.fire({ type: "turn_end" });
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(stderr).not.toHaveBeenCalled();
+			expect(warn).not.toHaveBeenCalled();
+		} finally {
+			warn.mockRestore();
+			stderr.mockRestore();
+		}
+	});
+
+	it("omits custom message records in recorded mode", () => {
+		const session = makeFakeSession();
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+		session.fire({ type: "message_recorded", entry: { type: "message", message: { role: "user", content: "go" } } });
+		const message = { role: "custom", customType: "notice", content: "finished", display: true };
+		session.fire({ type: "message_recorded", message, entry: { type: "custom_message" } });
+		session.fire({
+			type: "message_recorded",
+			entry: { type: "message", message: { role: "assistant", content: "done" } },
+		});
+		cleanup();
+		expect(readEntries().map((entry) => entry.type)).toEqual(["user", "assistant"]);
+	});
+
+	it("selects legacy on early compaction and never switches writers", () => {
+		vi.stubEnv("PI_SUBAGENTS_DEBUG", "1");
+		const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+		try {
+			const session = makeFakeSession([{ role: "user", content: "go" }]);
+			const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work");
+			const message = { role: "assistant", content: "first" };
+			session.push(message);
+			session.fire({ type: "compaction_start" });
+			session.fire({ type: "message_recorded", entry: { type: "message", message } });
+			session.fire({ type: "turn_end" });
+			cleanup();
+			expect(readEntries()).toHaveLength(2);
+			expect(warn).toHaveBeenCalledTimes(1);
+		} finally {
+			warn.mockRestore();
+		}
+	});
+
+	it("stays undecided through a run-start compaction and records the run's messages", () => {
+		// pi compacts before it records the resumed run's messages, so compaction_start can arrive first.
+		const prior = [
+			{ role: "user", content: "go" },
+			{ role: "assistant", content: "earlier" },
+		];
+		const session = makeFakeSession(prior);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work", prior.length);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([{ role: "user", content: "summary" }]);
+		session.fire({ type: "compaction_end", result: {} });
+		const resumed = { role: "user", content: "resume" };
+		const retried = { role: "assistant", content: "retried" };
+		session.fire({ type: "message_recorded", entry: { type: "message", message: resumed } });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: retried } });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"resume",
+			"retried",
+		]);
+	});
+
+	it("re-anchors the legacy cursor after a run-start compaction when no record event arrives", async () => {
+		const prior = [
+			{ role: "user", content: "go" },
+			{ role: "assistant", content: "earlier" },
+		];
+		const session = makeFakeSession(prior);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work", prior.length);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([{ role: "user", content: "summary" }]);
+		session.fire({ type: "compaction_end", result: {} });
+		await microtask();
+		session.push({ role: "assistant", content: "after" });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"after",
+		]);
 	});
 
 	it("never re-emits messages already flushed on a previous turn_end", () => {
