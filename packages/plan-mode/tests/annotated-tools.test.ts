@@ -167,7 +167,10 @@ test("trusted pi-web-access tools are admitted by name without an annotation", (
 		assert.equal(classifyPlanModeTool(tool), "user-opt-in");
 		assert.deepEqual(defaultPlanModeToolNames([tool], ["read"]), ["read"]);
 	}
-	assert.equal(classifyPlanModeTool({ ...extensionTool("web_search"), sourceInfo: undefined } as unknown as ToolInfo), "blocked");
+	assert.equal(
+		classifyPlanModeTool({ ...extensionTool("web_search"), sourceInfo: undefined } as unknown as ToolInfo),
+		"blocked",
+	);
 	// Mutating built-ins stay blocked whatever else is admitted.
 	assert.equal(classifyPlanModeTool(builtinTool("edit")), "blocked");
 	assert.equal(classifyPlanModeTool(builtinTool("write")), "blocked");
