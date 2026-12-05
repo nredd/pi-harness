@@ -274,7 +274,7 @@ scoped selector.
 
 Grant changes in `0.5.0`: `architect` gains the four `pi-web-access` research tools (`web_search`,
 `fetch_content`, `get_search_content`, `source_check`; fetch tools may cache material, so read-only
-is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` and `critic` (was
+is not a filesystem sandbox), and `general-purpose` may delegate only to `code-reviewer` (was
 `all`). Passive waits and merged-worktree sweeps stay with the continuing parent; workers never sweep
 worktrees or prune worktree metadata. Workers remove only their own verified disposable artifacts by exact path when no longer needed, never worktrees, others' files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never follow links to delete their targets or sweep shared directories. See the shipping contract's `Workspace hygiene` rule.
 
@@ -283,7 +283,7 @@ and ranks cited survey cards by payoff and migration cost (`S`, `M`, `L`). It tr
 `shortcut:` comments as decisions and reports unread scope. Surveys stay under 1500 words;
 concrete interface alternatives are reserved for opt-in grilling (`Q1`, `Q2`, `Rec:`).
 `general-purpose` delegates Standards and Spec reviews to `code-reviewer` and the dedicated critic review to `critic` (its `allowed_subagents`); the parent
-owns the final critic review.
+still runs its own final critic before merge admission.
 
 Local overrides shadow these packaged definitions; update their managed source separately.
 Installing this package does not activate anything else or change a deployment's model bindings.
