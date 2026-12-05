@@ -170,7 +170,11 @@ A consumer therefore needs only: run, check exit status, read `manifest.json`, c
 package's `sha256` to its tarball right before install, install. To repeat the checks on an existing
 (for example cached) bundle, run `pi-dev-bundle verify DIR`; add `--root CHECKOUT` to also
 require `source_sha` and `core_sha` to match that checkout's HEADs. Both are development
-evidence, never release attestation.
+evidence, never release attestation. If a packed `package.json` is missing, its link cannot be
+resolved, its tar member lookup or read fails, or it cannot be decoded as a JSON object, `verify`
+exits 1 with a fixed refusal, without a traceback or local path. An archive that is not readable gzip
+(`npm pack` output), such as one compressed with another format, or that fails to decompress or ends early
+while opening or reading receives the same refusal.
 
 Dirty trees: path builds stay clean-only. There is no `--allow-dirty` snapshot mode, because
 `source_sha` and `core_sha` would no longer identify the built bytes.

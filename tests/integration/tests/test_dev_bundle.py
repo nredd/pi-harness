@@ -6,16 +6,19 @@ References:
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import io
 import json
 import platform
+import random
 import shutil
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 from pi_release import dev_bundle
@@ -35,6 +38,9 @@ from pi_release.runtime_lock import sri
 from pi_release.stack import stack_digest
 
 RELEASE = Path(__file__).resolve().parents[3] / "release"
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 HARNESS_SHA = "c" * 40
 
 
@@ -521,26 +527,19 @@ def rewrite(output: Path, edit: Any) -> None:
     (output / "manifest.json").write_text(json.dumps(raw))
 
 
-@pytest.mark.parametrize(
-    ("case", "match"),
-    [
-        ("absolute", "Unsafe"),
-        ("traversal", "Unsafe"),
-        ("missing", "regular file|No such file|Not a"),
-        ("empty", "empty"),
-        ("corrupt", "digest"),
-        ("renamed", "another name"),
-        ("version", "another name"),
-        ("core-pi", r"core/pi"),
-        ("outside-link", "escapes"),
-        ("source", "source"),
-    ],
-)
-def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: str, match: str) -> None:
-    """Each consumer-visible invariant has its own refusal."""
-    output = built(toolchain, tmp_path)
+def check_verify_bundle_fails_closed(
+    output: Path, tarball: Path, tmp_path: Path, case: str, match: str
+) -> None:
+    """Check a non-archive corruption case.
+
+    Parameters:
+        output (Path): built bundle directory.
+        tarball (Path): selected package archive.
+        tmp_path (Path): temporary output directory.
+        case (str): corruption case.
+        match (str): expected refusal pattern.
+    """
     ai = "@earendil-works/pi-ai"
-    tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
     if case == "absolute":
         rewrite(output, lambda raw: raw["packages"][ai].update(tarball="/etc/hosts"))
     if case == "traversal":
@@ -564,6 +563,185 @@ def test_verify_bundle_fails_closed(toolchain: Toolchain, tmp_path: Path, case: 
         rewrite(output, lambda raw: raw["source"].update(sha="d" * 40))
     with pytest.raises((ValueError, OSError), match=match):
         verify_bundle(output)
+
+
+def packed_manifest_archive(contents: bytes) -> bytes:
+    """Pack the supplied manifest bytes into a gzip archive.
+
+    Parameters:
+        contents (bytes): packed manifest bytes.
+    Returns:
+        bytes: compressed tar archive.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive_file(archive, "package/package.json", contents)
+    return buffer.getvalue()
+
+
+def packed_dangling_link() -> bytes:
+    """Return an archive with an unresolved packed manifest link.
+
+    Returns:
+        bytes: compressed tar archive.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        member = tarfile.TarInfo("package/package.json")
+        member.type = tarfile.LNKTYPE
+        member.linkname = "/synthetic/private-path"
+        archive.addfile(member)
+    return buffer.getvalue()
+
+
+def packed_xz_archive() -> bytes:
+    """Return a valid archive compressed with a format other than gzip.
+
+    Returns:
+        bytes: xz-compressed tar archive.
+    """
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:xz") as archive:
+        archive_file(archive, "package/package.json", b"{}")
+    return buffer.getvalue()
+
+
+def packed_truncated_sparse() -> bytes:
+    """Return a gzip stream ending inside a GNU sparse header, which `tarfile` reports as `IndexError`.
+
+    Returns:
+        bytes: compressed truncated tar archive.
+    """
+    header = bytearray(512)
+    header[0:20] = b"package/package.json"
+    header[100:107] = b"0000644"
+    header[124:135] = b"00000000000"
+    header[156:157] = tarfile.GNUTYPE_SPARSE
+    header[257:265] = tarfile.GNU_MAGIC
+    header[482] = 1
+    header[148:156] = b"        "
+    header[148:156] = f"{sum(header):06o}\0 ".encode()
+    return gzip.compress(bytes(header))
+
+
+def packed_short_member() -> bytes:
+    """Return a valid gzip stream with a truncated tar member.
+
+    Returns:
+        bytes: compressed tar archive.
+    """
+    member = tarfile.TarInfo("package/package.json")
+    member.size = 64
+    return gzip.compress(member.tobuf() + b"x")
+
+
+def packed_corrupt_deflate() -> bytes:
+    """Create an archive with corruption after a readable gzip header.
+
+    Returns:
+        bytes: compressed tar archive with damaged DEFLATE data.
+    """
+    payload = json.dumps({"padding": random.Random(1608).randbytes(60_000).hex()}).encode()
+    data = bytearray(packed_manifest_archive(payload))
+    data[10_000:10_004] = b"\xff" * 4
+    return bytes(data)
+
+
+@pytest.mark.parametrize(
+    ("case", "match"),
+    [
+        ("absolute", "Unsafe"),
+        ("traversal", "Unsafe"),
+        ("missing", "regular file|No such file|Not a"),
+        ("empty", "empty"),
+        ("corrupt", "digest"),
+        ("renamed", "another name"),
+        ("version", "another name"),
+        ("core-pi", r"core/pi"),
+        ("outside-link", "escapes"),
+        ("source", "source"),
+        pytest.param(lambda: packed_manifest_archive(b"[]"), "not a readable JSON object", id="array"),
+        pytest.param(packed_dangling_link, "not a readable JSON object", id="dangling-link"),
+        pytest.param(
+            lambda: packed_manifest_archive(b"[" * 100_000 + b"]" * 100_000),
+            "not a readable JSON object",
+            id="recursion",
+        ),
+        pytest.param(lambda: packed_manifest_archive(b"{"), "not a readable JSON object", id="syntax"),
+        pytest.param(
+            lambda: packed_manifest_archive(b"{}")[:10], "not a readable JSON object", id="truncated-gzip"
+        ),
+        pytest.param(lambda: b"not an archive", "not a readable JSON object", id="garbage"),
+        pytest.param(packed_xz_archive, "not a readable JSON object", id="non-gzip"),
+        pytest.param(packed_truncated_sparse, "not a readable JSON object", id="truncated-sparse"),
+        pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
+        pytest.param(packed_corrupt_deflate, "not a readable JSON object", id="corrupt-deflate"),
+    ],
+)
+def test_verify_bundle_fails_closed(
+    toolchain: Toolchain,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    case: str | Callable[[], bytes],
+    match: str,
+) -> None:
+    """Each consumer-visible invariant has its own refusal.
+
+    Parameters:
+        toolchain (Toolchain): synthetic build toolchain.
+        tmp_path (Path): temporary output directory.
+        caplog (pytest.LogCaptureFixture): captured log records.
+        case (str | Callable[[], bytes]): corruption case or archive factory.
+        match (str): expected refusal pattern.
+    """
+    output = built(toolchain, tmp_path)
+    ai = "@earendil-works/pi-ai"
+    tarball = output / json.loads((output / "manifest.json").read_text())["packages"][ai]["tarball"]
+    if isinstance(case, str):
+        check_verify_bundle_fails_closed(output, tarball, tmp_path, case, match)
+        return
+    contents = case()
+    tarball.write_bytes(contents)
+
+    def update_digests(raw: dict[str, Any]) -> None:
+        """Keep both manifest digests in sync with the modified tarball.
+
+        Parameters:
+            raw (dict[str, Any]): bundle manifest.
+        """
+        raw["packages"][ai] |= {"sha256": hashlib.sha256(contents).hexdigest(), "integrity": sri(contents)}
+
+    rewrite(output, update_digests)
+    caplog.clear()
+    assert main(["verify", str(output)]) == 1
+    assert caplog.messages == [
+        "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
+    with pytest.raises(ValueError, match="not a readable JSON object"):
+        verify_bundle(output)
+
+
+def test_verify_bundle_refuses_archive_open_zlib_error(
+    toolchain: Toolchain,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A decompression error opening a packed archive receives the fixed refusal."""
+    output = built(toolchain, tmp_path)
+
+    def fail_open(*args: Any, **kwargs: Any) -> None:
+        """Simulate a decompressor failure while opening the packed archive."""
+        raise zlib.error("simulated")
+
+    monkeypatch.setattr(tarfile, "open", fail_open)
+    caplog.clear()
+    assert main(["verify", str(output)]) == 1
+    assert caplog.messages == [
+        "Dev bundle verification failed: Packed `package.json` is not a readable JSON object"
+    ]
+    assert all(record.exc_info is None for record in caplog.records)
 
 
 def test_verify_bundle_refuses_a_dangling_shim(toolchain: Toolchain, tmp_path: Path) -> None:
@@ -657,6 +835,18 @@ def test_verify_command(toolchain: Toolchain, tmp_path: Path, caplog: pytest.Log
     assert "verification failed" in caplog.text
 
 
+def test_tarball_identity_accepts_a_manifest_link() -> None:
+    """A link to a readable packed manifest retains its supported behavior."""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        archive_file(archive, "package/target.json", b'{"name":"example","version":"1"}')
+        member = tarfile.TarInfo("package/package.json")
+        member.type = tarfile.LNKTYPE
+        member.linkname = "package/target.json"
+        archive.addfile(member)
+    assert tarball_identity(buffer.getvalue()) == ("example", "1")
+
+
 def test_tarball_identity_requires_a_manifest_file() -> None:
     """A directory standing in for the packed `package.json` is rejected, not parsed."""
     buffer = io.BytesIO()
@@ -664,5 +854,5 @@ def test_tarball_identity_requires_a_manifest_file() -> None:
         member = tarfile.TarInfo("package/package.json")
         member.type = tarfile.DIRTYPE
         archive.addfile(member)
-    with pytest.raises(ValueError, match="not a file"):
+    with pytest.raises(ValueError, match="not a readable JSON object"):
         tarball_identity(buffer.getvalue())

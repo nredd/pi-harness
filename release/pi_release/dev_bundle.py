@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import zlib
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -29,6 +30,7 @@ from pi_release.runtime_lock import sri
 from pi_release.stack import Stack, canonical_stack_bytes, stack_digest
 
 LOGGER = logging.getLogger(__name__)
+PACKED_MANIFEST_REFUSAL = "Packed `package.json` is not a readable JSON object"
 CORE_PACKAGES = ("coding-agent", "tui", "agent", "ai")
 PRESET_FILTERS = {"extensions/expanded-footer.ts": "src/index.ts"}
 COMPUTER_USE_PREBUILTS = tuple(f"prebuilt/macos/{arch}/bridge" for arch in ("arm64", "x64"))
@@ -334,6 +336,10 @@ def read_bundle(directory: Path) -> tuple[Bundle, Stack]:
     return bundle, stack
 
 
+class PackedManifestError(ValueError):
+    """A packed manifest could not be read or is not a JSON object."""
+
+
 def tarball_identity(contents: bytes) -> tuple[object, object]:
     """Read the packed `package.json` name and version from tarball bytes.
 
@@ -344,14 +350,17 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
         tuple[object, object]: packed `name` and `version`.
 
     Raises:
-        ValueError: the tarball has no regular `package/package.json`.
-        tarfile.TarError: the bytes are not a readable archive.
+        PackedManifestError: the bytes are not a readable gzip archive (`npm pack` output), or the
+            packed `package.json` is not a readable JSON object.
     """
-    with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
-        member = archive.extractfile("package/package.json")
-        if member is None:
-            raise ValueError("Packed `package.json` is not a file")
-        manifest = json.load(member)
+    try:
+        with tarfile.open(fileobj=io.BytesIO(contents), mode="r:gz") as archive:
+            member = archive.extractfile(archive.getmember("package/package.json"))
+            manifest = json.load(member) if member is not None else None
+    except (EOFError, LookupError, OSError, RecursionError, ValueError, tarfile.TarError, zlib.error) as exc:
+        raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
+    if not isinstance(manifest, dict):
+        raise PackedManifestError(PACKED_MANIFEST_REFUSAL)
     return manifest.get("name"), manifest.get("version")
 
 
@@ -392,7 +401,6 @@ def verify_bundle(directory: Path, *, checkout: Path | None = None) -> Bundle:
         ValueError: any check fails.
         OSError: a file cannot be read.
         subprocess.CalledProcessError: the core CLI fails to run.
-        tarfile.TarError: a tarball is unreadable.
     """
     bundle, _ = read_bundle(directory)
     root = directory.resolve()
@@ -447,6 +455,9 @@ def main(argv: list[str] | None = None) -> int:
         options = checker.parse_args(arguments[1:])
         try:
             verify_bundle(options.directory, checkout=options.root)
+        except PackedManifestError:
+            LOGGER.error(f"Dev bundle verification failed: {PACKED_MANIFEST_REFUSAL}")
+            return 1
         except (OSError, ValueError, KeyError, subprocess.CalledProcessError, tarfile.TarError) as exc:
             LOGGER.error(f"Dev bundle verification failed: {exc}")
             return 1
