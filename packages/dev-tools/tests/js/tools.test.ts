@@ -3,8 +3,10 @@ import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished } from "vitest";
+import { toolchainHomeEnv as scriptToolchainHomeEnv } from "../../../../scripts/run-vitest.ts";
 import { createDevTools } from "../../src/index.ts";
 import { findPackageRoot, findVitest, registerJsTools, sandboxEnv, toolchainHomeEnv } from "../../src/js/index.ts";
 import { createToolHost } from "../fixtures/tool-host.ts";
@@ -127,6 +129,13 @@ describe("js_test against real vitest", () => {
 		expect(json(r)).toMatchObject({ state: "no-tests", counts: { total: 0 } });
 	}, 60_000);
 
+	it("reports no-tests when a name filter skips every test", async () => {
+		const p = project("real", {}, { "a.test.mjs": PASS });
+		const r = await host().call("js_test", { name: "zzz-no-such-test" }, p.dir);
+		expect(r.isError).toBe(false);
+		expect(json(r)).toMatchObject({ state: "no-tests", counts: { passed: 0, skipped: 2 } });
+	}, 60_000);
+
 	it("honours targets and name", async () => {
 		const p = project("real", {}, { "a.test.mjs": PASS, "b.test.mjs": FAIL });
 		const h = host();
@@ -135,6 +144,20 @@ describe("js_test against real vitest", () => {
 		const byName = await h.call("js_test", { targets: ["b.test.mjs"], name: "good" }, p.dir);
 		expect(json(byName)).toMatchObject({ state: "passed", counts: { passed: 1, skipped: 1 } });
 	}, 60_000);
+
+	it("resolves bun from PATH by default", async () => {
+		const bin = makeTestTempDir("pi-js-tool-bin-", onTestFinished);
+		symlinkSync(FAKE_BUN, join(bin, "bun"));
+		const p = project("fake", { report: EMPTY });
+		const saved = process.env.PATH;
+		process.env.PATH = `${bin}:${saved}`;
+		try {
+			await host().call("js_test", { engine: "bun" }, p.dir);
+		} finally {
+			process.env.PATH = saved;
+		}
+		expect(p.logged().viaBun).toBe(true);
+	});
 
 	it.skipIf(!haveBun())(
 		"runs under real bun",
@@ -192,6 +215,11 @@ describe("js_test argv, environment and cleanup", () => {
 		expect(existed).toEqual({ home: true, tmp: true });
 		expect(existsSync(env.HOME)).toBe(false);
 		expect(existsSync(env.TMPDIR)).toBe(false);
+	});
+
+	it("pins the toolchain homes exactly like scripts/run-vitest.ts", () => {
+		for (const env of [{}, { CARGO_HOME: "/c" }, { RUSTUP_HOME: "/r" }])
+			expect(toolchainHomeEnv(env)).toEqual(scriptToolchainHomeEnv(env));
 	});
 
 	it("builds the sandbox and toolchain environment", () => {
@@ -261,7 +289,6 @@ describe("js_test refusals and failures", () => {
 		};
 		const ac = new AbortController();
 		setTimeout(() => ac.abort(), 500);
-		const { createRecordingContext } = await import("@nredd/pi-test-lib/pi");
 		const r = await tool.execute("id", {}, ac.signal, undefined, createRecordingContext({ cwd: p.dir }).ctx);
 		expect(r.structuredContent.error).toMatch(/^vitest: aborted after /);
 		expect(existsSync(p.logged().env.HOME)).toBe(false);

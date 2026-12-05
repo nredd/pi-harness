@@ -29,6 +29,8 @@ import { parseVitestReport } from "./parse.ts";
 
 /** Failures kept in structured output; the rest are counted in `failuresDropped`. */
 const MAX_FAILURES = 50;
+const JS_STATES = ["passed", "failed", "no-tests", "error"] as const;
+type JsState = (typeof JS_STATES)[number];
 const PRETEST_NOTE = "package `pretest` script not run";
 
 export interface JsToolOptions {
@@ -114,7 +116,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 		}),
 		outputSchema: orFailure(
 			Type.Object({
-				state: Type.Union(["passed", "failed", "no-tests", "error"].map((s) => Type.Literal(s))),
+				state: Type.Union(JS_STATES.map((s) => Type.Literal(s))),
 				engine: Type.Union([Type.Literal("node"), Type.Literal("bun")]),
 				exit: Type.Integer(),
 				counts: Counts,
@@ -161,17 +163,17 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				const exit = r.exitCode as number;
 				const parsed = existsSync(report) ? parseVitestReport(readFileSync(report, "utf8"), root) : undefined;
 				const output = `${r.stdout}\n${r.stderr}`.trim();
-				let state: "passed" | "failed" | "no-tests" | "error";
+				let state: JsState;
 				// Vitest exits 1 with an empty report when no test file matched.
 				if (!parsed) state = "error";
 				else if (parsed.failures.length > 0) state = "failed";
-				else if (parsed.counts.total === 0) state = "no-tests";
+				// Nothing ran: no files, or a `name` filter that skipped every test (exit 0, all pending).
+				else if (parsed.counts.passed + parsed.counts.failed === 0) state = "no-tests";
 				else state = exit === 0 ? "passed" : "error";
 				const counts = parsed?.counts ?? { total: 0, passed: 0, failed: 0, skipped: 0 };
 				const { kept, dropped } = capList(parsed?.failures ?? [], MAX_FAILURES);
-				const c = counts;
 				const lines = [
-					`js_test: ${state} (${engine}) ${c.passed} passed, ${c.failed} failed, ${c.skipped} skipped of ${c.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
+					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
 				if (state === "error") lines.push((await bound(output, { keep: "tail", label: "js-test" })).text);
 				for (const f of kept) lines.push(`  ${f.file} > ${f.name}`, ...f.message.split("\n").map((l) => `    ${l}`));

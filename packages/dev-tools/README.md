@@ -326,8 +326,8 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   vitest is a fixed error: the tool never runs `npx`, an install or an npm script. The package
   `pretest` script is NOT run; every result says so (`pretestRun: false`)
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
-  --outputFile=<tmp>/r.json --bail=N [--testNamePattern=NAME] [-- targets...]`, or
-  `bun --bun <vitest.mjs> ...` for `engine: bun`. Flag-like `targets` are refused
+  --outputFile=<tmp>/r.json --bail=N [--testNamePattern=NAME] [targets...]`, or
+  `bun --bun <vitest.mjs> ...` for `engine: bun`. Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
   the account's so rustup proxies still work. Not a sandbox: tests can still write elsewhere
