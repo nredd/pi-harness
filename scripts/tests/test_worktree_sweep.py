@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from shlex import quote
 from textwrap import dedent
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from unittest.mock import Mock
 
 import pytest
@@ -1199,7 +1199,8 @@ def test_handback_proves_gitlinks_and_checks_later_entries(wt: Worktrees, state:
     (wt.path / "zlater").write_text("changed\n")
     code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
     assert code == 1
-    reason = result["checks"]["tracked"]
+    checks = cast("dict[str, object]", result["checks"])
+    reason = str(checks["tracked"])
     if state == "dirty":
         assert "tracked content or mode differs from index: b'tracked'" in reason
     else:
