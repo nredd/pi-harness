@@ -2714,3 +2714,34 @@ describe("reconcile", () => {
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 });
+
+test("evidence bytes ignore hostile Git environment and diff configuration", () => {
+	const { repo, git, invoke, anchor } = fixture();
+	const lines = Array.from({ length: 60 }, (_, i) => `line ${i}\n`);
+	const base = commitFile(repo, git, "text", lines.join(""), "base");
+	writeFileSync(join(repo, "caf\u00e9.txt"), "one\n");
+	writeFileSync(join(repo, "a-first.txt"), "one\n");
+	lines[10] = "changed\n";
+	lines[50] = "also changed\n";
+	writeFileSync(join(repo, "text"), lines.join(""));
+	git("add", ".");
+	git("commit", "-qm", "change");
+	const kinds = ["diff", "context", "inventory"];
+	const capture = (vars: Record<string, string | undefined>) => {
+		const prepared = invoke({ PI_SESSION_ID: rootSession, ...vars }, "prepare", "--version", "4", repo, base, anchor);
+		assert.equal(prepared.status, 0, prepared.stderr);
+		const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+		return kinds.map((kind) => readArtifact(receipt, kind).contents);
+	};
+	const clean = capture({});
+	assert.match(clean[0] ?? "", /^diff --git a\/text b\/text$/m);
+	git("config", "diff.noprefix", "true");
+	git("config", "diff.mnemonicPrefix", "true");
+	git("config", "core.quotepath", "false");
+	git("config", "diff.suppressBlankEmpty", "true");
+	git("config", "diff.orderFile", join(repo, "order"));
+	writeFileSync(join(repo, "order"), "text\n");
+	git("config", "diff.context", "0");
+	git("config", "diff.interHunkContext", "200");
+	assert.deepEqual(capture({ GIT_DIFF_OPTS: "-u0", GIT_EXTERNAL_DIFF: "false", GIT_PAGER: "false" }), clean);
+});

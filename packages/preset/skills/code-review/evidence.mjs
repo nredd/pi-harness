@@ -22,10 +22,26 @@ const fail = (message) => {
 	throw new Error(message);
 };
 
+// Ambient Git settings that change diff bytes; evidence must not depend on them.
+const scrubbedEnv = ["GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_PAGER"];
+const pinnedConfig = [
+	"diff.noprefix=false",
+	"diff.mnemonicPrefix=false",
+	"core.quotepath=true",
+	"diff.suppressBlankEmpty=false",
+	"diff.indentHeuristic=true",
+].flatMap((setting) => ["-c", setting]);
+
+const gitEnv = () => {
+	const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" };
+	for (const name of scrubbedEnv) delete env[name];
+	return env;
+};
+
 const git = (repo, ...args) => {
-	const result = spawnSync("git", ["--no-pager", "-C", repo, "--literal-pathspecs", ...args], {
+	const result = spawnSync("git", ["--no-pager", ...pinnedConfig, "-C", repo, "--literal-pathspecs", ...args], {
 		maxBuffer: 256 * 1024 * 1024,
-		env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" },
+		env: gitEnv(),
 	});
 	if (result.error) throw result.error;
 	if (result.status !== 0 || result.stderr.length) {
@@ -122,7 +138,17 @@ function cleanup(anchor, directory, receipt) {
 	removeBundle(directory);
 }
 
-const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
+const diffFlags = [
+	"--no-ext-diff",
+	"--no-textconv",
+	"--no-relative",
+	"--ignore-submodules=none",
+	"--src-prefix=a/",
+	"--dst-prefix=b/",
+	// An empty order file overrides any configured `diff.orderFile` without Git rejecting an empty value.
+	"-O/dev/null",
+];
+const patchContext = ["--unified=3", "--inter-hunk-context=0"];
 
 function contextDiff(repo, base, head, lines, path) {
 	return git(
@@ -162,7 +188,7 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 				"--full-index",
 				"--binary",
 				"--find-renames",
-				...(version === 4 ? ["--unified=3", "--inter-hunk-context=0"] : []),
+				...(version === 4 ? patchContext : []),
 				mergeBase,
 				head,
 				"--",
@@ -217,19 +243,7 @@ function inventoryArtifact(repo, mergeBase, head) {
 			}
 		}
 		const patch = text(
-			git(
-				repo,
-				"diff",
-				...diffFlags,
-				"--no-color",
-				"--no-renames",
-				"--unified=3",
-				"--inter-hunk-context=0",
-				mergeBase,
-				head,
-				"--",
-				path,
-			),
+			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", ...patchContext, mergeBase, head, "--", path),
 		);
 		return { path, before, after, hunks: (patch.match(/^@@ /gm) ?? []).length };
 	});
