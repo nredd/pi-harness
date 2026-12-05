@@ -481,7 +481,7 @@ sample, including its `ps` child on macOS. Mapping rules:
   `memory.usage` metrics instead render **used (A+W+C)** (`A+W+C` compact), an estimate of resident
   App + Wired + Compressed physical RAM. total-free is a Linux basis only: on macOS free pages sit near
   zero, so it would read ~95%+. A failed native read there never flips the basis. The source keeps the
-  last good A+W+C value for up to 30s and labels it `used (A+W+C, Ns old)` (`A+W+C, Ns old` compact);
+  last good A+W+C value for up to 30s and labels it `used (A+W+C, Ns old)` (`A+W+C~` compact);
   after that (on the monotonic or the wall clock, since a sleep pauses only the former), or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show free pages and swap used/allocated; missing swap stays `--/--`.
   `?` explains each basis, RSS excluding compressed pages versus Activity Monitor's footprint,
   executable names (`pi` runs as `node`), and decaying `ps %cpu` versus interval CPU.

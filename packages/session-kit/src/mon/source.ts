@@ -118,7 +118,7 @@ function hint(snapshot: ResourceSnapshot): string | undefined {
 export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonSnapshot {
 	// One decision for value and label, so they cannot drift apart: macOS (or any producer that reports
 	// native usage) is A+W+C, with unknown when the reading failed.
-	const native = snapshot.platform === "darwin" || snapshot.memory.usage !== undefined;
+	const usesAppWiredCompressed = snapshot.platform === "darwin" || snapshot.memory.usage !== undefined;
 	const total = finite(snapshot.memory.totalBytes);
 	const free = finite(snapshot.memory.freeBytes);
 	const usage = snapshot.memory.usage;
@@ -138,13 +138,13 @@ export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonS
 		logicalCpus: snapshot.logicalCpus,
 		// total-free is a Linux basis only: macOS keeps free pages near zero, so it would read ~95%+. On
 		// macOS a missing or failed native reading is unknown, never a different basis.
-		memoryUsedBytes: native
+		memoryUsedBytes: usesAppWiredCompressed
 			? nativeUsed
 			: total !== null && total > 0 && free !== null && free >= 0 && free <= total
 				? total - free
 				: null,
 		memoryTotalBytes: total !== null && total > 0 ? total : null,
-		memoryBasis: native ? "app+wired+compressed" : "total-free",
+		memoryBasis: usesAppWiredCompressed ? "app+wired+compressed" : "total-free",
 		memoryFreeBytes: free !== null && free >= 0 ? free : null,
 		swapUsedBytes: validSwap ? swapUsed : null,
 		swapTotalBytes: validSwap ? swapTotal : null,

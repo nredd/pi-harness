@@ -371,7 +371,7 @@ export class MonView implements Component {
 		const ram = `${bytes(used)}/${bytes(total)}`;
 		const metrics = [
 			`${t.fg("muted", "CPU")} ${this.cpuSummary(false)}`,
-			`${t.fg("muted", s?.memoryBasis === "total-free" ? "T-F" : s?.memoryBasis === "app+wired+compressed" ? `A+W+C${this.memoryAge()}` : "RAM")} ${ram}`,
+			`${t.fg("muted", s?.memoryBasis === "total-free" ? "T-F" : s?.memoryBasis === "app+wired+compressed" ? `A+W+C${this.snapshot?.memoryStaleMs === undefined ? "" : "~"}` : "RAM")} ${ram}`,
 			`${t.fg("muted", "load")} ${this.loads().split(" ")[0]}`,
 		];
 		const spaced = ` ${metrics.join("  ")}`;
