@@ -42,8 +42,8 @@ cwd repo.
 Never work in the user's checkout. One issue, one worktree.
 
 - Fetch with `git -C <repo> fetch --no-auto-maintenance origin`; automatic maintenance may prune
-  worktree metadata. Workers never sweep. The parent follows only the guarded sweep section of
-  `/skill:get-it-merged` here, not its merge or scratch cleanup steps
+  worktree metadata. Workers never sweep. The parent follows only the `Worktree sweep` rule of
+  `/skill:shipping-contract` here
 - Branch: `<prefix>/issue-<N>`. `<prefix>` is the repo's documented branch-prefix convention
   (check `AGENTS.md` / `CONTRIBUTING.md` and recent branches), else the operator's GitHub login
   (`gh api user --jq .login`). Append a short kebab slug from the title when the bare number is
@@ -179,9 +179,6 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
 - Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, hand back the required evidence and handles per the `Implementer` rule in `/skill:shipping-contract`, once. Never declare the overall task done
 - If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge the parent sweeps per the `Worktree sweep` rule in `/skill:shipping-contract`; a delegated worker leaves its worktree for the parent. Before handback, apply `Workspace hygiene` in `/skill:shipping-contract` to your own artifacts. Never run `git worktree remove` or `git branch -D` by hand
-- For work where no PR will ever exist, the parent may request a verdict with
-  `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
-  owner. Leave the worktree and both branches in place
 
 ## 10. Report
 

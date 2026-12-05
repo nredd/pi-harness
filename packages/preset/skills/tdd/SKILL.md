@@ -27,14 +27,14 @@ When the shape of that interface is itself in question (how deep the module is, 
 
 ## Anti-patterns
 
+Each has a bad/good pair in [tests.md](tests.md).
+
 - **Implementation-coupled**: mocks internal collaborators, tests private methods, or verifies through a side channel (querying the database instead of using the interface). The tell: the test breaks when you refactor but behavior hasn't changed.
 - **Tautological**: the assertion recomputes the expected value the way the code does, so it passes by construction and can never disagree with the code. Expected values come from an independent source of truth: a known-good literal, a worked example, the spec.
-
-[tests.md](tests.md) shows each as a bad/good pair.
 - **Horizontal slicing**: writing all tests first, then all implementation. Bulk tests verify _imagined_ behavior: you test the _shape_ of things rather than user-facing behavior, the tests go insensitive to real changes, and you commit to test structure before understanding the implementation. Work in **vertical slices** instead: one test -> one implementation -> repeat, each test a **tracer bullet** that responds to what the last cycle taught you.
 
 ## Rules of the loop
 
 - **Red before green.** Write the failing test first, then only enough code to pass it, and watch it fail for the reason you expect. If you forced the red by mutating code or a fixture, `diff` against a pristine copy to prove the mutation landed. Don't anticipate future tests or add speculative features.
 - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
-- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red -> green implementation cycle.
+- **Refactoring is not part of the loop.** It belongs to the review stage (see `/skill:code-review`), not the red -> green implementation cycle.

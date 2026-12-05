@@ -1,6 +1,6 @@
 ---
 name: research
-description: Investigate a question against high-trust primary sources and capture the findings as a cited Markdown file in the repo. Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated.
+description: Investigate a question against high-trust primary sources and capture the findings as a cited Markdown file where the repo keeps such notes (or in the reply when it forbids them). Use when the user wants a topic researched, docs or API facts gathered, or reading legwork delegated.
 ---
 
 Research is delegated, not done inline. Dispatch the work with a fresh context window:
