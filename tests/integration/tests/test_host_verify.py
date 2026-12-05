@@ -1345,7 +1345,8 @@ def test_tool_smoke_runs_the_bundles_core_with_the_faux_provider(
     assert argv[:2] == ["node", str(state.bundle_dir / "core/cli.js")]
     assert argv[argv.index("-e") + 1] == str(state.candidate / host_verify.FAUX_EXTENSION)
     assert argv[argv.index("--model") + 1] == "faux/main"
-    assert {"--no-session", "--no-approve"} <= set(argv)
+    assert set(host_verify.SMOKE_ISOLATION_FLAGS) <= set(argv)
+    assert {"--no-session", "--no-approve", "-nc", "-ns", "-np", "--no-themes", "-ne"} <= set(argv)
     assert script == host_verify.SMOKE_SCRIPT
     assert cwd.is_relative_to(state.scratch)
     assert env["PI_OFFLINE"] == "1"

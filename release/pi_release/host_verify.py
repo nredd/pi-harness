@@ -180,6 +180,9 @@ SMOKE_SCRIPT = {
         }
     }
 }
+# No session, no project trust, and no discovery of context files (`AGENTS.md`/`CLAUDE.md` in the cwd's
+# ancestors), skills, prompt templates, themes or extensions: only the explicit faux `-e` loads.
+SMOKE_ISOLATION_FLAGS = ("--no-session", "--no-approve", "-nc", "-ns", "-np", "--no-themes", "-ne")
 # Doctor reads live state: these select the live agent, config and tool-config locations, so they
 # pass through when set. Nothing else from the caller's environment does.
 LIVE_SELECTORS = (
@@ -1013,8 +1016,7 @@ class Verification:
         argv = [
             "node",
             str(self.bundle_dir / bundle.core_bin),
-            "--no-session",
-            "--no-approve",
+            *SMOKE_ISOLATION_FLAGS,
             "-e",
             str(faux),
             "--model",
