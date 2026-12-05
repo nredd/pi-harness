@@ -762,12 +762,13 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     """Prove one initialized submodule holds nothing a removal would lose.
 
     Its store must live below the candidate's admin dir, be the checkout's own
-    repository and borrow no objects. Its `HEAD` must equal the gitlink commit, no
-    local branch or detached `HEAD` commit may lie outside its remotes (tags
-    excluded), its `HEAD` reflog may name no commit outside every ref, it may hold
-    no ref outside heads, remotes and tags (a stash included), nested submodule or
-    linked worktree, and its worktree must be clean by the same raw
-    checks as the candidate's, with no conversion attributes or configuration.
+    repository (its own common directory) and borrow no objects. Its `HEAD` must
+    equal the gitlink commit, no local branch or detached `HEAD` commit may lie
+    outside its remotes (tags excluded), its `HEAD` reflog may name no commit outside
+    every ref, it may hold no unfinished operation, no ref outside heads, remotes and
+    tags (a stash included), no nested submodule, linked worktree, graft or shallow
+    file, and its worktree must be clean by the same raw checks as the candidate's,
+    with no conversion attributes or configuration.
 
     Parameters:
         sub: Path, Submodule worktree below the resolved candidate.

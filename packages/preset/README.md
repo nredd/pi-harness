@@ -374,7 +374,8 @@ candidate's admin `modules` directory with no alternates or nested submodule, ha
 recorded commit, no local branch or detached `HEAD` commit outside its remotes (tags excluded, since a
 fork's upstream tags are not on its remote branches), a `HEAD` reflog naming no commit outside every
 ref, no unfinished operation, no ref beyond branches and tags (a stash included), no linked
-worktree, and a worktree that
+worktree, no `info/grafts` or `shallow` file, a store that is its own common directory (not a linked
+worktree of another gitdir), and a worktree that
 passes the same raw checks as the candidate's (including conversion attributes and configuration).
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
