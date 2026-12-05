@@ -331,9 +331,10 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
-  the account's so rustup proxies still work. `CI=true` and `UPDATE_SNAPSHOT=none` are forced
-  (over any inherited value) so Vitest never writes snapshot files or rewrites inline snapshots:
-  a missing snapshot fails instead
+  the account's so rustup proxies still work. `CI=true` is forced and any inherited
+  `UPDATE_SNAPSHOT` is unset (not set to `none`: Vitest before 4.1.0 reads any non-empty value
+  as "update all") so Vitest never writes snapshot files or rewrites inline snapshots: a missing
+  snapshot fails instead
 - NOT a sandbox. The rest of the environment is inherited, so tokens such as `GH_TOKEN`,
   `SSH_AUTH_SOCK` or `NPM_TOKEN` reach repo code, as with `py_test`; `CARGO_HOME` points at the
   real cargo home; Vitest config, `globalSetup` and setup files all execute repo code; tests can

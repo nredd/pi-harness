@@ -204,7 +204,7 @@ describe("js_test against real vitest", () => {
 			expect(readFileSync(join(p.dir, "a.test.mjs"), "utf8")).toBe(INLINE);
 		}, 60_000);
 
-		it("forces CI and UPDATE_SNAPSHOT for the child over the parent's values", async () => {
+		it("pins CI and unsets UPDATE_SNAPSHOT for the child over the parent's values", async () => {
 			const p = project("fake", { report: EMPTY });
 			const saved = process.env.UPDATE_SNAPSHOT;
 			process.env.UPDATE_SNAPSHOT = "all";
@@ -214,7 +214,9 @@ describe("js_test against real vitest", () => {
 				if (saved === undefined) delete process.env.UPDATE_SNAPSHOT;
 				else process.env.UPDATE_SNAPSHOT = saved;
 			}
-			expect(p.logged().env).toMatchObject({ CI: "true", UPDATE_SNAPSHOT: "none" });
+			expect(p.logged().env.CI).toBe("true");
+			// Unset, not "none": Vitest before 4.1.0 treats any non-empty value as "update all".
+			expect(p.logged().env.UPDATE_SNAPSHOT).toBeUndefined();
 		});
 	});
 

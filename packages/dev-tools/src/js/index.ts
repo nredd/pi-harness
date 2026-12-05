@@ -54,7 +54,7 @@ export function toolchainHomeEnv(env: NodeJS.ProcessEnv = process.env): Record<s
 }
 
 /** The environment overlay for a disposable home and temp directory under `sandbox`. */
-export function sandboxEnv(sandbox: string): Record<string, string> {
+export function sandboxEnv(sandbox: string): Record<string, string | undefined> {
 	const home = join(sandbox, "home");
 	const temp = join(sandbox, "tmp");
 	return {
@@ -69,9 +69,10 @@ export function sandboxEnv(sandbox: string): Record<string, string> {
 		TMP: temp,
 		TEMP: temp,
 		JITI_FS_CACHE: "false",
-		// A read-only tool must not write snapshots: `CI` and `UPDATE_SNAPSHOT` pin Vitest to `none`, over anything inherited.
+		// A read-only tool must not write snapshots. `CI` selects mode `none`; any inherited `UPDATE_SNAPSHOT` is unset, not set
+		// to `none`, because Vitest before 4.1.0 reads every non-empty value as "update all".
 		CI: "true",
-		UPDATE_SNAPSHOT: "none",
+		UPDATE_SNAPSHOT: undefined,
 		NO_COLOR: "1",
 		FORCE_COLOR: "0",
 	};
