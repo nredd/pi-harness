@@ -15,7 +15,6 @@ import {
 } from "@nredd/pi-resource-sampler";
 import { createRecordingContext } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it } from "vitest";
-import type { RunOptions, RunResult } from "../../src/core/index.ts";
 import { type ResourceSnapshotOptions, registerResourceTools, resourceSnapshot } from "../../src/resource/index.ts";
 import {
 	describeProcessLoss,
@@ -44,19 +43,39 @@ const nativeDarwinCpu =
 /** What sampler 0.2.1 reports for a child exec'd from `process.execPath`: Darwin `p_comm` holds 16 bytes. */
 const EXECUTABLE = basename(realpathSync(process.execPath)).slice(0, process.platform === "darwin" ? 16 : undefined);
 
-function completed(stdout: string): RunResult {
-	return {
-		exitCode: 0,
-		termSignal: null,
-		stdout,
-		stderr: "",
-		stdoutDropped: 0,
-		stderrDropped: 0,
-		timedOut: false,
-		aborted: false,
-		durationMs: 1,
-	};
-}
+const DARWIN_TOTAL = 17_179_869_184;
+/** Synthetic Darwin accounting (16 KiB pages, invented counters): used = app + wired + compressed. */
+const darwinUsage = () => ({
+	usedBytes: 11_583_488_000,
+	availableBytes: DARWIN_TOTAL - 11_583_488_000,
+	basis: "app+wired+compressed",
+	appBytes: 4_046_848_000,
+	wiredBytes: 2_621_440_000,
+	compressedBytes: 4_915_200_000,
+	cachedBytes: 2_998_272_000,
+	freePagesBytes: 425_984_000,
+});
+/**
+ * `memory` as the next sampler release reports it. The exactly pinned `0.2.1` types predate the extra
+ * fields, hence the cast; the code under test must read them defensively either way.
+ */
+const nextSamplerMemory = () =>
+	({
+		totalBytes: DARWIN_TOTAL,
+		freeBytes: 1024 ** 3,
+		usage: { state: "available", value: darwinUsage() },
+		swap: { state: "available", value: { usedBytes: 1_074_266_112, totalBytes: 2 * 1024 ** 3 } },
+		pressureLevel: { state: "available", value: "normal" },
+	}) as ResourceSnapshot["memory"];
+/** `memory` exactly as the pinned `0.2.1` sampler reports it: used/available only, no categories, swap or level. */
+const legacySamplerMemory = (): ResourceSnapshot["memory"] => ({
+	totalBytes: DARWIN_TOTAL,
+	freeBytes: 1024 ** 3,
+	usage: {
+		state: "available",
+		value: { usedBytes: 11_583_488_000, availableBytes: DARWIN_TOTAL - 11_583_488_000, basis: "app+wired+compressed" },
+	},
+});
 
 function proc(pid: number, rssBytes: number, cpu: ProcessSample["cpu"], name = "node"): ProcessSample {
 	return { pid, parentPid: 1, name, identity: `${pid}:1`, rssBytes, cpu };
@@ -128,20 +147,15 @@ function fakeSampler(
 
 function options(make: (monotonicTimeMs: number) => ResourceSnapshot, extra: ResourceSnapshotOptions = {}) {
 	const fake = fakeSampler(make);
-	const calls: RunOptions[] = [];
 	const resolved: ResourceSnapshotOptions = {
 		createSampler: fake.createSampler,
 		readFile: async (path) => {
 			if (path === "/proc/meminfo") return "MemAvailable:       9 kB\n";
 			throw new Error("unexpected path");
 		},
-		run: async (runOptions) => {
-			calls.push(runOptions);
-			return completed("System-wide memory free percentage: 37%\n");
-		},
 		...extra,
 	};
-	return { fake, calls, resolved };
+	return { fake, resolved };
 }
 
 /** Spy on the real published sampler: its raw samples, and its disposal. */
@@ -710,26 +724,14 @@ console.log("ready"); setInterval(() => {}, 1 << 30);`,
 		},
 	);
 
-	it("rejects a pre-aborted call and disposes the real sampler without optional probes", async () => {
+	it("rejects a pre-aborted call and disposes the real sampler", async () => {
 		const real = realSampler();
-		const calls: RunOptions[] = [];
 		const controller = new AbortController();
 		controller.abort(new Error("cancelled by caller"));
-		await expect(
-			resourceSnapshot(
-				1,
-				{
-					createSampler: real.createSampler,
-					run: async (o) => {
-						calls.push(o);
-						return completed("");
-					},
-				},
-				controller.signal,
-			),
-		).rejects.toThrow("cancelled by caller");
+		await expect(resourceSnapshot(1, { createSampler: real.createSampler }, controller.signal)).rejects.toThrow(
+			"cancelled by caller",
+		);
 		expect(real.state.disposed).toBe(1);
-		expect(calls).toEqual([]);
 	});
 
 	it("cancels during the interval and still disposes the real sampler", async () => {
@@ -777,7 +779,10 @@ describe("resource_snapshot mapping", () => {
 				status: "available",
 				totalBytes: 16_000,
 				freeBytes: 4_000,
+				usedBytes: 16_000 - 9 * 1024,
 				availableBytes: 9 * 1024,
+				categories: null,
+				swap: null,
 				pressure: { source: "linux-psi", value: 0.42 },
 			},
 			processes: { status: "available", limit: 4, ranking: "interval-cpu", truncated: false },
@@ -848,95 +853,125 @@ describe("resource_snapshot mapping", () => {
 		expect(snapshot.processes).toMatchObject({ truncated: true, coverage });
 	});
 
-	it("calculates Darwin availability from the issue's vm_stat fixture", async () => {
-		const vm = await readFile(new URL("../fixtures/issue-1451-vm-stat.txt", import.meta.url), "utf8");
-		const { resolved } = options(
-			fixture("darwin", [], {
-				memory: { totalBytes: 17179869184, freeBytes: 1073741824 },
-			}),
-			{
-				run: async ({ cmd }) =>
-					completed(cmd === "/usr/bin/vm_stat" ? vm : "System-wide memory free percentage: 47%\n"),
-			},
-		);
+	it("headlines Darwin used and available from the sampler's one accounting, never free pages", async () => {
 		const mock = createToolHost();
+		const { resolved } = options(fixture("darwin", [], { memory: nextSamplerMemory() }));
 		registerResourceTools(mock.pi, resolved);
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
-		expect(result.structuredContent).toMatchObject({ memory: { freeBytes: 1073741824, availableBytes: 4558077952 } });
-		expect(mock.text(result)).toContain(
-			"1.0 GiB free pages of 16.0 GiB, 4.2 GiB available (vm_stat estimate), memory_pressure 47% free",
+		// Synthetic categories (16 GiB, 16 KiB pages): used = app + wired + compressed.
+		expect(result.structuredContent).toMatchObject({
+			memory: {
+				totalBytes: DARWIN_TOTAL,
+				freeBytes: 1024 ** 3,
+				usedBytes: 11_583_488_000,
+				availableBytes: DARWIN_TOTAL - 11_583_488_000,
+				categories: {
+					appBytes: 4_046_848_000,
+					wiredBytes: 2_621_440_000,
+					compressedBytes: 4_915_200_000,
+					cachedBytes: 2_998_272_000,
+					freePagesBytes: 425_984_000,
+				},
+				swap: { usedBytes: 1_074_266_112, totalBytes: 2 * 1024 ** 3 },
+				pressure: { source: "vm_pressure_level", level: "normal" },
+			},
+		});
+		const text = mock.text(result);
+		expect(text).toContain(
+			"memory 10.8 GiB used, 5.2 GiB available of 16.0 GiB, app 3.8 GiB, wired 2.4 GiB, compressed 4.6 GiB, cached 2.8 GiB, swap 1.0 GiB of 2.0 GiB, pressure normal;",
 		);
+		// The three incompatible "free" numbers are gone: no free pages, no `% free` from memory_pressure.
+		expect(text).not.toMatch(/free pages|% free|memory_pressure|vm_stat estimate/);
 	});
 
-	it("rejects malformed, ambiguous and impossible vm_stat readings without losing pressure", async () => {
-		const vm = await readFile(new URL("../fixtures/issue-1451-vm-stat.txt", import.meta.url), "utf8");
-		for (const broken of [
-			"",
-			vm.replace("16384", "0"),
-			`Mach Virtual Memory Statistics: (page size of 4096 bytes)\n${vm}`,
-			`Mach Virtual Memory Statistics: (page size of 4096 bytes) \n${vm}`,
-			`${vm}Mach Virtual Memory Statistics: (page size of 4096 bytes) \n`,
-			`${vm}Mach Virtual Memory Statistics: (page size of 16384 bytes)\n`,
-			vm.replace("66377", "-1"),
-			vm.replace("Pages inactive:", "Missing:"),
-			`${vm}Pages free: 1.\n`,
-			vm.replace("66377", "999999999999999999"),
-			vm.replace("66377", "99999999"),
-		]) {
-			const { resolved } = options(fixture("darwin", [], { memory: { totalBytes: 17179869184, freeBytes: 1 } }), {
-				run: async ({ cmd }) =>
-					completed(cmd === "/usr/bin/vm_stat" ? broken : "System-wide memory free percentage: 47%\n"),
-			});
+	it("works against a sampler that predates the categories and pressure level", async () => {
+		const mock = createToolHost();
+		const { resolved } = options(fixture("darwin", [], { memory: legacySamplerMemory() }));
+		registerResourceTools(mock.pi, resolved);
+		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
+		expect(result.structuredContent).toMatchObject({
+			memory: { usedBytes: 11_583_488_000, categories: null, swap: null, pressure: null },
+		});
+		expect(mock.text(result)).toContain("memory 10.8 GiB used, 5.2 GiB available of 16.0 GiB; processes");
+	});
+
+	it("leaves every unavailable or malformed Darwin memory figure null, never zero", async () => {
+		const unavailable = { state: "unavailable", reason: "vm_stat invalid, unavailable or over budget" } as const;
+		const noUsage = options(
+			fixture("darwin", [], {
+				memory: {
+					...nextSamplerMemory(),
+					usage: unavailable,
+					swap: unavailable,
+					pressureLevel: unavailable,
+				} as ResourceSnapshot["memory"],
+			}),
+		);
+		const missing = await resourceSnapshot(1, noUsage.resolved, undefined, INTERVAL_MS);
+		expect(missing.memory).toMatchObject({
+			usedBytes: null,
+			availableBytes: null,
+			categories: null,
+			swap: null,
+			pressure: null,
+		});
+		const mock = createToolHost();
+		registerResourceTools(mock.pi, noUsage.resolved);
+		const text = mock.text(
+			await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp"),
+		);
+		expect(text).toContain("memory 16.0 GiB total, used/available unavailable;");
+		for (const [usage, pressureLevel] of [
+			[
+				{ ...darwinUsage(), appBytes: -1 },
+				{ state: "available", value: 3 },
+			],
+			[
+				{ ...darwinUsage(), cachedBytes: "lots" },
+				{ state: "available", value: "panic" },
+			],
+			[{ ...darwinUsage(), freePagesBytes: Number.NaN }, undefined],
+			[
+				{ usedBytes: 1, availableBytes: 2, basis: "app+wired+compressed" },
+				{ state: "warming", reason: "x" },
+			],
+		] as const) {
+			const { resolved } = options(
+				fixture("darwin", [], {
+					memory: {
+						totalBytes: DARWIN_TOTAL,
+						freeBytes: 1,
+						usage: { state: "available", value: usage },
+						pressureLevel,
+					} as unknown as ResourceSnapshot["memory"],
+				}),
+			);
 			const result = await resourceSnapshot(1, resolved, undefined, INTERVAL_MS);
-			expect(result.memory.availableBytes).toBeNull();
-			expect(result.memory.pressure).toEqual({ source: "memory_pressure", value: 47 });
+			expect(result.memory).toMatchObject({ categories: null, pressure: null });
 		}
 	});
 
-	it.each([{ timedOut: true }, { aborted: true }, { spawnError: "missing" }, { stdoutDropped: 1 }, { exitCode: 1 }])(
-		"rejects incomplete vm_stat commands: %j",
-		async (failure) => {
-			const vm = await readFile(new URL("../fixtures/issue-1451-vm-stat.txt", import.meta.url), "utf8");
-			const { resolved } = options(fixture("darwin", [], { memory: { totalBytes: 17179869184, freeBytes: 1 } }), {
-				run: async ({ cmd }) =>
-					cmd === "/usr/bin/vm_stat"
-						? { ...completed(vm), ...failure }
-						: completed("System-wide memory free percentage: 47%\n"),
-			});
+	it("reports each Darwin pressure level by name", async () => {
+		for (const level of ["normal", "warn", "critical"]) {
+			const { resolved } = options(
+				fixture("darwin", [], {
+					memory: {
+						...nextSamplerMemory(),
+						pressureLevel: { state: "available", value: level },
+					} as ResourceSnapshot["memory"],
+				}),
+			);
 			const result = await resourceSnapshot(1, resolved, undefined, INTERVAL_MS);
-			expect(result.memory.availableBytes).toBeNull();
-			expect(result.memory.pressure?.value).toBe(47);
-		},
-	);
-
-	it("keeps pressure when vm_stat throws", async () => {
-		const { resolved } = options(fixture("darwin", []), {
-			run: async ({ cmd }) => {
-				if (cmd === "/usr/bin/vm_stat") throw new Error("missing");
-				return completed("System-wide memory free percentage: 47%\n");
-			},
-		});
-		const result = await resourceSnapshot(1, resolved, undefined, INTERVAL_MS);
-		expect(result.memory.availableBytes).toBeNull();
-		expect(result.memory.pressure?.value).toBe(47);
+			expect(result.memory.pressure).toEqual({ source: "vm_pressure_level", level });
+		}
 	});
 
 	it("ranks Darwin by RSS and labels unavailable interval CPU without any average", async () => {
-		const { calls, resolved } = options(
+		const { resolved } = options(
 			fixture("darwin", [proc(5, 50, darwinCpu, "Activity Monitor"), proc(6, 500, darwinCpu)]),
 		);
-		const controller = new AbortController();
-		const snapshot = await resourceSnapshot(2, resolved, controller.signal, INTERVAL_MS);
-		expect(snapshot.memory).toMatchObject({ availableBytes: null, pressure: { source: "memory_pressure", value: 37 } });
-		expect(calls).toEqual([
-			expect.objectContaining({ cmd: "/usr/bin/vm_stat", args: [], env: { LC_ALL: "C" }, signal: controller.signal }),
-			expect.objectContaining({
-				cmd: "memory_pressure",
-				args: ["-Q"],
-				env: { LC_ALL: "C" },
-				signal: controller.signal,
-			}),
-		]);
+		const snapshot = await resourceSnapshot(2, resolved, undefined, INTERVAL_MS);
+		expect(snapshot.memory).toMatchObject({ usedBytes: null, availableBytes: null, pressure: null });
 		expect(snapshot.processes).toMatchObject({
 			ranking: "rss",
 			entries: [{ pid: 6 }, { pid: 5, executable: "Activity Monitor", cpu: darwinCpu }],
@@ -945,24 +980,15 @@ describe("resource_snapshot mapping", () => {
 		expect(snapshot.processes.cpuSemantics).toContain("never a ps lifetime or decaying average");
 	});
 
-	it.each([{ timedOut: true }, { aborted: true }, { spawnError: "missing" }, { stdoutDropped: 1 }, { exitCode: 1 }])(
-		"rejects Darwin pressure from unsuccessful commands: %j",
-		async (failure) => {
-			const { resolved } = options(fixture("darwin", [proc(5, 50, darwinCpu)]), {
-				run: async () => ({ ...completed("System-wide memory free percentage: 37%\n"), ...failure }),
-			});
-			const snapshot = await resourceSnapshot(1, resolved, undefined, INTERVAL_MS);
-			expect(snapshot.memory.pressure).toBeNull();
-		},
-	);
-
 	it("keeps optional memory figures null when the probe output lacks them", async () => {
 		const linux = options(fixture("linux", [proc(5, 50, warming)]), { readFile: async () => "MemTotal: 1 kB\n" });
 		expect((await resourceSnapshot(1, linux.resolved, undefined, INTERVAL_MS)).memory.availableBytes).toBeNull();
-		const darwin = options(fixture("darwin", [proc(5, 50, darwinCpu)]), {
-			run: async () => completed("The system has 17179869184 (4194304 pages with a page size of 4096).\n"),
+		// Nonsense `MemAvailable` (more than the machine has) is absent, not an impossible negative used.
+		const absurd = options(fixture("linux", [proc(5, 50, warming)]), { readFile: async () => "MemAvailable: 99 kB\n" });
+		expect((await resourceSnapshot(1, absurd.resolved, undefined, INTERVAL_MS)).memory).toMatchObject({
+			usedBytes: null,
+			availableBytes: null,
 		});
-		expect((await resourceSnapshot(1, darwin.resolved, undefined, INTERVAL_MS)).memory.pressure).toBeNull();
 	});
 
 	it("prints unavailable load, CPU, pressure and process metadata as words, never numbers", async () => {
@@ -982,7 +1008,7 @@ describe("resource_snapshot mapping", () => {
 		registerResourceTools(mock.pi, resolved);
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
 		expect(mock.text(result)).toMatch(
-			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB free of 0\.0 GiB; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
+			/^host win32: CPU 8 logical CPUs, load unavailable, interval utilization unavailable over 120ms; memory 0\.0 GiB total, used\/available unavailable; processes unavailable \(bounded process metadata is unsupported on win32\)\. /,
 		);
 	});
 
@@ -995,18 +1021,25 @@ describe("resource_snapshot mapping", () => {
 		);
 		expect(text).toContain("load 1.25/2.50/3.75");
 		expect(text).toContain(
-			"of 0.0 GiB, linux-psi 0.42% some avg10; processes unavailable (process metadata unavailable (empty)). Executables",
+			"memory 0.0 GiB used, 0.0 GiB available of 0.0 GiB, pressure 0.42% some avg10 (linux-psi); processes unavailable (process metadata unavailable (empty)). Executables",
 		);
 	});
 
-	it("prints Darwin memory_pressure as percent free", async () => {
+	it("prints the Darwin pressure level, never a percent free", async () => {
 		const mock = createToolHost();
-		const { resolved } = options(fixture("darwin", [proc(6, 500, darwinCpu)]));
+		const { resolved } = options(
+			fixture("darwin", [proc(6, 500, darwinCpu)], {
+				memory: {
+					...nextSamplerMemory(),
+					pressureLevel: { state: "available", value: "critical" },
+				} as ResourceSnapshot["memory"],
+			}),
+		);
 		registerResourceTools(mock.pi, resolved);
 		const text = mock.text(
 			await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp"),
 		);
-		expect(text).toContain("of 0.0 GiB, memory_pressure 37% free; processes 1 bounded entries ranked by rss");
+		expect(text).toContain("swap 1.0 GiB of 2.0 GiB, pressure critical; processes 1 bounded entries ranked by rss");
 		expect(text).toContain("\n6 1 unavailable 500 node.");
 	});
 
@@ -1032,12 +1065,6 @@ describe("resource_snapshot mapping", () => {
 			availableBytes: null,
 			pressure: { source: "linux-psi", value: 0.42 },
 		});
-		const darwin = options(fixture("darwin", [proc(5, 50, darwinCpu)]), {
-			run: async () => {
-				throw new Error("missing");
-			},
-		});
-		expect((await resourceSnapshot(1, darwin.resolved, undefined, INTERVAL_MS)).memory.pressure).toBeNull();
 	});
 
 	it("keeps unavailable PSI absent, not zero", async () => {
@@ -1045,6 +1072,13 @@ describe("resource_snapshot mapping", () => {
 			fixture("linux", [proc(5, 50, warming)], {
 				pressure: { source: "linux-psi", memory: { state: "unavailable", reason: "PSI absent" } },
 			}),
+		);
+		expect((await resourceSnapshot(1, resolved, undefined, INTERVAL_MS)).memory.pressure).toBeNull();
+	});
+
+	it("reports no pressure when a Linux sample carries no PSI source", async () => {
+		const { resolved } = options(
+			fixture("linux", [proc(5, 50, warming)], { pressure: { source: "unsupported", reason: "no PSI" } }),
 		);
 		expect((await resourceSnapshot(1, resolved, undefined, INTERVAL_MS)).memory.pressure).toBeNull();
 	});
@@ -1088,27 +1122,6 @@ describe("resource_snapshot mapping", () => {
 		await expect(resourceSnapshot(1, { createSampler: fake.createSampler }, undefined, INTERVAL_MS)).rejects.toThrow(
 			"sampler exploded",
 		);
-		expect(fake.state.disposed).toBe(1);
-	});
-
-	it.each(["/usr/bin/vm_stat", "memory_pressure"])("rejects cancellation during %s after sampling", async (target) => {
-		const controller = new AbortController();
-		const reason = new Error("cancelled after sampling");
-		const calls: string[] = [];
-		const { fake, resolved } = options(fixture("darwin", [proc(5, 50, darwinCpu)]), {
-			run: async ({ cmd, signal }) => {
-				calls.push(cmd);
-				if (cmd === target) {
-					expect(signal?.aborted).toBe(false);
-					controller.abort(reason);
-					return { ...completed(""), aborted: true, exitCode: null, termSignal: "SIGTERM" };
-				}
-				return completed("");
-			},
-		});
-		await expect(resourceSnapshot(1, resolved, controller.signal, INTERVAL_MS)).rejects.toBe(reason);
-		expect(calls).toContain(target);
-		expect(fake.state.samples).toBe(2);
 		expect(fake.state.disposed).toBe(1);
 	});
 

@@ -1,3 +1,5 @@
+import type { DarwinMemory, PressureLevel } from "./counters.js";
+
 /** An absent measurement is never encoded as a zero. */
 export type Metric<T> = { state: "available"; value: T } | { state: "warming" | "unavailable"; reason: string };
 
@@ -42,11 +44,13 @@ export interface ResourceSnapshot {
 	loadAverage: number[];
 	memory: {
 		totalBytes: number;
-		/** Free pages only, not reclaimable cache. */
+		/** Free plus speculative pages only, near zero on macOS by design. Not "memory left": see `usage`. */
 		freeBytes: number;
 		/** Optional additive v1 fields; absent in older producers and on non-Darwin platforms. */
-		usage?: Metric<{ usedBytes: number; availableBytes: number; basis: "app+wired+compressed" }>;
+		usage?: Metric<DarwinMemory>;
 		swap?: Metric<{ usedBytes: number; totalBytes: number }>;
+		/** Darwin `kern.memorystatus_vm_pressure_level`; unavailable when that read failed or was unknown. */
+		pressureLevel?: Metric<PressureLevel>;
 	};
 	processes: ProcessSample[];
 	coverage: {

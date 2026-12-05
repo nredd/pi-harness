@@ -329,6 +329,63 @@ describe("published sampler source on this host", () => {
 	});
 });
 
+describe("macOS cached files and pressure level", () => {
+	const GIB = 1024 ** 3;
+	/**
+	 * Synthetic macOS capture as the next sampler release reports it. The exactly pinned `0.2.1` types predate
+	 * `cachedBytes` and `pressureLevel`, hence the cast; `toMonSnapshot` must validate them either way.
+	 * @param usageValue The `usage.value` object.
+	 * @param pressureLevel The `memory.pressureLevel` metric, if any.
+	 * @returns Producer snapshot.
+	 */
+	const mac = (usageValue: object, pressureLevel?: object): ResourceSnapshot => ({
+		...raw({ platform: "darwin" }),
+		memory: {
+			totalBytes: 16 * GIB,
+			freeBytes: 0.1 * GIB,
+			usage: { state: "available", value: usageValue },
+			pressureLevel,
+		} as unknown as ResourceSnapshot["memory"],
+	});
+	const base = { usedBytes: 11 * GIB, availableBytes: 5 * GIB, basis: "app+wired+compressed" };
+
+	it("maps cached files and each pressure level", () => {
+		for (const level of ["normal", "warn", "critical"]) {
+			const mapped = toMonSnapshot(mac({ ...base, cachedBytes: 3 * GIB }, { state: "available", value: level }));
+			expect(mapped).toMatchObject({ memoryUsedBytes: 11 * GIB, memoryCachedBytes: 3 * GIB, memoryPressure: level });
+		}
+	});
+
+	it("leaves both unknown for a sampler without them and for malformed values", () => {
+		for (const [usage, level] of [
+			[base, undefined],
+			[
+				{ ...base, cachedBytes: -1 },
+				{ state: "available", value: 3 },
+			],
+			[
+				{ ...base, cachedBytes: "3" },
+				{ state: "unavailable", reason: "x" },
+			],
+			[
+				{ ...base, cachedBytes: Number.NaN },
+				{ state: "available", value: "panic" },
+			],
+		] as const) {
+			const mapped = toMonSnapshot(mac(usage, level));
+			expect(mapped).toMatchObject({ memoryUsedBytes: 11 * GIB, memoryCachedBytes: null, memoryPressure: null });
+		}
+	});
+
+	it("keeps both unknown when the whole usage read failed", () => {
+		const failed = toMonSnapshot({
+			...raw({ platform: "darwin" }),
+			memory: { totalBytes: 16 * GIB, freeBytes: 0, usage: { state: "unavailable", reason: "budget" } },
+		});
+		expect(failed).toMatchObject({ memoryUsedBytes: null, memoryCachedBytes: null, memoryPressure: null });
+	});
+});
+
 describe("retained host memory", () => {
 	const GIB = 1024 ** 3;
 	/**

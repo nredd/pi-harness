@@ -63,17 +63,28 @@ Semantics:
   whole-second precision, so it NEVER supplies interval CPU. No decaying `%cpu` is relabelled.
 - `wallTimeMs` labels the start; `monotonicTimeMs` controls intervals. Per-process reads have their own
   monotonic timestamps internally; the scan is not atomic. `durationMs` includes collection.
-- `memory.freeBytes` means free, NOT available or pressure. Darwin adds optional v1 `memory.usage`
-  and `memory.swap` metrics. `usage.value.usedBytes` estimates resident App + Wired + Compressed RAM:
-  `(Anonymous pages - Pages purgeable + Pages wired down + Pages occupied by compressor) * page size`
-  from fixed `/usr/bin/vm_stat` output. The page size comes from its header, never an assumed 4KiB.
-  `availableBytes` is total minus that estimate (reclaimable cache included), NOT a pressure score or
-  an allocation guarantee. Compressor occupancy is physical RAM, not `Pages stored in compressor`.
-  Swap used/allocated bytes come from fixed `/usr/sbin/sysctl vm.swapusage` (binary MiB).
+- `memory.freeBytes` means free plus speculative pages, NOT available or pressure; macOS keeps it near
+  zero by design, so never headline it. Darwin adds optional v1 `memory.usage`, `memory.swap` and
+  `memory.pressureLevel` metrics, the one macOS accounting that consumers format and never re-derive.
+  From a single fixed `/usr/bin/vm_stat` read (page size from its header, never an assumed 4KiB),
+  `usage.value` carries, in bytes:
+  - `usedBytes` = `(Anonymous pages - Pages purgeable + Pages wired down + Pages occupied by compressor) * page size`,
+    Activity Monitor's Memory Used (App + Wired + Compressed); `appBytes`, `wiredBytes` and
+    `compressedBytes` are its three terms. Compressor occupancy is physical RAM, not `Pages stored in compressor`
+  - `cachedBytes` = `(File-backed pages + Pages purgeable) * page size`, Cached Files
+  - `freePagesBytes` = `(Pages free + Pages speculative) * page size`, equal to `os.freemem()`
+  - `availableBytes` = total minus `usedBytes` (reclaimable cache included), NOT a pressure score or
+    an allocation guarantee
+  Swap used/allocated bytes and the pressure level come from one fixed `/usr/sbin/sysctl vm.swapusage
+  kern.memorystatus_vm_pressure_level` read (binary MiB; level 1/2/4 -> `normal`/`warn`/`critical`).
+  `pressureLevel` is the kernel's level, not `memory_pressure`'s `% free` (`kern.memorystatus_level`, a
+  different measure) and not a fraction of RAM. A `vm_stat` missing any counter used here is `unavailable`,
+  as is an unknown level, independently of the other metrics.
   Invalid/missing/over-budget counters are `unavailable`, never zero or a silent total-free fallback.
-  Older producers and non-Darwin platforms omit these additive fields. Linux's existing free-page/PSI
-  semantics are unchanged; this library did not expose Linux MemAvailable.
-  Both helpers run before the process scan under their own `maxMemoryDurationMs` budget (default 1000ms,
+  Older producers and non-Darwin platforms omit these additive fields, and producers before the categories
+  existed omit everything but `usedBytes`/`availableBytes`/`basis` in `usage.value`. Linux's existing
+  free-page/PSI semantics are unchanged; this library did not expose Linux MemAvailable.
+  Both reads run before the process scan under their own `maxMemoryDurationMs` budget (default 1000ms,
   range 10..5000) and a fresh byte cap, so a slow `vm_stat` on a loaded host neither shares nor exhausts the
   process scan's `maxDurationMs`, and the scan keeps its full window. A helper that misses its budget is
   killed and reaped, and the metric is `unavailable`; memory limit reasons do not enter `coverage`, which

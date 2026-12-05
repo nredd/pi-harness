@@ -64,7 +64,10 @@ const HELP = [
 	' "Ns old" (compact: A+W+C~) is the',
 	" last good reading, not a fresh one;",
 	" -- once that is too old, never total-free.",
-	" Free is free pages, not available RAM.",
+	" Cached: file-backed + purgeable pages.",
+	" Free pages sit near zero on macOS by",
+	" design: not available RAM.",
+	" Pressure: the kernel level, not a %.",
 	" Swap is used / allocated, not RAM.",
 	" MEM% is RSS over total RAM.",
 	" Load 1/5/15 min: not percent.",
@@ -313,6 +316,23 @@ export class MonView implements Component {
 		return compact ? "~" : `, ${Math.round(age / 1000)}s old`;
 	}
 
+	/**
+	 * Label the third card row's memory figure by what it measures, so it is never read as memory left.
+	 * @returns `cached` bytes on macOS when the sampler reports Cached Files, `free pages` on other macOS
+	 * samplers (near zero by design), else plain `free` for the Linux total-free basis.
+	 */
+	private freeOrCached(): string {
+		const s = this.snapshot;
+		if (s?.memoryCachedBytes != null) return `cached ${bytes(s.memoryCachedBytes)}`;
+		return `${s?.memoryBasis === "app+wired+compressed" ? "free pages" : "free"} ${bytes(s?.memoryFreeBytes ?? null)}`;
+	}
+
+	/** @returns The macOS pressure level after the load row, or nothing when the sampler does not provide it. */
+	private pressureMark(): string {
+		const level = this.snapshot?.memoryPressure;
+		return level ? ` ${this.options.theme.fg("muted", "· pressure")} ${level}` : "";
+	}
+
 	/** @returns Formatted 1/5/15-minute loads, or unknown markers. */
 	private loads(): string {
 		const load = this.snapshot?.load ?? [];
@@ -353,8 +373,8 @@ export class MonView implements Component {
 			[
 				` ${t.bold(bytes(used))} ${t.fg("muted", `/ ${bytes(total)} ${s?.memoryBasis === "app+wired+compressed" ? `used (A+W+C${this.memoryStaleMark(false)})` : "total-free"}`)}`,
 				` ${t.fg("accent", "━".repeat(full))}${t.fg("borderMuted", "─".repeat(meterWidth - full))} ${ratio === null ? t.fg("dim", "--") : `${Math.round(ratio * 100)}%`}`,
-				` ${t.fg("muted", "free")} ${bytes(s?.memoryFreeBytes ?? null)} ${t.fg("muted", "swap")} ${bytes(s?.swapUsedBytes ?? null)}/${bytes(s?.swapTotalBytes ?? null)}`,
-				` ${t.fg("muted", "load")} ${this.loads()}`,
+				` ${t.fg("muted", this.freeOrCached())} ${t.fg("muted", "swap")} ${bytes(s?.swapUsedBytes ?? null)}/${bytes(s?.swapTotalBytes ?? null)}`,
+				` ${t.fg("muted", "load")} ${this.loads()}${this.pressureMark()}`,
 				` ${t.fg("muted", "1/5/15 min ·")} ${perCpu === "--" ? t.fg("dim", perCpu) : perCpu} ${t.fg("muted", "per CPU")}`,
 			],
 			rightWidth,

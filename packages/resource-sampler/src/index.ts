@@ -4,6 +4,7 @@ import { Budget, command, darwinHostMemory, darwinProcesses, linuxProcesses, pre
 import { cpuSnapshot, hostCpu, type ProcessCounter, processCpu } from "./counters.js";
 import type { ResourceSampler, ResourceSnapshot, SamplerOptions } from "./types.js";
 
+export type { DarwinMemory, PressureLevel } from "./counters.js";
 export type { Metric, ProcessSample, PsiLine, ResourceSampler, ResourceSnapshot, SamplerOptions } from "./types.js";
 
 /**

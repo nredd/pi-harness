@@ -12,7 +12,7 @@ import {
 	type SamplerOptions,
 } from "@nredd/pi-resource-sampler";
 import { Type } from "typebox";
-import { type RunOptions, type RunResult, run, toolResult } from "../core/index.ts";
+import { toolResult } from "../core/index.ts";
 
 const DEFAULT_PROCESS_LIMIT = 12;
 const MAX_PROCESS_LIMIT = 50;
@@ -26,25 +26,31 @@ const SAMPLE_BUDGET_MS = 1_000;
  * race (#499); other collection failures still get the same bounded recovery, never an unbounded retry.
  */
 const MAX_RESAMPLES = 2;
-const COMMAND_TIMEOUT_MS = 3_000;
-const COMMAND_MAX_BYTES = 128 * 1024;
 const RESOURCE_PROMPT_SECTION = "resource_awareness";
 const RESOURCE_GUIDANCE =
 	"Before knowingly starting a large test or compile, inspect host resources and concurrent work, including other agents, then choose sensible scope, workers, or timing. Use resource_snapshot when available; if deferred, discover the read-only host resource observer with the available tool-search facility first. OS process metadata cannot identify agents; consult actual agent/task information separately. This is awareness, not a lock, serialization rule, or fixed threshold.";
 
-type ProcessRun = (options: RunOptions) => Promise<RunResult>;
 type ReadText = (path: string) => Promise<string>;
 
 /** Test seams. Omitted fields use the published sampler and the local host. */
 export interface ResourceSnapshotOptions {
 	createSampler?: (options: SamplerOptions) => ResourceSampler;
 	readFile?: ReadText;
-	run?: ProcessRun;
 }
 
 type Unavailable = { status: "unavailable"; reason: string };
 type Available<T> = T & { status: "available" };
 type Ranking = "interval-cpu" | "rss";
+
+/** The sampler's Darwin accounting beyond used/available; see `darwinCategories`. */
+type MemoryCategories = {
+	appBytes: number;
+	wiredBytes: number;
+	compressedBytes: number;
+	cachedBytes: number;
+	freePagesBytes: number;
+};
+type PressureLevel = "normal" | "warn" | "critical";
 
 type ProcessEntry = { pid: number; parentPid: number; cpu: Metric<number>; rssBytes: number; executable: string };
 
@@ -58,9 +64,16 @@ type Snapshot = {
 	};
 	memory: Available<{
 		totalBytes: number;
+		/** Free (plus speculative) pages. Never headlined: macOS keeps it near zero by design. */
 		freeBytes: number;
+		/** Darwin App + Wired + Compressed from the sampler; Linux total minus `MemAvailable`. */
+		usedBytes: number | null;
+		/** Darwin total minus used; Linux `MemAvailable`. */
 		availableBytes: number | null;
-		pressure: { source: "memory_pressure" | "linux-psi"; value: number } | null;
+		/** Darwin categories of used and cached RAM, when the sampler provides them. */
+		categories: MemoryCategories | null;
+		swap: { usedBytes: number; totalBytes: number } | null;
+		pressure: { source: "vm_pressure_level"; level: PressureLevel } | { source: "linux-psi"; value: number } | null;
 	}>;
 	processes:
 		| Available<{
@@ -77,7 +90,6 @@ type Snapshot = {
 const defaultOptions: Required<ResourceSnapshotOptions> = {
 	createSampler: createResourceSampler,
 	readFile: (path: string) => readFile(path, "utf8"),
-	run,
 };
 
 const CPU_SEMANTICS: Record<Ranking, string> = {
@@ -91,80 +103,70 @@ function parseLinuxAvailable(text: string): number | null {
 	return match?.[1] === undefined ? null : Number(match[1]) * 1024;
 }
 
-function parseMacAvailable(text: string, total: number): number | null {
-	const headers = text.split("\n").filter((line) => line.startsWith("Mach Virtual Memory Statistics:"));
-	const match =
-		headers.length === 1
-			? /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/.exec(headers.join(""))
-			: null;
-	const pageSize = Number(match?.[1]);
-	if (!Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
-	let pages = 0;
-	for (const name of ["Pages free", "Pages inactive", "Pages speculative", "Pages purgeable"]) {
-		const rows = text.split("\n").filter((line) => line.startsWith(`${name}:`));
-		const match = rows.length === 1 ? /^.*:\s+(\d+)\.\s*$/.exec(rows.join("")) : null;
-		const value = Number(match?.[1]);
-		if (!Number.isSafeInteger(value) || value < 0) return null;
-		pages += value;
-	}
-	const bytes = pages * pageSize;
-	return Number.isSafeInteger(bytes) && bytes <= total ? bytes : null;
+const CATEGORY_KEYS = ["appBytes", "wiredBytes", "compressedBytes", "cachedBytes", "freePagesBytes"] as const;
+const PRESSURE_LEVELS: readonly PressureLevel[] = ["normal", "warn", "critical"];
+
+/**
+ * Read the sampler's Darwin categories. The pinned sampler may predate them, so this validates at runtime
+ * instead of trusting the types: absent or malformed fields mean "not provided", never zero.
+ */
+function darwinCategories(snapshot: ResourceSnapshot): MemoryCategories | null {
+	const usage = snapshot.memory.usage;
+	if (usage?.state !== "available") return null;
+	const value: Record<string, unknown> = { ...usage.value };
+	const entries = CATEGORY_KEYS.map((key) => [key, value[key]] as const);
+	return entries.every(([, bytes]) => typeof bytes === "number" && Number.isFinite(bytes) && bytes >= 0)
+		? (Object.fromEntries(entries) as MemoryCategories)
+		: null;
 }
 
-function parseMacFreePercent(text: string): number | null {
-	const match = /^System-wide memory free percentage:\s+(\d+)%$/m.exec(text);
-	return match?.[1] === undefined ? null : Number(match[1]);
+/** The sampler's `kern.memorystatus_vm_pressure_level`, when the pinned sampler provides it and it was read. */
+function darwinPressureLevel(snapshot: ResourceSnapshot): PressureLevel | null {
+	const { pressureLevel } = snapshot.memory as { pressureLevel?: { state?: unknown; value?: unknown } };
+	const level = pressureLevel?.state === "available" ? pressureLevel.value : undefined;
+	return PRESSURE_LEVELS.find((known) => known === level) ?? null;
 }
 
-/** Read a bounded Darwin probe, preserving absence on failures and truncated output. */
-async function darwinProbe(
-	options: Required<ResourceSnapshotOptions>,
-	cmd: string,
-	args: string[],
-	signal?: AbortSignal,
-): Promise<string | null> {
-	try {
-		const result = await options.run({
-			cmd,
-			args,
-			signal,
-			env: { LC_ALL: "C" },
-			timeoutMs: COMMAND_TIMEOUT_MS,
-			maxBytes: COMMAND_MAX_BYTES,
-		});
-		return result.exitCode === 0 && !result.timedOut && !result.aborted && !result.spawnError && !result.stdoutDropped
-			? result.stdout
-			: null;
-	} catch {
-		return null;
-	}
-}
-
-/** Optional figures the sampler does not provide. Failures leave them absent, never zero. */
-async function memoryExtras(
+/**
+ * Memory figures from the sampler, the single macOS accounting; only Linux needs its own read.
+ * Failures leave a figure absent, never zero.
+ */
+async function memoryDetails(
 	options: Required<ResourceSnapshotOptions>,
 	snapshot: ResourceSnapshot,
-	signal?: AbortSignal,
-): Promise<Pick<Snapshot["memory"], "availableBytes" | "pressure">> {
-	const psi = snapshot.pressure.source === "linux-psi" ? snapshot.pressure.memory : null;
-	const extras: Pick<Snapshot["memory"], "availableBytes" | "pressure"> = {
+): Promise<Omit<Snapshot["memory"], "status" | "totalBytes" | "freeBytes">> {
+	const details: Omit<Snapshot["memory"], "status" | "totalBytes" | "freeBytes"> = {
+		usedBytes: null,
 		availableBytes: null,
-		pressure: psi?.state === "available" ? { source: "linux-psi", value: psi.value.some.avg10 } : null,
+		categories: null,
+		swap: null,
+		pressure: null,
 	};
 	if (snapshot.platform === "darwin") {
-		const vm = await darwinProbe(options, "/usr/bin/vm_stat", [], signal);
-		if (vm !== null) extras.availableBytes = parseMacAvailable(vm, snapshot.memory.totalBytes);
-		const result = await darwinProbe(options, "memory_pressure", ["-Q"], signal);
-		const pressure = result === null ? null : parseMacFreePercent(result);
-		if (pressure !== null) extras.pressure = { source: "memory_pressure", value: pressure };
+		const { usage, swap } = snapshot.memory;
+		if (usage?.state === "available") {
+			details.usedBytes = usage.value.usedBytes;
+			details.availableBytes = usage.value.availableBytes;
+		}
+		details.categories = darwinCategories(snapshot);
+		if (swap?.state === "available") details.swap = swap.value;
+		const level = darwinPressureLevel(snapshot);
+		if (level !== null) details.pressure = { source: "vm_pressure_level", level };
 	} else if (snapshot.platform === "linux") {
+		const psi = snapshot.pressure.source === "linux-psi" ? snapshot.pressure.memory : null;
+		if (psi?.state === "available") details.pressure = { source: "linux-psi", value: psi.value.some.avg10 };
 		try {
-			extras.availableBytes = parseLinuxAvailable(await options.readFile("/proc/meminfo"));
+			const available = parseLinuxAvailable(await options.readFile("/proc/meminfo"));
+			// More available than installed is nonsense: absent, never a negative used.
+			if (available !== null && available <= snapshot.memory.totalBytes) {
+				details.availableBytes = available;
+				details.usedBytes = snapshot.memory.totalBytes - available;
+			}
 		} catch {
 			// Base memory figures remain useful; optional figures are honestly absent.
 		}
 	}
-	return extras;
+	return details;
 }
 
 /** Interval CPU first when measured, then RSS. Unmeasured CPU is never ranked as zero. */
@@ -219,7 +221,7 @@ function validate(name: string, value: number, min: number, max: number): void {
  * Requests no arguments or environments and no process-to-agent attribution. Names are the sampler's executable
  * basenames (`""` when unknown), never argv, titles or Linux comm. Cancellation and sampler failures reject; the
  * sampler is always disposed, which awaits any helper reaping. A cancellation that lands after the second sample,
- * while optional memory probes run, still rejects. When the call already failed, that primary error
+ * while the Linux `MemAvailable` read runs, still rejects. When the call already failed, that primary error
  * wins over a disposal failure; a disposal failure after a successful snapshot rejects.
  */
 export async function resourceSnapshot(
@@ -271,8 +273,8 @@ async function collectSnapshot(
 		await delay(intervalMs, undefined, { signal });
 		second = await sampler.sample(signal);
 	}
-	// Optional probes swallow their own failures, including an abort; never return a snapshot after cancellation.
-	const extras = await memoryExtras(options, second, signal);
+	// The optional `MemAvailable` read swallows its own failures, including an abort; never return a snapshot after cancellation.
+	const details = await memoryDetails(options, second);
 	signal?.throwIfAborted();
 	const [one, five, fifteen] = second.loadAverage;
 	return {
@@ -286,7 +288,12 @@ async function collectSnapshot(
 					: null,
 			utilization: second.cpu,
 		},
-		memory: { status: "available", ...second.memory, ...extras },
+		memory: {
+			status: "available",
+			totalBytes: second.memory.totalBytes,
+			freeBytes: second.memory.freeBytes,
+			...details,
+		},
 		processes: summarizeProcesses(second, limit),
 	};
 }
@@ -298,26 +305,44 @@ function formatMetric(metric: Metric<number>): string {
 	return metric.state === "available" ? `${metric.value.toFixed(1)}%` : metric.state;
 }
 
+const gib = (bytes: number): string => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+
+/** Used and available lead, then categories, swap and pressure. Free pages are deliberately not headlined. */
+function formatMemory(memory: Snapshot["memory"]): string {
+	const lead = [
+		memory.usedBytes === null ? [] : [`${gib(memory.usedBytes)} used`],
+		memory.availableBytes === null ? [] : [`${gib(memory.availableBytes)} available`],
+	].flat();
+	const head = lead.length
+		? `${lead.join(", ")} of ${gib(memory.totalBytes)}`
+		: `${gib(memory.totalBytes)} total, used/available unavailable`;
+	const { categories, swap, pressure } = memory;
+	return [
+		head,
+		categories &&
+			`app ${gib(categories.appBytes)}, wired ${gib(categories.wiredBytes)}, compressed ${gib(categories.compressedBytes)}, cached ${gib(categories.cachedBytes)}`,
+		swap && `swap ${gib(swap.usedBytes)} of ${gib(swap.totalBytes)}`,
+		pressure &&
+			(pressure.source === "vm_pressure_level"
+				? `pressure ${pressure.level}`
+				: `pressure ${pressure.value}% some avg10 (linux-psi)`),
+	]
+		.filter((part) => part)
+		.join(", ");
+}
+
 function formatSnapshot(snapshot: Snapshot): string {
 	const load = snapshot.cpu.loadAverage
 		? `load ${snapshot.cpu.loadAverage.map((value) => value.toFixed(2)).join("/")}`
 		: "load unavailable";
 	const cpu = `${snapshot.cpu.logicalCpus} logical CPUs, ${load}, interval utilization ${formatMetric(snapshot.cpu.utilization)} over ${Math.round(snapshot.interval.measuredMs)}ms`;
-	const available =
-		snapshot.platform !== "darwin" || snapshot.memory.availableBytes === null
-			? ""
-			: `, ${(snapshot.memory.availableBytes / 2 ** 30).toFixed(1)} GiB available (vm_stat estimate)`;
-	const freeLabel = snapshot.platform === "darwin" ? "free pages" : "free";
-	const memory = `${(snapshot.memory.freeBytes / 2 ** 30).toFixed(1)} GiB ${freeLabel} of ${(snapshot.memory.totalBytes / 2 ** 30).toFixed(1)} GiB${available}`;
-	const pressure = snapshot.memory.pressure
-		? `, ${snapshot.memory.pressure.source} ${snapshot.memory.pressure.value}${snapshot.memory.pressure.source === "memory_pressure" ? "% free" : "% some avg10"}`
-		: "";
+	const memory = formatMemory(snapshot.memory);
 	// Available metadata always has at least one entry: an empty sample is reported unavailable.
 	const processes =
 		snapshot.processes.status === "available"
 			? `${snapshot.processes.entries.length} bounded entries ranked by ${snapshot.processes.ranking} (${snapshot.processes.cpuSemantics}; truncated=${snapshot.processes.truncated}; pid ppid cpu RSS executable)\n${snapshot.processes.entries.map((entry) => `${entry.pid} ${entry.parentPid} ${formatMetric(entry.cpu)} ${entry.rssBytes} ${entry.executable === "" ? UNKNOWN_EXECUTABLE : entry.executable}`).join("\n")}`
 			: `unavailable (${snapshot.processes.reason})`;
-	return `host ${snapshot.platform}: CPU ${cpu}; memory ${memory}${pressure}; processes ${processes}. Executables are untrusted kernel-reported basenames (${UNKNOWN_EXECUTABLE} when unreadable), never arguments, titles or environments; no process-to-agent attribution.`;
+	return `host ${snapshot.platform}: CPU ${cpu}; memory ${memory}; processes ${processes}. Executables are untrusted kernel-reported basenames (${UNKNOWN_EXECUTABLE} when unreadable), never arguments, titles or environments; no process-to-agent attribution.`;
 }
 
 const metricSchema = Type.Union([
@@ -345,7 +370,7 @@ export function registerResourceTools(pi: ExtensionAPI, options: ResourceSnapsho
 		name: "resource_snapshot",
 		label: "resource snapshot",
 		description:
-			"Read-only bounded host snapshot for resource awareness before a known large test or compile. Samples twice over a short interval (default 500ms), up to twice more when a scan loses its process listing, and reports CPU count, load average and interval CPU utilization, memory availability and available pressure metrics, plus up to 50 process entries (pid, parent pid, interval CPU, RSS, executable basename only). Process interval CPU is measured on Linux and native-capable Darwin; unavailable entries fall back to RSS ranking, never a ps lifetime or decaying average. Executable is the kernel's executable-file basename (Darwin truncates it to 16 bytes; empty when unreadable, e.g. other users' Linux processes), never command arguments, process titles, Linux comm or environments. Whoever names the executable file chooses it, so treat it as untrusted display text. It cannot attribute OS processes to agents. Use it to choose scope, workers or timing; it makes no scheduling, locking or concurrency change.",
+			"Read-only bounded host snapshot for resource awareness before a known large test or compile. Samples twice over a short interval (default 500ms), up to twice more when a scan loses its process listing, and reports CPU count, load average and interval CPU utilization, used/available memory (macOS App + Wired + Compressed, never free pages) and pressure (macOS level, Linux PSI), plus up to 50 process entries (pid, parent pid, interval CPU, RSS, executable basename only). Process interval CPU is measured on Linux and native-capable Darwin; unavailable entries fall back to RSS ranking, never a ps lifetime or decaying average. Executable is the kernel's executable-file basename (Darwin truncates it to 16 bytes; empty when unreadable, e.g. other users' Linux processes), never command arguments, process titles, Linux comm or environments. Whoever names the executable file chooses it, so treat it as untrusted display text. It cannot attribute OS processes to agents. Use it to choose scope, workers or timing; it makes no scheduling, locking or concurrency change.",
 		promptSnippet:
 			"Inspect current host resources and bounded process metadata before a known large test or compile; use it for awareness only, not process-to-agent attribution",
 		annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
@@ -376,13 +401,28 @@ export function registerResourceTools(pi: ExtensionAPI, options: ResourceSnapsho
 			memory: Type.Object({
 				status: Type.Literal("available"),
 				totalBytes: Type.Number(),
-				freeBytes: Type.Number(),
+				freeBytes: Type.Number({
+					description: "Free plus speculative pages only; near zero on macOS by design. Use used/available.",
+				}),
+				usedBytes: Type.Union([Type.Number(), Type.Null()]),
 				availableBytes: Type.Union([Type.Number(), Type.Null()]),
+				categories: Type.Union([
+					Type.Object({
+						appBytes: Type.Number(),
+						wiredBytes: Type.Number(),
+						compressedBytes: Type.Number(),
+						cachedBytes: Type.Number(),
+						freePagesBytes: Type.Number(),
+					}),
+					Type.Null(),
+				]),
+				swap: Type.Union([Type.Object({ usedBytes: Type.Number(), totalBytes: Type.Number() }), Type.Null()]),
 				pressure: Type.Union([
 					Type.Object({
-						source: Type.Union([Type.Literal("memory_pressure"), Type.Literal("linux-psi")]),
-						value: Type.Number(),
+						source: Type.Literal("vm_pressure_level"),
+						level: Type.Union([Type.Literal("normal"), Type.Literal("warn"), Type.Literal("critical")]),
 					}),
+					Type.Object({ source: Type.Literal("linux-psi"), value: Type.Number() }),
 					Type.Null(),
 				]),
 			}),

@@ -10,6 +10,7 @@ import { Budget, command, darwinHostMemory, linuxProcesses, pressure } from "../
 import {
 	cpuSnapshot,
 	darwinMemory,
+	darwinPressureLevel,
 	darwinProcess,
 	darwinSwap,
 	executableName,
@@ -183,6 +184,79 @@ describe("privacy-safe native parsers", () => {
 	});
 });
 
+/**
+ * Slice one command's output from the synthetic same-second capture.
+ * @param capture Whole fixture text.
+ * @param command Heading after the `$ ` marker, e.g. `vm_stat`.
+ * @returns The command's output block, without its heading.
+ */
+const SYSCTL_HEADING =
+	"sysctl hw.memsize hw.pagesize vm.swapusage kern.memorystatus_level kern.memorystatus_vm_pressure_level";
+const captured = (capture: string, command: string): string =>
+	capture
+		.split("\n\n")
+		.find((block) => block.startsWith(`$ ${command}`))
+		?.split("\n")
+		.slice(1)
+		.join("\n")
+		.concat("\n") ?? "";
+
+describe("Darwin memory categories from one same-second capture", () => {
+	const TOTAL = 17179869184;
+	const PAGE = 16384;
+	it("derives every category from the one vm_stat read with the documented formulas", async () => {
+		const capture = await readFile(new URL("./fixtures/darwin-memory-capture.txt", import.meta.url), "utf8");
+		const vm = captured(capture, "vm_stat");
+		expect(vm).toContain("page size of 16384 bytes");
+		// Independent hand arithmetic, in pages: app 250000-3000, wired 160000, compressor 300000.
+		expect(darwinMemory(vm, TOTAL)).toEqual({
+			usedBytes: 707000 * PAGE,
+			availableBytes: TOTAL - 707000 * PAGE,
+			basis: "app+wired+compressed",
+			appBytes: 247000 * PAGE,
+			wiredBytes: 160000 * PAGE,
+			compressedBytes: 300000 * PAGE,
+			cachedBytes: (180000 + 3000) * PAGE,
+			freePagesBytes: (20000 + 6000) * PAGE,
+		});
+		const memory = darwinMemory(vm, TOTAL);
+		expect(memory && memory.appBytes + memory.wiredBytes + memory.compressedBytes).toBe(memory?.usedBytes);
+	});
+	it("reads swap and the pressure level from the one sysctl read", async () => {
+		const capture = await readFile(new URL("./fixtures/darwin-memory-capture.txt", import.meta.url), "utf8");
+		const sysctl = captured(capture, SYSCTL_HEADING);
+		const rows = sysctl.split("\n");
+		expect(darwinSwap(rows.find((row) => row.startsWith("vm.swapusage:")) ?? "")).toEqual({
+			usedBytes: Math.round(1024.5 * 1024 ** 2),
+			totalBytes: 2048 * 1024 ** 2,
+		});
+		expect(rows.find((row) => row.startsWith("hw.memsize:"))).toBe(`hw.memsize: ${TOTAL}`);
+		// `kern.memorystatus_level` (47 here) is memory_pressure's "% free", a different measure from the level.
+		expect(darwinPressureLevel("kern.memorystatus_vm_pressure_level: 1")).toBe("normal");
+		expect(darwinPressureLevel("kern.memorystatus_vm_pressure_level: 2")).toBe("warn");
+		expect(darwinPressureLevel("kern.memorystatus_vm_pressure_level: 4\n")).toBe("critical");
+		for (const broken of [
+			"",
+			"kern.memorystatus_vm_pressure_level: 3",
+			"kern.memorystatus_vm_pressure_level: x",
+			"kern.memorystatus_level: 47",
+		])
+			expect(darwinPressureLevel(broken)).toBeNull();
+	});
+	it("documents the gtop basis (Pages active / total) as NOT the acceptance target", async () => {
+		const capture = await readFile(new URL("./fixtures/darwin-memory-capture.txt", import.meta.url), "utf8");
+		const vm = captured(capture, "vm_stat");
+		const active = Number(/^Pages active:\s+(\d+)\./m.exec(vm)?.[1]);
+		// systeminformation <= 5.31.9 (so gtop) reported only active pages: ~19.5% here, while Activity
+		// Monitor's Memory Used (App + Wired + Compressed) is ~67.4% of the same capture.
+		const gtopPercent = ((active * PAGE) / TOTAL) * 100;
+		const usedPercent = ((darwinMemory(vm, TOTAL)?.usedBytes ?? 0) / TOTAL) * 100;
+		expect(gtopPercent).toBeCloseTo(19.55, 2);
+		expect(usedPercent).toBeCloseTo(67.42, 2);
+		expect(usedPercent).toBeGreaterThan(gtopPercent * 3);
+	});
+});
+
 describe("Darwin host memory", () => {
 	it("parses captured Apple Silicon pages, not free-only RAM or uncompressed page equivalents", async () => {
 		const vm = await readFile(new URL("./fixtures/darwin-vm-stat.txt", import.meta.url), "utf8");
@@ -193,6 +267,11 @@ describe("Darwin host memory", () => {
 			usedBytes,
 			availableBytes: 16 * 1024 ** 3 - usedBytes,
 			basis: "app+wired+compressed",
+			appBytes: (241117 - 2046) * 16384,
+			wiredBytes: 180763 * 16384,
+			compressedBytes: 393195 * 16384,
+			cachedBytes: (170612 + 2046) * 16384,
+			freePagesBytes: (29437 + 5006) * 16384,
 		});
 		for (const broken of [
 			vm.replace("16384", "0"),
@@ -200,6 +279,10 @@ describe("Darwin host memory", () => {
 			vm.replace("2046", "999999"),
 			`${vm}Anonymous pages: 1.\n`,
 			vm.replace("Pages occupied by compressor:", "missing:"),
+			// Every category shares the one read: a missing cached or free-pages counter fails all of it.
+			vm.replace("File-backed pages:", "missing:"),
+			vm.replace("Pages free:", "missing:"),
+			vm.replace("Pages speculative:", "missing:"),
 		]) {
 			expect(darwinMemory(broken, 16 * 1024 ** 3)).toBeNull();
 		}
@@ -264,6 +347,7 @@ describe("Darwin host memory", () => {
 			const memory = await darwinHostMemory(budget, 16 * 1024 ** 3);
 			expect(memory.usage?.state).toBe("unavailable");
 			expect(memory.swap?.state).toBe("unavailable");
+			expect(memory.pressureLevel?.state).toBe("unavailable");
 			expect(budget.bytesRead).toBe(0);
 		}
 	});
@@ -868,6 +952,11 @@ describe("platform dispatch", () => {
 						usedBytes: 12061147136,
 						availableBytes: 16 * 1024 ** 3 - 12061147136,
 						basis: "app+wired+compressed",
+						appBytes: 3294527488,
+						wiredBytes: 2806333440,
+						compressedBytes: 5960286208,
+						cachedBytes: 3607904256,
+						freePagesBytes: expect.any(Number),
 					},
 				});
 				expect(snapshot.memory.swap).toEqual({
@@ -878,6 +967,41 @@ describe("platform dispatch", () => {
 			} finally {
 				await sampler.dispose();
 			}
+		});
+
+		it("takes swap and pressure from one sysctl spawn and reports each independently", async () => {
+			const capture = await readFile(new URL("./fixtures/darwin-memory-capture.txt", import.meta.url), "utf8");
+			const vm = captured(capture, "vm_stat");
+			const sysctl = captured(capture, SYSCTL_HEADING);
+			/**
+			 * Run one Darwin sample against fixed helper answers.
+			 * @param sysctlText What the fake sysctl prints.
+			 * @returns The sampled memory and every helper spawn.
+			 */
+			const run = async (sysctlText: string) => {
+				const spawn = helper({ "/usr/bin/vm_stat": vm, "/usr/sbin/sysctl": sysctlText, "/bin/ps": PS });
+				const sampler = await samplerFor("darwin", spawn, OPTIONS, 16 * 1024 ** 3);
+				try {
+					return { memory: (await sampler.sample()).memory, spawns: spawn.mock.calls };
+				} finally {
+					await sampler.dispose();
+				}
+			};
+			const full = await run(sysctl);
+			expect(full.memory.pressureLevel).toEqual({ state: "available", value: "normal" });
+			expect(full.memory.swap?.state).toBe("available");
+			expect(
+				full.spawns
+					.filter(([executable]) => executable === "/usr/sbin/sysctl")
+					.map(([executable, args]) => [executable, args]),
+			).toEqual([["/usr/sbin/sysctl", ["vm.swapusage", "kern.memorystatus_vm_pressure_level"]]]);
+			const noLevel = await run("vm.swapusage: total = 2048.00M  used = 1024.50M  free = 1023.50M\n");
+			expect(noLevel.memory.pressureLevel?.state).toBe("unavailable");
+			expect(noLevel.memory.swap?.state).toBe("available");
+			expect(noLevel.memory.usage?.state).toBe("available");
+			const noSwap = await run("kern.memorystatus_vm_pressure_level: 4\n");
+			expect(noSwap.memory.pressureLevel).toEqual({ state: "available", value: "critical" });
+			expect(noSwap.memory.swap?.state).toBe("unavailable");
 		});
 
 		it("makes memory unavailable, never another basis, when vm_stat misses its own budget mid-run", async () => {
@@ -943,13 +1067,20 @@ describe("platform dispatch", () => {
 			"/bin/ps": `${FIXTURE_DARWIN_PID} 1 Sat Oct  3 01:49:05 2026 0:01.25 42 fixture\n`,
 			"/usr/bin/vm_stat": [
 				`Mach Virtual Memory Statistics: (page size of ${FIXTURE_PAGE_BYTES} bytes)`,
+				"Pages free:                                       1.",
+				"Pages speculative:                                1.",
+				"File-backed pages:                                3.",
 				"Anonymous pages:                                  2.",
 				"Pages purgeable:                                  0.",
 				"Pages wired down:                                 1.",
 				"Pages occupied by compressor:                     0.",
 				"",
 			].join("\n"),
-			"/usr/sbin/sysctl": "vm.swapusage: total = 1024.00M  used = 256.00M  free = 768.00M  (encrypted)\n",
+			"/usr/sbin/sysctl": [
+				"vm.swapusage: total = 1024.00M  used = 256.00M  free = 768.00M  (encrypted)",
+				"kern.memorystatus_vm_pressure_level: 2",
+				"",
+			].join("\n"),
 		});
 		const sampler = await samplerFor("darwin", spawn);
 		try {
@@ -958,8 +1089,21 @@ describe("platform dispatch", () => {
 			expect(first.memory).toEqual({
 				totalBytes: FIXTURE_MEMORY_TOTAL_BYTES,
 				freeBytes: FIXTURE_MEMORY_FREE_BYTES,
-				usage: { state: "available", value: { usedBytes: 12288, availableBytes: 4096, basis: "app+wired+compressed" } },
+				usage: {
+					state: "available",
+					value: {
+						usedBytes: 12288,
+						availableBytes: 4096,
+						basis: "app+wired+compressed",
+						appBytes: 8192,
+						wiredBytes: 4096,
+						compressedBytes: 0,
+						cachedBytes: 12288,
+						freePagesBytes: 8192,
+					},
+				},
 				swap: { state: "available", value: { usedBytes: 256 * 1024 ** 2, totalBytes: 1024 * 1024 ** 2 } },
+				pressureLevel: { state: "available", value: "warn" },
 			});
 			expect(first.processes).toEqual([
 				{
