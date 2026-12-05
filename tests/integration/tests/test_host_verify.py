@@ -74,6 +74,18 @@ def plan_log(*sources: str, sha: str = SHA, count: int | None = None, agent: str
 EXPECTED = PlanExpectation(SHA, "v1.3.0-nredd.1", (("npm:a@1", False), ("npm:b@2", True)), "/x/agent")
 
 
+def commit(cwd: Path, env: dict[str, str], message: str) -> None:
+    """Commit with an explicit identity and no signing, so hosts without git config behave the same.
+
+    Parameters:
+        cwd (Path): repository.
+        env (dict[str, str]): command environment.
+        message (str): commit message.
+    """
+    identity = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid"]
+    run(cwd, env, "git", *identity, "-c", "commit.gpgsign=false", "commit", "-qm", message)
+
+
 @pytest.fixture(autouse=True)
 def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     """Point HOME at a test-owned directory (scratch lives under its cache) and restore signal handlers.
@@ -154,7 +166,7 @@ def repo(tmp_path: Path) -> Path:
     run(root, base, "git", "init", "-q")
     run(root, base, "git", "add", ".")
     run(root, base, "git", "update-index", "--add", "--cacheinfo", f"160000,{SHA},forks/pi")
-    run(root, base, "git", "commit", "-qm", "fixture")
+    commit(root, base, "fixture")
     return root
 
 
@@ -194,7 +206,7 @@ def test_receipt_accepts_closed_lines(line: str) -> None:
         "system: Windows",
         "PASS: smoke",
         "result: PASS\n",
-        "/Users/someone",
+        "/Users/<user>",
         "home: /x",
         "",
     ],
@@ -216,7 +228,7 @@ def test_emit_prints_only_grammar_lines(capsys: pytest.CaptureFixture[str]) -> N
     """
     emit("wsl: no")
     with pytest.raises(ValueError, match="receipt grammar"):
-        emit("/Users/someone/secret")
+        emit("/Users/<user>/secret")
     assert capsys.readouterr().out == "wsl: no\n"
 
 
@@ -250,11 +262,11 @@ def test_inputs_digest_tracks_inputs_only(repo: Path, runner: Runner, env: dict[
     before = inputs_digest(runner, env, repo, "HEAD")
     (repo / "other.txt").write_text("changed")
     run(repo, env, "git", "add", "other.txt")
-    run(repo, env, "git", "commit", "-qm", "unrelated")
+    commit(repo, env, "unrelated")
     assert inputs_digest(runner, env, repo, "HEAD") == before
     (repo / "packages/a/x.txt").write_text("changed")
     run(repo, env, "git", "add", "packages")
-    run(repo, env, "git", "commit", "-qm", "input")
+    commit(repo, env, "input")
     assert inputs_digest(runner, env, repo, "HEAD") != before
     assert inputs_digest(runner, env, repo, "HEAD~1") == before
 
@@ -268,7 +280,7 @@ def test_inputs_digest_requires_the_core_gitlink(repo: Path, runner: Runner, env
         env (dict[str, str]): child environment.
     """
     run(repo, env, "git", "rm", "-q", "--cached", "forks/pi")
-    run(repo, env, "git", "commit", "-qm", "drop core")
+    commit(repo, env, "drop core")
     with pytest.raises(StageError, match="Gitlink"):
         inputs_digest(runner, env, repo, "HEAD")
 
@@ -315,13 +327,13 @@ MOUNT_TABLE = (
 def test_filesystem_uses_the_longest_containing_mount() -> None:
     """Pick the innermost mount, decode escapes, and report unknown types as `other`."""
     linux = host_verify.MOUNTINFO
-    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/home/u"), pattern=linux) == "ext4"
+    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/home/<user>"), pattern=linux) == "ext4"
     assert filesystem_from_table(MOUNTINFO_TABLE, Path("/mnt/c/Users/u"), pattern=linux) == "9p"
     assert filesystem_from_table(MOUNTINFO_TABLE, Path("/with space/x"), pattern=linux) == "ext4"
     assert filesystem_from_table(MOUNTINFO_TABLE, Path("/strange/x"), pattern=linux) == "other"
-    assert filesystem_from_table("", Path("/home/u"), pattern=linux) == "other"
+    assert filesystem_from_table("", Path("/home/<user>"), pattern=linux) == "other"
     mac = host_verify.MOUNT
-    assert filesystem_from_table(MOUNT_TABLE, Path("/Users/u"), pattern=mac) == "apfs"
+    assert filesystem_from_table(MOUNT_TABLE, Path("/Users/<user>"), pattern=mac) == "apfs"
     assert filesystem_from_table(MOUNT_TABLE, Path("/Volumes/Scratch/x"), pattern=mac) == "hfs"
 
 
@@ -727,12 +739,12 @@ def test_source_stage_and_candidate(tmp_path: Path, repo: Path, env: dict[str, s
     run(core, env, "git", "init", "-q")
     (core / "f").write_text("f")
     run(core, env, "git", "add", ".")
-    run(core, env, "git", "commit", "-qm", "core")
+    commit(core, env, "core")
     with pytest.raises(StageError, match="not clean"):  # core HEAD is not the Gitlink
         run_state.source()
     head = run(core, env, "git", "rev-parse", "HEAD").strip()
     run(repo, env, "git", "update-index", "--cacheinfo", f"160000,{head},forks/pi")
-    run(repo, env, "git", "commit", "-qm", "pin core")
+    commit(repo, env, "pin core")
     (core / "f").write_text("dirty")
     with pytest.raises(StageError, match="not clean"):
         run_state.source()
