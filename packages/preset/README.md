@@ -10,7 +10,7 @@ The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shippi
 also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
 `Closes`/`Refs`.
 Releases use the monorepo [publication workflow](../../docs/releases.md); the initial `0.1.0`
-manual-publication receipt is `releases/2026-10-18-npm-publication.json`.
+manual-publication receipt is `release/manifests/2026-10-18-npm-publication.json`.
 
 The full managed preset is still not a supported release: no installer, no profile resolver, no activation path exists yet.
 

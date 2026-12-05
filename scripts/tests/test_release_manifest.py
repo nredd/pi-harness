@@ -393,7 +393,7 @@ def test_artifact_url_requires_an_artifact() -> None:
 
 
 def test_main_writes_the_default_output_and_refuses_dirty_trees(tmp_path: Path) -> None:
-    """`main` writes `releases/<id>.json` for a clean tree and exits 1 on a dirty one."""
+    """`main` writes `release/manifests/<id>.json` for a clean tree and exits 1 on a dirty one."""
     repo = make_repo(tmp_path)
     artifact = tmp_path / "candidate.bin"
     artifact.write_bytes(b"candidate\n")
@@ -409,7 +409,8 @@ def test_main_writes_the_default_output_and_refuses_dirty_trees(tmp_path: Path) 
         "gate=green",
     ]
     assert rm.main(argv) == 0
-    written = json.loads((repo / "releases" / "cli.json").read_text(encoding="utf-8"))
+    assert not (repo / "releases").exists()
+    written = json.loads((repo / "release" / "manifests" / "cli.json").read_text(encoding="utf-8"))
     assert written["release"]["id"] == "cli"
     assert written["evidence"] == {"gate": "green"}
     assert written["artifacts"][0]["url"] == "https://example.invalid/candidate.bin"
@@ -419,12 +420,28 @@ def test_main_writes_the_default_output_and_refuses_dirty_trees(tmp_path: Path) 
     assert json.loads(output.read_text(encoding="utf-8"))["release"]["dirty"] is True
 
 
+def test_records_live_under_release_manifests() -> None:
+    """The legacy `releases/` directory is gone and `make release-manifest` targets `release/manifests/` (#1688)."""
+    root = Path(__file__).resolve().parents[2]
+    assert not (root / "releases").exists()
+    assert any((root / "release" / "manifests").glob("*.json"))
+    dry_run = subprocess.run(
+        ["make", "-n", "release-manifest", "ARGS=example"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "release_manifest.py example" in dry_run.stdout
+    assert rm.default_output(root, "example") == root / "release" / "manifests" / "example.json"
+
+
 def test_main_rejects_malformed_pairs(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
     """A malformed `NAME=VALUE` option exits 1 on a clean repository that would otherwise succeed."""
     repo = make_repo(tmp_path)
     assert rm.main(["bad", "--repo-root", str(repo), "--evidence", "novalue"]) == 1
     assert "FAILED: `--evidence` must be NAME=VALUE, got 'novalue'" in caplog.text
-    assert not (repo / "releases").exists()
+    assert not (repo / "release" / "manifests").exists()
 
 
 def test_script_entry_point_exits_with_main_status(tmp_path: Path) -> None:

@@ -10,7 +10,7 @@ all native test-host dependencies, the Gitlink, digest guard, personal stack and
 lock targets move together; no owned npm package version changes. Core adds GPT-6.2 Sol/Astra
 catalog entries (nredd/pi#117 and #124) and removes its stale audit exception. The fork check
 mirror now includes `check:fork-audit`.
-The generated [artifact receipt](../releases/2026-11-18-core-nredd.13.json) records the clean
+The generated [artifact receipt](../release/manifests/2026-11-18-core-nredd.13.json) records the clean
 selection commit, all four published asset digests and release verification evidence. The previous
 receipt remains historical. Source selection is not stack promotion approval.
 This npm tarball publication does not establish standalone binary #72 or live-install acceptance.
@@ -21,7 +21,7 @@ PR HEAD checks need not be rerun solely because main advanced. Release verificat
 verification and privileged publication stages. Keep prepublication package verification separate
 from the postpublication registry-stack candidate; do not pin unpublished packages to break the cycle.
 
-- Generate `releases/<release-id>.json` with `make release-manifest ARGS='<release-id> ...'` after the exact core Gitlink, package manifests, artifacts, and evidence are available.
+- Generate `release/manifests/<release-id>.json` with `make release-manifest ARGS='<release-id> ...'` after the exact core Gitlink, package manifests, artifacts, and evidence are available.
 - The schema-versioned manifest records the monorepo commit, core Gitlink provenance, owned package versions, existing root lockfile digests, supplied artifact digests/URLs, and free-form verification evidence. Core tags cut after `nredd/pi` adopts `fork-release.yml` publish a release `SHA256SUMS` covering the coding-agent, tui, `pi-agent-core` and `pi-ai` tarballs; the stack fetcher verifies every one of them against that release file and GitHub provenance from `nredd/pi/.github/workflows/fork-release.yml` at the exact tag. The trust decision authenticates CI-built bytes by that provenance, not by rebuilding: dry-run [39502658787](https://github.com/nredd/pi/actions/runs/39502658787) showed `v1.3.0-nredd.7` is not byte-reproducible, and rebuilds will differ. Reproducibility is tracked in [nredd/pi-harness#84](https://github.com/nredd/pi-harness/issues/84). `v1.3.0-nredd.3` through `.7` are explicit legacy exceptions: `pi_release.release.LEGACY_CHECKSUMS` hard-codes their verified release SHA-256 values (`.4`-`.6` include `pi-agent-core` and `pi-ai`; `.3` and `.7` shipped only coding-agent and tui), but they have no provenance because the release workflow did not exist. Do not backfill them with a newer workflow, which would attest a different build definition.
 
 - The release manifest is generated, never a hand-edited fork-pin file. Refuse a dirty tree unless `--allow-dirty` deliberately records `release.dirty: true`. Generate it on the clean tree that already contains the generator, then commit it: the recorded `release.commit` is the manifest commit's parent, by construction.
@@ -154,7 +154,7 @@ and `@nredd/pi-session-kit@0.12.0` from
 `e10fea0e27794ace410fa7c390b51aecfd73b85a` ([publish run](https://github.com/nredd/pi-harness/actions/runs/44487372796)).
 The preset stays footer-only: `src/index.ts` replaces the old entry path and the skill, prompt and
 theme filters stay empty. Session-kit ships `dist/pi-stats-export.mjs`; selecting the extension does
-not repin the separate dotfiles exporter. The [artifact receipt](../releases/2026-11-19-personal-preset-session-kit.json)
+not repin the separate dotfiles exporter. The [artifact receipt](../release/manifests/2026-11-19-personal-preset-session-kit.json)
 records the downloaded registry bytes. On both targets, session-kit `0.12.0` brings its own nested
 `@nredd/pi-resource-sampler@0.2.1` alongside dev-tools' top-level `0.2.0`, and the regenerated
 lock updates `express-rate-limit` from `8.7.4` to `8.7.5`. Core stays at `v1.3.0-nredd.13`.
@@ -211,12 +211,12 @@ Publication does not prove full combined-stack CI or desktop/live-provider accep
 Failed earlier tag attempts are not publication receipts; the table identifies the
 successful source and run.
 
-The generated core receipt for `v1.3.0-nredd.10` is [here](../releases/2026-11-08-core-nredd.10.json).
+The generated core receipt for `v1.3.0-nredd.10` is [here](../release/manifests/2026-11-08-core-nredd.10.json).
 It was generated from the clean harness commit `be6a179ecdb1e59ba8e2369d44467093bcce36b9`
 with `make release-manifest`, after the four tarballs from the release passed
 `SHA256SUMS` and `pi_release.release --verify-root-overrides`. It is an artifact/source record,
 NOT pre-release approval or a claim that all gates passed. The earlier `v1.3.0-nredd.8` receipt
-is [here](../releases/2026-10-29-core-undici-8.12.3.json). It was generated retrospectively from clean harness commit
+is [here](../release/manifests/2026-10-29-core-undici-8.12.3.json). It was generated retrospectively from clean harness commit
 `17236539759ccc8858e605ed3f07531cacf2d9e0`, not before publication. All four original
 core tarballs were downloaded again and passed `SHA256SUMS` plus `gh attestation verify`
 against `fork-release.yml` and `refs/tags/v1.3.0-nredd.8`. Its schema-v1 `owned_packages`

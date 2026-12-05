@@ -143,7 +143,7 @@ check-changelog-fragments:  ## Validate enrolled fragment names, issue attributi
 fold-changelog: check-changelog-fragments  ## Explicitly fold enrolled fragments into Unreleased, without publishing or releasing
 	uv run --locked --project tests/integration python scripts/changelog_fragments.py --fold
 
-release-manifest:  ## Generate releases/<release-id>.json from Gitlinks and package manifests
+release-manifest:  ## Generate release/manifests/<release-id>.json from Gitlinks and package manifests
 	cd scripts && uv run --locked --project ../tests/integration python release_manifest.py $(ARGS)
 
 clean:  ## Remove caches and build output (never touches forks/)
