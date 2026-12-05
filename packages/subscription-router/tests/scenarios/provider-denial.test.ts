@@ -25,6 +25,8 @@ it.each([
 	["403: Service is disabled for this credential. Access resumes in 60 seconds.", "not-quota"],
 	["403: Service is disabled for this credential. This is a transient outage.", "not-quota"],
 	["403: Service is disabled for this credential. Please retry later.", "not-quota"],
+	["403: Service is disabled for this credential. Wait 10 minutes.", "not-quota"],
+	["403: Service is disabled for this credential. Cooldown applies.", "not-quota"],
 	["403: This credential has been denied access to the service. Reference 503.", "provider-denied"],
 	['{"error":{"code":403,"status":"UNAVAILABLE","message":"Service is disabled for this credential."}}', "not-quota"],
 ])("classifies synthetic %s as %s", (text, verdict) => {

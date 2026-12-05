@@ -510,7 +510,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL blocks",
+				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL blocks and provider denials",
 			handler: async (args, ctx) => {
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {

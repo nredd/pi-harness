@@ -14,7 +14,7 @@ import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-ag
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { EvidenceDecision } from "./evidence.ts";
 import { type ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
-import { classify } from "./failure.ts";
+import { classify, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
 import {
 	compilePolicy,
@@ -254,14 +254,6 @@ export class Router {
 		];
 	}
 
-	/**
-	 * Admission for a dispatch on `ref` ("provider/id"). A physical model is
-	 * refused only while blocked; one we know nothing about is not ours to veto.
-	 * A `router/<profile>` is refused only when some entry is quota-blocked and
-	 * none is eligible: a chain unusable for config or credential reasons is
-	 * admitted, so the child fails with the real cause instead of a bogus
-	 * "quota exhausted, unknown reset".
-	 */
 	/** Registry-independent terminal boundary for both cold and warm admission. */
 	admitDenial(ref: string, profiles: ReadonlyMap<string, Profile>): Admission | undefined {
 		const parsed = parseRef(ref);
@@ -274,6 +266,14 @@ export class Router {
 			: undefined;
 	}
 
+	/**
+	 * Admission for a dispatch on `ref` ("provider/id"). A physical model is
+	 * refused only while blocked; one we know nothing about is not ours to veto.
+	 * A `router/<profile>` is refused only when some entry is quota-blocked and
+	 * none is eligible: a chain unusable for config or credential reasons is
+	 * admitted, so the child fails with the real cause instead of a bogus
+	 * "quota exhausted, unknown reset".
+	 */
 	admit(ref: string, profiles: ReadonlyMap<string, Profile>, env: RouteEnv): Admission {
 		const denied = this.admitDenial(ref, profiles);
 		if (denied) return denied;
@@ -304,8 +304,8 @@ export class Router {
 			const member: PolicyMember = { ref: entry, index, filters, fresh: false };
 			members.push(member);
 			if (this.tracker.isDenied(entry.provider)) {
-				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: "Provider route blocked." } });
-				blocked.push({ entry, reason: "Provider route blocked.", quota: false, terminal: true });
+				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: PROVIDER_BLOCKED } });
+				blocked.push({ entry, reason: PROVIDER_BLOCKED, quota: false, terminal: true });
 				continue;
 			}
 			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
@@ -434,9 +434,9 @@ export class Router {
 				classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
 			) {
 				const first = this.denyProvider(provider);
-				throw new Error(first ? PROVIDER_DENIED : "Provider route blocked.");
+				throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
 			}
-			if (this.tracker.isDenied(provider)) throw new Error("Provider route blocked.");
+			if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
 			const entry = profile.chain.find((item) => sameModel(item, failed.model));
 			if (entry) {
 				const confirmed =
@@ -444,7 +444,7 @@ export class Router {
 					(await this.confirm(failed.model, env, request.signal, failed.message.timestamp, failed.message));
 				request.signal?.throwIfAborted();
 				env.assertCurrent?.();
-				if (this.tracker.isDenied(provider)) throw new Error("Provider route blocked.");
+				if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
 				if (!confirmed) {
 					if (profile.policy) {
 						const picked = this.pick(profile, env, undefined, { reason, retryUnconfirmed: refKey(entry) });

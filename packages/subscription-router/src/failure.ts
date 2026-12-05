@@ -1,3 +1,6 @@
+/** Fixed diagnostic for a router-blocked provider; never carries a provider response. */
+export const PROVIDER_BLOCKED = "Provider route blocked.";
+
 export type FailureClassification =
 	| { class: "billing"; scope: "provider"; cause: "billing" }
 	| { class: "provider-denied"; scope: "provider"; cause: "denial" }
@@ -46,7 +49,7 @@ const PREFIXED_STATUS = /^(?:[^{}()\r\n]* API|OpenAI Decisions|llama\.cpp) error
 const SERVICE_DENIAL =
 	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
 const TEMPORARY_DENIAL =
-	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts)\b/i;
+	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|later|shortly|soon|expires?|(?:seconds?|minutes?|hours?|days?))\b/i;
 const JSON_TOKEN =
 	/\s*(?:"(?:[^"\\\r\n]|\\.)*"|[{}[\],:]|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))/y;
 const CUT_MESSAGE = /^\s*,?\s*"message"\s*:\s*"(?:[^"\\\r\n]|\\.)*$/;

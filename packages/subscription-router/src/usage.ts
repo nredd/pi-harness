@@ -25,6 +25,7 @@ import {
 } from "./collectors.ts";
 
 import type { ProviderConfig } from "./config.ts";
+import { PROVIDER_BLOCKED } from "./failure.ts";
 
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
@@ -392,7 +393,7 @@ export class UsageService {
 			consider(this.cache.get(provider));
 			return fallback;
 		});
-		if (this.denialGuard(provider)) return errorSnapshot(provider, "unavailable", now, "Provider route blocked.");
+		if (this.denialGuard(provider)) return errorSnapshot(provider, "unavailable", now, PROVIDER_BLOCKED);
 		if (!options.signal?.aborted && collector.signal.aborted) {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
@@ -755,7 +756,7 @@ export class UsageService {
 			clearTimeout(lookupTimer);
 		}
 		if (!token) return unfetched("unavailable", "No OAuth credential is available for this provider.");
-		if (this.denialGuard(provider)) return unfetched("unavailable", "Provider route blocked.");
+		if (this.denialGuard(provider)) return unfetched("unavailable", PROVIDER_BLOCKED);
 
 		const failure = (message: string, retryAfter?: number): FetchOutcome => ({
 			snapshot: errorSnapshot(provider, "error", now, message),

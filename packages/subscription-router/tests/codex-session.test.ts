@@ -44,6 +44,25 @@ describe("real credential-free app-server stdio boundary", () => {
 		);
 		expect(result).toBe("blocked");
 	});
+	it("does not consult the credential owner for an identity check after a denial", async () => {
+		let denied = false;
+		const getToken = vi.fn(async () => token());
+		const session = await openCodexSession({
+			...options(),
+			getToken,
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+			},
+		});
+		try {
+			const calls = getToken.mock.calls.length;
+			denied = true;
+			await expect(session.checkIdentity()).rejects.toThrow("Provider route blocked.");
+			expect(getToken).toHaveBeenCalledTimes(calls);
+		} finally {
+			await session.close();
+		}
+	});
 	it("initializes, opts into external auth, isolates homes/environment, and closes idempotently", async () => {
 		vi.stubEnv("PI_CODEX_SECRET_SENTINEL", "must-not-inherit");
 		const session = await openCodexSession({ ...options(), timeoutMs: undefined });

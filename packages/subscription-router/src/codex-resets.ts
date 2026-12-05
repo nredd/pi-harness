@@ -11,6 +11,7 @@ import {
 } from "./codex-contract.ts";
 import { type CodexSession, openCodexSession } from "./codex-session.ts";
 import type { ExhaustionTracker } from "./exhaustion.ts";
+import { PROVIDER_BLOCKED } from "./failure.ts";
 import { type ResetAttempt, ResetJournal, type ResetOutcome } from "./reset-journal.ts";
 import { isFreshReading, type UsageService } from "./usage.ts";
 
@@ -76,8 +77,7 @@ export class CodexResets {
 	}
 
 	private assertAllowed(): void {
-		if (this.options.tracker?.isDenied?.(CODEX_PROVIDER))
-			throw new CodexResetError("unavailable", "Provider route blocked.");
+		if (this.options.tracker?.isDenied?.(CODEX_PROVIDER)) throw new CodexResetError("unavailable", PROVIDER_BLOCKED);
 	}
 
 	private async guardedOpen(ctx: ExtensionContext, signal?: AbortSignal): Promise<CodexSession> {
@@ -86,7 +86,10 @@ export class CodexResets {
 		const request = session.request.bind(session);
 		return {
 			identity: session.identity,
-			checkIdentity: () => session.checkIdentity(),
+			checkIdentity: () => {
+				this.assertAllowed();
+				return session.checkIdentity();
+			},
 			close: () => session.close(),
 			request: (...args) => {
 				this.assertAllowed();

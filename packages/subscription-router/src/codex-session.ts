@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CODEX_VERSION, type CodexIdentity, CodexResetError, readIdentity, record } from "./codex-contract.ts";
+import { PROVIDER_BLOCKED } from "./failure.ts";
 
 /** Injectable only for credential-free fixtures; production always invokes the documented Codex surface. */
 export interface CodexSessionOptions {
@@ -92,6 +93,7 @@ class StdioSession implements CodexSession {
 
 	/** Bind every refreshed token to the original Pi principal/workspace, never a separate CLI login. */
 	async checkIdentity(): Promise<void> {
+		this.options.assertAllowed?.();
 		if ((await readIdentity(this.options.getToken)).fingerprint !== this.identity.fingerprint)
 			throw new CodexResetError("authentication", "Pi Codex account/workspace changed; reset operation stopped.");
 	}
@@ -126,7 +128,7 @@ class StdioSession implements CodexSession {
 		try {
 			this.options.assertAllowed?.();
 		} catch {
-			return Promise.reject(new CodexResetError("unavailable", "Provider route blocked."));
+			return Promise.reject(new CodexResetError("unavailable", PROVIDER_BLOCKED));
 		}
 		if (signal?.aborted)
 			return Promise.reject(
