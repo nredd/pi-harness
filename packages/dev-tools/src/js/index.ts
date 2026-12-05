@@ -69,6 +69,9 @@ export function sandboxEnv(sandbox: string): Record<string, string> {
 		TMP: temp,
 		TEMP: temp,
 		JITI_FS_CACHE: "false",
+		// A read-only tool must not write snapshots: `CI` and `UPDATE_SNAPSHOT` pin Vitest to `none`, over anything inherited.
+		CI: "true",
+		UPDATE_SNAPSHOT: "none",
 		NO_COLOR: "1",
 		FORCE_COLOR: "0",
 	};
@@ -129,6 +132,9 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 			const cwd = params.cwd ?? ctx.cwd;
 			const root = findPackageRoot(cwd);
 			if (!root) return failed(`no package.json found at or above ${cwd} (within the repository)`);
+			// Without a `.git` boundary the walks above would climb to the filesystem root and could pick up a stray file.
+			if (!walkUp(root, (dir) => (existsSync(join(dir, ".git")) ? dir : undefined)))
+				return failed(`${root} is not inside a git repository (no .git at or above it)`);
 			const vitest = findVitest(root);
 			if (!vitest) return failed(`vitest not installed: no node_modules/vitest/vitest.mjs at or above ${root}`);
 			const bad = flagLike(params.targets, "target");
@@ -151,7 +157,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				if (params.targets?.length) args.push(...params.targets);
 				const r = await run({
 					cmd: engine === "bun" ? (options.bunBin ?? "bun") : (options.nodeBin ?? "node"),
-					args: engine === "bun" ? ["--bun", ...args] : args,
+					args: engine === "bun" ? ["--bun", "--no-install", ...args] : args,
 					cwd: root,
 					env: sandboxEnv(sandbox),
 					timeoutMs: timeoutMs(params, 600),

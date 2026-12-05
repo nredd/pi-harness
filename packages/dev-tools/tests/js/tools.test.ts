@@ -1,5 +1,15 @@
 import { execSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	realpathSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -154,6 +164,60 @@ describe("js_test against real vitest", () => {
 		expect(json(r).state).toBe("error");
 	}, 60_000);
 
+	describe("never writes snapshots", () => {
+		const SNAP = `import { expect, test } from "vitest";\ntest("snap", () => expect({ a: 1 }).toMatchSnapshot());\n`;
+		const INLINE = `import { expect, test } from "vitest";\ntest("inline", () => expect({ a: 1 }).toMatchInlineSnapshot());\n`;
+
+		/** Run with a non-CI parent environment that asks Vitest to write everything. */
+		async function runHostile(p: { dir: string }) {
+			const saved = { CI: process.env.CI, UPDATE_SNAPSHOT: process.env.UPDATE_SNAPSHOT };
+			process.env.CI = "";
+			process.env.UPDATE_SNAPSHOT = "all";
+			try {
+				return await host().call("js_test", {}, p.dir);
+			} finally {
+				for (const [k, v] of Object.entries(saved)) {
+					if (v === undefined) delete process.env[k];
+					else process.env[k] = v;
+				}
+			}
+		}
+
+		it("fails a missing .snap without creating it", async () => {
+			const p = project("real", {}, { "a.test.mjs": SNAP });
+			const r = await runHostile(p);
+			expect(json(r).state).toBe("failed");
+			expect(existsSync(join(p.dir, "__snapshots__"))).toBe(false);
+			expect(readdirSync(p.dir).sort()).toEqual([
+				".git",
+				"a.test.mjs",
+				"fake-mode.json",
+				"node_modules",
+				"package.json",
+			]);
+		}, 60_000);
+
+		it("leaves an inline snapshot test source byte-identical", async () => {
+			const p = project("real", {}, { "a.test.mjs": INLINE });
+			const r = await runHostile(p);
+			expect(json(r).state).toBe("failed");
+			expect(readFileSync(join(p.dir, "a.test.mjs"), "utf8")).toBe(INLINE);
+		}, 60_000);
+
+		it("forces CI and UPDATE_SNAPSHOT for the child over the parent's values", async () => {
+			const p = project("fake", { report: EMPTY });
+			const saved = process.env.UPDATE_SNAPSHOT;
+			process.env.UPDATE_SNAPSHOT = "all";
+			try {
+				await host().call("js_test", {}, p.dir);
+			} finally {
+				if (saved === undefined) delete process.env.UPDATE_SNAPSHOT;
+				else process.env.UPDATE_SNAPSHOT = saved;
+			}
+			expect(p.logged().env).toMatchObject({ CI: "true", UPDATE_SNAPSHOT: "none" });
+		});
+	});
+
 	it("reports no-tests when a name filter skips every test", async () => {
 		const p = project("real", {}, { "a.test.mjs": PASS });
 		const r = await host().call("js_test", { name: "zzz-no-such-test" }, p.dir);
@@ -210,7 +274,7 @@ describe("js_test argv, environment and cleanup", () => {
 		expect(argv.slice(4)).toEqual(["--bail=5", "--testNamePattern=foo|bar", "x.test.ts"]);
 	});
 
-	it("uses bun --bun for the bun engine and an explicit bail", async () => {
+	it("uses bun --bun --no-install for the bun engine and an explicit bail", async () => {
 		const p = project("fake", { report: EMPTY });
 		const h = host({ bunBin: FAKE_BUN });
 		await h.call("js_test", { engine: "bun", bail: 2 }, p.dir);
@@ -271,6 +335,25 @@ describe("js_test refusals and failures", () => {
 		mkdirSync(join(dir, ".git"));
 		const r = await host().call("js_test", {}, dir);
 		expect(json(r).error).toMatch(/^no package\.json found at or above /);
+	});
+
+	it("runs a nested package with vitest and .git at the repository root", async () => {
+		const p = project("fake", {});
+		const nested = join(p.dir, "pkgs", "a");
+		mkdirSync(nested, { recursive: true });
+		writeFileSync(join(nested, "package.json"), "{}");
+		writeFileSync(join(nested, "fake-mode.json"), JSON.stringify({ log: join(p.dir, "fake-log.json"), report: EMPTY }));
+		const r = await host().call("js_test", { cwd: nested }, p.dir);
+		expect(json(r).state).toBe("no-tests");
+		expect(p.logged().cwd).toBe(realpathSync(nested));
+	});
+
+	it("refuses a package outside any git repository", async () => {
+		const dir = makeTestTempDir("pi-js-tool-nogit-", onTestFinished);
+		writeFileSync(join(dir, "package.json"), "{}");
+		const r = await host().call("js_test", {}, dir);
+		expect(r.isError).toBe(true);
+		expect(json(r).error).toMatch(/is not inside a git repository/);
 	});
 
 	it("fails with a fixed error when vitest is missing, never installing", async () => {
