@@ -7,14 +7,15 @@
  * project are serialized; uv and pytest do not like concurrent runs in one venv.
  */
 
-import { existsSync, realpathSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
 	abnormalExit,
 	bound,
 	failed,
+	flagLike,
 	LockAbortedError,
 	MUTATING,
 	NETWORK,
@@ -27,6 +28,7 @@ import {
 	tailLines,
 	timeoutMs,
 	toolResult,
+	walkUp,
 	withLock,
 } from "../core/index.ts";
 import {
@@ -75,25 +77,7 @@ const FindingsOut = orFailure(
  * The walk stops at a `.git` boundary so a stray `~/pyproject.toml` cannot capture a repo.
  */
 export function findProjectRoot(cwd: string): string | undefined {
-	let dir: string;
-	try {
-		dir = realpathSync(resolve(cwd));
-	} catch {
-		return undefined;
-	}
-	for (;;) {
-		if (existsSync(join(dir, "pyproject.toml"))) return dir;
-		if (existsSync(join(dir, ".git"))) return undefined;
-		const parent = dirname(dir);
-		if (parent === dir) return undefined;
-		dir = parent;
-	}
-}
-
-/** A value the model supplies as a positional must not be able to turn into a flag. */
-function flagLike(values: readonly string[] | undefined, what: string): string | undefined {
-	const bad = values?.find((v) => v.startsWith("-") || v.trim() === "");
-	return bad === undefined ? undefined : `${what} '${bad}' must be a plain value`;
+	return walkUp(cwd, (dir) => (existsSync(join(dir, "pyproject.toml")) ? dir : undefined));
 }
 
 /**

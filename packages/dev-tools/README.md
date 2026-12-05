@@ -23,6 +23,7 @@ Tool groups land one per PR. Current state is in the table below.
 | gh | `gh_issue_view`, `gh_issue_list`, `gh_pr_view`, `gh_pr_list`, `gh_pr_diff`, `gh_pr_checks`, `gh_run_view`, `gh_api` (all read-only) | done |
 | ssh | `ssh_exec`, `ssh_pull`, `ssh_push` | done |
 | py | `py_lint`, `py_format`, `py_typecheck`, `py_test`, `py_uv` | done |
+| js | `js_test` | done |
 | cargo | `cargo_check`, `cargo_clippy`, `cargo_fmt`, `cargo_test`, `cargo_build`, `cargo_run`, `cargo_doc`, `cargo_bench`, `cargo_add` | done |
 | resource | `resource_snapshot` | done |
 
@@ -48,8 +49,8 @@ Tool groups land one per PR. Current state is in the table below.
   "exit 1"
 - `annotations.readOnlyHint` means no direct edits by the tool, *not* no side effects. The
   `pi-plan-mode` fork admits annotated read-only tools in Plan mode; everything else is denied
-  there. `cargo_check`, `cargo_test`, `cargo_doc` and `py_test` run repo code (`build.rs`,
-  `conftest.py`, tests), which may write build or cache outputs (`target/`, `.coverage`,
+  there. `cargo_check`, `cargo_test`, `cargo_doc`, `py_test` and `js_test` run repo code (`build.rs`,
+  `conftest.py`, Vitest tests and configs), which may write build or cache outputs (`target/`, `.coverage`,
   `.pytest_cache`) or anything else that code chooses. Plan is not a sandbox
 - `outputSchema` + `structuredContent` on every tool, `isError: true` on red with the data intact
 - Default transcript renderer, so every call settles as one `call · summary` row
@@ -314,6 +315,27 @@ Annotations: `py_typecheck` and `py_test` are read-only and admitted in Plan mod
 no lint or format check in Plan mode; splitting the fix modes into their own tool would lift
 it); `py_uv` reaches the network. All five are deferred by default (found via `search_tools`),
 per the always-active budget.
+
+## js
+
+`js_test {cwd?, engine?=node, targets?, name?, bail?=5, timeout_s?=600}` runs Vitest. Read-only
+annotated, so Plan mode admits it (like `py_test`), though it runs test code and config.
+
+- Root is the nearest `package.json` at or above `cwd`, within the repository. Vitest is
+  `<dir>/node_modules/vitest/vitest.mjs`, searched from the root up to the git toplevel. Missing
+  vitest is a fixed error: the tool never runs `npx`, an install or an npm script. The package
+  `pretest` script is NOT run; every result says so (`pretestRun: false`)
+- argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
+  --outputFile=<tmp>/r.json --bail=N [--testNamePattern=NAME] [-- targets...]`, or
+  `bun --bun <vitest.mjs> ...` for `engine: bun`. Flag-like `targets` are refused
+- The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
+  removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
+  the account's so rustup proxies still work. Not a sandbox: tests can still write elsewhere
+- States: `passed`, `failed`, `no-tests` (not an error), `error` (no report, or a nonzero exit
+  with no failed test: bad config, unhandled error; the output tail is shown). Only failures
+  are listed as `{file, name, message}` (a file that failed to load is `(file)`), at most 50
+  (`failuresDropped` counts the rest), messages cut at 2000 chars, text bounded like every tool
+- Timeout and abort kill the process group and return a failure; the scratch dirs are removed
 
 ## cargo
 

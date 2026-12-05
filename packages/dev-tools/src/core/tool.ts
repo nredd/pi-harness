@@ -43,3 +43,9 @@ export const progress = (update: Update) => (text: string) =>
 
 /** `timeout_s` param to milliseconds with a default. */
 export const timeoutMs = (params: { timeout_s?: number }, defaultS: number) => (params.timeout_s ?? defaultS) * 1000;
+
+/** A value the model supplies as a positional must not be able to turn into a flag. */
+export function flagLike(values: readonly string[] | undefined, what: string): string | undefined {
+	const bad = values?.find((v) => v.startsWith("-") || v.trim() === "");
+	return bad === undefined ? undefined : `${what} '${bad}' must be a plain value`;
+}

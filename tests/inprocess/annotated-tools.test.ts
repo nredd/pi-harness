@@ -15,6 +15,7 @@ import { isolateStackHome, loadFactory, loadFork, loadThirdParty, startStack } f
 
 const SSH = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-ssh", import.meta.url).pathname;
 const SCP = new URL("../../packages/dev-tools/tests/fixtures/ssh/fake-scp", import.meta.url).pathname;
+const FAKE_VITEST = new URL("../../packages/dev-tools/tests/fixtures/js/fake-vitest.mjs", import.meta.url).pathname;
 const GH = new URL("../../packages/dev-tools/tests/fixtures/gh/fake-gh", import.meta.url).pathname;
 
 const ROUTER_USAGE: RouterUsage = {
@@ -110,6 +111,33 @@ describe("Plan consumes stack annotations", () => {
 		}
 		const ssh = results.find((result) => result.name === "ssh_exec");
 		expect(ssh?.text).toContain("SAFE_SSH");
+	});
+
+	it("Plan admits js_test by its read-only annotation", async () => {
+		const h = await open();
+		await h.session.prompt("/plan start");
+		const { cwd } = h;
+		mkdirSync(join(cwd, "node_modules", "vitest"), { recursive: true });
+		writeFileSync(join(cwd, "package.json"), "{}");
+		writeFileSync(join(cwd, "node_modules", "vitest", "vitest.mjs"), readFileSync(FAKE_VITEST));
+		writeFileSync(
+			join(cwd, "fake-mode.json"),
+			JSON.stringify({
+				log: join(cwd, "fake-log.json"),
+				report: {
+					numTotalTests: 0,
+					numPassedTests: 0,
+					numFailedTests: 0,
+					numPendingTests: 0,
+					numTodoTests: 0,
+					testResults: [],
+				},
+			}),
+		);
+		const [result] = await runTools(h, [{ name: "js_test", args: {} }]);
+		expect(result?.text).not.toContain("Plan mode blocks");
+		expect(result?.isError, result?.text).toBe(false);
+		expect(result?.structured).toMatchObject({ state: "no-tests", pretestRun: false });
 	});
 
 	it("Plan admits the read-only gh tools and still refuses a non-GET gh_api", async () => {
