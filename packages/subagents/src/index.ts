@@ -63,6 +63,7 @@ import {
 	getGraceTurns,
 	getRememberAgents,
 	normalizeMaxTurns,
+	parseExtSelectors,
 	resolveEffectiveMaxTurns,
 	SUBAGENT_TOOL_NAMES,
 	setDefaultMaxTurns,
@@ -478,13 +479,41 @@ function buildNotificationDetails(
 }
 
 /**
+ * Render the declared `ext:` selectors of an agent, one entry per extension in
+ * declaration order: `name(tool, ...)` for a narrowed extension, `name tools`
+ * for a bare one. Narrowing wins over a bare selector for the same extension,
+ * as at run time (see `parseExtSelectors`). `disallowed_tools` names are removed
+ * from the lists, and an extension that ends up with nothing listed, or that is
+ * in `exclude_extensions`, contributes nothing, as it does at run time.
+ */
+function formatExtSelectors(selectors: string[], excludeExtensions: string[], disallowedTools: string[]): string[] {
+	const { extNames, narrowing } = parseExtSelectors(selectors);
+	const excluded = new Set(excludeExtensions.map((name) => name.toLowerCase()));
+	const denied = new Set(disallowedTools);
+	const parts: string[] = [];
+	for (const name of extNames) {
+		if (excluded.has(name)) continue;
+		const narrowed = narrowing.get(name);
+		if (!narrowed) {
+			parts.push(`${name} tools`);
+			continue;
+		}
+		const listed = [...narrowed].filter((tool) => !denied.has(tool));
+		if (listed.length > 0) parts.push(`${name}(${listed.join(", ")})`);
+	}
+	return parts;
+}
+
+/**
  * Format an agent's tool scope for the Agent tool description.
  *
- * This suffix names the BUILT-IN scope and flags, without listing them, that
- * extension tools load too — they are resolved when the agent runs (extensions
- * can register asynchronously), so they cannot be enumerated while the
- * description is being built. An agent with `tools: "*, ext:mcp/search"`
- * therefore renders "* + extension tools".
+ * This suffix names the BUILT-IN scope and the extension tools the agent
+ * declares through `ext:` selectors, and flags that extension tools load too
+ * when it declares none: extensions may register asynchronously, so an
+ * undeclared set cannot be enumerated while the description is being built.
+ * An agent with `tools: "*, ext:mcp/search"` therefore renders "* + mcp(search)",
+ * a bare `ext:mcp` renders "* + mcp tools", and no selector renders
+ * "* + extension tools".
  *
  * Two distinctions matter, both of them capability claims the orchestrator acts on:
  *
@@ -498,7 +527,8 @@ function buildNotificationDetails(
  *   that "none" understates the agent instead of overstating it — better, but still
  *   wrong, and it would route work away from the only agent able to do it. "none"
  *   is therefore reserved for agents that genuinely can call nothing: `isolated`
- *   agents and those with `extensions: false`.
+ *   agents and those with `extensions: false`, and `ext:`-only agents whose every
+ *   declared tool is removed by `disallowed_tools` or `exclude_extensions`.
  */
 export function formatToolsSuffix(cfg: AgentConfig | undefined): string {
 	const denied = cfg?.disallowedTools ?? [];
@@ -512,16 +542,23 @@ export function formatToolsSuffix(cfg: AgentConfig | undefined): string {
 	// `isolated` overrides extensions to false in the runner, so both mean the
 	// agent has no extension tools.
 	const noExtensionTools = cfg?.isolated === true || cfg?.extensions === false;
+	const selectors = noExtensionTools ? [] : (cfg?.extSelectors ?? []);
+	const declared = formatExtSelectors(selectors, cfg?.excludeExtensions ?? [], denied);
+	// Selectors make extension tools an explicit allowlist at run time, so a
+	// declaration that resolves to nothing really leaves the agent without any.
+	const noExtensionPart = noExtensionTools || (selectors.length > 0 && declared.length === 0);
+	const extensionPart = noExtensionPart ? "" : declared.length > 0 ? declared.join(" + ") : "extension tools";
 	if (tools && tools.length === 0) {
-		return (noExtensionTools ? "none" : "no built-ins, extension tools only") + shellNote;
+		if (extensionPart === "") return `none${shellNote}`;
+		return (declared.length > 0 ? `no built-ins + ${extensionPart}` : "no built-ins, extension tools only") + shellNote;
 	}
 	const isFullSet =
 		!tools || (tools.length === BUILTIN_TOOL_NAMES.length && BUILTIN_TOOL_NAMES.every((t) => tools.includes(t)));
 	const builtins = isFullSet ? "*" : tools.join(", ");
-	// Extension tools resolve at run time, so they cannot be enumerated here, but
-	// omitting the fact reads as "built-ins only": an agent that can search the
-	// web through an extension then looks web-less, and the work gets routed away.
-	return (noExtensionTools ? builtins : `${builtins} + extension tools`) + shellNote;
+	// Omitting the extension part reads as "built-ins only": an agent that can
+	// search the web through an extension then looks web-less, and the work gets
+	// routed away.
+	return (extensionPart === "" ? builtins : `${builtins} + ${extensionPart}`) + shellNote;
 }
 
 /** CLI flag that runs a workflow script at session start. */
