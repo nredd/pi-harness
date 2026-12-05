@@ -2119,7 +2119,11 @@ test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-t
 		assert.ok(!/\b[Hh][Tt][Mm][Ll] report\b/.test(text), `${rel}: HTML report`);
 	}
 	assert.ok(readText("skills/research/SKILL.md").includes('name: "deep-research"'));
-	assert.ok(readText("skills/shipping-contract/SKILL.md").includes("A parent that fixes inline uses the `PARENT-ADMISSION` slot set"));
+	assert.ok(
+		readText("skills/shipping-contract/SKILL.md").includes(
+			"A parent that fixes inline uses the `PARENT-ADMISSION` slot set",
+		),
+	);
 	assert.ok(readText("skills/tdd/SKILL.md").includes("state the proposed seams to the parent"));
 });
 
@@ -2145,6 +2149,8 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("## Resolving conflicts"));
 	assert.ok(ship.includes("never abort"));
 	assert.ok(ship.includes("`git_commit` and named paths"));
+	assert.ok(ship.includes("run `git rebase --continue` (`git_commit` cannot finish a rebase)"));
+	assert.ok(ship.indexOf("disable any armed auto-merge BEFORE any commit or push") < ship.indexOf("Merge path:"));
 	assert.ok(ship.includes("default for a routine change is a title-only PR"));
 });
 

@@ -189,9 +189,10 @@ Short. Issue -> branch -> PR URL -> gate result -> review outcome -> sweep repor
 A real conflict (not merely an advanced base) with the target, or with a dependency PR:
 
 - Resolve it, never abort. Merge or rebase, read both sides of every hunk, keep the intent of each, and rerun `git diff --check` plus a search for leftover markers. Never take `-X ours`/`-X theirs` wholesale, drop the other side's work, or abandon the operation to dodge a hard hunk
-- Run the repo gate from step 5 in its own order (format, lint, type check, tests) on the resolved tree before committing
-- Commit with `git_commit` and named paths, never `-A`; push your own issue branch only, with `--force-with-lease` after a rebase
-- The resolution changes HEAD: disable any armed auto-merge first, then follow step 7 for a whole-change re-review of the final HEAD (merge conflicts require it per `/skill:shipping-contract`)
+- The resolution changes the PR HEAD: disable any armed auto-merge BEFORE any commit or push, and verify it is off
+- Run the repo gate from step 5 in its own order (format, lint, type check, tests) on the resolved tree before committing or pushing
+- Merge path: commit the resolved paths with `git_commit` and named paths, never `-A`. Rebase path: stage the resolved paths, run `git rebase --continue` (`git_commit` cannot finish a rebase), then `git push --force-with-lease` to your own issue branch only
+- Then follow step 7 for a whole-change re-review of the final HEAD (merge conflicts require it per `/skill:shipping-contract`)
 
 ## Guardrails
 
