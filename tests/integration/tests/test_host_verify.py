@@ -328,8 +328,13 @@ def test_filesystem_uses_the_longest_containing_mount() -> None:
 class StubRunner(Runner):
     """A runner whose `mount` output is canned."""
 
-    def __init__(self) -> None:
-        """Create without scratch."""
+    def __init__(self, scratch: Path) -> None:
+        """Create over a real scratch directory.
+
+        Parameters:
+            scratch (Path): scratch directory.
+        """
+        super().__init__(scratch, 60)
         self.argv: list[Any] = []
 
     def check(self, label: str, argv: Any, *, cwd: Path, env: Any) -> str:
@@ -355,7 +360,7 @@ def test_collect_facts_macos_and_linux(tmp_path: Path, env: dict[str, str]) -> N
         tmp_path (Path): test-owned directory used as HOME.
         env (dict[str, str]): child environment.
     """
-    stub = StubRunner()
+    stub = StubRunner(tmp_path)
     mac = collect_facts(stub, env, system="Darwin", machine="arm64", home=tmp_path)
     assert (mac.system, mac.machine, mac.wsl) == ("Darwin", "arm64", "no")
     assert stub.argv == [["/sbin/mount"]]
@@ -389,10 +394,10 @@ def test_collect_facts_wsl_is_no_or_two(tmp_path: Path, env: dict[str, str]) -> 
     version = tmp_path / "version"
     common: dict[str, Any] = {"system": "Linux", "machine": "aarch64", "home": tmp_path, "mountinfo": mounts}
     version.write_text("Linux version 6.6.0-microsoft-standard-WSL2 (root@x)")
-    assert collect_facts(StubRunner(), env, version_file=version, **common).wsl == "2"
+    assert collect_facts(StubRunner(tmp_path), env, version_file=version, **common).wsl == "2"
     version.write_text("Linux version 4.4.0-19041-Microsoft (Microsoft@Microsoft.com)")
     with pytest.raises(StageError, match="WSL2"):
-        collect_facts(StubRunner(), env, version_file=version, **common)
+        collect_facts(StubRunner(tmp_path), env, version_file=version, **common)
 
 
 @pytest.mark.parametrize(("system", "machine"), [("Windows", "arm64"), ("Linux", "riscv64")])
@@ -408,7 +413,7 @@ def test_collect_facts_refuses_unknown_hosts(
         machine (str): architecture.
     """
     with pytest.raises(StageError, match="unsupported"):
-        collect_facts(StubRunner(), env, system=system, machine=machine, home=tmp_path)
+        collect_facts(StubRunner(tmp_path), env, system=system, machine=machine, home=tmp_path)
 
 
 # --- plan parser -----------------------------------------------------------------------------
@@ -640,8 +645,8 @@ def make_run(tmp_path: Path, root: Path, out: list[str]) -> Verification:
     """
     scratch = tmp_path / "run-scratch"
     scratch.mkdir()
-    config = Config(root, host_verify.DEAD_REGISTRY, 120)
-    return Verification(config, scratch, Runner(scratch, 120), out.append)
+    cfg = Config(root, host_verify.DEAD_REGISTRY, 120)
+    return Verification(cfg, scratch, Runner(scratch, 120), out.append)
 
 
 def test_tools_stage_requires_every_tool(tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -854,12 +859,12 @@ def test_entry_points_the_interpreter_at_a_release_directory(tmp_path: Path, rep
 
 @pytest.mark.parametrize("failure", [RuntimeError("boom"), SystemExit(143), KeyboardInterrupt()])
 def test_verify_stops_at_the_first_failure_and_cleans_up(
-    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
+    private_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, failure: BaseException
 ) -> None:
     """Print FAIL for the failing stage, skip later stages, remove scratch, and keep the output closed.
 
     Parameters:
-        tmp_path (Path): test-owned scratch parent.
+        private_home (Path): HOME whose scratch cache must end up empty.
         repo (Path): disposable checkout.
         monkeypatch (pytest.MonkeyPatch): attribute patcher.
         failure (BaseException): what the `host-facts` stage raises.
@@ -880,7 +885,7 @@ def test_verify_stops_at_the_first_failure_and_cleans_up(
     out: list[str] = []
     assert not verify(Config(repo, "r", 60), out.append)
     assert out == ["PASS: tools", "FAIL: host-facts", "PASS: cleanup", "result: FAIL"]
-    assert list(tmp_path.glob("pi-verify-host-*")) == []
+    assert list((private_home / ".cache/pi-verify-host").iterdir()) == []
 
 
 def test_verify_reports_a_stage_error_and_a_cleanup_failure(
@@ -915,10 +920,11 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
 
 
 def test_remove_scratch_and_terminating_signals(tmp_path: Path, repo: Path) -> None:
-    """Delete a tree, report a missing one as gone, and convert SIGTERM into `SystemExit`.
+    """Delete a tree, report a missing one as gone, and convert SIGTERM and SIGHUP into `SystemExit`.
 
     Parameters:
         tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout, for `main`.
     """
     victim = tmp_path / "v"
     (victim / "a").mkdir(parents=True)
@@ -959,7 +965,7 @@ def test_plan_runs_the_bundles_own_installer_in_a_fresh_layout(
         repo (Path): disposable checkout.
         monkeypatch (pytest.MonkeyPatch): attribute patcher.
     """
-    state = planned(tmp_path, repo, Completed(0, "", ""))
+    state = make_run(tmp_path, repo, [])
     calls: list[Any] = []
 
     def fake_entry(module: str, release: Path, *args: str, cwd: Path, env: dict[str, str]) -> Completed:
@@ -979,8 +985,6 @@ def test_plan_runs_the_bundles_own_installer_in_a_fresh_layout(
         return Completed(0, "", "")
 
     monkeypatch.setattr(state, "entry", fake_entry)
-    monkeypatch.setattr(Verification, "plan", Verification.plan)
-    state.__class__ = Verification
     state.plan()
     state.plan()
     (module, release, args, env), (_, _, _, second) = calls
@@ -1031,3 +1035,56 @@ def test_built_requires_a_bundle(tmp_path: Path, repo: Path) -> None:
     for stage in (state.installer_plan, state.plan_control):
         with pytest.raises(StageError, match="no bundle"):
             stage()
+
+
+def test_a_second_signal_cannot_interrupt_scratch_removal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ignore termination signals while removing scratch, and restore the handlers afterwards.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        monkeypatch (pytest.MonkeyPatch): attribute patcher.
+    """
+    victim = tmp_path / "v"
+    victim.mkdir()
+    signal.signal(signal.SIGTERM, host_verify._terminate)
+    real = cast("Any", host_verify.shutil.rmtree)
+
+    def signalled(path: Path, **kwargs: Any) -> None:
+        """Receive a second SIGTERM mid-removal, then remove for real.
+
+        Parameters:
+            path (Path): directory being removed.
+            **kwargs (Any): `rmtree` keyword arguments.
+        """
+        os.kill(os.getpid(), signal.SIGTERM)
+        real(path, **kwargs)
+
+    monkeypatch.setattr(host_verify.shutil, "rmtree", signalled)
+    assert host_verify.remove_scratch(victim)
+    assert signal.getsignal(signal.SIGTERM) is host_verify._terminate
+
+
+def test_failures_before_the_first_stage_have_no_traceback(
+    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Report a missing root and an uncreatable scratch as closed FAIL lines.
+
+    Parameters:
+        repo (Path): disposable checkout.
+        tmp_path (Path): test-owned directory.
+        capsys (pytest.CaptureFixture[str]): output capture.
+        monkeypatch (pytest.MonkeyPatch): environment patcher.
+    """
+    assert main(["--root", str(tmp_path / "missing"), "--inputs-only"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "FAIL: source\n"
+    assert str(tmp_path) not in captured.err
+    blocker = tmp_path / "blocker"
+    blocker.write_text("file")
+    monkeypatch.setenv("HOME", str(blocker))
+    assert main(["--root", str(repo)]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "result: FAIL\n"
+    assert str(tmp_path) not in captured.err

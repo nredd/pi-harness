@@ -137,6 +137,7 @@ PLAN_SOURCE = re.compile(
 )
 PLAN_COUNT = re.compile(r"CREATE install (?P<count>\d+) packages in stack order into '(?P<agent>.+)'")
 PLAN_CLOSING = "Never touched: auth.json, models.json, sessions, memory and every other file in the agent dir"
+TERMINATING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ENTRY_CODE = "import sys; from {module} import main; sys.exit(main())"
 
 
@@ -466,6 +467,7 @@ def collect_facts(
     try:
         host_system, host_machine = System(system), Machine(machine)
     except ValueError:
+        # NOTE(redd): the cause is dropped on purpose; the raw values never reach the reason.
         raise StageError("unsupported host class") from None
     wsl = Wsl.NO
     if is_wsl(version_file):
@@ -850,7 +852,7 @@ def _terminate(signum: int, frame: FrameType | None) -> None:
 
 
 def remove_scratch(scratch: Path) -> bool:
-    """Delete scratch, best effort.
+    """Delete scratch, best effort, deaf to termination signals so a second one cannot leave it half removed.
 
     Parameters:
         scratch (Path): directory to remove.
@@ -858,7 +860,12 @@ def remove_scratch(scratch: Path) -> bool:
     Returns:
         bool: the directory is gone.
     """
-    shutil.rmtree(scratch, ignore_errors=True)
+    previous = {name: signal.signal(name, signal.SIG_IGN) for name in TERMINATING}
+    try:
+        shutil.rmtree(scratch, ignore_errors=True)
+    finally:
+        for name, handler in previous.items():
+            signal.signal(name, handler)
     return not scratch.exists()
 
 
@@ -923,8 +930,8 @@ def print_inputs(cfg: Config, rev: str, out: Callable[[str], None] = emit) -> bo
     try:
         env = child_env(scratch, scratch / "home", registry=DEAD_REGISTRY, offline=True)
         out(f"inputs: {inputs_digest(Runner(scratch, cfg.timeout), env, cfg.root, rev)}")
-    except StageError as error:
-        LOGGER.error(f"{Stage.SOURCE}: {error}")
+    except Exception as error:  # a FAIL line named by class only, never a traceback with paths
+        LOGGER.error(f"{Stage.SOURCE}: {error if isinstance(error, StageError) else type(error).__name__}")
         out(f"FAIL: {Stage.SOURCE}")
         return False
     finally:
@@ -959,5 +966,10 @@ def main(argv: list[str] | None = None) -> int:
     for terminating in (signal.SIGTERM, signal.SIGHUP):
         signal.signal(terminating, _terminate)
     cfg = Config(args.root.resolve(), args.registry, args.timeout)
-    ok = print_inputs(cfg, args.rev) if args.inputs_only else verify(cfg)
+    try:
+        ok = print_inputs(cfg, args.rev) if args.inputs_only else verify(cfg)
+    except OSError as error:  # scratch could not be created; no traceback with paths
+        LOGGER.error(f"setup: {type(error).__name__}")
+        emit("result: FAIL")
+        ok = False
     return 0 if ok else 1

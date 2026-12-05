@@ -105,6 +105,7 @@ def test_host_verify_process(tmp_path: Path) -> None:
     assert f"inputs: {digest.stdout.removeprefix('inputs: ').strip()}" in lines
     for canary in (str(tmp_path), "canary-home", socket.gethostname(), getpass.getuser(), "canary-token"):
         assert canary not in done.stdout
+        assert canary not in done.stderr
     assert not any(marker.exists() for marker in markers.values())
     assert not list((tmp_path / "canary-home-4f9a/.cache/pi-verify-host").glob("*"))
 
@@ -122,6 +123,7 @@ def test_host_verify_reports_the_failing_stage_and_cleans_up(tmp_path: Path) -> 
     assert all(is_receipt_line(line) for line in lines), lines
     assert lines[-3:] == ["FAIL: dev-bundle", "PASS: cleanup", "result: FAIL"]
     assert "installer-plan" not in done.stdout
+    assert str(tmp_path) not in done.stderr
     assert not list((tmp_path / "home/.cache/pi-verify-host").glob("*"))
 
 
