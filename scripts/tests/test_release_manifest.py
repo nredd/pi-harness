@@ -421,7 +421,7 @@ def test_main_writes_the_default_output_and_refuses_dirty_trees(tmp_path: Path) 
 
 
 def test_records_live_under_release_manifests() -> None:
-    """The legacy `releases/` directory is gone and `make release-manifest` targets `release/manifests/` (#1688)."""
+    """`releases/` is gone and `make release-manifest` targets `release/manifests/` (#1688)."""
     root = Path(__file__).resolve().parents[2]
     assert not (root / "releases").exists()
     assert any((root / "release" / "manifests").glob("*.json"))
