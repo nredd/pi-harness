@@ -25,10 +25,13 @@ import {
 import { createToolHost } from "../fixtures/tool-host.ts";
 
 it("attempts the default Linux memory read and keeps optional failures null off Linux", async () => {
-	const fake = fakeSampler(fixture("linux", []));
+	// The real `MemAvailable` must fit the reported total, or it is rejected as nonsense: use a huge total.
+	const fake = fakeSampler(fixture("linux", [], { memory: { totalBytes: 2 ** 50, freeBytes: 4_000 } }));
 	const result = await resourceSnapshot(1, { createSampler: fake.createSampler }, undefined, INTERVAL_MS);
-	if (process.platform === "linux") expect(result.memory.availableBytes).toBeGreaterThan(0);
-	else expect(result.memory.availableBytes).toBeNull();
+	if (process.platform === "linux") {
+		expect(result.memory.availableBytes).toBeGreaterThan(0);
+		expect(result.memory.usedBytes).toBeGreaterThan(0);
+	} else expect(result.memory.availableBytes).toBeNull();
 	expect(fake.state.disposed).toBe(1);
 });
 
