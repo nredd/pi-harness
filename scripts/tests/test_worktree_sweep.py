@@ -1629,6 +1629,30 @@ def test_gitlink_path_with_content_but_no_repository_keeps(wt: Worktrees, kind: 
     keep(wt, "gitlink path holds files but no repository")
 
 
+@pytest.mark.parametrize("marker", GUARD_MODULE["OPERATIONS"])
+def test_submodule_operation_in_progress_keeps(wt: Worktrees, marker: str) -> None:
+    sub = add_submodule(wt)
+    (store_of(sub) / marker).write_text("pending\n")
+    quiet(wt)
+    keep(wt, f"in-progress operation `{marker}`")
+
+
+def test_submodule_stopped_am_keeps(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    (sub / "tracked").write_text("changed upstream\n")
+    git(sub, "commit", "-am", "Patch source")
+    patch = git(sub, "format-patch", "--stdout", "-1")
+    git(sub, "reset", "--hard", "HEAD~1")
+    # A patch whose context no longer matches stops `git am`, which leaves `HEAD`, the
+    # index and the worktree as they were and the patches only in the store.
+    (wt.repo.parent / "patch.mbox").write_bytes(patch.replace(b"saved", b"gone"))
+    with pytest.raises(subprocess.CalledProcessError):
+        git(sub, "am", str(wt.repo.parent / "patch.mbox"))
+    assert (store_of(sub) / "rebase-apply").is_dir()
+    quiet(wt)
+    keep(wt, "in-progress operation `rebase-apply`")
+
+
 def test_store_hidden_below_a_proven_store_keeps(wt: Worktrees) -> None:
     add_submodule(wt)
     git(wt.repo, "init", "--bare", "--template=", str(wt.admin / "modules/sub/hidden"))
@@ -2849,7 +2873,7 @@ def test_unrelated_stash_is_a_note_not_a_keep(wt: Worktrees, branch: str) -> Non
     quiet(wt)
     _, (result,) = run(wt)
     assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
-    assert result["notes"] == ["1 repo-wide stash entries, none naming `merged`"]
+    assert result["notes"] == ["repo-wide stash entries: 1"]
     passes(wt)
 
 
@@ -2864,7 +2888,7 @@ def test_stash_naming_the_branch_keeps(wt: Worktrees, message: str | None) -> No
     assert reasons[1].startswith("stash names branch `merged`: [b'")
     assert reasons[1].count("b'") == 1
     assert len(reasons) == 2
-    assert "notes" not in result
+    assert result["notes"] == ["repo-wide stash entries: 2"]
 
 
 def test_stash_ref_without_reflog_keeps(wt: Worktrees) -> None:

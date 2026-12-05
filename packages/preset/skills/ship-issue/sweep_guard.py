@@ -810,6 +810,7 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     other = [ref for ref in refs if ref and not ref.startswith(SHARED_REFS)]
     if other:
         raise KeepError(f"submodule has refs beyond branches and tags: {other!r}")
+    check_operations(store)
     check_reflog(sub, store, object_format(sub)[1])
     check_tree(sub, frozenset())
     check_conversion(sub)
@@ -1533,11 +1534,24 @@ def check_history(path: Path, admin: Path, oid_width: int) -> None:
     )
     if local_refs:
         raise KeepError(f"worktree-local refs: {local_refs!r}")
-    for name in OPERATIONS:
-        if present(admin / name):
-            raise KeepError(f"in-progress operation `{name}`")
+    check_operations(admin)
     check_reflog(path, admin, oid_width)
     check_conversion(path)
+
+
+def check_operations(gitdir: Path) -> None:
+    """Hold if an unfinished operation keeps state only in the metadata directory.
+
+    Parameters:
+        gitdir: Path, Metadata directory of a checkout or submodule.
+    Returns:
+        None.
+    Raises:
+        KeepError: A marker is present, or its absence cannot be established.
+    """
+    for name in OPERATIONS:
+        if present(gitdir / name):
+            raise KeepError(f"in-progress operation `{name}`")
 
 
 def check_reflog(path: Path, gitdir: Path, oid_width: int) -> None:
@@ -1559,7 +1573,7 @@ def check_reflog(path: Path, gitdir: Path, oid_width: int) -> None:
         raise KeepError(f"HEAD reflog commits outside refs: {missing!r}")
 
 
-def check_stash(path: Path, branch: str) -> str:
+def check_stash(path: Path, branch: str, notes: list[str]) -> None:
     """Keep only for a stash that names the branch; report the repo-wide count.
 
     A stash is shared by every worktree and survives removing one, so an unrelated
@@ -1569,13 +1583,14 @@ def check_stash(path: Path, branch: str) -> str:
     Parameters:
         path: Path, Candidate checkout.
         branch: str, Checked-out branch name.
+        notes: list[str], Receives the repo-wide stash count when there are stashes.
     Returns:
-        str: Note counting the repo-wide stashes, empty if there are none
+        None.
     Raises:
         KeepError: A stash names the branch, or the stash reflog is unreadable.
     """
     if not git(path, "for-each-ref", "--format=%(refname)", "refs/stash"):
-        return ""
+        return
     log = git(
         path,
         "log",
@@ -1589,6 +1604,7 @@ def check_stash(path: Path, branch: str) -> str:
     subjects = [subject for subject in log.split(b"\0") if subject]
     if not subjects:
         raise KeepError("`refs/stash` has no readable reflog")
+    notes.append(f"repo-wide stash entries: {len(subjects)}")
     named = [
         subject
         for prefix in (f"On {branch}:".encode(), f"WIP on {branch}:".encode())
@@ -1597,7 +1613,6 @@ def check_stash(path: Path, branch: str) -> str:
     ]
     if named:
         raise KeepError(f"stash names branch `{branch}`: {named!r}")
-    return f"{len(subjects)} repo-wide stash entries, none naming `{branch}`"
 
 
 def check_conversion(path: Path) -> None:
@@ -1963,19 +1978,6 @@ def assess(
         ):
             raise KeepError("worktree inventory or HEAD changed during remote proof")
 
-    def note_stash() -> None:
-        """Record the repo-wide stash count as a note, unless a stash keeps.
-
-        Parameters:
-            None.
-        Returns:
-            None.
-        Raises:
-            KeepError: A stash names the branch, or the stash reflog is unreadable.
-        """
-        if note := check_stash(path, branch):
-            notes.append(note)
-
     reason = attempt(
         failures, lambda: check_remote(path, branch, opts.base_repo, opts.gh)
     )
@@ -1987,7 +1989,7 @@ def assess(
         failures,
         lambda: check_activity(path, admin, opts.hold, now, opts.processes),
     )
-    attempt(failures, note_stash)
+    attempt(failures, lambda: check_stash(path, branch, notes))
     attempt(failures, lambda: check_history(path, admin, len(head.strip())))
     attempt(failures, lambda: check_status(path, admin))
     if not failures and opts.borrower_gitdirs is None:

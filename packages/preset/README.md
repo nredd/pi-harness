@@ -367,13 +367,14 @@ Every check after the remote proof runs and every
 keep reason is reported, in check order; `lsof` runs once per scan, not per worktree. A verdict may
 also carry a `notes` list of non-blocking facts. `refs/stash` is repo-wide and removing a worktree
 cannot lose it, so a stash keeps only when its reflog subject names the candidate's branch
-(`On <branch>:` or `WIP on <branch>:`); otherwise the repo-wide stash count is a note. A gitlink
+(`On <branch>:` or `WIP on <branch>:`); the repo-wide stash count is always a note. A gitlink
 no longer keeps on sight, and no submodule status runs. An uninitialized gitlink (an empty directory
 with no retained store) needs nothing. An initialized submodule must keep its store below the
 candidate's admin `modules` directory with no alternates or nested submodule, have `HEAD` equal to the
 recorded commit, no local branch or detached `HEAD` commit outside its remotes (tags excluded, since a
 fork's upstream tags are not on its remote branches), a `HEAD` reflog naming no commit outside every
-ref, no ref beyond branches and tags (a stash included), no linked worktree, and a worktree that
+ref, no unfinished operation, no ref beyond branches and tags (a stash included), no linked
+worktree, and a worktree that
 passes the same raw checks as the candidate's (including conversion attributes and configuration).
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
