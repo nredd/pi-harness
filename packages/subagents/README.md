@@ -662,7 +662,7 @@ A few rules the examples don't make obvious:
 - `exclude_extensions:` is **not a sandbox**: excluded extensions' factory code still executes once during loading. Exclusion suppresses their tools and their bound lifecycle hooks (`pi.on` handlers like `session_start` only fire for extensions bound to the session), but not other load-time side effects — a factory that subscribes directly to the shared `pi.events` bus stays live. Don't rely on it to contain an untrusted extension.
 - Array and string forms are equivalent: `[a, b]` == `"a, b"`.
 
-**How an agent's scope is advertised.** The Agent tool description lists every available agent with a `(Tools: …)` suffix, and that suffix is what the orchestrator reads when deciding where to route work. It names the **built-in scope** and flags that extension tools load too, without listing them (extensions may register lazily, see above, so they can't be enumerated when the description is built):
+**How an agent's scope is advertised.** The Agent tool description lists every available agent with a `(Tools: …)` suffix, and that suffix is what the orchestrator reads when deciding where to route work. It names the **built-in scope** and the extension tools the agent declares through `ext:` selectors. An agent that declares none is flagged `+ extension tools` without a list (extensions may register lazily, see above, so undeclared tools can't be enumerated when the description is built):
 
 | `tools:` | extensions loading | suffix |
 |---|---|---|
@@ -671,7 +671,13 @@ A few rules the examples don't make obvious:
 | a list of built-ins | yes | e.g. `read, grep + extension tools` |
 | a list of built-ins | no | that list, e.g. `read, grep` |
 | `none` with `isolated: true` or `extensions: false` | no | `none` |
-| `none`, or only `ext:` entries | yes | `no built-ins, extension tools only` |
+| `none`, or only `ext:` entries | yes, no selectors | `no built-ins, extension tools only` |
+| built-ins plus `ext:foo/a, ext:foo/b` | yes | `read + foo(a, b)` |
+| built-ins plus bare `ext:foo` | yes | `read + foo tools` |
+| built-ins (or `*`) plus several `ext:` entries | yes | e.g. `read, grep, find + pi-dev-tools(git_log, gh_api) + pi-web-access tools` |
+| only `ext:` entries | yes | `no built-ins + foo(a)` |
+
+`ext:` selectors are grouped per extension in declaration order. A narrowed extension lists its tool names; a bare `ext:foo` renders `foo tools`, and narrowing wins over a bare selector for the same extension, as at run time. `disallowed_tools` names are removed from the lists, and an extension left with nothing listed, or named in `exclude_extensions`, is omitted (an agent left with no built-ins and no extension tools renders `none`). Agents with no `ext:` selector keep the unlisted text above, and `isolated` or `extensions: false` agents never list extension tools. The suffix is the same in full, compact and custom template modes. It describes declared scope only, with no runtime scoping change: a listed name is not proof the extension is installed or registers it.
 
 When the effective built-in set lacks `bash` (including `disallowed_tools: bash`), the shared suffix adds `; no built-in shell: cannot run bash commands`. This applies to every type in full, compact and custom-template type lists. It does not claim extensions cannot execute commands: an extension may supply `ssh_exec` or another command tool. Put stronger restrictions in the agent description's **first sentence** so compact mode preserves them, e.g. `no shell/ssh: cannot run commands`. Shell-less prompts should require a FIRST-turn explanation, before tool calls, when a task needs unavailable commands. This is prompt guidance, not a dispatcher classifier.
 

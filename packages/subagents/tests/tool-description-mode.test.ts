@@ -399,6 +399,182 @@ describe("toolDescriptionMode", () => {
 	// does drop every built-in. So the description must not claim otherwise —
 	// an agent advertised as having `bash` that cannot run `bash` gets routed
 	// work it can only fail at.
+	// #1676: the suffix names the `ext:` tools an agent declares, so callers see
+	// that e.g. researchers read GitHub and the web. Same builder in every mode.
+	describe("tool scope suffix names declared ext: tools", () => {
+		const base = { description: "d", systemPrompt: "", promptMode: "append", extensions: true, skills: true } as const;
+		const shell = "; no built-in shell: cannot run bash commands";
+
+		it("lists a narrowed extension by tool name", () => {
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read", "grep", "find"],
+					extSelectors: ["ext:pi-dev-tools/git_log", "ext:pi-dev-tools/gh_api"],
+				}),
+			).toBe(`read, grep, find + pi-dev-tools(git_log, gh_api)${shell}`);
+		});
+
+		it("names a bare extension, and narrowing wins over a bare selector for the same extension", () => {
+			expect(
+				formatToolsSuffix({ ...base, name: "n", builtinToolNames: ["read"], extSelectors: ["ext:pi-web-access"] }),
+			).toBe(`read + pi-web-access tools${shell}`);
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read"],
+					extSelectors: ["ext:pi-web-access", "ext:pi-web-access/web_search"],
+				}),
+			).toBe(`read + pi-web-access(web_search)${shell}`);
+		});
+
+		it("groups a mixed declaration per extension in declaration order, case-insensitively by extension", () => {
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read", "grep", "find"],
+					extSelectors: [
+						"ext:Pi-Dev-Tools/gh_api",
+						"ext:pi-web-access",
+						"ext:pi-dev-tools/gh_api",
+						"ext:pi-dev-tools/git_log",
+					],
+				}),
+			).toBe(`read, grep, find + pi-dev-tools(gh_api, git_log) + pi-web-access tools${shell}`);
+		});
+
+		it("keeps the wildcard built-in set with declared extensions", () => {
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read", "edit", "bash", "grep", "find", "ls", "write"],
+					extSelectors: ["ext:pi-dev-tools/gh_api"],
+				}),
+			).toBe("* + pi-dev-tools(gh_api)");
+		});
+
+		it("renders an ext:-only agent as no built-ins plus its extensions", () => {
+			expect(
+				formatToolsSuffix({ ...base, name: "n", builtinToolNames: [], extSelectors: ["ext:probe/a", "ext:other"] }),
+			).toBe(`no built-ins + probe(a) + other tools${shell}`);
+		});
+
+		it("leaves agents without ext: selectors on today's text", () => {
+			expect(formatToolsSuffix({ ...base, name: "n", builtinToolNames: ["read"] })).toBe(
+				`read + extension tools${shell}`,
+			);
+			expect(formatToolsSuffix({ ...base, name: "n", builtinToolNames: [], extSelectors: undefined })).toBe(
+				`no built-ins, extension tools only${shell}`,
+			);
+		});
+
+		it("ignores selectors for isolated and `extensions: false` agents", () => {
+			for (const flags of [{ isolated: true }, { extensions: false }] as const) {
+				expect(
+					formatToolsSuffix({
+						...base,
+						...flags,
+						name: "n",
+						builtinToolNames: ["read"],
+						extSelectors: ["ext:pi-dev-tools/gh_api"],
+					}),
+				).toBe(`read${shell}`);
+				expect(
+					formatToolsSuffix({ ...base, ...flags, name: "n", builtinToolNames: [], extSelectors: ["ext:probe/a"] }),
+				).toBe(`none${shell}`);
+			}
+		});
+
+		it("removes a `disallowed_tools` name from a listed extension, dropping an emptied extension", () => {
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read", "bash"],
+					disallowedTools: ["gh_api", "web_search"],
+					extSelectors: ["ext:pi-dev-tools/git_log", "ext:pi-dev-tools/gh_api", "ext:pi-web-access/web_search"],
+				}),
+			).toBe("read, bash + pi-dev-tools(git_log)");
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read"],
+					disallowedTools: ["gh_api"],
+					extSelectors: ["ext:pi-dev-tools/gh_api"],
+				}),
+			).toBe(`read${shell}`);
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: [],
+					disallowedTools: ["gh_api"],
+					extSelectors: ["ext:pi-dev-tools/gh_api"],
+				}),
+			).toBe(`none${shell}`);
+		});
+
+		it("drops an extension named in `exclude_extensions`", () => {
+			expect(
+				formatToolsSuffix({
+					...base,
+					name: "n",
+					builtinToolNames: ["read", "bash"],
+					excludeExtensions: ["Pi-Web-Access"],
+					extSelectors: ["ext:pi-dev-tools/git_log", "ext:pi-web-access"],
+				}),
+			).toBe("read, bash + pi-dev-tools(git_log)");
+		});
+
+		// Frontmatter below mirrors the preset agents' declarations, narrowed to keep
+		// the expectation readable.
+		const presets = {
+			researcher: {
+				fm: "tools: read, grep, find, ext:pi-dev-tools/gh_issue_view, ext:pi-dev-tools/gh_api, ext:pi-web-access\nextensions: [pi-dev-tools, pi-web-access]",
+				suffix: `read, grep, find + pi-dev-tools(gh_issue_view, gh_api) + pi-web-access tools${shell}`,
+			},
+			critic: {
+				fm: "tools: read, grep, find, ext:pi-dev-tools/git_diff, ext:pi-dev-tools/gh_api, ext:pi-web-access/web_search, ext:pi-web-access/fetch_content\nextensions: [pi-dev-tools, pi-web-access]",
+				suffix: `read, grep, find + pi-dev-tools(git_diff, gh_api) + pi-web-access(web_search, fetch_content)${shell}`,
+			},
+			verifier: {
+				fm: "tools: bash, read, grep, find, ext:pi-dev-tools/git_status\nextensions: [pi-dev-tools]",
+				suffix: "bash, read, grep, find + pi-dev-tools(git_status)",
+			},
+			"code-reviewer": { fm: "tools: read\nextensions: false", suffix: `read${shell}` },
+			debugger: {
+				fm: "tools: all\nextensions: true\nexclude_extensions: pi-memory\ndisallowed_tools: git_commit",
+				suffix: "* + extension tools",
+			},
+		};
+
+		for (const mode of ["full", "compact", "custom"] as const) {
+			it(`${mode} mode renders the same suffix for the preset-shaped agents`, () => {
+				const tools = setup({ toolDescriptionMode: mode }, () => {
+					mkdirSync(join(hermeticAgentDir, "agents"));
+					for (const [name, { fm }] of Object.entries(presets)) {
+						writeFileSync(
+							join(hermeticAgentDir, "agents", `${name}.md`),
+							`---\nname: ${name}\ndescription: ${name} agent.\n${fm}\n---\n\nBody.\n`,
+						);
+					}
+					if (mode === "custom") {
+						writeFileSync(join(hermeticAgentDir, "agent-tool-description.md"), "{{typeList}}\n{{compactTypeList}}");
+					}
+				});
+				const desc: string = tools.get("Agent").description;
+				for (const [name, { suffix }] of Object.entries(presets)) {
+					expect(desc).toContain(`- ${name}: ${name} agent. (Tools: ${suffix})`);
+				}
+			});
+		}
+	});
+
 	describe("tool scope suffix reflects the real built-in set", () => {
 		// Project agent files appear only after `session_start` reports the project
 		// trusted; the activation-time description is global-only.
@@ -450,7 +626,7 @@ describe("toolDescriptionMode", () => {
 			const tools = await withAgent("extonly", 'tools: "ext:probe.mjs"');
 			const desc: string = tools.get("Agent").description;
 			expect(desc).toContain(
-				"- extonly: extonly agent. (Tools: no built-ins, extension tools only; no built-in shell: cannot run bash commands)",
+				"- extonly: extonly agent. (Tools: no built-ins + probe.mjs tools; no built-in shell: cannot run bash commands)",
 			);
 			expect(desc).not.toContain("- extonly: extonly agent. (Tools: *)");
 		});
