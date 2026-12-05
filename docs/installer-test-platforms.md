@@ -6,6 +6,6 @@ Platform-contract tests override those seams explicitly. A separate regression s
 
 Checks:
 - Model an ARM64/WSL pytest host, construct the transaction harness, and require the synthetic transaction to pass on its explicit Linux/x86_64 model.
-- Invoke the real runtime guard for Linux/aarch64 and require rejection.
+- Invoke the real runtime guard for Linux/aarch64 and require rejection of a full install. `--packages-only` is admitted there in its own transaction namespace; see the platform section of `docs/install.md`.
 - Require malformed-SHA refusal to name the malformed SHA, rather than accidentally pass on an earlier unsupported-host refusal.
 - Run the complete integration suite with its existing coverage floor. Fixture success is not native ARM64 installer acceptance.

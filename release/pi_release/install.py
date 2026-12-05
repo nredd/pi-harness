@@ -49,7 +49,7 @@ import sys
 import tarfile
 import tempfile
 import uuid
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext, suppress
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from enum import IntEnum
@@ -123,6 +123,7 @@ from pi_release.stack import (
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
+    from contextlib import AbstractContextManager
 
     from pi_release.stack import Stack
 
@@ -153,6 +154,13 @@ MODE_PACKAGES_ONLY = "packages-only"
 MODE_DEV = "dev-packages-only"
 OWNED_SCOPE = "@nredd/"
 JOURNAL_FILE = "transaction.json"
+# `--packages-only` on a platform a full install refuses journals here, never in `JOURNAL_FILE`.
+UNSUPPORTED_JOURNAL_FILE = "transaction-unsupported-platform.json"
+FOREIGN_JOURNAL = (
+    "Pending transaction '{journal}' belongs to the other platform admission (full-install supported "
+    "vs `--packages-only` on a platform a full install refuses); rerun where it started to restore it. "
+    "Only the installer lock file may have been created; the install and both journals are unchanged"
+)
 # Only the owner may write or read the journal: it names every path a restore deletes.
 JOURNAL_MODE = 0o600
 MAX_JOURNAL_BYTES = 1024 * 1024
@@ -241,20 +249,28 @@ def expand_tilde(value: str, home: Path) -> Path:
 
 @dataclass(frozen=True)
 class Layout:
-    """Every path the installer owns or edits."""
+    """Every path the installer owns or edits.
+
+    `unsupported_platform` selects the transaction namespace once per run: a packages-only run on
+    a platform a full install refuses journals in its own file, and `locked` refuses the other.
+    """
 
     root: Path
     agent_dir: Path
     bin_dir: Path
+    unsupported_platform: bool = False
 
     @classmethod
-    def from_env(cls, env: Mapping[str, str], home: Path, bin_dir: Path | None) -> Layout:
+    def from_env(
+        cls, env: Mapping[str, str], home: Path, bin_dir: Path | None, *, unsupported_platform: bool = False
+    ) -> Layout:
         """Resolve the layout from the environment Pi itself honors.
 
         Parameters:
             env (Mapping[str, str]): process environment.
             home (Path): the user's home directory.
             bin_dir (Path | None): explicit link directory, default `~/.local/bin`.
+            unsupported_platform (bool): packages-only on a platform a full install refuses.
 
         Returns:
             Layout: the resolved paths.
@@ -271,7 +287,7 @@ class Layout:
             else home / ".pi" / "agent"
         )
         links = bin_dir or home / ".local" / "bin"
-        return cls((data / "pi-stack").resolve(), agent.resolve(), links.resolve())
+        return cls((data / "pi-stack").resolve(), agent.resolve(), links.resolve(), unsupported_platform)
 
     @property
     def backups(self) -> Path:
@@ -306,8 +322,13 @@ class Layout:
 
     @property
     def journal(self) -> Path:
-        """Switch-over journal; present only while a switch is incomplete."""
-        return self.root / JOURNAL_FILE
+        """Switch-over journal of this run's namespace; present only while a switch is incomplete."""
+        return self.root / (UNSUPPORTED_JOURNAL_FILE if self.unsupported_platform else JOURNAL_FILE)
+
+    @property
+    def foreign_journal(self) -> Path:
+        """The other namespace's journal, which only `locked` may look at, and only to refuse."""
+        return self.root / (JOURNAL_FILE if self.unsupported_platform else UNSUPPORTED_JOURNAL_FILE)
 
 
 @dataclass(frozen=True)
@@ -411,6 +432,26 @@ def node_version(node: str) -> tuple[int, int, int]:
     raise failure from failure.__cause__
 
 
+def platform_problems(system: str, machine: str, *, wsl: bool | None) -> list[str]:
+    """Return why a full install refuses this platform, in order.
+
+    Parameters:
+        system (str): operating system name.
+        machine (str): architecture name.
+        wsl (bool | None): injected WSL result, or `None` to detect it.
+
+    Returns:
+        list[str]: admission failures, empty on a full-install supported platform.
+    """
+    problems = []
+    if (system, machine) not in SUPPORTED_PLATFORMS:
+        supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
+        problems.append(f"platform '{system}/{machine}' is not supported; tested: {supported}")
+    if wsl if wsl is not None else system == "Linux" and is_wsl():
+        problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
+    return problems
+
+
 def preflight(
     system: str,
     machine: str,
@@ -421,8 +462,7 @@ def preflight(
 ) -> dict[str, str]:
     """Check the platform and every prerequisite, reporting all problems at once.
 
-    WSL reports `Linux/x86_64` but was never an installer acceptance platform, so the physical
-    check (`pi_release.paths.is_wsl`) refuses it. There is no flag to bypass it.
+    Full installs refuse unsupported platforms and WSL; packages-only skips those checks.
 
     Parameters:
         system (str): `platform.system()`.
@@ -437,13 +477,7 @@ def preflight(
     Raises:
         UnsupportedError: the platform is unsupported, this is WSL, or a tool is missing.
     """
-    problems = []
-    if (system, machine) not in SUPPORTED_PLATFORMS:
-        supported = ", ".join(f"{name} ({os_}/{arch})" for (os_, arch), name in SUPPORTED_PLATFORMS.items())
-        problems.append(f"platform '{system}/{machine}' is not supported; tested: {supported}")
-    detected = wsl if wsl is not None else system == "Linux" and is_wsl()
-    if detected:
-        problems.append("Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS")
+    problems = [] if packages_only else platform_problems(system, machine, wsl=wsl)
     tools = {}
     required = REQUIRED_TOOLS | ({"pi": PI_REASON} if packages_only else {})
     for name, reason in required.items():
@@ -539,25 +573,26 @@ def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
     return reported
 
 
-def require_unix_runtime(*, wsl: bool | None = None) -> None:
+def require_unix_runtime(*, wsl: bool | None = None, packages_only: bool = False) -> bool:
     """Admit the platform and required Unix primitives before any layout or journal access.
 
     Recovery deliberately precedes external-tool preflight, but must never bypass this gate.
+    This is the run's only admission decision; its result selects the `Layout` namespace.
 
     Parameters:
         wsl (bool | None): test injection; `None` physically detects WSL on Linux.
+        packages_only (bool): admit a platform a full install refuses, never missing primitives.
+
+    Returns:
+        bool: a full install refuses this platform, so only packages-only got this far.
 
     Raises:
         UnsupportedError: the platform or a required Unix primitive is unavailable.
     """
     system, machine = platform.system(), platform.machine()
-    if (system, machine) not in SUPPORTED_PLATFORMS:
-        raise UnsupportedError(f"platform '{system}/{machine}' is not supported, nothing changed")
-    detected = wsl if wsl is not None else system == "Linux" and is_wsl()
-    if detected:
-        raise UnsupportedError(
-            "Windows Subsystem for Linux (WSL) is not supported; use native Linux or macOS, nothing changed"
-        )
+    problems = platform_problems(system, machine, wsl=wsl)
+    if problems and not packages_only:
+        raise UnsupportedError(f"{problems[0].partition('; tested:')[0]}, nothing changed")
     required = ("O_NOFOLLOW", "O_DIRECTORY", "O_NONBLOCK", "O_NOCTTY", "getuid", "fchmod")
     missing = [f"os.{name}" for name in required if not hasattr(os, name)]
     if fcntl is None:
@@ -568,6 +603,7 @@ def require_unix_runtime(*, wsl: bool | None = None) -> None:
         )
     if missing:
         raise UnsupportedError(f"Required Unix primitives unavailable: {', '.join(missing)}; nothing changed")
+    return bool(problems)
 
 
 def required_node(tarball: Path) -> tuple[int, int, int]:
@@ -3342,6 +3378,19 @@ def checked_version(layout: Layout, kept_core: Path | None) -> str:
     raise failure from failure.__cause__
 
 
+def refuse_foreign_journal(layout: Layout) -> None:
+    """Refuse a pending journal of the other platform namespace, without reading it.
+
+    Parameters:
+        layout (Layout): installer paths of this run's namespace.
+
+    Raises:
+        UnsupportedError: the other namespace has a pending journal.
+    """
+    if layout.foreign_journal.exists(follow_symlinks=False):
+        raise UnsupportedError(FOREIGN_JOURNAL.format(journal=layout.foreign_journal))
+
+
 @contextmanager
 def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[AnchoredStore]:
     """Hold the installer lock, creating the installer root if needed.
@@ -3355,7 +3404,8 @@ def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[
 
     Raises:
         InstallError: another installer holds the lock.
-        UnsupportedError: the lock is not an owned regular file, or is writable by others.
+        UnsupportedError: the lock is not an owned regular file, or is writable by others, or the
+            other platform namespace has a pending journal (`Layout.foreign_journal`).
     """
     if fcntl is None:
         raise UnsupportedError(
@@ -3394,6 +3444,7 @@ def locked(layout: Layout, *, anchors: AnchoredStore | None = None) -> Iterator[
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as error:
                 raise InstallError(f"Another installer holds '{path}'") from error
+            refuse_foreign_journal(layout)
             yield held
             try:
                 held.check()
@@ -3488,26 +3539,48 @@ def run(opts: Options, env: Mapping[str, str], ask: Callable[[str], str] | None)
     Raises:
         InstallError: any refused or failed step, typed by outcome.
     """
-    require_unix_runtime()
+    unsupported_platform = require_unix_runtime(packages_only=opts.packages_only)
     if opts.source_sha is not None and SHA_PATTERN.fullmatch(opts.source_sha) is None:
         raise UnsupportedError(f"Stack SHA must be 40 lowercase hex characters, got '{opts.source_sha}'")
-    layout = Layout.from_env(env, Path.home(), opts.bin_dir)
+    layout = Layout.from_env(env, Path.home(), opts.bin_dir, unsupported_platform=unsupported_platform)
     missing_before_lock = missing_permanent_directories(layout)
-    if layout.journal.exists(follow_symlinks=False):
-        if opts.plan_only:
-            report_pending(layout, restoring=False)
-            return ExitCode.OK
-        # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
-        with locked(layout) as anchors:
-            recover(layout, opts.assume_yes, ask, anchors=anchors)
-    extra = (
-        {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
-        if opts.packages_only
-        else {}
-    )
-    tools = preflight(platform.system(), platform.machine(), **extra)
-    with pinned_child_path(tools["node"]):
-        return run_preflighted(opts, env, ask, layout, tools, missing_before_lock=missing_before_lock)
+    # On a platform a full install refuses, hold the shared lock for the WHOLE run: `locked` refuses a
+    # pending full-install journal before any tool, network or `pi` check, and none can start meanwhile.
+    with locked(layout) if unsupported_platform else nullcontext() as held:
+        if held is None:
+            # Unlocked supported runs, `--plan` included, never preview a tree the other namespace
+            # half-switched; `locked` repeats this check before any transaction.
+            refuse_foreign_journal(layout)
+        if layout.journal.exists(follow_symlinks=False):
+            if opts.plan_only:
+                report_pending(layout, restoring=False)
+                return ExitCode.OK
+            # Restoring needs only the journal and its backups: no network, no tools, no snapshot.
+            with transaction(layout, held) as anchors:
+                recover(layout, opts.assume_yes, ask, anchors=anchors)
+        extra = (
+            {"which": partial(which_skipping_installer_link, layout), "packages_only": True}
+            if opts.packages_only
+            else {}
+        )
+        tools = preflight(platform.system(), platform.machine(), **extra)
+        with pinned_child_path(tools["node"]):
+            return run_preflighted(
+                opts, env, ask, layout, tools, missing_before_lock=missing_before_lock, held=held
+            )
+
+
+def transaction(layout: Layout, held: AnchoredStore | None) -> AbstractContextManager[AnchoredStore]:
+    """Return the installer lock for one transaction, reusing the lock a run holds throughout.
+
+    Parameters:
+        layout (Layout): installer paths.
+        held (AnchoredStore | None): parents of the run-long lock, `None` when the run holds none.
+
+    Returns:
+        AbstractContextManager[AnchoredStore]: the held parents, or a fresh `locked` scope.
+    """
+    return nullcontext(held) if held is not None else locked(layout)
 
 
 def run_preflighted(
@@ -3518,6 +3591,7 @@ def run_preflighted(
     tools: Mapping[str, str],
     *,
     missing_before_lock: frozenset[Path],
+    held: AnchoredStore | None = None,
 ) -> ExitCode:
     """Verify and install using the preflight-frozen child executable environment.
 
@@ -3528,6 +3602,7 @@ def run_preflighted(
         layout (Layout): admitted installation paths.
         tools (Mapping[str, str]): absolute preflight-selected executables.
         missing_before_lock (frozenset[Path]): absent permanent directories before any lock.
+        held (AnchoredStore | None): parents of the run-long lock, if the run holds one.
 
     Returns:
         ExitCode: successful install or unchanged plan.
@@ -3554,7 +3629,14 @@ def run_preflighted(
         # Verified archives are paths under this directory, needed by planning,
         # staging and the no-op audit. Keep them alive through the entire run.
         return run_verified(
-            opts, env, ask, layout, tools=tools, verified=verified, missing_before_lock=missing_before_lock
+            opts,
+            env,
+            ask,
+            layout,
+            tools=tools,
+            verified=verified,
+            missing_before_lock=missing_before_lock,
+            held=held,
         )
 
 
@@ -3567,6 +3649,7 @@ def run_verified(
     tools: Mapping[str, str],
     verified: Verified,
     missing_before_lock: frozenset[Path],
+    held: AnchoredStore | None = None,
 ) -> ExitCode:
     """Plan and apply while the caller retains authenticated archive storage.
 
@@ -3578,6 +3661,7 @@ def run_verified(
         tools (Mapping[str, str]): preflight-selected absolute executables.
         verified (Verified): authenticated graph and still-live archive paths.
         missing_before_lock (frozenset[Path]): absent permanent directories before locking.
+        held (AnchoredStore | None): parents of the run-long lock, if the run holds one.
 
     Returns:
         ExitCode: successful install or unchanged plan.
@@ -3594,7 +3678,7 @@ def run_verified(
             verified,
         )
         return ExitCode.OK
-    with locked(layout) as anchors:
+    with transaction(layout, held) as anchors:
         # Another run may have been interrupted while this one verified.
         recover(layout, opts.assume_yes, ask, anchors=anchors)
         remove(layout.root / "staging", anchors=anchors)
@@ -3671,7 +3755,12 @@ def parse(argv: list[str] | None) -> Options:
     parser.add_argument(
         "--yes", action="store_true", help="agree to overwrite existing state (backed up first)"
     )
-    parser.add_argument("--plan", action="store_true", help="verify and print the plan, change nothing")
+    parser.add_argument(
+        "--plan",
+        action="store_true",
+        help="verify and print the plan, change no installed state (an unsupported-platform "
+        "`--packages-only` run still takes the installer lock, creating its directory and `lock` file)",
+    )
     parser.add_argument("--bin-dir", type=Path, help="directory for the `pi` link (default `~/.local/bin`)")
     parser.add_argument(
         "--packages-only",
