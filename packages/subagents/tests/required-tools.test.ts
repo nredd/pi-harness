@@ -516,7 +516,7 @@ describe("required tools under a Plan policy (#1535)", () => {
 		).toBeUndefined();
 	});
 
-	it("refuses shell tools a tool-level Plan block refuses even for a benign command, but leaves ssh_exec to per-call gating", () => {
+	it("refuses shell tools a tool-level Plan block refuses even for a benign command", () => {
 		seen.length = 0;
 		const session = planSession();
 		expect(
@@ -526,11 +526,48 @@ describe("required tools under a Plan policy (#1535)", () => {
 				requiredTools: ["bash", "powershell", "ssh_exec"],
 				planPolicy: policy,
 			}),
-		).toBe(formatPlanBlockedRequiredToolsError("worker", ["bash", "powershell"]));
+		).toBe(formatPlanBlockedRequiredToolsError("worker", ["bash", "powershell", "ssh_exec"]));
 		expect(seen.map(({ toolName, input }) => ({ toolName, input }))).toEqual([
 			{ toolName: "bash", input: { command: "pwd" } },
 			{ toolName: "powershell", input: { command: "Get-Location" } },
+			{ toolName: "ssh_exec", input: { host: "probe-a", command: "pwd" } },
+			{ toolName: "ssh_exec", input: { host: "probe-b", command: "pwd" } },
 		]);
+	});
+
+	it("passes ssh_exec when Plan refuses per host rather than per tool", () => {
+		const session = planSession();
+		const perHost: PlanToolPolicy = ({ toolName, input }) =>
+			toolName === "ssh_exec" ? `host '${(input as any).host}' is not a configured ssh prefix` : undefined;
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["ssh_exec"], planPolicy: perHost }),
+		).toBeUndefined();
+	});
+
+	it("does not count a deferred tool's bridge when Plan blocks it", () => {
+		const session = {
+			getAllTools: vi.fn(
+				() =>
+					[
+						{ name: "mcp__srv__lookup", exposure: "codemode", sourceInfo: { source: "builtin" } },
+						{ name: "codemode", exposure: "direct", sourceInfo: { source: "builtin" } },
+					] as any,
+			),
+			getActiveToolNames: vi.fn(() => ["codemode"]),
+		};
+		const blocksBridge: PlanToolPolicy = ({ toolName }) =>
+			toolName === "codemode" ? "Plan blocks codemode" : undefined;
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["mcp__srv__lookup"],
+				planPolicy: blocksBridge,
+			}),
+		).toBe('Refused to start agent "worker": missing required tool "mcp__srv__lookup".');
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] }),
+		).toBeUndefined();
 	});
 
 	it("refuses a hidden required tool, which no route can reach", () => {

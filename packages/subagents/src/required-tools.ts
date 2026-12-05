@@ -217,8 +217,8 @@ interface SessionRequiredToolsInput {
  * session's live extension scope (when installed), and not blocked in subagents. A
  * `deferred` or `codemode`-exposed tool must also be active, or have an active
  * `codemode`/`tool_search` bridge in scope. With a `planPolicy` (the run's Plan gate), a
- * tool the policy refuses is refused too; shell tools are probed with a benign reviewed command
- * (`ssh_exec`, which needs a configured host, is left to per-call gating).
+ * tool the policy refuses is refused too; shell tools are probed with benign reviewed commands so
+ * only a tool-level block counts. A `codemode`/`tool_search` bridge the policy blocks is no bridge.
  * For a spawn this runs after `bindExtensions` and before the first prompt, so an extension
  * tool must be registered by the end of `session_start`; one that registers later (e.g. in
  * `before_agent_start`) is refused.
@@ -234,7 +234,10 @@ export function validateSessionRequiredTools(input: SessionRequiredToolsInput): 
 	const scopeFn = sessionScopeCheckers.get(input.session as AgentSession);
 	const scope = scopeFn ? scopeFn() : undefined;
 	const inScope = (name: string) => scope === undefined || scope.has(name);
-	const bridgeAvailable = ["codemode", "tool_search"].some((name) => active.has(name) && inScope(name));
+	// A bridge Plan blocks at the tool level is no route to a deferred tool.
+	const bridgeAvailable = ["codemode", "tool_search"].some(
+		(name) => active.has(name) && inScope(name) && !planBlocks(input, tools, name),
+	);
 	// `hidden` is registered but unreachable: activating it has no effect, and no bridge reaches it.
 	const hidden = new Set(tools.filter((tool) => tool.exposure === "hidden").map((tool) => tool.name));
 	const deferred = new Set(
@@ -266,23 +269,33 @@ export function validateSessionRequiredTools(input: SessionRequiredToolsInput): 
 	return mayBeLate ? `${message} ${LATE_REGISTRATION_HINT}` : message;
 }
 
+/**
+ * Whether the run's Plan gate refuses `toolName` at the tool level, whatever the input. A shell
+ * tool is probed with benign reviewed inputs and counts only when every probe is refused with one
+ * reason; an input-dependent per-command refusal differs between probes (or admits them).
+ */
+function planBlocks(
+	input: SessionRequiredToolsInput,
+	tools: ReturnType<AgentSession["getAllTools"]>,
+	toolName: string,
+): boolean {
+	if (!input.planPolicy) return false;
+	const scope = sessionPlanScopes.get(input.session as AgentSession);
+	const gate = { policy: input.planPolicy };
+	const exempt = scope?.exempt ?? new Set<string>();
+	const reasons = (PLAN_SHELL_PROBE_INPUTS.get(toolName) ?? [{}]).map((probe) =>
+		planGateReason(gate, { toolName, input: probe, cwd: scope?.cwd ?? "" }, () => tools, exempt),
+	);
+	return reasons[0] !== undefined && reasons.every((reason) => reason === reasons[0]);
+}
+
 /** Required tools the run's Plan gate refuses whatever the input, as a refusal message. */
 function planBlockedRefusal(
 	input: SessionRequiredToolsInput,
 	required: readonly string[],
 	tools: ReturnType<AgentSession["getAllTools"]>,
 ): string | undefined {
-	if (!input.planPolicy) return undefined;
-	const scope = sessionPlanScopes.get(input.session as AgentSession);
-	const gate = { policy: input.planPolicy };
-	const exempt = scope?.exempt ?? new Set<string>();
-	const blocked = required.filter((toolName) => {
-		const probe = PLAN_SHELL_PROBE_INPUTS.has(toolName) ? PLAN_SHELL_PROBE_INPUTS.get(toolName) : {};
-		return (
-			probe !== undefined &&
-			planGateReason(gate, { toolName, input: probe, cwd: scope?.cwd ?? "" }, () => tools, exempt) !== undefined
-		);
-	});
+	const blocked = required.filter((toolName) => planBlocks(input, tools, toolName));
 	return blocked.length > 0 ? formatPlanBlockedRequiredToolsError(input.type, blocked, input.verb) : undefined;
 }
 
