@@ -98,6 +98,7 @@
           "requiredBy": [
             "agents/architect.md",
             "agents/critic.md",
+            "agents/orchestrator.md",
             "agents/principal-investigator.md",
             "agents/researcher.md",
             "agents/verifier.md"
@@ -110,6 +111,7 @@
           "requiredBy": [
             "agents/architect.md",
             "agents/critic.md",
+            "agents/orchestrator.md",
             "agents/principal-investigator.md",
             "agents/researcher.md"
           ],

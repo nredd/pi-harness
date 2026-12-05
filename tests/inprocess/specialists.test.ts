@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { toolCall } from "@nredd/pi-test-lib/faux";
-import type { Harness } from "@nredd/pi-test-lib/harness";
+import { fauxAssistantMessage, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
 	agentStack,
@@ -16,6 +16,7 @@ import {
 	MUTATIONS,
 	READS,
 	report,
+	type Step,
 	unavailable,
 	WEB,
 } from "./agents-support.ts";
@@ -31,7 +32,7 @@ const SURFACES: Record<string, { required: string[]; forbidden: string[] }> = {
 		required: [...READS, ...GIT_READS, ...GH_CONTEXT, ...WEB, "py_test", "cargo_test"],
 		forbidden: [...MUTATIONS, GH_DIFF],
 	},
-	orchestrator: { required: [...READS, "ls"], forbidden: [...GIT_READS, ...MUTATIONS, ...WEB] },
+	orchestrator: { required: [...READS, "ls", ...GIT_READS, ...GH_CONTEXT, ...WEB], forbidden: [...MUTATIONS, GH_DIFF] },
 	"principal-investigator": {
 		required: [...READS, ...GIT_READS, ...GH_CONTEXT, GH_DIFF, ...WEB, "py_test", "cargo_test"],
 		forbidden: MUTATIONS,
@@ -92,7 +93,7 @@ it.each(Object.keys(SURFACES))("specialists expose their declared surfaces: %s",
 	for (const tool of surface.forbidden) expect(offered, `${type} offered ${tool}`).not.toContain(tool);
 });
 
-it.each(["architect", "critic", "principal-investigator", "researcher", "verifier"])(
+it.each(["architect", "critic", "orchestrator", "principal-investigator", "researcher", "verifier"])(
 	"read-only specialists reject explicit writes: %s",
 	async (type) => {
 		const path = join(home.root, "protected.txt");
@@ -103,6 +104,14 @@ it.each(["architect", "critic", "principal-investigator", "researcher", "verifie
 		expect(readFileSync(path, "utf8")).toBe(original);
 	},
 );
+
+it("orchestrator child keeps its shipping-contract skill (not isolated)", async () => {
+	const probe: Step = (ctx) =>
+		fauxAssistantMessage(
+			JSON.stringify(ctx.messages).includes("# Preloaded Skill: shipping-contract") ? "SKILL present" : "SKILL absent",
+		);
+	expect(await ask(h, "orchestrator", [probe])).toBe("SKILL present");
+});
 
 it("debugger excludes commit despite always-active defaults", async () => {
 	const answer = await ask(h, "debugger", [
