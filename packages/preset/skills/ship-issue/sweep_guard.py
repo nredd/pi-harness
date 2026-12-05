@@ -84,6 +84,7 @@ REGENERABLE_PATHS = frozenset(
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
 STORE_DATA = frozenset(("objects", "refs", "logs"))
+SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")
 METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
 GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
 POINTER_BYTES = 4096
@@ -482,7 +483,11 @@ def check_admin(
 
 @dataclass
 class Processes:
-    """Process working directories, read once per scan and shared by every candidate."""
+    """Process working directories, read once per scan and shared by every candidate.
+
+    Deliberately mutable: `resolved` fills `cwds` on first use, so a scan whose
+    candidates all keep earlier never runs `lsof`, and one outcome serves them all.
+    """
 
     lsof: Path
     cwds: list[Path] | KeepError | None = None
@@ -759,8 +764,9 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     Its store must live below the candidate's admin dir, be the checkout's own
     repository and borrow no objects. Its `HEAD` must equal the gitlink commit, no
     local branch or detached `HEAD` commit may lie outside its remotes (tags
-    excluded), its `HEAD` reflog may name no commit outside every ref, it may hold no
-    stash or nested submodule, and its worktree must be clean by the same raw
+    excluded), its `HEAD` reflog may name no commit outside every ref, it may hold
+    no ref outside heads, remotes and tags (a stash included), nested submodule or
+    linked worktree, and its worktree must be clean by the same raw
     checks as the candidate's, with no conversion attributes or configuration.
 
     Parameters:
@@ -786,6 +792,8 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
         raise KeepError(f"submodule checkout is not its own repository: {str(sub)!r}")
     if present(store / "modules") or gitlinks(sub):
         raise KeepError(f"nested submodule: {str(sub)!r}")
+    if present(store / "worktrees"):
+        raise KeepError(f"submodule has linked worktrees: {str(sub)!r}")
     if present(store / "objects" / "info" / "alternates"):
         raise KeepError(f"submodule borrows objects via alternates: {str(sub)!r}")
     if git(sub, "rev-parse", "--verify", "HEAD").strip() != oid:
@@ -796,8 +804,12 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
         raise KeepError(
             f"submodule has local commits outside its remotes: {str(sub)!r}"
         )
-    if git(sub, "for-each-ref", "--format=%(refname)", "refs/stash"):
-        raise KeepError(f"submodule has a stash: {str(sub)!r}")
+    # Tags stay out of the count above (a fork's upstream tags are not on its remote
+    # branches), but any other namespace, a stash included, lives only in this store.
+    refs = git(sub, "for-each-ref", "--format=%(refname)").split(b"\n")
+    other = [ref for ref in refs if ref and not ref.startswith(SHARED_REFS)]
+    if other:
+        raise KeepError(f"submodule has refs beyond branches and tags: {other!r}")
     check_reflog(sub, store, object_format(sub)[1])
     check_tree(sub, frozenset())
     check_conversion(sub)
@@ -1937,14 +1949,30 @@ def assess(
     failures: list[str] = []
 
     def unchanged() -> None:
-        """Keep if the inventory or `HEAD` moved while the remote proof ran."""
+        """Keep if the inventory or `HEAD` moved while the remote proof ran.
+
+        Parameters:
+            None.
+        Returns:
+            None.
+        Raises:
+            KeepError: The inventory or `HEAD` differs from the one assessed.
+        """
         if inventory(opts.repo) != records or head != git(
             path, "rev-parse", "--verify", "HEAD"
         ):
             raise KeepError("worktree inventory or HEAD changed during remote proof")
 
     def note_stash() -> None:
-        """Record the repo-wide stash count as a note, unless a stash keeps."""
+        """Record the repo-wide stash count as a note, unless a stash keeps.
+
+        Parameters:
+            None.
+        Returns:
+            None.
+        Raises:
+            KeepError: A stash names the branch, or the stash reflog is unreadable.
+        """
         if note := check_stash(path, branch):
             notes.append(note)
 

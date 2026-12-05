@@ -1418,6 +1418,19 @@ def add_submodule(wt: Worktrees, *, nested: bool = False) -> Path:
     return wt.path / "sub"
 
 
+def store_of(sub: Path) -> Path:
+    """Return a submodule's own metadata directory.
+
+    Parameters:
+        sub: Path, Initialized submodule worktree.
+    Returns:
+        Path: Its store below the candidate's admin `modules` directory
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
+    return Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+
+
 def passes(wt: Worktrees) -> None:
     """Assert every check passes under the test-only closed scope.
 
@@ -1464,7 +1477,7 @@ def test_dirty_submodule_keeps(wt: Worktrees, state: str) -> None:
 
 def test_submodule_ignored_regenerable_path_is_allowed(wt: Worktrees) -> None:
     sub = add_submodule(wt)
-    store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+    store = store_of(sub)
     (store / "info").mkdir(exist_ok=True)
     (store / "info/exclude").write_text("node_modules/\n")
     (sub / "node_modules").mkdir()
@@ -1478,8 +1491,10 @@ def test_submodule_ignored_regenerable_path_is_allowed(wt: Worktrees) -> None:
         "moved head",
         "local branch commit",
         "recorded detached commit",
+        "linked worktree",
         "reflog only commit",
         "stash",
+        "custom ref",
         "alternates",
     ],
 )
@@ -1500,6 +1515,9 @@ def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
         git(sub, "commit", "--allow-empty", "-m", "Local only")
         commit_all(wt, "Record the local commit")
         reason = "submodule has local commits outside its remotes"
+    elif state == "linked worktree":
+        git(sub, "worktree", "add", "--detach", str(wt.repo.parent / "elsewhere"))
+        reason = "submodule has linked worktrees"
     elif state == "reflog only commit":
         git(sub, "commit", "--allow-empty", "-m", "Discarded")
         git(sub, "reset", "--hard", oid)
@@ -1507,9 +1525,12 @@ def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
     elif state == "stash":
         (sub / "tracked").write_text("wip!!\n")
         git(sub, "stash", "push")
-        reason = "submodule has a stash"
+        reason = "submodule has refs beyond branches and tags"
+    elif state == "custom ref":
+        git(sub, "update-ref", "refs/notes/lost", "HEAD")
+        reason = "submodule has refs beyond branches and tags"
     else:
-        store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+        store = store_of(sub)
         (store / "objects/info/alternates").write_text(f"{wt.repo / '.git/objects'}\n")
         reason = "submodule borrows objects via alternates"
     quiet(wt)
@@ -1549,7 +1570,7 @@ def test_nested_submodule_keeps(wt: Worktrees) -> None:
 
 def test_submodule_store_outside_the_candidate_keeps(wt: Worktrees) -> None:
     sub = add_submodule(wt)
-    store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+    store = store_of(sub)
     elsewhere = wt.repo.parent / "elsewhere-store"
     store.rename(elsewhere)
     (sub / ".git").write_text(f"gitdir: {elsewhere}\n")

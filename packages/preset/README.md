@@ -371,7 +371,9 @@ cannot lose it, so a stash keeps only when its reflog subject names the candidat
 no longer keeps on sight, and no submodule status runs. An uninitialized gitlink (an empty directory
 with no retained store) needs nothing. An initialized submodule must keep its store below the
 candidate's admin `modules` directory with no alternates or nested submodule, have `HEAD` equal to the
-recorded commit, no local branch ahead of its remotes (tags excluded), no stash, and a worktree that
+recorded commit, no local branch or detached `HEAD` commit outside its remotes (tags excluded, since a
+fork's upstream tags are not on its remote branches), a `HEAD` reflog naming no commit outside every
+ref, no ref beyond branches and tags (a stash included), no linked worktree, and a worktree that
 passes the same raw checks as the candidate's (including conversion attributes and configuration).
 A retained store without such a checkout (a deinitialized submodule), an embedded `.git` directory
 or anything else unproven keeps. Ignored paths keep unless every one is on the regenerable allowlist
