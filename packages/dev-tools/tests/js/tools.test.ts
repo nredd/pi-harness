@@ -147,6 +147,13 @@ describe("js_test against real vitest", () => {
 		expect(h.text(r)).toContain("boom from setup");
 	}, 60_000);
 
+	it("reports error when an unhandled error hides behind a name filter that skipped everything", async () => {
+		const p = project("real", {}, { "a.test.mjs": `${PASS}Promise.reject(new Error("silent"));\n` });
+		const r = await host().call("js_test", { name: "zzz-no-such-test" }, p.dir);
+		expect(r.isError).toBe(true);
+		expect(json(r).state).toBe("error");
+	}, 60_000);
+
 	it("reports no-tests when a name filter skips every test", async () => {
 		const p = project("real", {}, { "a.test.mjs": PASS });
 		const r = await host().call("js_test", { name: "zzz-no-such-test" }, p.dir);
@@ -341,6 +348,14 @@ describe("js_test result states", () => {
 	it("is an error when the exit is nonzero with no failed test, and no-tests for an empty clean report", async () => {
 		const emptyRun = project("fake", { report: empty, exit: 1 });
 		expect(json(await host().call("js_test", {}, emptyRun.dir)).state).toBe("no-tests");
+		const silent = project("fake", {
+			report: { ...empty, testResults: [{ name: "/a.test.mjs", status: "passed", assertionResults: [] }] },
+			exit: 1,
+		});
+		const silentHost = host();
+		const silentResult = await silentHost.call("js_test", {}, silent.dir);
+		expect(json(silentResult).state).toBe("error");
+		expect(silentHost.text(silentResult)).toContain("no diagnostic output");
 		const brokenRun = project("fake", { report: empty, exit: 1, stderr: "Error: setup failed\n" });
 		expect(json(await host().call("js_test", {}, brokenRun.dir)).state).toBe("error");
 		const unhandled = project("fake", { report: { ...empty, numTotalTests: 1, numPassedTests: 1 }, exit: 1 });

@@ -11,6 +11,8 @@ export interface JsFailure {
 export interface VitestSummary {
 	counts: { total: number; passed: number; failed: number; skipped: number };
 	failures: JsFailure[];
+	/** Test files the report lists, run or not. */
+	files: number;
 }
 
 /** Longest failure message kept per failure; a stack in a snapshot diff can run to megabytes. */
@@ -70,5 +72,6 @@ export function parseVitestReport(text: string, root: string): VitestSummary | u
 			skipped: raw.numPendingTests + raw.numTodoTests,
 		},
 		failures,
+		files: raw.testResults.length,
 	};
 }

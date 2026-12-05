@@ -164,20 +164,24 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				const parsed = existsSync(report) ? parseVitestReport(readFileSync(report, "utf8"), root) : undefined;
 				const output = `${r.stdout}\n${r.stderr}`.trim();
 				let state: JsState;
-				// Vitest exits 1 with an empty report when no test file matched.
 				if (!parsed) state = "error";
 				else if (parsed.failures.length > 0) state = "failed";
-				// Nothing ran: no files, or a `name` filter that skipped every test (exit 0, all pending).
 				else if (parsed.counts.passed + parsed.counts.failed === 0)
-					// An empty report with a nonzero exit and stderr is a run that broke before collecting (e.g. `globalSetup`).
-					state = exit !== 0 && r.stderr.trim() !== "" ? "error" : "no-tests";
+					// Nothing ran. Vitest exits 1 with an empty report and no stderr when no test file matched; a nonzero exit
+					// with listed files (unhandled error) or stderr output (e.g. a throwing `globalSetup`) is a broken run.
+					state = exit !== 0 && (parsed.files > 0 || r.stderr.trim() !== "") ? "error" : "no-tests";
 				else state = exit === 0 ? "passed" : "error";
 				const counts = parsed?.counts ?? { total: 0, passed: 0, failed: 0, skipped: 0 };
 				const { kept, dropped } = capList(parsed?.failures ?? [], MAX_FAILURES);
 				const lines = [
 					`js_test: ${state} (${engine}) ${counts.passed} passed, ${counts.failed} failed, ${counts.skipped} skipped of ${counts.total} in ${seconds(r.durationMs)}${dropped > 0 ? `, ${dropped} more failures not shown` : ""}; ${PRETEST_NOTE}`,
 				];
-				if (state === "error") lines.push((await bound(output, { keep: "tail", label: "js-test" })).text);
+				if (state === "error")
+					lines.push(
+						output === ""
+							? "no diagnostic output (the json reporter does not show unhandled errors)"
+							: (await bound(output, { keep: "tail", label: "js-test" })).text,
+					);
 				for (const f of kept) lines.push(`  ${f.file} > ${f.name}`, ...f.message.split("\n").map((l) => `    ${l}`));
 				const text = await bound(lines.join("\n"), { label: "js-test", alreadyDropped: r.stdoutDropped });
 				return toolResult({

@@ -332,9 +332,10 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
   the account's so rustup proxies still work. Not a sandbox: tests can still write elsewhere
 - States: `passed`, `failed`, `no-tests` (not an error: no test file matched, or a `name`
-  filter skipped every test), `error` (no report, a nonzero exit with tests that passed, or an
-  empty report with a nonzero exit and stderr output, e.g. a throwing `globalSetup`; the output
-  tail is shown). Only failures
+  filter skipped every test), `error` (no report; a nonzero exit with tests that passed; or
+  nothing ran under a nonzero exit with listed files or stderr output, e.g. a throwing
+  `globalSetup` or an unhandled error. The output tail is shown; the json reporter prints no
+  unhandled errors, so the tail can be empty and says so). Only failures
   are listed as `{file, name, message}` (a file that failed to load is `(file)`), at most 50
   (`failuresDropped` counts the rest), messages cut at 2000 chars, text bounded like every tool
 - Timeout and abort kill the process group and return a failure; the scratch dirs are removed
