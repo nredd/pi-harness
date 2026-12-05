@@ -346,6 +346,9 @@ export function builtinTool(name: string): ToolInfo {
 	} as unknown as ToolInfo;
 }
 
+/** The pi-web-access tools Plan admits by name, without the `web_enable` loader. */
+export const PLAN_WEB_TOOLS = ["web_search", "fetch_content", "get_search_content", "source_check"] as const;
+
 export function extensionTool(name: string): ToolInfo {
 	return {
 		name,

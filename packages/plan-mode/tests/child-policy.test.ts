@@ -9,7 +9,7 @@ import {
 	type PlanModeStateSnapshot,
 } from "../src/child-policy.ts";
 import planMode from "../src/plan-mode.ts";
-import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
+import { builtinTool, createPlanContext, createPlanPi, extensionTool, PLAN_WEB_TOOLS } from "./fixtures/support.ts";
 
 function query(mock: ReturnType<typeof createPlanPi>) {
 	const replies: PlanModeStateSnapshot[] = [];
@@ -155,9 +155,10 @@ test("the child policy admits what Plan would and nothing else", () => {
 
 test("the child policy admits trusted web tools by name with an empty selection", () => {
 	const evaluate = createChildToolPolicy({ selected: new Map(), settings: {}, homeDir: "/home/u" });
-	for (const name of ["web_search", "fetch_content", "get_search_content", "source_check"]) {
+	for (const name of PLAN_WEB_TOOLS) {
 		assert.equal(evaluate(call(name, extensionTool(name), { query: "x" })), undefined);
-		// A project-scope copy is not the trusted tool, selected or not.
+		// With nothing selected, a project-scope copy is refused. (A copy at the very path the planner
+		// selected would be admitted through the selection, like any opt-in tool.)
 		const projectCopy = {
 			...extensionTool(name),
 			sourceInfo: { source: "auto", scope: "project", path: `/repo/.pi/extensions/${name}.ts` },

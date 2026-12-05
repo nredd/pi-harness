@@ -13,7 +13,7 @@ import {
 	isPlanWebTool,
 } from "../src/tool-policy.ts";
 import { defaultPlanModeToolNames, snapshotPlanModeSelectedNames, toolPolicyLabel } from "../src/tool-selection.ts";
-import { builtinTool, createPlanContext, createPlanPi, extensionTool } from "./fixtures/support.ts";
+import { builtinTool, createPlanContext, createPlanPi, extensionTool, PLAN_WEB_TOOLS } from "./fixtures/support.ts";
 
 /** The mock event map erases handler results; restore the async tool-call contract for assertions. */
 type ToolCallHook = (...args: unknown[]) => Promise<ToolCallEventResult | undefined>;
@@ -115,7 +115,7 @@ test("annotated reads and the separately gated ssh_exec are admitted by default"
 	assert.deepEqual(defaultPlanModeToolNames(tools, ["git_status"]), ["git_status", "ssh_exec"]);
 });
 
-const WEB_TOOLS = ["web_search", "fetch_content", "get_search_content", "source_check"];
+const WEB_TOOLS = [...PLAN_WEB_TOOLS];
 
 test("trusted pi-web-access tools are admitted by name without an annotation", () => {
 	// pi-web-access registers these with no `annotations`, so metadata alone never admits them.
@@ -141,6 +141,14 @@ test("trusted pi-web-access tools are admitted by name without an annotation", (
 	assert.deepEqual([...snapshotPlanModeSelectedNames(tools, { defaultPlanTools: ["read"] })], ["read", ...WEB_TOOLS]);
 	// An annotated copy keeps the web label: by-name admission wins over the generic hint.
 	assert.equal(classifyPlanModeTool(annotated("web_search", true)), "read-only");
+	assert.equal(toolPolicyLabel(annotated("web_search", true)), "read-only (trusted web)");
+	// By-name admission is not tied to pi-web-access: any trusted tool with a web name is admitted
+	// even with `readOnlyHint: false` (documented trade-off, same as `ssh_exec`).
+	assert.equal(isPlanWebTool(annotated("fetch_content", false)), true);
+	assert.equal(classifyPlanModeTool(annotated("fetch_content", false)), "read-only");
+	// The `web_enable` loader is admitted by name too; it only changes the active set.
+	assert.equal(classifyPlanModeTool(extensionTool("web_enable")), "read-only");
+	assert.equal(toolPolicyLabel(extensionTool("web_enable")), "read-only (trusted web)");
 	// Other names stay opt-in, and the other gated or mutating tools are untouched.
 	assert.equal(isPlanWebTool(extensionTool("web_fetch")), false);
 	assert.equal(classifyPlanModeTool(extensionTool("web_fetch")), "user-opt-in");
@@ -159,7 +167,7 @@ test("trusted pi-web-access tools are admitted by name without an annotation", (
 		assert.equal(classifyPlanModeTool(tool), "user-opt-in");
 		assert.deepEqual(defaultPlanModeToolNames([tool], ["read"]), ["read"]);
 	}
-	assert.equal(classifyPlanModeTool({ ...extensionTool("web_search"), sourceInfo: undefined } as ToolInfo), "blocked");
+	assert.equal(classifyPlanModeTool({ ...extensionTool("web_search"), sourceInfo: undefined } as unknown as ToolInfo), "blocked");
 	// Mutating built-ins stay blocked whatever else is admitted.
 	assert.equal(classifyPlanModeTool(builtinTool("edit")), "blocked");
 	assert.equal(classifyPlanModeTool(builtinTool("write")), "blocked");
@@ -287,6 +295,48 @@ test("active Plan mode admits annotated tools and gates ssh_exec at the tool hoo
 			assert.match(result?.reason ?? "", /^Plan mode blocks ssh_exec/);
 			assert.match(result?.reason ?? "", expected);
 		}
+	} finally {
+		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
+		else process.env.PI_CODING_AGENT_DIR = previous;
+	}
+});
+
+test("Plan freezes inactive trusted web tools and web_enable so the planner can enable then call them", async () => {
+	const agentDir = makeTestTempDir("plan-web-inactive-", onTestFinished);
+	const previous = process.env.PI_CODING_AGENT_DIR;
+	process.env.PI_CODING_AGENT_DIR = agentDir;
+	try {
+		// pi-web-access's default `auto` activation: only the loader is active, the four tools are registered.
+		const mock = createPlanPi({
+			activeTools: ["read", "web_enable"],
+			allTools: [
+				builtinTool("read"),
+				extensionTool("web_enable"),
+				...WEB_TOOLS.map((name) => extensionTool(name)),
+				extensionTool("other_tool"),
+			],
+		});
+		planMode(mock.pi);
+		const context = createPlanContext();
+		const hook = mock.handlers.get("tool_call")?.[0] as ToolCallHook | undefined;
+		assert.ok(hook);
+		await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
+		await mock.commands.get("plan")?.handler("start", context.ctx);
+
+		assert.equal(await hook({ toolName: "web_enable", input: {} }, context.ctx), undefined);
+		// Admitted at freeze, but not callable until the loader activates it.
+		assert.match(
+			(await hook({ toolName: "web_search", input: {} }, context.ctx))?.reason ?? "",
+			/admitted to the active Plan workflow but is currently inactive/,
+		);
+		mock.pi.setActiveTools(["read", "web_enable", ...WEB_TOOLS]);
+		for (const name of WEB_TOOLS) assert.equal(await hook({ toolName: name, input: {} }, context.ctx), undefined, name);
+		// An inactive tool outside the web names was never admitted.
+		mock.pi.setActiveTools(["read", "web_enable", "other_tool", ...WEB_TOOLS]);
+		assert.match(
+			(await hook({ toolName: "other_tool", input: {} }, context.ctx))?.reason ?? "",
+			/not selected by the Plan policy/,
+		);
 	} finally {
 		if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 		else process.env.PI_CODING_AGENT_DIR = previous;

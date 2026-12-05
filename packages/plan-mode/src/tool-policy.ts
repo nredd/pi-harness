@@ -164,20 +164,29 @@ export function isPlanSshExecTool(tool: ToolInfo) {
 }
 
 /**
- * The pi-web-access research tools: network reads that never edit the workspace. The package
- * registers them without `annotations`, so metadata cannot admit them.
+ * The pi-web-access tools, plus its `web_enable` loader. The package registers them without
+ * `annotations`, so metadata cannot admit them. They never edit the workspace, but they are not
+ * pure network reads either: they can read local media and browser cookies (when configured),
+ * run `gh`, `git clone`, `yt-dlp` and `ffmpeg`, write temp and cache files outside the workspace,
+ * and the `web_search` curator workflow can rewrite the web config. `web_enable` only calls
+ * `setActiveTools`: under pi-web-access's default `toolActivation: "auto"` the other four start
+ * inactive on models with mid-conversation tool-change support, so Plan must admit the loader
+ * for the planner to reach them.
  */
 export const PLAN_WEB_TOOL_NAMES: ReadonlySet<string> = new Set([
 	"web_search",
 	"fetch_content",
 	"get_search_content",
 	"source_check",
+	"web_enable",
 ]);
 
 /**
- * Plan admits the pi-web-access tools by name from a trusted extension source, like `ssh_exec`
- * but with no input gate. Name-only matching: any trusted, user-installed extension that
- * registers one of these names is admitted. Project-scope and built-in copies keep explicit opt-in.
+ * Plan admits these tools by name from a trusted extension source, like `ssh_exec` but with no
+ * input gate. Name-only matching: ANY trusted (user-scope or package) extension registering one of
+ * these names is admitted, not only pi-web-access (an accepted trade-off, same as `ssh_exec`).
+ * Project-scope and built-in copies keep explicit opt-in. If pi-web-access `toolNames` renames a
+ * tool, name-only admission fails closed and the new name needs `defaultPlanTools`.
  */
 export function isPlanWebTool(tool: ToolInfo) {
 	return PLAN_WEB_TOOL_NAMES.has(tool.name) && isTrustedExtensionTool(tool);

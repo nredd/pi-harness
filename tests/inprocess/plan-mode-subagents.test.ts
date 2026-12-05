@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { nextEvent, outcomes, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
+import { registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import planMode from "../../packages/plan-mode/src/plan-mode.ts";
 import { NOTIFICATION_HOLD_MS } from "../../packages/subagents/src/completion-outbox.ts";
@@ -19,7 +20,7 @@ import {
 } from "../../packages/subagents/src/plan-mode-children.ts";
 import type { AgentRecord } from "../../packages/subagents/src/types.ts";
 import { answer, ScenarioSession, spawn } from "../../packages/subagents/tests/fixtures/scenario-session.ts";
-import { agentStack, ask, closeAgentStack, report, WEB } from "./agents-support.ts";
+import { agentStack, ask, closeAgentStack, report } from "./agents-support.ts";
 import { isolateResearchPackages, isolateStackHome, loadThirdParty } from "./support.ts";
 
 type Harness = Awaited<ReturnType<ScenarioSession["start"]>>;
@@ -206,54 +207,109 @@ it("a child started while planning runs unannotated user-scope web tools with no
 	Reflect.deleteProperty(globalThis, RAN);
 });
 
-/** The real preset agents, real pi-web-access and real pi-plan-mode, with nothing but Plan's own defaults. */
-it("the parent and the researcher, architect and principal-investigator presets call web tools under Plan with no web in defaultPlanTools", async () => {
+/** Plan's `web_search` and friends, from real pi-web-access with a bogus stored-content id: answers locally. */
+const STORED = toolCall("get_search_content", { responseId: "missing" });
+const STORED_ERROR = /No stored results for responseId/u;
+
+/**
+ * Real pi-web-access and pi-plan-mode in a real stack. `activation: "auto"` is pi-web-access's default:
+ * on a model with mid-conversation tool-change support only `web_enable` starts active.
+ */
+async function withPlanWebStack(
+	options: { activation: "eager" | "auto"; planSettings?: unknown },
+	body: (h: Awaited<ReturnType<typeof agentStack>>) => Promise<void>,
+) {
 	const home = await isolateStackHome();
-	const restore = isolateResearchPackages(home.root);
+	const restore = isolateResearchPackages(home.root, options.activation);
 	let fetchCalls = 0;
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 		fetchCalls++;
 		throw new Error("Plan web admission tests must not access the network");
 	});
+	// `auto` activation keys on the Anthropic API, so the faux provider takes that API name for the test.
+	const faux = registerFauxProvider(options.activation === "auto" ? { api: "anthropic-messages" } : {});
+	if (options.activation === "auto") {
+		// The model pi-web-access's `auto` mode keys on: Anthropic API with mid-conversation tool changes.
+		Object.assign(faux.getModel(), {
+			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
+		});
+	}
+	const settingsPath = join(home.root, "pi-plan-mode.json");
+	if (options.planSettings !== undefined) writeFileSync(settingsPath, JSON.stringify(options.planSettings));
 	let h: Awaited<ReturnType<typeof agentStack>> | undefined;
 	try {
-		// Plan admits `Agent` only when selected, so that is the one name configured: no web name anywhere.
-		const settingsPath = join(home.root, "pi-plan-mode.json");
-		writeFileSync(settingsPath, JSON.stringify({ defaultPlanTools: ["Agent"] }));
 		h = await agentStack(home.root, {
 			first: [(pi) => planMode(pi, { settingsPath, homeDir: home.root })],
 			factories: [await loadThirdParty("web")],
 			packages: [fileURLToPath(new URL("./", import.meta.resolve("pi-web-access/package.json")))],
+			fauxProvider: faux,
 		});
-		expect(readFileSync(settingsPath, "utf8")).not.toMatch(/web_search|fetch_content|get_search_content|source_check/u);
-		await h.session.prompt("/plan start");
-
-		// The parent itself, directly. An unknown id answers locally: no network, no Plan refusal.
-		const before = h.eventsOfType("tool_execution_end").length;
-		const stored = toolCall("get_search_content", { responseId: "missing" });
-		h.setResponses([stored, answer("PARENT WEB DONE")]);
-		await h.session.prompt("Look it up.");
-		const direct = h
-			.eventsOfType("tool_execution_end")
-			.slice(before)
-			.filter((e) => e.toolName === "get_search_content");
-		expect(direct).toHaveLength(1);
-		expect(text(direct[0]?.result), "parent").not.toMatch(/Plan mode blocks|not available|not found/u);
-
-		// Each preset child, started while planning.
-		for (const type of ["researcher", "architect", "principal-investigator"]) {
-			const reply = await ask(h, type, [toolCall("get_search_content", { responseId: "missing" }), report]);
-			expect(reply, type).toMatch(/^REPORT\n/u);
-			expect(reply, type).not.toMatch(/Plan mode blocks|not available|Tool \S+ not found/u);
-		}
+		await body(h);
 		expect(fetchCalls).toBe(0);
-		expect(WEB).toContain("get_search_content");
 	} finally {
 		if (h) await closeAgentStack(h);
+		faux.unregister();
 		vi.restoreAllMocks();
 		restore();
 		await home.cleanup();
 	}
+}
+
+/** Results of the parent's tool calls named `name` in its latest turns. */
+function parentResults(h: Awaited<ReturnType<typeof agentStack>>, name: string, before: number) {
+	return h
+		.eventsOfType("tool_execution_end")
+		.slice(before)
+		.filter((e) => e.toolName === name)
+		.map((e) => ({ isError: e.isError, text: text(e.result) }));
+}
+
+it("the parent and the researcher, architect and principal-investigator presets call web tools under Plan with no web in defaultPlanTools", async () => {
+	// Plan admits `Agent` only when selected, so that is the one configured name: no web name anywhere.
+	await withPlanWebStack({ activation: "eager", planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
+		await h.session.prompt("/plan start");
+		const before = h.eventsOfType("tool_execution_end").length;
+		h.setResponses([STORED, answer("PARENT WEB DONE")]);
+		await h.session.prompt("Look it up.");
+		const [direct] = parentResults(h, "get_search_content", before);
+		expect(direct?.text, "parent").toMatch(STORED_ERROR);
+		for (const type of ["researcher", "architect", "principal-investigator"]) {
+			const reply = await ask(h, type, [STORED, report]);
+			expect(reply, type).toMatch(/^REPORT\n/u);
+			expect(reply, type).toMatch(STORED_ERROR);
+			expect(reply, type).not.toContain("Plan mode blocks");
+		}
+	});
+});
+
+it("the parent planner calls web_enable then a web tool under Plan on pi-web-access's default activation", async () => {
+	// No `pi-plan-mode.json` at all: the owner's literal case, so the parent gets web from Plan's defaults alone.
+	await withPlanWebStack({ activation: "auto" }, async (h) => {
+		// The tools start inactive: only the loader is offered.
+		expect(h.session.getActiveToolNames()).toContain("web_enable");
+		expect(h.session.getActiveToolNames()).not.toContain("get_search_content");
+		await h.session.prompt("/plan start");
+		const before = h.eventsOfType("tool_execution_end").length;
+		h.setResponses([toolCall("web_enable", {}), STORED, answer("PARENT WEB DONE")]);
+		await h.session.prompt("Look it up.");
+		const [enable] = parentResults(h, "web_enable", before);
+		expect(enable?.isError, enable?.text).toBe(false);
+		expect(enable?.text).toContain("Enabled:");
+		const [direct] = parentResults(h, "get_search_content", before);
+		expect(direct?.text).toMatch(STORED_ERROR);
+		expect(direct?.text).not.toContain("Plan mode blocks");
+	});
+});
+
+it("preset children keep web under Plan on default activation, with Agent the only configured name", async () => {
+	await withPlanWebStack({ activation: "auto", planSettings: { defaultPlanTools: ["Agent"] } }, async (h) => {
+		await h.session.prompt("/plan start");
+		for (const type of ["researcher", "architect", "principal-investigator"]) {
+			const reply = await ask(h, type, [STORED, report]);
+			expect(reply, type).toMatch(STORED_ERROR);
+			expect(reply, type).not.toContain("Plan mode blocks");
+		}
+	});
 });
 
 it("a resume follows Plan: normal after exit, restricted again after re-entry", async () => {
