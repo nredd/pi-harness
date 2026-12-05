@@ -104,6 +104,8 @@ def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Pa
     home = tmp_path / "user-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    for name in host_verify.LIVE_SELECTORS:
+        monkeypatch.delenv(name, raising=False)
     handlers = {name: signal.getsignal(name) for name in (signal.SIGTERM, signal.SIGHUP)}
     yield home
     for name, handler in handlers.items():
@@ -1447,6 +1449,7 @@ def test_doctor_reads_the_live_agent_dir_and_prints_only_names_and_statuses(
         monkeypatch (pytest.MonkeyPatch): environment patcher.
     """
     monkeypatch.setenv("PI_CONFIG_DIR", "/live/config")
+    monkeypatch.setenv("OMP_CONFIG_DIR", "/live/omp")
     monkeypatch.setenv("GITHUB_TOKEN", "canary-token")
     monkeypatch.setenv("GIT_DIR", "/nonexistent")
     out: list[str] = []
@@ -1464,6 +1467,7 @@ def test_doctor_reads_the_live_agent_dir_and_prints_only_names_and_statuses(
     assert env["HOME"] == str(Path.home())
     assert env["PI_CODING_AGENT_DIR"] == str(Path.home() / ".pi/agent")
     assert env["PI_CONFIG_DIR"] == "/live/config"
+    assert env["OMP_CONFIG_DIR"] == "/live/omp"
     assert "GIT_DIR" not in env
     assert "canary-token" not in "".join(env.values())
 

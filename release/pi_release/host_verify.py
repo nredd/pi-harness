@@ -71,6 +71,23 @@ class Stage(StrEnum):
     CLEANUP = "cleanup"
 
 
+class Verdict(StrEnum):
+    """A stage's receipt verdict."""
+
+    PASS = "PASS"
+    FAIL = "FAIL"
+    SKIP = "SKIP"
+
+
+class DoctorStatus(StrEnum):
+    """Statuses `pi-doctor` reports for a check."""
+
+    PASS = "pass"
+    WARN = "warn"
+    FAIL = "fail"
+    SKIP = "skip"
+
+
 class System(StrEnum):
     """Operating systems a receipt may name."""
 
@@ -118,7 +135,6 @@ PUBLIC_REGISTRY = "https://registry.npmjs.org/"
 DEAD_REGISTRY = "http://127.0.0.1:9/"
 DEFAULT_TIMEOUT_S = 1800.0
 DOCTOR_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
-DOCTOR_STATUSES = ("pass", "warn", "fail", "skip")
 MAX_DOCTOR_CHECKS = 64
 RECEIPT = re.compile(
     "|".join(
@@ -131,9 +147,9 @@ RECEIPT = re.compile(
             rf"filesystem: (?:{'|'.join(Filesystem)})",
             r"commit: [0-9a-f]{40}",
             r"inputs: [0-9a-f]{64}",
-            rf"(?:PASS|FAIL|SKIP): (?:{'|'.join(Stage)})",
-            rf"check: {DOCTOR_NAME.pattern} (?:{'|'.join(DOCTOR_STATUSES)})",
-            r"result: (?:PASS|FAIL)",
+            rf"(?:{'|'.join(Verdict)}): (?:{'|'.join(Stage)})",
+            rf"check: {DOCTOR_NAME.pattern} (?:{'|'.join(DoctorStatus)})",
+            rf"result: (?:{Verdict.PASS}|{Verdict.FAIL})",
         )
     )
 )
@@ -151,13 +167,14 @@ PLAN_COUNT = re.compile(r"CREATE install (?P<count>\d+) packages in stack order 
 # Tool smoke: one scripted bash call. The command text never contains its own output, so only a
 # real shell execution can produce `SMOKE_OUTPUT`.
 FAUX_EXTENSION = Path("tests/integration/providers/faux.ts")
-SMOKE_OUTPUT = "pi-verify-host-42"
+SMOKE_PREFIX = "pi-verify-host-"
+SMOKE_OUTPUT = f"{SMOKE_PREFIX}42"
 SMOKE_SCRIPT = {
     "providers": {
         "faux": {
             "models": ["main"],
             "steps": [
-                {"tools": [{"name": "bash", "args": {"command": "echo pi-verify-host-$((6 * 7))"}}]},
+                {"tools": [{"name": "bash", "args": {"command": f"echo {SMOKE_PREFIX}$((6 * 7))"}}]},
                 {"text": "SMOKE-OK"},
             ],
         }
@@ -165,7 +182,13 @@ SMOKE_SCRIPT = {
 }
 # Doctor reads live state: these select the live agent, config and tool-config locations, so they
 # pass through when set. Nothing else from the caller's environment does.
-LIVE_SELECTORS = ("PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_DEFERRED_TOOLS_CONFIG")
+LIVE_SELECTORS = (
+    "PI_CODING_AGENT_DIR",
+    "PI_CONFIG_DIR",
+    "PI_DEFERRED_TOOLS_CONFIG",
+    "OMP_CONFIG_DIR",
+    "OMP_DEFERRED_TOOLS_CONFIG",
+)
 PLAN_CLOSING = "Never touched: auth.json, models.json, sessions, memory and every other file in the agent dir"
 WAIT_POLL_S = 0.02
 TERMINATING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -187,7 +210,7 @@ def is_receipt_line(line: str) -> bool:
         line (str): one stdout line without its newline.
 
     Returns:
-        bool: the line is a fact, `commit`, `inputs`, stage or result line.
+        bool: the line is a fact, `commit`, `inputs`, stage verdict, `check:` or result line.
     """
     return RECEIPT.fullmatch(line) is not None
 
@@ -683,7 +706,7 @@ def parse_doctor(stdout: str) -> tuple[bool, list[tuple[str, str]]]:
     reduced: list[tuple[str, str]] = []
     for check in checks:
         name, status = (check.get("name"), check.get("status")) if isinstance(check, dict) else (None, None)
-        if not (isinstance(name, str) and DOCTOR_NAME.fullmatch(name) and status in DOCTOR_STATUSES):
+        if not (isinstance(name, str) and DOCTOR_NAME.fullmatch(name) and status in tuple(DoctorStatus)):
             raise StageError("doctor output is malformed")
         reduced.append((name, status))
     return report["ok"], reduced
@@ -1036,7 +1059,7 @@ class Verification:
         ok, checks = parse_doctor(result.stdout)
         for name, status in checks:
             self.out(f"check: {name} {status}")
-        if result.returncode != 0 or not ok or any(status == "fail" for _, status in checks):
+        if result.returncode != 0 or not ok or any(status == DoctorStatus.FAIL for _, status in checks):
             raise StageError("doctor reported a failing check")
 
     def plan_control(self) -> None:
@@ -1112,23 +1135,23 @@ def verify(cfg: Config, out: Callable[[str], None] = emit) -> bool:
     ok = True
     try:
         for name, stage in stages.items():
-            verdict = "PASS"
+            verdict = Verdict.PASS
             try:
                 stage()
             except Skipped as skip:
                 LOGGER.warning(f"{name}: {skip}")
-                verdict = "SKIP"
+                verdict = Verdict.SKIP
             except StageError as error:
                 LOGGER.error(f"{name}: {error}")
-                verdict = "FAIL"
+                verdict = Verdict.FAIL
             except (KeyboardInterrupt, SystemExit):
                 LOGGER.error(f"{name}: interrupted")
-                verdict = "FAIL"
+                verdict = Verdict.FAIL
             except Exception as error:  # any stage failure is a FAIL line, named by class only
                 LOGGER.error(f"{name}: {type(error).__name__}")
-                verdict = "FAIL"
+                verdict = Verdict.FAIL
             out(f"{verdict}: {name}")
-            if verdict == "FAIL":
+            if verdict is Verdict.FAIL:
                 ok = False
                 break
     finally:
