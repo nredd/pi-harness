@@ -641,6 +641,7 @@ describe("platform dispatch", () => {
 			maxDurationMs: FIXTURE_DURATION_MS,
 			maxPids: FIXTURE_PID_LIMIT,
 		},
+		totalBytes = FIXTURE_MEMORY_TOTAL_BYTES,
 	) {
 		vi.resetModules();
 		vi.doMock("node:os", async () => {
@@ -651,7 +652,7 @@ describe("platform dispatch", () => {
 				freemem: () => FIXTURE_MEMORY_FREE_BYTES,
 				loadavg: () => [1, 2, 3],
 				platform: () => platformName,
-				totalmem: () => FIXTURE_MEMORY_TOTAL_BYTES,
+				totalmem: () => totalBytes,
 			};
 		});
 		if (spawn) vi.doMock("node:child_process", () => ({ spawn }));
@@ -788,8 +789,9 @@ describe("platform dispatch", () => {
 		const sampler = await samplerFor("freebsd", undefined, null);
 		const now = vi.spyOn(performance, "now");
 		try {
+			// Clock reads: scan start, the process Budget (built after host memory), then everything later.
 			// The default 250 ms scan starts at 1000 and finishes 1 ms past its deadline.
-			now.mockReturnValueOnce(1000).mockReturnValue(1251);
+			now.mockReturnValueOnce(1000).mockReturnValueOnce(1000).mockReturnValue(1251);
 			const overrun = await sampler.sample();
 			expect(overrun.durationMs).toBe(251);
 			expect(overrun.coverage).toMatchObject({ complete: false, reasons: ["unsupported-platform", "deadline"] });
@@ -816,6 +818,89 @@ describe("platform dispatch", () => {
 		} finally {
 			await sampler.dispose();
 		}
+	});
+	describe("Darwin host memory budget", () => {
+		/**
+		 * Fixed helpers where `vm_stat` stalls (until killed, or `stallMs`) and the rest answer at once.
+		 * @param stdout Fixture stdout per fixed helper executable.
+		 * @param stallMs Milliseconds `vm_stat` takes before answering, or `Infinity` to never answer.
+		 * @returns Spawn fake whose `kill` closes the child like a SIGKILLed process.
+		 */
+		function stalledVmStat(stdout: Readonly<Record<string, string>>, stallMs: number) {
+			return vi.fn((executable: string, _args: string[]) => {
+				const child = Object.assign(new EventEmitter(), {
+					kill: () => {
+						queueMicrotask(() => child.emit("close", null));
+						return true;
+					},
+					stderr: new EventEmitter(),
+					stdout: new EventEmitter(),
+				});
+				const answer = () => {
+					child.stdout.emit("data", Buffer.from(stdout[executable] ?? ""));
+					child.emit("close", 0);
+				};
+				if (executable !== "/usr/bin/vm_stat") queueMicrotask(answer);
+				else if (Number.isFinite(stallMs)) setTimeout(answer, stallMs);
+				return child;
+			});
+		}
+		/** The committed same-second real capture: its vm_stat text and its swapusage row. */
+		async function capture() {
+			const text = await readFile(new URL("./fixtures/darwin-kernel-window.txt", import.meta.url), "utf8");
+			const swap = text.split("\n").find((line) => line.startsWith("vm.swapusage:")) ?? "";
+			return { vm: text, swap: `${swap}\n` };
+		}
+		const PS = "2147483647 1 Sat Oct  3 01:49:05 2026 0:01.25 42 fixture\n";
+		// Scan window well clear of scheduler noise on a loaded host; only the memory phase is shortened per test.
+		const OPTIONS = { maxBytes: 65_536, maxDurationMs: 1000, maxMemoryDurationMs: 2000, maxPids: 8 };
+
+		it("reads the same-second A+W+C capture and its swap while the process scan has a far smaller budget", async () => {
+			const { vm, swap } = await capture();
+			// vm_stat answers after a 300ms process scan window: under the old shared budget it was killed.
+			const spawn = stalledVmStat({ "/usr/bin/vm_stat": vm, "/usr/sbin/sysctl": swap, "/bin/ps": PS }, 600);
+			const sampler = await samplerFor("darwin", spawn, { ...OPTIONS, maxDurationMs: 300 }, 16 * 1024 ** 3);
+			try {
+				const snapshot = await sampler.sample();
+				expect(snapshot.memory.usage).toEqual({
+					state: "available",
+					value: {
+						usedBytes: 12061147136,
+						availableBytes: 16 * 1024 ** 3 - 12061147136,
+						basis: "app+wired+compressed",
+					},
+				});
+				expect(snapshot.memory.swap).toEqual({
+					state: "available",
+					value: { usedBytes: Math.round(3490.88 * 1024 ** 2), totalBytes: expect.any(Number) },
+				});
+				expect(snapshot.coverage.reasons).not.toContain("deadline");
+			} finally {
+				await sampler.dispose();
+			}
+		});
+
+		it("makes memory unavailable, never another basis, when vm_stat misses its own budget mid-run", async () => {
+			const { vm, swap } = await capture();
+			const spawn = stalledVmStat(
+				{ "/usr/bin/vm_stat": vm, "/usr/sbin/sysctl": swap, "/bin/ps": PS },
+				Number.POSITIVE_INFINITY,
+			);
+			const sampler = await samplerFor("darwin", spawn, { ...OPTIONS, maxMemoryDurationMs: 20 }, 16 * 1024 ** 3);
+			try {
+				const snapshot = await sampler.sample();
+				expect(snapshot.memory.usage?.state).toBe("unavailable");
+				// Nothing is invented from free pages. `swap` is not asserted: a timer firing a hair before the
+				// monotonic deadline can still admit sysctl, which is harmless either way.
+				expect(spawn.mock.calls.map(([executable]) => executable)).toContain("/bin/ps");
+				// The exhausted memory budget is not the process list's problem: ps ran in its own full window.
+				expect(snapshot.processes.map((p) => p.name)).toEqual(["fixture"]);
+				expect(snapshot.coverage.reasons).toEqual([]);
+				expect(snapshot.coverage.complete).toBe(true);
+			} finally {
+				await sampler.dispose();
+			}
+		});
 	});
 	it("reports Darwin memory, swap, footprint and native CPU through fixed helpers and injected FFI on any host", async () => {
 		const FIXTURE_DARWIN_PID = 2147483647;
@@ -986,5 +1071,7 @@ describe("real local sampler", () => {
 			expect(() => createResourceSampler({ maxPids })).toThrow(RangeError);
 		expect(() => createResourceSampler({ maxBytes: 1 })).toThrow(RangeError);
 		expect(() => createResourceSampler({ maxDurationMs: Number.POSITIVE_INFINITY })).toThrow(RangeError);
+		for (const maxMemoryDurationMs of [9, 5001, 1.5, Number.NaN])
+			expect(() => createResourceSampler({ maxMemoryDurationMs })).toThrow(RangeError);
 	});
 });

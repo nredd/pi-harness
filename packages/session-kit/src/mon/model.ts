@@ -21,6 +21,8 @@ export interface MonSnapshot {
 	memoryTotalBytes: number | null;
 	/** Explicit measurement basis; older fixtures/producers default to total-free. */
 	memoryBasis?: "total-free" | "app+wired+compressed";
+	/** Set when `memoryUsedBytes` is the last good reading, this many ms older than the capture. */
+	memoryStaleMs?: number;
 	memoryFreeBytes?: number | null;
 	swapUsedBytes?: number | null;
 	swapTotalBytes?: number | null;

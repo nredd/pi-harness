@@ -26,6 +26,20 @@ const REASONS: Readonly<Record<string, string>> = {
 	"process-collection-unavailable": "process list unavailable",
 };
 const utf8 = new TextEncoder();
+/**
+ * Oldest last-good host memory reading still shown (flagged stale) when a later collection fails.
+ * Past this the view shows unknown: a frozen number must not outlive a real change.
+ */
+export const MEMORY_STALE_MAX_MS = 30_000;
+
+/** Last successful macOS A+W+C reading, kept per source so a failed read never flips the basis. */
+export interface RetainedMemory {
+	/** Monotonic capture time of the reading, from the sampler's clock. */
+	atMs: number;
+	/** Wall-clock capture time: the monotonic clock pauses during macOS sleep, so age needs both clocks. */
+	wallMs: number;
+	usedBytes: number;
+}
 
 /**
  * Convert nonfinite producer values to the view's unknown sentinel.
@@ -102,6 +116,9 @@ function hint(snapshot: ResourceSnapshot): string | undefined {
  * @returns View snapshot preserving unknown/failed metrics and measurement basis.
  */
 export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonSnapshot {
+	// One decision for value and label, so they cannot drift apart: macOS (or any producer that reports
+	// native usage) is A+W+C, with unknown when the reading failed.
+	const usesAppWiredCompressed = snapshot.platform === "darwin" || snapshot.memory.usage !== undefined;
 	const total = finite(snapshot.memory.totalBytes);
 	const free = finite(snapshot.memory.freeBytes);
 	const usage = snapshot.memory.usage;
@@ -119,13 +136,15 @@ export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonS
 	return {
 		cpuPercent: snapshot.cpu.state === "available" ? finite(snapshot.cpu.value) : null,
 		logicalCpus: snapshot.logicalCpus,
-		memoryUsedBytes: usage
+		// total-free is a Linux basis only: macOS keeps free pages near zero, so it would read ~95%+. On
+		// macOS a missing or failed native reading is unknown, never a different basis.
+		memoryUsedBytes: usesAppWiredCompressed
 			? nativeUsed
 			: total !== null && total > 0 && free !== null && free >= 0 && free <= total
 				? total - free
 				: null,
 		memoryTotalBytes: total !== null && total > 0 ? total : null,
-		memoryBasis: usage ? "app+wired+compressed" : "total-free",
+		memoryBasis: usesAppWiredCompressed ? "app+wired+compressed" : "total-free",
 		memoryFreeBytes: free !== null && free >= 0 ? free : null,
 		swapUsedBytes: validSwap ? swapUsed : null,
 		swapTotalBytes: validSwap ? swapTotal : null,
@@ -155,6 +174,30 @@ export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonS
 }
 
 /**
+ * Keep the last good A+W+C reading and fill a capture that lost it, for at most `MEMORY_STALE_MAX_MS`.
+ * Only the macOS basis is retained; the Linux total-free basis is derived from free pages every time.
+ * Swap is not retained: it has no stale marker, so a failed read stays unknown.
+ * @param view Freshly mapped snapshot.
+ * @param last Previously retained reading, if any.
+ * @returns The view (with `memoryUsedBytes` and `memoryStaleMs` set when a retained reading filled it)
+ * and the reading to retain next. An over-age (on either clock), future-dated or missing reading leaves used unknown.
+ */
+export function retainMemory(
+	view: MonSnapshot,
+	last: RetainedMemory | undefined,
+): { view: MonSnapshot; retained: RetainedMemory | undefined } {
+	if (view.memoryBasis !== "app+wired+compressed") return { view, retained: undefined };
+	if (view.memoryUsedBytes !== null)
+		return { view, retained: { atMs: view.sampledAtMs, wallMs: view.capturedAt, usedBytes: view.memoryUsedBytes } };
+	// The monotonic age is shown; the wall age only vetoes (sleep or a clock jump can shrink one, never both).
+	const age = last ? view.sampledAtMs - last.atMs : Number.NaN;
+	const wallAge = last ? view.capturedAt - last.wallMs : Number.NaN;
+	if (last && age >= 0 && age <= MEMORY_STALE_MAX_MS && wallAge >= 0 && wallAge <= MEMORY_STALE_MAX_MS)
+		return { view: { ...view, memoryUsedBytes: last.usedBytes, memoryStaleMs: age }, retained: last };
+	return { view, retained: undefined };
+}
+
+/**
  * Own one sampler per open interaction; its baseline/cleanup end with the view.
  * @param create Sampler factory, injectable for lifecycle tests.
  * @returns Disposable view source with first-observation baseline tracking.
@@ -164,8 +207,13 @@ export function createSamplerSource(
 ): MonSource {
 	const sampler = create();
 	let observed = 0;
+	let retained: RetainedMemory | undefined;
 	return {
-		sample: async (signal) => toMonSnapshot(await sampler.sample(signal), observed++ === 0),
+		sample: async (signal) => {
+			const next = retainMemory(toMonSnapshot(await sampler.sample(signal), observed++ === 0), retained);
+			retained = next.retained;
+			return next.view;
+		},
 		dispose: () => sampler.dispose(),
 	};
 }

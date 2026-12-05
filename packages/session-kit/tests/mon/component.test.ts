@@ -66,6 +66,7 @@ describe("mon responsive dashboard", () => {
 			"exceed 100%",
 			"unavailable",
 			"total-free",
+			"A+W+C~",
 			"compressed pages",
 			"footprint, not RSS",
 			"pi runs as node",
@@ -97,6 +98,10 @@ describe("mon responsive dashboard", () => {
 		expect(v.render(120).join("\n")).toContain("used (A+W+C)");
 		expect(v.render(120).join("\n")).toContain("free 1.0G swap 3.0G/4.0G");
 		expect(v.render(40).join("\n")).toMatch(/ A\+W\+C \S+\/\S+ /);
+		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryStaleMs: 4400 });
+		expect(v.render(120).join("\n")).toContain("used (A+W+C, 4s old)");
+		// Compact rows stay short enough to keep the 1-minute load visible.
+		expect(v.render(40).join("\n")).toMatch(/ A\+W\+C~ \S+\/\S+ .*load /);
 		v.update({ ...snapshot(), memoryBasis: "total-free" });
 		expect(v.render(120).join("\n")).toContain("total-free");
 		expect(v.render(40).join("\n")).toContain("T-F");

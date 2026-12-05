@@ -28,6 +28,7 @@ function bounded(value: number | undefined, fallback: number, min: number, max: 
  */
 export function createResourceSampler(options: SamplerOptions = {}): ResourceSampler {
 	const duration = bounded(options.maxDurationMs, 250, 10, 5000);
+	const memoryDuration = bounded(options.maxMemoryDurationMs, 1000, 10, 5000);
 	const maxPids = bounded(options.maxPids, 2048, 1, 16384);
 	const maxBytes = bounded(options.maxBytes, 2_097_152, 4096, 16_777_216);
 	const host = platform();
@@ -47,16 +48,22 @@ export function createResourceSampler(options: SamplerOptions = {}): ResourceSam
 	async function collect(signal: AbortSignal): Promise<ResourceSnapshot> {
 		const start = performance.now();
 		const wallTimeMs = Date.now();
-		const budget = new Budget(start + duration, maxBytes, maxPids, signal);
 		signal.throwIfAborted();
 		const currentCpus = cpuSnapshot(cpus());
 		const cpu =
 			previousTime !== undefined && start <= previousTime
 				? { state: "warming" as const, reason: "invalid monotonic interval" }
 				: hostCpu(previousCpus, currentCpus);
-		const nativePressure = await pressure(budget, host);
 		const totalBytes = totalmem();
-		const nativeMemory = host === "darwin" ? await darwinHostMemory(budget, totalBytes) : {};
+		// Host memory runs under its own budget before the process scan, which then starts with its full
+		// window: a slow `vm_stat` on a loaded host can neither be starved by the scan nor starve it.
+		// Its limit reasons stay out of process coverage, which describes the process list only.
+		const nativeMemory =
+			host === "darwin"
+				? await darwinHostMemory(new Budget(performance.now() + memoryDuration, maxBytes, maxPids, signal), totalBytes)
+				: {};
+		const budget = new Budget(performance.now() + duration, maxBytes, maxPids, signal);
+		const nativePressure = await pressure(budget, host);
 		let counters: ProcessCounter[] = [];
 		try {
 			if (host === "linux") {

@@ -67,6 +67,12 @@ export interface ResourceSnapshot {
 export interface SamplerOptions {
 	/** Default 250ms, range 10..5000. No new work after this monotonic deadline. */
 	maxDurationMs?: number;
+	/**
+	 * Default 1000ms, range 10..5000. Separate monotonic deadline for the Darwin host memory helpers
+	 * (`vm_stat`, `sysctl vm.swapusage`), so a slow helper never shares or exhausts the process scan's
+	 * `maxDurationMs`. Expiry makes `usage`/`swap` `unavailable`, never a different basis. Ignored elsewhere.
+	 */
+	maxMemoryDurationMs?: number;
 	/** Default 2048, range 1..16384. Sequential Linux reads (concurrency one). */
 	maxPids?: number;
 	/** Default 2MiB, range 4096..16MiB, includes helper stdout/stderr and proc contents. */
