@@ -148,7 +148,7 @@ def test_classify_accepts_documentation_paths(repo: Path, path: str) -> None:
         "forks/pi",
         "tests/integration/README.md",
         "scripts/ci_paths.py",
-        "releases/example.json",
+        "release/manifests/example.json",
         "packages/session-kit/docs/notes.md",
     ],
 )

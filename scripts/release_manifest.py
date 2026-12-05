@@ -484,7 +484,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0] if __doc__ else None)
     parser.add_argument("release_id", help="Immutable release id, e.g. 2026-10-17-startup-trust")
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="Monorepo root")
-    parser.add_argument("--output", type=Path, help="Output path; default: releases/<release-id>.json")
+    parser.add_argument(
+        "--output", type=Path, help="Output path; default: release/manifests/<release-id>.json"
+    )
     parser.add_argument("--allow-dirty", action="store_true", help="Record instead of refusing a dirty tree")
     parser.add_argument(
         "--artifact", action="append", default=[], metavar="NAME=PATH", help="Release artifact"
@@ -496,6 +498,19 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--evidence", action="append", default=[], metavar="KEY=VALUE", help="Release evidence"
     )
     return parser.parse_args(argv)
+
+
+def default_output(repo_root: Path, release_id: str) -> Path:
+    """Return the default record path under `release/manifests/`.
+
+    Parameters:
+        repo_root (Path): Monorepo root.
+        release_id (str): Immutable release id.
+
+    Returns:
+        Path: `<repo_root>/release/manifests/<release_id>.json`.
+    """
+    return repo_root / "release" / "manifests" / f"{release_id}.json"
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -513,7 +528,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         artifact_specs = parse_pairs(args.artifact, "--artifact")
         artifact_urls = parse_pairs(args.artifact_url, "--artifact-url")
         evidence = parse_pairs(args.evidence, "--evidence")
-        output = args.output or args.repo_root / "releases" / f"{args.release_id}.json"
+        output = args.output or default_output(args.repo_root, args.release_id)
         manifest = build_manifest(
             args.repo_root,
             args.release_id,

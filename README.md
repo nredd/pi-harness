@@ -21,7 +21,8 @@ put the why in the commit.
 - `forks/pi`: the only Gitlink, the `nredd/pi` core fork
 - `tests/lib/`: private `@nredd/pi-test-lib` workspace, the one copy of shared test helpers: `FakeClock`, `deferred`, faux tool-call turns (`toolCall`, `settled`, `outcomes`, `nextEvent`), terminal constants, the disposable git fixture, temp/agent-dir/config-home sandboxes, the HOME guard, the recording `ExtensionAPI` / context doubles for tests that load an extension factory directly (`createRecordingPi`, `createRecordingContext`; typed against the public SDK types, so they compile on stock releases too) and the non-interactive in-process session harness (`createHarness`, `createTestUiContext`, `createTestExtensionsResult`; public `@earendil-works/pi-coding-agent` root export only, so it typechecks and runs on the fork and on stock releases; the interactive harness stays on the fork's `/testing/interactive`, which needs fork-only `InteractiveModeOptions.{keybindings,footerDataProvider,prepareTools,onInput,onEditorSubmit}`, `InteractiveMode.flushRender()` -> `TUI.flushRender()`, the `FooterDataProvider` and `KeybindingsManager` classes (stock exports only types) and `@earendil-works/pi-tui/testing` `VirtualTerminal`). It imports nothing under `packages/` and is measured at 0/0/0/0 by its own tests (`test-lib` in `coverage/policy.json`). Packages take it as an exact-pinned devDependency; package-specific fixtures stay in the package under its `fixtures/` directory (today `test/fixtures/`; the `test/` -> `tests/` rename is left to the package issues)
 - `release/`: independent measured uv project, `pi_release/` product implementation and the
-  `pi-stack-install` entry point; `release/stacks/personal.json` is the maintained package selection
+  `pi-stack-install` entry point; `release/stacks/personal.json` is the maintained package selection;
+  `release/manifests/` holds the generated release manifest records
 - `tests/inprocess/`: the complete former `integration/inprocess/` npm workspace, unchanged internal
   layout and Node/Bun invocation, real extension factories on core's session harness
 - `tests/integration/`: the remaining former `integration/` Python harness, scenarios, probes,
@@ -51,7 +52,6 @@ put the why in the commit.
     macOS is eligible on pushes and dispatches. Matching a record is not authentication; the caller
     must authenticate the run and artifacts.
 - `coverage/policy.json`: enforced coverage policy
-- `releases/`: generated release manifests
 
 ## Development
 

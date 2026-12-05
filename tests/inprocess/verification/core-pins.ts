@@ -14,16 +14,16 @@ import {
 const ROOT = fileURLToPath(new URL("../../../", import.meta.url));
 
 /**
- * Authenticated tarball for `@earendil-works/<name>` as pinned by the root lockfile and a `releases/` record.
+ * Authenticated tarball for `@earendil-works/<name>` as pinned by the root lockfile and a `release/manifests/` record.
  *
  * Raises:
  *   Error: pin selection fails (`selectReleaseDigest`), or the cached bytes fail either digest.
  */
 export function pinnedCoreTarball(name: string): { tarball: Buffer; resolved: string; integrity: string } {
 	const lock: CoreLock = JSON.parse(readFileSync(join(ROOT, "package-lock.json"), "utf8"));
-	const releases = readdirSync(join(ROOT, "releases"))
+	const releases = readdirSync(join(ROOT, "release", "manifests"))
 		.filter((file) => file.endsWith(".json"))
-		.map((file) => JSON.parse(readFileSync(join(ROOT, "releases", file), "utf8")) as CoreRelease);
+		.map((file) => JSON.parse(readFileSync(join(ROOT, "release", "manifests", file), "utf8")) as CoreRelease);
 	const { resolved, integrity, sha256 } = selectReleaseDigest(lock, releases, name);
 	return {
 		tarball: readAuthenticatedTarball(integrity, sha256, npmCacheDirs(process.env, userInfo().homedir)),
