@@ -1152,6 +1152,16 @@ def test_handback_checks_real_git_states(
     assert target.read_bytes() == target_before
 
 
+def test_handback_accepts_main_checkout(wt: Worktrees) -> None:
+    """Verify a clean main checkout with its normal `.git` directory."""
+    code, (result,) = run(
+        wt, "--worktree", str(wt.repo), "--handback-head", str(wt.pr["headRefOid"])
+    )
+    assert code == 0
+    assert result["handback"] == "verified"
+    assert result["checks"] == {"staged": None, "untracked": None, "tracked": None}
+
+
 @pytest.mark.parametrize("kind", ["sibling", "symlink", "symlink directory"])
 def test_handback_rejects_redirected_git_metadata(wt: Worktrees, kind: str) -> None:
     """Refuse a sibling admin redirect or a symlinked gitfile."""
