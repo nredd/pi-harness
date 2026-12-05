@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
+import * as evidence from "../skills/code-review/evidence.mjs";
 import {
 	completeRead,
 	dispatch,
@@ -122,7 +123,14 @@ function fixture(objectFormat?: "sha256") {
 				process.exitCode = prevExit ?? 0;
 			}
 		});
-	const run = (...args: string[]): RunResult => invoke({ PI_SESSION_ID: rootSession }, ...args);
+	// Existing unversioned fixtures exercise v3; use invoke directly to test CLI defaults.
+	const run = (...args: string[]): RunResult => {
+		const legacy = ["prepare", "verify", "reconcile"].includes(args[0] ?? "") && args[1] !== "--version";
+		return invoke(
+			{ PI_SESSION_ID: rootSession },
+			...(legacy ? [args[0] ?? "", "--version", "3", ...args.slice(1)] : args),
+		);
+	};
 	const initArgs = objectFormat ? ["init", `--object-format=${objectFormat}`, "-q", repo] : ["init", "-q", repo];
 	execFileSync("git", initArgs, { env: baseEnv });
 	git("config", "user.name", "Fixture");
@@ -437,6 +445,51 @@ for (const mutation of [
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 }
+
+test("v4 pins normal diff context despite Git configuration", () => {
+	const { repo, git, run, anchor } = fixture();
+	const lines = Array.from({ length: 150 }, (_, i) => `line ${i}\n`);
+	const base = commitFile(repo, git, "text", lines.join(""), "base");
+	lines[15] = "changed\n";
+	lines[120] = "also changed\n";
+	commitFile(repo, git, "text", lines.join(""), "change");
+	git("config", "diff.context", "100");
+	git("config", "diff.interHunkContext", "200");
+	const prepared = run("prepare", "--version", "4", repo, base, anchor);
+	assert.equal(prepared.status, 0, prepared.stderr);
+	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+	const diff = readArtifact(receipt, "diff").contents;
+	assert.match(diff, /@@ -13,7 \+13,7 @@/);
+	assert.equal((diff.match(/^@@ /gm) ?? []).length, 2);
+	git("config", "diff.context", "0");
+	git("config", "diff.interHunkContext", "0");
+	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
+});
+
+test("v4 refuses changed blobs containing binary data outside the diff", () => {
+	const { repo, git, run, anchor } = fixture();
+	const content = `${"a".repeat(9000)}\n${"b".repeat(100)}\0\n${"middle\n".repeat(100)}old\n`;
+	const base = commitFile(repo, git, "data", content, "base");
+	commitFile(repo, git, "data", content.replace("old", "new"), "change");
+	const result = run("prepare", "--version", "4", repo, base, anchor);
+	assert.notEqual(result.status, 0);
+	assert.match(result.stderr, /binary change requires explicit evidence/);
+});
+
+test("v4 verification inventory refuses ordinary binary blobs", () => {
+	const { repo, git, baseEnv } = fixture();
+	const base = commitFile(repo, git, "data", "ordinary text\n", "base");
+	writeFileSync(join(repo, "data"), Buffer.from([0, 1, 2, 3]));
+	git("add", "data");
+	git("commit", "-qm", "binary");
+	const head = git("rev-parse", "HEAD");
+	const { inventoryArtifact } = evidence as unknown as {
+		inventoryArtifact: (repo: string, base: string, head: string) => unknown;
+	};
+	withEnv(baseEnv, () => {
+		assert.throws(() => inventoryArtifact(repo, base, head), /binary change requires explicit evidence/);
+	});
+});
 
 test("v4 scales with small changes and binds context, snapshots, and versions", () => {
 	const { repo, git, run, anchor } = fixture();
@@ -812,9 +865,33 @@ test("v4 rejects invalid options, mode-only changes remain inventoried, and lega
 	assert.match(readArtifact(receipt, "inventory").contents, /"hunks": 0/);
 	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
-	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () => prepare(repo, base, anchor, [], false, null));
+	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () =>
+		prepare(repo, base, anchor, [], false, null, { version: 3 }),
+	);
 	assert.equal(run("verify", legacy.directory, legacy.sha256).status, 0);
 	assert.equal(run("cleanup", anchor, legacy.directory, legacy.cleanupReceipt).status, 0);
+});
+
+test("default CLI and programmatic preparation use v4", () => {
+	const { repo, git, invoke, anchor } = fixture();
+	const base = commitFile(repo, git, "code", "before\n", "base");
+	commitFile(repo, git, "code", "after\n", "change");
+	const result = invoke({ PI_SESSION_ID: rootSession }, "prepare", repo, base, anchor);
+	assert.equal(result.status, 0, result.stderr);
+	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
+	assert.equal(readManifest(receipt).version, 4);
+	assert.equal(invoke({ PI_SESSION_ID: rootSession }, "verify", receipt.directory, receipt.sha256).status, 0);
+	assert.equal(
+		invoke({ PI_SESSION_ID: rootSession }, "cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status,
+		0,
+	);
+	const direct = withEnv({ PI_SESSION_ID: rootSession }, () => prepare(repo, base, anchor, [], false, null));
+	assert.equal(readManifest(direct).version, 4);
+	assert.equal(invoke({ PI_SESSION_ID: rootSession }, "verify", direct.directory, direct.sha256).status, 0);
+	assert.equal(
+		invoke({ PI_SESSION_ID: rootSession }, "cleanup", anchor, direct.directory, direct.cleanupReceipt).status,
+		0,
+	);
 });
 
 test("v4 records change-scaled evidence without implicit snapshots", () => {
@@ -1754,6 +1831,8 @@ exec "${realGit}" "$@"
 	const badRev = invoke(
 		{ PI_SESSION_ID: rootSession, PATH: `${revBin}:${process.env.PATH ?? ""}` },
 		"verify",
+		"--version",
+		"3",
 		receipt.directory,
 		receipt.sha256,
 	);
@@ -1771,7 +1850,7 @@ exec "${realGit}" "$@"
 	// Reconcile CLI usage errors
 	assert.throws(
 		() => main(["reconcile", "--template", "bundle-v3", "only-one"]),
-		/usage: evidence\.mjs reconcile \[--version 4\]/,
+		/usage: evidence\.mjs reconcile \[--version 3\|4\]/,
 	);
 	assert.throws(() => main(["reconcile", "--template"]), /usage: evidence\.mjs reconcile/);
 	// Direct validateReport with default templateMode
@@ -2006,13 +2085,13 @@ describe("reconcile", () => {
 			0,
 		);
 		// verify returns pageContents used directly by reconcile
-		const verified = verify(receipt.directory, receipt.sha256);
+		const verified = verify(receipt.directory, receipt.sha256, 3);
 		assert.equal(verified.pageContents.size, manifest.entries.flatMap((e) => e.pages).length);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 
 	test("v4 reconciliation credits only complete required pages", () => {
-		const { receipt, manifest, writeTranscript, fullReads, axisReport, run, anchor } = setupReconcile(true);
+		const { receipt, manifest, writeTranscript, fullReads, axisReport, run, invoke, anchor } = setupReconcile(true);
 		const optional = manifest.optionalPages.Standards[0];
 		assert.ok(optional);
 		const tx = writeTranscript(
@@ -2033,7 +2112,18 @@ describe("reconcile", () => {
 		);
 		assert.equal(result.status, 0, result.stderr);
 		assert.equal(JSON.parse(result.stdout).nonRequiredReads, 1);
-		assert.equal(run("reconcile", receipt.directory, receipt.sha256, "Standards", tx).status, 1);
+		assert.equal(verify(receipt.directory, receipt.sha256).manifest.version, 4);
+		assert.equal(reconcile(receipt.directory, receipt.sha256, "Standards", tx).ok, true);
+		const defaultResult = invoke(
+			{ PI_SESSION_ID: rootSession },
+			"reconcile",
+			receipt.directory,
+			receipt.sha256,
+			"Standards",
+			tx,
+		);
+		assert.equal(defaultResult.status, 0, defaultResult.stderr);
+		assert.equal(run("reconcile", "--version", "3", receipt.directory, receipt.sha256, "Standards", tx).status, 1);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
 
@@ -2619,8 +2709,39 @@ describe("reconcile", () => {
 		);
 
 		// Direct reconcile call works cleanly
-		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk);
+		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk, "bundle-v3", 3);
 		assert.equal(direct.ok, true);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
+});
+
+test("evidence bytes ignore hostile Git environment and diff configuration", () => {
+	const { repo, git, invoke, anchor } = fixture();
+	const lines = Array.from({ length: 60 }, (_, i) => `line ${i}\n`);
+	const base = commitFile(repo, git, "text", lines.join(""), "base");
+	writeFileSync(join(repo, "caf\u00e9.txt"), "one\n");
+	writeFileSync(join(repo, "a-first.txt"), "one\n");
+	lines[10] = "changed\n";
+	lines[50] = "also changed\n";
+	writeFileSync(join(repo, "text"), lines.join(""));
+	git("add", ".");
+	git("commit", "-qm", "change");
+	const kinds = ["diff", "context", "inventory"];
+	const capture = (vars: Record<string, string | undefined>) => {
+		const prepared = invoke({ PI_SESSION_ID: rootSession, ...vars }, "prepare", "--version", "4", repo, base, anchor);
+		assert.equal(prepared.status, 0, prepared.stderr);
+		const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
+		return kinds.map((kind) => readArtifact(receipt, kind).contents);
+	};
+	const clean = capture({});
+	assert.match(clean[0] ?? "", /^diff --git a\/text b\/text$/m);
+	git("config", "diff.noprefix", "true");
+	git("config", "diff.mnemonicPrefix", "true");
+	git("config", "core.quotepath", "false");
+	git("config", "diff.suppressBlankEmpty", "true");
+	git("config", "diff.orderFile", join(repo, "order"));
+	writeFileSync(join(repo, "order"), "text\n");
+	git("config", "diff.context", "0");
+	git("config", "diff.interHunkContext", "200");
+	assert.deepEqual(capture({ GIT_DIFF_OPTS: "-u0", GIT_EXTERNAL_DIFF: "false", GIT_PAGER: "false" }), clean);
 });

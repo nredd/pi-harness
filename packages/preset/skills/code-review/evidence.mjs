@@ -22,10 +22,26 @@ const fail = (message) => {
 	throw new Error(message);
 };
 
+// Ambient Git settings that change diff bytes; evidence must not depend on them.
+const scrubbedEnv = ["GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF", "GIT_PAGER"];
+const pinnedConfig = [
+	"diff.noprefix=false",
+	"diff.mnemonicPrefix=false",
+	"core.quotepath=true",
+	"diff.suppressBlankEmpty=false",
+	"diff.indentHeuristic=true",
+].flatMap((setting) => ["-c", setting]);
+
+const gitEnv = () => {
+	const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" };
+	for (const name of scrubbedEnv) delete env[name];
+	return env;
+};
+
 const git = (repo, ...args) => {
-	const result = spawnSync("git", ["--no-pager", "-C", repo, "--literal-pathspecs", ...args], {
+	const result = spawnSync("git", ["--no-pager", ...pinnedConfig, "-C", repo, "--literal-pathspecs", ...args], {
 		maxBuffer: 256 * 1024 * 1024,
-		env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_NO_REPLACE_OBJECTS: "1" },
+		env: gitEnv(),
 	});
 	if (result.error) throw result.error;
 	if (result.status !== 0 || result.stderr.length) {
@@ -75,7 +91,7 @@ function nativeTasks(anchor, requireAnchor = true) {
 }
 
 const bundlePrefix = "review-evidence-";
-const formatVersion = 3;
+const formatVersion = 4;
 const axes = ["Standards", "Spec", "critic"];
 const templateModes = ["bundle-v3"];
 const indexLineLimit = 12000;
@@ -122,7 +138,17 @@ function cleanup(anchor, directory, receipt) {
 	removeBundle(directory);
 }
 
-const diffFlags = ["--no-ext-diff", "--no-textconv", "--no-relative", "--ignore-submodules=none"];
+const diffFlags = [
+	"--no-ext-diff",
+	"--no-textconv",
+	"--no-relative",
+	"--ignore-submodules=none",
+	"--src-prefix=a/",
+	"--dst-prefix=b/",
+	// An empty order file overrides any configured `diff.orderFile` without Git rejecting an empty value.
+	"-O/dev/null",
+];
+const patchContext = ["--unified=3", "--inter-hunk-context=0"];
 
 function contextDiff(repo, base, head, lines, path) {
 	return git(
@@ -134,6 +160,7 @@ function contextDiff(repo, base, head, lines, path) {
 		"--binary",
 		"--find-renames",
 		`-U${lines}`,
+		"--inter-hunk-context=0",
 		base,
 		head,
 		"--",
@@ -148,7 +175,7 @@ function snapshotObject(repo, head, path, error) {
 	return { mode: match[1], blob: match[2], bytes: git(repo, "cat-file", "blob", match[2]) };
 }
 
-function rangeArtifacts(repo, reviewBase, mergeBase, head) {
+function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 	return [
 		[
 			"diff",
@@ -161,6 +188,7 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head) {
 				"--full-index",
 				"--binary",
 				"--find-renames",
+				...(version === 4 ? patchContext : []),
 				mergeBase,
 				head,
 				"--",
@@ -209,8 +237,13 @@ function inventoryArtifact(repo, mergeBase, head) {
 		};
 		const before = object(mergeBase);
 		const after = object(head);
+		for (const entry of [before, after]) {
+			if (entry && git(repo, "cat-file", "blob", entry.blob).includes(0)) {
+				fail(`binary change requires explicit evidence: ${path}`);
+			}
+		}
 		const patch = text(
-			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", "--unified=3", mergeBase, head, "--", path),
+			git(repo, "diff", ...diffFlags, "--no-color", "--no-renames", ...patchContext, mergeBase, head, "--", path),
 		);
 		return { path, before, after, hunks: (patch.match(/^@@ /gm) ?? []).length };
 	});
@@ -238,7 +271,7 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 			pr ? "original PR base is not an ancestor of reviewed HEAD" : "review base is not an ancestor of reviewed HEAD",
 		);
 	}
-	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head);
+	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head, options.version);
 	const diff = artifacts[0][2];
 	if (!diff.length) fail("empty diff");
 	if (/^GIT binary patch$|^Binary files .* differ$/m.test(text(diff))) {
@@ -623,6 +656,7 @@ function verify(directory, expected, version = formatVersion) {
 		manifest.reviewBase,
 		manifest.mergeBase,
 		manifest.head,
+		version,
 	)) {
 		const matches = entries.filter((entry) => entry.kind === kind);
 		if (
@@ -891,7 +925,7 @@ function main(argv) {
 	if (args[0] === "--version") {
 		args.shift();
 		version = Number(args.shift());
-		if (version !== 4) fail("unsupported evidence version");
+		if (version !== 3 && version !== 4) fail("unsupported evidence version");
 	}
 	while (command === "prepare" && ["--context-lines", "--snapshot", "--max-pages"].includes(args[0])) {
 		const option = args.shift();
@@ -930,14 +964,14 @@ function main(argv) {
 			templateMode = args.shift() ?? "";
 		}
 		if (args.length !== 4) {
-			fail("usage: evidence.mjs reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
+			fail("usage: evidence.mjs reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
 		}
 		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode, version)));
 	} else if (command === "cleanup" && args.length === 3) {
 		cleanup(args[0], args[1], args[2]);
 	} else {
 		fail(
-			"usage: evidence.mjs prepare [--version 4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
+			"usage: evidence.mjs prepare [--version 3|4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 3|4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
 		);
 	}
 }
@@ -957,6 +991,7 @@ export {
 	completeRead,
 	dispatch,
 	extractText,
+	inventoryArtifact,
 	main,
 	nativeTasks,
 	nextPageEnd,
