@@ -231,6 +231,50 @@ describe("streamToOutputFile", () => {
 		}
 	});
 
+	it("stays undecided through a run-start compaction and records the run's messages", () => {
+		// pi compacts before it records the resumed run's messages, so compaction_start can arrive first.
+		const prior = [
+			{ role: "user", content: "go" },
+			{ role: "assistant", content: "earlier" },
+		];
+		const session = makeFakeSession(prior);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work", prior.length);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([{ role: "user", content: "summary" }]);
+		session.fire({ type: "compaction_end", result: {} });
+		const resumed = { role: "user", content: "resume" };
+		const retried = { role: "assistant", content: "retried" };
+		session.fire({ type: "message_recorded", entry: { type: "message", message: resumed } });
+		session.fire({ type: "message_recorded", entry: { type: "message", message: retried } });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"resume",
+			"retried",
+		]);
+	});
+
+	it("re-anchors the legacy cursor after a run-start compaction when no record event arrives", async () => {
+		const prior = [
+			{ role: "user", content: "go" },
+			{ role: "assistant", content: "earlier" },
+		];
+		const session = makeFakeSession(prior);
+		const cleanup = streamToOutputFile(session as never, outPath, "agent-1", "/work", prior.length);
+		session.fire({ type: "compaction_start" });
+		session.replaceAll([{ role: "user", content: "summary" }]);
+		session.fire({ type: "compaction_end", result: {} });
+		await microtask();
+		session.push({ role: "assistant", content: "after" });
+		session.fire({ type: "turn_end" });
+		cleanup();
+		expect(readEntries().map((entry) => (entry.message as { content: string }).content)).toEqual([
+			"do the thing",
+			"after",
+		]);
+	});
+
 	it("never re-emits messages already flushed on a previous turn_end", () => {
 		const session = makeFakeSession([{ role: "user", content: "go" }]);
 		streamToOutputFile(session as never, outPath, "agent-1", "/work");

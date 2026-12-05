@@ -554,20 +554,24 @@ export function streamToOutputFile(
 		}
 	};
 
-	const flush = () => {
+	/** Write the unflushed tail of the legacy projection; true when any message was appended. */
+	const flush = (): boolean => {
 		const messages = session.messages;
 		if (writtenCount === undefined) {
 			const prompt = messages.findIndex((m) => m.role === "user");
-			if (prompt === -1) return;
+			if (prompt === -1) return false;
 			writtenCount = prompt + 1;
 		}
+		let wrote = false;
 		while (writtenCount < messages.length) {
 			const msg = messages[writtenCount++]!;
 			// Pi's prompt and tool-loadout records; a Claude Code transcript has no
 			// such entry.
 			if (msg.role === "system") continue;
 			append(msg, msg.role === "assistant" ? "assistant" : msg.role === "user" ? "user" : "toolResult");
+			wrote = true;
 		}
+		return wrote;
 	};
 
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
@@ -583,10 +587,8 @@ export function streamToOutputFile(
 			append(msg, msg.role);
 			return;
 		}
-		if ((event.type === "turn_end" || event.type === "compaction_start") && mode === "unknown") {
-			selectLegacy();
-		}
-		if (mode !== "legacy") return;
+		if (event.type === "turn_end" && mode === "unknown") selectLegacy();
+		if (mode === "recorded") return;
 		if (event.type === "turn_end") flush();
 		// Compaction replaces session.messages with a shorter, summarized array,
 		// leaving writtenCount past the new end — without re-anchoring, the flush
@@ -598,7 +600,10 @@ export function streamToOutputFile(
 		// anchoring synchronously would sit one past the trimmed array and skip
 		// the first post-compaction message. Aborted/failed compactions leave
 		// session.messages untouched, so only successful ones re-anchor.
-		if (event.type === "compaction_start") flush();
+		// Pi can also compact at run start, before it records the run's messages: with nothing
+		// unflushed there is no evidence of a stock Pi yet, so stay undecided and let a later
+		// message_recorded select the recorded writer. The cursor still re-anchors below.
+		if (event.type === "compaction_start" && flush()) selectLegacy();
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			queueMicrotask(() => {
 				writtenCount = session.messages.length;
