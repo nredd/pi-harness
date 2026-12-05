@@ -1585,6 +1585,24 @@ def test_submodule_checkout_must_be_its_own_repository(wt: Worktrees) -> None:
     keep(wt, "not its own repository")
 
 
+def test_submodule_store_that_is_a_linked_worktree_keeps(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    store = store_of(sub)
+    common = store.parent / "common"
+    store.rename(common)
+    # The common directory holds the objects but no `HEAD`; the checkout's own gitdir
+    # below it names it through `commondir`, so every per-store check misses the objects.
+    (common / "HEAD").rename(common / "HEAD.orig")
+    linked = common / "worktrees/sub"
+    linked.mkdir(parents=True)
+    (linked / "HEAD").write_text((common / "HEAD.orig").read_text())
+    (linked / "commondir").write_text("../..\n")
+    (linked / "gitdir").write_text(f"{sub / '.git'}\n")
+    (sub / ".git").write_text(f"gitdir: {linked}\n")
+    quiet(wt)
+    keep(wt, "not its own repository")
+
+
 def test_submodule_with_embedded_gitdir_keeps(wt: Worktrees) -> None:
     sub = add_submodule(wt)
     git(wt.path, "submodule", "deinit", "-f", "sub")

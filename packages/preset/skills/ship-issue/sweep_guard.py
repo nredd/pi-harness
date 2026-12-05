@@ -783,15 +783,19 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     store = pointer(sub / ".git", b"gitdir: ", "gitdir file")
     if not inside(store, admin / "modules"):
         raise KeepError(f"submodule gitdir is outside the candidate: {str(sub)!r}")
-    # Without a repository of its own, Git would resolve `sub` to the superproject.
-    reported = git(sub, "rev-parse", "--show-toplevel", "--absolute-git-dir").split(
-        b"\n"
-    )
-    paths = [Path(os.fsdecode(line)).resolve() for line in reported[:2]]
-    if len(reported) != 3 or paths != [
-        sub.resolve(),
-        store,
-    ]:
+    # Without a repository of its own, Git would resolve `sub` to the superproject. A
+    # store that is a linked worktree of another gitdir keeps its objects, alternates
+    # and refs in the common directory, which every check below would miss.
+    reported = git(
+        sub,
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--absolute-git-dir",
+        "--git-common-dir",
+    ).split(b"\n")
+    paths = [Path(os.fsdecode(line)).resolve() for line in reported[:3]]
+    if len(reported) != 4 or paths != [sub.resolve(), store, store]:
         raise KeepError(f"submodule checkout is not its own repository: {str(sub)!r}")
     if present(store / "modules") or gitlinks(sub):
         raise KeepError(f"nested submodule: {str(sub)!r}")
