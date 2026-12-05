@@ -2150,7 +2150,8 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("never abort"));
 	assert.ok(ship.includes("`git_commit` and named paths"));
 	assert.ok(ship.includes("run `git rebase --continue` (`git_commit` cannot finish a rebase)"));
-	assert.ok(ship.indexOf("disable any armed auto-merge BEFORE any commit or push") < ship.indexOf("Merge path:"));
+	const disarm = ship.indexOf("disable any armed auto-merge BEFORE any commit or push");
+	assert.ok(disarm >= 0 && disarm < ship.indexOf("Merge path:"));
 	assert.ok(ship.includes("default for a routine change is a title-only PR"));
 });
 
