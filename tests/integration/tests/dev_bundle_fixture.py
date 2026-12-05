@@ -46,6 +46,29 @@ INSTALLER_PLAN_SKIPS = [
 
 VERSION = "1.3.0"
 MODEL_PACKAGE = "@earendil-works/pi-ai"
+# Synthetic core CLI. Without `--mode` it reports its version (the bundle self-check). With the host
+# smoke's argv it checks the wiring (faux extension, model, script), runs the scripted `bash`
+# command with the shell like the real tool, and prints the `--mode json` tool events.
+CORE_CLI = """#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (!args.includes("--mode")) {
+  console.log("__VERSION__");
+} else {
+  const fs = require("fs");
+  const { execFileSync } = require("child_process");
+  const at = (flag) => args[args.indexOf(flag) + 1];
+  if (!at("-e").endsWith("faux.ts") || at("--model") !== "faux/main" || at("--mode") !== "json") {
+    process.exit(2);
+  }
+  const script = JSON.parse(fs.readFileSync(process.env.HARNESS_SCRIPT, "utf8"));
+  const call = script.providers.faux.steps[0].tools[0];
+  const text = execFileSync("/bin/sh", ["-c", call.args.command], { encoding: "utf8" });
+  const base = { toolCallId: "1", toolName: call.name };
+  console.log(JSON.stringify({ type: "tool_execution_start", ...base, args: call.args }));
+  const result = { content: [{ type: "text", text }] };
+  console.log(JSON.stringify({ type: "tool_execution_end", ...base, result }));
+}
+"""
 PACKAGES = (
     ("coding-agent", "pi-coding-agent"),
     ("tui", "pi-tui"),
@@ -135,7 +158,7 @@ def write_core(core: Path, env: dict[str, str]) -> None:
             manifest["bin"] = {"pi": "dist/bundle/cli.js"}
             cli = package_dir / "dist/bundle/cli.js"
             cli.parent.mkdir(parents=True)
-            cli.write_text(f"#!/usr/bin/env node\nconsole.log('{VERSION}');\n")
+            cli.write_text(CORE_CLI.replace("__VERSION__", VERSION))
         write_package_json(package_dir / "package.json", manifest)
     run(core, env, "git", "add", ".")
     run(core, env, "git", "commit", "-qm", "Fixture core")
@@ -159,6 +182,9 @@ def write_owned_package(checkout: Path) -> None:
         bridge = package_dir / "prebuilt/macos" / arch / "bridge"
         bridge.parent.mkdir(parents=True)
         bridge.write_text("fixture\n")
+    faux = checkout / "tests/integration/providers/faux.ts"
+    faux.parent.mkdir(parents=True)
+    faux.write_text("export default () => {};\n")
 
 
 def write_release_stack(checkout: Path) -> None:
