@@ -1,5 +1,5 @@
 import { execSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -30,6 +30,7 @@ interface Fake {
 	stderr?: string;
 	exit?: number;
 	hang?: boolean;
+	readonlyTree?: boolean;
 }
 
 /** A package in a scratch dir with a `.git` boundary; `vitest` is the real package or the fake. */
@@ -357,6 +358,20 @@ describe("js_test result states", () => {
 			["(file)", "SyntaxError: nope"],
 			["(file)", ""],
 		]);
+	});
+
+	it("still returns the result when the sandbox cannot be removed", async () => {
+		const p = project("fake", { report: EMPTY, readonlyTree: true });
+		const r = await host().call("js_test", {}, p.dir);
+		const { HOME } = p.logged().env;
+		const sandbox = dirname(HOME);
+		try {
+			expect(json(r).state).toBe("no-tests");
+			expect(existsSync(sandbox)).toBe(true);
+		} finally {
+			chmodSync(join(sandbox, "tmp", "ro"), 0o700);
+			rmSync(sandbox, { recursive: true, force: true });
+		}
 	});
 
 	it("caps failures and output, spilling the full text", async () => {

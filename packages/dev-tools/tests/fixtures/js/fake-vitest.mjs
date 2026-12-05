@@ -1,9 +1,9 @@
 /**
  * Stand-in for `node_modules/vitest/vitest.mjs`. Reads `./fake-mode.json` from its cwd:
- * `{log, report?, stdout?, stderr?, exit?, hang?}`. Records argv, cwd, the isolation env and whether
+ * `{log, report?, stdout?, stderr?, exit?, hang?, readonlyTree?}`. Records argv, cwd, the isolation env and whether
  * HOME/TMPDIR exist to `log`, writes `report` (object, or raw string) to `--outputFile`, then exits.
  */
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 
 const mode = JSON.parse(readFileSync("fake-mode.json", "utf8"));
 const argv = process.argv.slice(2);
@@ -18,6 +18,11 @@ writeFileSync(
 		existed: { home: existsSync(HOME ?? ""), tmp: existsSync(TMPDIR ?? "") },
 	}),
 );
+if (mode.readonlyTree) {
+	mkdirSync(`${TMPDIR}/ro`);
+	writeFileSync(`${TMPDIR}/ro/f`, "");
+	chmodSync(`${TMPDIR}/ro`, 0o500);
+}
 if (mode.report !== undefined) {
 	const out = argv.find((a) => a.startsWith("--outputFile=")).slice("--outputFile=".length);
 	writeFileSync(out, typeof mode.report === "string" ? mode.report : JSON.stringify(mode.report));

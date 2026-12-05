@@ -111,7 +111,7 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				Type.Array(Type.String(), { description: "Test file filters, relative to the package root." }),
 			),
 			name: Type.Optional(Type.String({ description: "`--testNamePattern=` regular expression." })),
-			bail: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many failed files. Default 5." })),
+			bail: Type.Optional(Type.Integer({ minimum: 1, description: "Stop after this many failed tests. Default 5." })),
 			timeout_s: Type.Optional(Type.Integer({ minimum: 1, maximum: 3600, description: "Seconds. Default 600." })),
 		}),
 		outputSchema: orFailure(
@@ -184,7 +184,12 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					isError: state === "failed" || state === "error",
 				});
 			} finally {
-				rmSync(sandbox, { recursive: true, force: true });
+				// A test can leave a read-only tree behind; that must not replace the finished result.
+				try {
+					rmSync(sandbox, { recursive: true, force: true });
+				} catch {
+					// Left under the OS temp dir for the OS to reap.
+				}
 			}
 		},
 	});
