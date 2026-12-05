@@ -66,6 +66,7 @@ describe("mon responsive dashboard", () => {
 			"exceed 100%",
 			"unavailable",
 			"total-free",
+			"A+W+C~",
 			"compressed pages",
 			"footprint, not RSS",
 			"pi runs as node",
