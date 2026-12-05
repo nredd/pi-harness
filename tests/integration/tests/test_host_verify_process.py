@@ -94,9 +94,11 @@ def test_host_verify_process(tmp_path: Path) -> None:
     lines = done.stdout.splitlines()
     assert done.returncode == 0, done.stderr
     assert all(is_receipt_line(line) for line in lines), lines
-    assert [line for line in lines if line.startswith(("PASS", "FAIL"))] == [
-        f"PASS: {stage}" for stage in Stage
+    # No live install under the canary HOME: the doctor is skipped by name, and the run still passes.
+    assert [line for line in lines if line.startswith(("PASS", "FAIL", "SKIP"))] == [
+        f"{'SKIP' if stage is Stage.DOCTOR else 'PASS'}: {stage}" for stage in Stage
     ]
+    assert not any(line.startswith("check:") for line in lines)
     assert lines[-2:] == ["PASS: cleanup", "result: PASS"]
     assert "wsl: no" in lines
     head = run(checkout, base, "git", "rev-parse", "HEAD").strip()
@@ -108,6 +110,75 @@ def test_host_verify_process(tmp_path: Path) -> None:
         assert canary not in done.stderr
     assert not any(marker.exists() for marker in markers.values())
     assert not list((tmp_path / "canary-home-4f9a/.cache/pi-verify-host").glob("*"))
+
+
+def snapshot(root: Path) -> dict[str, tuple[bytes | None, int]]:
+    """Capture every path under a tree with its content and mtime, to prove nothing was written.
+
+    Parameters:
+        root (Path): directory to capture.
+
+    Returns:
+        dict[str, tuple[bytes | None, int]]: relative path -> (bytes or `None` for a directory, mtime ns).
+    """
+    return {
+        str(path.relative_to(root)): (path.read_bytes() if path.is_file() else None, path.stat().st_mtime_ns)
+        for path in sorted(root.rglob("*"))
+    }
+
+
+def test_doctor_reads_the_live_install_read_only(tmp_path: Path) -> None:
+    """Run the whole command against a synthetic live install: checks print by name, nothing is written.
+
+    Parameters:
+        tmp_path (Path): test-owned directory for the checkout, registry package and live agent dir.
+    """
+    checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
+    agent = tmp_path / "home/.pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "settings.json").write_text('{"packages": ["npm:canary-package-7c1e@1.0.0"]}\n')
+    (agent / "auth.json").write_text('{"canary-credential-3b8d": "x"}\n')
+    before = snapshot(agent)
+    with model_registry(tmp_path, base) as registry:
+        done = command(checkout, "--registry", registry, env=base)
+    lines = done.stdout.splitlines()
+    assert done.returncode == 0, done.stderr
+    assert all(is_receipt_line(line) for line in lines), lines
+    assert "PASS: doctor" in lines
+    assert "SKIP: doctor" not in lines
+    checks = [line for line in lines if line.startswith("check: ")]
+    assert checks
+    assert lines.index("PASS: tool-smoke") < lines.index(checks[0]) < lines.index("PASS: doctor")
+    assert snapshot(agent) == before
+    for canary in ("canary-package", "canary-credential", str(tmp_path)):
+        assert canary not in done.stdout
+        assert canary not in done.stderr
+
+
+def test_a_failing_doctor_fails_the_run_by_name(tmp_path: Path) -> None:
+    """Fail at the doctor when the live settings are unreadable, still printing a closed receipt.
+
+    Parameters:
+        tmp_path (Path): test-owned directory for the checkout, registry package and live agent dir.
+    """
+    checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
+    agent = tmp_path / "home/.pi/agent"
+    agent.mkdir(parents=True)
+    (agent / "settings.json").write_text("{not json canary-settings-5d2f")
+    with model_registry(tmp_path, base) as registry:
+        done = command(checkout, "--registry", registry, env=base)
+    lines = done.stdout.splitlines()
+    assert done.returncode == 1
+    assert all(is_receipt_line(line) for line in lines), lines
+    assert lines[-5:] == [
+        "PASS: tool-smoke",
+        "check: settings fail",
+        "FAIL: doctor",
+        "PASS: cleanup",
+        "result: FAIL",
+    ]
+    assert "PASS: plan-control" not in lines
+    assert "canary-settings" not in done.stdout + done.stderr
 
 
 def test_host_verify_reports_the_failing_stage_and_cleans_up(tmp_path: Path) -> None:

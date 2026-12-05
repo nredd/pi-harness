@@ -7,6 +7,7 @@ References:
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import signal
 import subprocess
@@ -22,9 +23,11 @@ from pi_release.host_verify import (
     Config,
     PlanExpectation,
     Runner,
+    Skipped,
     StageError,
     Verification,
     check_plan,
+    check_smoke,
     child_env,
     collect_facts,
     emit,
@@ -32,6 +35,7 @@ from pi_release.host_verify import (
     inputs_digest,
     is_receipt_line,
     main,
+    parse_doctor,
     print_inputs,
     run_child,
     verify,
@@ -40,7 +44,7 @@ from pi_release.host_verify import (
 from tests.dev_bundle_fixture import isolated_env, run
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
+    from collections.abc import Callable, Iterator
 
 SHA = "a" * 40
 CLOSING = host_verify.PLAN_CLOSING
@@ -186,6 +190,10 @@ def repo(tmp_path: Path) -> Path:
         f"inputs: {'b' * 64}",
         "PASS: installer-plan",
         "FAIL: cleanup",
+        "SKIP: doctor",
+        "PASS: tool-smoke",
+        "check: settings pass",
+        "check: owned-integrity warn",
         "result: FAIL",
     ],
 )
@@ -205,6 +213,12 @@ def test_receipt_accepts_closed_lines(line: str) -> None:
         "wsl: yes",
         "system: Windows",
         "PASS: smoke",
+        "SKIP: smoke",
+        "check: Settings pass",
+        "check: /Users/<user>/x pass",
+        "check: settings ok",
+        "check: settings",
+        "check:  pass",
         "result: PASS\n",
         "/Users/<user>",
         "home: /x",
@@ -949,6 +963,8 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
         "candidate_stage",
         "dev_bundle",
         "installer_plan",
+        "tool_smoke",
+        "doctor",
         "plan_control",
     )
     for stage in stages:
@@ -1073,7 +1089,7 @@ def test_built_requires_a_bundle(tmp_path: Path, repo: Path) -> None:
         repo (Path): disposable checkout.
     """
     state = make_run(tmp_path, repo, [])
-    for stage in (state.installer_plan, state.plan_control):
+    for stage in (state.installer_plan, state.tool_smoke, state.plan_control):
         with pytest.raises(StageError, match="no bundle"):
             stage()
 
@@ -1137,3 +1153,421 @@ def test_failures_before_the_first_stage_have_no_traceback(
     assert captured.out == "result: FAIL\n"
     assert any(message.startswith("setup: ") and "/" not in message for message in caplog.messages)
     assert str(tmp_path) not in caplog.text
+
+
+# --- tool smoke and doctor -------------------------------------------------------------------
+
+
+def tool_events(*events: dict[str, Any], noise: str = "starting") -> str:
+    """Render a `--mode json` stream with a noise line.
+
+    Parameters:
+        *events (dict[str, Any]): events, one per line.
+        noise (str): a non-JSON first line.
+
+    Returns:
+        str: the stream.
+    """
+    return "\n".join([noise, *(json.dumps(event) for event in events)]) + "\n"
+
+
+def bash_end(text: str, **extra: Any) -> dict[str, Any]:
+    """Build a settled `bash` execution event.
+
+    Parameters:
+        text (str): result text.
+        **extra (Any): fields merged over the event.
+
+    Returns:
+        dict[str, Any]: the event.
+    """
+    event = {
+        "type": "tool_execution_end",
+        "toolName": "bash",
+        "result": {"content": [{"type": "text", "text": text}]},
+    }
+    return event | extra
+
+
+def test_check_smoke_accepts_a_real_bash_result() -> None:
+    """Accept the computed output, among noise and unrelated events."""
+    stream = tool_events(
+        {"type": "tool_execution_start", "toolName": "bash"},
+        bash_end("pi-verify-host-42\n"),
+    )
+    check_smoke(stream)
+
+
+@pytest.mark.parametrize(
+    "stream",
+    [
+        "",
+        "not json\n[1]\n7\n",
+        # The command text alone (an echo of the script, no execution) must not pass.
+        tool_events(bash_end("echo pi-verify-host-$((6 * 7))")),
+        tool_events(bash_end("pi-verify-host-42", isError=True)),
+        tool_events({**bash_end("pi-verify-host-42"), "result": {"isError": True, "content": []}}),
+        tool_events(bash_end("pi-verify-host-42", toolName="read")),
+        tool_events(bash_end("pi-verify-host-42", type="tool_execution_start")),
+        tool_events(bash_end("pi-verify-host-42", result=5)),
+        tool_events(bash_end("pi-verify-host-42", result={"content": "pi-verify-host-42"})),
+        tool_events(
+            bash_end("pi-verify-host-42", result={"content": ["pi-verify-host-42", {"type": "image"}]})
+        ),
+    ],
+)
+def test_check_smoke_rejects(stream: str) -> None:
+    """Refuse streams without a successful bash result carrying the computed output.
+
+    Parameters:
+        stream (str): a core CLI event stream.
+    """
+    with pytest.raises(StageError, match="no successful bash"):
+        check_smoke(stream)
+
+
+GOOD_DOCTOR = {
+    "ok": True,
+    "checks": [
+        {"name": "settings", "status": "pass", "reason": "/Users/<user>/leak", "verified": 1},
+        {"name": "owned-integrity", "status": "warn", "reason": "r", "verified": 0},
+    ],
+}
+
+
+def test_parse_doctor_keeps_only_names_and_statuses() -> None:
+    """Drop reasons and paths: nothing but (name, status) survives."""
+    ok, checks = parse_doctor(json.dumps(GOOD_DOCTOR))
+    assert (ok, checks) == (True, [("settings", "pass"), ("owned-integrity", "warn")])
+    assert "leak" not in repr(checks)
+
+
+@pytest.mark.parametrize(
+    "report",
+    [
+        "not json",
+        "[]",
+        json.dumps({"ok": True}),
+        json.dumps({"ok": True, "checks": "x"}),
+        json.dumps({"ok": True, "checks": []}),
+        json.dumps({"ok": True, "checks": [{"name": "a", "status": "pass"}] * 65}),
+        json.dumps({"checks": GOOD_DOCTOR["checks"]}),
+        json.dumps({"ok": "yes", "checks": GOOD_DOCTOR["checks"]}),
+        json.dumps({"ok": True, "checks": ["settings"]}),
+        json.dumps({"ok": True, "checks": [{"name": "/Users/<user>/x", "status": "pass"}]}),
+        json.dumps({"ok": True, "checks": [{"name": "Settings", "status": "pass"}]}),
+        json.dumps({"ok": True, "checks": [{"name": 3, "status": "pass"}]}),
+        json.dumps({"ok": True, "checks": [{"name": "settings", "status": "great"}]}),
+        json.dumps({"ok": True, "checks": [{"name": "settings"}]}),
+        json.dumps({"ok": True, "checks": [{"name": "a" * 41, "status": "pass"}]}),
+    ],
+)
+def test_parse_doctor_rejects_everything_else(report: str) -> None:
+    """Refuse output outside the doctor's JSON shape or the name and status grammar.
+
+    Parameters:
+        report (str): doctor standard output.
+    """
+    with pytest.raises(StageError, match="malformed"):
+        parse_doctor(report)
+
+
+class Canned(Runner):
+    """A runner that records each child and returns a canned result instead of running it."""
+
+    def __init__(self, scratch: Path) -> None:
+        """Create the runner.
+
+        Parameters:
+            scratch (Path): scratch directory.
+        """
+        super().__init__(scratch, 1)
+        self.result = Completed(0, tool_events(bash_end("pi-verify-host-42")), "")
+        self.calls: list[Any] = []
+
+    def run(self, argv: Any, *, cwd: Path, env: Any) -> Completed:
+        """Record the child.
+
+        Parameters:
+            argv (Any): command line.
+            cwd (Path): working directory.
+            env (Any): child environment.
+
+        Returns:
+            Completed: the canned result.
+        """
+        self.calls.append((list(argv), cwd, dict(env), json.loads(Path(env["HARNESS_SCRIPT"]).read_text())))
+        return self.result
+
+
+def smoke_state(tmp_path: Path, repo: Path, *, faux: bool = True) -> tuple[Verification, Canned]:
+    """Create a run with a stub bundle and a recording runner.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        faux (bool): create the candidate's faux provider file.
+
+    Returns:
+        tuple[Verification, Canned]: the run and its recording runner.
+    """
+    scratch = tmp_path / "run-scratch"
+    scratch.mkdir()
+    runner = Canned(scratch)
+    state = Verification(Config(repo, host_verify.DEAD_REGISTRY, 1), scratch, runner, lambda line: None)
+    state.bundle_dir.mkdir()
+    state.bundle = cast("Any", SimpleNamespace(core_bin="core/cli.js"))
+    state.stack = cast("Any", SimpleNamespace())
+    if faux:
+        faux_file = state.candidate / host_verify.FAUX_EXTENSION
+        faux_file.parent.mkdir(parents=True)
+        faux_file.write_text("")
+    return state, runner
+
+
+def test_tool_smoke_runs_the_bundles_core_with_the_faux_provider(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the bundle's CLI with the scripted faux provider offline, in scratch, with no caller state.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        monkeypatch (pytest.MonkeyPatch): environment patcher.
+    """
+    monkeypatch.setenv("BASH_ENV", "/nonexistent")
+    monkeypatch.setenv("GITHUB_TOKEN", "canary-token")
+    state, runner = smoke_state(tmp_path, repo)
+    state.tool_smoke()
+    argv, cwd, env, script = runner.calls[0]
+    assert argv[:2] == ["node", str(state.bundle_dir / "core/cli.js")]
+    assert argv[argv.index("-e") + 1] == str(state.candidate / host_verify.FAUX_EXTENSION)
+    assert argv[argv.index("--model") + 1] == "faux/main"
+    assert {"--no-session", "--no-approve"} <= set(argv)
+    assert script == host_verify.SMOKE_SCRIPT
+    assert cwd.is_relative_to(state.scratch)
+    assert env["PI_OFFLINE"] == "1"
+    assert env["npm_config_registry"] == host_verify.DEAD_REGISTRY
+    assert Path(env["HOME"]).is_relative_to(state.scratch)
+    assert env["PATH"].startswith(str(state.bundle_dir.resolve() / "core/node_modules/.bin"))
+    assert "BASH_ENV" not in env
+    assert "canary-token" not in "".join(env.values())
+
+
+def test_tool_smoke_failures(tmp_path: Path, repo: Path) -> None:
+    """Fail on a missing faux provider, a failing CLI and a stream without the bash result.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+    """
+    (tmp_path / "a").mkdir()
+    state, runner = smoke_state(tmp_path / "a", repo, faux=False)
+    with pytest.raises(StageError, match="faux provider is missing"):
+        state.tool_smoke()
+    assert runner.calls == []
+    for sub, result, reason in (
+        ("b", Completed(3, "", ""), "core CLI exited 3"),
+        ("c", Completed(0, "{}\n", ""), "no successful bash"),
+    ):
+        (tmp_path / sub).mkdir()
+        state, runner = smoke_state(tmp_path / sub, repo)
+        runner.result = result
+        with pytest.raises(StageError, match=reason):
+            state.tool_smoke()
+
+
+class DoctorRun(Verification):
+    """A run whose `pi-doctor` child is canned and recorded."""
+
+    def __init__(self, cfg: Config, scratch: Path, runner: Runner, out: Callable[[str], None]) -> None:
+        """Create the run with an empty canned result.
+
+        Parameters:
+            cfg (Config): settings.
+            scratch (Path): scratch directory.
+            runner (Runner): child runner.
+            out (Callable[[str], None]): receipt sink.
+        """
+        super().__init__(cfg, scratch, runner, out)
+        self.result = Completed(0, "", "")
+        self.calls: list[Any] = []
+
+    def entry(self, module: str, release: Path, *args: str, cwd: Path, env: dict[str, str]) -> Completed:
+        """Record the doctor invocation instead of running it.
+
+        Parameters:
+            module (str): entry module.
+            release (Path): release directory.
+            *args (str): arguments.
+            cwd (Path): working directory.
+            env (dict[str, str]): child environment.
+
+        Returns:
+            Completed: the canned result.
+        """
+        self.calls.append((module, release, args, cwd, env))
+        return self.result
+
+
+def doctor_state(
+    tmp_path: Path, repo: Path, result: Completed, out: list[str], *, install: bool = True
+) -> tuple[DoctorRun, list[Any]]:
+    """Create a run whose `pi-doctor` child is canned, against a synthetic live agent directory.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        result (Completed): canned doctor result.
+        out (list[str]): receipt sink.
+        install (bool): create the live `settings.json`.
+
+    Returns:
+        tuple[DoctorRun, list[Any]]: the run and its recorded `(module, release, args, cwd, env)` calls.
+    """
+    scratch = tmp_path / "run-scratch"
+    scratch.mkdir()
+    state = DoctorRun(Config(repo, host_verify.DEAD_REGISTRY, 1), scratch, Runner(scratch, 1), out.append)
+    state.result = result
+    if install:
+        agent = Path.home() / ".pi/agent"
+        agent.mkdir(parents=True, exist_ok=True)
+        (agent / "settings.json").write_text("{}")
+    return state, state.calls
+
+
+def test_doctor_reads_the_live_agent_dir_and_prints_only_names_and_statuses(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run the candidate's doctor against the real HOME with the live selectors, and print a closed result.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        monkeypatch (pytest.MonkeyPatch): environment patcher.
+    """
+    monkeypatch.setenv("PI_CONFIG_DIR", "/live/config")
+    monkeypatch.setenv("GITHUB_TOKEN", "canary-token")
+    monkeypatch.setenv("GIT_DIR", "/nonexistent")
+    out: list[str] = []
+    state, calls = doctor_state(tmp_path, repo, Completed(0, json.dumps(GOOD_DOCTOR), ""), out)
+    state.doctor()
+    assert out == ["check: settings pass", "check: owned-integrity warn"]
+    assert all(is_receipt_line(line) for line in out)
+    module, release, args, cwd, env = calls[0]
+    assert (module, release, args) == (
+        "pi_release.doctor",
+        state.candidate / "release",
+        ("--json", "--dev-bundle"),
+    )
+    assert cwd == state.scratch
+    assert env["HOME"] == str(Path.home())
+    assert env["PI_CODING_AGENT_DIR"] == str(Path.home() / ".pi/agent")
+    assert env["PI_CONFIG_DIR"] == "/live/config"
+    assert "GIT_DIR" not in env
+    assert "canary-token" not in "".join(env.values())
+
+
+def test_doctor_honours_an_explicit_live_agent_dir(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Treat `PI_CODING_AGENT_DIR` as the live install, absolute or refused.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        monkeypatch (pytest.MonkeyPatch): environment patcher.
+    """
+    live = tmp_path / "elsewhere"
+    live.mkdir()
+    (live / "settings.json").write_text("{}")
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", str(live))
+    state, calls = doctor_state(tmp_path, repo, Completed(0, json.dumps(GOOD_DOCTOR), ""), [], install=False)
+    state.doctor()
+    assert calls[0][4]["PI_CODING_AGENT_DIR"] == str(live)
+    monkeypatch.setenv("PI_CODING_AGENT_DIR", "relative/agent")
+    with pytest.raises(StageError, match="not an absolute path"):
+        state.doctor()
+    assert len(calls) == 1
+
+
+def test_doctor_without_a_live_install_is_skipped_not_run(tmp_path: Path, repo: Path) -> None:
+    """Report the absent install as a skip and never start the doctor.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+    """
+    out: list[str] = []
+    state, calls = doctor_state(tmp_path, repo, Completed(0, "", ""), out, install=False)
+    with pytest.raises(Skipped, match="no live install"):
+        state.doctor()
+    assert (out, calls) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("result", "printed"),
+    [
+        (Completed(0, "garbage", ""), 0),
+        (Completed(1, json.dumps(GOOD_DOCTOR), ""), 2),
+        (Completed(0, json.dumps(GOOD_DOCTOR | {"ok": False}), ""), 2),
+        (Completed(0, json.dumps({"ok": True, "checks": [{"name": "settings", "status": "fail"}]}), ""), 1),
+    ],
+)
+def test_doctor_failures_print_what_is_known_then_fail(
+    tmp_path: Path, repo: Path, result: Completed, printed: int
+) -> None:
+    """Fail on malformed output, a nonzero exit, `ok: false` or a failing check.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        result (Completed): canned doctor result.
+        printed (int): how many check lines precede the failure.
+    """
+    out: list[str] = []
+    state, _ = doctor_state(tmp_path, repo, result, out)
+    with pytest.raises(StageError):
+        state.doctor()
+    assert len(out) == printed
+
+
+def test_verify_prints_skip_for_the_doctor_and_still_passes(
+    repo: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Run on past a skipped doctor; the result passes and the reason stays on stderr.
+
+    Parameters:
+        repo (Path): disposable checkout.
+        monkeypatch (pytest.MonkeyPatch): attribute patcher.
+        caplog (pytest.LogCaptureFixture): log capture.
+    """
+    for stage in (
+        "tools",
+        "host_facts",
+        "source",
+        "candidate_stage",
+        "dev_bundle",
+        "installer_plan",
+        "tool_smoke",
+        "plan_control",
+    ):
+        monkeypatch.setattr(Verification, stage, lambda self: None)
+
+    def absent(self: Verification) -> None:
+        """Find no live install.
+
+        Parameters:
+            self (Verification): the run state.
+
+        Raises:
+            Skipped: always.
+        """
+        raise Skipped("no live install")
+
+    monkeypatch.setattr(Verification, "doctor", absent)
+    out: list[str] = []
+    assert verify(Config(repo, "r", 60), out.append)
+    assert [line for line in out if line.startswith("SKIP")] == ["SKIP: doctor"]
+    assert out[-3:] == ["PASS: plan-control", "PASS: cleanup", "result: PASS"]
+    assert "doctor: no live install" in caplog.messages

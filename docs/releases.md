@@ -15,6 +15,18 @@ selection commit, all four published asset digests and release verification evid
 receipt remains historical. Source selection is not stack promotion approval.
 This npm tarball publication does not establish standalone binary #72 or live-install acceptance.
 
+Host acceptance (#1632) is required before a stack is promoted or pinned. Run `pi-verify-host` from
+the clean candidate checkout on each primary host class, macOS arm64 and ARM64 WSL2, and paste its
+stdout (never Make output or stderr) on the promotion PR or issue:
+
+- One passing receipt per host class: `result: PASS` with `PASS:` for every stage, including `PASS: tool-smoke` and `PASS: doctor`. A `SKIP: doctor` receipt (no live install found) does not satisfy this
+- The WSL receipt must show `wsl: 2` and `machine: aarch64`; the macOS receipt `system: Darwin` and `machine: arm64`
+- A receipt is stale once the promoted inputs change: compare its `inputs:` line with `pi-verify-host --inputs-only --rev <promoted commit>` (SHA-256 over the git object ids of the `forks/pi` Gitlink, `packages/`, `release/`, `package.json` and `package-lock.json`). A differing digest means rerun
+- Network: only the `dev-bundle` stage reaches the public npm registry; later stages get a dead loopback registry and `PI_OFFLINE=1`. Reads of live state: only `doctor` runs `pi-doctor --dev-bundle` read-only against the real agent directory (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), consuming only check names and statuses. Everything else runs in scratch under `~/.cache/pi-verify-host`, removed on exit
+- `tool-smoke` runs the built core CLI with the scripted faux provider and one `bash` call. No real model is involved
+- The receipt is an owner attestation. It supplements, never replaces, attested verification, and nothing in CI or the publish gate checks it
+- ARM64 WSL2 fails at `installer-plan` until [nredd/pi-harness#1654](https://github.com/nredd/pi-harness/pull/1654) (packages-only installs on Unix platforms, open when this was written) lands, so its receipt cannot pass before then
+
 Before publishing, require [full frozen-candidate verification](../README.md#frozen-release-verification).
 PR HEAD checks need not be rerun solely because main advanced. Release verification does:
 `publish.yml` now refuses missing exact-candidate full CI execution evidence before both its

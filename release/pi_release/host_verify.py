@@ -7,7 +7,11 @@ layout (a pending journal is unreachable) and is checked line by line against th
 then a corrupted tarball must be refused so the check is proven to discriminate.
 
 Stages, in order: `tools`, `host-facts`, `source`, `candidate`, `dev-bundle`, `installer-plan`,
-`plan-control`, `cleanup`. The first failure prints `FAIL: <stage>` and exits 1.
+`tool-smoke`, `doctor`, `plan-control`, `cleanup`. The first failure prints `FAIL: <stage>` and exits 1.
+`tool-smoke` runs the bundle's own core CLI with the scripted faux provider and one `bash` tool call
+(no real model). `doctor` is the one stage that reads live state: `pi-doctor` runs read-only against
+the real agent directory and only check names and statuses are consumed. With no live install it
+prints `SKIP: doctor` and the run still passes; promotion needs a receipt with `PASS: doctor`.
 
 `--inputs-only` prints just the inputs digest (SHA-256 over git object ids of a fixed path list) for
 any revision without building, so a receipt is stale exactly when its digest differs.
@@ -21,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import logging
 import os
 import platform
@@ -43,7 +48,7 @@ from pi_release.process_group import GROUP_LISTING_TIMEOUT_S, kill_owned_group
 from pi_release.runtime_lock import npm_env
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
     from types import FrameType
 
     from pi_release.stack import Stack
@@ -60,6 +65,8 @@ class Stage(StrEnum):
     CANDIDATE = "candidate"
     DEV_BUNDLE = "dev-bundle"
     INSTALLER_PLAN = "installer-plan"
+    TOOL_SMOKE = "tool-smoke"
+    DOCTOR = "doctor"
     PLAN_CONTROL = "plan-control"
     CLEANUP = "cleanup"
 
@@ -110,6 +117,9 @@ PUBLIC_REGISTRY = "https://registry.npmjs.org/"
 # Installer registry stand-in: nothing listens on the discard port, so a stray fetch fails fast.
 DEAD_REGISTRY = "http://127.0.0.1:9/"
 DEFAULT_TIMEOUT_S = 1800.0
+DOCTOR_NAME = re.compile(r"[a-z][a-z0-9-]{0,39}")
+DOCTOR_STATUSES = ("pass", "warn", "fail", "skip")
+MAX_DOCTOR_CHECKS = 64
 RECEIPT = re.compile(
     "|".join(
         f"(?:{pattern})"
@@ -121,7 +131,8 @@ RECEIPT = re.compile(
             rf"filesystem: (?:{'|'.join(Filesystem)})",
             r"commit: [0-9a-f]{40}",
             r"inputs: [0-9a-f]{64}",
-            rf"(?:PASS|FAIL): (?:{'|'.join(Stage)})",
+            rf"(?:PASS|FAIL|SKIP): (?:{'|'.join(Stage)})",
+            rf"check: {DOCTOR_NAME.pattern} (?:{'|'.join(DOCTOR_STATUSES)})",
             r"result: (?:PASS|FAIL)",
         )
     )
@@ -137,6 +148,24 @@ PLAN_SOURCE = re.compile(
     r"  (?P<source>\S+)(?: filters \{.*\})?(?P<disabled> DISABLED \(installed, never loaded\))?"
 )
 PLAN_COUNT = re.compile(r"CREATE install (?P<count>\d+) packages in stack order into '(?P<agent>.+)'")
+# Tool smoke: one scripted bash call. The command text never contains its own output, so only a
+# real shell execution can produce `SMOKE_OUTPUT`.
+FAUX_EXTENSION = Path("tests/integration/providers/faux.ts")
+SMOKE_OUTPUT = "pi-verify-host-42"
+SMOKE_SCRIPT = {
+    "providers": {
+        "faux": {
+            "models": ["main"],
+            "steps": [
+                {"tools": [{"name": "bash", "args": {"command": "echo pi-verify-host-$((6 * 7))"}}]},
+                {"text": "SMOKE-OK"},
+            ],
+        }
+    }
+}
+# Doctor reads live state: these select the live agent, config and tool-config locations, so they
+# pass through when set. Nothing else from the caller's environment does.
+LIVE_SELECTORS = ("PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "PI_DEFERRED_TOOLS_CONFIG")
 PLAN_CLOSING = "Never touched: auth.json, models.json, sessions, memory and every other file in the agent dir"
 WAIT_POLL_S = 0.02
 TERMINATING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
@@ -145,6 +174,10 @@ ENTRY_CODE = "import sys; from {module} import main; sys.exit(main())"
 
 class StageError(Exception):
     """A stage failed; the message is a fixed reason that never carries child output or paths."""
+
+
+class Skipped(Exception):
+    """A stage found nothing to check; the run continues and the stage prints `SKIP`."""
 
 
 def is_receipt_line(line: str) -> bool:
@@ -574,6 +607,88 @@ def check_plan(log: str, expected: PlanExpectation) -> None:
         raise StageError("plan is not closed")
 
 
+def result_text(result: object) -> str:
+    """Join the text parts of a tool result.
+
+    Parameters:
+        result (object): a decoded `result` value; anything but an object with a `content` list is empty.
+
+    Returns:
+        str: the concatenated text of the parts that carry text.
+    """
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list):
+        return ""
+    return "".join(str(part["text"]) for part in content if isinstance(part, dict) and "text" in part)
+
+
+def smoke_outputs(stdout: str) -> Iterator[str]:
+    """Yield the text of every successful `bash` tool result in a `--mode json` event stream.
+
+    Parameters:
+        stdout (str): the core CLI's standard output; lines that are not JSON objects are ignored.
+
+    Yields:
+        str: result text of one settled `bash` execution that reported no error.
+    """
+    for line in stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(event, dict) or event.get("type") != "tool_execution_end":
+            continue
+        result = event.get("result")
+        failed = event.get("isError") or (isinstance(result, dict) and result.get("isError"))
+        if event.get("toolName") == "bash" and not failed:
+            yield result_text(result)
+
+
+def check_smoke(stdout: str) -> None:
+    """Prove the core CLI really executed the scripted `bash` call.
+
+    Parameters:
+        stdout (str): the core CLI's standard output.
+
+    Raises:
+        StageError: no `bash` execution settled successfully with the command's computed output.
+    """
+    if not any(SMOKE_OUTPUT in text for text in smoke_outputs(stdout)):
+        raise StageError("no successful bash tool result")
+
+
+def parse_doctor(stdout: str) -> tuple[bool, list[tuple[str, str]]]:
+    """Reduce `pi-doctor --json` to check names and statuses; nothing else survives.
+
+    Parameters:
+        stdout (str): the doctor's standard output.
+
+    Returns:
+        tuple[bool, list[tuple[str, str]]]: the doctor's own `ok` and each check's (name, status).
+
+    Raises:
+        StageError: the output is not the expected shape, or a name or status is outside its grammar.
+    """
+    try:
+        report = json.loads(stdout)
+    except json.JSONDecodeError:
+        raise StageError("doctor output is malformed") from None
+    checks = report.get("checks") if isinstance(report, dict) else None
+    if (
+        not isinstance(checks, list)
+        or not 0 < len(checks) <= MAX_DOCTOR_CHECKS
+        or not isinstance(report.get("ok"), bool)
+    ):
+        raise StageError("doctor output is malformed")
+    reduced: list[tuple[str, str]] = []
+    for check in checks:
+        name, status = (check.get("name"), check.get("status")) if isinstance(check, dict) else (None, None)
+        if not (isinstance(name, str) and DOCTOR_NAME.fullmatch(name) and status in DOCTOR_STATUSES):
+            raise StageError("doctor output is malformed")
+        reduced.append((name, status))
+    return report["ok"], reduced
+
+
 def same_device(first: Path, second: Path) -> bool:
     """Compare the devices two paths live on.
 
@@ -845,6 +960,85 @@ class Verification:
         agent = self.scratch / f"layout-{self.layouts}/.pi/agent"
         check_plan(result.stderr, PlanExpectation.from_bundle(bundle, stack, agent))
 
+    def tool_smoke(self) -> None:
+        """Run the bundle's core CLI with the faux provider and one scripted `bash` call.
+
+        No real model is involved, and the run gets a scratch HOME and agent directory, the dead
+        registry and `PI_OFFLINE=1`.
+
+        Raises:
+            StageError: the faux provider is missing, the CLI failed, or no bash result came back.
+        """
+        bundle, _ = self.built()
+        faux = self.candidate / FAUX_EXTENSION
+        if not faux.is_file():
+            raise StageError("faux provider is missing from the candidate")
+        work = self.scratch / "smoke-work"
+        work.mkdir()
+        script = self.scratch / "smoke-script.json"
+        script.write_text(json.dumps(SMOKE_SCRIPT))
+        env = self.env(
+            offline=True,
+            home=self.scratch / "smoke-home",
+            path_prefix=[self.bundle_dir.resolve() / "core/node_modules/.bin"],
+        ) | {
+            "HARNESS_SCRIPT": str(script),
+            "PI_SKIP_VERSION_CHECK": "1",
+            "PI_TELEMETRY": "0",
+            "NO_UPDATE_NOTIFIER": "1",
+        }
+        argv = [
+            "node",
+            str(self.bundle_dir / bundle.core_bin),
+            "--no-session",
+            "--no-approve",
+            "-e",
+            str(faux),
+            "--model",
+            "faux/main",
+            "--mode",
+            "json",
+            "-p",
+            "smoke",
+        ]
+        result = self.runner.run(argv, cwd=work, env=env)
+        if result.returncode != 0:
+            raise StageError(f"core CLI exited {result.returncode}")
+        check_smoke(result.stdout)
+
+    def doctor(self) -> None:
+        """Run the candidate's `pi-doctor` read-only against the live agent directory.
+
+        The only stage that reads live state. Only check names and statuses are consumed and printed;
+        the doctor's text, reasons and paths never leave the child.
+
+        Raises:
+            Skipped: the live agent directory has no `settings.json` (no live install).
+            StageError: the live agent directory is not absolute, the output is malformed, or a check failed.
+        """
+        home = Path.home()
+        env = self.env(offline=True, home=home) | {
+            name: os.environ[name] for name in LIVE_SELECTORS if name in os.environ
+        }
+        agent = Path(env["PI_CODING_AGENT_DIR"])
+        if not agent.is_absolute():
+            raise StageError("live agent directory is not an absolute path")
+        if not (agent / "settings.json").exists():
+            raise Skipped("no live install")
+        result = self.entry(
+            "pi_release.doctor",
+            self.candidate / "release",
+            "--json",
+            "--dev-bundle",
+            cwd=self.scratch,
+            env=env,
+        )
+        ok, checks = parse_doctor(result.stdout)
+        for name, status in checks:
+            self.out(f"check: {name} {status}")
+        if result.returncode != 0 or not ok or any(status == "fail" for _, status in checks):
+            raise StageError("doctor reported a failing check")
+
     def plan_control(self) -> None:
         """Corrupt one tarball byte and require the installer's verification exit.
 
@@ -911,24 +1105,31 @@ def verify(cfg: Config, out: Callable[[str], None] = emit) -> bool:
         Stage.CANDIDATE: run.candidate_stage,
         Stage.DEV_BUNDLE: run.dev_bundle,
         Stage.INSTALLER_PLAN: run.installer_plan,
+        Stage.TOOL_SMOKE: run.tool_smoke,
+        Stage.DOCTOR: run.doctor,
         Stage.PLAN_CONTROL: run.plan_control,
     }
     ok = True
     try:
         for name, stage in stages.items():
+            verdict = "PASS"
             try:
                 stage()
+            except Skipped as skip:
+                LOGGER.warning(f"{name}: {skip}")
+                verdict = "SKIP"
             except StageError as error:
                 LOGGER.error(f"{name}: {error}")
-                ok = False
+                verdict = "FAIL"
             except (KeyboardInterrupt, SystemExit):
                 LOGGER.error(f"{name}: interrupted")
-                ok = False
+                verdict = "FAIL"
             except Exception as error:  # any stage failure is a FAIL line, named by class only
                 LOGGER.error(f"{name}: {type(error).__name__}")
+                verdict = "FAIL"
+            out(f"{verdict}: {name}")
+            if verdict == "FAIL":
                 ok = False
-            out(f"{'PASS' if ok else 'FAIL'}: {name}")
-            if not ok:
                 break
     finally:
         cleaned = remove_scratch(scratch)
