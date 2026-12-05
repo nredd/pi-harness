@@ -191,7 +191,7 @@ A real conflict (not merely an advanced base) with the target, or with a depende
 - Resolve it, never abort. Merge or rebase, read both sides of every hunk, keep the intent of each, and rerun `git diff --check` plus a search for leftover markers. Never take `-X ours`/`-X theirs` wholesale, drop the other side's work, or abandon the operation to dodge a hard hunk
 - The resolution changes the PR HEAD: disable any armed auto-merge BEFORE any commit or push, and verify it is off
 - Run the repo gate from step 5 in its own order (format, lint, type check, tests) on the resolved tree before committing or pushing
-- Merge path: commit the resolved paths with `git_commit` and named paths, never `-A`. Rebase path: stage the resolved paths, run `git rebase --continue` (`git_commit` cannot finish a rebase), then `git push --force-with-lease` to your own issue branch only
+- Merge path: commit with `git_commit` and named paths, naming EVERY path `git diff --cached --name-only HEAD` lists (the resolved paths plus everything the merge brought in; a partial list is rejected), never `-A`. Rebase path: stage the resolved paths, run `git rebase --continue` (`git_commit` cannot finish a rebase), then `git push --force-with-lease` to your own issue branch only
 - Then follow step 7 for a whole-change re-review of the final HEAD (merge conflicts require it per `/skill:shipping-contract`)
 
 ## Guardrails
