@@ -498,17 +498,49 @@ describe("required tools under a Plan policy (#1535)", () => {
 		]);
 	});
 
-	it("passes shell tools, judged per command, and tools the run's Plan hook exempts", () => {
+	it("passes tools the run's Plan hook exempts and shell tools whose benign probe the policy admits", () => {
 		const session = planSession();
 		registerSessionPlanScope(session as unknown as AgentSession, { cwd: "/repo", exempt: new Set(["Agent"]) });
+		// Per-command shell checks refuse the empty call but admit a reviewed read-only command.
+		const perCommand: PlanToolPolicy = ({ toolName, input }) =>
+			toolName === "read" || (["bash", "powershell", "ssh_exec"].includes(toolName) && (input as any)?.command)
+				? undefined
+				: `Plan blocks ${toolName}`;
 		expect(
 			validateSessionRequiredTools({
 				type: "worker",
 				session,
 				requiredTools: ["bash", "powershell", "ssh_exec", "Agent"],
-				planPolicy: policy,
+				planPolicy: perCommand,
 			}),
 		).toBeUndefined();
+	});
+
+	it("refuses shell tools a tool-level Plan block refuses even for a benign command, but leaves ssh_exec to per-call gating", () => {
+		seen.length = 0;
+		const session = planSession();
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["bash", "powershell", "ssh_exec"],
+				planPolicy: policy,
+			}),
+		).toBe(formatPlanBlockedRequiredToolsError("worker", ["bash", "powershell"]));
+		expect(seen.map(({ toolName, input }) => ({ toolName, input }))).toEqual([
+			{ toolName: "bash", input: { command: "pwd" } },
+			{ toolName: "powershell", input: { command: "Get-Location" } },
+		]);
+	});
+
+	it("refuses a hidden required tool, which no route can reach", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__s__t", exposure: "hidden" }] as any),
+			getActiveToolNames: vi.fn(() => ["codemode"]),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__s__t"] })).toBe(
+			'Refused to start agent "worker": missing required tool "mcp__s__t".',
+		);
 	});
 
 	it("checks every tool when no Plan scope was registered, and lists each blocked one on resume", () => {

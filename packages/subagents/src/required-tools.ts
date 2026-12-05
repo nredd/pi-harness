@@ -13,7 +13,7 @@ import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES } from "./agent-types.ts";
 import { withMemoryTools } from "./memory-tools.ts";
-import { PLAN_INPUT_GATED_TOOL_NAMES, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
+import { PLAN_SHELL_PROBE_INPUTS, type PlanToolPolicy, planGateReason } from "./plan-mode-children.ts";
 import { assertValidRequiredTools } from "./required-tools-input.ts";
 import { STRUCTURED_OUTPUT_TOOL_NAME } from "./structured-output.ts";
 import type { AgentConfig } from "./types.ts";
@@ -200,6 +200,16 @@ export function validateStaticChildTools(input: {
 	return missing.length > 0 ? formatMissingRequiredToolsError(input.type, missing) : undefined;
 }
 
+/** What a required-tools check needs from a bound session and the run it belongs to. */
+interface SessionRequiredToolsInput {
+	type: string;
+	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
+	requiredTools?: readonly string[];
+	verb?: RefusalVerb;
+	/** The Plan policy this run will be under; unset when it is not planning. */
+	planPolicy?: PlanToolPolicy;
+}
+
 /**
  * Verify every required tool against a bound session (post-bind spawn or live resume).
  *
@@ -207,30 +217,26 @@ export function validateStaticChildTools(input: {
  * session's live extension scope (when installed), and not blocked in subagents. A
  * `deferred` or `codemode`-exposed tool must also be active, or have an active
  * `codemode`/`tool_search` bridge in scope. With a `planPolicy` (the run's Plan gate), a
- * tool the policy refuses on an empty call is refused too; shell tools are judged per
- * command, so they pass here and stay gated on every call.
+ * tool the policy refuses is refused too; shell tools are probed with a benign reviewed command
+ * (`ssh_exec`, which needs a configured host, is left to per-call gating).
  * For a spawn this runs after `bindExtensions` and before the first prompt, so an extension
  * tool must be registered by the end of `session_start`; one that registers later (e.g. in
  * `before_agent_start`) is refused.
  */
-export function validateSessionRequiredTools(input: {
-	type: string;
-	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
-	requiredTools?: readonly string[];
-	verb?: RefusalVerb;
-	/** The Plan policy this run will be under; unset when it is not planning. */
-	planPolicy?: PlanToolPolicy;
-}): string | undefined {
+export function validateSessionRequiredTools(input: SessionRequiredToolsInput): string | undefined {
 	const required = normalizeRequiredTools(input.requiredTools);
 	if (!required) return undefined;
 
-	const tools = typeof input.session.getAllTools === "function" ? input.session.getAllTools() : [];
+	const hasToolList = typeof input.session.getAllTools === "function";
+	const tools = hasToolList ? input.session.getAllTools() : [];
 	const active = new Set(input.session.getActiveToolNames?.() ?? []);
-	const registered = new Set(typeof input.session.getAllTools === "function" ? tools.map((t) => t.name) : active);
+	const registered = new Set(hasToolList ? tools.map((t) => t.name) : active);
 	const scopeFn = sessionScopeCheckers.get(input.session as AgentSession);
 	const scope = scopeFn ? scopeFn() : undefined;
 	const inScope = (name: string) => scope === undefined || scope.has(name);
 	const bridgeAvailable = ["codemode", "tool_search"].some((name) => active.has(name) && inScope(name));
+	// `hidden` is registered but unreachable: activating it has no effect, and no bridge reaches it.
+	const hidden = new Set(tools.filter((tool) => tool.exposure === "hidden").map((tool) => tool.name));
 	const deferred = new Set(
 		tools.filter((tool) => tool.exposure === "deferred" || tool.exposure === "codemode").map((tool) => tool.name),
 	);
@@ -239,6 +245,7 @@ export function validateSessionRequiredTools(input: {
 		(name) =>
 			BLOCKED_WORKFLOW_TOOL_NAMES.has(name) ||
 			!registered.has(name) ||
+			hidden.has(name) ||
 			!inScope(name) ||
 			(deferred.has(name) && !active.has(name) && !bridgeAvailable),
 	);
@@ -261,12 +268,7 @@ export function validateSessionRequiredTools(input: {
 
 /** Required tools the run's Plan gate refuses whatever the input, as a refusal message. */
 function planBlockedRefusal(
-	input: {
-		type: string;
-		session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
-		verb?: RefusalVerb;
-		planPolicy?: PlanToolPolicy;
-	},
+	input: SessionRequiredToolsInput,
 	required: readonly string[],
 	tools: ReturnType<AgentSession["getAllTools"]>,
 ): string | undefined {
@@ -274,23 +276,20 @@ function planBlockedRefusal(
 	const scope = sessionPlanScopes.get(input.session as AgentSession);
 	const gate = { policy: input.planPolicy };
 	const exempt = scope?.exempt ?? new Set<string>();
-	const blocked = required.filter(
-		(toolName) =>
-			!PLAN_INPUT_GATED_TOOL_NAMES.has(toolName) &&
-			planGateReason(gate, { toolName, input: {}, cwd: scope?.cwd ?? "" }, () => tools, exempt) !== undefined,
-	);
+	const blocked = required.filter((toolName) => {
+		const probe = PLAN_SHELL_PROBE_INPUTS.has(toolName) ? PLAN_SHELL_PROBE_INPUTS.get(toolName) : {};
+		return (
+			probe !== undefined &&
+			planGateReason(gate, { toolName, input: probe, cwd: scope?.cwd ?? "" }, () => tools, exempt) !== undefined
+		);
+	});
 	return blocked.length > 0 ? formatPlanBlockedRequiredToolsError(input.type, blocked, input.verb) : undefined;
 }
 
 /** Validate a live resume before touching record state or prompting the session. */
-export function validateResumeTools(input: {
-	type: string;
-	agentConfig: AgentConfig | undefined;
-	session: Pick<AgentSession, "getAllTools" | "getActiveToolNames">;
-	requiredTools?: readonly string[];
-	/** The Plan policy the resumed run will be under; unset when it is not planning. */
-	planPolicy?: PlanToolPolicy;
-}): string | undefined {
+export function validateResumeTools(
+	input: Omit<SessionRequiredToolsInput, "verb"> & { agentConfig: AgentConfig | undefined },
+): string | undefined {
 	const unknown = findUnknownBuiltinTools(input.agentConfig);
 	if (unknown.length > 0) return formatUnknownBuiltinToolsError(input.type, unknown, "resume");
 	return validateSessionRequiredTools({ ...input, verb: "resume" });

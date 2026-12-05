@@ -62,10 +62,17 @@ export interface PlanGate {
 }
 
 /**
- * Shell tools Plan judges per command (reviewed read-only commands run), so no single call
- * shows whether the tool is usable at all. Mirrors the names `blockedShellCallReason` matches.
+ * Shell tools Plan judges per command (reviewed read-only commands run), so an empty call is
+ * refused by the per-command check even when the tool is usable. Each maps to a benign reviewed
+ * command to probe with, so only a tool-level refusal counts; `undefined` marks a tool whose
+ * input depends on configured hosts and is left to per-call gating. Mirrors the names
+ * `blockedShellCallReason` matches.
  */
-export const PLAN_INPUT_GATED_TOOL_NAMES: ReadonlySet<string> = new Set(["bash", "powershell", "ssh_exec"]);
+export const PLAN_SHELL_PROBE_INPUTS: ReadonlyMap<string, { command: string } | undefined> = new Map([
+	["bash", { command: "pwd" }],
+	["powershell", { command: "Get-Location" }],
+	["ssh_exec", undefined],
+]);
 
 /** Tools a child keeps without asking: safe built-ins only. */
 const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
