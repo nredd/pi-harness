@@ -50,6 +50,27 @@ function finite(value: number): number | null {
 	return Number.isFinite(value) ? value : null;
 }
 
+const PRESSURE_LEVELS = ["normal", "warn", "critical"] as const;
+
+/**
+ * Read the sampler's macOS cached-files and pressure-level figures. The exactly pinned sampler may predate
+ * them, so they are validated at runtime rather than trusted from its types; absent or malformed is unknown.
+ * @param snapshot Producer snapshot.
+ * @returns Cached bytes and pressure level, each null when not provided or invalid.
+ */
+function darwinExtras(snapshot: ResourceSnapshot): Pick<MonSnapshot, "memoryCachedBytes" | "memoryPressure"> {
+	const { usage, pressureLevel } = snapshot.memory as {
+		usage?: { state?: unknown; value?: { cachedBytes?: unknown } };
+		pressureLevel?: { state?: unknown; value?: unknown };
+	};
+	const cached = usage?.state === "available" ? usage.value?.cachedBytes : undefined;
+	const level = pressureLevel?.state === "available" ? pressureLevel.value : undefined;
+	return {
+		memoryCachedBytes: typeof cached === "number" && Number.isFinite(cached) && cached >= 0 ? cached : null,
+		memoryPressure: PRESSURE_LEVELS.find((known) => known === level) ?? null,
+	};
+}
+
 /**
  * Distinguish unavailable process CPU from initial warming.
  * @param snapshot Producer snapshot.
@@ -146,6 +167,7 @@ export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonS
 		memoryTotalBytes: total !== null && total > 0 ? total : null,
 		memoryBasis: usesAppWiredCompressed ? "app+wired+compressed" : "total-free",
 		memoryFreeBytes: free !== null && free >= 0 ? free : null,
+		...darwinExtras(snapshot),
 		swapUsedBytes: validSwap ? swapUsed : null,
 		swapTotalBytes: validSwap ? swapTotal : null,
 		load: snapshot.loadAverage,

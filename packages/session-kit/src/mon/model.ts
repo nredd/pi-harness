@@ -23,7 +23,12 @@ export interface MonSnapshot {
 	memoryBasis?: "total-free" | "app+wired+compressed";
 	/** Set when `memoryUsedBytes` is the last good reading, this many ms older than the capture. */
 	memoryStaleMs?: number;
+	/** Free plus speculative pages: near zero on macOS by design, so never a measure of memory left. */
 	memoryFreeBytes?: number | null;
+	/** macOS Cached Files from the sampler's one accounting; absent from older samplers. */
+	memoryCachedBytes?: number | null;
+	/** macOS `kern.memorystatus_vm_pressure_level`; absent from older samplers or when unread. */
+	memoryPressure?: "normal" | "warn" | "critical" | null;
 	swapUsedBytes?: number | null;
 	swapTotalBytes?: number | null;
 	load: readonly number[];

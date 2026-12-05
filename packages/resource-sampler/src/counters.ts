@@ -190,22 +190,43 @@ export function darwinProcess(line: string, at: number): ProcessCounter | null {
 	return { pid, parentPid, rssBytes, identity: `${pid}:${match[3]}`, name: safeName(match[6]), cpuMs: 0, at };
 }
 
+/** Pressure level reported by `kern.memorystatus_vm_pressure_level`, the signal behind Activity Monitor's graph. */
+export type PressureLevel = "normal" | "warn" | "critical";
+
+/** XNU `kVMPressure*` values (`sys/kern_memorystatus.h`); there is no 3. */
+const PRESSURE_LEVELS: Readonly<Record<string, PressureLevel>> = { "1": "normal", "2": "warn", "4": "critical" };
+
 /**
- * vm_stat counters are pages, with the page size in the header (16KiB on Apple Silicon).
- * App resident pages = anonymous - purgeable; add wired and physical compressor pages, NOT pages
- * stored in the compressor. Available here means total minus this used estimate, not pressure.
- * @param text C-locale vm_stat output including its page-size header.
- * @param total Host physical RAM in bytes.
- * @returns Validated App+Wired+Compressed usage and its complement, or null on invalid data.
+ * The one macOS memory accounting: every category derives from a single `vm_stat` read, so the figures
+ * agree with each other and with Activity Monitor (Memory Used = App + Wired + Compressed).
  */
-export function darwinMemory(
-	text: string,
-	total: number,
-): {
+export interface DarwinMemory {
+	/** App + wired + compressed: Activity Monitor's Memory Used. */
 	usedBytes: number;
+	/** Total minus used. It counts cached files as available; it is not free pages. */
 	availableBytes: number;
 	basis: "app+wired+compressed";
-} | null {
+	/** Anonymous pages minus purgeable. */
+	appBytes: number;
+	wiredBytes: number;
+	/** Physical pages the compressor occupies, NOT the logical bytes stored in it. */
+	compressedBytes: number;
+	/** File-backed plus purgeable pages: Activity Monitor's Cached Files. */
+	cachedBytes: number;
+	/** Pages free plus speculative: what `os.freemem()` reports. macOS keeps this near zero by design. */
+	freePagesBytes: number;
+}
+
+/**
+ * vm_stat counters are pages, with the page size in the header (16KiB on Apple Silicon).
+ * used = (anonymous - purgeable + wired + compressor) * pagesize; cached = (file-backed + purgeable) *
+ * pagesize; free pages = (free + speculative) * pagesize. Compressor means physical compressor pages, NOT
+ * pages stored in the compressor. Available is total minus used, not pressure.
+ * @param text C-locale vm_stat output including its page-size header.
+ * @param total Host physical RAM in bytes.
+ * @returns Validated categories, or null on invalid, missing or ambiguous data.
+ */
+export function darwinMemory(text: string, total: number): DarwinMemory | null {
 	const [, pageSizeText] = /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\r?$/m.exec(text) ?? [];
 	const pageSize = Number(pageSizeText);
 	if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(pageSize) || pageSize <= 0) return null;
@@ -227,11 +248,42 @@ export function darwinMemory(
 	const purgeable = read("Pages purgeable");
 	const wired = read("Pages wired down");
 	const compressed = read("Pages occupied by compressor");
-	if (anonymous === null || purgeable === null || wired === null || compressed === null || purgeable > anonymous)
+	const fileBacked = read("File-backed pages");
+	const free = read("Pages free");
+	const speculative = read("Pages speculative");
+	if (
+		anonymous === null ||
+		purgeable === null ||
+		wired === null ||
+		compressed === null ||
+		fileBacked === null ||
+		free === null ||
+		speculative === null ||
+		purgeable > anonymous
+	)
 		return null;
-	const usedBytes = (anonymous - purgeable + wired + compressed) * pageSize;
-	if (!Number.isSafeInteger(usedBytes) || usedBytes < 0 || usedBytes > total) return null;
-	return { usedBytes, availableBytes: total - usedBytes, basis: "app+wired+compressed" };
+	const memory = {
+		usedBytes: (anonymous - purgeable + wired + compressed) * pageSize,
+		basis: "app+wired+compressed" as const,
+		appBytes: (anonymous - purgeable) * pageSize,
+		wiredBytes: wired * pageSize,
+		compressedBytes: compressed * pageSize,
+		cachedBytes: (fileBacked + purgeable) * pageSize,
+		freePagesBytes: (free + speculative) * pageSize,
+	};
+	const { usedBytes, cachedBytes, freePagesBytes } = memory;
+	if (![usedBytes, cachedBytes, freePagesBytes].every(Number.isSafeInteger) || usedBytes > total) return null;
+	return { ...memory, availableBytes: total - usedBytes };
+}
+
+/**
+ * Parse `sysctl kern.memorystatus_vm_pressure_level` output (the value is a bare integer).
+ * @param text One C-locale sysctl row.
+ * @returns The named level, or null for an absent, malformed or unknown value.
+ */
+export function darwinPressureLevel(text: string): PressureLevel | null {
+	const [, value] = /^kern\.memorystatus_vm_pressure_level: (\d+)\s*$/.exec(text) ?? [];
+	return value === undefined ? null : (PRESSURE_LEVELS[value] ?? null);
 }
 
 /**

@@ -1,0 +1,33 @@
+Synthetic same-second capture of the command shapes below, 16 GiB, 16384-byte pages. Numbers are invented, not from a host.
+
+$ vm_stat
+Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                    20000.
+Pages active:                                 205000.
+Pages inactive:                               190000.
+Pages speculative:                              6000.
+Pages throttled:                                   0.
+Pages wired down:                             160000.
+Pages purgeable:                                3000.
+"Translation faults":                     1000000000.
+Pages copy-on-write:                         100000000.
+Pages zero filled:                           700000000.
+Pages reactivated:                            30000000.
+Pages purged:                                  9000000.
+File-backed pages:                            180000.
+Anonymous pages:                              250000.
+Pages stored in compressor:                   700000.
+Pages occupied by compressor:                 300000.
+Decompressions:                                20000000.
+Compressions:                                  30000000.
+Pageins:                                       40000000.
+Pageouts:                                         50000.
+Swapins:                                          40000.
+Swapouts:                                        240000.
+
+$ sysctl hw.memsize hw.pagesize vm.swapusage kern.memorystatus_level kern.memorystatus_vm_pressure_level
+hw.memsize: 17179869184
+hw.pagesize: 16384
+vm.swapusage: total = 2048.00M  used = 1024.50M  free = 1023.50M  (encrypted)
+kern.memorystatus_level: 47
+kern.memorystatus_vm_pressure_level: 1

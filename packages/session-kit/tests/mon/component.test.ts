@@ -75,6 +75,9 @@ describe("mon responsive dashboard", () => {
 			"No native access/builtin FFI",
 			"app + wired + compressed",
 			"not percent",
+			"file-backed + purgeable",
+			"not available RAM",
+			"kernel pressure level",
 			"elapsed time",
 			"scheduling",
 		])
@@ -96,16 +99,41 @@ describe("mon responsive dashboard", () => {
 			swapTotalBytes: 4 * 1024 ** 3,
 		});
 		expect(v.render(120).join("\n")).toContain("used (A+W+C)");
-		expect(v.render(120).join("\n")).toContain("free 1.0G swap 3.0G/4.0G");
+		// macOS keeps free pages near zero: labelled as such, never as plain "free" memory.
+		expect(v.render(120).join("\n")).toContain("free pages 1.0G swap 3.0G/4.0G");
 		expect(v.render(40).join("\n")).toMatch(/ A\+W\+C \S+\/\S+ /);
 		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryStaleMs: 4400 });
 		expect(v.render(120).join("\n")).toContain("used (A+W+C, 4s old)");
 		// Compact rows stay short enough to keep the 1-minute load visible.
 		expect(v.render(40).join("\n")).toMatch(/ A\+W\+C~ \S+\/\S+ .*load /);
-		v.update({ ...snapshot(), memoryBasis: "total-free" });
+		v.update({ ...snapshot(), memoryBasis: "total-free", memoryFreeBytes: 1024 ** 3 });
+		expect(v.render(120).join("\n")).toContain("free 1.0G swap");
 		expect(v.render(120).join("\n")).toContain("total-free");
 		expect(v.render(40).join("\n")).toContain("T-F");
 		expect(v.render(120).join("\n")).not.toContain("non-free");
+	});
+
+	it("shows macOS cached files and the pressure level when the sampler provides them", () => {
+		const { v } = view(40);
+		v.update({
+			...snapshot(),
+			memoryBasis: "app+wired+compressed",
+			memoryFreeBytes: 0.1 * 1024 ** 3,
+			memoryCachedBytes: 3 * 1024 ** 3,
+			memoryPressure: "warn",
+			swapUsedBytes: 3 * 1024 ** 3,
+			swapTotalBytes: 4 * 1024 ** 3,
+		});
+		const text = v.render(120).join("\n");
+		expect(text).toContain("cached 3.0G swap 3.0G/4.0G");
+		expect(text).toMatch(/\d+% warn/);
+		expect(text).not.toContain("free pages");
+		// The level must survive the narrowest card layouts, not just wide terminals.
+		for (const columns of [72, 80, 100]) expect(v.render(columns).join("\n")).toMatch(/\d+% warn/);
+		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryPressure: "critical" });
+		expect(v.render(72).join("\n")).toMatch(/\d+% critical/);
+		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryCachedBytes: null, memoryPressure: null });
+		expect(v.render(120).join("\n")).not.toContain("pressure");
 	});
 
 	it.each([40, 60, 80, 120])(

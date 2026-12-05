@@ -487,7 +487,7 @@ sample, including its `ps` child on macOS. Mapping rules:
   App + Wired + Compressed physical RAM. total-free is a Linux basis only: on macOS free pages sit near
   zero, so it would read ~95%+. A failed native read there never flips the basis. The source keeps the
   last good A+W+C value for up to 30s and labels it `used (A+W+C, Ns old)` (`A+W+C~` compact);
-  after that (on the monotonic or the wall clock, since a sleep pauses only the former), or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show free pages and swap used/allocated; missing swap stays `--/--`.
+  after that (on the monotonic or the wall clock, since a sleep pauses only the former), or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show swap used/allocated (missing swap stays `--/--`) and, on macOS, `cached` (Cached Files: file-backed + purgeable pages) and the kernel pressure level (`normal`, `warn`, `critical`, from `kern.memorystatus_vm_pressure_level`, as a suffix on the meter row), both read from the sampler's one accounting and shown only once a sampler release provides them; the exactly pinned `0.2.1` predates both, so until the pin bump macOS shows `free pages` instead (near zero by design, NOT available RAM) and no pressure. Neither is retained when stale. Plain `free` appears only on the Linux total-free basis.
   `?` explains each basis, RSS excluding compressed pages versus Activity Monitor's footprint,
   executable names (`pi` runs as `node`), and decaying `ps %cpu` versus interval CPU.
   Load averages are not percentages. Process CPU is interval CPU, where 100% is one logical CPU and
