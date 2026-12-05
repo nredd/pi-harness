@@ -245,6 +245,14 @@ test("architect preloads the vocabulary with read-only and web tool grants", () 
 	]);
 });
 
+test("architect and principal-investigator prompts name gh_* reads as tool calls, not commands", () => {
+	for (const agent of ["architect", "principal-investigator"]) {
+		const { body } = frontmatterOf(`agents/${agent}.md`);
+		assert.ok(body.includes("`gh_*`"), `${agent}: gh_* tools unnamed`);
+		assert.ok(body.includes("tool calls, not commands"), `${agent}: gh reads not framed as tool calls`);
+	}
+});
+
 test("ported dotfiles shipping and agent policies remain explicit", () => {
 	const pins: Record<string, string[]> = {
 		"skills/code-review/SKILL.md": [
@@ -626,10 +634,25 @@ test("critic ships the portable-evidence 3-SHA round binding", () => {
 	assert.ok(critic.includes("`Mode: whole; Original base: <sha>; Review base: <sha>; HEAD: <sha>`"));
 });
 
-test("orchestrator is an isolated read-only coordinator with a matching prompt and no dotfiles-local paths", () => {
+test("orchestrator is a read-only coordinator with GitHub reads and its skill, with a matching prompt and no dotfiles-local paths", () => {
 	const { frontmatter } = frontmatterOf("agents/orchestrator.md");
-	assert.deepEqual(list(frontmatter.tools), ["read", "grep", "find", "ls"]);
-	assert.equal(frontmatter.isolated, true);
+	// Not isolated: `isolated` drops extensions and the declared skill, so the child would lose both.
+	assert.ok(!("isolated" in frontmatter));
+	assert.deepEqual(list(frontmatter.tools), [
+		"read",
+		"grep",
+		"find",
+		"ls",
+		...["git_status", "git_log", "git_diff", "git_show"].map((t) => `ext:pi-dev-tools/${t}`),
+		...["gh_issue_view", "gh_issue_list", "gh_pr_view", "gh_pr_list", "gh_pr_checks", "gh_run_view", "gh_api"].map(
+			(t) => `ext:pi-dev-tools/${t}`,
+		),
+		...["web_search", "fetch_content", "get_search_content", "source_check"].map((t) => `ext:pi-web-access/${t}`),
+	]);
+	assert.deepEqual(list(frontmatter.extensions), ["pi-dev-tools", "pi-web-access"]);
+	assert.deepEqual(list(frontmatter.skills), ["shipping-contract"]);
+	// One tracker writer: no write, shell or PR diff path; web research is offered.
+	assert.ok(!list(frontmatter.tools).some((t) => /bash|edit|write|ssh|git_commit|git_worktree|gh_pr_diff/.test(t)));
 	assert.equal(frontmatter.prompt_mode, "replace");
 	const { body: agentBody } = frontmatterOf("agents/orchestrator.md");
 	const { body: promptBody } = frontmatterOf("prompts/orchestrator.md");
@@ -2010,9 +2033,17 @@ test("read-only agents get gh reads except the isolated bundle-only reviewer", (
 	assert.equal(all.length, 8);
 	const context = all.filter((t) => t !== "ext:pi-dev-tools/gh_pr_diff");
 	const extensionsOf = (agent: string) => list(frontmatterOf(`agents/${agent}.md`).frontmatter.extensions);
+	const web = ["web_search", "fetch_content", "get_search_content", "source_check"].map(
+		(t) => `ext:pi-web-access/${t}`,
+	);
+	assert.deepEqual(ghGrants("orchestrator"), context);
+	assert.deepEqual(webGrants("orchestrator"), web);
+	assert.deepEqual(extensionsOf("orchestrator"), ["pi-dev-tools", "pi-web-access"]);
 	for (const agent of ["researcher", "architect", "principal-investigator"]) {
 		assert.deepEqual(ghGrants(agent), all, `${agent}: gh grants`);
-		assert.ok(webGrants(agent).length > 0, `${agent}: web grants`);
+		// Web research is non-negotiable for these three: pin every tool, not just "some".
+		for (const tool of web)
+			assert.ok(webGrants(agent).includes(tool) || webGrants(agent).includes("ext:pi-web-access"), `${agent}: ${tool}`);
 		assert.deepEqual(extensionsOf(agent).sort(), ["pi-dev-tools", "pi-web-access"].sort());
 	}
 	assert.deepEqual(ghGrants("critic"), context);
