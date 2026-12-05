@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from shlex import quote
 from textwrap import dedent
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, cast
 from unittest.mock import Mock
 
 import pytest
@@ -1096,6 +1096,204 @@ def test_staged_change_check_runs_no_configured_diff_program(wt: Worktrees) -> N
     assert marker.read_text().split() == ["7"]
     assert b"diff program ran" in git(wt.path, "diff", "--cached", "--no-ext-diff")
     assert set(marker.read_text().split()[1:]) == {"1"}
+
+
+@pytest.mark.parametrize(
+    ("state", "staged", "tracked", "untracked"),
+    [
+        ("clean", False, False, False),
+        ("stale index", True, False, False),
+        ("staged bytes on disk", True, True, False),
+        ("unstaged", False, True, False),
+        ("ignored", False, False, True),
+    ],
+)
+def test_handback_checks_real_git_states(
+    wt: Worktrees, state: str, staged: bool, tracked: bool, untracked: bool
+) -> None:
+    """Compare against the actual commit, independent of dirty index entries."""
+    target = wt.path / "tracked"
+    if state in {"stale index", "staged bytes on disk"}:
+        target.write_text("staged\n")
+        git(wt.path, "add", "tracked")
+    if state == "stale index":
+        target.write_bytes(git(wt.path, "show", "HEAD:tracked"))
+    if state == "unstaged":
+        git(wt.path, "update-index", "--assume-unchanged", "tracked")
+        target.write_text("edited\n")
+    if state == "ignored":
+        (wt.path / "ignored").write_text("ignored\n")
+    index_before = (wt.admin / "index").read_bytes()
+    target_before = target.read_bytes()
+    code, (result,) = run(
+        wt,
+        "--handback-head",
+        str(wt.pr["headRefOid"]),
+        "--hold",
+        str(wt.path),
+        cwd=wt.path,
+        variables={"SWEEP_LIST": '[{"number": 123, "state": "OPEN"}]'},
+    )
+    dirty = staged or tracked or untracked
+    assert code == int(dirty)
+    assert result == {
+        "worktree": str(wt.path),
+        "head": wt.pr["headRefOid"],
+        "handback": "incomplete" if dirty else "verified",
+        "checks": {
+            "staged": "staged changes: index differs from HEAD" if staged else None,
+            "tracked": "tracked content or mode differs from handed-back HEAD: b'tracked'"
+            if tracked
+            else None,
+            "untracked": r"untracked or ignored paths: b'ignored\x00'" if untracked else None,
+        },
+    }
+    assert (wt.admin / "index").read_bytes() == index_before
+    assert target.read_bytes() == target_before
+
+
+def test_handback_accepts_main_checkout(wt: Worktrees) -> None:
+    """Verify a clean main checkout with its normal `.git` directory."""
+    code, (result,) = run(wt, "--worktree", str(wt.repo), "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 0
+    assert result["handback"] == "verified"
+    assert result["checks"] == {"staged": None, "untracked": None, "tracked": None}
+
+
+@pytest.mark.parametrize("kind", ["sibling", "symlink", "symlink directory"])
+def test_handback_rejects_redirected_git_metadata(wt: Worktrees, kind: str) -> None:
+    """Refuse a sibling admin redirect or a symlinked gitfile."""
+    dotgit = wt.path / ".git"
+    if kind == "sibling":
+        sibling = wt.path.with_name("sibling")
+        git(wt.repo, "worktree", "add", "--detach", str(sibling), "HEAD")
+        target = wt.path / "tracked"
+        target.write_text("staged\n")
+        git(wt.path, "add", "tracked")
+        target.write_bytes(git(wt.path, "show", "HEAD:tracked"))
+        dotgit.write_bytes((sibling / ".git").read_bytes())
+    else:
+        copy = wt.path.with_name("gitfile-copy")
+        if kind == "symlink":
+            copy.write_bytes(dotgit.read_bytes())
+        else:
+            copy.mkdir()
+        dotgit.unlink()
+        dotgit.symlink_to(copy)
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 1
+    assert result["handback"] == "incomplete"
+
+
+@pytest.mark.parametrize("state", ["uninitialized", "clean", "dirty"])
+def test_handback_proves_gitlinks_and_checks_later_entries(wt: Worktrees, state: str) -> None:
+    """Prove a gitlink like the sweep, and still compare entries sorted after it."""
+    if state == "uninitialized":
+        record_gitlink(wt)
+    else:
+        sub = add_submodule(wt)
+        if state == "dirty":
+            (sub / "tracked").write_text("edit\n")
+    (wt.path / "zlater").write_text("later\n")
+    commit_all(wt, "Add later entry")
+    (wt.path / "zlater").write_text("changed\n")
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 1
+    checks = cast("dict[str, object]", result["checks"])
+    reason = str(checks["tracked"])
+    if state == "dirty":
+        assert "tracked content or mode differs from index: b'tracked'" in reason
+    else:
+        assert "tracked content or mode differs from handed-back HEAD" in reason
+        assert "zlater" in reason
+    (wt.path / "zlater").write_text("later\n")
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert (code, result["handback"]) == ((1, "incomplete") if state == "dirty" else (0, "verified"))
+
+
+def test_handback_bypasses_configured_programs(wt: Worktrees) -> None:
+    """An actual dirty comparison invokes neither Git helpers nor sweep tools."""
+    target = wt.path / "tracked"
+    target.write_text("staged\n")
+    git(wt.path, "add", "tracked")
+    marker = wt.bin / "program-ran"
+    for name in ("gh", "lsof", "probe"):
+        adapter(wt.bin, name, f"from pathlib import Path\nPath({str(marker)!r}).touch()\n")
+    for key in ("core.fsmonitor", "core.pager", "filter.mark.clean", "diff.external", "diff.mark.textconv"):
+        git(wt.path, "config", key, str(wt.bin / "probe"))
+    git(wt.path, "config", "core.hooksPath", str(wt.bin))
+    (wt.bin / "post-index-change").symlink_to(wt.bin / "probe")
+    attrs = wt.repo / ".git/info/attributes"
+    attrs.parent.mkdir(exist_ok=True)
+    attrs.write_text("tracked filter=mark diff=mark\n")
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 1
+    assert result["checks"] == {
+        "staged": "staged changes: index differs from HEAD",
+        "tracked": "tracked content or mode differs from handed-back HEAD: b'tracked'",
+        "untracked": None,
+    }
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize(
+    ("head", "reason"),
+    [("HEAD", "requires a full lowercase"), ("0" * 40, "HEAD does not match")],
+)
+def test_handback_refuses_an_unbound_head(wt: Worktrees, head: str, reason: str) -> None:
+    """Do not report content checks for a symbolic or wrong commit ID."""
+    code, (result,) = run(wt, "--handback-head", head)
+    assert code == 1
+    assert result["handback"] == "incomplete"
+    assert reason in str(result["checks"])
+
+
+@pytest.mark.parametrize("kind", ["alias", "unregistered", "foreign", "missing selector"])
+def test_handback_requires_an_exact_registered_checkout(
+    wt: Worktrees, kind: str, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject aliases, unrelated paths, a redirected gitdir and an omitted target."""
+    head = str(wt.pr["headRefOid"])
+    candidate = wt.path.with_name(kind)
+    if kind == "missing selector":
+        monkeypatch.setattr(sys, "argv", [str(GUARD), str(wt.repo), BASE, "--handback-head", head])
+        with pytest.raises(SystemExit, match="2"):
+            GUARD_MODULE["parse_args"]()
+        assert "--handback-head requires --worktree" in capsys.readouterr().err
+        return
+    if kind == "alias":
+        candidate.symlink_to(wt.path, target_is_directory=True)
+    else:
+        init(candidate)
+    if kind == "foreign":
+        (wt.path / ".git").unlink()
+        (wt.path / ".git").write_text(f"gitdir: {candidate / '.git'}\n")
+        candidate = wt.path
+    code, (result,) = run(wt, "--worktree", str(candidate), "--handback-head", head)
+    assert code == 1
+    assert result["checks"] == {
+        "prerequisite": (
+            "registered worktree does not bind to this repository"
+            if kind == "foreign"
+            else "no matching exact registered worktree"
+        )
+    }
+
+
+def test_handback_refuses_a_head_change_during_checks(wt: Worktrees, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject a mixed snapshot if HEAD moves while tracked files are checked."""
+    head = str(wt.pr["headRefOid"])
+    check_handback = GUARD_MODULE["check_handback"]
+    old_check = check_handback.__globals__["check_content"]
+
+    def advance(path: Path, expected: str) -> None:
+        """Advance the actual branch before reading the pinned commit tree."""
+        git(path, "commit", "--allow-empty", "-m", "Advance HEAD")
+        old_check(path, expected)
+
+    monkeypatch.setitem(check_handback.__globals__, "check_content", advance)
+    with pytest.raises(GUARD_MODULE["KeepError"], match="HEAD changed during"):
+        check_handback(wt.repo, wt.path, head)
 
 
 @pytest.mark.parametrize("head", ["unborn", "missing branch", "missing object"])
