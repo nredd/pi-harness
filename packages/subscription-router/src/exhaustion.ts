@@ -10,7 +10,10 @@
  * 5 minutes doubling up to 60, keyed on how often the same scope was re-confirmed.
  */
 
+import { createHash } from "node:crypto";
 import { addAbortListener } from "node:events";
+import { closeSync, mkdirSync, openSync, rmSync, statSync } from "node:fs";
+import { join } from "node:path";
 import type { EvidenceDecision } from "./evidence.ts";
 import { anchorElapsed, type ResetDeadline } from "./reset-deadline.ts";
 import {
@@ -21,6 +24,8 @@ import {
 	modelMatchesFamily,
 	type UsageSnapshot,
 } from "./usage.ts";
+
+export const PROVIDER_DENIED = "Provider service denied for this credential; explicit reset required.";
 
 const BACKOFF_BASE_MS = 5 * 60_000;
 const BACKOFF_CAP_MS = 60 * 60_000;
@@ -55,6 +60,9 @@ function scopeKey(provider: string, families: readonly string[] | undefined): st
 
 /** Tracks confirmed exhaustion so routing can skip blocked families without a network read. */
 export class ExhaustionTracker {
+	/** Isolated trackers and failed persistence writes retain their latch in memory. */
+	private readonly localDenials = new Set<string>();
+	private warnedStore = false;
 	private readonly marks = new Map<string, { mark: ExhaustionMark; deadline?: ResetDeadline }>();
 	private readonly lifetimes = new Map<string, Disposable>();
 	/** Failures (`model@timestamp`) already counted by each live evidence-carrying mark. */
@@ -64,7 +72,51 @@ export class ExhaustionTracker {
 	constructor(
 		private readonly now: () => number = Date.now,
 		private readonly monotonicNow: () => number = () => performance.now(),
+		private readonly denialDir?: string,
 	) {}
+
+	private denialPath(provider: string): string | undefined {
+		return this.denialDir && join(this.denialDir, createHash("sha256").update(provider).digest("hex"));
+	}
+
+	/** Latches are separate from expiring quota evidence and shared by profiles in this agent directory. */
+	isDenied(provider: string): boolean {
+		if (this.localDenials.has(provider)) return true;
+		const path = this.denialPath(provider);
+		try {
+			return path !== undefined && statSync(path, { throwIfNoEntry: false }) !== undefined;
+		} catch {
+			// An unreadable store might contain a marker from another process.
+			if (!this.warnedStore) {
+				this.warnedStore = true;
+				console.warn("subscription-router: denial store unavailable; routing blocked.");
+			}
+			return true;
+		}
+	}
+
+	/** Return true only for the first denial; no provider body or credential is stored. */
+	deny(provider: string): boolean {
+		if (this.localDenials.has(provider)) return false;
+		const path = this.denialPath(provider);
+		let first = true;
+		if (path && this.denialDir) {
+			try {
+				mkdirSync(this.denialDir, { mode: 0o700, recursive: true });
+				try {
+					closeSync(openSync(path, "wx", 0o600));
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === "EEXIST") first = false;
+					else throw error;
+				}
+			} catch {
+				// Storage failure must not make the denied credential usable in this process.
+				console.warn("subscription-router: denial marker could not be saved; other processes may not be blocked.");
+			}
+		}
+		this.localDenials.add(provider);
+		return first;
+	}
 
 	/**
 	 * Record confirmed evidence, unless its collector reset or inferred deadline already passed.
@@ -202,8 +254,10 @@ export class ExhaustionTracker {
 		return () => void this.listeners.delete(listener);
 	}
 
-	/** Forget every mark, e.g. from `/router reset`. */
+	/** Explicit owner reset. Usage reconciliation can never clear a denial. */
 	clear(): void {
+		if (this.denialDir) rmSync(this.denialDir, { recursive: true, force: true });
+		this.localDenials.clear();
 		for (const key of this.marks.keys()) this.remove(key);
 	}
 

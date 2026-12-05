@@ -1,7 +1,9 @@
+import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { afterEach, expect, it, vi } from "vitest";
 import {
 	type Collector,
@@ -68,6 +70,72 @@ it("shares the registry with an extension that does not import the router", asyn
 	expect(Reflect.deleteProperty(COLLECTED_PROVIDERS, "0")).toBe(false);
 	expect(Reflect.preventExtensions(COLLECTED_PROVIDERS)).toBe(false);
 	expect(await usage.get(ctx, provider)).toMatchObject({ status: "available", ...reading });
+});
+
+it("does not publish a collector result after a shared denial", async ({ onTestFinished }) => {
+	const { usage } = harness();
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	install({
+		...fake,
+		read: async () => {
+			started.resolve();
+			return pending.promise;
+		},
+	});
+	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
+	const reader = new ExhaustionTracker(Date.now, undefined, dir);
+	const writer = new ExhaustionTracker(Date.now, undefined, dir);
+	usage.setDenialGuard((id) => reader.isDenied(id));
+	const inFlight = usage.get(ctx, provider);
+	await started.promise;
+	writer.deny(provider);
+	pending.resolve(reading);
+	expect((await inFlight).status).toBe("unavailable");
+	expect(usage.peek(provider)).toBeUndefined();
+});
+
+it("rechecks a shared denial after credential lookup before collector dispatch", async ({ onTestFinished }) => {
+	const { usage, getAccessToken } = harness();
+	const pending = deferred<string>();
+	getAccessToken.mockReturnValueOnce(pending.promise);
+	const read = vi.fn(fake.read);
+	install({ ...fake, read });
+	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
+	const reader = new ExhaustionTracker(Date.now, undefined, dir);
+	const writer = new ExhaustionTracker(Date.now, undefined, dir);
+	usage.setDenialGuard((id) => reader.isDenied(id));
+	const inFlight = usage.get(ctx, provider);
+	writer.deny(provider);
+	pending.resolve("fake-token");
+	expect((await inFlight).status).toBe("unavailable");
+	expect(read).not.toHaveBeenCalled();
+});
+
+it("preserves new evidence when a previously configured collector retires", async () => {
+	const { usage } = harness();
+	const remove = install(fake);
+	install({ ...fake, provider: "faux-other" });
+	usage.configureCollectors({ alias: { collector: { id: provider } } });
+	await usage.get(ctx, "alias");
+	usage.configureCollectors({ alias: { collector: { id: "faux-other" } } });
+	await usage.get(ctx, "alias");
+	remove();
+	expect(usage.peek("alias")).toMatchObject({ status: "available" });
+});
+
+it("does not grant an alias credential to a replacement after stopped reads", async () => {
+	const { usage, getAccessToken } = harness();
+	const remove = install(fake);
+	usage.configureCollectors({ alias: { collector: { id: provider } } });
+	await usage.get(ctx, "alias");
+	usage.stopReads("alias");
+	remove();
+	const read = vi.fn(async () => reading);
+	install({ ...fake, read });
+	await usage.get(ctx, "alias");
+	expect(read).not.toHaveBeenCalled();
+	expect(getAccessToken).toHaveBeenCalledTimes(1);
 });
 
 it("rejects non-string collector IDs", async () => {

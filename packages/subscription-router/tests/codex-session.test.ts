@@ -19,6 +19,50 @@ afterEach(() => {
 });
 
 describe("real credential-free app-server stdio boundary", () => {
+	it("blocks credential handoff when denial lands during identity lookup", async () => {
+		let release: ((value: string) => void) | undefined;
+		let denied = false;
+		const config = {
+			...options(),
+			getToken: () =>
+				new Promise<string>((resolve) => {
+					release = resolve;
+				}),
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+			},
+		};
+		const pending = openCodexSession(config);
+		denied = true;
+		release?.(token());
+		const result = await pending.then(
+			async (session) => {
+				await session.close();
+				return "opened";
+			},
+			() => "blocked",
+		);
+		expect(result).toBe("blocked");
+	});
+	it("does not consult the credential owner for an identity check after a denial", async () => {
+		let denied = false;
+		const getToken = vi.fn(async () => token());
+		const session = await openCodexSession({
+			...options(),
+			getToken,
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+			},
+		});
+		try {
+			const calls = getToken.mock.calls.length;
+			denied = true;
+			await expect(session.checkIdentity()).rejects.toThrow("Provider route blocked.");
+			expect(getToken).toHaveBeenCalledTimes(calls);
+		} finally {
+			await session.close();
+		}
+	});
 	it("initializes, opts into external auth, isolates homes/environment, and closes idempotently", async () => {
 		vi.stubEnv("PI_CODEX_SECRET_SENTINEL", "must-not-inherit");
 		const session = await openCodexSession({ ...options(), timeoutMs: undefined });
@@ -125,6 +169,30 @@ describe("real credential-free app-server stdio boundary", () => {
 	it("rejects unknown server requests and ignores unsolicited response IDs", async () => {
 		const session = await openCodexSession(options("unknown-request"));
 		await session.close();
+	});
+	it("does not consult the credential owner for a server token refresh after a denial", async () => {
+		let denied = false;
+		let armed = false;
+		const getToken = vi.fn(async () => token());
+		const session = await openCodexSession({
+			...options("refresh"),
+			getToken,
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+				// The latch lands after the request is dispatched and before the server asks for a refresh.
+				denied = armed;
+			},
+		});
+		try {
+			const calls = getToken.mock.calls.length;
+			armed = true;
+			await expect(session.request("account/rateLimits/read", {})).rejects.toThrow(
+				"refresh failed or changed identity",
+			);
+			expect(getToken).toHaveBeenCalledTimes(calls);
+		} finally {
+			await session.close();
+		}
 	});
 	it("refreshes external tokens only for the same principal/workspace", async () => {
 		let current = token();

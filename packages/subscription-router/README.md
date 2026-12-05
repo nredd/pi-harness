@@ -209,7 +209,8 @@ issue is named:
   at most 24 hours for a daily limit and 60 minutes otherwise (`failure.maxBlockMinutes` can only
   lower these caps and the 5-minute doubling backoff); read-confirmed marks use the provider's
   reported reset (or the 5-to-60-minute backoff when none is reported)
-- Auth failures (401/403) surface to the caller and never mark
+- Auth failures (401/403) surface to the caller and never create quota marks. A credential-level
+  service denial is handled separately (see [terminal provider denial](#terminal-provider-denial)).
 - Collectors register across extensions through the versioned registry in
   [collector extensions](#collector-extensions)
 - Credit and overage `pools` are display-only. In collector readings (`UsageService.decisionFor`),
@@ -324,6 +325,32 @@ At the caller's 20-second deadline, a still-pending newer read cannot hide alrea
 evidence: the caller uses the newest qualifying success in its supersession chain (or cache).
 Cancellation never uses this fallback, and neither deadline fallback nor supersession extends the wait.
 Confirmation evaluates that exact returned snapshot, not a potentially different shared cache entry.
+
+### Terminal provider denial
+
+When the router receives a `403` with a recognized affirmative service denial for the credential,
+rather than a temporary error or permission refusal for a request or model, it latches the provider
+and surfaces a fixed diagnostic instead of the response body. Later router selections and admission
+checks skip that provider across profiles, including sticky continuations. Collector refreshes are
+blocked, and reads recheck the latch before publishing or returning superseded evidence. Codex reset
+sessions also recheck it before handing off credentials. Other providers stay eligible.
+
+Denials have no timer or quota reset. Pi processes sharing `<agentDir>` share local markers under
+`<agentDir>/router-state/provider-denials/`. Markers contain no response bodies or credentials.
+Only an explicit `/router reset` clears these markers (along with local quota blocks); it does not
+change provider state. If the marker cannot be written, the process keeps the denial in memory.
+If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
+Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
+marker fails, other processes cannot observe that denial and the cross-process guarantee does not apply.
+There is no shared coordinator, so a reset racing a new denial in another process can delete that
+denial's marker. Unrouted physical dispatches are outside the router latch, including
+a requester that never loaded this extension: it can receive a denial the router never sees.
+
+Known limits: core can retry with a fresh command-supplied credential before the router sees a 403,
+and a routed request can cross the final send boundary after another session latches a denial.
+These core boundaries are tracked in [#1658](https://github.com/nredd/pi-harness/issues/1658).
+Some core transports can also discard HTTP status before the router receives an error; the router
+cannot classify a statusless error as a 403.
 
 ### Confirming evidence
 

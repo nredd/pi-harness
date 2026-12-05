@@ -95,6 +95,83 @@ const sonnetWeekly: UsageDecision = {
 };
 
 describe("Router.route", () => {
+	it("refuses confirmation before and after a denial during refresh", async () => {
+		const { router, tracker, env } = harness();
+		const checking = router.confirm(
+			model(SONNET_55),
+			{
+				...env,
+				refresh: async () => {
+					tracker.deny(SONNET_55.provider);
+					return { block: true };
+				},
+			},
+			undefined,
+			T0,
+		);
+		expect(await checking).toBe(false);
+		expect(await router.confirm(model(SONNET_55), env, undefined, T0)).toBe(false);
+	});
+
+	it("stops a retry if denial arrives during quota confirmation", async () => {
+		const { router, tracker, env } = harness();
+		const racing = {
+			...env,
+			refresh: async () => {
+				tracker.deny(SONNET_55.provider);
+				return { block: true };
+			},
+		};
+		await expect(
+			router.route(PROFILE, request({ reason: "retry", failed: failure(SONNET_55, "429: quota exceeded") }), racing),
+		).rejects.toThrow("Provider route blocked.");
+	});
+
+	it("stops a repeated terminal retry without reannouncing the denial", async () => {
+		const { router, tracker, env } = harness();
+		tracker.deny(SONNET_55.provider);
+		await expect(
+			router.route(
+				PROFILE,
+				request({ reason: "retry", failed: failure(SONNET_55, "403: Service denied for this credential.") }),
+				env,
+			),
+		).rejects.toThrow("Provider route blocked.");
+	});
+	it("does not repeat the denial diagnostic for an already blocked profile", async () => {
+		const { router, env, tracker } = harness();
+		tracker.deny(SONNET_55.provider);
+		await expect(router.route({ ...PROFILE, chain: [SONNET_55, SONNET_5] }, request(), env)).rejects.not.toThrow(
+			"explicit reset required",
+		);
+	});
+
+	it("refuses terminal retries without reading usage and skips sibling models on a later route", async () => {
+		const { router, env, tracker, refreshed } = harness();
+		const retry = (entry: ChainEntry, text: string) =>
+			router.route(PROFILE, request({ reason: "retry", failed: failure(entry, text) }), env);
+		await expect(retry(SONNET_55, "403: Service access denied for this credential.")).rejects.toThrow(
+			"explicit reset required",
+		);
+		await expect(retry(SONNET_5, "503: unavailable")).rejects.toThrow("Provider route blocked.");
+		expect(refreshed).toEqual([]);
+		const sameProvider = { ...PROFILE, chain: [SONNET_55, SONNET_5] };
+		expect(router.admit("router/default", new Map([[PROFILE.id, sameProvider]]), env)).toEqual({
+			ok: false,
+			resetAt: undefined,
+			wait: false,
+		});
+		expect(router.explain(sameProvider, env).members.map((member) => member.eligible)).toEqual([false, false]);
+		const route = await router.route(
+			PROFILE,
+			request({ reason: "continuation", previous: { model: model(SONNET_55) } }),
+			env,
+		);
+		expect(route.model.id).toBe(TERRA.id);
+		tracker.clear();
+		expect((await router.route(PROFILE, request(), env)).model.id).toBe(SONNET_55.id);
+	});
+
 	it("picks the first chain entry at user, direct, and first continuation", async () => {
 		const { router, env } = harness();
 		for (const reason of ["user", "direct", "continuation"] as const) {

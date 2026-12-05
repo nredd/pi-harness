@@ -3,7 +3,7 @@ import { type ExtensionCommandContext, type ExtensionContext, SessionManager } f
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ConfigResult, loadConfig, type Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
 import subscriptionRouter from "../src/index.ts";
 import { ResetView } from "../src/reset-view.ts";
 import { UsageService, type UsageSnapshot } from "../src/usage.ts";
@@ -122,6 +122,50 @@ afterEach(() => {
 });
 
 describe("router usage RPC", () => {
+	it("rejects an all-denied profile before session start", async () => {
+		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "openai-codex", id: "test" }] };
+		const h = await harness(false, [profile]);
+		h.tracker.deny("openai-codex");
+		expect((await h.admit({ model: "router/default" })).data).toMatchObject({ ok: false, wait: false });
+	});
+
+	it("rejects a denied physical provider before session start", async () => {
+		const h = await harness(false);
+		h.tracker.deny("openai-codex");
+		expect((await h.admit({ model: "openai-codex/test" })).data).toMatchObject({ ok: false, wait: false });
+	});
+	it("stops collector reads on denial and resumes only after an explicit reset", async () => {
+		const h = await harness();
+		const notify = vi.fn();
+		const ctx = { scopedModels: [], ui: { notify } } as unknown as ExtensionCommandContext;
+		const message = {
+			role: "assistant",
+			stopReason: "error",
+			provider: "openai-codex",
+			errorMessage: "403: Service denied for this credential.",
+			timestamp: T0,
+		};
+		await h.rpc({ refresh: true });
+		const count = h.fetch.mock.calls.length;
+		const end = h.handlers.get("message_end");
+		expect(await end?.({ message }, ctx)).toMatchObject({ message: { errorMessage: PROVIDER_DENIED } });
+		expect(await end?.({ message }, ctx)).toMatchObject({ message: { errorMessage: "Provider request stopped." } });
+		expect((await h.admit({ model: "openai-codex/test", refresh: true })).data).toMatchObject({
+			ok: false,
+			wait: false,
+		});
+		expect(await h.tool({ provider: "openai-codex", refresh: true }, ctx)).toContain(PROVIDER_DENIED);
+		await h.status(ctx, "resets codex");
+		expect(notify).toHaveBeenCalledWith(PROVIDER_DENIED, "error");
+		expect(
+			(await h.rpc({ refresh: true })).data.snapshots.every((snapshot) => snapshot.provider !== "openai-codex"),
+		).toBe(true);
+		expect(h.fetch).toHaveBeenCalledTimes(count);
+		await h.status(ctx, "reset");
+		expect((await h.admit({ model: "openai-codex/test", refresh: true })).data).toMatchObject({ ok: true });
+		expect(h.fetch).toHaveBeenCalledTimes(count + 1);
+	});
+
 	it("expires a confirmed no-reset block by elapsed time after rollback", async () => {
 		const profile: Profile = { id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] };
 		const h = await harness(true, [profile]);

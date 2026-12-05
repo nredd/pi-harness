@@ -25,6 +25,7 @@ import {
 } from "./collectors.ts";
 
 import type { ProviderConfig } from "./config.ts";
+import { PROVIDER_BLOCKED } from "./failure.ts";
 
 export { parseAnthropic, parseAntigravity, parseCodex } from "./builtin-collectors.ts";
 
@@ -302,6 +303,7 @@ export class UsageService {
 	private readonly readOrder = new WeakMap<UsageSnapshot, number>();
 	private nextReadOrder = 0;
 	private readonly monotonicNow = () => this.transport.monotonicNow?.() ?? performance.now();
+	private denialGuard: (provider: string) => boolean = () => false;
 	private readonly cache = new Map<string, UsageSnapshot>();
 	private readonly listeners = new Set<() => void>();
 	private readonly generations = new Map<string, number>();
@@ -331,6 +333,8 @@ export class UsageService {
 		for (const [provider, entry] of this.collectors) {
 			if (entry.registration === registrationFor(collectorIdFor(provider, providers))) continue;
 			entry.reconfigured = true;
+			this.invalidate(provider);
+			this.lastManualRefreshAt.delete(provider);
 			this.collectors.delete(provider);
 			stale.push(entry);
 		}
@@ -389,6 +393,7 @@ export class UsageService {
 			consider(this.cache.get(provider));
 			return fallback;
 		});
+		if (this.denialGuard(provider)) return errorSnapshot(provider, "unavailable", now, PROVIDER_BLOCKED);
 		if (!options.signal?.aborted && collector.signal.aborted) {
 			return errorSnapshot(provider, "unavailable", now, "Usage collector changed during the read.");
 		}
@@ -433,6 +438,25 @@ export class UsageService {
 		this.inFlight.delete(provider);
 		this.backoff.delete(provider);
 		if (changed) this.notify();
+	}
+
+	/** Check shared denial state immediately before handing a credential to a collector. */
+	setDenialGuard(guard: (provider: string) => boolean): void {
+		this.denialGuard = guard;
+	}
+
+	/** Abort all reads on the current binding and discard cached evidence after a terminal denial. */
+	stopReads(provider: string): void {
+		const entry = this.collectors.get(provider);
+		if (!entry) return;
+		const previous = entry.unbind;
+		entry.unbind = new AbortController();
+		entry.binding = {
+			collector: entry.registration.collector,
+			signal: AbortSignal.any([entry.registration.signal, entry.unbind.signal]),
+		};
+		this.invalidate(provider);
+		previous.abort();
 	}
 
 	/** Subscribe to changes in cached readings. */
@@ -589,16 +613,21 @@ export class UsageService {
 		};
 		const entry: CollectorBinding = { registration, binding, unbind, reconfigured: false };
 		this.collectors.set(provider, entry);
-		addAbortListener(binding.signal, () => {
+		const retire = () => {
+			if (this.collectors.get(provider) !== entry) return;
 			this.invalidate(provider);
 			this.lastManualRefreshAt.delete(provider);
-			if (this.collectors.get(provider) === entry) this.collectors.delete(provider);
+			this.collectors.delete(provider);
 			// The alias granted credentials to this registration, not to a later owner of its ID, unless
 			// the owner replaced it through its handle. A config-driven unbind is not a retirement.
 			if (id === provider || entry.reconfigured) return;
 			const successor = transferredTo(registration);
 			if (successor) this.bind(provider, id, successor);
 			else this.revoked.add(provider);
+		};
+		addAbortListener(registration.signal, retire);
+		addAbortListener(unbind.signal, () => {
+			if (entry.unbind === unbind) retire();
 		});
 		return binding;
 	}
@@ -622,7 +651,7 @@ export class UsageService {
 		const startedMono = this.monotonicNow();
 		const refresh = this.fetchSnapshot(ctx, provider, registration, now)
 			.then(async (outcome) => {
-				if (registration.signal.aborted) return retired();
+				if (registration.signal.aborted || this.denialGuard(provider)) return retired();
 				this.evidence.set(outcome.snapshot, registration);
 				this.readOrder.set(outcome.snapshot, order);
 				entry.snapshot = outcome.snapshot;
@@ -727,6 +756,7 @@ export class UsageService {
 			clearTimeout(lookupTimer);
 		}
 		if (!token) return unfetched("unavailable", "No OAuth credential is available for this provider.");
+		if (this.denialGuard(provider)) return unfetched("unavailable", PROVIDER_BLOCKED);
 
 		const failure = (message: string, retryAfter?: number): FetchOutcome => ({
 			snapshot: errorSnapshot(provider, "error", now, message),

@@ -91,7 +91,12 @@ export function neverMarks({ message, failedAt }: FailureContext, settings?: Pro
 	// one only narrows what the failure adapter infers, never the authoritative read (S1, S6).
 	const floor = Math.min(minHintMs(settings), DEFAULT_MIN_HINT_SECONDS * 1000);
 	const found = classify(message.errorMessage, failedAt, floor);
-	return found.class === "not-quota" || found.class === "per-minute" || found.class === "weak";
+	return (
+		found.class === "provider-denied" ||
+		found.class === "not-quota" ||
+		found.class === "per-minute" ||
+		found.class === "weak"
+	);
 }
 
 /** The read the `read` adapter needs: an exact snapshot plus the per-model decision on it. */

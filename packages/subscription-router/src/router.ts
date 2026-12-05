@@ -13,7 +13,8 @@ import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import type { EvidenceDecision } from "./evidence.ts";
-import type { ExhaustionTracker } from "./exhaustion.ts";
+import { type ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
+import { classify, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
 import {
 	compilePolicy,
@@ -82,6 +83,7 @@ export interface RouteEnv {
 
 /** The slice of `UsageService` routing depends on. */
 export interface UsageDecider {
+	stopReads?(provider: string): void;
 	decisionFor(model: ModelRef): UsageDecision;
 	/** Observe cached clock corrections without evaluating cached admission. */
 	observeResets(provider: string): void;
@@ -96,6 +98,7 @@ export interface Ineligible {
 	resetAt?: number;
 	/** Blocked by exhausted quota, as opposed to unknown or missing credentials. */
 	quota: boolean;
+	terminal?: true;
 }
 
 /**
@@ -202,8 +205,16 @@ export class Router {
 		private readonly onDecision?: (decision: RouteDecision) => void,
 	) {}
 
+	/** Latch a terminal denial before any more requests can reach this provider. */
+	denyProvider(provider: string): boolean {
+		const first = this.tracker.deny(provider);
+		this.usage.stopReads?.(provider);
+		return first;
+	}
+
 	/** Why `model` is blocked, or undefined when it is eligible. */
 	blockedBy(model: ModelRef): { reason: string; resetAt?: number } | undefined {
+		if (this.tracker.isDenied(model.provider)) return { reason: PROVIDER_DENIED };
 		const rejection = this.quotaFilters(model).find(({ result }) => result.outcome === "reject")?.result;
 		return rejection?.outcome === "reject" ? { reason: rejection.reason, resetAt: rejection.recheckAt } : undefined;
 	}
@@ -243,6 +254,18 @@ export class Router {
 		];
 	}
 
+	/** Registry-independent terminal boundary for both cold and warm admission. */
+	admitDenial(ref: string, profiles: ReadonlyMap<string, Profile>): Admission | undefined {
+		const parsed = parseRef(ref);
+		if (!parsed) return undefined;
+		if (parsed.provider !== ROUTER_PROVIDER)
+			return this.tracker.isDenied(parsed.provider) ? { ok: false, wait: false } : undefined;
+		const profile = profiles.get(parsed.id);
+		return profile?.chain.length && profile.chain.every((entry) => this.tracker.isDenied(entry.provider))
+			? { ok: false, wait: false }
+			: undefined;
+	}
+
 	/**
 	 * Admission for a dispatch on `ref` ("provider/id"). A physical model is
 	 * refused only while blocked; one we know nothing about is not ours to veto.
@@ -252,6 +275,8 @@ export class Router {
 	 * "quota exhausted, unknown reset".
 	 */
 	admit(ref: string, profiles: ReadonlyMap<string, Profile>, env: RouteEnv): Admission {
+		const denied = this.admitDenial(ref, profiles);
+		if (denied) return denied;
 		const parsed = parseRef(ref);
 		if (!parsed) return { ok: true };
 		const { provider, id } = parsed;
@@ -260,7 +285,7 @@ export class Router {
 			if (!profile) return { ok: true };
 			const picked = this.pick(profile, env);
 			if (picked.ok) return { ok: true, resolvedModel: refKey(picked.entry) };
-			if (!picked.blocked.some((item) => item.quota)) return { ok: true };
+			if (!picked.blocked.some((item) => item.quota || item.terminal)) return { ok: true };
 			return { ok: false, resetAt: picked.resetAt, wait: canWait(profile.exhaustion, picked.resetAt, this.now()) };
 		}
 		const blocked = this.blockedBy({ provider, id });
@@ -277,8 +302,13 @@ export class Router {
 		for (const [index, entry] of profile.chain.entries()) {
 			const filters: SafetyFilter[] = [];
 			const member: PolicyMember = { ref: entry, index, filters, fresh: false };
-			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
 			members.push(member);
+			if (this.tracker.isDenied(entry.provider)) {
+				filters.push({ name: "provider-denied", result: { outcome: "reject", reason: PROVIDER_BLOCKED } });
+				blocked.push({ entry, reason: PROVIDER_BLOCKED, quota: false, terminal: true });
+				continue;
+			}
+			if (profile.policy) member.snapshot = this.usage.peek?.(entry.provider);
 			const model = env.resolve(entry);
 			filters.push({
 				name: "registered-authenticated",
@@ -336,7 +366,8 @@ export class Router {
 		if (profile.policy) return { ...picked.evaluation, forecast: true };
 		// Blocked members did not need a peek on the compatibility-sensitive selection path.
 		const members = picked.evaluation.members.map((row) => {
-			const snapshot = this.usage.peek?.((profile.chain[row.index] as ChainEntry).provider);
+			const provider = (profile.chain[row.index] as ChainEntry).provider;
+			const snapshot = this.tracker.isDenied(provider) ? undefined : this.usage.peek?.(provider);
 			return {
 				ref: profile.chain[row.index] as ChainEntry,
 				index: row.index,
@@ -363,8 +394,15 @@ export class Router {
 		failedAt: number,
 		failed?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">,
 	): Promise<boolean> {
+		if (this.tracker.isDenied(model.provider)) return false;
 		const decision = await env.refresh(model, signal, failedAt, failed);
-		if (!decision?.block || signal?.aborted || decision[COLLECTOR_EVIDENCE]?.aborted) return false;
+		if (
+			!decision?.block ||
+			signal?.aborted ||
+			decision[COLLECTOR_EVIDENCE]?.aborted ||
+			this.tracker.isDenied(model.provider)
+		)
+			return false;
 		// C9 applies to inferred marks only: an inferred mark comes from this requester's failure, so
 		// it is committed only while the requester's selection is still current, checked right before
 		// the write. A read-confirmed mark is shared provider state and is written regardless of selection
@@ -390,6 +428,15 @@ export class Router {
 		env.assertCurrent?.();
 		const { reason, previous, failed } = request;
 		if (reason === "retry" && failed) {
+			const { provider } = failed.model;
+			if (
+				failed.message.stopReason === "error" &&
+				classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
+			) {
+				const first = this.denyProvider(provider);
+				throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
+			}
+			if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
 			const entry = profile.chain.find((item) => sameModel(item, failed.model));
 			if (entry) {
 				const confirmed =
@@ -397,6 +444,7 @@ export class Router {
 					(await this.confirm(failed.model, env, request.signal, failed.message.timestamp, failed.message));
 				request.signal?.throwIfAborted();
 				env.assertCurrent?.();
+				if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
 				if (!confirmed) {
 					if (profile.policy) {
 						const picked = this.pick(profile, env, undefined, { reason, retryUnconfirmed: refKey(entry) });
