@@ -13,8 +13,10 @@ import io
 import json
 import subprocess
 import sys
+from email.message import Message
 from pathlib import Path
 from typing import Any
+from urllib.error import HTTPError
 
 import pytest
 
@@ -376,7 +378,7 @@ def test_attestation_fetch_uses_canonical_bounded_endpoint(
             nr.fetch_attestations(identity.target)
 
 
-@pytest.mark.parametrize("failure", ["none", "signature", "metadata-only"])
+@pytest.mark.parametrize("failure", ["none", "signature", "metadata-only", "missing-content"])
 def test_post_publish_gate_requires_signature_and_binding(
     tmp_path: Path,
     identity: nr.Identity,
@@ -397,22 +399,26 @@ def test_post_publish_gate_requires_signature_and_binding(
     events: list[str] = []
     content, statement = adapt_bundle(identity)
 
-    def signatures(candidate: nr.Identity) -> None:
+    def signatures(candidate: nr.Identity, deadline: float) -> bytes | None:
         """Record npm verification, optionally refusing the signature.
 
         Parameters:
             candidate (Identity): Release under audit.
+            deadline (float): Shared attestation deadline.
 
         Returns:
-            None: For the simulated successful audit.
+            bytes | None: Fetched attestation, or None for a failed handoff.
 
         Raises:
             ReleaseError: For the simulated invalid signature.
         """
         assert candidate == identity
+        events.append("install")
+        result = nr.wait_for_attestations(candidate.target, deadline)
         events.append("signatures")
         if failure == "signature":
             raise nr.ReleaseError("invalid signature")
+        return None if failure == "missing-content" else result
 
     def fetch(target: nr.Target) -> bytes:
         """Return the actual-bundle shape or the previously insufficient metadata-only shape.
@@ -444,6 +450,290 @@ def test_post_publish_gate_requires_signature_and_binding(
         ]
     )
     assert result == (0 if failure == "none" else 1)
-    assert events == (
-        ["metadata", "signatures"] if failure == "signature" else ["metadata", "signatures", "fetch"]
-    )
+    assert events == ["metadata", "install", "fetch", "signatures"]
+
+
+@pytest.mark.parametrize(
+    ("ready_at", "status", "oversleep", "expected_last_probe", "succeeds"),
+    [
+        (720, 404, 0, 720, True),
+        (900, 404, 0, 900, True),
+        (901, 404, 0, 900, False),
+        (901, 404, 300, 600, False),
+        (901, 500, 0, 600, False),
+    ],
+)
+def test_post_publish_attestation_poll_window(
+    tmp_path: Path,
+    identity: nr.Identity,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    ready_at: int,
+    status: int,
+    oversleep: int,
+    expected_last_probe: int,
+    succeeds: bool,
+) -> None:
+    """Exercise the longer deadline, retry classification and verification order without real waits.
+
+    Parameters:
+        tmp_path (Path): Stand-in checkout directory.
+        identity (Identity): Expected release and pinned bytes.
+        monkeypatch (pytest.MonkeyPatch): Substitutes time and network/npm boundaries.
+        ready_at (int): Fake time when the endpoint starts returning an attestation.
+        status (int): HTTP status while the endpoint is unavailable.
+        oversleep (int): Extra seconds consumed by the fake sleep.
+        expected_last_probe (int): Last admitted request time.
+        succeeds (bool): Whether the signed and bound release can be accepted.
+
+    Returns:
+        None.
+    """
+    now = 0.0
+    probes: list[float] = []
+    audits: list[nr.PublishedIdentity] = []
+    content, statement = adapt_bundle(identity)
+
+    def sleep(seconds: float) -> None:
+        """Advance the fake clock with scheduling delay.
+
+        Parameters:
+            seconds (float): Requested sleep duration.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += seconds + oversleep
+
+    def metadata(_repo: Path, candidate: nr.Identity) -> None:
+        """Make metadata appear ten minutes into the check.
+
+        Parameters:
+            _repo (Path): Stand-in checkout.
+            candidate (Identity): Pinned identity.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        assert candidate == identity
+        now += 600
+
+    def fetch(target: nr.Target) -> bytes:
+        """Serve the bundle after propagation.
+
+        Parameters:
+            target (Target): Pinned package version.
+
+        Returns:
+            bytes: Encoded attestation bundle.
+
+        Raises:
+            HTTPError: If the bundle has not propagated.
+        """
+        assert target == identity.target
+        assert not audits
+        probes.append(now)
+        if now < ready_at:
+            raise HTTPError("https://registry.example/", status, "not available", Message(), None)
+        return encode_bundle(content, statement)
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "wait_for_registry", metadata)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+
+    def signatures(candidate: nr.PublishedIdentity, deadline: float) -> bytes:
+        """Run the attestation check before recording the audit.
+
+        Parameters:
+            candidate (PublishedIdentity): Pinned identity.
+            deadline (float): Shared attestation deadline.
+
+        Returns:
+            bytes: Fetched attestation.
+        """
+        result = nr.wait_for_attestations(candidate.target, deadline)
+        audits.append(candidate)
+        return result
+
+    monkeypatch.setattr(nr, "verify_signatures", signatures)
+    if succeeds:
+        nr.verify_published(tmp_path, identity)
+        assert audits == [identity]
+    else:
+        with pytest.raises(HTTPError) as exc:
+            nr.verify_published(tmp_path, identity)
+        assert exc.value.code == status
+        assert not audits
+    assert probes == list(range(600, expected_last_probe + 1, 15))
+
+
+@pytest.mark.parametrize(("install_seconds", "status"), [(290, 200), (301, 200), (290, 404), (290, 500)])
+def test_late_attestation_does_not_delay_install(
+    tmp_path: Path, identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, install_seconds: int, status: int
+) -> None:
+    """Install while the endpoint propagates, leaving the audit within the job budget.
+
+    Parameters:
+        tmp_path (Path): Stand-in checkout.
+        identity (Identity): Pinned release.
+        monkeypatch (pytest.MonkeyPatch): Replaces clock and network/npm boundaries.
+        install_seconds (int): Simulated install duration.
+        status (int): Terminal HTTP error, or 200 for eventual success.
+
+    Returns:
+        None.
+    """
+    now = 30.0
+    calls: list[tuple[str, float]] = []
+    content, statement = adapt_bundle(identity)
+
+    def sleep(seconds: float) -> None:
+        """Advance fake time.
+
+        Parameters:
+            seconds (float): Sleep duration.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += seconds
+
+    def metadata(_repo: Path, _identity: nr.Identity) -> None:
+        """Simulate metadata propagation.
+
+        Parameters:
+            _repo (Path): Checkout.
+            _identity (Identity): Pinned release.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += 600
+
+    def command(project: Path, _tool: str, *args: str) -> str:
+        """Simulate npm installation and audit with their real ordering.
+
+        Parameters:
+            project (Path): Throwaway project.
+            _tool (str): Executable.
+            *args (str): Command arguments.
+
+        Returns:
+            str: npm output.
+        """
+        nonlocal now
+        calls.append((args[0], now))
+        if args[0] == "install":
+            now += install_seconds
+            write_signature_install_tree(project, identity, "valid")
+            return "installed"
+        now += 20
+        return VERIFIED_REPORT
+
+    def fetch(_target: nr.Target) -> bytes:
+        """Return an attestation available at elapsed job time 930 seconds.
+
+        Parameters:
+            _target (Target): Selected package.
+
+        Returns:
+            bytes: Encoded provenance bundle.
+
+        Raises:
+            HTTPError: When the simulated endpoint is unavailable.
+        """
+        calls.append(("fetch", now))
+        if status != 200 or now < 930:
+            raise HTTPError(
+                "https://registry.example/", status if status != 200 else 404, "unavailable", Message(), None
+            )
+        return encode_bundle(content, statement)
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "wait_for_registry", metadata)
+    monkeypatch.setattr(nr, "command", command)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+    if install_seconds == 301:
+        with pytest.raises(nr.ReleaseError, match="deadline expired before the first request"):
+            nr.verify_published(tmp_path, identity)
+        assert calls == [("install", 630)]
+    elif status != 200:
+        with pytest.raises(HTTPError) as exc:
+            nr.verify_published(tmp_path, identity)
+        assert exc.value.code == status
+        assert calls == (
+            [("install", 630), ("fetch", 920), ("fetch", 930)]
+            if status == 404
+            else [("install", 630), ("fetch", 920)]
+        )
+    else:
+        nr.verify_published(tmp_path, identity)
+        assert calls == [("install", 630), ("fetch", 920), ("fetch", 930), ("audit", 930)]
+        assert now == 950
+        assert now < 1200
+
+
+@pytest.mark.parametrize(("oversleep", "succeeds"), [(0.001, True), (2.0, False)])
+def test_attestation_poll_uses_final_partial_interval(
+    identity: nr.Identity, monkeypatch: pytest.MonkeyPatch, oversleep: float, *, succeeds: bool
+) -> None:
+    """Probe at the deadline when request time makes the retry interval uneven.
+
+    Parameters:
+        identity (Identity): Pinned release identity.
+        monkeypatch (pytest.MonkeyPatch): Replaces time and the endpoint.
+        oversleep (float): Scheduling delay after sleeping.
+        succeeds (bool): Whether the wake is within the grace.
+
+    Returns:
+        None.
+    """
+    now = 892.0
+    probes: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        """Advance fake time.
+
+        Parameters:
+            seconds (float): Requested sleep duration.
+
+        Returns:
+            None.
+        """
+        nonlocal now
+        now += seconds + oversleep
+
+    def fetch(target: nr.Target) -> bytes:
+        """Return the bundle from fake time 898 onward.
+
+        Parameters:
+            target (Target): Pinned package version.
+
+        Returns:
+            bytes: Synthetic bundle.
+
+        Raises:
+            HTTPError: If propagation is incomplete.
+        """
+        assert target == identity.target
+        probes.append(now)
+        if now < 898:
+            raise HTTPError("https://registry.example/", 404, "not available", Message(), None)
+        return b"bundle"
+
+    monkeypatch.setattr(nr.time, "monotonic", lambda: now)
+    monkeypatch.setattr(nr.time, "sleep", sleep)
+    monkeypatch.setattr(nr, "fetch_attestations", fetch)
+    if succeeds:
+        assert nr.wait_for_attestations(identity.target, 900) == b"bundle"
+        assert probes == [892, 900 + oversleep]
+    else:
+        with pytest.raises(HTTPError):
+            nr.wait_for_attestations(identity.target, 900)
+        assert probes == [892]

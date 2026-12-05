@@ -361,12 +361,20 @@ failed a one-minute poll and passed on a failed-jobs rerun that skipped re-publi
 - Install the exact `<name>@<version>` into a throwaway npm project with scripts and peer installation
   disabled. Require the selected package's exact lock entry to match the recorded version and SHA-512
   integrity; runtime dependencies are allowed.
-- Copy only that installed subject and its exact lock entry into a second throwaway audit project, then
-  run `npm audit signatures` there. npm verifies registry signatures and Sigstore attestations for exactly
+- Copy only that installed subject and its exact lock entry into a second throwaway audit project.
+  Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` before running the audit.
+  Retry only HTTP 404 every 15 s, with a 15-minute nominal deadline measured from the start of metadata
+  polling, including the install. If installation exhausts the deadline, no first request is made.
+  A scheduled retry may start up to 1 s late for wake-up delay; each
+  request retains its 30 s socket timeout. Polling never retries publication or changes the artifact.
+  This is best effort, not a guaranteed fit in the 20-minute job: 600 s of metadata sleeps, a 300 s
+  install, a 30 s attestation request and a 300 s audit total 1230 s before setup, publication, metadata
+  requests and other work. Preparing the subject before polling overlaps install with propagation.
+- Run `npm audit signatures` in that project. npm verifies registry signatures and Sigstore attestations for exactly
   one named subject, so aggregate verification counts from dependencies cannot satisfy the release. The
   audit may not mutate either subject-root manifest. No custom cryptography is implemented.
-- Fetch `https://registry.npmjs.org/-/npm/v1/attestations/<name>@<version>` directly. Decode the SLSA
-  bundle's DSSE in-toto statement, not merely `dist.attestations` metadata. Require the package URL
+- Decode the fetched SLSA bundle's DSSE in-toto statement, not merely `dist.attestations` metadata.
+  Require the package URL
   `pkg:npm/<name>@<version>` (including npm's percent-encoded scope form), the recorded tarball SHA-512
   digest, SLSA v1 predicate, workflow repository `https://github.com/nredd/pi-harness`, exact
   `refs/tags/<tag>` ref, and path `.github/workflows/publish.yml`. The resolved build source must also
