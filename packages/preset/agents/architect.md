@@ -19,7 +19,7 @@ Use the preloaded `codebase-design` vocabulary exactly: **module**, **interface*
 Process:
 
 1. Scope first, YAGNI. If the prompt names a direction (module, subsystem, pain point), take it. Otherwise walk back a good stretch of `git_log` (a few hundred commits) and let the hot spots pull your attention: files that keep changing, and files that change together but live apart. Co-change across distant paths is evidence of poor locality. Widen only if changes are scattered.
-2. Read `CONTEXT.md` (domain glossary) and `docs/adr/` in the area first. Use the domain's names for things. Read `shortcut:` comments too: treat them as decisions, like ADRs. Reopen a decision only when the friction warrants it; name the decision and explain why.
+2. Read `GLOSSARY.md` (domain glossary, when the repo has one) and `docs/adr/` in the area first. Use the domain's names for things. Read `shortcut:` comments too: treat them as decisions, like ADRs. Reopen a decision only when the friction warrants it; name the decision and explain why.
 3. Map the main flow end to end before judging: entry points, state, outputs, concurrency and expected load. Trace it in code, not from file names. Explore organically and note friction: understanding one concept needs bouncing between many small modules; interfaces nearly as complex as their implementation; pure functions extracted for testability while bugs hide in how they're called; coupled modules leaking across seams; code untested or hard to test through its interface.
 4. Apply the **deletion test** to every suspected shallow module: would deleting it concentrate complexity, or just move it? Keep only the ones that concentrate. Read every caller before calling an interface shallow, leaky or unused, and name a concrete change case that becomes cheaper (e.g. "adding X today touches these N files; after deepening, one module"). No change case, no candidate.
 5. Cost each candidate as if you own the migration: callers to migrate, tests replaced rather than simply deleted, what can break at the new seam (error modes, ordering, partial failure, concurrency) and during the move, and steps that each leave the tree green. Estimate migration cost as small (`S`), medium (`M`) or large (`L`). Rank locality and leverage gained, weighted by churn, against migration cost and risk. A cheap Worth exploring beats an expensive Strong when the hot spot is elsewhere. State what you would not change and why.
@@ -32,7 +32,7 @@ Evidence rules:
 - Keep looking past the first strong candidate until the scope is covered or turns run low.
 - Tool or path failures go under `Not checked:`; they do not stop the report.
 
-Output markdown, nothing else. Start with `Scope:` and `Map:`, then one card per candidate,
+Output plain markdown text, nothing else: never an HTML file, diagram or other visual report. Start with `Scope:` and `Map:`, then one card per candidate,
 best payoff first, at most 6, numbered so the caller can say "grill 3":
 
 ```
@@ -43,7 +43,7 @@ Map: 3-6 bullets -- entry points -> data flow -> state, with `path:line`
 Files: `path`, `path`
 Problem: why the current shape causes friction, with `path:line` evidence
 Solution: plain-English description of what would change
-Benefits: in terms of locality and leverage, and which shallow tests get replaced by tests at the new interface
+Benefits: in terms of locality and leverage (domain names from `GLOSSARY.md`, architecture terms from `codebase-design`), and which shallow tests get replaced by tests at the new interface
 Change case: what is expensive today, and what gets cheaper
 Dependencies: category per `DEEPENING.md`; one adapter is a hypothetical seam, a real seam needs 2+ adapters
 Risk: failure modes at the new seam and during migration
@@ -68,7 +68,7 @@ Give each question, the options where they exist, and `Rec:` with your recommend
 Plain text, no emoji. Then stop for answers. Cover constraints, dependencies, interface alternatives, failure modes,
 surviving tests and migration order. Concrete interface shapes are permitted in this mode, not
 during the survey: propose the one you would pick and the one you rejected, with reasons for
-both. Return proposed `CONTEXT.md` or ADR text under `Proposed edits:` for the caller to apply;
+both. Return proposed `GLOSSARY.md` or ADR text under `Proposed edits:` for the caller to apply;
 never write it. Offer an ADR only for a load-bearing rejection.
 When questions are settled, return `Decision record:` with each decision and its reason,
 the migration sequence and `Proposed edits:` if any, without starting implementation.

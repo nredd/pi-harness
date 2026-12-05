@@ -52,23 +52,12 @@ Never work in the user's checkout. One issue, one worktree.
 - Path: a SIBLING of the repo root, `<parent-of-repo>/issue-<N>`. For
   `/work/plugins/example-repo` that is `/work/plugins/issue-<N>`
 - `git -C <repo> worktree add -b <branch> <path> origin/<default-branch>`
-- Do NOT use the `EnterWorktree` tool. It does not honor this layout
 - Every subsequent command runs with `<path>` as cwd. Pass it explicitly (`git -C`, `make -C`,
   absolute paths) rather than relying on shell state
 
 ### Worktree sweep verdicts
 
-Run `python3 -I -S <this-skill-dir>/sweep_guard.py <repo-path> <owner/repo>` from outside
-candidates, using a trusted Python installation.
-Git 2.36+ is required to disable fsmonitor safely; older or unparseable versions mean keep.
-Use `<host>/<owner>/<repo>` off GitHub.com. Pass a repeatable `--hold <path>` for each worktree
-with a known active owner or retained task-created directory. The guard emits one JSON line per
-registered worktree with its path, verdict and each check's first keep reason, plus optional non-blocking `notes`. It does not mutate anything.
-An optional, repeatable `--scan-root <dir>` appends keep reasons after the others, for candidates that reach the post-remote checks. An unusable root adds a reason to every worktree's
-verdict. A
-clean walk proves nothing, the unknown-scope reason always stays, and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means
-the scan produced verdicts, not permission to delete; unreadable inventory or no matching worktree exits `1`.
-Report holds and paths created, removed and retained, and keep the worktree. The keep-only guard authorizes no deletion; separately follow the `Workspace hygiene` rule in `/skill:shipping-contract` for verified task-created disposable artifacts. See the [preset README](../../README.md) for the local holds.
+The keep-only guard `sweep_guard.py` lives beside this file; its invocation, holds, handback check and artifact reporting are the `Worktree sweep` rule in `/skill:shipping-contract`. Parent only; a delegated worker never sweeps.
 
 ## 3. Read the repo's rules
 
@@ -94,7 +83,8 @@ you where they go and what style they are in.
 - Before committing each green step, run the repo's full gate in step 5; commit only after it passes
 - Match the surrounding code's idiom, naming, comment density, and docstring form
 - Update the changelog if the repo keeps one
-- Update docs if the change is user-facing and the repo has a docs tree
+- Update docs (`README.md`, `docs/`) in the SAME commit as any behavior change; a behavior change
+  with stale docs is an incomplete change
 - Do not widen scope. If you find an adjacent bug, note it for the report; fix it only if the
   change is unshippable without it, and say so in the PR body
 
@@ -118,8 +108,8 @@ ship on a gate you did not actually run -- "the imports resolved" is not evidenc
   `feat:` / `fix:` / `chore:`)
 - Body only when the subject cannot carry it. Then `Changes:` plus `-` bullets, one concrete
   change each, phrased "Verb the `thing`"
-- Keep the `Co-Authored-By: Claude ...` footer. Attribution is a footer, not a writing style --
-  the body above it reads like the user
+- Keep the plain-text `Co-Authored-By: Claude ...` attribution trailer, no emoji. Attribution is a
+  footer, not a writing style -- the body above it reads like the user
 - `git push -u origin <branch>`
 - Never `git push --force` to the default branch. Force-push only your own issue branch, and
   only with `--force-with-lease`
@@ -155,8 +145,8 @@ hand that responsibility to itself or repeat an unchanged review merely to chang
 
 ## 8. Open the PR
 
-`gh pr create --title "<commit subject>" --body-file <tmpfile>`. Write the body to a file in the
-scratchpad; do not fight shell quoting.
+`gh pr create --title "<commit subject>" --body-file <tmpfile>`. Write the body to a file made
+under `$TMPDIR` (`mktemp`), not the scratchpad; do not fight shell quoting.
 
 Body, in order:
 
@@ -167,11 +157,12 @@ Body, in order:
   counts, coverage numbers, and actual failure transcripts, not "tests pass"
 - Review status, one line per slot of the slot table in `/skill:code-review` step 5, each with the status cell and report cell of its row in the review-state table there: `Round: <mode>, original base <sha>, review base <sha>, HEAD <sha>`, `Standards: <status>`, `Spec: <status>`, `Parent critic: <status>` and `Parent design critic: <status>`. Add the `Worker critic: <status>` line using the column for the reported round role. State the role with the round. When no worker critic was dispatched, report the absent slot's status from the table. `<status>` is one of `NOT REQUIRED`, `PENDING (not dispatched)`, `PENDING (no handle)`, `PENDING (running)`, `PENDING (rejected)`, `PENDING (critic retry)`, `PENDING (invalidated)`, `ACCEPTED (replacement)` or `ACCEPTED`. Each line comes from its own row, never from another line. A worker critic receipt goes on a `Worker critic:` line and never on a parent critic line. An accepted axis line carries axis, mode, original base, review base, HEAD, pagesRead/totalRequired, reconcile ok, identity/model and `Checked:`/`Findings:`. An accepted critic line carries the original SHA-bound invocation, tool-routing metadata, native output and role-appropriate dispositions (worker: final worker dispositions and retention rationale; parent: admission dispositions)
 - The continuation record: PR URL, original base, final SHA, concrete CI run IDs or commands, and its owner. A delegated worker names the parent; a parent driver keeps ownership
-- The `🤖 Generated with [Claude Code](https://claude.com/claude-code)` footer
+- A plain-text attribution line, e.g. `Co-Authored-By: Claude ...`; no emoji
 
 Never: `## Summary`, `## Test plan`, `## Root cause`, checkbox lists, or an invented body for a
-change whose title already says everything. A title-only PR is a fine default for something
-genuinely routine -- but a shipped issue almost always earns a body.
+change whose title already says everything. The default for a routine change is a title-only PR;
+write the body above only when a reviewer genuinely needs the why, the receipts or the evidence (a
+PR that closes an issue with required review receipts always does).
 
 Mark it draft (`--draft`) only when the branch genuinely depends on unmerged work, and say what
 it is waiting on.
@@ -187,21 +178,23 @@ spawned by a parent for this issue. Never hand off to yourself.
 - Parent driver: for admission, protection, merge and terminal monitoring, follow `/skill:get-it-merged` steps 3-4 as a one-PR train. That shared procedure requires effective non-bypassable protection enforcing fresh review receipts for every new HEAD before auto-merge; otherwise it keeps auto-merge off, completes exact-HEAD CI and merges explicitly. Do not duplicate or weaken it here
 - Parent completion: continue until this PR is `MERGED`, or parked with a named owner, blocker, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; remove owner-decision and other no-wake lanes from heartbeat polling and yield with `continuation: none armed` when none exists. If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor. Queued CI, ordinary setup, tests and review fixes are unfinished work, not successful completion
 - Delegated worker: keep auto-merge off, do not merge or arm it. Once the substantive work is done, hand back the required evidence and handles per the `Implementer` rule in `/skill:shipping-contract`, once. Never declare the overall task done
-- If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge, use the
-  guarded sweep from step 2; a delegated worker leaves its worktree for the parent. Never
-  force-remove a worktree or discard another worker's changes. Never run `git worktree remove` or
-  `git branch -D` by hand
-- Before handback, remove only your own verified disposable artifacts by exact path when no longer needed, never a worktree, another person's files or unknown scratch. List exact paths created, removed and retained, with why, who needs retained artifacts and when safe to remove. Never follow links to delete targets. The parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks; the sweep guard remains keep-only for anything unverified.
+- If a PR exists or is planned, do NOT remove its worktree before the PR lands. After merge the parent sweeps per the `Worktree sweep` rule in `/skill:shipping-contract`; a delegated worker leaves its worktree for the parent. Before handback, apply `Workspace hygiene` in `/skill:shipping-contract` to your own artifacts. Never run `git worktree remove` or `git branch -D` by hand
 - For work where no PR will ever exist, the parent may request a verdict with
   `--worktree <path>`. The keep-only guard does not probe upstream; report its verdict and the
   owner. Leave the worktree and both branches in place
-- Workers never wait on CI or poll. Without native monitors the parent keeps CI pending per `/skill:get-it-merged` step 1 (never foreground wait). Report the next owner and exact resume command rather than claiming a continuation monitor exists
 
 ## 10. Report
 
-Short. Issue -> branch -> PR URL -> gate result -> review outcome -> guarded sweep report. For each
-retained worktree report the path and only the guard's reasons and any status evidence it already
-collected. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, run `python3 -I -S <this-skill-dir>/sweep_guard.py <repo-path> <owner/repo> --worktree <registered-worktree-path> --handback-head <full-commit-id>` from trusted tooling with Git 2.36+. Report the independent staged, untracked and tracked results; `incomplete` is not clean, even if tracked content matches. Inspect named paths separately, including ignored and out-of-tree artifacts. No closing summary paragraph, no restating the plan back.
+Short. Issue -> branch -> PR URL -> gate result -> review outcome -> sweep report per the `Worktree sweep` rule in `/skill:shipping-contract`. No closing summary paragraph, no restating the plan back.
+
+## Resolving conflicts
+
+A real conflict (not merely an advanced base) with the target, or with a dependency PR:
+
+- Resolve it, never abort. Merge or rebase, read both sides of every hunk, keep the intent of each, and rerun `git diff --check` plus a search for leftover markers. Never take `-X ours`/`-X theirs` wholesale, drop the other side's work, or abandon the operation to dodge a hard hunk
+- Run the repo gate from step 5 in its own order (format, lint, type check, tests) on the resolved tree before committing
+- Commit with `git_commit` and named paths, never `-A`; push your own issue branch only, with `--force-with-lease` after a rebase
+- The resolution changes HEAD: disable any armed auto-merge first, then follow step 7 for a whole-change re-review of the final HEAD (merge conflicts require it per `/skill:shipping-contract`)
 
 ## Guardrails
 

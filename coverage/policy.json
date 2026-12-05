@@ -278,7 +278,7 @@
     },
     "preset": {
       "root": "packages/preset",
-      "owned": ["src/**/*.ts", "skills/code-review/evidence.mjs"],
+      "owned": ["src/**/*.ts", "skills/code-review/scripts/evidence.mjs"],
       "exclusions": [],
       "status": "measured",
       "note": "",

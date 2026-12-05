@@ -23,7 +23,18 @@ const AGENTS = [
 	"verifier",
 ];
 const PROMPTS = ["orchestrator"];
-const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue", "shipping-contract"];
+const SKILLS = [
+	"code-review",
+	"codebase-design",
+	"coding-like-redd",
+	"diagnosing-bugs",
+	"get-it-merged",
+	"research",
+	"ship-issue",
+	"shipping-contract",
+	"tdd",
+	"writing-for-agents",
+];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 const AGENT_KEYS = new Set([
 	"name",
@@ -273,8 +284,12 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"**Review-state table.**",
 			"Superseded attempts cannot supply replacement receipts.",
 		],
-		"skills/get-it-merged/SKILL.md": [
+		"skills/shipping-contract/SKILL.md": [
 			"Tools no longer available: monitor_start",
+			"Never run `git worktree remove` or `git branch -D` by hand",
+			"--handback-head <full-commit-id>",
+		],
+		"skills/get-it-merged/SKILL.md": [
 			"review-state table in `code-review` step 5",
 			"Treat a required merge queue as deferred admission",
 		],
@@ -286,7 +301,7 @@ test("ported dotfiles shipping and agent policies remain explicit", () => {
 			"Self-review before dispatching reviewers",
 			"Before committing each green step, run the repo's full gate",
 			"Leave the worktree clean at that pushed HEAD before entering step 7",
-			"Never run `git worktree remove` or\n  `git branch -D` by hand",
+			"Never run `git worktree remove` or `git branch -D` by hand",
 		],
 		"agents/architect.md": [
 			"no edit, write, shell or agent tools",
@@ -384,17 +399,27 @@ test("skills an agent preloads are owned here or declared external, and external
 	}
 });
 
-test("the five owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
+test("the ten owned skills ship with valid SKILL.md files, evidence.mjs, and the sweep guard", () => {
 	assert.deepEqual(
 		walk("skills").map((p) => p.split("/").slice(1).join("/")),
 		[
 			"code-review/SKILL.md",
-			"code-review/evidence.mjs",
+			"code-review/scripts/evidence.mjs",
+			"codebase-design/DEEPENING.md",
+			"codebase-design/DESIGN-IT-TWICE.md",
+			"codebase-design/SKILL.md",
 			"coding-like-redd/SKILL.md",
+			"diagnosing-bugs/SKILL.md",
 			"get-it-merged/SKILL.md",
+			"research/SKILL.md",
 			"ship-issue/SKILL.md",
 			"ship-issue/sweep_guard.py",
 			"shipping-contract/SKILL.md",
+			"tdd/SKILL.md",
+			"tdd/mocking.md",
+			"tdd/tests.md",
+			"writing-for-agents/SKILL-MECHANICS.md",
+			"writing-for-agents/SKILL.md",
 		],
 	);
 	for (const skill of SKILLS) {
@@ -742,8 +767,10 @@ test("shipped skills and agents never instruct a foreground CI wait (monitor-onl
 		assert.deepEqual(monitorWaitViolations(readText(rel)), [], rel);
 	}
 	const merge = readText("skills/get-it-merged/SKILL.md");
-	assert.ok(merge.includes("CI waits are MONITOR-ONLY"));
-	assert.ok(merge.includes("timeout 1500 gh run watch <run-id> --interval 60 --exit-status"));
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.ok(contract.includes("CI waits are MONITOR-ONLY"));
+	assert.ok(contract.includes("timeout 1500 gh run watch <run-id> --interval 60 --exit-status"));
+	assert.ok(merge.includes("`Wait owner` rule in `/skill:shipping-contract`"));
 	assert.ok(!merge.includes("bounded foreground waits"));
 	for (const bad of [
 		"If monitor_start is unavailable, run `timeout 1500 gh run watch <id> --interval 60 --exit-status` until it finishes; no watcher agent",
@@ -1746,12 +1773,14 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	for (const policy of [ship, merge]) {
 		assert.ok(policy.includes("no-wake lanes from heartbeat polling"));
 		assert.ok(policy.includes("continuation: none armed"));
-		assert.ok(policy.includes("verified disposable artifacts by exact path"));
+		assert.ok(policy.includes("`Workspace hygiene` in `/skill:shipping-contract`"));
 		assert.ok(policy.includes("fresh review receipts for every new HEAD"));
 	}
 	assert.ok(readme.includes("verified disposable artifacts by exact path"));
 	assert.ok(readme.includes("required checks enforce fresh review receipts for every new HEAD"));
-	for (const policy of [ship, merge, readme]) {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	for (const policy of [ship, merge]) assert.ok(policy.includes("`Worktree sweep` rule in `/skill:shipping-contract`"));
+	for (const policy of [contract, readme]) {
 		assert.ok(policy.includes("--worktree <registered-worktree-path> --handback-head <full-commit-id>"));
 		assert.ok(policy.includes("Inspect named paths separately, including ignored and out-of-tree artifacts"));
 		assert.ok(!policy.includes("diff-index --cached --name-only -z HEAD --"));
@@ -1761,9 +1790,10 @@ test("shipping policy pins role ownership, no-wake waits and artifact hygiene", 
 	const guardClauses = (policy: string) =>
 		policy.includes("A `keep` verdict never authorizes deletion") &&
 		policy.includes("not remove worktrees or branches through the guard");
-	assert.ok(guardClauses(merge));
-	assert.ok(!guardClauses(mutate(merge, "A `keep` verdict never authorizes deletion", "")));
-	assert.ok(!guardClauses(mutate(merge, "not remove worktrees or branches through the guard", "")));
+	assert.ok(guardClauses(contract));
+	assert.ok(merge.includes("A `keep` verdict never authorizes deletion"));
+	assert.ok(!guardClauses(mutate(contract, "A `keep` verdict never authorizes deletion", "")));
+	assert.ok(!guardClauses(mutate(contract, "not remove worktrees or branches through the guard", "")));
 });
 
 test("single-issue parents retain terminal ownership", () => {
@@ -1828,9 +1858,9 @@ const missingReviewPolicy = ({ review, ship, merge }: ShippingSkills): string[] 
 			merge,
 		),
 		"parent-only native monitors": merge.includes(
-			"Parent only: use native session-kit monitors (`monitor_start`, discover via `search_tools` if deferred)",
+			"Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `/skill:shipping-contract` (native `monitor_start`, discover via `search_tools` if deferred;",
 		),
-		"no EnterWorktree tool": ship.includes("Do NOT use the `EnterWorktree` tool"),
+		"no EnterWorktree tool": !ship.includes("EnterWorktree"),
 		"no ambiguous /code-review command":
 			ship.includes("use `/skill:code-review` for the separate Standards") &&
 			ship.includes("do not use the ambiguous `/code-review` workflow command"),
@@ -1909,15 +1939,15 @@ test("shipping skills keep the #269 review, train and release clauses; negative 
 			"usual gate after",
 			["frozen combined gate before publish/deploy"],
 		],
-		["merge", "Parent only: use native session-kit monitors", "Use shell sleep loops", ["parent-only native monitors"]],
-		["merge", ", discover via `search_tools` if deferred)", ")", ["parent-only native monitors"]],
+		["merge", "Parent only: passive waiting", "Use shell sleep loops", ["parent-only native monitors"]],
+		["merge", ", discover via `search_tools` if deferred;", ";", ["parent-only native monitors"]],
 		[
 			"review",
 			"and no `model` override.",
 			"and no `model` override. Except when the user picks one, pass that model.",
 			["no user-named model carve-out"],
 		],
-		["ship", "Do NOT use the `EnterWorktree` tool", "Use the `EnterWorktree` tool", ["no EnterWorktree tool"]],
+		["ship", "Never work in the user's checkout.", "Use the `EnterWorktree` tool.", ["no EnterWorktree tool"]],
 		[
 			"ship",
 			"do not use the ambiguous `/code-review` workflow command",
@@ -2068,4 +2098,69 @@ test("no other agent is pinned to gh tools, and only read gh names are ever gran
 		}
 		if (["verifier", "debugger", "general-purpose"].includes(agent)) assert.deepEqual(ghGrants(agent), [], agent);
 	}
+});
+
+const VENDORED = ["codebase-design", "diagnosing-bugs", "research", "tdd", "writing-for-agents"];
+
+test("vendored mattpocock skills carry notices, no Codex metadata and no Skill-tool phrasing", () => {
+	const notice = readText("NOTICE.md");
+	for (const name of [...VENDORED, "code-review"]) assert.ok(notice.includes(`skills/${name}/`), `NOTICE: ${name}`);
+	assert.equal(readText("licenses/MIT-mattpocock-skills.txt").includes("Copyright (c) 2026 Matt Pocock"), true);
+	assert.deepEqual(external().skills, []);
+	const files = walk("skills");
+	assert.deepEqual(
+		files.filter((p) => p.endsWith("openai.yaml")),
+		[],
+	);
+	for (const rel of files.filter((p) => /\.(?:md|sh)$/.test(p))) {
+		const text = readText(rel);
+		assert.ok(!text.includes("Skill tool"), `${rel}: Skill tool phrasing`);
+		assert.ok(!text.includes("setup-matt-pocock-skills"), `${rel}: upstream setup dependency`);
+		assert.ok(!/\b[Hh][Tt][Mm][Ll] report\b/.test(text), `${rel}: HTML report`);
+	}
+	assert.ok(readText("skills/research/SKILL.md").includes('name: "deep-research"'));
+	assert.ok(readText("skills/tdd/SKILL.md").includes("state the proposed seams to the parent"));
+});
+
+test("architect uses GLOSSARY.md and text-only candidate cards", () => {
+	const architect = readText("agents/architect.md");
+	assert.ok(!architect.includes("CONTEXT.md"));
+	assert.ok(architect.includes("`GLOSSARY.md`"));
+	assert.ok(architect.includes("never an HTML file, diagram or other visual report"));
+});
+
+test("shipping family keeps one home per rule and no private source details", () => {
+	const contract = readText("skills/shipping-contract/SKILL.md");
+	assert.ok(!/dotfiles|private_dot_agents|[0-9a-f]{40}/.test(contract));
+	assert.ok(!/private_dot_agents|284d4548/.test(readText("README.md")));
+	for (const rel of ["agents/orchestrator.md", "prompts/orchestrator.md"]) {
+		const text = readText(rel);
+		assert.ok(!text.includes("Prune only eligible"), `${rel}: prune contradiction`);
+		assert.ok(text.includes("**Start slow:**") && text.includes("**Briefs:**"), `${rel}: harvested patterns`);
+	}
+	const ship = readText("skills/ship-issue/SKILL.md");
+	assert.ok(!ship.includes("\u{1F916}"), "no robot-emoji footer");
+	assert.ok(ship.includes("under `$TMPDIR`"));
+	assert.ok(ship.includes("## Resolving conflicts"));
+	assert.ok(ship.includes("never abort"));
+	assert.ok(ship.includes("`git_commit` and named paths"));
+	assert.ok(ship.includes("default for a routine change is a title-only PR"));
+});
+
+test("coding-like-redd drops tox, requires 100% branch coverage and covers TypeScript", () => {
+	const text = readText("skills/coding-like-redd/SKILL.md");
+	assert.ok(!/tox/i.test(text));
+	assert.ok(text.includes("--cov-branch --cov-fail-under=100"));
+	assert.ok(text.includes("docs/coverage.md"));
+	assert.ok(!text.includes("find -O3"));
+	for (const name of ["codebase-design", "tdd"]) assert.ok(text.includes(`/skill:${name}`), name);
+	for (const phrase of ["one home per fact", "examples checked against the source", "every export documented"]) {
+		assert.ok(text.includes(phrase), phrase);
+	}
+	assert.match(text, /^## TypeScript Development$/m);
+	assert.ok(text.includes("biome") && text.includes("tsc --noEmit") && text.includes("Bun"));
+	assert.deepEqual(
+		walk("skills").filter((p) => /typescript/i.test(p)),
+		[],
+	);
 });

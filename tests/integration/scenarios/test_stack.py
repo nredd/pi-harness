@@ -108,10 +108,15 @@ def test_preset_resource_selection(sandbox: Sandbox) -> None:
             f"skills/{skill}/SKILL.md"
             for skill in (
                 "code-review",
+                "codebase-design",
                 "coding-like-redd",
+                "diagnosing-bugs",
                 "get-it-merged",
+                "research",
                 "ship-issue",
                 "shipping-contract",
+                "tdd",
+                "writing-for-agents",
             )
         ]
         expected["prompts"] = ["prompts/orchestrator.md"]

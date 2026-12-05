@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, onTestFinished, test } from "vitest";
-import * as evidence from "../skills/code-review/evidence.mjs";
+import * as evidence from "../skills/code-review/scripts/evidence.mjs";
 import {
 	completeRead,
 	dispatch,
@@ -20,9 +20,9 @@ import {
 	reconcile,
 	validateReport,
 	verify,
-} from "../skills/code-review/evidence.mjs";
+} from "../skills/code-review/scripts/evidence.mjs";
 
-const helper = fileURLToPath(new URL("../skills/code-review/evidence.mjs", import.meta.url));
+const helper = fileURLToPath(new URL("../skills/code-review/scripts/evidence.mjs", import.meta.url));
 const rootSession = "01a00000-0000-7000-8000-000000000001";
 const digest = (bytes: Buffer | string): string => createHash("sha256").update(bytes).digest("hex");
 
@@ -123,14 +123,7 @@ function fixture(objectFormat?: "sha256") {
 				process.exitCode = prevExit ?? 0;
 			}
 		});
-	// Existing unversioned fixtures exercise v3; use invoke directly to test CLI defaults.
-	const run = (...args: string[]): RunResult => {
-		const legacy = ["prepare", "verify", "reconcile"].includes(args[0] ?? "") && args[1] !== "--version";
-		return invoke(
-			{ PI_SESSION_ID: rootSession },
-			...(legacy ? [args[0] ?? "", "--version", "3", ...args.slice(1)] : args),
-		);
-	};
+	const run = (...args: string[]): RunResult => invoke({ PI_SESSION_ID: rootSession }, ...args);
 	const initArgs = objectFormat ? ["init", `--object-format=${objectFormat}`, "-q", repo] : ["init", "-q", repo];
 	execFileSync("git", initArgs, { env: baseEnv });
 	git("config", "user.name", "Fixture");
@@ -338,7 +331,6 @@ for (const mutation of [
 	"duplicate-diff",
 	"duplicate-commits",
 	"content-head-file",
-	"missing-head-file",
 	"duplicate-head-file",
 	"origin-head-file",
 	"extra-head-file",
@@ -348,8 +340,8 @@ for (const mutation of [
 		const base = commitFile(repo, git, "code", "base\n", "base");
 		const prior = commitFile(repo, git, "code", "prior\n", "prior");
 		const head = commitFile(repo, git, "code", "head\n", "head");
-		const v4 = mutation.startsWith("v4-");
-		const prepared = run("prepare", ...(v4 ? ["--version", "4"] : []), "--corrective", prior, repo, base, anchor);
+		const context = mutation === "v4-content-context";
+		const prepared = run("prepare", "--snapshot", "code", "--corrective", prior, repo, base, anchor);
 		assert.equal(prepared.status, 0, prepared.stderr);
 		const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
 		const expanded = readManifest(receipt);
@@ -380,7 +372,7 @@ for (const mutation of [
 			diffEntry.origin = `${base}..${head}`;
 			commitsEntry.origin = `${base}..${head}`;
 		} else if (mutation.startsWith("content-") || mutation === "v4-content-context") {
-			const entry = entries.find((item) => item.kind === (v4 ? "context" : mutation.slice(8)));
+			const entry = entries.find((item) => item.kind === (context ? "context" : mutation.slice(8)));
 			assert.ok(entry);
 			assert.equal(entry.pages.length, 1);
 			const page = entry.pages[0];
@@ -408,6 +400,13 @@ for (const mutation of [
 			});
 			entries.push(copy);
 		}
+		// A rehashing attacker keeps the declared page counts consistent with the mutated entries.
+		manifest.required = Object.fromEntries(
+			["Standards", "Spec", "critic"].map((axis) => [
+				axis,
+				entries.filter((entry) => entry.audience.includes(axis)).reduce((sum, entry) => sum + entry.pages.length, 0),
+			]),
+		);
 		const records: unknown[] = entries.flatMap(({ pages, ...entry }, artifact) => [
 			{ type: "artifact", artifact, ...entry },
 			...pages.map((page) => ({ type: "page", artifact, ...page })),
@@ -433,12 +432,12 @@ for (const mutation of [
 		const bytes = Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`);
 		chmodSync(receipt.manifest, 0o600);
 		writeFileSync(receipt.manifest, bytes);
-		const verified = run("verify", ...(v4 ? ["--version", "4"] : []), receipt.directory, digest(bytes));
+		const verified = run("verify", receipt.directory, digest(bytes));
 		assert.notEqual(verified.status, 0, mutation);
 		assert.match(
 			verified.stderr,
 			mutation.endsWith("head-file")
-				? /invalid head-file (inventory|evidence)/
+				? /invalid head-file (evidence|mode)/
 				: /invalid (diff|commits|context) range evidence/,
 			mutation,
 		);
@@ -543,7 +542,11 @@ test("v4 scales with small changes and binds context, snapshots, and versions", 
 		{ encoding: "utf8" },
 	);
 	assert.equal(readArtifact(receipt, "context").contents, expected);
-	assert.notEqual(run("verify", receipt.directory, receipt.sha256).status, 0);
+	assert.match(
+		run("verify", "--version", "3", receipt.directory, receipt.sha256).stderr,
+		/unsupported evidence version/,
+	);
+	assert.equal(run("verify", receipt.directory, receipt.sha256).status, 0);
 	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
 	const raw = JSON.parse(readFileSync(receipt.manifest, "utf8")) as Record<string, unknown>;
 	const invalidCounts = { ...raw, required: { Standards: 0, Spec: 0, critic: 0 } };
@@ -622,15 +625,17 @@ test.each([
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 });
 
-test("v4 rejects rehashed built-in audience changes and v3 manifests", () => {
+test("rehashed built-in audience changes and retired manifest versions are rejected", () => {
 	const { repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "before\n", "base");
 	commitFile(repo, git, "code", "after\n", "change");
-	const v3 = JSON.parse(run("prepare", repo, base, anchor).stdout) as PrepareReceipt;
-	assert.match(run("verify", "--version", "4", v3.directory, v3.sha256).stderr, /invalid manifest/);
-	assert.equal(run("cleanup", anchor, v3.directory, v3.cleanupReceipt).status, 0);
-	const v4 = JSON.parse(run("prepare", "--version", "4", repo, base, anchor).stdout) as PrepareReceipt;
+	const v4 = JSON.parse(run("prepare", repo, base, anchor).stdout) as PrepareReceipt;
 	const manifest = JSON.parse(readFileSync(v4.manifest, "utf8")) as ManifestData;
+	const retired = Buffer.from(`${JSON.stringify({ ...manifest, version: 3 }, null, 2)}\n`);
+	chmodSync(v4.directory, 0o700);
+	chmodSync(v4.manifest, 0o600);
+	writeFileSync(v4.manifest, retired);
+	assert.match(run("verify", v4.directory, digest(retired)).stderr, /invalid manifest/);
 	const indexPath = join(v4.directory, manifest.index.name);
 	const lines = readFileSync(indexPath, "utf8").trimEnd().split("\n");
 	const diff = JSON.parse(lines[1] ?? "") as Record<string, unknown>;
@@ -770,7 +775,7 @@ test("programmatic v4 defaults and encoded page counts match written pages", () 
 	writeFileSync(empty, "");
 	writeFileSync(encoded, '\\"\\\\😀'.repeat(5000));
 	const receipt = withEnv({ PI_SESSION_ID: rootSession }, () =>
-		prepare(repo, base, anchor, [`empty=${empty}`, `encoded=${encoded}`], false, null, { version: 4 }),
+		prepare(repo, base, anchor, [`empty=${empty}`, `encoded=${encoded}`], false, null),
 	);
 	const manifest = readManifest(receipt);
 	const counts = (JSON.parse(readFileSync(receipt.manifest, "utf8")) as { required: Record<string, number> }).required;
@@ -850,7 +855,7 @@ test("v4 refuses over-cap artifacts before creating a bundle", () => {
 	assert.deepEqual(readdirSync(tasks), ["scout.output"]);
 });
 
-test("v4 rejects invalid options, mode-only changes remain inventoried, and legacy prepare remains callable", () => {
+test("invalid options are rejected and mode-only changes remain inventoried", () => {
 	const { root, repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "before\n", "base");
 	chmodSync(join(repo, "code"), 0o755);
@@ -865,11 +870,6 @@ test("v4 rejects invalid options, mode-only changes remain inventoried, and lega
 	assert.match(readArtifact(receipt, "inventory").contents, /"hunks": 0/);
 	assert.equal(run("verify", "--version", "4", receipt.directory, receipt.sha256).status, 0);
 	assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
-	const legacy = withEnv({ PI_SESSION_ID: rootSession }, () =>
-		prepare(repo, base, anchor, [], false, null, { version: 3 }),
-	);
-	assert.equal(run("verify", legacy.directory, legacy.sha256).status, 0);
-	assert.equal(run("cleanup", anchor, legacy.directory, legacy.cleanupReceipt).status, 0);
 });
 
 test("default CLI and programmatic preparation use v4", () => {
@@ -1020,19 +1020,22 @@ test("v3 metadata is validated against producer invariants even with a correct d
 test("bounded linked evidence reconstructs and rejects missing or tampered pages", () => {
 	const { repo, git, run, anchor } = fixture();
 	const base = commitFile(repo, git, "code", "base\n", "base");
-	const content = `${"x".repeat(2500000)}\nlast\n`;
+	const content = `${"x".repeat(1000000)}\nlast\n`;
 	commitFile(repo, git, "code", content, "change");
-	const prepared = run("prepare", "--pr", repo, base, anchor);
+	const prepared = run("prepare", "--max-pages", "96", "--pr", repo, base, anchor);
 	assert.equal(prepared.status, 0, prepared.stderr);
 	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
-	const { entry, contents } = readArtifact(receipt, "head-file");
-	assert.equal(contents, content);
-	// Dynamic byte-budget packing avoids tiny 1,999-char chunks (~209 pages vs 1,251 fixed chunks).
-	assert.ok(entry.pages.length < 300);
+	const { entry, contents } = readArtifact(receipt, "diff");
+	assert.ok(contents.includes("+".concat("x".repeat(1000))) && contents.endsWith("+last\n"));
+	// Dynamic byte-budget packing avoids tiny 1,999-char chunks (~85 pages vs ~500 fixed chunks).
+	assert.ok(entry.pages.length < 96);
 	const manifest = readManifest(receipt);
-	const expected = manifest.entries.flatMap((item) => item.pages.map((page) => page.name));
-	for (const axis of ["Standards", "Spec", "critic"] as const) assert.deepEqual(manifest.required[axis], expected);
-	assert.deepEqual(manifest.optionalPages, { Standards: [], Spec: [], critic: [] });
+	for (const axis of ["Standards", "Spec", "critic"] as const) {
+		const expected = manifest.entries
+			.filter((item) => item.audience.includes(axis))
+			.flatMap((item) => item.pages.map((page) => page.name));
+		assert.deepEqual(manifest.required[axis], expected);
+	}
 	assert.ok(entry.pages.length > 3);
 	assert.ok(readFileSync(receipt.manifest).length < 30000);
 	assert.ok(readdirSync(receipt.directory).filter((name) => name.startsWith("index-")).length > 1);
@@ -1179,7 +1182,7 @@ test("producer keeps worst-case escaped pages readable and nextPageEnd handles a
 	const content = `${"\u0001".repeat(4000)}é中😀"\\\b\f\n\r\t`;
 	writeFileSync(join(repo, "empty"), "");
 	commitFile(repo, git, "code", content, "change");
-	const result = run("prepare", repo, base, anchor);
+	const result = run("prepare", "--snapshot", "code", repo, base, anchor);
 	assert.equal(result.status, 0, result.stderr);
 	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
 	assert.equal(readArtifact(receipt, "head-file").contents, content);
@@ -1308,7 +1311,7 @@ test("complete pages preserve a tail defect and clean up after tampering and HEA
 	const { repo, git, run, tasks, anchor } = fixture();
 	const base = commitFile(repo, git, "code.txt", "before\n", "base");
 	commitFile(repo, git, "code.txt", `\ufeff${"safe\n".repeat(16000)}TAIL DEFECT\n`, "change");
-	const result = run("prepare", repo, base, anchor);
+	const result = run("prepare", "--snapshot", "code.txt", repo, base, anchor);
 	assert.equal(result.status, 0, result.stderr);
 	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
 	const { directory: bundle, sha256 } = receipt;
@@ -1345,7 +1348,7 @@ test("replacement refs cannot substitute commit trees or evade PR ancestry", () 
 	git("checkout", "-q", "--detach", head);
 	git("replace", head, replacement);
 	assert.match(git("show", "HEAD:code"), /replacement content/);
-	const result = run("prepare", "--pr", repo, base, anchor);
+	const result = run("prepare", "--snapshot", "code", "--pr", repo, base, anchor);
 	assert.equal(result.status, 0, result.stderr);
 	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
 	assert.match(readArtifact(receipt, "diff").contents, /real change/);
@@ -1394,7 +1397,14 @@ test("captures file-to-directory, directory-to-file, deletions, renames, and exe
 	chmodSync(join(repo, "executable"), 0o755);
 	git("add", "-A");
 	git("commit", "-qm", "replace");
-	const result = run("prepare", "--pr", repo, base, anchor);
+	const result = run(
+		"prepare",
+		...["executable", "new-name", "to-dir/child", "to-file"].flatMap((path) => ["--snapshot", path]),
+		"--pr",
+		repo,
+		base,
+		anchor,
+	);
 	assert.equal(result.status, 0, result.stderr);
 	const receipt = JSON.parse(result.stdout) as PrepareReceipt;
 	const { manifest, contents } = readArtifact(receipt, "diff");
@@ -1423,8 +1433,9 @@ test("repository root and subdirectory capture identical complete evidence", () 
 	writeFileSync(join(repo, "sub", "inside"), "new inside\n");
 	git("add", ".");
 	git("commit", "-qm", "change");
-	const rootResult = run("prepare", "--pr", repo, "base-tag", anchor);
-	const subResult = run("prepare", "--pr", join(repo, "sub"), "base-tag", anchor);
+	const snapshots = ["--snapshot", "outside", "--snapshot", "sub/inside"];
+	const rootResult = run("prepare", ...snapshots, "--pr", repo, "base-tag", anchor);
+	const subResult = run("prepare", ...snapshots, "--pr", join(repo, "sub"), "base-tag", anchor);
 	assert.equal(rootResult.status, 0, rootResult.stderr);
 	assert.equal(subResult.status, 0, subResult.stderr);
 	const first = JSON.parse(rootResult.stdout) as PrepareReceipt;
@@ -1500,7 +1511,7 @@ test("reconstructed evidence preserves legitimate U+FFFD and split surrogate pai
 	const validContent = `${"a".repeat(11990)}😀${"b".repeat(20)}\ufffd\n`;
 	assert.equal(Buffer.from(validContent, "utf8").toString("utf8"), validContent);
 	commitFile(repo, git, "code", validContent, "unicode boundary and replacement char");
-	const prepared = run("prepare", "--pr", repo, base, anchor);
+	const prepared = run("prepare", "--snapshot", "code", "--pr", repo, base, anchor);
 	assert.equal(prepared.status, 0, prepared.stderr);
 	const receipt = JSON.parse(prepared.stdout) as PrepareReceipt;
 	const { entry, contents } = readArtifact(receipt, "head-file");
@@ -1694,7 +1705,13 @@ test("verify rejects structural tampering of index, pages, audience, symlinks, a
 	// Artifact with missing pages
 	tamper(({ indexLines }) => {
 		const rec = JSON.parse(indexLines[1] ?? "") as Record<string, unknown>;
-		const extra = { ...rec, artifact: 3, kind: "extra", origin: "/tmp/x", audience: [] };
+		const extra = {
+			...rec,
+			artifact: indexLines.filter((l) => l.includes('"type":"artifact"')).length,
+			kind: "extra",
+			origin: "/tmp/x",
+			audience: [],
+		};
 		indexLines.splice(
 			indexLines.findIndex((l) => l.includes('"type":"required"')),
 			0,
@@ -1831,8 +1848,6 @@ exec "${realGit}" "$@"
 	const badRev = invoke(
 		{ PI_SESSION_ID: rootSession, PATH: `${revBin}:${process.env.PATH ?? ""}` },
 		"verify",
-		"--version",
-		"3",
 		receipt.directory,
 		receipt.sha256,
 	);
@@ -1850,14 +1865,14 @@ exec "${realGit}" "$@"
 	// Reconcile CLI usage errors
 	assert.throws(
 		() => main(["reconcile", "--template", "bundle-v3", "only-one"]),
-		/usage: evidence\.mjs reconcile \[--version 3\|4\]/,
+		/usage: evidence\.mjs reconcile \[--version 4\]/,
 	);
 	assert.throws(() => main(["reconcile", "--template"]), /usage: evidence\.mjs reconcile/);
 	// Direct validateReport with default templateMode
 	validateReport(
 		"Standards",
 		{
-			version: 3,
+			version: 4,
 			repo,
 			base,
 			reviewBase: base,
@@ -2085,7 +2100,7 @@ describe("reconcile", () => {
 			0,
 		);
 		// verify returns pageContents used directly by reconcile
-		const verified = verify(receipt.directory, receipt.sha256, 3);
+		const verified = verify(receipt.directory, receipt.sha256);
 		assert.equal(verified.pageContents.size, manifest.entries.flatMap((e) => e.pages).length);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});
@@ -2709,7 +2724,7 @@ describe("reconcile", () => {
 		);
 
 		// Direct reconcile call works cleanly
-		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk, "bundle-v3", 3);
+		const direct = reconcile(receipt.directory, receipt.sha256, "Standards", stdOk, "bundle-v3");
 		assert.equal(direct.ok, true);
 		assert.equal(run("cleanup", anchor, receipt.directory, receipt.cleanupReceipt).status, 0);
 	});

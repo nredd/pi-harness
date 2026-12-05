@@ -98,7 +98,7 @@ it.each([false, true])(
 		}
 		const skills = join(cwd, ".pi", "skills");
 		cpSync(join(preset, "skills"), skills, { recursive: true });
-		const evidence = join(skills, "code-review", "evidence.mjs");
+		const evidence = join(skills, "code-review", "scripts", "evidence.mjs");
 
 		if (mutated) {
 			const path = join(skills, "shipping-contract", "SKILL.md");

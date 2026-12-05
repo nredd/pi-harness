@@ -14,7 +14,7 @@ import {
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { validateReport } from "../packages/preset/skills/code-review/evidence.mjs";
+import { validateReport } from "../packages/preset/skills/code-review/scripts/evidence.mjs";
 
 interface Item {
 	type: string;

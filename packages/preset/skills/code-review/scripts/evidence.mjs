@@ -175,7 +175,7 @@ function snapshotObject(repo, head, path, error) {
 	return { mode: match[1], blob: match[2], bytes: git(repo, "cat-file", "blob", match[2]) };
 }
 
-function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
+function rangeArtifacts(repo, reviewBase, mergeBase, head) {
 	return [
 		[
 			"diff",
@@ -188,7 +188,7 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 				"--full-index",
 				"--binary",
 				"--find-renames",
-				...(version === 4 ? patchContext : []),
+				...patchContext,
 				mergeBase,
 				head,
 				"--",
@@ -196,29 +196,6 @@ function rangeArtifacts(repo, reviewBase, mergeBase, head, version) {
 		],
 		["commits", `${reviewBase}..${head}`, git(repo, "log", "--format=%H%n%B", `${reviewBase}..${head}`)],
 	];
-}
-
-function headArtifacts(repo, mergeBase, head) {
-	const artifacts = [];
-	const names = git(repo, "diff", ...diffFlags, "--no-renames", "--name-only", "-z", mergeBase, head, "--");
-	for (const path of decoder.decode(names).split("\0").filter(Boolean)) {
-		// A path can be a file on one side and a directory on the other. Ignore
-		// the directory entry itself: the no-renames diff enumerates its files.
-		const object = (revision) => {
-			const entry = git(repo, "ls-tree", "-z", revision, "--", path).toString();
-			return entry.startsWith("040000 tree ") ? "" : entry;
-		};
-		const before = object(mergeBase);
-		const tree = object(head);
-		if (before.startsWith("160000 commit ") || tree.startsWith("160000 commit ")) {
-			fail(`submodule change requires explicit evidence: ${path}`);
-		}
-		if ([before, tree].some((entry) => entry && !/^100(644|755) blob /.test(entry))) {
-			fail(`unsupported changed object: ${path}`);
-		}
-		if (tree) artifacts.push(["head-file", path, git(repo, "show", `${head}:${path}`)]);
-	}
-	return artifacts;
 }
 
 function inventoryArtifact(repo, mergeBase, head) {
@@ -251,7 +228,7 @@ function inventoryArtifact(repo, mergeBase, head) {
 }
 
 function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
-	options = { version: formatVersion, contextLines: 40, maxPages: 48, snapshots: [], ...options };
+	options = { contextLines: 40, maxPages: 48, snapshots: [], ...options };
 	const tasks = nativeTasks(anchor);
 	const resolvedRepo = realpathSync(repo);
 	const root = realpathSync(git(resolvedRepo, "rev-parse", "--show-toplevel").toString().trim());
@@ -271,36 +248,34 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 			pr ? "original PR base is not an ancestor of reviewed HEAD" : "review base is not an ancestor of reviewed HEAD",
 		);
 	}
-	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head, options.version);
+	const artifacts = rangeArtifacts(root, reviewBase, mergeBase, head);
 	const diff = artifacts[0][2];
 	if (!diff.length) fail("empty diff");
 	if (/^GIT binary patch$|^Binary files .* differ$/m.test(text(diff))) {
 		fail("binary change requires explicit evidence");
 	}
-	if (options.version === 4) {
-		artifacts[0].push(["Standards", "Spec"]);
-		const context = contextDiff(root, mergeBase, head, options.contextLines);
-		artifacts.push(["context", `${mergeBase}..${head}`, context, ["critic"]]);
-		artifacts.push(inventoryArtifact(root, mergeBase, head));
-		const snapshotPaths = new Set();
-		for (const snapshot of options.snapshots) {
-			const colon = snapshot.indexOf(":");
-			const selection = colon < 0 ? "" : snapshot.slice(0, colon);
-			const path = colon < 0 ? snapshot : snapshot.slice(colon + 1);
-			const audience = !selection ? axes : selection === "optional" ? [] : selection.split(",");
-			if (
-				!path ||
-				isAbsolute(path) ||
-				path.split("/").includes("..") ||
-				!audience.every((axis, i) => axes.includes(axis) && audience.indexOf(axis) === i)
-			)
-				fail("invalid snapshot");
-			if (snapshotPaths.has(path)) fail(`duplicate snapshot: ${path}`);
-			snapshotPaths.add(path);
-			const object = snapshotObject(root, head, path, "unsupported snapshot");
-			artifacts.push(["head-file", path, object.bytes, audience, object.mode, object.blob]);
-		}
-	} else artifacts.push(...headArtifacts(root, mergeBase, head));
+	artifacts[0].push(["Standards", "Spec"]);
+	const context = contextDiff(root, mergeBase, head, options.contextLines);
+	artifacts.push(["context", `${mergeBase}..${head}`, context, ["critic"]]);
+	artifacts.push(inventoryArtifact(root, mergeBase, head));
+	const snapshotPaths = new Set();
+	for (const snapshot of options.snapshots) {
+		const colon = snapshot.indexOf(":");
+		const selection = colon < 0 ? "" : snapshot.slice(0, colon);
+		const path = colon < 0 ? snapshot : snapshot.slice(colon + 1);
+		const audience = !selection ? axes : selection === "optional" ? [] : selection.split(",");
+		if (
+			!path ||
+			isAbsolute(path) ||
+			path.split("/").includes("..") ||
+			!audience.every((axis, i) => axes.includes(axis) && audience.indexOf(axis) === i)
+		)
+			fail("invalid snapshot");
+		if (snapshotPaths.has(path)) fail(`duplicate snapshot: ${path}`);
+		snapshotPaths.add(path);
+		const object = snapshotObject(root, head, path, "unsupported snapshot");
+		artifacts.push(["head-file", path, object.bytes, audience, object.mode, object.blob]);
+	}
 	for (const source of sources) {
 		const separator = source.indexOf("=");
 		if (separator < 1 || !isAbsolute(source.slice(separator + 1))) fail("source must be LABEL=/absolute/path");
@@ -333,57 +308,54 @@ function prepare(repo, baseRef, anchor, sources, pr, priorRef, options = {}) {
 		...(mode === undefined ? {} : { mode, blob }),
 		content: text(bytes),
 	}));
-	let requiredCounts;
-	if (options.version === 4) {
-		const countPages = (content) => [...splitPages(content)].length;
-		requiredCounts = Object.fromEntries(
-			axes.map((axis) => [
-				axis,
-				decoded
-					.filter((entry) => entry.audience.includes(axis))
-					.reduce((sum, entry) => sum + countPages(entry.content), 0),
-			]),
-		);
-		if (axes.some((axis) => requiredCounts[axis] > options.maxPages)) {
-			const details = decoded
-				.map((entry) => `${entry.kind} ${entry.origin}: ${countPages(entry.content)} pages`)
-				.join("\n");
-			const paths = JSON.parse(decoded.find((entry) => entry.kind === "inventory").content).map((entry) => entry.path);
-			const groups = new Map();
-			for (const path of paths) {
-				const parts = path.split("/");
-				const group = parts[0] === "packages" && parts.length > 2 ? parts.slice(0, 2).join("/") : parts[0];
-				const pages = countPages(text(contextDiff(root, mergeBase, head, options.contextLines, path)));
-				const entries = groups.get(group) ?? [];
-				entries.push({ path, pages });
-				groups.set(group, entries);
-			}
-			const groupDetails = [...groups]
-				.map(
-					([group, entries]) =>
-						`${group}: ${entries.reduce((sum, entry) => sum + entry.pages, 0)} pages (sum of per-path estimates)\n${entries.map(({ path, pages }) => `  ${JSON.stringify(path)}: ${pages} pages`).join("\n")}`,
-				)
-				.join("\n");
-			fail(
-				`page cap ${options.maxPages} exceeded: ${JSON.stringify(requiredCounts)}\n${details}\nPer-group and per-path context:\n${groupDetails}\nSuggested splits by path group: ${[...groups.keys()].join(", ")}`,
-			);
+	const countPages = (content) => [...splitPages(content)].length;
+	const requiredCounts = Object.fromEntries(
+		axes.map((axis) => [
+			axis,
+			decoded
+				.filter((entry) => entry.audience.includes(axis))
+				.reduce((sum, entry) => sum + countPages(entry.content), 0),
+		]),
+	);
+	if (axes.some((axis) => requiredCounts[axis] > options.maxPages)) {
+		const details = decoded
+			.map((entry) => `${entry.kind} ${entry.origin}: ${countPages(entry.content)} pages`)
+			.join("\n");
+		const paths = JSON.parse(decoded.find((entry) => entry.kind === "inventory").content).map((entry) => entry.path);
+		const groups = new Map();
+		for (const path of paths) {
+			const parts = path.split("/");
+			const group = parts[0] === "packages" && parts.length > 2 ? parts.slice(0, 2).join("/") : parts[0];
+			const pages = countPages(text(contextDiff(root, mergeBase, head, options.contextLines, path)));
+			const entries = groups.get(group) ?? [];
+			entries.push({ path, pages });
+			groups.set(group, entries);
 		}
+		const groupDetails = [...groups]
+			.map(
+				([group, entries]) =>
+					`${group}: ${entries.reduce((sum, entry) => sum + entry.pages, 0)} pages (sum of per-path estimates)\n${entries.map(({ path, pages }) => `  ${JSON.stringify(path)}: ${pages} pages`).join("\n")}`,
+			)
+			.join("\n");
+		fail(
+			`page cap ${options.maxPages} exceeded: ${JSON.stringify(requiredCounts)}\n${details}\nPer-group and per-path context:\n${groupDetails}\nSuggested splits by path group: ${[...groups.keys()].join(", ")}`,
+		);
 	}
 	const directory = mkdtempSync(join(tasks, bundlePrefix));
 	try {
 		return writeBundle(
 			directory,
 			{
-				version: options.version,
+				version: formatVersion,
 				repo: root,
 				base,
 				reviewBase,
 				mode: prior ? "corrective" : "whole",
 				mergeBase,
 				head,
-				...(options.version === 4
-					? { contextLines: options.contextLines, maxPages: options.maxPages, required: requiredCounts }
-					: {}),
+				contextLines: options.contextLines,
+				maxPages: options.maxPages,
+				required: requiredCounts,
 			},
 			decoded,
 		);
@@ -517,7 +489,7 @@ function writeBundle(directory, metadata, artifacts) {
 	return receipt;
 }
 
-function verify(directory, expected, version = formatVersion) {
+function verify(directory, expected) {
 	const resolvedDir = resolve(directory);
 	if (!/^[0-9a-f]{64}$/.test(expected || "")) fail("expected manifest SHA-256 required");
 	const raw = readFileSync(join(resolvedDir, "manifest.json"));
@@ -525,13 +497,12 @@ function verify(directory, expected, version = formatVersion) {
 	if (hash(raw) !== expected) fail("manifest hash mismatch");
 	const manifest = JSON.parse(raw);
 	if (
-		manifest.version !== version ||
-		(version === 4 &&
-			(!Number.isSafeInteger(manifest.contextLines) ||
-				manifest.contextLines < 0 ||
-				!Number.isSafeInteger(manifest.maxPages) ||
-				manifest.maxPages < 1 ||
-				manifest.maxPages > 96)) ||
+		manifest.version !== formatVersion ||
+		!Number.isSafeInteger(manifest.contextLines) ||
+		manifest.contextLines < 0 ||
+		!Number.isSafeInteger(manifest.maxPages) ||
+		manifest.maxPages < 1 ||
+		manifest.maxPages > 96 ||
 		!manifest.index ||
 		!Array.isArray(manifest.optional) ||
 		manifest.optional.length ||
@@ -583,17 +554,12 @@ function verify(directory, expected, version = formatVersion) {
 		) {
 			fail("invalid artifact audience");
 		}
-		const fixedAudience =
-			version === 4
-				? new Map([
-						["diff", ["Standards", "Spec"]],
-						["commits", axes],
-						["context", ["critic"]],
-						["inventory", axes],
-					]).get(entry.kind)
-				: ["diff", "commits", "head-file"].includes(entry.kind)
-					? axes
-					: undefined;
+		const fixedAudience = new Map([
+			["diff", ["Standards", "Spec"]],
+			["commits", axes],
+			["context", ["critic"]],
+			["inventory", axes],
+		]).get(entry.kind);
 		if (fixedAudience && JSON.stringify(entry.audience) !== JSON.stringify(fixedAudience)) {
 			fail("shared artifact missing audience");
 		}
@@ -610,7 +576,6 @@ function verify(directory, expected, version = formatVersion) {
 		}
 	}
 	if (
-		version === 4 &&
 		axes.some(
 			(axis) => manifest.required?.[axis] !== required[axis].length || required[axis].length > manifest.maxPages,
 		)
@@ -656,7 +621,6 @@ function verify(directory, expected, version = formatVersion) {
 		manifest.reviewBase,
 		manifest.mergeBase,
 		manifest.head,
-		version,
 	)) {
 		const matches = entries.filter((entry) => entry.kind === kind);
 		if (
@@ -668,36 +632,30 @@ function verify(directory, expected, version = formatVersion) {
 			fail(`invalid ${kind} range evidence`);
 		}
 	}
-	if (version === 4) {
-		const expectedExtra = [
-			[
-				"context",
-				`${manifest.mergeBase}..${manifest.head}`,
-				contextDiff(manifest.repo, manifest.mergeBase, manifest.head, manifest.contextLines),
-			],
-			inventoryArtifact(manifest.repo, manifest.mergeBase, manifest.head),
-		];
-		for (const [kind, origin, bytes] of expectedExtra) {
-			const matches = entries.filter((entry) => entry.kind === kind);
-			if (
-				matches.length !== 1 ||
-				matches[0].origin !== origin ||
-				matches[0].bytes !== bytes.length ||
-				matches[0].sha256 !== hash(bytes)
-			)
-				fail(`invalid ${kind} range evidence`);
-		}
+	const expectedExtra = [
+		[
+			"context",
+			`${manifest.mergeBase}..${manifest.head}`,
+			contextDiff(manifest.repo, manifest.mergeBase, manifest.head, manifest.contextLines),
+		],
+		inventoryArtifact(manifest.repo, manifest.mergeBase, manifest.head),
+	];
+	for (const [kind, origin, bytes] of expectedExtra) {
+		const matches = entries.filter((entry) => entry.kind === kind);
+		if (
+			matches.length !== 1 ||
+			matches[0].origin !== origin ||
+			matches[0].bytes !== bytes.length ||
+			matches[0].sha256 !== hash(bytes)
+		)
+			fail(`invalid ${kind} range evidence`);
 	}
 	const snapshots = entries.filter((entry) => entry.kind === "head-file");
-	const expectedSnapshots =
-		version === 4
-			? snapshots.map((entry) => {
-					const object = snapshotObject(manifest.repo, manifest.head, entry.origin, "invalid head-file mode");
-					if (entry.mode !== object.mode || entry.blob !== object.blob) fail(`invalid head-file mode: ${entry.origin}`);
-					return ["head-file", entry.origin, object.bytes];
-				})
-			: headArtifacts(manifest.repo, manifest.mergeBase, manifest.head);
-	if (snapshots.length !== expectedSnapshots.length) fail("invalid head-file inventory");
+	const expectedSnapshots = snapshots.map((entry) => {
+		const object = snapshotObject(manifest.repo, manifest.head, entry.origin, "invalid head-file mode");
+		if (entry.mode !== object.mode || entry.blob !== object.blob) fail(`invalid head-file mode: ${entry.origin}`);
+		return ["head-file", entry.origin, object.bytes];
+	});
 	for (const [, origin, bytes] of expectedSnapshots) {
 		const matches = snapshots.filter((entry) => entry.origin === origin);
 		if (matches.length !== 1 || matches[0].bytes !== bytes.length || matches[0].sha256 !== hash(bytes)) {
@@ -820,10 +778,10 @@ function validateReport(axis, manifest, report, templateMode = "bundle-v3") {
 	if (!validFindings) fail(`${axis} report has malformed Findings: entries`);
 }
 
-function reconcile(directory, expected, axis, transcriptPath, templateMode = "bundle-v3", version = formatVersion) {
+function reconcile(directory, expected, axis, transcriptPath, templateMode = "bundle-v3") {
 	if (!axes.includes(axis)) fail(`invalid axis: ${axis}`);
 	if (!templateModes.includes(templateMode)) fail(`unsupported template mode: ${templateMode}`);
-	const { manifest, required, pageContents } = verify(directory, expected, version);
+	const { manifest, required, pageContents } = verify(directory, expected);
 	const resolvedDir = realpathSync(resolve(directory));
 	const pages = new Map(
 		required[axis].map((name) => [join(resolvedDir, name), { name, content: pageContents.get(name) }]),
@@ -918,14 +876,12 @@ function reconcile(directory, expected, axis, transcriptPath, templateMode = "bu
 
 function main(argv) {
 	const [command, ...args] = argv;
-	let version = formatVersion;
 	let contextLines = 40;
 	let maxPages = 48;
 	const snapshots = [];
 	if (args[0] === "--version") {
 		args.shift();
-		version = Number(args.shift());
-		if (version !== 3 && version !== 4) fail("unsupported evidence version");
+		if (Number(args.shift()) !== formatVersion) fail("unsupported evidence version");
 	}
 	while (command === "prepare" && ["--context-lines", "--snapshot", "--max-pages"].includes(args[0])) {
 		const option = args.shift();
@@ -940,10 +896,9 @@ function main(argv) {
 		maxPages < 1 ||
 		maxPages > 96 ||
 		!Number.isSafeInteger(contextLines) ||
-		contextLines < 0 ||
-		(version !== 4 && (snapshots.length || contextLines !== 40 || maxPages !== 48))
+		contextLines < 0
 	)
-		fail("invalid v4 options");
+		fail("invalid options");
 	const pr = command === "prepare" && args[0] === "--pr";
 	const corrective = command === "prepare" && args[0] === "--corrective";
 	if (pr || corrective) args.shift();
@@ -951,11 +906,11 @@ function main(argv) {
 	if (command === "prepare" && args.length >= 3 && (!corrective || prior)) {
 		console.log(
 			JSON.stringify(
-				prepare(args[0], args[1], args[2], args.slice(3), pr, prior, { version, contextLines, maxPages, snapshots }),
+				prepare(args[0], args[1], args[2], args.slice(3), pr, prior, { contextLines, maxPages, snapshots }),
 			),
 		);
 	} else if (command === "verify" && args.length === 2) {
-		verify(args[0], args[1], version);
+		verify(args[0], args[1]);
 		console.log("verified");
 	} else if (command === "reconcile") {
 		let templateMode = "bundle-v3";
@@ -964,14 +919,14 @@ function main(argv) {
 			templateMode = args.shift() ?? "";
 		}
 		if (args.length !== 4) {
-			fail("usage: evidence.mjs reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
+			fail("usage: evidence.mjs reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT");
 		}
-		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode, version)));
+		console.log(JSON.stringify(reconcile(args[0], args[1], args[2], args[3], templateMode)));
 	} else if (command === "cleanup" && args.length === 3) {
 		cleanup(args[0], args[1], args[2]);
 	} else {
 		fail(
-			"usage: evidence.mjs prepare [--version 3|4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 3|4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 3|4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
+			"usage: evidence.mjs prepare [--version 4] [--context-lines N] [--max-pages N] [--snapshot [AXES:|optional:]PATH ...] [--pr | --corrective PRIOR] REPO BASE ANCHOR [[AXIS[,AXIS]:|optional:]LABEL=/absolute/path ...] | verify [--version 4] DIRECTORY MANIFEST_SHA256 | reconcile [--version 4] [--template MODE] DIRECTORY MANIFEST_SHA256 AXIS TRANSCRIPT | cleanup ANCHOR DIRECTORY CLEANUP_RECEIPT",
 		);
 	}
 }

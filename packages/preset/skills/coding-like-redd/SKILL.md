@@ -1,7 +1,13 @@
 ---
 name: coding-like-redd
-description: Redd's Python and Rust coding standards -- tooling (uv/ruff/ty; cargo/clippy/nextest), code style rules, error/logging/subprocess conventions, and required-project-file templates (including Makefiles). Load whenever writing, reviewing, editing, or scaffolding Python or Rust code, or asked about Redd's coding standards, in ANY project.
+description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/ruff/ty; cargo/clippy/nextest; Bun/biome/tsc/vitest), the 100% coverage gate, code style rules, error/logging/subprocess conventions, and required-project-file templates (including Makefiles). Load whenever writing, reviewing, editing, or scaffolding Python, Rust or TypeScript code, or asked about Redd's coding standards, in ANY project.
 ---
+
+## Cross-language
+
+- Design: use `/skill:codebase-design` for module, interface and seam vocabulary and `/skill:tdd` for the red -> green loop and where tests go
+- Docs, three rules: one home per fact (link to it, never restate it), examples checked against the source they describe, and every export documented
+- Coverage: every owned source line, function and branch is covered, 100%, enforced in the gate. Matrix testing (OS, interpreter versions) lives in the `.github` workflows and actions, not in local tooling. Never waive a gap (`# pragma: no cover` and its equivalents); write the test or delete the dead code. Worked example: `docs/coverage.md` in `nredd/pi-harness`
 
 ## Python Development
 
@@ -10,8 +16,7 @@ description: Redd's Python and Rust coding standards -- tooling (uv/ruff/ty; car
 - **Virtual Environments**: Use them!
 - **Formatting & Linting**: `ruff` -- single tool for both
 - **Type Checking**: `ty`. Not mypy, not pyright
-- **Testing**: `pytest` with comprehensive coverage
-- **Matrix Testing**: `tox`, configured in `[tool.tox]` inside `pyproject.toml`
+- **Testing**: `pytest` with branch coverage held at 100% (see Coverage below)
 
 ### Code Standards
 - PEP 604 unions only: `str | None`, `list[str]`, `dict[str, Any]`. Never `Optional[]`,
@@ -69,12 +74,12 @@ description: Redd's Python and Rust coding standards -- tooling (uv/ruff/ty; car
   anything interpolated. Optional flags via `*([flag] if cond else [])` so the command
   stays one expression
 - `textwrap.dedent` for any embedded script block
-- Absolute binary paths always (`/usr/bin/find -O3`). `$PATH` is not trusted
+- Absolute binary paths always (`/usr/bin/find . -type f`). `$PATH` is not trusted
 - `subprocess.check_output(..., text=True, stderr=subprocess.STDOUT)`, list-form args.
   `shell=True` only for a genuine pipeline
 
 ### Required Project Files
-1. **pyproject.toml** -- comprehensive, including `[tool.ruff]`, `[tool.ty]`, `[tool.tox]`
+1. **pyproject.toml** -- comprehensive, including `[tool.ruff]`, `[tool.ty]`, `[tool.coverage]`
 2. **README.md** -- kept current with installation, usage, examples
 3. **Makefile** -- developer convenience commands (template below)
 4. **tests/** -- unit tests with real coverage
@@ -82,9 +87,25 @@ description: Redd's Python and Rust coding standards -- tooling (uv/ruff/ty; car
 `src/` layout is right for a distributable library. A flat package layout is fine for
 applications and DAG or automation repos. Do not impose `src/` where it buys nothing.
 
+### Coverage (Python)
+- 100% of `src/`, lines AND branches, `fail_under` enforced so a drop fails the gate, never reported-only
+- No `# pragma: no cover` and no widening `omit`; both are waivers. Cover the path or remove it
+- Config lives in `pyproject.toml`:
+
+```toml
+[tool.coverage.run]
+branch = true
+source = ["src"]
+
+[tool.coverage.report]
+fail_under = 100
+show_missing = true
+skip_covered = true
+```
+
 ### Makefile Template for Python
 ```makefile
-.PHONY: help install format lint type test tox clean all
+.PHONY: help install format lint fix type test clean all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -95,23 +116,24 @@ install:  ## Install dependencies with uv
 format:  ## Format code with ruff
 	uv run ruff format .
 
-lint:  ## Lint code with ruff
+lint:  ## Lint without modifying files (what CI runs)
+	uv run ruff format --check .
+	uv run ruff check . --ignore-noqa
+
+fix:  ## Apply safe lint fixes in place
 	uv run ruff check . --fix --ignore-noqa
 
 type:  ## Type check with ty
 	uv run ty check
 
-test:  ## Run tests with pytest
-	uv run pytest -v --cov=src --cov-report=term-missing
-
-tox:  ## Run matrix tests
-	uv run tox
+test:  ## Run tests with pytest, failing under 100% line and branch coverage
+	uv run pytest -v --cov=src --cov-branch --cov-fail-under=100 --cov-report=term-missing
 
 clean:  ## Clean artifacts
-	rm -rf .pytest_cache .ruff_cache .tox dist build *.egg-info
+	rm -rf .pytest_cache .ruff_cache .coverage dist build *.egg-info
 	find . -type d -name __pycache__ -exec rm -rf {} +
 
-all: format lint type test  ## Run full CI pipeline
+all: lint type test  ## Run the full gate (what CI runs)
 ```
 
 ## Rust Development
@@ -121,6 +143,7 @@ all: format lint type test  ## Run full CI pipeline
 - **Linter**: `clippy` at pedantic level
 - **Testing**: `cargo test` and `cargo nextest` (preferred)
 - **Documentation**: `cargo doc` must build without warnings
+- **Coverage**: `cargo-llvm-cov` with `nextest`, 100% of lines, functions and regions in `src/`
 - **Additional Tools**: cargo-deny, cargo-outdated
 
 ### Code Standards
@@ -140,9 +163,14 @@ all: format lint type test  ## Run full CI pipeline
 6. **examples/** -- usage examples
 7. **benches/** -- benchmarks for performance-critical code
 
+### Coverage (Rust)
+- `cargo llvm-cov nextest --all-features --no-report`, then export JSON with `cargo llvm-cov report --no-default-ignore-filename-regex --json` so test modules inside `src/` are counted too
+- A small script (`scripts/coverage-check.sh`, `jq` over the JSON) fails unless every file under `src/` has covered == count for lines, functions and regions. Exact per-file counts, not an aggregate percentage a big file can hide behind
+- Run `make coverage` in the gate and in CI; upload the reports as an artifact
+
 ### Makefile Template for Rust
 ```makefile
-.PHONY: help build test fmt lint doc check clean all
+.PHONY: help build test fmt fmt-check lint doc check coverage clean all
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | sort | awk 'BEGIN {FS = ":.*?## "}; {printf "\033[36m%-20s\033[0m %s\n", $$1, $$2}'
@@ -150,11 +178,15 @@ help:
 build:  ## Build the project
 	cargo build
 
-test:  ## Run tests
-	cargo test --all-features
+test:  ## Run tests (doctests included)
+	cargo nextest run --all-features
+	cargo test --doc --all-features
 
-fmt:  ## Format code
+fmt:  ## Format code in place
 	cargo fmt --all
+
+fmt-check:  ## Check formatting without modifying files (what CI runs)
+	cargo fmt --all -- --check
 
 lint:  ## Run clippy
 	cargo clippy --all-targets --all-features -- -W clippy::pedantic
@@ -165,8 +197,40 @@ doc:  ## Build documentation
 check:  ## Fast compile check
 	cargo check --all-targets --all-features
 
+coverage:  ## Enforce 100% line, function and region coverage of src/ (needs cargo-llvm-cov)
+	cargo llvm-cov clean --workspace
+	cargo llvm-cov nextest --all-features --no-report
+	mkdir -p coverage
+	cargo llvm-cov report --no-default-ignore-filename-regex --json --output-path coverage/coverage.json
+	scripts/coverage-check.sh coverage/coverage.json src
+
 clean:  ## Clean artifacts
 	cargo clean
 
-all: fmt lint check test doc  ## Run full CI
+all: fmt-check lint check test doc coverage  ## Run the full gate (what CI runs)
 ```
+
+## TypeScript Development
+
+Derived from the `nredd/pi-harness` monorepo's own tooling. Match a repo's existing setup when it differs.
+
+### Tooling
+- **Runtime / package manager**: Node with npm workspaces for owned packages; Bun only where the code must also run under it (the suites run on both engines, e.g. `test` and `test:bun` scripts). Commit `package-lock.json`, install with `npm ci --ignore-scripts`
+- **Formatting & Linting**: `biome` (one `biome.json` at the root, schema version pinned to the installed one), recommended rules plus `useConst`, `useShorthandFunctionType`, `noReExportAll`. Tabs, line width 120, double quotes, organized imports. `biome check .` for the gate, `biome check --write .` for the fix target
+- **Type Checking**: `tsc --noEmit` against a shared `tsconfig.base.json`: `strict`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`, `erasableSyntaxOnly` (no enums or parameter properties), `moduleResolution: bundler`, `allowImportingTsExtensions`
+- **Testing**: `vitest` with Istanbul or V8 coverage; pin every tool to an exact version, no `^` ranges
+
+### Code Standards
+- ESM only (`"type": "module"`), `.ts` extensions in relative imports, `import type` for types
+- Every export carries a TSDoc comment; no `any`, and no `@ts-ignore`, `@ts-expect-error` or `// biome-ignore` waivers: fix the source or change the config and say so
+- `unknown` plus a narrowing guard at boundaries; validate external data before use. Throw `Error` subclasses with a message naming the operation and the offending value, and keep the original as `cause`
+- Use `node:` prefixed built-ins, `node:assert/strict` for assertions in plain scripts, and prefer the standard library over a dependency
+
+### Coverage (TypeScript)
+- 100% of owned `src/` lines, functions, branches AND statements. `nredd/pi-harness` (`docs/coverage.md`) enforces it from `lcov` plus `json-summary` reports against an accounting policy with a zero-uncovered cap per signal, so a regression fails CI
+- A standalone package sets `coverage.thresholds` (lines, functions, branches, statements) to 100 in `vitest.config.ts`. Where code ships on both Node and Bun, cover it on both engines
+
+### Required Project Files
+1. **package.json** -- exact-pinned dependencies and `lint`, `format`, `typecheck`, `test` and `check` scripts, where `check` runs all of them
+2. **biome.json**, **tsconfig.json** (extending the shared base), **vitest.config.ts**
+3. **README.md** -- kept current; **tests/** -- tests beside the package, at its public seams
