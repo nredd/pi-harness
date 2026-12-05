@@ -2148,7 +2148,11 @@ test("shipping family keeps one home per rule and no private source details", ()
 	assert.ok(ship.includes("under `$TMPDIR`"));
 	assert.ok(ship.includes("## Resolving conflicts"));
 	assert.ok(ship.includes("never abort"));
-	assert.ok(ship.includes("`git_commit` and named paths, naming EVERY path `git diff --cached --name-only HEAD` lists"));
+	assert.ok(
+		ship.includes(
+			"`git_commit` and named paths, naming EVERY path `git diff --cached --no-renames --no-relative --name-only HEAD` lists",
+		),
+	);
 	assert.ok(ship.includes("run `git rebase --continue` (`git_commit` cannot finish a rebase)"));
 	const disarm = ship.indexOf("disable any armed auto-merge BEFORE any commit or push");
 	assert.ok(disarm >= 0 && disarm < ship.indexOf("Merge path:"));

@@ -2564,7 +2564,7 @@ def test_shipped_skills_keep_sweep_and_handback_separate() -> None:
     # Callers never inspect a retained worktree; only the conflict section's own checks are allowed.
     for caller in (worker, parent):
         stray = " ".join(caller.replace("`", "").split())
-        for allowed in ("git diff --check", "git diff --cached --name-only HEAD"):
+        for allowed in ("git diff --check", "git diff --cached --no-renames --no-relative --name-only HEAD"):
             stray = stray.replace(allowed, "")
         assert "git status" not in stray
         assert "git diff" not in stray
