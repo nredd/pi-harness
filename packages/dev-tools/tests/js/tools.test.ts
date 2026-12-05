@@ -206,9 +206,14 @@ describe("js_test against real vitest", () => {
 
 		it("pins CI and unsets UPDATE_SNAPSHOT and VITEST_DEBUG_DUMP for the child over the parent's values", async () => {
 			const p = project("fake", { report: EMPTY });
-			const saved = { UPDATE_SNAPSHOT: process.env.UPDATE_SNAPSHOT, VITEST_DEBUG_DUMP: process.env.VITEST_DEBUG_DUMP };
+			const saved = {
+				UPDATE_SNAPSHOT: process.env.UPDATE_SNAPSHOT,
+				VITEST_DEBUG_DUMP: process.env.VITEST_DEBUG_DUMP,
+				VITE_NODE_DEBUG_DUMP: process.env.VITE_NODE_DEBUG_DUMP,
+			};
 			process.env.UPDATE_SNAPSHOT = "all";
 			process.env.VITEST_DEBUG_DUMP = "1";
+			process.env.VITE_NODE_DEBUG_DUMP = "1";
 			try {
 				await host().call("js_test", {}, p.dir);
 			} finally {
@@ -221,6 +226,7 @@ describe("js_test against real vitest", () => {
 			// Unset, not "none": Vitest before 4.1.0 treats any non-empty value as "update all".
 			expect(p.logged().env.UPDATE_SNAPSHOT).toBeUndefined();
 			expect(p.logged().env.VITEST_DEBUG_DUMP).toBeUndefined();
+			expect(p.logged().env.VITE_NODE_DEBUG_DUMP).toBeUndefined();
 		});
 	});
 

@@ -7,14 +7,34 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 
 const mode = JSON.parse(readFileSync("fake-mode.json", "utf8"));
 const argv = process.argv.slice(2);
-const { HOME, TMPDIR, CARGO_HOME, RUSTUP_HOME, JITI_FS_CACHE, CI, UPDATE_SNAPSHOT, VITEST_DEBUG_DUMP } = process.env;
+const {
+	HOME,
+	TMPDIR,
+	CARGO_HOME,
+	RUSTUP_HOME,
+	JITI_FS_CACHE,
+	CI,
+	UPDATE_SNAPSHOT,
+	VITEST_DEBUG_DUMP,
+	VITE_NODE_DEBUG_DUMP,
+} = process.env;
 writeFileSync(
 	mode.log,
 	JSON.stringify({
 		argv,
 		cwd: process.cwd(),
 		viaBun: process.env.FAKE_BUN === "1",
-		env: { HOME, TMPDIR, CARGO_HOME, RUSTUP_HOME, JITI_FS_CACHE, CI, UPDATE_SNAPSHOT, VITEST_DEBUG_DUMP },
+		env: {
+			HOME,
+			TMPDIR,
+			CARGO_HOME,
+			RUSTUP_HOME,
+			JITI_FS_CACHE,
+			CI,
+			UPDATE_SNAPSHOT,
+			VITEST_DEBUG_DUMP,
+			VITE_NODE_DEBUG_DUMP,
+		},
 		existed: { home: existsSync(HOME ?? ""), tmp: existsSync(TMPDIR ?? "") },
 	}),
 );

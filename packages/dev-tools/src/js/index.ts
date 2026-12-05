@@ -70,11 +70,12 @@ export function sandboxEnv(sandbox: string): Record<string, string | undefined> 
 		TEMP: temp,
 		JITI_FS_CACHE: "false",
 		// Keep Vitest from writing by default: `CI` selects snapshot mode `none`; an inherited `UPDATE_SNAPSHOT` is unset, not set
-		// to `none`, because Vitest before 4.1.0 reads every non-empty value as "update all"; `VITEST_DEBUG_DUMP` would write
-		// `<root>/.vitest-dump/`. The repo's own config or `.env` can still ask for updates (`test.update` wins over `CI`).
+		// to `none`, because Vitest before 4.1.0 reads every non-empty value as "update all"; `VITEST_DEBUG_DUMP` (Vitest 1-3: `VITE_NODE_DEBUG_DUMP`)
+		// would write a dump under the repo. The repo's own config or `.env` can still ask for updates (`test.update` wins over `CI`).
 		CI: "true",
 		UPDATE_SNAPSHOT: undefined,
 		VITEST_DEBUG_DUMP: undefined,
+		VITE_NODE_DEBUG_DUMP: undefined,
 		NO_COLOR: "1",
 		FORCE_COLOR: "0",
 	};

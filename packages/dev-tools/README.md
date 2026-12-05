@@ -332,9 +332,9 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
   the account's so rustup proxies still work. `CI=true` is forced and any inherited
-  `UPDATE_SNAPSHOT` and `VITEST_DEBUG_DUMP` are unset (not set to `none`: Vitest before 4.1.0
+  `UPDATE_SNAPSHOT`, `VITEST_DEBUG_DUMP` and `VITE_NODE_DEBUG_DUMP` are unset (not set to `none`: Vitest before 4.1.0
   reads any non-empty value as "update all"), so by default Vitest writes no snapshot files, does
-  not rewrite inline snapshots and writes no `.vitest-dump/`: a missing snapshot fails instead.
+  not rewrite inline snapshots and writes no debug dump: a missing snapshot fails instead.
   The repo's own config or `.env` can still ask for updates (`test.update` wins over `CI`).
   `CI=true` would also make a committed `test.only` fail, so `--allowOnly` is passed and an
   `only` runs as a focused run
