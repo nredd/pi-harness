@@ -130,6 +130,23 @@ describe("js_test against real vitest", () => {
 		expect(json(r)).toMatchObject({ state: "no-tests", counts: { total: 0 } });
 	}, 60_000);
 
+	it("reports error when globalSetup throws before any test is collected", async () => {
+		const p = project(
+			"real",
+			{},
+			{
+				"vitest.config.mjs": "export default { test: { globalSetup: './gs.mjs' } };\n",
+				"gs.mjs": "export default () => { throw new Error('boom from setup'); };\n",
+				"a.test.mjs": PASS,
+			},
+		);
+		const h = host();
+		const r = await h.call("js_test", {}, p.dir);
+		expect(r.isError).toBe(true);
+		expect(json(r).state).toBe("error");
+		expect(h.text(r)).toContain("boom from setup");
+	}, 60_000);
+
 	it("reports no-tests when a name filter skips every test", async () => {
 		const p = project("real", {}, { "a.test.mjs": PASS });
 		const r = await host().call("js_test", { name: "zzz-no-such-test" }, p.dir);
@@ -324,6 +341,8 @@ describe("js_test result states", () => {
 	it("is an error when the exit is nonzero with no failed test, and no-tests for an empty clean report", async () => {
 		const emptyRun = project("fake", { report: empty, exit: 1 });
 		expect(json(await host().call("js_test", {}, emptyRun.dir)).state).toBe("no-tests");
+		const brokenRun = project("fake", { report: empty, exit: 1, stderr: "Error: setup failed\n" });
+		expect(json(await host().call("js_test", {}, brokenRun.dir)).state).toBe("error");
 		const unhandled = project("fake", { report: { ...empty, numTotalTests: 1, numPassedTests: 1 }, exit: 1 });
 		expect(json(await host().call("js_test", {}, unhandled.dir)).state).toBe("error");
 		const clean = project("fake", { report: empty });

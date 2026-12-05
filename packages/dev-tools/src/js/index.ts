@@ -168,7 +168,9 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 				if (!parsed) state = "error";
 				else if (parsed.failures.length > 0) state = "failed";
 				// Nothing ran: no files, or a `name` filter that skipped every test (exit 0, all pending).
-				else if (parsed.counts.passed + parsed.counts.failed === 0) state = "no-tests";
+				else if (parsed.counts.passed + parsed.counts.failed === 0)
+					// An empty report with a nonzero exit and stderr is a run that broke before collecting (e.g. `globalSetup`).
+					state = exit !== 0 && r.stderr.trim() !== "" ? "error" : "no-tests";
 				else state = exit === 0 ? "passed" : "error";
 				const counts = parsed?.counts ?? { total: 0, passed: 0, failed: 0, skipped: 0 };
 				const { kept, dropped } = capList(parsed?.failures ?? [], MAX_FAILURES);

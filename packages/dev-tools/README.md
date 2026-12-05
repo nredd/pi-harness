@@ -331,8 +331,10 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
   the account's so rustup proxies still work. Not a sandbox: tests can still write elsewhere
-- States: `passed`, `failed`, `no-tests` (not an error), `error` (no report, or a nonzero exit
-  with no failed test: bad config, unhandled error; the output tail is shown). Only failures
+- States: `passed`, `failed`, `no-tests` (not an error: no test file matched, or a `name`
+  filter skipped every test), `error` (no report, a nonzero exit with tests that passed, or an
+  empty report with a nonzero exit and stderr output, e.g. a throwing `globalSetup`; the output
+  tail is shown). Only failures
   are listed as `{file, name, message}` (a file that failed to load is `(file)`), at most 50
   (`failuresDropped` counts the rest), messages cut at 2000 chars, text bounded like every tool
 - Timeout and abort kill the process group and return a failure; the scratch dirs are removed
