@@ -17,6 +17,12 @@ import { configFor } from "../../packages/session-kit/tests/fixtures/session.ts"
 import { reconcileTurn } from "../../packages/session-kit/tests/fixtures/watchdog.ts";
 import { isolateStackHome, loadThirdParty } from "./support.ts";
 
+const PINNED_TOOLS = ["search_tools", "orchestrator_checkpoint"];
+
+/** Names of the tools offered in a provider request. */
+const toolNames = (messages: Parameters<typeof getCurrentTools>[0]) =>
+	getCurrentTools(messages).map((tool) => tool.name);
+
 let home: Awaited<ReturnType<typeof isolateStackHome>> | undefined;
 let h: Harness | undefined;
 
@@ -38,8 +44,8 @@ async function start(blockedTools: string[] = []) {
 		JSON.stringify({
 			deferByDefault: true,
 			promotionLifetime: "session",
-			alwaysActive: ["search_tools", "orchestrator_checkpoint"],
-			neverDefer: ["search_tools", "orchestrator_checkpoint"],
+			alwaysActive: PINNED_TOOLS,
+			neverDefer: PINNED_TOOLS,
 			blockedTools,
 		}),
 	);
@@ -68,18 +74,19 @@ it("keeps the pinned checkpoint in first and later provider requests without pro
 	const requests: string[][] = [];
 	session.setResponses([
 		(ctx) => {
-			requests.push(getCurrentTools(ctx.messages).map((tool) => tool.name));
+			requests.push(toolNames(ctx.messages));
 			return fauxAssistantMessage([fauxToolCall("orchestrator_checkpoint", { action: "status" })], {
 				stopReason: "toolUse",
 			});
 		},
 		...reconcileTurn("complete"),
 		(ctx) => {
-			requests.push(getCurrentTools(ctx.messages).map((tool) => tool.name));
+			requests.push(toolNames(ctx.messages));
 			return fauxAssistantMessage("done");
 		},
 	]);
 	await session.session.prompt("/orchestrator queue");
+	await session.session.waitForIdle();
 	expect(requests).toHaveLength(2);
 	for (const request of requests) expect(request).toContain("orchestrator_checkpoint");
 	expect(session.eventsOfType("tool_execution_end").every((event) => !event.isError)).toBe(true);
@@ -88,14 +95,17 @@ it("keeps the pinned checkpoint in first and later provider requests without pro
 
 it("honors an explicit checkpoint block over the pin", async () => {
 	const { session, confirm } = await start(["orchestrator_checkpoint"]);
-	let tools: string[] = [];
+	let tools: string[] | undefined;
 	session.setResponses([
 		(ctx) => {
-			tools = getCurrentTools(ctx.messages).map((tool) => tool.name);
+			tools = toolNames(ctx.messages);
 			return fauxAssistantMessage("blocked");
 		},
 	]);
 	await session.session.prompt("/orchestrator queue");
+	await session.session.waitForIdle();
+	// Positive control: the request ran and the always-active pin still applies to other tools.
+	expect(tools).toContain("search_tools");
 	expect(tools).not.toContain("orchestrator_checkpoint");
 	expect(confirm).not.toHaveBeenCalled();
 });
