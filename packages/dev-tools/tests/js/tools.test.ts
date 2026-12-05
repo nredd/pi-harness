@@ -204,21 +204,38 @@ describe("js_test against real vitest", () => {
 			expect(readFileSync(join(p.dir, "a.test.mjs"), "utf8")).toBe(INLINE);
 		}, 60_000);
 
-		it("pins CI and unsets UPDATE_SNAPSHOT for the child over the parent's values", async () => {
+		it("pins CI and unsets UPDATE_SNAPSHOT and VITEST_DEBUG_DUMP for the child over the parent's values", async () => {
 			const p = project("fake", { report: EMPTY });
-			const saved = process.env.UPDATE_SNAPSHOT;
+			const saved = { UPDATE_SNAPSHOT: process.env.UPDATE_SNAPSHOT, VITEST_DEBUG_DUMP: process.env.VITEST_DEBUG_DUMP };
 			process.env.UPDATE_SNAPSHOT = "all";
+			process.env.VITEST_DEBUG_DUMP = "1";
 			try {
 				await host().call("js_test", {}, p.dir);
 			} finally {
-				if (saved === undefined) delete process.env.UPDATE_SNAPSHOT;
-				else process.env.UPDATE_SNAPSHOT = saved;
+				for (const [k, v] of Object.entries(saved)) {
+					if (v === undefined) delete process.env[k];
+					else process.env[k] = v;
+				}
 			}
 			expect(p.logged().env.CI).toBe("true");
 			// Unset, not "none": Vitest before 4.1.0 treats any non-empty value as "update all".
 			expect(p.logged().env.UPDATE_SNAPSHOT).toBeUndefined();
+			expect(p.logged().env.VITEST_DEBUG_DUMP).toBeUndefined();
 		});
 	});
+
+	it("runs a committed test.only as a focused run despite CI=true", async () => {
+		const p = project(
+			"real",
+			{},
+			{
+				"a.test.mjs": `import { expect, test } from "vitest";\ntest.only("focused", () => expect(1).toBe(1));\ntest("other", () => expect(1).toBe(1));\n`,
+			},
+		);
+		const r = await host().call("js_test", {}, p.dir);
+		expect(r.isError).toBe(false);
+		expect(json(r)).toMatchObject({ state: "passed", counts: { passed: 1, skipped: 1 } });
+	}, 60_000);
 
 	it("reports no-tests when a name filter skips every test", async () => {
 		const p = project("real", {}, { "a.test.mjs": PASS });
@@ -273,7 +290,7 @@ describe("js_test argv, environment and cleanup", () => {
 		expect(cwd).toBe(findPackageRoot(p.dir));
 		expect(argv.slice(0, 3)).toEqual(["run", "--coverage.enabled=false", "--reporter=json"]);
 		expect(argv[3]).toMatch(/^--outputFile=.*r\.json$/);
-		expect(argv.slice(4)).toEqual(["--bail=5", "--testNamePattern=foo|bar", "x.test.ts"]);
+		expect(argv.slice(4)).toEqual(["--bail=5", "--allowOnly", "--testNamePattern=foo|bar", "x.test.ts"]);
 	});
 
 	it("uses bun --bun --no-install for the bun engine and an explicit bail", async () => {

@@ -69,10 +69,12 @@ export function sandboxEnv(sandbox: string): Record<string, string | undefined> 
 		TMP: temp,
 		TEMP: temp,
 		JITI_FS_CACHE: "false",
-		// A read-only tool must not write snapshots. `CI` selects mode `none`; any inherited `UPDATE_SNAPSHOT` is unset, not set
-		// to `none`, because Vitest before 4.1.0 reads every non-empty value as "update all".
+		// Keep Vitest from writing by default: `CI` selects snapshot mode `none`; an inherited `UPDATE_SNAPSHOT` is unset, not set
+		// to `none`, because Vitest before 4.1.0 reads every non-empty value as "update all"; `VITEST_DEBUG_DUMP` would write
+		// `<root>/.vitest-dump/`. The repo's own config or `.env` can still ask for updates (`test.update` wins over `CI`).
 		CI: "true",
 		UPDATE_SNAPSHOT: undefined,
+		VITEST_DEBUG_DUMP: undefined,
 		NO_COLOR: "1",
 		FORCE_COLOR: "0",
 	};
@@ -153,6 +155,8 @@ export function registerJsTools(pi: ExtensionAPI, options: JsToolOptions = {}): 
 					"--reporter=json",
 					`--outputFile=${report}`,
 					`--bail=${params.bail ?? 5}`,
+					// `CI=true` would otherwise make a committed `test.only` a failure; keep it a focused run.
+					"--allowOnly",
 				];
 				if (params.name) args.push(`--testNamePattern=${params.name}`);
 				if (params.targets?.length) args.push(...params.targets);

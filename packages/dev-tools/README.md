@@ -327,14 +327,17 @@ annotated, so Plan mode admits it (like `py_test`), though it runs test code and
   vitest is a fixed error: the tool never runs `npx`, an install or an npm script. The package
   `pretest` script is NOT run; every result says so (`pretestRun: false`)
 - argv only, no shell: `node <vitest.mjs> run --coverage.enabled=false --reporter=json
-  --outputFile=<tmp>/r.json --bail=N [--testNamePattern=NAME] [targets...]`, or
+  --outputFile=<tmp>/r.json --bail=N --allowOnly [--testNamePattern=NAME] [targets...]`, or
   `bun --bun --no-install <vitest.mjs> ...` for `engine: bun` (`--no-install` stops bunfig auto-install). Flag-like `targets` are refused (there is no `--`: Vitest drops filters after it, so refusal is the only guard)
 - The child gets a disposable `HOME` and `TMPDIR` (plus `TMP`, `TEMP`, `USERPROFILE`, `XDG_*`),
   removed when the run settles, `JITI_FS_CACHE=false`, and `CARGO_HOME`/`RUSTUP_HOME` pinned to
   the account's so rustup proxies still work. `CI=true` is forced and any inherited
-  `UPDATE_SNAPSHOT` is unset (not set to `none`: Vitest before 4.1.0 reads any non-empty value
-  as "update all") so Vitest never writes snapshot files or rewrites inline snapshots: a missing
-  snapshot fails instead
+  `UPDATE_SNAPSHOT` and `VITEST_DEBUG_DUMP` are unset (not set to `none`: Vitest before 4.1.0
+  reads any non-empty value as "update all"), so by default Vitest writes no snapshot files, does
+  not rewrite inline snapshots and writes no `.vitest-dump/`: a missing snapshot fails instead.
+  The repo's own config or `.env` can still ask for updates (`test.update` wins over `CI`).
+  `CI=true` would also make a committed `test.only` fail, so `--allowOnly` is passed and an
+  `only` runs as a focused run
 - NOT a sandbox. The rest of the environment is inherited, so tokens such as `GH_TOKEN`,
   `SSH_AUTH_SOCK` or `NPM_TOKEN` reach repo code, as with `py_test`; `CARGO_HOME` points at the
   real cargo home; Vitest config, `globalSetup` and setup files all execute repo code; tests can
