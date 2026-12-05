@@ -77,7 +77,7 @@ describe("mon responsive dashboard", () => {
 			"not percent",
 			"file-backed + purgeable",
 			"not available RAM",
-			"kernel level",
+			"kernel pressure level",
 			"elapsed time",
 			"scheduling",
 		])
@@ -126,8 +126,12 @@ describe("mon responsive dashboard", () => {
 		});
 		const text = v.render(120).join("\n");
 		expect(text).toContain("cached 3.0G swap 3.0G/4.0G");
-		expect(text).toMatch(/load .* · pressure warn/);
+		expect(text).toMatch(/\d+% warn/);
 		expect(text).not.toContain("free pages");
+		// The level must survive the narrowest card layouts, not just wide terminals.
+		for (const columns of [72, 80, 100]) expect(v.render(columns).join("\n")).toMatch(/\d+% warn/);
+		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryPressure: "critical" });
+		expect(v.render(72).join("\n")).toMatch(/\d+% critical/);
 		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryCachedBytes: null, memoryPressure: null });
 		expect(v.render(120).join("\n")).not.toContain("pressure");
 	});

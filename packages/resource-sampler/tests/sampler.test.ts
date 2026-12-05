@@ -184,14 +184,15 @@ describe("privacy-safe native parsers", () => {
 	});
 });
 
+/** Heading of the fixture's combined `sysctl` block. */
+const SYSCTL_HEADING =
+	"sysctl hw.memsize hw.pagesize vm.swapusage kern.memorystatus_level kern.memorystatus_vm_pressure_level";
 /**
  * Slice one command's output from the synthetic same-second capture.
  * @param capture Whole fixture text.
  * @param command Heading after the `$ ` marker, e.g. `vm_stat`.
  * @returns The command's output block, without its heading.
  */
-const SYSCTL_HEADING =
-	"sysctl hw.memsize hw.pagesize vm.swapusage kern.memorystatus_level kern.memorystatus_vm_pressure_level";
 const captured = (capture: string, command: string): string =>
 	capture
 		.split("\n\n")
@@ -994,7 +995,7 @@ describe("platform dispatch", () => {
 				full.spawns
 					.filter(([executable]) => executable === "/usr/sbin/sysctl")
 					.map(([executable, args]) => [executable, args]),
-			).toEqual([["/usr/sbin/sysctl", ["vm.swapusage", "kern.memorystatus_vm_pressure_level"]]]);
+			).toEqual([["/usr/sbin/sysctl", ["-i", "vm.swapusage", "kern.memorystatus_vm_pressure_level"]]]);
 			const noLevel = await run("vm.swapusage: total = 2048.00M  used = 1024.50M  free = 1023.50M\n");
 			expect(noLevel.memory.pressureLevel?.state).toBe("unavailable");
 			expect(noLevel.memory.swap?.state).toBe("available");

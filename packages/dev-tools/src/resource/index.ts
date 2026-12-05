@@ -51,6 +51,8 @@ type MemoryCategories = {
 	freePagesBytes: number;
 };
 type PressureLevel = "normal" | "warn" | "critical";
+/** Everything `memoryDetails` derives beyond the sampler's total and free pages. */
+type MemoryDetails = Omit<Snapshot["memory"], "status" | "totalBytes" | "freeBytes">;
 
 type ProcessEntry = { pid: number; parentPid: number; cpu: Metric<number>; rssBytes: number; executable: string };
 
@@ -103,7 +105,9 @@ function parseLinuxAvailable(text: string): number | null {
 	return match?.[1] === undefined ? null : Number(match[1]) * 1024;
 }
 
+/** The sampler's Darwin category fields; all must be finite and non-negative for `categories` to be reported. */
 const CATEGORY_KEYS = ["appBytes", "wiredBytes", "compressedBytes", "cachedBytes", "freePagesBytes"] as const;
+/** Pressure levels the sampler reports for `kern.memorystatus_vm_pressure_level`. */
 const PRESSURE_LEVELS: readonly PressureLevel[] = ["normal", "warn", "critical"];
 
 /**
@@ -134,8 +138,8 @@ function darwinPressureLevel(snapshot: ResourceSnapshot): PressureLevel | null {
 async function memoryDetails(
 	options: Required<ResourceSnapshotOptions>,
 	snapshot: ResourceSnapshot,
-): Promise<Omit<Snapshot["memory"], "status" | "totalBytes" | "freeBytes">> {
-	const details: Omit<Snapshot["memory"], "status" | "totalBytes" | "freeBytes"> = {
+): Promise<MemoryDetails> {
+	const details: MemoryDetails = {
 		usedBytes: null,
 		availableBytes: null,
 		categories: null,
@@ -305,6 +309,7 @@ function formatMetric(metric: Metric<number>): string {
 	return metric.state === "available" ? `${metric.value.toFixed(1)}%` : metric.state;
 }
 
+/** Format bytes as GiB with one decimal. */
 const gib = (bytes: number): string => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
 
 /** Used and available lead, then categories, swap and pressure. Free pages are deliberately not headlined. */

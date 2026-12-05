@@ -76,7 +76,7 @@ Semantics:
   - `availableBytes` = total minus `usedBytes` (reclaimable cache included), NOT a pressure score or
     an allocation guarantee
   Swap used/allocated bytes and the pressure level come from one fixed `/usr/sbin/sysctl vm.swapusage
-  kern.memorystatus_vm_pressure_level` read (binary MiB; level 1/2/4 -> `normal`/`warn`/`critical`).
+  kern.memorystatus_vm_pressure_level` read, run with `-i` so one unknown name cannot fail the other (binary MiB; level 1/2/4 -> `normal`/`warn`/`critical`).
   `pressureLevel` is the kernel's level, not `memory_pressure`'s `% free` (`kern.memorystatus_level`, a
   different measure) and not a fraction of RAM. A `vm_stat` missing any counter used here is `unavailable`,
   as is an unknown level, independently of the other metrics.

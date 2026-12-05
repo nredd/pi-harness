@@ -256,7 +256,8 @@ export async function darwinProcesses(budget: Budget): Promise<ProcessCounter[]>
 
 /**
  * Run fixed metadata-only helpers sharing one host-memory budget, with awaited reaping. One `vm_stat` read
- * yields every category (see `darwinMemory`); one `sysctl` read yields swap and the pressure level.
+ * yields every category (see `darwinMemory`); one `sysctl` read yields swap and the pressure level. `-i` makes an unknown name exit 0, so one missing OID
+ * cannot discard the other's row (sysctl otherwise exits with the count of failed names).
  * @param budget Dedicated host-memory deadline and byte cap, never the process scan's budget; carries cancellation.
  * @param total Host physical RAM in bytes.
  * @returns Explicit available/unavailable host usage categories, swap and pressure level.
@@ -267,7 +268,11 @@ export async function darwinHostMemory(
 ): Promise<Pick<ResourceSnapshot["memory"], "usage" | "swap" | "pressureLevel">> {
 	const vm = await command("/usr/bin/vm_stat", [], budget);
 	const usage = vm.complete ? darwinMemory(vm.text, total) : null;
-	const sysctl = await command("/usr/sbin/sysctl", ["vm.swapusage", "kern.memorystatus_vm_pressure_level"], budget);
+	const sysctl = await command(
+		"/usr/sbin/sysctl",
+		["-i", "vm.swapusage", "kern.memorystatus_vm_pressure_level"],
+		budget,
+	);
 	const rows = sysctl.complete ? sysctl.text.split("\n") : [];
 	const parsedSwap = darwinSwap(rows.find((row) => row.startsWith("vm.swapusage:")) ?? "");
 	const level = darwinPressureLevel(rows.find((row) => row.startsWith("kern.memorystatus_vm_pressure_level:")) ?? "");
