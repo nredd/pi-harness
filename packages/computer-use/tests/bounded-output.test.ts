@@ -11,6 +11,7 @@ import {
 	renderInteractiveControls,
 	searchOutlineRanked,
 	serializeOutlineSearchMatch,
+	type OutlineNode,
 } from "../src/outline.ts";
 import { test } from "vitest";
 
@@ -21,6 +22,7 @@ test("bounded output, ranked search and compact controls", async () => {
 		content: [{ type: "text", text: oversized }],
 		details: {},
 	});
+	assert.equal(bounded.content[0].type, "text");
 	const visible = bounded.content[0].text;
 	assert.ok(Buffer.byteLength(visible, "utf8") <= MODEL_TEXT_MAX_BYTES, "model-facing text exceeds the hard ceiling");
 	const ref = visible.match(/"(@o\d+)"/)?.[1];
@@ -36,6 +38,7 @@ test("bounded output, ranked search and compact controls", async () => {
 		content: [{ type: "text", text: "x\n".repeat(3_000) }],
 		details: {},
 	});
+	assert.equal(lineBounded.content[0].type, "text");
 	assert.ok(lineBounded.content[0].text.split("\n").length <= 2_000, "model-facing text exceeds the line ceiling");
 	const boundedError = boundToolError("evaluate_browser", new Error("x".repeat(100_000)));
 	assert.ok(
@@ -43,7 +46,7 @@ test("bounded output, ranked search and compact controls", async () => {
 		"tool errors must obey the text ceiling",
 	);
 
-	const node = (ref, title, role = "AXButton") => ({
+	const node = (ref: string, title: string, role = "AXButton"): OutlineNode => ({
 		ref,
 		role,
 		subrole: "",
@@ -89,8 +92,8 @@ test("bounded output, ranked search and compact controls", async () => {
 		"successful wait_for details must be session-serializable",
 	);
 
-	const passive = (ref, role, fields = {}) => ({ ...node(ref, "", role), actions: [], canPress: false, ...fields });
-	const tree = (parent, children) => {
+	const passive = (ref: string, role: string, fields: Partial<OutlineNode> = {}): OutlineNode => ({ ...node(ref, "", role), actions: [], canPress: false, ...fields });
+	const tree = (parent: OutlineNode, children: OutlineNode[]): OutlineNode => {
 		parent.children = children;
 		for (const child of children) child.parent = parent;
 		return parent;
@@ -114,9 +117,9 @@ test("bounded output, ranked search and compact controls", async () => {
 		node("@e10", "Line1\nLine2"),
 		tree(passive("@e11", "AXSheet"), [node("@e12", "OK")]),
 	]);
-	const outlineFrom = (rootNode) => {
-		const nodes = [];
-		const collect = (current) => {
+	const outlineFrom = (rootNode: OutlineNode) => {
+		const nodes: OutlineNode[] = [];
+		const collect = (current: OutlineNode) => {
 			nodes.push(current);
 			for (const child of current.children) collect(child);
 		};
@@ -143,6 +146,7 @@ test("bounded output, ranked search and compact controls", async () => {
 	);
 	for (const line of controls.text.split("\n")) {
 		const [ref, role] = line.split(" ");
+		assert.ok(role);
 		assert.ok(
 			searchOutlineRanked(controlsOutline, undefined, role).matches.some((match) => match.ref === ref),
 			`role ${role} must work as a search_ui filter`,
@@ -151,7 +155,9 @@ test("bounded output, ranked search and compact controls", async () => {
 	const cappedControls = renderInteractiveControls(controlsOutline, 2);
 	assert.equal(cappedControls.truncated, true);
 	assert.deepEqual(cappedControls.renderedRefs, ["@e9", "@e12"]);
-	assert.match(cappedControls.text.split("\n").at(-1), /2 more controls not shown/);
+	const lastControlLine = cappedControls.text.split("\n").at(-1);
+	assert.ok(lastControlLine);
+	assert.match(lastControlLine, /2 more controls not shown/);
 	const nestedRoot = tree(passive("@e20", "AXWindow", { title: "Doc" }), [
 		tree(passive("@e21", "AXGroup"), [
 			node("@e22", "Plain"),
