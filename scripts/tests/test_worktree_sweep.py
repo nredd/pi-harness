@@ -1181,8 +1181,8 @@ def test_staged_gitlink_change_keeps(wt: Worktrees, change: str) -> None:
     if change == "removed":
         assert result["reasons"] == ["staged changes: index differs from HEAD"]
     else:
-        # A gitlink in the index is held earlier; the comparison still sees it.
-        assert "registered submodule" in str(result["reasons"])
+        # The uninitialized gitlink proves out; the comparison still sees it staged.
+        assert "staged changes" in str(result["reasons"])
         with pytest.raises(GUARD_MODULE["KeepError"], match="staged changes"):
             GUARD_MODULE["check_staged"](wt.path)
 
@@ -1216,7 +1216,7 @@ def test_recent_activity(wt: Worktrees) -> None:
     keep(wt, "recent activity")
 
 
-@pytest.mark.parametrize("ref", ["refs/worktree/wip", "refs/bisect/wip", "refs/rewritten/wip", "refs/stash"])
+@pytest.mark.parametrize("ref", ["refs/worktree/wip", "refs/bisect/wip", "refs/rewritten/wip"])
 def test_local_ref(wt: Worktrees, ref: str) -> None:
     git(wt.path, "update-ref", ref, "HEAD")
     quiet(wt)
@@ -1380,34 +1380,215 @@ def test_borrowed_submodule_metadata(wt: Worktrees, dependency: str) -> None:
     keep(wt, reason)
 
 
-@pytest.mark.parametrize("state", ["filter", "clean", "deinitialized"])
-def test_submodule_work_is_kept(wt: Worktrees, state: str) -> None:
+def commit_all(wt: Worktrees, message: str = "Update") -> None:
+    """Commit everything in the candidate and point the fixture PR at the new HEAD.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+        message: str, Commit message.
+    Returns:
+        None.
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
+    git(wt.path, "add", "-A")
+    git(wt.path, "commit", "-m", message)
+    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
+
+
+def add_submodule(wt: Worktrees, *, nested: bool = False) -> Path:
+    """Initialize a submodule with a remote in the candidate and commit its gitlink.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+        nested: bool, Give the submodule a gitlink of its own.
+    Returns:
+        Path: The submodule worktree
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
     source = wt.repo.parent / "module-source"
     init(source)
-    sub = wt.path / "sub"
+    if nested:
+        oid = git(source, "rev-parse", "HEAD").decode().strip()
+        git(source, "update-index", "--add", "--cacheinfo", f"160000,{oid},inner")
+        git(source, "commit", "-m", "Gitlink")
     git(wt.path, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "sub")
-    git(wt.path, "commit", "-m", "Add module")
-    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
-    marker = wt.repo.parent / "clean-filter-ran"
-    if state == "filter":
-        attrs = wt.repo.parent / "submodule-attributes"
-        attrs.write_text("tracked filter=marker\n")
-        git(sub, "config", "core.attributesFile", str(attrs))
-        git(sub, "config", "filter.marker.clean", f"touch {quote(str(marker))}; cat")
-        (sub / "tracked").write_text("wip!!\n")
-    elif state == "deinitialized":
-        git(wt.path, "submodule", "deinit", "sub")
+    commit_all(wt, "Add module")
+    return wt.path / "sub"
+
+
+def passes(wt: Worktrees) -> None:
+    """Assert every check passes under the test-only closed scope.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+    Returns:
+        None.
+    Raises:
+        AssertionError: Any check kept.
+    """
     quiet(wt)
-    expected = {
-        "filter": "retained submodule gitdir",
-        "clean": "retained submodule gitdir",
-        "deinitialized": "retained submodule gitdir",
-    }
-    code, (result,) = run(wt)
+    result = closed_scope(wt)
+    assert result["verdict"] == "eligible", result
+
+
+def test_initialized_clean_submodule_proves_out(wt: Worktrees) -> None:
+    add_submodule(wt)
+    passes(wt)
+    # The CLI itself still reports only the unconditional reasons.
+    _, (result,) = run(wt)
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
+
+
+@pytest.mark.parametrize("state", ["tracked edit", "untracked", "ignored data", "staged"])
+def test_dirty_submodule_keeps(wt: Worktrees, state: str) -> None:
+    sub = add_submodule(wt)
+    if state == "tracked edit":
+        (sub / "tracked").write_text("wip!!\n")
+    elif state == "untracked":
+        (sub / "scratch").write_text("wip!!\n")
+    elif state == "ignored data":
+        (sub / "ignored").write_text("data\n")
+    else:
+        (sub / "tracked").write_text("wip!!\n")
+        git(sub, "add", "tracked")
+    quiet(wt)
+    keep(
+        wt,
+        {"tracked edit": "tracked content or mode differs", "staged": "staged changes"}.get(
+            state, "untracked or ignored"
+        ),
+    )
+
+
+def test_submodule_ignored_regenerable_path_is_allowed(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+    (store / "info").mkdir(exist_ok=True)
+    (store / "info/exclude").write_text("node_modules/\n")
+    (sub / "node_modules").mkdir()
+    (sub / "node_modules/dep").write_text("built\n")
+    passes(wt)
+
+
+@pytest.mark.parametrize("state", ["moved head", "local branch commit", "stash", "alternates"])
+def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
+    sub = add_submodule(wt)
+    oid = git(sub, "rev-parse", "HEAD").decode().strip()
+    if state == "moved head":
+        git(sub, "commit", "--allow-empty", "-m", "Local")
+        reason = "submodule HEAD differs from its gitlink"
+    elif state == "local branch commit":
+        git(sub, "switch", "-c", "local")
+        git(sub, "commit", "--allow-empty", "-m", "Local only")
+        git(sub, "switch", "--detach", oid)
+        reason = "submodule has local commits outside its remotes"
+    elif state == "stash":
+        (sub / "tracked").write_text("wip!!\n")
+        git(sub, "stash", "push")
+        reason = "submodule has a stash"
+    else:
+        store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+        (store / "objects/info/alternates").write_text(f"{wt.repo / '.git/objects'}\n")
+        reason = "submodule borrows objects via alternates"
+    quiet(wt)
+    keep(wt, reason)
+
+
+def test_submodule_tag_only_commit_is_not_a_local_branch_commit(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    git(sub, "tag", "local-tag")
+    passes(wt)
+
+
+def test_submodule_conversion_filter_is_kept_and_never_run(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    marker = wt.repo.parent / "clean-filter-ran"
+    attrs = wt.repo.parent / "submodule-attributes"
+    attrs.write_text("tracked filter=marker\n")
+    git(sub, "config", "core.attributesFile", str(attrs))
+    git(sub, "config", "filter.marker.clean", f"touch {quote(str(marker))}; cat")
+    quiet(wt)
+    keep(wt, "filter attributes on tracked paths")
     assert not marker.exists(), "the guard ran the submodule clean filter"
-    assert code == 0
-    assert result["verdict"] == "keep"
-    assert expected[state] in str(result["reasons"])
+
+
+def test_deinitialized_submodule_retains_its_store(wt: Worktrees) -> None:
+    add_submodule(wt)
+    git(wt.path, "submodule", "deinit", "sub")
+    quiet(wt)
+    keep(wt, "retained submodule gitdir")
+
+
+def test_nested_submodule_keeps(wt: Worktrees) -> None:
+    add_submodule(wt, nested=True)
+    quiet(wt)
+    keep(wt, "nested submodule")
+
+
+def test_submodule_store_outside_the_candidate_keeps(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    store = Path(os.fsdecode(git(sub, "rev-parse", "--absolute-git-dir").strip()))
+    elsewhere = wt.repo.parent / "elsewhere-store"
+    store.rename(elsewhere)
+    (sub / ".git").write_text(f"gitdir: {elsewhere}\n")
+    quiet(wt)
+    keep(wt, "submodule gitdir is outside the candidate")
+
+
+def test_submodule_checkout_must_be_its_own_repository(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    git(sub, "config", "core.worktree", str(wt.repo.parent))
+    quiet(wt)
+    keep(wt, "not its own repository")
+
+
+def test_submodule_with_embedded_gitdir_keeps(wt: Worktrees) -> None:
+    sub = add_submodule(wt)
+    git(wt.path, "submodule", "deinit", "-f", "sub")
+    shutil.rmtree(wt.admin / "modules")
+    git(sub, "init", "--template=")
+    quiet(wt)
+    keep(wt, "submodule gitdir is embedded in its worktree")
+
+
+def test_uninitialized_gitlink_needs_nothing(wt: Worktrees) -> None:
+    head = str(wt.pr["headRefOid"])
+    git(wt.path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+    git(wt.path, "commit", "-m", "Record a gitlink")
+    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
+    passes(wt)
+    (wt.path / "sub").mkdir()
+    passes(wt)
+
+
+@pytest.mark.parametrize("kind", ["file", "symlink"])
+def test_gitlink_path_with_content_but_no_repository_keeps(wt: Worktrees, kind: str) -> None:
+    head = str(wt.pr["headRefOid"])
+    git(wt.path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
+    git(wt.path, "commit", "-m", "Record a gitlink")
+    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
+    if kind == "file":
+        (wt.path / "sub").mkdir()
+        (wt.path / "sub/data").write_text("unsaved\n")
+    else:
+        (wt.path / "sub").symlink_to(wt.repo.parent)
+    quiet(wt)
+    keep(wt, "gitlink path holds files but no repository")
+
+
+def test_symlink_in_the_module_stores_keeps(wt: Worktrees) -> None:
+    (wt.admin / "modules").mkdir()
+    (wt.admin / "modules/alias").symlink_to(wt.repo.parent)
+    quiet(wt)
+    keep(wt, "cannot verify symlinked Git metadata")
+
+
+def test_large_module_store_tree_keeps(wt: Worktrees) -> None:
+    (wt.admin / "modules/a/b").mkdir(parents=True)
+    quiet(wt)
+    keep(wt, "incomplete submodule store scan", SWEEP_ENTRY_LIMIT="1")
 
 
 @pytest.mark.parametrize(
@@ -1787,7 +1968,7 @@ def test_incomplete_borrower_scan_keeps(wt: Worktrees, monkeypatch: pytest.Monke
         records = [(wt.repo, []), (wt.repo, []), (wt.path, [])]
         guard["check_borrowed"](wt.path, wt.admin, wt.repo / ".git", records)
         with pytest.raises(guard["KeepError"], match="not a linked worktree"):
-            guard["assess"](wt.path, wt.bin, records, None, 0)
+            guard["assess"](wt.path, wt.bin, records, None, 0, notes=[])
 
 
 def test_borrower_named_in_disconnected_module_config(wt: Worktrees) -> None:
@@ -1995,15 +2176,6 @@ def test_nested_registered_checkout_keeps(wt: Worktrees) -> None:
     git(wt.repo, "worktree", "add", "-b", "nested", str(wt.path / "nested"))
     quiet(wt)
     keep(wt, "another checkout is inside the candidate")
-
-
-def test_uninitialized_gitlink_keeps(wt: Worktrees) -> None:
-    head = str(wt.pr["headRefOid"])
-    git(wt.path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
-    git(wt.path, "commit", "-m", "Record a gitlink")
-    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
-    quiet(wt)
-    keep(wt, "registered submodule")
 
 
 def test_lock_during_remote_proof_keeps(wt: Worktrees) -> None:
@@ -2595,3 +2767,299 @@ def test_registered_checkout_missing_from_disk_is_not_an_identity(wt: Worktrees)
     records = [(wt.repo, []), (wt.repo.parent / "gone", [])]
     GUARD_MODULE["collect_links"](scope, wt.repo, records, wt.repo / ".git")
     assert isinstance(scope.links, list)
+
+
+def stash_in(path: Path, message: str | None = None) -> None:
+    """Stash a tracked edit made in a checkout.
+
+    Parameters:
+        path: Path, Checkout holding the stash.
+        message: str | None, Optional stash message.
+    Returns:
+        None.
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
+    (path / "tracked").write_text("stashed\n")
+    git(path, "stash", "push", *(("-m", message) if message else ()))
+
+
+@pytest.mark.parametrize("branch", ["main-checkout", "merged2"])
+def test_unrelated_stash_is_a_note_not_a_keep(wt: Worktrees, branch: str) -> None:
+    git(wt.repo, "switch", "-c", branch)
+    stash_in(wt.repo)
+    quiet(wt)
+    _, (result,) = run(wt)
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
+    assert result["notes"] == ["1 repo-wide stash entries, none naming `merged`"]
+    passes(wt)
+
+
+@pytest.mark.parametrize("message", [None, "keep me"])
+def test_stash_naming_the_branch_keeps(wt: Worktrees, message: str | None) -> None:
+    stash_in(wt.path, message)
+    stash_in(wt.repo, "elsewhere")
+    quiet(wt)
+    _, (result,) = run(wt)
+    reasons = reasons_of(result)
+    assert reasons[0] == UNKNOWN_SCOPE
+    assert reasons[1].startswith("stash names branch `merged`: [b'")
+    assert reasons[1].count("b'") == 1
+    assert len(reasons) == 2
+    assert "notes" not in result
+
+
+def test_stash_ref_without_reflog_keeps(wt: Worktrees) -> None:
+    git(wt.path, "update-ref", "refs/stash", "HEAD")
+    quiet(wt)
+    keep(wt, "`refs/stash` has no readable reflog")
+
+
+def test_no_stash_means_no_note(wt: Worktrees) -> None:
+    quiet(wt)
+    _, (result,) = run(wt)
+    assert "notes" not in result
+
+
+def ignore(wt: Worktrees, *patterns: str) -> None:
+    """Commit ignore rules in the candidate.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+        patterns: str, Lines to add to `.gitignore`.
+    Returns:
+        None.
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
+    gitignore = wt.path / ".gitignore"
+    gitignore.write_text(gitignore.read_text() + "\n".join(patterns) + "\n")
+    commit_all(wt, "Ignore")
+
+
+REGENERABLE = [
+    "node_modules/dep/index.js",
+    ".venv/bin/python",
+    "__pycache__/mod.pyc",
+    "dist/out.js",
+    "coverage/lcov.info",
+    ".native-lint/tool",
+    "prebuilt/helper",
+    "packages/a/node_modules/dep/index.js",
+    "tests/integration/artifacts/run.log",
+    ".coverage",
+    ".coverage.host.123",
+    "scripts/.ruff_cache/cache",
+    ".pytest_cache/cache",
+    ".ty_cache/cache",
+]
+
+
+def test_regenerable_ignored_paths_are_allowed(wt: Worktrees) -> None:
+    ignore(wt, "node_modules/", ".venv/", "__pycache__/", "dist/", "coverage/")
+    ignore(wt, ".native-lint/", "prebuilt/", "tests/integration/artifacts/", ".coverage*")
+    ignore(wt, ".ruff_cache/", ".pytest_cache/", ".ty_cache/")
+    for name in REGENERABLE:
+        target = wt.path / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("built\n")
+    # A nested repository inside regenerable content is rebuilt with it.
+    git(wt.path / "node_modules/dep", "init", "--template=")
+    passes(wt)
+    _, (result,) = run(wt)
+    assert result["reasons"] == [UNKNOWN_SCOPE, NOT_COLLECTED]
+
+
+def test_regenerable_ignored_file_by_exact_path_is_allowed(wt: Worktrees) -> None:
+    (wt.path / "coverage").mkdir()
+    (wt.path / "coverage/policy.json").write_text("{}\n")
+    ignore(wt, "/coverage/summary.json")
+    (wt.path / "coverage/summary.json").write_text("{}\n")
+    passes(wt)
+
+
+@pytest.mark.parametrize(
+    ("name", "listed"),
+    [
+        (".env", ".env"),
+        (".coveragerc", ".coveragerc"),
+        ("dist.txt", "dist.txt"),
+        ("notes/dist.txt", "notes/dist.txt"),
+        ("tests/integration/artifacts2/run.log", "tests/integration/artifacts2/"),
+        ("tests/artifacts/run.log", "tests/artifacts/"),
+        ("data.db", "data.db"),
+    ],
+)
+def test_other_ignored_paths_keep(wt: Worktrees, name: str, listed: str) -> None:
+    ignore(wt, ".env", ".coveragerc", "dist.txt", "artifacts*/", "*.db", "dist/")
+    (wt.path / "dist").mkdir()
+    (wt.path / "dist/out.js").write_text("built\n")
+    target = wt.path / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("secret\n")
+    quiet(wt)
+    _, (result,) = run(wt)
+    # Only the unlisted path blocks; the regenerable `dist/` beside it does not.
+    expected = listed.encode() + b"\0"
+    assert reasons_of(result)[1] == f"untracked or ignored paths: {expected!r}"
+
+
+def test_ignored_dir_holding_tracked_files_keeps(wt: Worktrees) -> None:
+    ignore(wt, "dist/*")
+    (wt.path / "dist").mkdir()
+    (wt.path / "dist/tracked").write_text("kept\n")
+    git(wt.path, "add", "-f", "dist/tracked")
+    commit_all(wt, "Track")
+    (wt.path / "dist/generated.js").write_text("built\n")
+    quiet(wt)
+    keep(wt, "dist/generated.js")
+
+
+def test_regenerable_name_that_is_a_symlink_keeps(wt: Worktrees) -> None:
+    ignore(wt, ".venv")
+    (wt.path / ".venv").symlink_to(wt.repo.parent)
+    quiet(wt)
+    _, (result,) = run(wt)
+    assert reasons_of(result)[1] == "untracked or ignored paths: b'.venv\\x00'"
+
+
+def test_unignored_regenerable_directory_keeps(wt: Worktrees) -> None:
+    (wt.path / "node_modules").mkdir()
+    (wt.path / "node_modules/dep").write_text("built\n")
+    quiet(wt)
+    _, (result,) = run(wt)
+    assert reasons_of(result)[1] == "untracked or ignored paths: b'node_modules/dep\\x00'"
+
+
+def test_ignore_rules_cannot_hide_a_path_from_the_allowlist(wt: Worktrees) -> None:
+    (wt.repo / ".git/info").mkdir(exist_ok=True)
+    (wt.repo / ".git/info/exclude").write_text("*.secret\n")
+    (wt.path / "token.secret").write_text("secret\n")
+    quiet(wt)
+    keep(wt, "token.secret")
+
+
+@pytest.mark.parametrize(
+    ("entry", "allowed"),
+    [
+        (b"node_modules/", True),
+        (b"a/b/node_modules/", True),
+        (b"node_modules", False),
+        (b"a/node_modules", False),
+        (b"dist/", True),
+        (b".venv/", True),
+        (b"tests/integration/artifacts/", True),
+        (b"x/tests/integration/artifacts/", False),
+        (b"coverage/summary.json", True),
+        (b"a/coverage/summary.json", False),
+        (b".ruff_cache/", True),
+        (b".coverage", True),
+        (b"a/.coverage.x", True),
+        (b".coveragerc", False),
+        (b".coverage-secret", False),
+        (b".env", False),
+        (b"env/", False),
+    ],
+)
+def test_regenerable_entry_table(entry: bytes, allowed: bool) -> None:
+    assert GUARD_MODULE["regenerable_entry"](entry) is allowed
+
+
+def test_every_blocker_is_reported_in_check_order(wt: Worktrees) -> None:
+    stash_in(wt.path)
+    (wt.path / "scratch").write_text("unsaved\n")
+    # No `quiet`: the fresh worktree is also within the quiet window.
+    _, (result,) = run(wt, variables={"SWEEP_LIST": '[{"state":"OPEN"}]'})
+    reasons = reasons_of(result)
+    assert reasons[0] == UNKNOWN_SCOPE
+    assert [reason.split(":")[0].split(" (")[0] for reason in reasons[1:]] == [
+        "open PR",
+        "recent activity",
+        "stash names branch `merged`",
+        "untracked or ignored paths",
+    ]
+
+
+def test_an_open_pr_does_not_stop_later_checks(wt: Worktrees) -> None:
+    (wt.path / "scratch").write_text("unsaved\n")
+    quiet(wt)
+    _, (result,) = run(wt, variables={"SWEEP_LIST": '[{"state":"OPEN"}]'})
+    reasons = reasons_of(result)
+    assert reasons[1] == "open PR"
+    assert reasons[2].startswith("untracked or ignored paths")
+    assert len(reasons) == 3
+
+
+def test_a_failed_borrower_check_does_not_stop_later_checks(wt: Worktrees) -> None:
+    git(wt.repo, "worktree", "add", "-b", "nested", str(wt.path / "nested"))
+    (wt.path / "scratch").write_text("unsaved\n")
+    quiet(wt)
+    _, (result,) = run(wt)
+    reasons = reasons_of(result)
+    assert reasons[1].startswith("another checkout is inside the candidate")
+    assert reasons[2].startswith("nested Git metadata")
+    assert len(reasons) == 3
+
+
+def counting_lsof(wt: Worktrees) -> Path:
+    """Replace the process adapter with one that records each invocation.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+    Returns:
+        Path: File with one line per `lsof` call
+    Raises:
+        OSError: The adapter could not be written.
+    """
+    calls = wt.bin / "lsof-calls"
+    adapter(
+        wt.bin,
+        "lsof",
+        f"""
+        import json
+        import os
+        import sys
+        from pathlib import Path
+
+        Path({str(calls)!r}).open("a").write("call\\n")
+        evidence = json.loads(Path(__file__).with_name("evidence.json").read_text())
+        sys.stdout.buffer.write(b"p123\\0\\nn" + os.fsencode(evidence["SWEEP_CWD"]) + b"\\0\\n")
+        """,
+    )
+    return calls
+
+
+@pytest.mark.parametrize("cwd", ["usable", ""])
+def test_lsof_runs_once_per_scan_not_per_worktree(wt: Worktrees, cwd: str) -> None:
+    second = wt.repo.parent / "second worktree"
+    git(wt.repo, "worktree", "add", "-b", "second", str(second))
+    third = wt.repo.parent / "third worktree"
+    git(wt.repo, "worktree", "add", "-b", "third", str(third))
+    calls = counting_lsof(wt)
+    quiet(wt)
+    code, results = run(wt, all_paths=True, variables={"SWEEP_CWD": str(wt.repo) if cwd else ""})
+    assert code == 0
+    assert len(results) == 4
+    assert calls.read_text().splitlines() == ["call"]
+    if not cwd:
+        assert all("no process cwd evidence" in str(result["reasons"]) for result in results[1:])
+
+
+def test_lsof_is_not_run_when_no_candidate_reaches_the_activity_check(wt: Worktrees) -> None:
+    git(wt.path, "switch", "--detach")
+    calls = counting_lsof(wt)
+    code, _ = run(wt, all_paths=True)
+    assert code == 0
+    assert not calls.exists()
+
+
+def test_process_cwd_inside_any_worktree_still_keeps_only_that_worktree(wt: Worktrees) -> None:
+    second = wt.repo.parent / "second worktree"
+    git(wt.repo, "worktree", "add", "-b", "second", str(second))
+    os.utime(second, (1, 1))
+    quiet(wt)
+    code, results = run(wt, all_paths=True, variables={"SWEEP_CWD": str(second)})
+    assert code == 0
+    by_path = {Path(str(result["worktree"])).name: result for result in results}
+    assert "a process has its cwd inside" not in str(by_path["linked worktree"]["reasons"])
+    assert "a process has its cwd inside" in str(by_path["second worktree"]["reasons"])
