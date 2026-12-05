@@ -36,6 +36,8 @@ export const MEMORY_STALE_MAX_MS = 30_000;
 export interface RetainedMemory {
 	/** Monotonic capture time of the reading, from the sampler's clock. */
 	atMs: number;
+	/** Wall-clock capture time: the monotonic clock pauses during macOS sleep, so age needs both clocks. */
+	wallMs: number;
 	usedBytes: number;
 }
 
@@ -177,7 +179,7 @@ export function toMonSnapshot(snapshot: ResourceSnapshot, baseline = true): MonS
  * @param view Freshly mapped snapshot.
  * @param last Previously retained reading, if any.
  * @returns The view (with `memoryUsedBytes` and `memoryStaleMs` set when a retained reading filled it)
- * and the reading to retain next. An over-age, future-dated or missing reading leaves used unknown.
+ * and the reading to retain next. An over-age (on either clock), future-dated or missing reading leaves used unknown.
  */
 export function retainMemory(
 	view: MonSnapshot,
@@ -185,9 +187,11 @@ export function retainMemory(
 ): { view: MonSnapshot; retained: RetainedMemory | undefined } {
 	if (view.memoryBasis !== "app+wired+compressed") return { view, retained: undefined };
 	if (view.memoryUsedBytes !== null)
-		return { view, retained: { atMs: view.sampledAtMs, usedBytes: view.memoryUsedBytes } };
+		return { view, retained: { atMs: view.sampledAtMs, wallMs: view.capturedAt, usedBytes: view.memoryUsedBytes } };
+	// The monotonic age is shown; the wall age only vetoes (sleep or a clock jump can shrink one, never both).
 	const age = last ? view.sampledAtMs - last.atMs : Number.NaN;
-	if (last && age >= 0 && age <= MEMORY_STALE_MAX_MS)
+	const wallAge = last ? view.capturedAt - last.wallMs : Number.NaN;
+	if (last && age >= 0 && age <= MEMORY_STALE_MAX_MS && wallAge >= 0 && wallAge <= MEMORY_STALE_MAX_MS)
 		return { view: { ...view, memoryUsedBytes: last.usedBytes, memoryStaleMs: age }, retained: last };
 	return { view, retained: undefined };
 }

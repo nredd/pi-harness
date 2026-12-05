@@ -789,6 +789,7 @@ describe("platform dispatch", () => {
 		const sampler = await samplerFor("freebsd", undefined, null);
 		const now = vi.spyOn(performance, "now");
 		try {
+			// Clock reads: scan start, the process Budget (built after host memory), then everything later.
 			// The default 250 ms scan starts at 1000 and finishes 1 ms past its deadline.
 			now.mockReturnValueOnce(1000).mockReturnValueOnce(1000).mockReturnValue(1251);
 			const overrun = await sampler.sample();
@@ -822,7 +823,7 @@ describe("platform dispatch", () => {
 		/**
 		 * Fixed helpers where `vm_stat` stalls (until killed, or `stallMs`) and the rest answer at once.
 		 * @param stdout Fixture stdout per fixed helper executable.
-		 * @param stallMs Milliseconds `vm_stat` takes before answering, or `Infinity` to answer only never.
+		 * @param stallMs Milliseconds `vm_stat` takes before answering, or `Infinity` to never answer.
 		 * @returns Spawn fake whose `kill` closes the child like a SIGKILLed process.
 		 */
 		function stalledVmStat(stdout: Readonly<Record<string, string>>, stallMs: number) {

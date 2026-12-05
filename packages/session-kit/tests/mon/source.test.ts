@@ -348,6 +348,7 @@ describe("retained host memory", () => {
 		return {
 			...raw({ platform: "darwin" }),
 			monotonicTimeMs: atMs,
+			wallTimeMs: atMs,
 			memory: { totalBytes: 16 * GIB, freeBytes: 0.1 * GIB, usage },
 		};
 	}
@@ -402,10 +403,20 @@ describe("retained host memory", () => {
 		expect(backwards?.memoryUsedBytes).toBeNull();
 	});
 
+	it("shows unknown when the wall clock says the reading is old although the monotonic clock paused (sleep)", async () => {
+		const wake = { ...mac(12_000, null), wallTimeMs: 3_600_000 };
+		const [, afterSleep] = await poll([mac(10_000, 11 * GIB), wake]);
+		expect(afterSleep?.memoryUsedBytes).toBeNull();
+		expect(afterSleep?.memoryStaleMs).toBeUndefined();
+	});
+
 	it("never retains or fills the Linux total-free basis", () => {
 		const view = toMonSnapshot(raw({ platform: "linux" }));
 		expect(view.memoryBasis).toBe("total-free");
-		expect(retainMemory(view, { atMs: view.sampledAtMs, usedBytes: 1 })).toEqual({ view, retained: undefined });
+		expect(retainMemory(view, { atMs: view.sampledAtMs, wallMs: view.capturedAt, usedBytes: 1 })).toEqual({
+			view,
+			retained: undefined,
+		});
 	});
 });
 

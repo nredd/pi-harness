@@ -79,7 +79,8 @@ Semantics:
   killed and reaped, and the metric is `unavailable`; memory limit reasons do not enter `coverage`, which
   describes the process list. Consumers must treat `unavailable` as unknown, never as `total - freeBytes`:
   macOS keeps free pages near zero, so that reads ~95%+ used. Fixed environment, output bound and awaited
-  reaping are unchanged.
+  reaping are unchanged. On Darwin a sample can therefore take up to `maxMemoryDurationMs` plus
+  `maxDurationMs`; `durationMs` covers both phases.
   `loadAverage` is load, NOT percent.
   Linux memory PSI preserves native `some`/optional `full`, avg10/60/300 percentages and cumulative
   stall microseconds. Missing/invalid PSI is unavailable. Other platforms explicitly have no PSI.
