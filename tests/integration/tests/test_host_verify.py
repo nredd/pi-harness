@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import os
+import signal
 import subprocess
-import sys
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pi_release import host_verify
@@ -38,6 +38,9 @@ from pi_release.host_verify import (
 )
 
 from tests.dev_bundle_fixture import isolated_env, run
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SHA = "a" * 40
 CLOSING = host_verify.PLAN_CLOSING
@@ -69,6 +72,26 @@ def plan_log(*sources: str, sha: str = SHA, count: int | None = None, agent: str
 
 
 EXPECTED = PlanExpectation(SHA, "v1.3.0-nredd.1", (("npm:a@1", False), ("npm:b@2", True)), "/x/agent")
+
+
+@pytest.fixture(autouse=True)
+def private_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Point HOME at a test-owned directory (scratch lives under its cache) and restore signal handlers.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        monkeypatch (pytest.MonkeyPatch): environment patcher.
+
+    Yields:
+        Path: the private home.
+    """
+    home = tmp_path / "user-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    handlers = {name: signal.getsignal(name) for name in (signal.SIGTERM, signal.SIGHUP)}
+    yield home
+    for name, handler in handlers.items():
+        signal.signal(name, handler)
 
 
 @pytest.fixture
@@ -251,40 +274,37 @@ def test_inputs_digest_requires_the_core_gitlink(repo: Path, runner: Runner, env
 
 
 def test_print_inputs_and_main_inputs_only(
-    repo: Path, capsys: pytest.CaptureFixture[str], tmp_path: Path
+    repo: Path, capsys: pytest.CaptureFixture[str], private_home: Path
 ) -> None:
     """Print the digest, fail closed on a bad revision, and drive it through `main`.
 
     Parameters:
         repo (Path): disposable checkout.
         capsys (pytest.CaptureFixture[str]): stdout capture.
-        tmp_path (Path): scratch parent, which must end up empty.
+        private_home (Path): HOME whose scratch cache must end up empty.
     """
-    parent = tmp_path / "parent"
-    parent.mkdir()
-    config = Config(repo, parent, host_verify.DEAD_REGISTRY, 60)
-    assert print_inputs(config, "HEAD")
+    cfg = Config(repo, host_verify.DEAD_REGISTRY, 60)
+    assert print_inputs(cfg, "HEAD")
     first = capsys.readouterr().out
     assert is_receipt_line(first.strip())
     assert first.startswith("inputs: ")
-    assert not print_inputs(config, "no-such-rev")
+    assert not print_inputs(cfg, "no-such-rev")
     assert capsys.readouterr().out == "FAIL: source\n"
-    argv = ["--root", str(repo), "--inputs-only", "--scratch-parent", str(parent)]
-    assert main(argv) == 0
+    assert main(["--root", str(repo), "--inputs-only"]) == 0
     assert capsys.readouterr().out == first
-    assert list(parent.iterdir()) == []
+    assert list((private_home / ".cache/pi-verify-host").iterdir()) == []
 
 
 # --- host facts ------------------------------------------------------------------------------
 
-MOUNTINFO = (
+MOUNTINFO_TABLE = (
     "22 1 8:1 / / rw - ext4 /dev/sda1 rw\n"
     "40 22 0:35 / /mnt/c rw - 9p drvfs rw\n"
     "41 22 0:36 / /with\\040space rw - ext4 /dev/sdb rw\n"
     "42 22 0:37 / /strange rw - zfs tank rw\n"
     "not a mount line\n"
 )
-MOUNT = (
+MOUNT_TABLE = (
     "/dev/disk3s1s1 on / (apfs, sealed, local, read-only, journaled)\n"
     "/dev/disk3s5 on /System/Volumes/Data (apfs, local, journaled)\n"
     "/dev/disk9 on /Volumes/Scratch (hfs, local)\n"
@@ -295,14 +315,14 @@ MOUNT = (
 def test_filesystem_uses_the_longest_containing_mount() -> None:
     """Pick the innermost mount, decode escapes, and report unknown types as `other`."""
     linux = host_verify.MOUNTINFO
-    assert filesystem_from_table(MOUNTINFO, Path("/home/u"), pattern=linux) == "ext4"
-    assert filesystem_from_table(MOUNTINFO, Path("/mnt/c/Users/u"), pattern=linux) == "9p"
-    assert filesystem_from_table(MOUNTINFO, Path("/with space/x"), pattern=linux) == "ext4"
-    assert filesystem_from_table(MOUNTINFO, Path("/strange/x"), pattern=linux) == "other"
+    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/home/u"), pattern=linux) == "ext4"
+    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/mnt/c/Users/u"), pattern=linux) == "9p"
+    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/with space/x"), pattern=linux) == "ext4"
+    assert filesystem_from_table(MOUNTINFO_TABLE, Path("/strange/x"), pattern=linux) == "other"
     assert filesystem_from_table("", Path("/home/u"), pattern=linux) == "other"
     mac = host_verify.MOUNT
-    assert filesystem_from_table(MOUNT, Path("/Users/u"), pattern=mac) == "apfs"
-    assert filesystem_from_table(MOUNT, Path("/Volumes/Scratch/x"), pattern=mac) == "hfs"
+    assert filesystem_from_table(MOUNT_TABLE, Path("/Users/u"), pattern=mac) == "apfs"
+    assert filesystem_from_table(MOUNT_TABLE, Path("/Volumes/Scratch/x"), pattern=mac) == "hfs"
 
 
 class StubRunner(Runner):
@@ -325,7 +345,7 @@ class StubRunner(Runner):
             str: macOS mount table.
         """
         self.argv.append(argv)
-        return MOUNT
+        return MOUNT_TABLE
 
 
 def test_collect_facts_macos_and_linux(tmp_path: Path, env: dict[str, str]) -> None:
@@ -467,10 +487,16 @@ def test_run_child_kills_the_whole_group_on_timeout(scratch: Path, env: dict[str
     """
     pidfile = scratch / "grandchild.pid"
     script = f"sleep 300 & echo $! > '{pidfile}'; wait"
-    with pytest.raises(StageError, match="timed out"):
+    with pytest.raises(StageError) as timed_out:
         run_child(
-            ["sh", "-c", script], cwd=scratch, env=env, timeout=1, stdout=scratch / "o", stderr=scratch / "e"
+            ["/bin/sh", "-c", script],
+            cwd=scratch,
+            env=env,
+            timeout=1,
+            stdout=scratch / "o",
+            stderr=scratch / "e",
         )
+    assert str(timed_out.value) == "'sh' timed out"
     grandchild = int(pidfile.read_text())
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
@@ -489,7 +515,7 @@ def test_run_child_missing_executable(scratch: Path, env: dict[str, str]) -> Non
         scratch (Path): scratch directory.
         env (dict[str, str]): child environment.
     """
-    with pytest.raises(StageError, match="missing executable"):
+    with pytest.raises(StageError, match="missing executable 'no-such-tool-xyz'"):
         run_child(
             ["no-such-tool-xyz"], cwd=scratch, env=env, timeout=5, stdout=scratch / "o", stderr=scratch / "e"
         )
@@ -573,6 +599,14 @@ def test_marker_variables_fire_raw_and_stay_inert_through_the_runner(
     probes = (["bash", "-c", "true"], ["node", "-e", ""])
     for probe in probes:  # control: the raw hostile environment triggers both markers
         subprocess.run(probe, env=os.environ | hostile, check=True)
+    raw = subprocess.run(
+        ["git", "rev-parse", "--show-toplevel"],
+        cwd=victim,
+        env=os.environ | {"GIT_DIR": str(decoy)},
+        check=False,
+        capture_output=True,
+    )
+    assert raw.returncode != 0  # control: a leaked GIT_DIR redirects git away from the victim
     assert bash_marker.exists()
     assert node_marker.exists()
     bash_marker.unlink()
@@ -583,7 +617,8 @@ def test_marker_variables_fire_raw_and_stay_inert_through_the_runner(
         runner.check(
             "probe", probe, cwd=scratch, env=child_env(scratch, scratch / "home", registry="r", offline=True)
         )
-    top = runner.check("git", ["git", "rev-parse", "--show-toplevel"], cwd=victim, env=env)
+    hostile_env = child_env(scratch, scratch / "home", registry="r", offline=True)
+    top = runner.check("git", ["git", "rev-parse", "--show-toplevel"], cwd=victim, env=hostile_env)
     assert Path(top.strip()).resolve() == victim.resolve()
     assert not bash_marker.exists()
     assert not node_marker.exists()
@@ -605,7 +640,7 @@ def make_run(tmp_path: Path, root: Path, out: list[str]) -> Verification:
     """
     scratch = tmp_path / "run-scratch"
     scratch.mkdir()
-    config = Config(root, tmp_path, host_verify.DEAD_REGISTRY, 120)
+    config = Config(root, host_verify.DEAD_REGISTRY, 120)
     return Verification(config, scratch, Runner(scratch, 120), out.append)
 
 
@@ -707,7 +742,7 @@ def planned(tmp_path: Path, repo: Path, result: Completed, sha: str = SHA) -> Pl
     """
     scratch = tmp_path / "planned"
     scratch.mkdir()
-    state = Planned(Config(repo, None, "r", 1), scratch, Runner(scratch, 1), lambda line: None)
+    state = Planned(Config(repo, "r", 1), scratch, Runner(scratch, 1), lambda line: None)
     state.commit = SHA
     state.result = result
     state.bundle_dir = scratch / "bundle"
@@ -775,6 +810,16 @@ def test_dev_bundle_stage_reports_a_failing_producer(
     calls: list[Any] = []
 
     def fake_check(label: str, argv: Any, **_: Any) -> str:
+        """Record the command instead of running it.
+
+        Parameters:
+            label (str): command label.
+            argv (Any): command line.
+            **_ (Any): ignored keyword arguments.
+
+        Returns:
+            str: empty output.
+        """
         calls.append((label, argv))
         return ""
 
@@ -805,7 +850,6 @@ def test_entry_points_the_interpreter_at_a_release_directory(tmp_path: Path, rep
     env = state.env(offline=True)
     done = state.entry("fake_mod", release, "--x", cwd=tmp_path, env=env)
     assert (done.returncode, done.stdout) == (5, "['--x']\n")
-    assert sys.executable
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("boom"), SystemExit(143), KeyboardInterrupt()])
@@ -822,11 +866,19 @@ def test_verify_stops_at_the_first_failure_and_cleans_up(
     """
 
     def boom(self: Verification) -> None:
+        """Fail the way the parameter says.
+
+        Parameters:
+            self (Verification): the run state.
+
+        Raises:
+            BaseException: always.
+        """
         raise failure
 
     monkeypatch.setattr(Verification, "host_facts", boom)
     out: list[str] = []
-    assert not verify(Config(repo, tmp_path, "r", 60), out.append)
+    assert not verify(Config(repo, "r", 60), out.append)
     assert out == ["PASS: tools", "FAIL: host-facts", "PASS: cleanup", "result: FAIL"]
     assert list(tmp_path.glob("pi-verify-host-*")) == []
 
@@ -842,7 +894,7 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
         monkeypatch (pytest.MonkeyPatch): attribute patcher.
     """
     out: list[str] = []
-    assert not verify(Config(repo, tmp_path, "r", 60), out.append)  # clean tree, but no nested core
+    assert not verify(Config(repo, "r", 60), out.append)  # clean tree, but no nested core
     assert out[-3:] == ["FAIL: source", "PASS: cleanup", "result: FAIL"]
     stages = (
         "tools",
@@ -857,12 +909,12 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
         monkeypatch.setattr(Verification, stage, lambda self: None)
     monkeypatch.setattr(host_verify, "remove_scratch", lambda path: False)
     out.clear()
-    assert not verify(Config(repo, tmp_path, "r", 60), out.append)
+    assert not verify(Config(repo, "r", 60), out.append)
     assert out[-2:] == ["FAIL: cleanup", "result: FAIL"]
     assert out.count("PASS: plan-control") == 1
 
 
-def test_remove_scratch_and_sigterm(tmp_path: Path) -> None:
+def test_remove_scratch_and_terminating_signals(tmp_path: Path, repo: Path) -> None:
     """Delete a tree, report a missing one as gone, and convert SIGTERM into `SystemExit`.
 
     Parameters:
@@ -875,6 +927,9 @@ def test_remove_scratch_and_sigterm(tmp_path: Path) -> None:
     with pytest.raises(SystemExit) as stop:
         host_verify._terminate(15, None)
     assert stop.value.code == 143
+    main(["--root", str(repo), "--inputs-only"])
+    assert signal.getsignal(signal.SIGTERM) is host_verify._terminate
+    assert signal.getsignal(signal.SIGHUP) is host_verify._terminate
 
 
 def test_main_runs_the_full_verification_path(
@@ -887,7 +942,7 @@ def test_main_runs_the_full_verification_path(
         repo (Path): disposable checkout without a nested core.
         capsys (pytest.CaptureFixture[str]): stdout capture.
     """
-    code = main(["--root", str(repo), "--scratch-parent", str(tmp_path), "--timeout", "60"])
+    code = main(["--root", str(repo), "--timeout", "60"])
     lines = capsys.readouterr().out.splitlines()
     assert code == 1
     assert lines[-1] == "result: FAIL"
@@ -908,6 +963,18 @@ def test_plan_runs_the_bundles_own_installer_in_a_fresh_layout(
     calls: list[Any] = []
 
     def fake_entry(module: str, release: Path, *args: str, cwd: Path, env: dict[str, str]) -> Completed:
+        """Record the entry-point call instead of running it.
+
+        Parameters:
+            module (str): entry module.
+            release (Path): release directory.
+            *args (str): arguments.
+            cwd (Path): working directory.
+            env (dict[str, str]): child environment.
+
+        Returns:
+            Completed: a passing result.
+        """
         calls.append((module, release, args, env))
         return Completed(0, "", "")
 
@@ -924,32 +991,43 @@ def test_plan_runs_the_bundles_own_installer_in_a_fresh_layout(
     assert env["HOME"] != second["HOME"]
 
 
-def test_default_scratch_is_under_the_home_cache_and_removed(
-    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch
+def test_scratch_is_under_the_home_cache_checked_and_removed(
+    repo: Path, private_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Create scratch under `~/.cache/pi-verify-host`, check its device against HOME, remove it afterwards.
 
     Parameters:
-        tmp_path (Path): test-owned directory used as HOME.
         repo (Path): disposable checkout.
-        monkeypatch (pytest.MonkeyPatch): environment patcher.
+        private_home (Path): HOME.
+        monkeypatch (pytest.MonkeyPatch): attribute patcher.
     """
-    monkeypatch.setenv("HOME", str(tmp_path))
-    cache = tmp_path / ".cache/pi-verify-host"
-    config = Config(repo, None, host_verify.DEAD_REGISTRY, 60)
-    scratch = host_verify.make_scratch(None)
+    cache = private_home / ".cache/pi-verify-host"
+    cfg = Config(repo, host_verify.DEAD_REGISTRY, 60)
+    scratch = host_verify.make_scratch()
     assert scratch.parent == cache.resolve()
-    state = Verification(config, scratch, Runner(scratch, 60), lambda line: None)
+    state = Verification(cfg, scratch, Runner(scratch, 60), lambda line: None)
     state.host_facts()
-    assert host_verify.same_device(scratch, tmp_path)
-    monkeypatch.setattr(host_verify, "same_device", lambda first, second: False)
-    with pytest.raises(StageError, match="filesystem of HOME"):
-        state.host_facts()
+    assert host_verify.same_device(scratch, private_home)
+    with monkeypatch.context() as patched:
+        patched.setattr(host_verify, "same_device", lambda first, second: False)
+        with pytest.raises(StageError, match="filesystem of HOME"):
+            state.host_facts()
     assert host_verify.remove_scratch(scratch)
     assert list(cache.iterdir()) == []
-    monkeypatch.undo()
-    monkeypatch.setenv("HOME", str(tmp_path))
     out: list[str] = []
-    assert not verify(config, out.append)  # no nested core in the disposable repo: fails at `source`
+    assert not verify(cfg, out.append)  # no nested core in the disposable repo: fails at `source`
     assert out[-3:] == ["FAIL: source", "PASS: cleanup", "result: FAIL"]
     assert list(cache.iterdir()) == []
+
+
+def test_built_requires_a_bundle(tmp_path: Path, repo: Path) -> None:
+    """Refuse to plan or control before a bundle exists.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+    """
+    state = make_run(tmp_path, repo, [])
+    for stage in (state.installer_plan, state.plan_control):
+        with pytest.raises(StageError, match="no bundle"):
+            stage()

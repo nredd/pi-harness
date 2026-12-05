@@ -13,6 +13,7 @@ import base64
 import hashlib
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -22,10 +23,26 @@ from pathlib import Path
 from threading import Thread
 from typing import TYPE_CHECKING, cast
 
+import pytest
+from pi_release.install import SUPPORTED_PLATFORMS
+from pi_release.paths import is_wsl
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
 ROOT = Path(__file__).resolve().parents[3]
+HOST_PLATFORM = (platform.system(), platform.machine())
+# On CI a missing prerequisite (`gh`) must fail, never silently skip. Platform/WSL refusals are intended.
+IN_CI = bool(os.environ.get("CI"))
+# Real installer-plan processes need `gh` and a platform the installer supports, and refuse WSL.
+INSTALLER_PLAN_SKIPS = [
+    pytest.mark.skipif(not IN_CI and shutil.which("gh") is None, reason="installer plan needs `gh` on PATH"),
+    pytest.mark.skipif(HOST_PLATFORM[0] == "Linux" and is_wsl(), reason="installer plan refuses WSL"),
+    pytest.mark.skipif(
+        HOST_PLATFORM not in SUPPORTED_PLATFORMS,
+        reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
+    ),
+]
 
 VERSION = "1.3.0"
 MODEL_PACKAGE = "@earendil-works/pi-ai"
@@ -164,11 +181,12 @@ def write_release_stack(checkout: Path) -> None:
     stack_path.write_text(json.dumps(stack))
 
 
-def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+def fixture_checkout(tmp_path: Path, *, root_lockfile: bool = False) -> tuple[Path, dict[str, str]]:
     """Create a benign checkout and isolated command environment.
 
     Parameters:
         tmp_path (Path): test-owned directory.
+        root_lockfile (bool): also commit a root `package-lock.json`, for consumers that run `npm ci`.
 
     Returns:
         tuple[Path, dict[str, str]]: the committed checkout and its environment.
@@ -177,7 +195,17 @@ def fixture_checkout(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     checkout = tmp_path / "checkout"
     write_core(checkout / "forks/pi", env)
     write_owned_package(checkout)
-    run(checkout, env, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
+    if root_lockfile:
+        run(
+            checkout,
+            env,
+            "npm",
+            "install",
+            "--package-lock-only",
+            "--ignore-scripts",
+            "--no-audit",
+            "--no-fund",
+        )
     write_release_stack(checkout)
     run(checkout, env, "git", "init", "-q")
     run(checkout, env, "git", "add", ".")

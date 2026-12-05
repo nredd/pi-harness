@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -48,19 +49,58 @@ if TYPE_CHECKING:
 
 LOGGER = logging.getLogger(__name__)
 
-STAGES = (
-    "tools",
-    "host-facts",
-    "source",
-    "candidate",
-    "dev-bundle",
-    "installer-plan",
-    "plan-control",
-    "cleanup",
-)
-SYSTEMS = ("Darwin", "Linux")
-MACHINES = ("arm64", "aarch64", "x86_64")
-FILESYSTEMS = ("apfs", "hfs", "ext4", "xfs", "btrfs", "tmpfs", "overlay", "9p", "drvfs", "virtiofs", "other")
+
+class Stage(StrEnum):
+    """Verification stages, in run order; the names are the receipt's stage vocabulary."""
+
+    TOOLS = "tools"
+    HOST_FACTS = "host-facts"
+    SOURCE = "source"
+    CANDIDATE = "candidate"
+    DEV_BUNDLE = "dev-bundle"
+    INSTALLER_PLAN = "installer-plan"
+    PLAN_CONTROL = "plan-control"
+    CLEANUP = "cleanup"
+
+
+class System(StrEnum):
+    """Operating systems a receipt may name."""
+
+    DARWIN = "Darwin"
+    LINUX = "Linux"
+
+
+class Machine(StrEnum):
+    """Architectures a receipt may name."""
+
+    ARM64 = "arm64"
+    AARCH64 = "aarch64"
+    X86_64 = "x86_64"
+
+
+class Wsl(StrEnum):
+    """WSL fact: absent, or provably WSL2. WSL1 is not representable."""
+
+    NO = "no"
+    V2 = "2"
+
+
+class Filesystem(StrEnum):
+    """Filesystem types a receipt may name; anything else is `other`."""
+
+    APFS = "apfs"
+    HFS = "hfs"
+    EXT4 = "ext4"
+    XFS = "xfs"
+    BTRFS = "btrfs"
+    TMPFS = "tmpfs"
+    OVERLAY = "overlay"
+    NINE_P = "9p"
+    DRVFS = "drvfs"
+    VIRTIOFS = "virtiofs"
+    OTHER = "other"
+
+
 REQUIRED_TOOLS = ("git", "node", "npm", "gh")
 # Fixed, so a receipt's `inputs` means the same thing everywhere. `forks/pi` is the core Gitlink.
 INPUT_PATHS = ("forks/pi", "packages", "release", "package.json", "package-lock.json")
@@ -73,14 +113,14 @@ RECEIPT = re.compile(
     "|".join(
         f"(?:{pattern})"
         for pattern in (
-            rf"system: (?:{'|'.join(SYSTEMS)})",
-            rf"machine: (?:{'|'.join(MACHINES)})",
-            r"wsl: (?:no|2)",
+            rf"system: (?:{'|'.join(System)})",
+            rf"machine: (?:{'|'.join(Machine)})",
+            rf"wsl: (?:{'|'.join(Wsl)})",
             r"umask: [0-7]{4}",
-            rf"filesystem: (?:{'|'.join(FILESYSTEMS)})",
+            rf"filesystem: (?:{'|'.join(Filesystem)})",
             r"commit: [0-9a-f]{40}",
             r"inputs: [0-9a-f]{64}",
-            rf"(?:PASS|FAIL): (?:{'|'.join(STAGES)})",
+            rf"(?:PASS|FAIL): (?:{'|'.join(Stage)})",
             r"result: (?:PASS|FAIL)",
         )
     )
@@ -161,23 +201,25 @@ def run_child(
     """
     executable = shutil.which(argv[0], path=env["PATH"])
     if executable is None:
-        raise StageError(f"missing executable '{argv[0]}'")
+        raise StageError(f"missing executable '{Path(argv[0]).name}'")
+    child: subprocess.Popen[bytes] | None = None
     with stdout.open("wb") as out, stderr.open("wb") as err:
-        child = subprocess.Popen(
-            [executable, *argv[1:]],
-            cwd=cwd,
-            env=dict(env),
-            stdin=subprocess.DEVNULL,
-            stdout=out,
-            stderr=err,
-            start_new_session=True,
-        )
         try:
+            child = subprocess.Popen(
+                [executable, *argv[1:]],
+                cwd=cwd,
+                env=dict(env),
+                stdin=subprocess.DEVNULL,
+                stdout=out,
+                stderr=err,
+                start_new_session=True,
+            )
             return child.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            raise StageError(f"'{argv[0]}' timed out") from None
+            # NOTE(redd): the cause is dropped on purpose; only the basename reaches the reason.
+            raise StageError(f"'{Path(argv[0]).name}' timed out") from None
         finally:
-            if child.returncode is None:
+            if child is not None and child.returncode is None:
                 # The leader is unreaped here, so its pid still names the owned group.
                 kill_owned_group(child.pid, GROUP_LISTING_TIMEOUT_S)
                 child.wait()
@@ -331,11 +373,18 @@ def inputs_digest(runner: Runner, env: Mapping[str, str], root: Path, rev: str) 
 
 
 def _unescape(mount: str) -> str:
-    """Decode the octal escapes (`\\040`) the kernel writes into mount points."""
+    """Decode the octal escapes (`\\040`) the kernel writes into mount points.
+
+    Parameters:
+        mount (str): mount point as written in the mount table.
+
+    Returns:
+        str: the real path.
+    """
     return ESCAPE.sub(lambda match: chr(int(match[1], 8)), mount)
 
 
-def filesystem_from_table(table: str, path: Path, *, pattern: re.Pattern[str]) -> str:
+def filesystem_from_table(table: str, path: Path, *, pattern: re.Pattern[str]) -> Filesystem:
     """Name the filesystem that holds a path: the longest mount point containing it.
 
     Parameters:
@@ -344,27 +393,30 @@ def filesystem_from_table(table: str, path: Path, *, pattern: re.Pattern[str]) -
         pattern (re.Pattern[str]): line pattern with `mount` and `fs` groups.
 
     Returns:
-        str: a member of `FILESYSTEMS`; `other` when unknown.
+        Filesystem: the type of the longest mount containing the path; `other` when unknown.
     """
-    best, found = "", "other"
+    best, found = "", Filesystem.OTHER.value
     for line in table.splitlines():
         if (match := pattern.match(line)) is None:
             continue
         mount = _unescape(match["mount"])
         if path.is_relative_to(mount) and len(mount) >= len(best):
             best, found = mount, match["fs"]
-    return found if found in FILESYSTEMS else "other"
+    try:
+        return Filesystem(found)
+    except ValueError:
+        return Filesystem.OTHER
 
 
 @dataclass(frozen=True)
 class HostFacts:
     """Closed-enum facts about the host."""
 
-    system: str
-    machine: str
-    wsl: str
+    system: System
+    machine: Machine
+    wsl: Wsl
     umask: str
-    filesystem: str
+    filesystem: Filesystem
 
     def lines(self) -> list[str]:
         """Render the facts as receipt lines.
@@ -411,22 +463,24 @@ def collect_facts(
     Raises:
         StageError: a fact is outside its enum, or WSL is not provably WSL2.
     """
-    if system not in SYSTEMS or machine not in MACHINES:
-        raise StageError("unsupported host class")
-    wsl = "no"
+    try:
+        host_system, host_machine = System(system), Machine(machine)
+    except ValueError:
+        raise StageError("unsupported host class") from None
+    wsl = Wsl.NO
     if is_wsl(version_file):
         if "wsl2" not in version_file.read_text().lower():
             raise StageError("WSL is not provably WSL2")
-        wsl = "2"
+        wsl = Wsl.V2
     mask = os.umask(0)
     os.umask(mask)
-    if system == "Linux":
+    if host_system is System.LINUX:
         table = mountinfo.read_text(errors="replace")
         filesystem = filesystem_from_table(table, home.resolve(), pattern=MOUNTINFO)
     else:
         table = runner.check("mount", ["/sbin/mount"], cwd=home, env=env)
         filesystem = filesystem_from_table(table, home.resolve(), pattern=MOUNT)
-    return HostFacts(system, machine, wsl, f"{mask:04o}", filesystem)
+    return HostFacts(host_system, host_machine, wsl, f"{mask:04o}", filesystem)
 
 
 @dataclass(frozen=True)
@@ -473,14 +527,13 @@ def check_plan(log: str, expected: PlanExpectation) -> None:
     lines = log.splitlines()
     if any("PENDING:" in line for line in lines):
         raise StageError("installer reported a pending journal")
-    headers = [index for index, line in enumerate(lines) if PLAN_HEADER.fullmatch(line)]
+    headers = [(index, match) for index, line in enumerate(lines) if (match := PLAN_HEADER.fullmatch(line))]
     if len(headers) != 1:
         raise StageError("plan header is not present exactly once")
-    header = PLAN_HEADER.fullmatch(lines[headers[0]])
-    assert header is not None
+    start, header = headers[0]
     if (header["sha"], header["tag"]) != (expected.sha, expected.core_tag):
         raise StageError("plan header names a different bundle")
-    index, found = headers[0] + 1, []
+    index, found = start + 1, []
     while index < len(lines) and (source := PLAN_SOURCE.fullmatch(lines[index])) is not None:
         found.append((source["source"], source["disabled"] is not None))
         index += 1
@@ -509,19 +562,16 @@ def same_device(first: Path, second: Path) -> bool:
     return first.stat().st_dev == second.stat().st_dev
 
 
-def make_scratch(parent: Path | None) -> Path:
-    """Create a private scratch directory, by default under the `$HOME` cache.
-
-    Parameters:
-        parent (Path | None): directory that holds it; default `~/.cache/pi-verify-host`.
+def make_scratch() -> Path:
+    """Create a private scratch directory under the `$HOME` cache.
 
     Returns:
-        Path: the resolved new directory.
+        Path: the resolved new directory, inside `~/.cache/pi-verify-host`.
 
     Raises:
         OSError: the directory cannot be created.
     """
-    root = parent or Path.home() / ".cache/pi-verify-host"
+    root = Path.home() / ".cache/pi-verify-host"
     root.mkdir(parents=True, exist_ok=True)
     return Path(tempfile.mkdtemp(prefix="pi-verify-host-", dir=root)).resolve()
 
@@ -531,7 +581,6 @@ class Config:
     """Command-line settings."""
 
     root: Path
-    scratch_parent: Path | None  # None: under `~/.cache`, which must share a device with `$HOME`
     registry: str
     timeout: float
 
@@ -539,16 +588,16 @@ class Config:
 class Verification:
     """State shared by the stages of one run."""
 
-    def __init__(self, config: Config, scratch: Path, runner: Runner, out: Callable[[str], None]) -> None:
+    def __init__(self, cfg: Config, scratch: Path, runner: Runner, out: Callable[[str], None]) -> None:
         """Create the run state.
 
         Parameters:
-            config (Config): settings.
+            cfg (Config): settings.
             scratch (Path): resolved scratch directory.
             runner (Runner): child runner.
             out (Callable[[str], None]): receipt line sink.
         """
-        self.config = config
+        self.cfg = cfg
         self.scratch = scratch
         self.runner = runner
         self.out = out
@@ -572,7 +621,7 @@ class Verification:
         Returns:
             dict[str, str]: complete child environment.
         """
-        registry = DEAD_REGISTRY if offline else self.config.registry
+        registry = DEAD_REGISTRY if offline else self.cfg.registry
         return child_env(
             self.scratch,
             home or self.scratch / "home",
@@ -611,9 +660,9 @@ class Verification:
         """Print the validated host facts.
 
         Raises:
-            StageError: see `collect_facts`, or the default scratch is not on `$HOME`'s device.
+            StageError: see `collect_facts`, or scratch is not on `$HOME`'s device.
         """
-        if self.config.scratch_parent is None and not same_device(self.scratch, Path.home()):
+        if not same_device(self.scratch, Path.home()):
             raise StageError("scratch is not on the filesystem of HOME")
         facts = collect_facts(
             self.runner,
@@ -631,7 +680,7 @@ class Verification:
         Raises:
             StageError: the tree is not clean, including the core checkout.
         """
-        root = self.config.root
+        root = self.cfg.root
         if self.git(root, "status", "--porcelain", "--ignore-submodules=none").strip():
             raise StageError("source tree is not clean")
         self.commit = self.git(root, "rev-parse", "HEAD").strip()
@@ -663,7 +712,7 @@ class Verification:
         Raises:
             StageError: see `clone`.
         """
-        root = self.config.root
+        root = self.cfg.root
         env = self.env(offline=True)
         gitlink = tree_entries(self.runner, env, root, self.commit)["forks/pi"][1]
         self.clone(root, self.candidate, self.commit)
@@ -718,6 +767,19 @@ class Verification:
             raise StageError(f"pi-dev-bundle exited {built.returncode}")
         self.bundle, self.stack = read_bundle(self.bundle_dir)
 
+    def built(self) -> tuple[Bundle, Stack]:
+        """Return the built bundle and its stack.
+
+        Returns:
+            tuple[Bundle, Stack]: the manifest and stack `dev_bundle` read.
+
+        Raises:
+            StageError: no bundle has been built.
+        """
+        if self.bundle is None or self.stack is None:
+            raise StageError("no bundle was built")
+        return self.bundle, self.stack
+
     def plan(self) -> Completed:
         """Run the bundle's own installer `--plan` in a brand-new throwaway layout.
 
@@ -727,7 +789,6 @@ class Verification:
         Raises:
             StageError: the installer timed out.
         """
-        assert self.bundle is not None
         self.layouts += 1
         home = self.scratch / f"layout-{self.layouts}"
         env = self.env(
@@ -750,15 +811,14 @@ class Verification:
         Raises:
             StageError: the installer failed or its transcript is not the expected plan.
         """
-        assert self.bundle is not None
-        assert self.stack is not None
-        if self.bundle.source_sha != self.commit:
+        bundle, stack = self.built()
+        if bundle.source_sha != self.commit:
             raise StageError("bundle was not built from the source commit")
         result = self.plan()
         if result.returncode != 0:
             raise StageError(f"installer exited {result.returncode}")
         agent = self.scratch / f"layout-{self.layouts}/.pi/agent"
-        check_plan(result.stderr, PlanExpectation.from_bundle(self.bundle, self.stack, agent))
+        check_plan(result.stderr, PlanExpectation.from_bundle(bundle, stack, agent))
 
     def plan_control(self) -> None:
         """Corrupt one tarball byte and require the installer's verification exit.
@@ -766,8 +826,8 @@ class Verification:
         Raises:
             StageError: the installer accepted the corrupted bundle.
         """
-        assert self.bundle is not None
-        tarball = self.bundle_dir / next(iter(self.bundle.packages.values())).tarball
+        bundle, _ = self.built()
+        tarball = self.bundle_dir / next(iter(bundle.packages.values())).tarball
         data = bytearray(tarball.read_bytes())
         data[len(data) // 2] ^= 0xFF
         tarball.write_bytes(data)
@@ -777,7 +837,7 @@ class Verification:
 
 
 def _terminate(signum: int, frame: FrameType | None) -> None:
-    """Turn SIGTERM into `SystemExit` so `finally` cleanup runs.
+    """Turn SIGTERM and SIGHUP into `SystemExit` so `finally` cleanup runs.
 
     Parameters:
         signum (int): the signal number.
@@ -802,30 +862,30 @@ def remove_scratch(scratch: Path) -> bool:
     return not scratch.exists()
 
 
-def verify(config: Config, out: Callable[[str], None] = emit) -> bool:
+def verify(cfg: Config, out: Callable[[str], None] = emit) -> bool:
     """Run every stage, stopping at the first failure, then clean up.
 
     Parameters:
-        config (Config): settings.
+        cfg (Config): settings.
         out (Callable[[str], None]): receipt line sink.
 
     Returns:
         bool: every stage including cleanup passed.
     """
-    scratch = make_scratch(config.scratch_parent)
-    run = Verification(config, scratch, Runner(scratch, config.timeout), out)
-    stages: tuple[tuple[str, Callable[[], None]], ...] = (
-        ("tools", run.tools),
-        ("host-facts", run.host_facts),
-        ("source", run.source),
-        ("candidate", run.candidate_stage),
-        ("dev-bundle", run.dev_bundle),
-        ("installer-plan", run.installer_plan),
-        ("plan-control", run.plan_control),
-    )
+    scratch = make_scratch()
+    run = Verification(cfg, scratch, Runner(scratch, cfg.timeout), out)
+    stages: dict[Stage, Callable[[], None]] = {
+        Stage.TOOLS: run.tools,
+        Stage.HOST_FACTS: run.host_facts,
+        Stage.SOURCE: run.source,
+        Stage.CANDIDATE: run.candidate_stage,
+        Stage.DEV_BUNDLE: run.dev_bundle,
+        Stage.INSTALLER_PLAN: run.installer_plan,
+        Stage.PLAN_CONTROL: run.plan_control,
+    }
     ok = True
     try:
-        for name, stage in stages:
+        for name, stage in stages.items():
             try:
                 stage()
             except StageError as error:
@@ -842,30 +902,30 @@ def verify(config: Config, out: Callable[[str], None] = emit) -> bool:
                 break
     finally:
         cleaned = remove_scratch(scratch)
-    out(f"{'PASS' if cleaned else 'FAIL'}: cleanup")
+    out(f"{'PASS' if cleaned else 'FAIL'}: {Stage.CLEANUP}")
     ok = ok and cleaned
     out(f"result: {'PASS' if ok else 'FAIL'}")
     return ok
 
 
-def print_inputs(config: Config, rev: str, out: Callable[[str], None] = emit) -> bool:
+def print_inputs(cfg: Config, rev: str, out: Callable[[str], None] = emit) -> bool:
     """Print the inputs digest of a revision without building anything.
 
     Parameters:
-        config (Config): settings; only `root`, `scratch_parent` and `timeout` apply.
+        cfg (Config): settings; only `root` and `timeout` apply.
         rev (str): revision to hash.
         out (Callable[[str], None]): receipt line sink.
 
     Returns:
         bool: the digest was computed.
     """
-    scratch = make_scratch(config.scratch_parent)
+    scratch = make_scratch()
     try:
         env = child_env(scratch, scratch / "home", registry=DEAD_REGISTRY, offline=True)
-        out(f"inputs: {inputs_digest(Runner(scratch, config.timeout), env, config.root, rev)}")
+        out(f"inputs: {inputs_digest(Runner(scratch, cfg.timeout), env, cfg.root, rev)}")
     except StageError as error:
-        LOGGER.error(f"source: {error}")
-        out("FAIL: source")
+        LOGGER.error(f"{Stage.SOURCE}: {error}")
+        out(f"FAIL: {Stage.SOURCE}")
         return False
     finally:
         remove_scratch(scratch)
@@ -894,14 +954,10 @@ def main(argv: list[str] | None = None) -> int:
         "--registry", default=PUBLIC_REGISTRY, help="npm registry for the dev-bundle stage only"
     )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT_S, help="seconds per child process")
-    parser.add_argument(
-        "--scratch-parent",
-        type=Path,
-        help="directory for scratch (default: ~/.cache/pi-verify-host, checked to share $HOME's device)",
-    )
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(message)s", stream=sys.stderr)
-    signal.signal(signal.SIGTERM, _terminate)
-    config = Config(args.root.resolve(), args.scratch_parent, args.registry, args.timeout)
-    ok = print_inputs(config, args.rev) if args.inputs_only else verify(config)
+    for terminating in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(terminating, _terminate)
+    cfg = Config(args.root.resolve(), args.registry, args.timeout)
+    ok = print_inputs(cfg, args.rev) if args.inputs_only else verify(cfg)
     return 0 if ok else 1

@@ -7,31 +7,16 @@ References:
 from __future__ import annotations
 
 import os
-import platform
-import shutil
 from typing import TYPE_CHECKING
 
-import pytest
-from pi_release.install import SUPPORTED_PLATFORMS
-from pi_release.paths import is_wsl
-
-from tests.dev_bundle_fixture import fixture_checkout, model_registry, run
+from tests.dev_bundle_fixture import INSTALLER_PLAN_SKIPS, fixture_checkout, model_registry, run
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-HOST_PLATFORM = (platform.system(), platform.machine())
-HOST_IS_WSL = HOST_PLATFORM[0] == "Linux" and is_wsl()
-# On CI a missing prerequisite (`gh`) must fail, never silently skip. Platform/WSL refusals are intended.
-IN_CI = bool(os.environ.get("CI"))
+pytestmark = INSTALLER_PLAN_SKIPS
 
 
-@pytest.mark.skipif(not IN_CI and shutil.which("gh") is None, reason="installer plan needs `gh` on PATH")
-@pytest.mark.skipif(HOST_IS_WSL, reason="installer plan refuses WSL")
-@pytest.mark.skipif(
-    HOST_PLATFORM not in SUPPORTED_PLATFORMS,
-    reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
-)
 def test_real_dev_bundle_installer_plan(tmp_path: Path) -> None:
     """Pack a synthetic checkout with a nested-git Gitlink core and plan its one owned package.
 

@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import getpass
 import os
-import platform
-import shutil
 import signal
 import socket
 import subprocess
@@ -18,26 +16,16 @@ import time
 from typing import TYPE_CHECKING
 
 import pytest
-from pi_release.host_verify import STAGES, is_receipt_line
-from pi_release.install import SUPPORTED_PLATFORMS
-from pi_release.paths import is_wsl
+from pi_release import host_verify
+from pi_release.host_verify import Stage, is_receipt_line
 
-from tests.dev_bundle_fixture import fixture_checkout, model_registry, run
+from tests.dev_bundle_fixture import INSTALLER_PLAN_SKIPS, fixture_checkout, model_registry, run
 
 if TYPE_CHECKING:
     from pathlib import Path
 
-HOST_PLATFORM = (platform.system(), platform.machine())
-IN_CI = bool(os.environ.get("CI"))
-pytestmark = [
-    pytest.mark.skipif(not IN_CI and shutil.which("gh") is None, reason="installer plan needs `gh` on PATH"),
-    pytest.mark.skipif(HOST_PLATFORM[0] == "Linux" and is_wsl(), reason="installer plan refuses WSL"),
-    pytest.mark.skipif(
-        HOST_PLATFORM not in SUPPORTED_PLATFORMS,
-        reason=f"installer plan needs a supported platform, host is {HOST_PLATFORM[0]}/{HOST_PLATFORM[1]}",
-    ),
-]
-ENTRY = "import sys; from pi_release.host_verify import main; sys.exit(main())"
+pytestmark = INSTALLER_PLAN_SKIPS
+ENTRY = host_verify.ENTRY_CODE.format(module="pi_release.host_verify")
 
 
 def command(checkout: Path, *args: str, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
@@ -97,7 +85,7 @@ def test_host_verify_process(tmp_path: Path) -> None:
     Parameters:
         tmp_path (Path): test-owned directory for the checkout, registry package and scratch.
     """
-    checkout, base = fixture_checkout(tmp_path)
+    checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
     env, markers = hostile_env(tmp_path, base)
     # The fixture's own commands must not see the hostile variables, only the command under test.
     with model_registry(tmp_path, base) as registry:
@@ -107,7 +95,7 @@ def test_host_verify_process(tmp_path: Path) -> None:
     assert done.returncode == 0, done.stderr
     assert all(is_receipt_line(line) for line in lines), lines
     assert [line for line in lines if line.startswith(("PASS", "FAIL"))] == [
-        f"PASS: {stage}" for stage in STAGES
+        f"PASS: {stage}" for stage in Stage
     ]
     assert lines[-2:] == ["PASS: cleanup", "result: PASS"]
     assert "wsl: no" in lines
@@ -127,7 +115,7 @@ def test_host_verify_reports_the_failing_stage_and_cleans_up(tmp_path: Path) -> 
     Parameters:
         tmp_path (Path): test-owned directory for the checkout and scratch.
     """
-    checkout, base = fixture_checkout(tmp_path)
+    checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
     done = command(checkout, "--registry", "http://127.0.0.1:9/", env=base)
     lines = done.stdout.splitlines()
     assert done.returncode == 1
@@ -137,13 +125,17 @@ def test_host_verify_reports_the_failing_stage_and_cleans_up(tmp_path: Path) -> 
     assert not list((tmp_path / "home/.cache/pi-verify-host").glob("*"))
 
 
-def test_sigterm_during_a_child_kills_its_group_and_removes_scratch(tmp_path: Path) -> None:
+@pytest.mark.parametrize("terminating", [signal.SIGTERM, signal.SIGHUP])
+def test_a_terminating_signal_kills_the_child_group_and_removes_scratch(
+    tmp_path: Path, terminating: signal.Signals
+) -> None:
     """Interrupt the command while a child hangs: the group dies, scratch is gone, the receipt is closed.
 
     Parameters:
         tmp_path (Path): test-owned directory for the checkout and a fake `git`.
+        terminating (signal.Signals): the signal sent to the command.
     """
-    checkout, base = fixture_checkout(tmp_path)
+    checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
     fake = tmp_path / "fake-bin"
     fake.mkdir()
     pidfile, started = tmp_path / "sleeper.pid", tmp_path / "started"
@@ -163,7 +155,7 @@ def test_sigterm_during_a_child_kills_its_group_and_removes_scratch(tmp_path: Pa
         while not started.exists() and time.monotonic() < deadline:
             time.sleep(0.1)
         assert started.exists()
-        process.send_signal(signal.SIGTERM)
+        process.send_signal(terminating)
         stdout, _ = process.communicate(timeout=60)
     finally:
         process.kill()
@@ -178,4 +170,4 @@ def test_sigterm_during_a_child_kills_its_group_and_removes_scratch(tmp_path: Pa
         except ProcessLookupError:
             return
         time.sleep(0.1)
-    pytest.fail("the hung child's group survived SIGTERM")
+    pytest.fail("the hung child's group survived the signal")
