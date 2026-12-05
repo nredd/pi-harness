@@ -1472,7 +1472,17 @@ def test_submodule_ignored_regenerable_path_is_allowed(wt: Worktrees) -> None:
     passes(wt)
 
 
-@pytest.mark.parametrize("state", ["moved head", "local branch commit", "stash", "alternates"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "moved head",
+        "local branch commit",
+        "recorded detached commit",
+        "reflog only commit",
+        "stash",
+        "alternates",
+    ],
+)
 def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
     sub = add_submodule(wt)
     oid = git(sub, "rev-parse", "HEAD").decode().strip()
@@ -1484,6 +1494,16 @@ def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
         git(sub, "commit", "--allow-empty", "-m", "Local only")
         git(sub, "switch", "--detach", oid)
         reason = "submodule has local commits outside its remotes"
+    elif state == "recorded detached commit":
+        # The gitlink records the local commit, so `HEAD` matches it and no branch is ahead.
+        git(sub, "switch", "--detach")
+        git(sub, "commit", "--allow-empty", "-m", "Local only")
+        commit_all(wt, "Record the local commit")
+        reason = "submodule has local commits outside its remotes"
+    elif state == "reflog only commit":
+        git(sub, "commit", "--allow-empty", "-m", "Discarded")
+        git(sub, "reset", "--hard", oid)
+        reason = "HEAD reflog commits outside refs"
     elif state == "stash":
         (sub / "tracked").write_text("wip!!\n")
         git(sub, "stash", "push")
@@ -1553,11 +1573,24 @@ def test_submodule_with_embedded_gitdir_keeps(wt: Worktrees) -> None:
     keep(wt, "submodule gitdir is embedded in its worktree")
 
 
-def test_uninitialized_gitlink_needs_nothing(wt: Worktrees) -> None:
+def record_gitlink(wt: Worktrees) -> None:
+    """Commit a gitlink at `sub` without initializing the submodule.
+
+    Parameters:
+        wt: Worktrees, Candidate and evidence fixture.
+    Returns:
+        None.
+    Raises:
+        subprocess.CalledProcessError: Git failed.
+    """
     head = str(wt.pr["headRefOid"])
     git(wt.path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
     git(wt.path, "commit", "-m", "Record a gitlink")
     wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
+
+
+def test_uninitialized_gitlink_needs_nothing(wt: Worktrees) -> None:
+    record_gitlink(wt)
     passes(wt)
     (wt.path / "sub").mkdir()
     passes(wt)
@@ -1565,10 +1598,7 @@ def test_uninitialized_gitlink_needs_nothing(wt: Worktrees) -> None:
 
 @pytest.mark.parametrize("kind", ["file", "symlink"])
 def test_gitlink_path_with_content_but_no_repository_keeps(wt: Worktrees, kind: str) -> None:
-    head = str(wt.pr["headRefOid"])
-    git(wt.path, "update-index", "--add", "--cacheinfo", f"160000,{head},sub")
-    git(wt.path, "commit", "-m", "Record a gitlink")
-    wt.pr["headRefOid"] = git(wt.path, "rev-parse", "HEAD").decode().strip()
+    record_gitlink(wt)
     if kind == "file":
         (wt.path / "sub").mkdir()
         (wt.path / "sub/data").write_text("unsaved\n")
@@ -1576,6 +1606,13 @@ def test_gitlink_path_with_content_but_no_repository_keeps(wt: Worktrees, kind: 
         (wt.path / "sub").symlink_to(wt.repo.parent)
     quiet(wt)
     keep(wt, "gitlink path holds files but no repository")
+
+
+def test_store_hidden_below_a_proven_store_keeps(wt: Worktrees) -> None:
+    add_submodule(wt)
+    git(wt.repo, "init", "--bare", "--template=", str(wt.admin / "modules/sub/hidden"))
+    quiet(wt)
+    keep(wt, "retained submodule gitdir")
 
 
 def test_symlink_in_the_module_stores_keeps(wt: Worktrees) -> None:

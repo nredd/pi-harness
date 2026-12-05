@@ -83,6 +83,7 @@ REGENERABLE_PATHS = frozenset(
 )
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
+STORE_DATA = frozenset(("objects", "refs", "logs"))
 METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
 GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
 POINTER_BYTES = 4096
@@ -747,7 +748,8 @@ def module_stores(modules: Path) -> list[Path]:
             raise symlinked(current)
         if "HEAD" in names and "objects" in dirs:
             found.append(current.resolve())
-            dirs.clear()
+            # Keep looking for a second store hidden below this one.
+            dirs[:] = [name for name in dirs if name not in STORE_DATA]
     return found
 
 
@@ -756,7 +758,8 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
 
     Its store must live below the candidate's admin dir, be the checkout's own
     repository and borrow no objects. Its `HEAD` must equal the gitlink commit, no
-    local branch may be ahead of its remotes (tags excluded), it may hold no
+    local branch or detached `HEAD` commit may lie outside its remotes (tags
+    excluded), its `HEAD` reflog may name no commit outside every ref, it may hold no
     stash or nested submodule, and its worktree must be clean by the same raw
     checks as the candidate's, with no conversion attributes or configuration.
 
@@ -787,13 +790,15 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
         raise KeepError(f"submodule borrows objects via alternates: {str(sub)!r}")
     if git(sub, "rev-parse", "--verify", "HEAD").strip() != oid:
         raise KeepError(f"submodule HEAD differs from its gitlink: {str(sub)!r}")
-    ahead = git(sub, "rev-list", "--count", "--branches", "--not", "--remotes")
+    # `HEAD` too: a detached commit recorded as the gitlink may exist only here.
+    ahead = git(sub, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes")
     if ahead != b"0\n":
         raise KeepError(
             f"submodule has local commits outside its remotes: {str(sub)!r}"
         )
     if git(sub, "for-each-ref", "--format=%(refname)", "refs/stash"):
         raise KeepError(f"submodule has a stash: {str(sub)!r}")
+    check_reflog(sub, store, object_format(sub)[1])
     check_tree(sub, frozenset())
     check_conversion(sub)
     return store
@@ -1519,11 +1524,27 @@ def check_history(path: Path, admin: Path, oid_width: int) -> None:
     for name in OPERATIONS:
         if present(admin / name):
             raise KeepError(f"in-progress operation `{name}`")
-    reflog = reflog_oids((admin / "logs" / "HEAD").read_bytes(), oid_width)
+    check_reflog(path, admin, oid_width)
+    check_conversion(path)
+
+
+def check_reflog(path: Path, gitdir: Path, oid_width: int) -> None:
+    """Hold if the `HEAD` reflog names a commit no ref reaches, which a removal would lose.
+
+    Parameters:
+        path: Path, Checkout or submodule worktree.
+        gitdir: Path, Its metadata directory, holding `logs/HEAD`.
+        oid_width: int, Hexadecimal object ID width in this repository.
+    Returns:
+        None.
+    Raises:
+        KeepError: The log is unreadable or names a commit outside every ref.
+        OSError: The log cannot be read.
+    """
+    reflog = reflog_oids((gitdir / "logs" / "HEAD").read_bytes(), oid_width)
     missing = sorted(reflog.difference(git(path, "rev-list", "--all").splitlines()))
     if missing:
         raise KeepError(f"HEAD reflog commits outside refs: {missing!r}")
-    check_conversion(path)
 
 
 def check_stash(path: Path, branch: str) -> str:
@@ -1916,12 +1937,14 @@ def assess(
     failures: list[str] = []
 
     def unchanged() -> None:
+        """Keep if the inventory or `HEAD` moved while the remote proof ran."""
         if inventory(opts.repo) != records or head != git(
             path, "rev-parse", "--verify", "HEAD"
         ):
             raise KeepError("worktree inventory or HEAD changed during remote proof")
 
     def note_stash() -> None:
+        """Record the repo-wide stash count as a note, unless a stash keeps."""
         if note := check_stash(path, branch):
             notes.append(note)
 
