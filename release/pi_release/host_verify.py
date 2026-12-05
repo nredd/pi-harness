@@ -222,24 +222,26 @@ def run_child(
     executable = shutil.which(argv[0], path=env["PATH"])
     if executable is None:
         raise StageError(f"missing executable '{Path(argv[0]).name}'")
-    child: subprocess.Popen[bytes] | None = None
+    launched: list[subprocess.Popen[bytes]] = []  # empty when `Popen` itself failed
     status = -1
     with stdout.open("wb") as out, stderr.open("wb") as err:
         try:
-            child = subprocess.Popen(
-                [executable, *argv[1:]],
-                cwd=cwd,
-                env=dict(env),
-                stdin=subprocess.DEVNULL,
-                stdout=out,
-                stderr=err,
-                start_new_session=True,
+            launched.append(
+                subprocess.Popen(
+                    [executable, *argv[1:]],
+                    cwd=cwd,
+                    env=dict(env),
+                    stdin=subprocess.DEVNULL,
+                    stdout=out,
+                    stderr=err,
+                    start_new_session=True,
+                )
             )
-            wait_for_exit(child.pid, timeout)
+            wait_for_exit(launched[0].pid, timeout)
         except TimeoutError:
             raise StageError(f"'{Path(argv[0]).name}' timed out") from None
         finally:
-            if child is not None:
+            for child in launched:
                 # The leader is unreaped here, so its pid still names the owned group: kill any member
                 # a finished leader left behind, not only the members of a timed-out or interrupted one.
                 kill_owned_group(child.pid, GROUP_LISTING_TIMEOUT_S)
