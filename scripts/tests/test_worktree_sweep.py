@@ -1653,9 +1653,10 @@ def test_submodule_stopped_am_keeps(wt: Worktrees) -> None:
     keep(wt, "in-progress operation `rebase-apply`")
 
 
-def test_store_hidden_below_a_proven_store_keeps(wt: Worktrees) -> None:
+@pytest.mark.parametrize("where", ["hidden", "logs/hidden"])
+def test_store_hidden_below_a_proven_store_keeps(wt: Worktrees, where: str) -> None:
     add_submodule(wt)
-    git(wt.repo, "init", "--bare", "--template=", str(wt.admin / "modules/sub/hidden"))
+    git(wt.repo, "init", "--bare", "--template=", str(wt.admin / "modules/sub" / where))
     quiet(wt)
     keep(wt, "retained submodule gitdir")
 

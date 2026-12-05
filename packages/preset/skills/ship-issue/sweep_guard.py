@@ -83,7 +83,7 @@ REGENERABLE_PATHS = frozenset(
 )
 REGENERABLE_FILES = re.compile(rb"\.coverage(?:\..+)?")
 GITLINK = b"160000 "
-STORE_DATA = frozenset(("objects", "refs", "logs"))
+STORE_DATA = frozenset(("objects",))
 SHARED_REFS = (b"refs/heads/", b"refs/remotes/", b"refs/tags/")
 METADATA_NAMES = frozenset((".git", "objects", "info", "alternates", "commondir"))
 GITDIR_CHILDREN = frozenset(("modules", "worktrees"))
@@ -784,8 +784,11 @@ def check_submodule(sub: Path, oid: bytes, admin: Path) -> Path:
     if not inside(store, admin / "modules"):
         raise KeepError(f"submodule gitdir is outside the candidate: {str(sub)!r}")
     # Without a repository of its own, Git would resolve `sub` to the superproject.
-    own = git(sub, "rev-parse", "--show-toplevel", "--absolute-git-dir").split(b"\n")
-    if len(own) != 3 or [Path(os.fsdecode(line)).resolve() for line in own[:2]] != [
+    reported = git(sub, "rev-parse", "--show-toplevel", "--absolute-git-dir").split(
+        b"\n"
+    )
+    paths = [Path(os.fsdecode(line)).resolve() for line in reported[:2]]
+    if len(reported) != 3 or paths != [
         sub.resolve(),
         store,
     ]:

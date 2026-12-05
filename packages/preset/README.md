@@ -434,8 +434,9 @@ Limits:
   descended; a directory merely named `objects` elsewhere is walked. Pointer files must be regular
   files (a FIFO or device keeps without being opened). The repository and the candidate must both
   lie inside a declared root, or the verdict keeps with `outside the declared scan root`. Scan-root
-  reasons are appended after the other keep reasons of every candidate that is not main, locked or
-  detached; the other reasons are reported exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
+  reasons are appended after the other keep reasons of every candidate that reaches the post-remote
+  checks (not main, locked, detached, unlinked or held by a global prune check); the other reasons
+  are reported exactly as without `--scan-root`. An unusable root (missing, not a directory) adds
   `unusable scan root: ...` to every worktree's verdict; it does not fail the run.
   Symlinked Git metadata names, an unreadable directory, an unparseable pointer, a missing or
   non-directory root, and a walk over `MAX_TREE_ENTRIES` or the 30-second deadline
