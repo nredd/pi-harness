@@ -170,6 +170,30 @@ describe("real credential-free app-server stdio boundary", () => {
 		const session = await openCodexSession(options("unknown-request"));
 		await session.close();
 	});
+	it("does not consult the credential owner for a server token refresh after a denial", async () => {
+		let denied = false;
+		let armed = false;
+		const getToken = vi.fn(async () => token());
+		const session = await openCodexSession({
+			...options("refresh"),
+			getToken,
+			assertAllowed: () => {
+				if (denied) throw new Error("Provider route blocked.");
+				// The latch lands after the request is dispatched and before the server asks for a refresh.
+				denied = armed;
+			},
+		});
+		try {
+			const calls = getToken.mock.calls.length;
+			armed = true;
+			await expect(session.request("account/rateLimits/read", {})).rejects.toThrow(
+				"refresh failed or changed identity",
+			);
+			expect(getToken).toHaveBeenCalledTimes(calls);
+		} finally {
+			await session.close();
+		}
+	});
 	it("refreshes external tokens only for the same principal/workspace", async () => {
 		let current = token();
 		const session = await openCodexSession({ ...options("refresh"), getToken: async () => current });

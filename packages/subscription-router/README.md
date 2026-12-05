@@ -339,7 +339,8 @@ change provider state. If the marker cannot be written, the process keeps the de
 If the shared marker store cannot be read, routing fails closed for all providers until it is readable.
 Each detecting process keeps its own latch, so reset must also run in each such process. If writing a
 marker fails, other processes cannot observe that denial and the cross-process guarantee does not apply.
-There is no shared coordinator. Unrouted physical dispatches are outside the router latch, including
+There is no shared coordinator, so a reset racing a new denial in another process can delete that
+denial's marker. Unrouted physical dispatches are outside the router latch, including
 a requester that never loaded this extension: it can receive a denial the router never sees.
 
 Known limits: core can retry with a fresh command-supplied credential before the router sees a 403,

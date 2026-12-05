@@ -211,6 +211,8 @@ class StdioSession implements CodexSession {
 
 	private async refreshToken(id: unknown): Promise<void> {
 		try {
+			// The credential owner may refresh against the provider, so check before asking and again before handoff.
+			this.options.assertAllowed?.();
 			const identity = await readIdentity(this.options.getToken);
 			if (identity.fingerprint !== this.identity.fingerprint) throw new Error();
 			this.options.assertAllowed?.();
