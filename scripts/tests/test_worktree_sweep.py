@@ -1187,6 +1187,35 @@ def test_handback_rejects_redirected_git_metadata(wt: Worktrees, kind: str) -> N
     assert result["handback"] == "incomplete"
 
 
+@pytest.mark.parametrize("state", ["uninitialized", "clean", "dirty"])
+def test_handback_proves_gitlinks_and_checks_later_entries(
+    wt: Worktrees, state: str
+) -> None:
+    """Prove a gitlink like the sweep, and still compare entries sorted after it."""
+    if state == "uninitialized":
+        record_gitlink(wt)
+    else:
+        sub = add_submodule(wt)
+        if state == "dirty":
+            (sub / "tracked").write_text("edit\n")
+    (wt.path / "zlater").write_text("later\n")
+    commit_all(wt, "Add later entry")
+    (wt.path / "zlater").write_text("changed\n")
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert code == 1
+    reason = result["checks"]["tracked"]
+    if state == "dirty":
+        assert "tracked content or mode differs from index: b'tracked'" in reason
+    else:
+        assert "tracked content or mode differs from handed-back HEAD" in reason
+        assert "zlater" in reason
+    (wt.path / "zlater").write_text("later\n")
+    code, (result,) = run(wt, "--handback-head", str(wt.pr["headRefOid"]))
+    assert (code, result["handback"]) == (
+        (1, "incomplete") if state == "dirty" else (0, "verified")
+    )
+
+
 def test_handback_bypasses_configured_programs(wt: Worktrees) -> None:
     """An actual dirty comparison invokes neither Git helpers nor sweep tools."""
     target = wt.path / "tracked"

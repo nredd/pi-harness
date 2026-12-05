@@ -863,7 +863,7 @@ def check_content(path: Path, head: str | None = None) -> None:
         # bounds the work an unsupported early return or STAGE mismatch would skip.
         if index > MAX_TREE_ENTRIES or time.monotonic() > deadline:
             raise KeepError(INCOMPLETE_CONTENT_SCAN)
-        if head is None and record.startswith(GITLINK):
+        if record.startswith(GITLINK):
             # Proven by `check_submodules`; no worktree file backs the entry.
             continue
         match = pattern.fullmatch(record)
@@ -2156,6 +2156,7 @@ def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
         path, "rev-parse", "--path-format=absolute", "--git-common-dir"
     ) != git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir"):
         raise KeepError("registered worktree does not bind to this repository")
+    admin = dotgit
     if dotgit.is_file():
         admin = pointer(dotgit, b"gitdir: ", "gitdir file")
         if pointer(admin / "gitdir", b"", "worktree backlink") != dotgit:
@@ -2167,7 +2168,7 @@ def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
     for name, check in (
         ("staged", lambda: check_staged(path, head)),
         ("untracked", lambda: check_untracked(path)),
-        ("tracked", lambda: check_content(path, head)),
+        ("tracked", lambda: check_tracked(path, admin, head)),
     ):
         try:
             check()
@@ -2178,6 +2179,23 @@ def check_handback(repo: Path, path: Path, head: str) -> dict[str, str | None]:
     if git(path, "rev-parse", "--verify", "HEAD^{commit}") != expected:
         raise KeepError("HEAD changed during the handback check")
     return checks
+
+
+def check_tracked(path: Path, admin: Path, head: str) -> None:
+    """Prove gitlinks as the sweep does, then compare tracked content with `head`.
+
+    Parameters:
+        path: Path, Registered checkout.
+        admin: Path, Its metadata directory.
+        head: str, Full commit object ID supplied by the caller.
+    Returns:
+        None.
+    Raises:
+        KeepError: A submodule or tracked entry cannot be proven unchanged.
+        OSError: A tracked entry cannot be read.
+    """
+    check_submodules(path, admin)
+    check_content(path, head)
 
 
 def report_handback(opts: argparse.Namespace, checks: dict[str, str | None]) -> int:
