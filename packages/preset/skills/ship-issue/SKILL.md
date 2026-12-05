@@ -63,7 +63,7 @@ candidates, using a trusted Python installation.
 Git 2.36+ is required to disable fsmonitor safely; older or unparseable versions mean keep.
 Use `<host>/<owner>/<repo>` off GitHub.com. Pass a repeatable `--hold <path>` for each worktree
 with a known active owner or retained task-created directory. The guard emits one JSON line per
-registered worktree with its path, verdict and every keep reason, plus optional non-blocking `notes`. It does not mutate anything.
+registered worktree with its path, verdict and each check's first keep reason, plus optional non-blocking `notes`. It does not mutate anything.
 An optional, repeatable `--scan-root <dir>` appends keep reasons after the others, for candidates that reach the post-remote checks. An unusable root adds a reason to every worktree's
 verdict. A
 clean walk proves nothing, the unknown-scope reason always stays, and the CLI never emits `eligible`. Use `--worktree <path>` for an exact-path check. Exit `0` means

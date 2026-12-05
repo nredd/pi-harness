@@ -1537,9 +1537,15 @@ def test_submodule_unpublished_work_keeps(wt: Worktrees, state: str) -> None:
     keep(wt, reason)
 
 
-def test_submodule_tag_only_commit_is_not_a_local_branch_commit(wt: Worktrees) -> None:
+def test_submodule_tags_are_not_counted_against_the_remotes(wt: Worktrees) -> None:
     sub = add_submodule(wt)
-    git(sub, "tag", "local-tag")
+    oid = git(sub, "rev-parse", "HEAD").decode().strip()
+    # The spec excludes tags: a fork's upstream tags are not on its remote branches, so
+    # counting them would keep every worktree. A commit only a tag reaches still passes.
+    git(sub, "switch", "--detach")
+    git(sub, "commit", "--allow-empty", "-m", "Tagged")
+    git(sub, "tag", "release")
+    git(sub, "switch", "--detach", oid)
     passes(wt)
 
 
