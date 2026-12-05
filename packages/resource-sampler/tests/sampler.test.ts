@@ -852,13 +852,14 @@ describe("platform dispatch", () => {
 			return { vm: text, swap: `${swap}\n` };
 		}
 		const PS = "2147483647 1 Sat Oct  3 01:49:05 2026 0:01.25 42 fixture\n";
-		const OPTIONS = { maxBytes: 65_536, maxDurationMs: 50, maxMemoryDurationMs: 1000, maxPids: 8 };
+		// Scan window well clear of scheduler noise on a loaded host; only the memory phase is shortened per test.
+		const OPTIONS = { maxBytes: 65_536, maxDurationMs: 1000, maxMemoryDurationMs: 2000, maxPids: 8 };
 
 		it("reads the same-second A+W+C capture and its swap while the process scan has a far smaller budget", async () => {
 			const { vm, swap } = await capture();
-			// vm_stat answers after the 50ms process scan window: under the old shared budget it was killed.
-			const spawn = stalledVmStat({ "/usr/bin/vm_stat": vm, "/usr/sbin/sysctl": swap, "/bin/ps": PS }, 120);
-			const sampler = await samplerFor("darwin", spawn, OPTIONS, 16 * 1024 ** 3);
+			// vm_stat answers after a 300ms process scan window: under the old shared budget it was killed.
+			const spawn = stalledVmStat({ "/usr/bin/vm_stat": vm, "/usr/sbin/sysctl": swap, "/bin/ps": PS }, 600);
+			const sampler = await samplerFor("darwin", spawn, { ...OPTIONS, maxDurationMs: 300 }, 16 * 1024 ** 3);
 			try {
 				const snapshot = await sampler.sample();
 				expect(snapshot.memory.usage).toEqual({
