@@ -193,6 +193,74 @@ describe("AgentManager under Plan mode", () => {
 	});
 });
 
+describe("required_tools on a resume under Plan (#1535)", () => {
+	let hermetic: Hermetic | undefined;
+	let lifecycle: Map<string, any> | undefined;
+
+	afterEach(async () => {
+		await lifecycle?.get("session_shutdown")?.();
+		delete (globalThis as any)[Symbol.for("pi-subagents:manager")];
+		lifecycle = undefined;
+		hermetic?.restore();
+		hermetic = undefined;
+		vi.mocked(runAgent).mockReset();
+		vi.mocked(resumeAgent).mockReset();
+	});
+
+	it("refuses a Plan-blocked required tool by the policy the resume would run under, not the last run's", async () => {
+		hermetic = hermeticDir({ settings: { outputTranscript: false, schedulingEnabled: false } });
+		const planning = { active: true };
+		const booted = bootPi();
+		booted.pi.events.emit = planningPi(planning).events.emit;
+		subagentsExtension(booted.pi);
+		lifecycle = booted.lifecycle;
+		const childSession = {
+			dispose: vi.fn(),
+			subscribe: vi.fn(() => () => {}),
+			messages: [],
+			getAllTools: vi.fn(() => [{ name: "read" }, { name: "write" }]),
+			getActiveToolNames: vi.fn(() => ["read", "write"]),
+		};
+		vi.mocked(runAgent).mockImplementation(async (_c: any, _t: any, _p: any, opts: any) => {
+			opts.onSessionCreated?.(childSession);
+			return { responseText: "first", session: childSession, aborted: false, steered: false } as any;
+		});
+		vi.mocked(resumeAgent).mockResolvedValue({ text: "again", aborted: false, steered: false } as any);
+		const agent = (params: Record<string, unknown>) =>
+			booted.tools
+				.get("Agent")
+				.execute(
+					"tc",
+					{ description: "d", subagent_type: "general-purpose", run_in_background: false, ...params },
+					undefined,
+					undefined,
+					ctx(),
+				);
+
+		const spawned = await agent({ prompt: "plan it" });
+		const id = spawned.details.agentId as string;
+		const refused = await agent({ prompt: "write it", resume: id, required_tools: ["write"] });
+		expect(refused.isError).toBe(true);
+		expect(JSON.stringify(refused.content)).toContain('Plan mode blocks required tool \\"write\\"');
+		expect(resumeAgent).not.toHaveBeenCalled();
+
+		// The child ran under Plan, but this resume would not: it is admitted and runs unrestricted.
+		planning.active = false;
+		const resumed = await agent({ prompt: "write it", resume: id, required_tools: ["write"] });
+		expect(resumed.isError).toBeUndefined();
+		expect(vi.mocked(resumeAgent).mock.lastCall?.[2]).toMatchObject({
+			requiredTools: ["write"],
+			planPolicy: undefined,
+		});
+
+		// Planning again: the manager hands the decided policy to `resumeAgent`, the last-resort check.
+		planning.active = true;
+		await agent({ prompt: "read it", resume: id, required_tools: ["read"] });
+		expect(vi.mocked(resumeAgent).mock.lastCall?.[2].requiredTools).toEqual(["read"]);
+		expect(vi.mocked(resumeAgent).mock.lastCall?.[2].planPolicy?.(call("write"))).toBe("Plan blocks write");
+	});
+});
+
 describe("an @handle mention while planning", () => {
 	let hermetic: Hermetic | undefined;
 	let lifecycle: Map<string, any> | undefined;

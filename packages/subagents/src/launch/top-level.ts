@@ -311,6 +311,7 @@ export function createTopLevelLaunch(deps: TopLevelLaunchDeps) {
 			agentConfig: getAgentConfig(existing.type),
 			session: existing.session!,
 			requiredTools: opts.requiredTools,
+			planPolicy: manager.resumePlanPolicy(existing),
 		});
 		if (resumeToolRefusal !== undefined) throw new Error(resumeToolRefusal);
 		const id = existing.id;

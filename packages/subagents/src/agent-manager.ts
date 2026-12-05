@@ -822,14 +822,27 @@ export class AgentManager {
 	 * hold it.
 	 */
 	private decidePlanGate(record: AgentRecord, query: () => PlanToolPolicy | undefined): void {
-		const owner = record.parentAgentId === undefined ? undefined : this.agents.get(record.parentAgentId);
-		const policy = owner?.planGate?.policy ?? query();
+		const policy = this.planPolicyFor(record, query);
 		record.planGate ??= {};
 		record.planGate.policy = policy;
 		if (policy || record.invocation?.planMode) {
 			record.invocation ??= {};
 			record.invocation.planMode = policy ? true : undefined;
 		}
+	}
+
+	private planPolicyFor(record: AgentRecord, query: () => PlanToolPolicy | undefined): PlanToolPolicy | undefined {
+		const owner = record.parentAgentId === undefined ? undefined : this.agents.get(record.parentAgentId);
+		return owner?.planGate?.policy ?? query();
+	}
+
+	/**
+	 * The Plan policy a resume of `record` started now would run under, without deciding it: for the
+	 * resume pre-checks that refuse before {@link resume} touches the record.
+	 */
+	resumePlanPolicy(record: AgentRecord): PlanToolPolicy | undefined {
+		// `spawn` sets `planQuery` on every record this manager holds, as `resume` relies on.
+		return this.planPolicyFor(record, record.planQuery!);
 	}
 
 	/** Spawns and settles, in order: `spawnSeq` / `settleSeq` on lifecycle events. */
@@ -1976,6 +1989,7 @@ export class AgentManager {
 				record,
 				await resumeAgent(record.session, prompt, {
 					type: record.type,
+					planPolicy: record.planGate?.policy,
 					maxTurns: options?.maxTurns ?? record.invocation?.maxTurns,
 					requiredTools: options?.requiredTools,
 					onTurnEnd: options?.onTurnEnd,
@@ -2132,6 +2146,7 @@ export class AgentManager {
 		record.resultFinalizing = true;
 		const promise = resumeAgent(record.session, prompt, {
 			type: record.type,
+			planPolicy: record.planGate?.policy,
 			maxTurns: options.maxTurns ?? record.invocation?.maxTurns,
 			requiredTools: options.requiredTools,
 			onTurnEnd: options.onTurnEnd,

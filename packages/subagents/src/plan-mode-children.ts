@@ -61,6 +61,25 @@ export interface PlanGate {
 	policy?: PlanToolPolicy;
 }
 
+/**
+ * Shell tools Plan judges per command (reviewed read-only commands run), so an empty call is
+ * refused by the per-command check even when the tool is usable. Each maps to benign reviewed
+ * probe inputs: a tool is Plan-blocked only when every probe is refused with the same reason, i.e.
+ * a tool-level block rather than an input-dependent check. `ssh_exec` takes two hosts, whose
+ * per-host refusals differ. Mirrors the names `blockedShellCallReason` matches.
+ */
+export const PLAN_SHELL_PROBE_INPUTS: ReadonlyMap<string, readonly unknown[]> = new Map([
+	["bash", [{ command: "pwd" }]],
+	["powershell", [{ command: "Get-Location" }]],
+	[
+		"ssh_exec",
+		[
+			{ host: "probe-a", command: "pwd" },
+			{ host: "probe-b", command: "pwd" },
+		],
+	],
+]);
+
 /** Tools a child keeps without asking: safe built-ins only. */
 const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
 

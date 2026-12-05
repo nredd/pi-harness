@@ -108,4 +108,66 @@ describe("the child's Plan gate (#437)", () => {
 			notBlocked,
 		);
 	});
+
+	it("refuses a spawn whose required tool the Plan gate blocks, before the first prompt (#1535)", async () => {
+		cwd = makeTestTempDir("plan-gate-required-", onTestFinished);
+		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		registerAgents(
+			new Map([
+				[
+					"planner-child",
+					{
+						name: "planner-child",
+						description: "plan gate",
+						builtinToolNames: ["read", "write", "bash"],
+						extensions: [ALPHA],
+						skills: false,
+						systemPrompt: "You are a child.",
+						promptMode: "replace",
+						isolated: false,
+					} as AgentConfig,
+				],
+			]),
+		);
+		const model = faux.getModel();
+		const modelRegistry = {
+			find: () => model,
+			getAll: () => [model],
+			getAvailable: () => [model],
+			hasConfiguredAuth: () => true,
+			isUsingOAuth: () => false,
+			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
+			registerProvider: () => {},
+			unregisterProvider: () => {},
+		};
+		const ctx = { cwd, getSystemPrompt: () => "PARENT", isProjectTrusted: () => true, model, modelRegistry };
+		const gate: PlanGate = {
+			policy: ({ toolName, input }) =>
+				toolName === "alpha_write" || toolName === "write" || (toolName === "bash" && !input)
+					? `Plan blocks ${toolName}`
+					: undefined,
+		};
+		const spawn = (requiredTools: string[]) => {
+			const created = vi.fn();
+			const run = runAgent(ctx as never, "planner-child", "go", {
+				pi: { exec: async () => ({ code: 1, stdout: "", stderr: "" }) } as never,
+				model,
+				planGate: gate,
+				requiredTools,
+				onSessionCreated: created,
+			});
+			return { run, created };
+		};
+
+		const refused = spawn(["read", "write", "alpha_write"]);
+		await expect(refused.run).rejects.toThrow(
+			'Refused to start agent "planner-child": Plan mode blocks required tools "write", "alpha_write" on every call.',
+		);
+		expect(refused.created).not.toHaveBeenCalled();
+
+		// Shell tools are judged per command, so a required `bash` passes and stays gated per call.
+		const admitted = spawn(["read", "bash", "alpha_read"]);
+		await admitted.run.catch(() => undefined);
+		expect(admitted.created).toHaveBeenCalled();
+	});
 });

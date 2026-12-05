@@ -36,6 +36,7 @@ import {
 	streamToOutputFile,
 	writeInitialEntry,
 } from "./output-file.ts";
+import type { PlanToolPolicy } from "./plan-mode-children.ts";
 import { normalizeRequiredTools, validateResumeTools, validateStaticChildTools } from "./required-tools.ts";
 import type { AgentConfig, AgentInvocation, AgentRecord, IsolationMode, ThinkingLevel } from "./types.ts";
 import { addUsage } from "./usage.ts";
@@ -139,6 +140,8 @@ export interface NestedAgentManager extends RefManager {
 	): Promise<AgentRecord | undefined>;
 	/** Stop a running or queued agent; false when it was neither. */
 	abort(id: string, by?: AgentRecord["stoppedBy"]): boolean;
+	/** The Plan policy a resume of `record` would run under now; absent on hosts without Plan support. */
+	resumePlanPolicy?(record: AgentRecord): PlanToolPolicy | undefined;
 }
 
 export interface NestedToolContext {
@@ -313,6 +316,7 @@ export function createNestedSubagentTools(context: NestedToolContext): ToolDefin
 					agentConfig: resumeConfig,
 					session: existing.session!,
 					requiredTools,
+					planPolicy: context.manager.resumePlanPolicy?.(existing),
 				});
 				if (resumeToolRefusal !== undefined) return textResult(resumeToolRefusal, true);
 				// The lower of the request (else the limit the child was spawned with)

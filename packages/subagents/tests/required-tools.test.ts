@@ -1,10 +1,13 @@
 import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
+import type { PlanToolPolicy } from "../src/plan-mode-children.ts";
 import {
 	findUnknownBuiltinTools,
 	formatMissingRequiredToolsError,
+	formatPlanBlockedRequiredToolsError,
 	formatUnknownBuiltinToolsError,
 	normalizeRequiredTools,
+	registerSessionPlanScope,
 	registerSessionToolScope,
 	validateResumeTools,
 	validateSessionRequiredTools,
@@ -297,6 +300,31 @@ describe("validateStaticChildTools", () => {
 });
 
 describe("validateSessionRequiredTools and validateResumeTools", () => {
+	it("refuses deferred tools without an active bridge", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__srv__lookup", exposure: "deferred" }] as any),
+			getActiveToolNames: vi.fn(() => []),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] })).toContain(
+			'missing required tool "mcp__srv__lookup"',
+		);
+	});
+
+	it.each(["codemode", "tool_search"])("accepts deferred tools with an active %s bridge in scope", (bridge) => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__srv__lookup", exposure: "codemode" }, { name: bridge }] as any),
+			getActiveToolNames: vi.fn(() => [bridge]),
+		};
+		registerSessionToolScope(session as unknown as AgentSession, () => new Set(["mcp__srv__lookup", bridge]));
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] }),
+		).toBeUndefined();
+		registerSessionToolScope(session as unknown as AgentSession, () => new Set(["mcp__srv__lookup"]));
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] })).toContain(
+			"missing required tool",
+		);
+	});
+
 	it("returns undefined when requiredTools is empty", () => {
 		const session = { getAllTools: vi.fn(() => []), getActiveToolNames: vi.fn(() => []) };
 		expect(validateSessionRequiredTools({ type: "worker", session })).toBeUndefined();
@@ -439,5 +467,140 @@ describe("validateSessionRequiredTools and validateResumeTools", () => {
 				requiredTools: ["read"],
 			}),
 		).toBeUndefined();
+	});
+});
+
+describe("required tools under a Plan policy (#1535)", () => {
+	const tools = ["read", "edit", "write", "bash", "powershell", "ssh_exec", "Agent", "alpha_lookup"];
+	const planSession = () => ({
+		getAllTools: vi.fn(() => tools.map((name) => ({ name, sourceInfo: { source: "builtin" } })) as any),
+		getActiveToolNames: vi.fn(() => [...tools]),
+	});
+	const seen: Array<{ toolName: string; input: unknown; cwd: string; source: string | undefined }> = [];
+	// Refuses everything but `read`, as a fail-closed Plan answer does, so only exemptions pass.
+	const policy: PlanToolPolicy = ({ toolName, input, cwd, tool }) => {
+		seen.push({ toolName, input, cwd, source: tool?.sourceInfo?.source });
+		return toolName === "read" ? undefined : `Plan blocks ${toolName}`;
+	};
+
+	it("refuses a Plan-blocked required tool with the session's own tool metadata", () => {
+		seen.length = 0;
+		const session = planSession();
+		registerSessionPlanScope(session as unknown as AgentSession, { cwd: "/repo", exempt: new Set(["Agent"]) });
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["read", "edit"], planPolicy: policy }),
+		).toBe(
+			'Refused to start agent "worker": Plan mode blocks required tool "edit" on every call. Drop it from required_tools or leave Plan mode (/plan exit) first.',
+		);
+		expect(seen).toEqual([
+			{ toolName: "read", input: {}, cwd: "/repo", source: "builtin" },
+			{ toolName: "edit", input: {}, cwd: "/repo", source: "builtin" },
+		]);
+	});
+
+	it("passes tools the run's Plan hook exempts and shell tools whose benign probe the policy admits", () => {
+		const session = planSession();
+		registerSessionPlanScope(session as unknown as AgentSession, { cwd: "/repo", exempt: new Set(["Agent"]) });
+		// Per-command shell checks refuse the empty call but admit a reviewed read-only command.
+		const perCommand: PlanToolPolicy = ({ toolName, input }) =>
+			toolName === "read" || (["bash", "powershell", "ssh_exec"].includes(toolName) && (input as any)?.command)
+				? undefined
+				: `Plan blocks ${toolName}`;
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["bash", "powershell", "ssh_exec", "Agent"],
+				planPolicy: perCommand,
+			}),
+		).toBeUndefined();
+	});
+
+	it("refuses shell tools a tool-level Plan block refuses even for a benign command", () => {
+		seen.length = 0;
+		const session = planSession();
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["bash", "powershell", "ssh_exec"],
+				planPolicy: policy,
+			}),
+		).toBe(formatPlanBlockedRequiredToolsError("worker", ["bash", "powershell", "ssh_exec"]));
+		expect(seen.map(({ toolName, input }) => ({ toolName, input }))).toEqual([
+			{ toolName: "bash", input: { command: "pwd" } },
+			{ toolName: "powershell", input: { command: "Get-Location" } },
+			{ toolName: "ssh_exec", input: { host: "probe-a", command: "pwd" } },
+			{ toolName: "ssh_exec", input: { host: "probe-b", command: "pwd" } },
+		]);
+	});
+
+	it("passes ssh_exec when Plan refuses per host rather than per tool", () => {
+		const session = planSession();
+		const perHost: PlanToolPolicy = ({ toolName, input }) =>
+			toolName === "ssh_exec" ? `host '${(input as any).host}' is not a configured ssh prefix` : undefined;
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["ssh_exec"], planPolicy: perHost }),
+		).toBeUndefined();
+	});
+
+	it("does not count a deferred tool's bridge when Plan blocks it", () => {
+		const session = {
+			getAllTools: vi.fn(
+				() =>
+					[
+						{ name: "mcp__srv__lookup", exposure: "codemode", sourceInfo: { source: "builtin" } },
+						{ name: "codemode", exposure: "direct", sourceInfo: { source: "builtin" } },
+					] as any,
+			),
+			getActiveToolNames: vi.fn(() => ["codemode"]),
+		};
+		const blocksBridge: PlanToolPolicy = ({ toolName }) =>
+			toolName === "codemode" ? "Plan blocks codemode" : undefined;
+		expect(
+			validateSessionRequiredTools({
+				type: "worker",
+				session,
+				requiredTools: ["mcp__srv__lookup"],
+				planPolicy: blocksBridge,
+			}),
+		).toBe('Refused to start agent "worker": missing required tool "mcp__srv__lookup".');
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__srv__lookup"] }),
+		).toBeUndefined();
+	});
+
+	it("refuses a hidden required tool, which no route can reach", () => {
+		const session = {
+			getAllTools: vi.fn(() => [{ name: "mcp__s__t", exposure: "hidden" }] as any),
+			getActiveToolNames: vi.fn(() => ["codemode"]),
+		};
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["mcp__s__t"] })).toBe(
+			'Refused to start agent "worker": missing required tool "mcp__s__t".',
+		);
+	});
+
+	it("checks every tool when no Plan scope was registered, and lists each blocked one on resume", () => {
+		const session = planSession();
+		expect(
+			validateResumeTools({
+				type: "worker",
+				agentConfig: undefined,
+				session,
+				requiredTools: ["write", "Agent", "alpha_lookup"],
+				planPolicy: policy,
+			}),
+		).toBe(formatPlanBlockedRequiredToolsError("worker", ["write", "Agent", "alpha_lookup"], "resume"));
+		expect(formatPlanBlockedRequiredToolsError("worker", ["write", "Agent"], "resume")).toContain(
+			'Refused to resume agent "worker": Plan mode blocks required tools "write", "Agent" on every call.',
+		);
+	});
+
+	it("reports a missing tool before consulting Plan, and ignores Plan when no policy is set", () => {
+		const session = planSession();
+		expect(
+			validateSessionRequiredTools({ type: "worker", session, requiredTools: ["edit", "nope"], planPolicy: policy }),
+		).toContain('missing required tool "nope"');
+		expect(validateSessionRequiredTools({ type: "worker", session, requiredTools: ["edit"] })).toBeUndefined();
 	});
 });
