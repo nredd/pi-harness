@@ -513,6 +513,35 @@ def test_run_child_kills_the_whole_group_on_timeout(scratch: Path, env: dict[str
     pytest.fail("grandchild survived the group kill")
 
 
+def test_run_child_kills_members_a_finished_leader_left_behind(scratch: Path, env: dict[str, str]) -> None:
+    """Kill a background process of a child that itself exited 0, so nothing outlives the run.
+
+    Parameters:
+        scratch (Path): scratch directory.
+        env (dict[str, str]): child environment.
+    """
+    pidfile = scratch / "background.pid"
+    script = f"sleep 300 & echo $! > '{pidfile}'; exit 0"
+    code = run_child(
+        ["/bin/sh", "-c", script],
+        cwd=scratch,
+        env=env,
+        timeout=60,
+        stdout=scratch / "o",
+        stderr=scratch / "e",
+    )
+    assert code == 0
+    background = int(pidfile.read_text())
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        try:
+            os.kill(background, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.1)
+    pytest.fail("a background member survived its finished leader")
+
+
 def test_run_child_missing_executable(scratch: Path, env: dict[str, str]) -> None:
     """Refuse an executable that is not on the child PATH.
 
@@ -1067,7 +1096,11 @@ def test_a_second_signal_cannot_interrupt_scratch_removal(
 
 
 def test_failures_before_the_first_stage_have_no_traceback(
-    repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    repo: Path,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Report a missing root and an uncreatable scratch as closed FAIL lines.
 
@@ -1075,16 +1108,20 @@ def test_failures_before_the_first_stage_have_no_traceback(
         repo (Path): disposable checkout.
         tmp_path (Path): test-owned directory.
         capsys (pytest.CaptureFixture[str]): output capture.
+        caplog (pytest.LogCaptureFixture): log capture; `basicConfig` is a no-op under pytest.
         monkeypatch (pytest.MonkeyPatch): environment patcher.
     """
     assert main(["--root", str(tmp_path / "missing"), "--inputs-only"]) == 1
     captured = capsys.readouterr()
     assert captured.out == "FAIL: source\n"
-    assert str(tmp_path) not in captured.err
+    assert "source: FileNotFoundError" in caplog.messages
+    assert str(tmp_path) not in caplog.text
+    caplog.clear()
     blocker = tmp_path / "blocker"
     blocker.write_text("file")
     monkeypatch.setenv("HOME", str(blocker))
     assert main(["--root", str(repo)]) == 1
     captured = capsys.readouterr()
     assert captured.out == "result: FAIL\n"
-    assert str(tmp_path) not in captured.err
+    assert any(message.startswith("setup: ") and "/" not in message for message in caplog.messages)
+    assert str(tmp_path) not in caplog.text

@@ -30,6 +30,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -137,6 +138,7 @@ PLAN_SOURCE = re.compile(
 )
 PLAN_COUNT = re.compile(r"CREATE install (?P<count>\d+) packages in stack order into '(?P<agent>.+)'")
 PLAN_CLOSING = "Never touched: auth.json, models.json, sessions, memory and every other file in the agent dir"
+WAIT_POLL_S = 0.02
 TERMINATING = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 ENTRY_CODE = "import sys; from {module} import main; sys.exit(main())"
 
@@ -180,10 +182,27 @@ class Completed:
     stderr: str
 
 
+def wait_for_exit(pid: int, timeout: float) -> None:
+    """Wait for a child to exit without reaping it, so its pid keeps naming its process group.
+
+    Parameters:
+        pid (int): child process id.
+        timeout (float): seconds to wait.
+
+    Raises:
+        TimeoutError: the child is still running after `timeout` seconds.
+    """
+    deadline = time.monotonic() + timeout
+    while os.waitid(os.P_PID, pid, os.WEXITED | os.WNOHANG | os.WNOWAIT) is None:
+        if time.monotonic() >= deadline:
+            raise TimeoutError
+        time.sleep(WAIT_POLL_S)
+
+
 def run_child(
     argv: Sequence[str], *, cwd: Path, env: Mapping[str, str], timeout: float, stdout: Path, stderr: Path
 ) -> int:
-    """Run one child in its own process group, killing the whole group on timeout or interruption.
+    """Run one child in its own process group and kill the whole group when it ends, however it ends.
 
     Parameters:
         argv (Sequence[str]): executable and arguments; the executable is resolved on `env["PATH"]`.
@@ -204,6 +223,7 @@ def run_child(
     if executable is None:
         raise StageError(f"missing executable '{Path(argv[0]).name}'")
     child: subprocess.Popen[bytes] | None = None
+    status = -1
     with stdout.open("wb") as out, stderr.open("wb") as err:
         try:
             child = subprocess.Popen(
@@ -215,15 +235,16 @@ def run_child(
                 stderr=err,
                 start_new_session=True,
             )
-            return child.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            # NOTE(redd): the cause is dropped on purpose; only the basename reaches the reason.
+            wait_for_exit(child.pid, timeout)
+        except TimeoutError:
             raise StageError(f"'{Path(argv[0]).name}' timed out") from None
         finally:
-            if child is not None and child.returncode is None:
-                # The leader is unreaped here, so its pid still names the owned group.
+            if child is not None:
+                # The leader is unreaped here, so its pid still names the owned group: kill any member
+                # a finished leader left behind, not only the members of a timed-out or interrupted one.
                 kill_owned_group(child.pid, GROUP_LISTING_TIMEOUT_S)
-                child.wait()
+                status = child.wait()
+    return status
 
 
 class Runner:
