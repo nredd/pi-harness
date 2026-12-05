@@ -254,8 +254,8 @@ export async function darwinProcesses(budget: Budget): Promise<ProcessCounter[]>
 }
 
 /**
- * Run fixed metadata-only helpers sharing the process deadline, cap and awaited reaping.
- * @param budget Shared helper capture budget and cancellation.
+ * Run fixed metadata-only helpers sharing one host-memory budget, with awaited reaping.
+ * @param budget Dedicated host-memory deadline and byte cap, never the process scan's budget; carries cancellation.
  * @param total Host physical RAM in bytes.
  * @returns Explicit available/unavailable host usage and swap metrics.
  */
