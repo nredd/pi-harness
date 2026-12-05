@@ -73,7 +73,13 @@ Semantics:
   Invalid/missing/over-budget counters are `unavailable`, never zero or a silent total-free fallback.
   Older producers and non-Darwin platforms omit these additive fields. Linux's existing free-page/PSI
   semantics are unchanged; this library did not expose Linux MemAvailable.
-  Both helpers share the existing scan budget, fixed environment, output bound and awaited reaping.
+  Both helpers run before the process scan under their own `maxMemoryDurationMs` budget (default 1000ms,
+  range 10..5000) and a fresh byte cap, so a slow `vm_stat` on a loaded host neither shares nor exhausts the
+  process scan's `maxDurationMs`, and the scan keeps its full window. A helper that misses its budget is
+  killed and reaped, and the metric is `unavailable`; memory limit reasons do not enter `coverage`, which
+  describes the process list. Consumers must treat `unavailable` as unknown, never as `total - freeBytes`:
+  macOS keeps free pages near zero, so that reads ~95%+ used. Fixed environment, output bound and awaited
+  reaping are unchanged.
   `loadAverage` is load, NOT percent.
   Linux memory PSI preserves native `some`/optional `full`, avg10/60/300 percentages and cumulative
   stall microseconds. Missing/invalid PSI is unavailable. Other platforms explicitly have no PSI.

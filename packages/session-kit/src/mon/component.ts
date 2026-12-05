@@ -61,6 +61,8 @@ const HELP = [
 	" it is NOT Activity Monitor Memory Used.",
 	" macOS used (A+W+C) estimates resident",
 	" app + wired + compressed physical RAM.",
+	' "Ns old": its last good reading;',
+	" -- once that is too old, never total-free.",
 	" Free is free pages, not available RAM.",
 	" Swap is used / allocated, not RAM.",
 	" MEM% is RSS over total RAM.",
@@ -299,6 +301,12 @@ export class MonView implements Component {
 		return `${head}${state} ${t.fg("muted", `${state ? "·" : "of"} ${s?.logicalCpus || "--"} logical CPUs`)}`;
 	}
 
+	/** @returns `, 12s old` when the shown used memory is a retained last-good reading, else empty. */
+	private memoryAge(): string {
+		const age = this.snapshot?.memoryStaleMs;
+		return age === undefined ? "" : `, ${Math.round(age / 1000)}s old`;
+	}
+
 	/** @returns Formatted 1/5/15-minute loads, or unknown markers. */
 	private loads(): string {
 		const load = this.snapshot?.load ?? [];
@@ -337,7 +345,7 @@ export class MonView implements Component {
 		const memory = this.panel(
 			"MEMORY / load",
 			[
-				` ${t.bold(bytes(used))} ${t.fg("muted", `/ ${bytes(total)} ${s?.memoryBasis === "app+wired+compressed" ? "used (A+W+C)" : "total-free"}`)}`,
+				` ${t.bold(bytes(used))} ${t.fg("muted", `/ ${bytes(total)} ${s?.memoryBasis === "app+wired+compressed" ? `used (A+W+C${this.memoryAge()})` : "total-free"}`)}`,
 				` ${t.fg("accent", "━".repeat(full))}${t.fg("borderMuted", "─".repeat(meterWidth - full))} ${ratio === null ? t.fg("dim", "--") : `${Math.round(ratio * 100)}%`}`,
 				` ${t.fg("muted", "free")} ${bytes(s?.memoryFreeBytes ?? null)} ${t.fg("muted", "swap")} ${bytes(s?.swapUsedBytes ?? null)}/${bytes(s?.swapTotalBytes ?? null)}`,
 				` ${t.fg("muted", "load")} ${this.loads()}`,
@@ -363,7 +371,7 @@ export class MonView implements Component {
 		const ram = `${bytes(used)}/${bytes(total)}`;
 		const metrics = [
 			`${t.fg("muted", "CPU")} ${this.cpuSummary(false)}`,
-			`${t.fg("muted", s?.memoryBasis === "total-free" ? "T-F" : s?.memoryBasis === "app+wired+compressed" ? "A+W+C" : "RAM")} ${ram}`,
+			`${t.fg("muted", s?.memoryBasis === "total-free" ? "T-F" : s?.memoryBasis === "app+wired+compressed" ? `A+W+C${this.memoryAge()}` : "RAM")} ${ram}`,
 			`${t.fg("muted", "load")} ${this.loads().split(" ")[0]}`,
 		];
 		const spaced = ` ${metrics.join("  ")}`;

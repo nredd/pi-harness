@@ -11,7 +11,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { MonView } from "../../src/mon/component.ts";
 import { MonPoll } from "../../src/mon/poll.ts";
-import { createSamplerSource, toMonSnapshot } from "../../src/mon/source.ts";
+import { createSamplerSource, MEMORY_STALE_MAX_MS, retainMemory, toMonSnapshot } from "../../src/mon/source.ts";
 import { resourceFixture } from "../fixtures/mon/resource-fixture.ts";
 
 /** Observe actual spawn returns without relying on Node-only diagnostics channels. */
@@ -329,6 +329,86 @@ describe("published sampler source on this host", () => {
 	});
 });
 
+describe("retained host memory", () => {
+	const GIB = 1024 ** 3;
+	/**
+	 * Synthetic macOS capture whose native memory read succeeded or failed.
+	 * @param atMs Monotonic capture time.
+	 * @param usedBytes A+W+C reading, or null for a failed read.
+	 * @returns Producer snapshot with free pages near zero, as macOS reports them.
+	 */
+	function mac(atMs: number, usedBytes: number | null): ResourceSnapshot {
+		const usage =
+			usedBytes === null
+				? { state: "unavailable" as const, reason: "vm_stat invalid, unavailable or over budget" }
+				: {
+						state: "available" as const,
+						value: { usedBytes, availableBytes: 16 * GIB - usedBytes, basis: "app+wired+compressed" as const },
+					};
+		return {
+			...raw({ platform: "darwin" }),
+			monotonicTimeMs: atMs,
+			memory: { totalBytes: 16 * GIB, freeBytes: 0.1 * GIB, usage },
+		};
+	}
+	/**
+	 * Feed captures through a real source over a scripted sampler.
+	 * @param captures Producer snapshots, one per poll.
+	 * @returns Mapped snapshots in order.
+	 */
+	async function poll(captures: ResourceSnapshot[]) {
+		const queue = [...captures];
+		const source = createSamplerSource(() => ({
+			sample: async () => queue.shift() as ResourceSnapshot,
+			dispose: async () => {},
+		}));
+		const out = [];
+		for (let i = 0; i < captures.length; i++) out.push(await source.sample(new AbortController().signal));
+		return out;
+	}
+
+	it("keeps the last A+W+C reading, marked stale with its age, when vm_stat later fails", async () => {
+		const [live, stale, recovered] = await poll([mac(10_000, 11 * GIB), mac(12_000, null), mac(14_000, 10 * GIB)]);
+		expect(live?.memoryStaleMs).toBeUndefined();
+		// Never total - freemem (15.9 GiB of 16): the basis and the number stay A+W+C.
+		expect(stale?.memoryUsedBytes).toBe(11 * GIB);
+		expect(stale?.memoryBasis).toBe("app+wired+compressed");
+		expect(stale?.memoryStaleMs).toBe(2000);
+		expect(recovered?.memoryUsedBytes).toBe(10 * GIB);
+		expect(recovered?.memoryStaleMs).toBeUndefined();
+	});
+
+	it("measures age from the last good reading across consecutive failures, then shows unknown past the bound", async () => {
+		const [, a, b, expired, still] = await poll([
+			mac(10_000, 11 * GIB),
+			mac(10_000 + MEMORY_STALE_MAX_MS, null),
+			mac(10_000 + MEMORY_STALE_MAX_MS, null),
+			mac(10_001 + MEMORY_STALE_MAX_MS, null),
+			mac(20_000 + MEMORY_STALE_MAX_MS, null),
+		]);
+		expect(a?.memoryStaleMs).toBe(MEMORY_STALE_MAX_MS);
+		expect(b?.memoryStaleMs).toBe(MEMORY_STALE_MAX_MS);
+		expect(expired?.memoryUsedBytes).toBeNull();
+		expect(expired?.memoryStaleMs).toBeUndefined();
+		expect(expired?.memoryBasis).toBe("app+wired+compressed");
+		// Once dropped it is not resurrected.
+		expect(still?.memoryUsedBytes).toBeNull();
+	});
+
+	it("shows unknown when no good reading ever existed or the clock went backwards", async () => {
+		const [first] = await poll([mac(10_000, null)]);
+		expect(first?.memoryUsedBytes).toBeNull();
+		const [, backwards] = await poll([mac(10_000, 11 * GIB), mac(9000, null)]);
+		expect(backwards?.memoryUsedBytes).toBeNull();
+	});
+
+	it("never retains or fills the Linux total-free basis", () => {
+		const view = toMonSnapshot(raw({ platform: "linux" }));
+		expect(view.memoryBasis).toBe("total-free");
+		expect(retainMemory(view, { atMs: view.sampledAtMs, usedBytes: 1 })).toEqual({ view, retained: undefined });
+	});
+});
+
 describe("sampler snapshot mapping", () => {
 	it("keeps warming and unavailable metrics unknown, never zero", () => {
 		const warming = toMonSnapshot(raw({ cpu: { state: "warming", reason: "first sample" } }));
@@ -381,8 +461,14 @@ describe("sampler snapshot mapping", () => {
 		const legacy = toMonSnapshot(
 			raw({ platform: "darwin", memory: { totalBytes: 16 * 1024 ** 3, freeBytes: 1024 ** 3 } }),
 		);
-		expect(legacy.memoryUsedBytes).toBe(15 * 1024 ** 3);
-		expect(legacy.memoryBasis).toBe("total-free");
+		// macOS keeps free pages near zero, so total-free would read ~95%+: unknown, never a basis flip.
+		expect(legacy.memoryUsedBytes).toBeNull();
+		expect(legacy.memoryBasis).toBe("app+wired+compressed");
+		const linux = toMonSnapshot(
+			raw({ platform: "linux", memory: { totalBytes: 16 * 1024 ** 3, freeBytes: 1024 ** 3 } }),
+		);
+		expect(linux.memoryUsedBytes).toBe(15 * 1024 ** 3);
+		expect(linux.memoryBasis).toBe("total-free");
 	});
 
 	it("maps native interval CPU and footprint independently, preserving failed PID metrics as unknown", () => {

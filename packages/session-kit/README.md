@@ -476,11 +476,13 @@ sample, including its `ps` child on macOS. Mapping rules:
   columns before it are blank, including the warming baseline. Stale snapshots add no point. The caption states the actual span. The latest sample in a bucket wins.
   Stale views show the last successful capture's UTC timestamp (or `none`). Waiting/live/stale and
   CPU warming/unavailable use semantic theme colors and text, so meaning does not depend on color.
-- Memory labels its actual basis. Older samplers report **total-free** (`T-F` in the compact
+- Memory labels its actual basis. Non-macOS samplers report **total-free** (`T-F` in the compact
   summary), which includes cached files and is NOT Activity Monitor's Memory Used. Additive v1
   `memory.usage` metrics instead render **used (A+W+C)** (`A+W+C` compact), an estimate of resident
-  App + Wired + Compressed physical RAM. A failed native metric stays `--`, never total-free under
-  a used label. Cards also show free pages and swap used/allocated; missing swap stays `--/--`.
+  App + Wired + Compressed physical RAM. total-free is a Linux basis only: on macOS free pages sit near
+  zero, so it would read ~95%+. A failed native read there never flips the basis. The source keeps the
+  last good A+W+C value for up to 30s and labels it `used (A+W+C, Ns old)` (`A+W+C, Ns old` compact);
+  after that, or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show free pages and swap used/allocated; missing swap stays `--/--`.
   `?` explains each basis, RSS excluding compressed pages versus Activity Monitor's footprint,
   executable names (`pi` runs as `node`), and decaying `ps %cpu` versus interval CPU.
   Load averages are not percentages. Process CPU is interval CPU, where 100% is one logical CPU and

@@ -97,6 +97,9 @@ describe("mon responsive dashboard", () => {
 		expect(v.render(120).join("\n")).toContain("used (A+W+C)");
 		expect(v.render(120).join("\n")).toContain("free 1.0G swap 3.0G/4.0G");
 		expect(v.render(40).join("\n")).toMatch(/ A\+W\+C \S+\/\S+ /);
+		v.update({ ...snapshot(), memoryBasis: "app+wired+compressed", memoryStaleMs: 4400 });
+		expect(v.render(120).join("\n")).toContain("used (A+W+C, 4s old)");
+		expect(v.render(40).join("\n")).toContain("A+W+C, 4s old");
 		v.update({ ...snapshot(), memoryBasis: "total-free" });
 		expect(v.render(120).join("\n")).toContain("total-free");
 		expect(v.render(40).join("\n")).toContain("T-F");
