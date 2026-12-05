@@ -641,6 +641,7 @@ def packed_corrupt_deflate() -> bytes:
         pytest.param(
             lambda: packed_manifest_archive(b"{}")[:10], "not a readable JSON object", id="truncated-gzip"
         ),
+        pytest.param(lambda: b"not an archive", "not a readable JSON object", id="garbage"),
         pytest.param(packed_short_member, "not a readable JSON object", id="short-member"),
         pytest.param(packed_corrupt_deflate, "not a readable JSON object", id="corrupt-deflate"),
     ],

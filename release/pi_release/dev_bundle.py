@@ -350,8 +350,8 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
         tuple[object, object]: packed `name` and `version`.
 
     Raises:
-        ValueError: the packed `package.json` is not a readable JSON object.
-        tarfile.TarError: the bytes are not a readable archive.
+        PackedManifestError: the bytes are not a readable archive, or the packed `package.json` is
+            not a readable JSON object.
     """
     try:
         with tarfile.open(fileobj=io.BytesIO(contents)) as archive:
@@ -361,7 +361,7 @@ def tarball_identity(contents: bytes) -> tuple[object, object]:
                 manifest = json.load(member) if member is not None else None
             except (OSError, tarfile.TarError, zlib.error) as exc:
                 raise ValueError(str(exc)) from exc
-    except (EOFError, KeyError, RecursionError, ValueError, zlib.error) as exc:
+    except (EOFError, KeyError, RecursionError, ValueError, tarfile.TarError, zlib.error) as exc:
         raise PackedManifestError(f"{PACKED_MANIFEST_REFUSAL}: '{exc}'") from exc
     if not isinstance(manifest, dict):
         raise PackedManifestError(PACKED_MANIFEST_REFUSAL)
