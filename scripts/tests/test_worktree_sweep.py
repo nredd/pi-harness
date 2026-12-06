@@ -2541,24 +2541,33 @@ def test_shipped_skills_keep_sweep_and_handback_separate() -> None:
     skills = GUARD.parent.parent
     worker = (GUARD.parent / "SKILL.md").read_text()
     parent = (skills / "get-it-merged/SKILL.md").read_text()
-    assert "remove only your own verified disposable artifacts by exact path" in worker
+    contract = (skills / "shipping-contract/SKILL.md").read_text()
+    for caller in (worker, parent):
+        assert "`Worktree sweep` rule in `/skill:shipping-contract`" in caller
+        assert "`Workspace hygiene` in `/skill:shipping-contract`" in caller
+    assert "Each worker removes its own disposable artifacts" in contract
     assert "A `keep` verdict never authorizes deletion" in parent
-    assert "not remove worktrees or branches through the guard" in parent
+    assert "A `keep` verdict never authorizes deletion" in contract
+    assert "not remove worktrees or branches through the guard" in contract
 
-    for skill, handback in (
-        (worker, "report the path and only the guard's reasons and any status evidence it already collected"),
-        (parent, "report only the guard's reasons and any status evidence it already collected"),
-    ):
-        prose = " ".join(skill.replace("`", "").split())
-        assert handback in prose
-        warning = (
-            "Never run a standalone git status (or git diff) on a retained worktree to fill in "
-            "sweep report evidence: it can run configured filters."
-        )
-        assert warning in prose
-        remaining = prose.replace(warning, "")
-        assert "git status" not in remaining
-        assert "git diff" not in remaining
+    full = " ".join(contract.replace("`", "").split())
+    prose = full[full.index("Worktree sweep") : full.index("Axes:")]
+    assert "report only the guard's reasons and any status evidence it already collected" in prose
+    warning = (
+        "Never run a standalone git status (or git diff) on a retained worktree to fill in "
+        "sweep report evidence: it can run configured filters."
+    )
+    assert warning in prose
+    remaining = prose.replace(warning, "")
+    assert "git status" not in remaining
+    assert "git diff" not in remaining
+    # Callers never inspect a retained worktree; only the conflict section's own checks are allowed.
+    for caller in (worker, parent):
+        stray = " ".join(caller.replace("`", "").split())
+        for allowed in ("git diff --check", "git diff --cached --no-renames --no-relative --name-only HEAD"):
+            stray = stray.replace(allowed, "")
+        assert "git status" not in stray
+        assert "git diff" not in stray
 
 
 def test_shipped_program_uses_python_38_grammar() -> None:

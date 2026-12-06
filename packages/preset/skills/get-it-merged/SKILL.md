@@ -30,11 +30,7 @@ One pass, before touching anything. Scope is the full requested set, not the fir
 - Live CI: record concrete run IDs and states
 
 Disable any armed auto-merge before a PR's HEAD changes. Each HEAD change invalidates merge receipts; select the next round per the contract's `Parent` rule. Admission needs both whole axes and the parent critic on the final HEAD; corrective-delta reviews are supplemental only.
-Parent only: use native session-kit monitors (`monitor_start`, discover via `search_tools` if deferred) for passive waiting, including bounded-interval
-pollers. Pass `todo: <id>` (or a list) when a todo tracks the wait: only a linked monitor arms that in_progress todo. A worker returns the proposed monitor command instead. Keep model turns and subagents for substantive work, not repeated status polling.
-
-Detect a missing monitor from the tool list, the unregistered-tools notice ("Tools no longer available: monitor_start") and `search_tools`, never from error wording.
-CI waits are MONITOR-ONLY. If `monitor_start` is unavailable, do NOT wait or poll in the foreground and do NOT spawn a watcher agent: keep the PR's CI wait pending with a named owner, the exact-HEAD run IDs and the exact resume action (arm a monitor), report that no continuation monitor exists, and continue unrelated ready lanes. A worker never waits on CI: it returns the run IDs and the proposed monitor command to the parent. Never use `gh pr checks --watch`. A monitor polls PR state no faster than every 120 s; use `monitor_start` for `gh run watch <run-id> --interval 60` or slower; on HTTP 403/429 rate limiting, wait until the recorded reset rather than retry-spinning.
+Parent only: passive waiting and every CI wait follow the `Wait owner` rule in `/skill:shipping-contract` (native `monitor_start`, discover via `search_tools` if deferred; monitor-only: never poll in the foreground or spawn a watcher agent). A worker returns the run IDs and the proposed monitor command instead.
 
 ## 2. Order candidates
 
@@ -62,11 +58,11 @@ A delegated worker owns its corrective loop, including adjudication, fixes, gate
 - Treat a required merge queue as deferred admission, even when `gh pr merge` omits `--auto`. If the server cannot enforce fresh review receipts on later HEADs, do not submit to that queue. If queue policy is unknown, do not assume immediate merge; keep admission pending and report the policy evidence needed
 - Backend not proven protected or the `Parent` rule does not permit auto-merge: keep auto-merge OFF. Wait with a native monitor for every applicable exact-HEAD CI run to COMPLETE successfully and for all reviews and the parent's critic, then merge explicitly with `gh pr merge <N> --<method> --match-head-commit <full-sha>`. Never use `--admin` or any bypass
 - Backend proven protected and the `Parent` rule in `/skill:shipping-contract` permits auto-merge: arm protected auto-merge with the repository's configured method and head pinning: `gh pr merge <N> --auto --<method> --match-head-commit <full-sha>`. Never merge past failing or missing required checks, and never bypass protection
-- Start `monitor_start` (discover via `search_tools` if deferred) to watch complete exact-HEAD workflow runs. Use `monitor_start` around `timeout 1500 gh run watch <run-id> --interval 60 --exit-status`. Early check rollups may contain only classification jobs and are not terminal workflow evidence. Use a native poller (interval of at least 120 s) around `gh pr view <N> --json state,mergedAt,mergeCommit` until the PR is `MERGED`, closed, or has a failed required check; one status query is not a watcher
+- Start `monitor_start` (discover via `search_tools` if deferred) to watch complete exact-HEAD workflow runs. Use the cadence in the `Wait owner` rule of `/skill:shipping-contract`. Early check rollups may contain only classification jobs and are not terminal workflow evidence. Use a native poller around `gh pr view <N> --json state,mergedAt,mergeCommit` until the PR is `MERGED`, closed, or has a failed required check; one status query is not a watcher
 - On `MERGED`: record the merge commit, follow the `Tracker owner` rule in `/skill:shipping-contract`, apply the "Before stopping" cleanup below, then return to step 3 for the next unblocked PR. A PR that depended on it is now unblocked; update it only if there is a real conflict (disable auto-merge before any HEAD change and renew all reviews)
 - On failure: diagnose the real cause. Fix through a delegated worker or inline, select the next round per the contract's `Parent` rule, and continue. Each HEAD change invalidates merge receipts; admission needs every required review slot accepted in a whole round on the final HEAD. Rerun only per the repository's flake policy
 - Keep a heartbeat monitor linked to tracked todos (`todo: [<id>, ...]`) only for monitorable waits. Remove owner-decision and other no-wake lanes from heartbeat polling; never invent a wake source. Without native monitors, keep CI waits pending with a named owner and exact resume action (step 1); do not poll in the foreground
-- Before stopping, apply the "Guarded merged-worktree sweep" below. A `keep` verdict never authorizes deletion. Separately, workers remove only their own verified disposable artifacts by exact path when no longer needed; the parent verifies these paths and has the owning worker remove remaining verified task-created content (a worker removes only its own artifacts), then rechecks. Never remove worktrees, others' files or unknown scratch under this hygiene rule; never follow links to delete targets. List created, removed and retained paths and explain retention per `Workspace hygiene` in `/skill:shipping-contract`.
+- Before stopping, apply the "Guarded merged-worktree sweep" below and `Workspace hygiene` in `/skill:shipping-contract` (the parent verifies reported paths and has the owning worker clean up remaining verified task-created content). List created, removed and retained paths with why
 - Stop when every requested PR is merged; otherwise continue unrelated ready lanes and yield unfinished only when every remaining PR is blocked, with blocker, owner, decision or condition and exact resume action. Arm a linked continuation only for a monitorable external event; otherwise report `continuation: none armed`. Ordinary docs, test, or conflict work is not a blocker
 - If CI is pending, no monitor is available, and nothing else is ready, YIELD with the owner, exact-HEAD run IDs, `continuation: none armed`, and the exact resume action to arm a monitor
 
@@ -75,16 +71,7 @@ publish/deploy. Do not impose that gate on ordinary PR merges.
 
 ### Guarded merged-worktree sweep
 
-Parent only. Use the [guard beside ship-issue](../ship-issue/SKILL.md#worktree-sweep-verdicts)
-for candidate decisions. Invoke it with `python3 -I -S` using a trusted interpreter. The guard
-requires Git 2.36+ to disable fsmonitor safely. Supply known ownership and retained directory holds. If anything
-is unverifiable, keep the worktree; report only the guard's reasons and any status evidence it already
-collected, not file contents. Never run a standalone `git status` (or `git diff`) on a retained worktree to fill in sweep report evidence: it can run configured filters. For the separate handback check, run `python3 -I -S <ship-issue-skill-dir>/sweep_guard.py <repo-path> <owner/repo> --worktree <registered-worktree-path> --handback-head <full-commit-id>` from trusted tooling. Report the independent staged, untracked and tracked results; `incomplete` is not clean, even if tracked content matches. Inspect named paths separately, including ignored and out-of-tree artifacts. Keep disputed files and refs until the operator preserves or resolves them, then rerun the guard. Do not bypass a keep verdict.
-
-This rollout is keep-only: the shipped CLI cannot prove a closed borrower scope and never emits
-`eligible`; an optional `--scan-root` only adds keep reasons, and a clean walk proves nothing. Do
-not remove worktrees or branches through the guard. The separate verified task-artifact hygiene rule above still applies. No automatic prune and no call to the legacy mutating
-helper from this skill.
+Parent only. Follow the `Worktree sweep` rule in `/skill:shipping-contract` for the guard beside ship-issue (`<ship-issue-skill-dir>/sweep_guard.py`). A `keep` verdict never authorizes deletion; this rollout is keep-only and removes no worktrees or branches.
 
 ## 5. Report
 

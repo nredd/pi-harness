@@ -4,8 +4,7 @@ Published to npm as `@nredd/pi-preset` (public). This package is the canonical s
 generic agent and workflow skill definitions below. Deployments select resources explicitly;
 it is not an automatic machine-configuration installer. The personal stack still selects preset
 `skills: []`, so the shipped `shipping-contract` skill is not active there until the #1011 cutover.
-The contract derives from nredd/dotfiles `private_dot_agents/contracts/` `shipping.md` at
-`284d4548052d5bd60b6dcfaf2a86389c7aec77d5`, with the original-base clause replaced by a
+The contract derives from the author's private shipping contract, with the original-base clause replaced by a
 `code-review` step 1 pointer and the retry reference pointing at the step 5 review-state table. The shipping skills
 also require fresh review receipts for auto-merge, parent-owned issue filing, and conditional
 `Closes`/`Refs`.
@@ -223,9 +222,9 @@ earlier history remains in the root `docs/releases.md`. Pi resource directories 
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`. Declared in `pi.subagents.agents`, found
   through pi-subagents' package-agent discovery (the pinned fork; stock Pi ignores the key)
 - `prompts/`: `orchestrator`. Declared in `pi.prompts`; embeds the `agents/orchestrator.md` body verbatim (a test fails on drift) because the main session never sees the agent file
-- `skills/`: `code-review` (with `evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
-  through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python/Rust conventions of the
-  author) and is public, opt-in content
+- `skills/`: `code-review` (with `scripts/evidence.mjs` for caller-side portable evidence capture and transcript reconciliation), `ship-issue`, `get-it-merged`, `shipping-contract`, `coding-like-redd`, and the vendored `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` (see [`NOTICE.md`](NOTICE.md)). `shipping-contract` is the sole home of the CI-wait, workspace hygiene, worktree sweep, tracker and fallback rules; `ship-issue` and `get-it-merged` point to it, and `ship-issue` carries a short conflicts section. The shipping skills and orchestrator reference the shipped contract. Discovered by Pi
+  through `pi.skills`. `coding-like-redd` is explicitly opinionated (Python, Rust and TypeScript conventions
+  of the author, including the 100% coverage gate) and is public, opt-in content
 - `src/index.ts` with sibling `src/footer-cache.ts` and `src/footer-quota.ts`.
   The quota row stays hidden unless a `router:rpc:usage` responder (the subscription router) answers
 - `themes/`: `belafonte-day`, `tokyonight-storm`. **Separately licensed**, see below
@@ -254,13 +253,9 @@ themes.
 
 Declared in `package.json` under `piPreset.externalResources`, enforced by tests:
 
-- Skills `codebase-design` (agent `architect`) and `diagnosing-bugs` (agent `debugger`), from
-  `mattpocock/skills` (MIT) at the pinned revision. The package never ships them
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`), used by `architect`, `critic`,
   `orchestrator`, `principal-investigator`, `researcher`, `verifier`; and `pi-web-access`, used by `architect`, `critic`,
   `orchestrator`, `principal-investigator` and `researcher`
-- `code-review` mentions `/setup-matt-pocock-skills` and `docs/agents/issue-tracker.md`, both
-  optional repo-local context
 
 Agents select tools as `ext:pi-dev-tools/<tool>` and `extensions: [pi-dev-tools]`. The forked
 pi-subagents strips the npm scope when it matches package names (`@nredd/pi-dev-tools` ->
@@ -356,7 +351,7 @@ parses one, so `model: "@review:high"` fails. A best-effort prose scan also fail
 provider-qualified refs, model ids and family names. The guard lives in `tests/lib/src/model-guard.ts` (`@nredd/pi-test-lib/model-guard`);
 pi-subagents' default-agent test shares it.
 
-`code-review` v4 bundles scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. The default is v4; pass `--version 3` explicitly to use the legacy format. Source labels matching `Object.prototype` properties are reserved.
+`code-review` bundles (a single format, v4) scale required reads with the change: Standards and Spec read the normal diff, while the critic reads a wider context diff. All axes get commits and an inventory; snapshots are explicit and verification binds each snapshot's regular-file mode and content to the pinned HEAD. Required pages are capped per axis, with oversized changes split by path group. Source labels matching `Object.prototype` properties are reserved.
 
 `code-review` pins the original PR merge-base and the full reviewed HEAD, and discards both axis
 reports if HEAD changes. Whole mode binds both prompts to the original base through the reviewed HEAD.
@@ -374,7 +369,7 @@ which returns its SHA-bound `- No spec available.` receipt. The shipped worker r
 without parent permission, and returns only final exact-HEAD reconciled receipts. The parent handles
 safety escalation, ambiguous specs and merge admission. The `WORKER-CORRECTION` gate requires
 both axes and the worker critic when available. The `PARENT-ADMISSION` gate requires both axes,
-the parent critic and the parent design critic for design-level work. `evidence.mjs` checks anchor
+the parent critic and the parent design critic for design-level work. `scripts/evidence.mjs` checks anchor
 path shape, ownership and permissions, not the provenance of the anchor or `PI_REVIEW_ROOT_SESSION_ID`.
 The parent binds the root at admission by re-verifying from its own native context; shell-capable
 workers already run with the user’s privileges.
@@ -553,7 +548,7 @@ pi-subagents source (below):
 
 - Skills: Pi keeps the first discovered skill of a name and reports the packaged one as a
   collision. A same-named skill in `~/.agents/skills` therefore shadows the packaged one. Any
-  existing global copy of the five skills (and the `code-review` from `mattpocock/skills`, which
+  existing global copy of the ten skills (including the `mattpocock/skills` copies of the vendored ones and its `code-review`, which
   shares the name) collides the same way
 - Agents: package agents load first and any global (`~/.pi/agent/agents`) or project agent of the
   same name overrides them

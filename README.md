@@ -285,7 +285,7 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   predicate. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
   exact final-report HEAD and axis, unresolved-revision errors, receipt posting and
   `--match-head-commit`. Each reviewer's **final assistant report** is validated by the same
-  `validateReport` as `packages/preset/skills/code-review/evidence.mjs reconcile`: the full 3-SHA
+  `validateReport` as `packages/preset/skills/code-review/scripts/evidence.mjs reconcile`: the full 3-SHA
   skeleton in order (`Axis`, `Mode: whole`, `Original base`, `Review base`, `Reviewed HEAD`), then strict
   `Checked:` entries and `Findings:` alone on its line (findings or `None.`; the inline `Findings: None.`
   refuses). The legacy 2-line header refuses. All three ids are 40 or 64 lowercase hex of one width (the

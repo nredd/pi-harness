@@ -9,7 +9,8 @@ SPDX expression for the package as a whole: `MIT AND Apache-2.0 AND CC-BY-SA-4.0
 
 | Path | SPDX | Notes |
 |---|---|---|
-| `agents/`, `skills/`, `extensions/`, `lib/`, `settings/`, `README.md`, `NOTICE.md` | `MIT` | Original work, `LICENSE` |
+| `agents/`, `skills/` (except below), `extensions/`, `lib/`, `settings/`, `README.md`, `NOTICE.md` | `MIT` | Original work, `LICENSE` |
+| `skills/tdd/`, `skills/diagnosing-bugs/`, `skills/codebase-design/`, `skills/writing-for-agents/`, `skills/research/`, `skills/code-review/` | `MIT` | Vendored or derived from mattpocock/skills, "Copyright (c) 2026 Matt Pocock". Full text: `licenses/MIT-mattpocock-skills.txt`. See `skills/` below |
 | `themes/tokyonight-storm.json` | `Apache-2.0` | Adaptation of the tokyonight.nvim `storm` palette. Full text: `licenses/Apache-2.0-tokyonight.nvim.txt`. Also carries the MIT notice for the Enkia origin of that palette: `licenses/MIT-enkia-tokyo-night-vscode-theme.txt` |
 | `themes/belafonte-day.json` | `CC-BY-SA-4.0` | Adaptation of Belafonte (Day) by Jan T. Sott. Full text: `licenses/CC-BY-SA-4.0.txt`. ShareAlike: the adapted theme stays `CC-BY-SA-4.0` |
 
@@ -74,11 +75,33 @@ above, the rest are hand-blended tints. The upstream file the theme was first ha
 was a Ghostty-bundled copy; it was not inspected, so the comparison is against the origin
 repository directly.
 
+## skills/ vendored and derived from mattpocock/skills
+
+Source: [mattpocock/skills](https://github.com/mattpocock/skills), MIT, "Copyright (c) 2026 Matt Pocock"
+(verified byte-identical `LICENSE` at both commits below, copy in `licenses/MIT-mattpocock-skills.txt`).
+
+- Vendored at `f72828b1963140a33111a18bb3c4c64ebac305bc`, modified: `skills/tdd/`
+  (`skills/engineering/tdd`), `skills/diagnosing-bugs/` (`skills/engineering/diagnosing-bugs`, with
+  `scripts/hitl-loop.template.sh` inlined as a fenced template), `skills/codebase-design/` (`skills/engineering/codebase-design`),
+  `skills/writing-for-agents/` (`skills/productivity/writing-for-agents`) and `skills/research/`
+  (`skills/engineering/research`)
+- MODIFIED, all five: dropped `agents/openai.yaml`; replaced "Skill tool" phrasing with `/skill:` and
+  `read`; made user-confirmation steps non-blocking for delegated runs; ASCII punctuation and diagrams
+  - `tdd`: named-seam wording, `pytest` and `cargo nextest` examples next to the TypeScript ones,
+    anti-patterns defined once, a mutation-proof line in the loop rules
+  - `diagnosing-bugs`: shorter Phase 1 menu, `/skill:tdd` link, a public-repository confidentiality line
+  - `codebase-design`: `DESIGN-IT-TWICE.md` runs only on explicit request, `GLOSSARY.md` only when present
+  - `research`: reduced to a dispatch note that routes to the `researcher` agent or the `deep-research`
+    workflow, keeping the primary-source and cited-file rules
+- Derived: `skills/code-review/` descends from `skills/engineering/code-review` at
+  `5b15a47f2d7150f545fbcacbfe381787fc0230dc` (two-axis Standards/Spec review and the smell baseline).
+  Rewritten here for isolated `code-reviewer` agents, portable evidence bundles and the shipping contract
+- `improve-codebase-architecture` (same upstream) is not vendored. Its candidate-card idea is ported
+  as plain text into `agents/architect.md`; the upstream HTML report is deliberately not carried
+
 ## External resources, not bundled
 
 The agents depend on resources this package does not vendor and does not relicense. They are
 declared in `package.json` under `piPreset.externalResources`:
 
-- Skills `codebase-design`, `diagnosing-bugs`: [mattpocock/skills](https://github.com/mattpocock/skills)
-  at `5b15a47f2d7150f545fbcacbfe381787fc0230dc`, MIT, "Copyright (c) 2026 Matt Pocock"
 - Extension `pi-dev-tools` (`@nredd/pi-dev-tools`, this repository) and `pi-web-access` (npm)

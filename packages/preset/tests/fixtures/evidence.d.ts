@@ -1,4 +1,4 @@
-declare module "*/skills/code-review/evidence.mjs" {
+declare module "*/skills/code-review/scripts/evidence.mjs" {
 	export interface PrepareReceipt {
 		directory: string;
 		manifest: string;
@@ -26,6 +26,9 @@ declare module "*/skills/code-review/evidence.mjs" {
 		head: string;
 		index: IndexLink;
 		optional: unknown[];
+		contextLines?: number;
+		maxPages?: number;
+		required?: unknown;
 	}
 
 	export interface VerifyResult {
@@ -54,16 +57,15 @@ declare module "*/skills/code-review/evidence.mjs" {
 		sources: string[],
 		pr: boolean,
 		priorRef: string | null,
-		options?: { version?: number; contextLines?: number; maxPages?: number; snapshots?: string[] },
+		options?: { contextLines?: number; maxPages?: number; snapshots?: string[] },
 	): PrepareReceipt;
-	export function verify(directory: string, expected: string, version?: number): VerifyResult;
+	export function verify(directory: string, expected: string): VerifyResult;
 	export function reconcile(
 		directory: string,
 		expected: string,
 		axis: string,
 		transcriptPath: string,
 		templateMode?: string,
-		version?: number,
 	): ReconcileResult;
 	export function cleanup(anchor: string, directory: string, receipt: string): void;
 	export function nativeTasks(anchor: string, requireTranscript?: boolean): string;

@@ -25,7 +25,18 @@ import { onTestFinished, test } from "vitest";
 import { manifest, pkgRoot } from "./fixtures/package.ts";
 
 const PROMPTS = ["orchestrator"];
-const SKILLS = ["code-review", "coding-like-redd", "get-it-merged", "ship-issue", "shipping-contract"];
+const SKILLS = [
+	"code-review",
+	"codebase-design",
+	"coding-like-redd",
+	"diagnosing-bugs",
+	"get-it-merged",
+	"research",
+	"ship-issue",
+	"shipping-contract",
+	"tdd",
+	"writing-for-agents",
+];
 const THEMES = ["belafonte-day", "tokyonight-storm"];
 
 /**

@@ -70,28 +70,7 @@
   },
   "piPreset": {
     "externalResources": {
-      "skills": [
-        {
-          "name": "codebase-design",
-          "requiredBy": [
-            "agents/architect.md"
-          ],
-          "source": "https://github.com/mattpocock/skills",
-          "path": "skills/engineering/codebase-design",
-          "revision": "5b15a47f2d7150f545fbcacbfe381787fc0230dc",
-          "license": "MIT"
-        },
-        {
-          "name": "diagnosing-bugs",
-          "requiredBy": [
-            "agents/debugger.md"
-          ],
-          "source": "https://github.com/mattpocock/skills",
-          "path": "skills/engineering/diagnosing-bugs",
-          "revision": "5b15a47f2d7150f545fbcacbfe381787fc0230dc",
-          "license": "MIT"
-        }
-      ],
+      "skills": [],
       "extensions": [
         {
           "name": "pi-dev-tools",
