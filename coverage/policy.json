@@ -224,7 +224,9 @@
     {"package":"probes","signal":"bun","path":"integration/probes/transcript-types.ts","replacement":"tests/integration/probes/transcript-types.ts","reason":"Preserve the admitted independent Bun producer across the tests relocation with unchanged zero floors (#884, #972)."},
     {"package":"import-audit","signal":"bun","path":"integration/inprocess/vitest.config.ts","replacement":"tests/inprocess/vitest.config.ts","reason":"Preserve the admitted independent Bun producer across the tests relocation with unchanged zero floors (#884, #972)."},
     {"package":"import-audit","signal":"bun","path":"integration/probes/vitest.config.ts","replacement":"tests/integration/probes/vitest.config.ts","reason":"Preserve the admitted independent Bun producer across the tests relocation with unchanged zero floors (#884, #972)."},
-    {"package":"import-audit","signal":"bun","path":"integration/providers/vitest.config.ts","replacement":"tests/integration/providers/vitest.config.ts","reason":"Preserve the admitted independent Bun producer across the tests relocation with unchanged zero floors (#884, #972)."}
+    {"package":"import-audit","signal":"bun","path":"integration/providers/vitest.config.ts","replacement":"tests/integration/providers/vitest.config.ts","reason":"Preserve the admitted independent Bun producer across the tests relocation with unchanged zero floors (#884, #972)."},
+    { "package": "preset", "signal": "owned", "path": "packages/preset/skills/code-review/evidence.mjs", "replacement": "packages/preset/skills/code-review/scripts/evidence.mjs", "reason": "Move the portable evidence helper into the skill's `scripts/` directory with its tests and no source change beyond dropping the retired v3 bundle format (#1702)." },
+    { "package": "preset", "signal": "bun", "path": "packages/preset/skills/code-review/evidence.mjs", "replacement": "packages/preset/skills/code-review/scripts/evidence.mjs", "reason": "Move the portable evidence helper into the skill's `scripts/` directory with its tests and no source change beyond dropping the retired v3 bundle format (#1702)." }
   ],
   "enforcement_changes": [],
   "verification_helpers": [
