@@ -2,6 +2,27 @@
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-05
+
+### Added
+- Vendor `tdd`, `diagnosing-bugs`, `codebase-design`, `writing-for-agents` and `research` from mattpocock/skills (MIT, `f72828b`) with notices and the license text; add a TypeScript, Bun and biome section and the 100% branch coverage gate to `coding-like-redd`, add a conflicts section to `ship-issue`, and harvest the start-slow brakes, the recurring-task checklist and the brief pattern into `orchestrator`. ([#1702](https://github.com/nredd/pi-harness/issues/1702))
+
+
+### Changed
+- Let delegated sessions run `code-review` reviewers in the background and read the root evidence anchor from their `Review context:` line. ([#1490](https://github.com/nredd/pi-harness/issues/1490))
+- Let delegated workers run the `critic` and correct confirmed findings after reconciling the `WORKER-CORRECTION` receipts. The parent retains merge admission and runs its own critic for `PARENT-ADMISSION`. ([#1593](https://github.com/nredd/pi-harness/issues/1593))
+- `orchestrator` child no longer `isolated`: it keeps `skills: shipping-contract` and reads git and GitHub context via `pi-dev-tools` and the web via `pi-web-access`, still with no write, shell or `Agent` path; `architect` and `principal-investigator` prompts say `gh_*` reads are tool calls; the README carries the full agent tool matrix and fixes the `general-purpose` delegation line (`code-reviewer`, `critic`). ([#1677](https://github.com/nredd/pi-harness/issues/1677))
+- Stop the sweep guard keeping every worktree for fixed reasons: `refs/stash` keeps only for a stash naming the candidate's branch (the repo-wide count becomes a `notes` entry), a gitlink keeps unless a positive submodule proof passes (uninitialized, or `HEAD` at the gitlink commit with no local-only branch commit, stash, alternates or dirty worktree), and ignored paths keep unless they are on a regenerable allowlist (`.env` still keeps). Every check after the remote proof now runs and each check's first keep reason is reported, and `lsof` runs once per scan. The guard stays report-only and never emits `eligible`. ([#1683](https://github.com/nredd/pi-harness/issues/1683))
+- Make `shipping-contract` the sole home of the worktree sweep and CI-wait rules with pointers from `ship-issue` and `get-it-merged`, fix `ship-issue` against the owner conventions (plain attribution trailer, docs in the same commit, `$TMPDIR`, title-only default), move `evidence.mjs` to `skills/code-review/scripts/` and drop its legacy v3 bundle format and the `/setup-matt-pocock-skills` dependency, fold the candidate-card survey into `architect` (text only, `GLOSSARY.md`), drop the `EnterWorktree` instruction, and remove the private source repository name and revision from the contract. ([#1702](https://github.com/nredd/pi-harness/issues/1702))
+
+
+### Fixed
+- Bind both `code-review` prompts to the corrective bundle range and keep the original PR base as a separate field. ([#1581](https://github.com/nredd/pi-harness/issues/1581))
+
+
+### Removed
+- Drop `tox` from `coding-like-redd`, the "prune only eligible worktrees" orchestrator wording that contradicted the keep-only sweep guard, and the external `codebase-design` and `diagnosing-bugs` declarations (now vendored). ([#1702](https://github.com/nredd/pi-harness/issues/1702))
+
 ## [0.6.0] - 2026-12-02
 
 ### Added

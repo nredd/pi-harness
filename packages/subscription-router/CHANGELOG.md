@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-05
+
+### Fixed
+- Block recognized credential-level service denials across router profiles until `/router reset`, subject to the documented core and storage limits. ([#1638](https://github.com/nredd/pi-harness/issues/1638))
+
 ## [0.7.0] - 2026-12-02
 
 - Publish bounded cached quota views for `/stats` without changing the v1 RPC or letting a cold process erase another process's view (Refs #1407)
