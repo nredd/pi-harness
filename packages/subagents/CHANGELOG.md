@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0-nredd.12] - 2026-12-07
+
+### Added
+- **Subagents can run background agents ([#1490](https://github.com/nredd/pi-harness/issues/1490)).** A nested `Agent` call with `run_in_background: true` (spawn or `resume`) used to return `Background agents are not available inside a subagent`, so a delegated worker could not run its reviewers in parallel. It now detaches the child and returns its `Agent ID` and includes the `Output file:` path only when already available. The child's completion wakes its parent, the subagent that started it: that subagent's run stays open while any background child it started is outstanding and is prompted with each result, worded as `get_subagent_result` would fetch it, which marks it read. When the parent settles any other way or is stopped, its outstanding background children are stopped with it. Depth cap, process budget and model-tier admission apply unchanged; a subagent under Plan mode stays foreground-only. Workflows and `pi-session-kit` monitors stay parent-only.
+- **Nested results carry the transcript path, and every delegated session its review context ([#1593](https://github.com/nredd/pi-harness/issues/1593)).** A blocking nested `Agent` call leads its result with `Output file: <path>` (and `details.outputFile`), a resume appends its turns to that transcript first, and `Output file: none` says when `output_transcript` is off. Every delegated session's system prompt carries `Review context: root anchor <path>; PI_REVIEW_ROOT_SESSION_ID=<id>`, the root session task directory and ID, independent of whether the agent writes a transcript, forwarded unchanged to nested descendants, or says why it is unavailable, so `evidence.mjs` works in a worker without the parent pasting either.
+
+
+### Changed
+- Refuse required tools a child cannot use: deferred or codemode-exposed tools with neither the tool nor a discovery bridge active in scope, and tools the run's Plan gate blocks on every call, at spawn and resume ([#1535](https://github.com/nredd/pi-harness/issues/1535)).
+- **The Agent tool suffix names the `ext:` tools an agent declares ([#1676](https://github.com/nredd/pi-harness/issues/1676)).** `(Tools: …)` now renders narrowed selectors grouped per extension, e.g. `read, grep, find + pi-dev-tools(git_log, gh_api) + pi-web-access tools`, so callers can see that an agent reads GitHub or the web. A bare `ext:<name>` renders `<name> tools`, `disallowed_tools` names are removed from the lists, and agents without `ext:` selectors, `isolated` agents and `extensions: false` agents keep their text. Same suffix in full, compact and custom template modes; no runtime scoping change.
+
+
+### Fixed
+- Preserve successful retries in subagent transcripts when core emits recorded message events ([#1661](https://github.com/nredd/pi-harness/issues/1661)).
+
 ## [0.22.0-nredd.11] - 2026-12-02
 
 ### Refactored
