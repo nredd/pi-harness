@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.8.0] - 2026-12-05
+## [0.8.0] - 2026-12-07
 
 ### Added
 - Block recognized credential-level service denials across router profiles until `/router reset`, subject to the documented core and storage limits. ([#1638](https://github.com/nredd/pi-harness/issues/1638))

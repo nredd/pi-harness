@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.59.3-nredd.6] - 2026-12-05
+## [0.59.3-nredd.6] - 2026-12-07
 
 ### Changed
 - Plan admits the pi-web-access tools `web_search`, `fetch_content`, `get_search_content`, `source_check` and its `web_enable` loader by name from any trusted extension source, like `ssh_exec` but with no input gate, including while inactive at freeze time (pi-web-access default `toolActivation: "auto"`), so they work without `defaultPlanTools`, for the planner and for children started while planning. Listing them in `defaultPlanTools` stays harmless. ([#1685](https://github.com/nredd/pi-harness/issues/1685))

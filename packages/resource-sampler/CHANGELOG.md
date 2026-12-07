@@ -2,7 +2,7 @@
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-05
+## [0.3.0] - 2026-12-07
 
 ### Changed
 - Make `memory.usage` the one macOS memory accounting: add `appBytes`, `wiredBytes`, `compressedBytes`, `cachedBytes` and `freePagesBytes` from the same `vm_stat` read as `usedBytes`, and a `memory.pressureLevel` (`normal`/`warn`/`critical`) from `kern.memorystatus_vm_pressure_level`, read with swap in one `sysctl` ([#1674](https://github.com/nredd/pi-harness/issues/1674)).

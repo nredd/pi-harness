@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.22.0-nredd.12] - 2026-12-05
+## [0.22.0-nredd.12] - 2026-12-07
 
 ### Added
 - **Subagents can run background agents ([#1490](https://github.com/nredd/pi-harness/issues/1490)).** A nested `Agent` call with `run_in_background: true` (spawn or `resume`) used to return `Background agents are not available inside a subagent`, so a delegated worker could not run its reviewers in parallel. It now detaches the child and returns its `Agent ID` and includes the `Output file:` path only when already available. The child's completion wakes its parent, the subagent that started it: that subagent's run stays open while any background child it started is outstanding and is prompted with each result, worded as `get_subagent_result` would fetch it, which marks it read. When the parent settles any other way or is stopped, its outstanding background children are stopped with it. Depth cap, process budget and model-tier admission apply unchanged; a subagent under Plan mode stays foreground-only. Workflows and `pi-session-kit` monitors stay parent-only.
