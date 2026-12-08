@@ -59,10 +59,10 @@ const darwinUsage = () => ({
 	freePagesBytes: 425_984_000,
 });
 /**
- * `memory` as the next sampler release reports it. The exactly pinned `0.2.1` types predate the extra
- * fields, hence the cast; the code under test must read them defensively either way.
+ * `memory` as the pinned `0.3.0` sampler reports it. The cast keeps the fixture independent of the exact
+ * published types; the code under test must read them defensively either way.
  */
-const nextSamplerMemory = () =>
+const samplerMemory = () =>
 	({
 		totalBytes: DARWIN_TOTAL,
 		freeBytes: 1024 ** 3,
@@ -70,15 +70,20 @@ const nextSamplerMemory = () =>
 		swap: { state: "available", value: { usedBytes: 1_074_266_112, totalBytes: 2 * 1024 ** 3 } },
 		pressureLevel: { state: "available", value: "normal" },
 	}) as ResourceSnapshot["memory"];
-/** `memory` exactly as the pinned `0.2.1` sampler reports it: used/available only, no categories, swap or level. */
-const legacySamplerMemory = (): ResourceSnapshot["memory"] => ({
-	totalBytes: DARWIN_TOTAL,
-	freeBytes: 1024 ** 3,
-	usage: {
-		state: "available",
-		value: { usedBytes: 11_583_488_000, availableBytes: DARWIN_TOTAL - 11_583_488_000, basis: "app+wired+compressed" },
-	},
-});
+/** `memory` exactly as the older `0.2.1` sampler reports it: used/available only, no categories, swap or level. */
+const legacySamplerMemory = () =>
+	({
+		totalBytes: DARWIN_TOTAL,
+		freeBytes: 1024 ** 3,
+		usage: {
+			state: "available",
+			value: {
+				usedBytes: 11_583_488_000,
+				availableBytes: DARWIN_TOTAL - 11_583_488_000,
+				basis: "app+wired+compressed",
+			},
+		},
+	}) as ResourceSnapshot["memory"];
 
 function proc(pid: number, rssBytes: number, cpu: ProcessSample["cpu"], name = "node"): ProcessSample {
 	return { pid, parentPid: 1, name, identity: `${pid}:1`, rssBytes, cpu };
@@ -177,14 +182,29 @@ function realSampler(lose: ReadonlySet<number> = new Set(), deadlineScan?: numbe
 				}
 				const observed = await pending;
 				// Linux can also lose its clock-tick probe when the deadline expires. Force that second
-				// reason on every host so the child-discovery control covers the actual CI failure.
-				const real =
-					state.samples.length === deadlineScan && !observed.coverage.reasons.includes("clock-ticks-unavailable")
-						? {
-								...observed,
-								coverage: { ...observed.coverage, reasons: [...observed.coverage.reasons, "clock-ticks-unavailable"] },
-							}
-						: observed;
+				// reason on every host so the child-discovery control covers the actual CI failure. Sampler 0.3.0
+				// starts the Darwin process-scan window only after its separate host-memory read, so blocking the
+				// event loop no longer exhausts it there: model that scan as the deadline-truncated listing. Linux
+				// keeps the producer's own deadline and listing.
+				const atDeadline = state.samples.length === deadlineScan;
+				const darwin = process.platform === "darwin";
+				const real = !atDeadline
+					? observed
+					: {
+							...observed,
+							...(darwin ? { processes: [] } : {}),
+							coverage: {
+								...observed.coverage,
+								complete: false,
+								reasons: [
+									...new Set([
+										...observed.coverage.reasons,
+										...(darwin ? ["deadline"] : []),
+										"clock-ticks-unavailable",
+									]),
+								],
+							},
+						};
 				const sample = lose.has(state.samples.length)
 					? {
 							...real,
@@ -207,7 +227,7 @@ function realSampler(lose: ReadonlySet<number> = new Set(), deadlineScan?: numbe
 /**
  * Spawn a real idle child and check the tool's window against the sampler's own full scans. `lose` holds 0-based scan
  * indexes whose listing is replaced by a `process-collection-unavailable` scan. `deadlineScan` exhausts one real
- * scan's budget. These controls model failure classes, not the unrecorded errno of the WSL incident.
+ * scan's budget on Linux and models that deadline-truncated scan on Darwin. These controls model failure classes, not the unrecorded errno of the WSL incident.
  */
 async function checkRealChildDiscovery(lose: ReadonlySet<number>, deadlineScan?: number): Promise<void> {
 	// Idle and small: inclusion is asserted against the sampler's full unranked scan, not a host-dependent top-50
@@ -393,7 +413,7 @@ describe("resource fixture ownership", () => {
 describe("resource_snapshot on the real host through the published sampler", () => {
 	it("resolves the exact registry sampler, never the workspace copy", async () => {
 		const manifest = JSON.parse(await readFile(join(PACKAGE_ROOT, "package.json"), "utf8"));
-		expect(manifest.dependencies).toEqual({ "@nredd/pi-resource-sampler": "0.2.1" });
+		expect(manifest.dependencies).toEqual({ "@nredd/pi-resource-sampler": "0.3.0" });
 		const { stdout } = await execFileAsync(
 			process.execPath,
 			["--input-type=module", "-e", "console.log(import.meta.resolve('@nredd/pi-resource-sampler'))"],
@@ -403,7 +423,7 @@ describe("resource_snapshot on the real host through the published sampler", () 
 		const installed = join(PACKAGE_ROOT, "node_modules", "@nredd", "pi-resource-sampler");
 		expect(resolved).toBe(join(installed, "dist", "index.js"));
 		expect((await lstat(installed)).isSymbolicLink()).toBe(false);
-		expect(JSON.parse(await readFile(join(installed, "package.json"), "utf8")).version).toBe("0.2.1");
+		expect(JSON.parse(await readFile(join(installed, "package.json"), "utf8")).version).toBe("0.3.0");
 	});
 
 	it("reports a real registry producer's interrupted Linux enumeration through the tool schema", async () => {
@@ -858,7 +878,7 @@ describe("resource_snapshot mapping", () => {
 
 	it("headlines Darwin used and available from the sampler's one accounting, never free pages", async () => {
 		const mock = createToolHost();
-		const { resolved } = options(fixture("darwin", [], { memory: nextSamplerMemory() }));
+		const { resolved } = options(fixture("darwin", [], { memory: samplerMemory() }));
 		registerResourceTools(mock.pi, resolved);
 		const result = await mock.call("resource_snapshot", { process_limit: 1, interval_ms: INTERVAL_MS }, "/tmp");
 		// Synthetic categories (16 GiB, 16 KiB pages): used = app + wired + compressed.
@@ -903,7 +923,7 @@ describe("resource_snapshot mapping", () => {
 		const noUsage = options(
 			fixture("darwin", [], {
 				memory: {
-					...nextSamplerMemory(),
+					...samplerMemory(),
 					usage: unavailable,
 					swap: unavailable,
 					pressureLevel: unavailable,
@@ -959,7 +979,7 @@ describe("resource_snapshot mapping", () => {
 			const { resolved } = options(
 				fixture("darwin", [], {
 					memory: {
-						...nextSamplerMemory(),
+						...samplerMemory(),
 						pressureLevel: { state: "available", value: level },
 					} as ResourceSnapshot["memory"],
 				}),
@@ -1033,7 +1053,7 @@ describe("resource_snapshot mapping", () => {
 		const { resolved } = options(
 			fixture("darwin", [proc(6, 500, darwinCpu)], {
 				memory: {
-					...nextSamplerMemory(),
+					...samplerMemory(),
 					pressureLevel: { state: "available", value: "critical" },
 				} as ResourceSnapshot["memory"],
 			}),

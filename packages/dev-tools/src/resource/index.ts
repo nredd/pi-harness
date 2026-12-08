@@ -111,7 +111,7 @@ const CATEGORY_KEYS = ["appBytes", "wiredBytes", "compressedBytes", "cachedBytes
 const PRESSURE_LEVELS: readonly PressureLevel[] = ["normal", "warn", "critical"];
 
 /**
- * Read the sampler's Darwin categories. The pinned sampler may predate them, so this validates at runtime
+ * Read the sampler's Darwin categories. An older sampler may predate them, so this validates at runtime
  * instead of trusting the types: absent or malformed fields mean "not provided", never zero.
  */
 function darwinCategories(snapshot: ResourceSnapshot): MemoryCategories | null {

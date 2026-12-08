@@ -25,7 +25,7 @@ permissions:
 # - Known timing-sensitive suites: session-kit `monitor` and `diff` reaping, dev-tools kill escalation,
 #   core `chord`/`durable` 5 s timeouts. They were green alone and flaky on a loaded laptop
 # - Historical dev-tools child-sample race (#499): sampler `0.2.0` could drop the whole baseline on a
-#   mid-`/proc` PID exit. Source consumers now pin `0.2.1`, which removes that iterator mechanism.
+#   mid-`/proc` PID exit. Source consumers now pin `0.3.0` (since `0.2.1`, which removes that iterator mechanism).
 #   A new missing-metadata failure is a correctness blocker, not permission to retry
 # - Subagents' genuine manager-reload fixture also includes synchronous TypeScript preparation and child
 #   imports inside its 5 s test deadline. PR #138's macOS failure reported that deadline at 5597 ms
@@ -218,14 +218,16 @@ jobs:
   # The dev-tools real-host `resource_snapshot` smoke requires process metadata and includes the producer's
   # unavailable reason in its failure, including child discovery after recovery is exhausted. Diagnostics retain
   # all scan coverage, durations, terminal reason and the child's exit/signal status. Separate controls exercise
-  # registry sampler `0.2.1` through the tool schema with an injected names-only Linux enumeration failure and a
+  # registry sampler `0.3.0` through the tool schema with an injected names-only Linux enumeration failure and a
   # genuinely exhausted scan budget. Live-child helper-seam controls force healthy/lost/healthy/lost scans and
-  # a final real deadline after an earlier loss, without weakening healthy-host assertions or the four-scan bound.
+  # a final deadline after an earlier loss, without weakening healthy-host assertions or the four-scan bound. The
+  # final deadline is real on Linux and modelled on Darwin, where the sampler starts the scan window after its
+  # separate memory read.
   # The injected Linux path on macOS is not a native Linux run.
   #
   # `resource_snapshot` also resamples, at most twice more, when either scan of the window reports
   # `process-collection-unavailable` (#557), sliding the window to the latest pair of scans. Failures that
-  # outlast the two resamples still report the producer's reason (or leave a lost baseline's entries `warming`). Both source consumers now pin published sampler `0.2.1`, whose names-only `/proc` enumeration removes
+  # outlast the two resamples still report the producer's reason (or leave a lost baseline's entries `warming`). Both source consumers now pin published sampler `0.3.0` (since `0.2.1`), whose names-only `/proc` enumeration removes
   # newer incident's final unavailable collection is established, not its underlying syscall failure.
   #
   # `Install reviewer read dependencies` installs prebuilt `ripgrep` and `fd-find` release binaries with `taiki-e/install-action` on both Ubuntu and macOS, so an apt mirror outage (2026-11-11: every Linux owned shard timed out in apt) cannot block the Linux matrix.

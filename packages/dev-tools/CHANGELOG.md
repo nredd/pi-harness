@@ -2,6 +2,17 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-07
+
+### Added
+- Add read-only `js_test`, a Vitest runner for read-only agents analogous to `py_test`: runs the project's own `node_modules/vitest` under `node` (default) or `bun` by argv only (never `npx`, an install or an npm script, so a package `pretest` is not run and the result says so), coverage off, disposable `HOME` and `TMPDIR`, states `passed`, `failed`, `no-tests`, `error`, failures only, bounded output; Plan admits it by its `READ_ONLY` annotation, and no agent is granted it yet ([#1675](https://github.com/nredd/pi-harness/issues/1675)).
+
+
+### Changed
+- Cover child stdin errors deterministically with a test-only fixture and Node/Bun coverage hits. No runtime change ([#1667](https://github.com/nredd/pi-harness/issues/1667)).
+- Lead `resource_snapshot` memory with used and available (macOS App + Wired + Compressed from the sampler, Linux total minus `MemAvailable`) and the macOS `kern.memorystatus_vm_pressure_level`; drop `parseMacAvailable`, the `vm_stat` and `memory_pressure -Q` spawns, the `free pages` headline and the `run` test seam ([#1674](https://github.com/nredd/pi-harness/issues/1674)).
+- Pin published `@nredd/pi-resource-sampler@0.3.0` exactly (was `0.2.1`), so `resource_snapshot` reports the macOS memory categories, swap and pressure level the sampler now provides, and macOS host memory now runs under the sampler's own budget so a busy process scan no longer blanks it, at the cost of up to 1 s more per scan (worst case about 23 s) ([#1701](https://github.com/nredd/pi-harness/issues/1701)).
+
 ## [0.9.0] - 2026-12-02
 
 ### Added

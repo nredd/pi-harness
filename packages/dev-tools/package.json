@@ -1,6 +1,6 @@
 {
   "name": "@nredd/pi-dev-tools",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "publishConfig": {
     "access": "public"
   },
@@ -23,7 +23,7 @@
     "pi-extension"
   ],
   "dependencies": {
-    "@nredd/pi-resource-sampler": "0.2.1"
+    "@nredd/pi-resource-sampler": "0.3.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",

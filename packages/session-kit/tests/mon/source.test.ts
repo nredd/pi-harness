@@ -332,8 +332,8 @@ describe("published sampler source on this host", () => {
 describe("macOS cached files and pressure level", () => {
 	const GIB = 1024 ** 3;
 	/**
-	 * Synthetic macOS capture as the next sampler release reports it. The exactly pinned `0.2.1` types predate
-	 * `cachedBytes` and `pressureLevel`, hence the cast; `toMonSnapshot` must validate them either way.
+	 * Synthetic macOS capture as the pinned `0.3.0` sampler reports it. The cast keeps the fixture independent of the
+	 * exact published types; `toMonSnapshot` must validate them either way.
 	 * @param usageValue The `usage.value` object.
 	 * @param pressureLevel The `memory.pressureLevel` metric, if any.
 	 * @returns Producer snapshot.
@@ -406,7 +406,8 @@ describe("retained host memory", () => {
 			...raw({ platform: "darwin" }),
 			monotonicTimeMs: atMs,
 			wallTimeMs: atMs,
-			memory: { totalBytes: 16 * GIB, freeBytes: 0.1 * GIB, usage },
+			// Legacy shape: used/available only, as sampler 0.2.1 reported it.
+			memory: { totalBytes: 16 * GIB, freeBytes: 0.1 * GIB, usage } as ResourceSnapshot["memory"],
 		};
 	}
 	/**
@@ -509,7 +510,7 @@ describe("sampler snapshot mapping", () => {
 					value: { usedBytes: 12 * 1024 ** 3, availableBytes: 4 * 1024 ** 3, basis: "app+wired+compressed" as const },
 				},
 				swap: { state: "available" as const, value: { usedBytes: 3 * 1024 ** 3, totalBytes: 4 * 1024 ** 3 } },
-			},
+			} as ResourceSnapshot["memory"],
 		};
 		const mapped = toMonSnapshot(input);
 		expect(mapped.memoryUsedBytes).toBe(12 * 1024 ** 3);
