@@ -138,8 +138,33 @@ owner's policy decision. Publication is not live-provider acceptance or activati
 
 ## Combined stack selection
 
-The current personal stack (#1557, source selection only) selects these published owned versions, one per
-package; the core stays `v1.3.0-nredd.13`:
+The current personal stack (#1557, #1701, source selection only) selects these published owned versions, one per
+package; the core stays `v1.3.0-nredd.13`, and `@nredd/pi-todo@2.16.0`, `@nredd/pi-computer-use@0.8.0`
+(still disabled) and every third-party source are unchanged:
+
+- Source `d216c85fcff32e0f055ce0131013387ae7550a56`: `@nredd/pi-plan-mode@0.59.3-nredd.6`
+  ([publish run](https://github.com/nredd/pi-harness/actions/runs/47914041803)),
+  `@nredd/pi-preset@0.7.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47914051337)),
+  `@nredd/pi-subagents@0.22.0-nredd.12` ([run](https://github.com/nredd/pi-harness/actions/runs/47914061899)) and
+  `@nredd/pi-subscription-router@0.8.0` ([run](https://github.com/nredd/pi-harness/actions/runs/47914069525)).
+- Source `c0e47e0776c779e3e3cdf16dfc0de57214d48af7`: `@nredd/pi-dev-tools@0.10.0`
+  ([run](https://github.com/nredd/pi-harness/actions/runs/47966830908)) and `@nredd/pi-session-kit@0.14.0`
+  ([run](https://github.com/nredd/pi-harness/actions/runs/47966836054)).
+
+`@nredd/pi-resource-sampler@0.3.0` (source `d216c85f`, run [here](https://github.com/nredd/pi-harness/actions/runs/47913963001))
+is a dependency, not a source: dev-tools `0.10.0` and session-kit `0.14.0` depend on it, so the agent graph on
+each target resolves one top-level `0.3.0` (replacing `0.2.1`); neither core graph contains the sampler. The lock was
+regenerated with `python -m pi_release.runtime_lock --stack release/stacks/personal.json --output release/stacks/runtime-locks.json`,
+so it also refreshes in-range third-party transitives in both graphs on both targets: `@aws-sdk/*`
+updates (patch releases, minor for the nested `token-providers` `3.1177.0` -> `3.1185.0`), `@smithy/core` `3.41.1` -> `3.42.0`,
+`@smithy/credential-provider-imds` `4.5.2` -> `4.6.0`, `@smithy/signature-v4`, `@smithy/types` `4.20.0` -> `4.21.0` and
+`standardwebhooks` `1.4.1` -> `1.4.2`, which drops its eight `@stablelib/*` entries and `fast-sha256`; in the agent graph
+only, `jose` `6.2.19` -> `6.3.0` (minor), `@mixmark-io/domino` `2.2.0` -> `2.3.0` (license `BSD-2-Clause` -> `(BSD-2-Clause AND MIT)`), `domutils` `4.1.1` -> `4.1.2`, `hono`
+`4.13.23` -> `4.13.24` and `typebox` `1.4.7` -> `1.4.8`. Publication, promotion, dotfiles adoption and live
+activation remain separate; this selection is not promotion approval.
+
+On 2026-12-03 the personal stack (#1557, source selection only) selected these published owned versions, one per
+package; the core stayed `v1.3.0-nredd.13`:
 
 - Source `a4de539b0d24d918cbaed37e2c672c903ba33ecc`: `@nredd/pi-session-kit@0.13.0`
   ([publish run](https://github.com/nredd/pi-harness/actions/runs/47101228545)),
@@ -153,8 +178,8 @@ package; the core stays `v1.3.0-nredd.13`:
   ([run](https://github.com/nredd/pi-harness/actions/runs/47144026718)), which stays disabled.
 
 `@nredd/pi-resource-sampler@0.2.2` (run [here](https://github.com/nredd/pi-harness/actions/runs/47101274149))
-is published but not selected. The sampler is not a source: dev-tools `0.9.0` and session-kit `0.13.0` both
-pin `0.2.1` exactly, so the agent graph on each target resolves one top-level `0.2.1` and the nested session-kit copy is gone; neither core graph contains the sampler;
+was published but not selected. The sampler was not a source: dev-tools `0.9.0` and session-kit `0.13.0` both
+pinned `0.2.1` exactly, so the agent graph on each target resolved one top-level `0.2.1` and the nested session-kit copy is gone; neither core graph contains the sampler;
 nothing consumes `0.2.2`. The lock was regenerated from a fresh `npm install --package-lock-only`, so it also
 refreshes in-range third-party transitives (`@aws-sdk/*`, `@smithy/core`, `hono`, `ws`, `jose` and others), and
 `standardwebhooks` `1.4.1` adds seven `@stablelib/*` entries per graph. Publication, promotion, dotfiles
