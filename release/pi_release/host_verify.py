@@ -7,7 +7,9 @@ layout (a pending journal is unreachable) and is checked line by line against th
 then a corrupted tarball must be refused so the check is proven to discriminate.
 
 Stages, in order: `tools`, `host-facts`, `source`, `candidate`, `dev-bundle`, `installer-plan`,
-`tool-smoke`, `doctor`, `plan-control`, `cleanup`. The first failure prints `FAIL: <stage>` and exits 1.
+`runtime-graph`, `tool-smoke`, `doctor`, `plan-control`, `cleanup`. The first failure prints
+`FAIL: <stage>` and exits 1. `runtime-graph` runs the installer's graph selection over the candidate's source
+locks, which the dev-bundle plan never reads.
 `tool-smoke` runs the bundle's own core CLI with the scripted faux provider and one `bash` tool call
 (no real model). `doctor` is the one stage that reads live state: `pi-doctor` runs read-only against
 the real agent directory and only check names and statuses are consumed. With no live install it
@@ -46,6 +48,7 @@ from pi_release.install import ExitCode
 from pi_release.paths import is_wsl
 from pi_release.process_group import GROUP_LISTING_TIMEOUT_S, kill_owned_group
 from pi_release.runtime_lock import npm_env
+from pi_release.runtime_probe import OK_LINE
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -65,6 +68,7 @@ class Stage(StrEnum):
     CANDIDATE = "candidate"
     DEV_BUNDLE = "dev-bundle"
     INSTALLER_PLAN = "installer-plan"
+    RUNTIME_GRAPH = "runtime-graph"
     TOOL_SMOKE = "tool-smoke"
     DOCTOR = "doctor"
     PLAN_CONTROL = "plan-control"
@@ -986,6 +990,30 @@ class Verification:
         agent = self.scratch / f"layout-{self.layouts}/.pi/agent"
         check_plan(result.stderr, PlanExpectation.from_bundle(bundle, stack, agent))
 
+    def runtime_graph(self) -> None:
+        """Prove the candidate's promoted-style runtime graph resolves on this OS and CPU.
+
+        The dev-bundle plan never reads a dependency graph, which hid a host with no graph that the
+        real `--packages-only` stack install refuses. This runs the installer's own selection step.
+
+        Raises:
+            StageError: the probe failed or did not report success.
+        """
+        result = self.entry(
+            "pi_release.runtime_probe",
+            self.candidate / "release",
+            "--root",
+            str(self.candidate),
+            "--source-sha",
+            self.commit,
+            cwd=self.scratch,
+            env=self.env(offline=True),
+        )
+        if result.returncode != 0:
+            raise StageError(f"runtime probe exited {result.returncode}")
+        if result.stdout.splitlines()[-1:] != [OK_LINE]:
+            raise StageError("runtime probe did not report success")
+
     def tool_smoke(self) -> None:
         """Run the bundle's core CLI with the faux provider and one scripted `bash` call.
 
@@ -1130,6 +1158,7 @@ def verify(cfg: Config, out: Callable[[str], None] = emit) -> bool:
         Stage.CANDIDATE: run.candidate_stage,
         Stage.DEV_BUNDLE: run.dev_bundle,
         Stage.INSTALLER_PLAN: run.installer_plan,
+        Stage.RUNTIME_GRAPH: run.runtime_graph,
         Stage.TOOL_SMOKE: run.tool_smoke,
         Stage.DOCTOR: run.doctor,
         Stage.PLAN_CONTROL: run.plan_control,

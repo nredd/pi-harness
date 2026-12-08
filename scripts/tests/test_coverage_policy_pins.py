@@ -648,6 +648,7 @@ INERT_BY_DECISION = {
     ".github/workflows/publish.yml",
     ".github/workflows/runner-rescue.yml",
     ".github/workflows/runner-smoke.yml",
+    ".github/workflows/runtime-graph.yml",
     "Makefile",
     "tests/integration/Makefile",
     "packages/computer-use/Makefile",

@@ -239,7 +239,7 @@ make help                    # every target
   the native build deadline is still 120 seconds, not a claim that a cold-build cause is proven.
 - CI expands only Ubuntu cells on PRs; macOS runs on `main` and full dispatches, including frozen release verification. See `macOS PR skip` in the PR CI summary. WSL2 is not a CI target.
 - Shared tool and cache setup: [setup-ci-tools](.github/actions/setup-ci-tools/action.yml).
-- Other workflow policy: [installer](.github/workflows/installer.yml), [core forks](.github/workflows/forks.yml),
+- Other workflow policy: [installer](.github/workflows/installer.yml), [runtime graph](.github/workflows/runtime-graph.yml), [core forks](.github/workflows/forks.yml),
   [publishing](.github/workflows/publish.yml), [runner rescue](.github/workflows/runner-rescue.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
 - The path-filtered `Installer` workflow is not required. Its default promotion includes an attested
   dependency graph, so it exercises packages-only, fresh install and rerun, existing-config consent,
