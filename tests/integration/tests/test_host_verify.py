@@ -191,6 +191,7 @@ def repo(tmp_path: Path) -> Path:
         f"commit: {SHA}",
         f"inputs: {'b' * 64}",
         "PASS: installer-plan",
+        "PASS: runtime-graph",
         "FAIL: cleanup",
         "SKIP: doctor",
         "PASS: tool-smoke",
@@ -841,6 +842,54 @@ def test_installer_plan_stage_outcomes(tmp_path: Path, repo: Path) -> None:
             planned(tmp_path / sub, repo, result, sha).installer_plan()
 
 
+@pytest.mark.parametrize(
+    ("result", "reason"),
+    [
+        (Completed(1, "", ""), "runtime probe exited 1"),
+        (Completed(0, "", ""), "did not report success"),
+        (Completed(0, "runtime-graph: ok\nextra\n", ""), "did not report success"),
+    ],
+)
+def test_runtime_graph_stage_refuses_a_host_without_a_graph(
+    tmp_path: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, result: Completed, reason: str
+) -> None:
+    """The probe's exit and success line decide the stage; it runs the candidate's own probe.
+
+    Parameters:
+        tmp_path (Path): test-owned directory.
+        repo (Path): disposable checkout.
+        monkeypatch (pytest.MonkeyPatch): attribute patcher.
+        result (Completed): canned probe result.
+        reason (str): expected refusal text.
+    """
+    state = planned(tmp_path, repo, result)
+    state.candidate = tmp_path / "candidate"
+    seen: list[tuple[str, tuple[str, ...]]] = []
+
+    def fake_entry(module: str, release: Path, *args: str, cwd: Path, env: dict[str, str]) -> Completed:
+        """Record the probe invocation.
+
+        Parameters:
+            module (str): entry module.
+            release (Path): `release/` directory.
+            *args (str): probe arguments.
+            cwd (Path): working directory.
+            env (dict[str, str]): child environment.
+
+        Returns:
+            Completed: the canned result.
+        """
+        seen.append((module, args))
+        return result
+
+    monkeypatch.setattr(state, "entry", fake_entry)
+    with pytest.raises(StageError, match=reason):
+        state.runtime_graph()
+    assert seen == [("pi_release.runtime_probe", ("--root", str(state.candidate), "--source-sha", SHA))]
+    monkeypatch.setattr(state, "entry", lambda *args, **kwargs: Completed(0, "runtime-graph: ok\n", ""))
+    state.runtime_graph()
+
+
 def test_plan_control_requires_the_verification_exit(tmp_path: Path, repo: Path) -> None:
     """Corrupt a tarball byte, accept exit 3 only.
 
@@ -965,6 +1014,7 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
         "candidate_stage",
         "dev_bundle",
         "installer_plan",
+        "runtime_graph",
         "tool_smoke",
         "doctor",
         "plan_control",
@@ -1554,6 +1604,7 @@ def test_verify_prints_skip_for_the_doctor_and_still_passes(
         "candidate_stage",
         "dev_bundle",
         "installer_plan",
+        "runtime_graph",
         "tool_smoke",
         "plan_control",
     ):

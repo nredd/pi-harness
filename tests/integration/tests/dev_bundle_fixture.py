@@ -21,11 +21,13 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pi_release.install import SUPPORTED_PLATFORMS
 from pi_release.paths import is_wsl
+from pi_release.runtime_lock import PLATFORMS, NpmGraph, RuntimeLocks, root_manifest
+from pi_release.stack import Stack, canonical_stack_bytes
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -205,6 +207,47 @@ def write_release_stack(checkout: Path) -> None:
     stack["sources"] = ["npm:@nredd/pi-computer-use@1.0.0"]
     stack["disabled_extensions"] = {}
     stack_path.write_text(json.dumps(stack))
+    write_runtime_locks(checkout, stack_path)
+
+
+def write_runtime_locks(checkout: Path, stack_path: Path) -> None:
+    """Rewrite the copied source runtime locks so they bind the narrowed synthetic stack.
+
+    The graphs hold authentic-looking entries (valid SRI, allowed hosts) but no real bytes, which the
+    offline `runtime-graph` stage never reads.
+
+    Parameters:
+        checkout (Path): checkout root whose `release/stacks/runtime-locks.json` is replaced.
+        stack_path (Path): the narrowed `personal.json`.
+
+    Raises:
+        OSError: a stack or lock file cannot be read or written.
+        ValueError: the narrowed stack or a synthetic graph fails validation.
+    """
+    stack = Stack.model_validate_json(stack_path.read_bytes())
+    graphs: dict[str, dict[str, NpmGraph]] = {}
+    for target in sorted(PLATFORMS):
+        graphs[target] = {}
+        for kind in ("core", "agent"):
+            manifest = root_manifest(stack, kind)
+            entries: dict[str, Any] = {"": {"dependencies": manifest["dependencies"]}}
+            for name, spec in manifest["dependencies"].items():
+                url = (
+                    spec if spec.startswith("https:") else f"https://registry.npmjs.org/{name}/-/x-{spec}.tgz"
+                )
+                entries[f"node_modules/{name}"] = {
+                    "version": "1.0.0" if spec.startswith("https:") else spec,
+                    "resolved": url,
+                    "integrity": "sha512-" + "A" * 86 + "==",
+                }
+            lock = {"lockfileVersion": 3, "packages": entries}
+            graphs[target][kind] = NpmGraph(manifest=manifest, lock=lock)
+    locks = RuntimeLocks(
+        schema_version=1,
+        stack_sha256=hashlib.sha256(canonical_stack_bytes(stack)).hexdigest(),
+        platforms=graphs,
+    )
+    (checkout / "release/stacks/runtime-locks.json").write_text(locks.model_dump_json(indent=2) + "\n")
 
 
 def fixture_checkout(tmp_path: Path, *, root_lockfile: bool = False) -> tuple[Path, dict[str, str]]:

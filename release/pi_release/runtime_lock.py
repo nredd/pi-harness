@@ -54,7 +54,16 @@ NODE_KEY = re.compile(
     r"(?:node_modules/(?:@[a-z0-9._-]+/)?[a-z0-9._-]+/)*"
     r"node_modules/(?:@[a-z0-9._-]+/)?[a-z0-9._-]+"
 )
-PLATFORMS = {"darwin-arm64", "linux-x64"}
+# (system, machine) -> graph key. Selection is by OS and CPU only, never distro, libc or kernel.
+PLATFORM_KEYS = {
+    ("Darwin", "arm64"): "darwin-arm64",
+    ("Linux", "x86_64"): "linux-x64",
+    ("Linux", "aarch64"): "linux-arm64",
+    ("Linux", "arm64"): "linux-arm64",
+}
+PLATFORMS = frozenset(PLATFORM_KEYS.values())
+# Published before `linux-arm64`; the installer still reads these assets for their original targets.
+HISTORICAL_PLATFORMS = frozenset({"darwin-arm64", "linux-x64"})
 STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
 TIMEOUT = 600
 
@@ -152,19 +161,37 @@ class RuntimeLocks(BaseModel):
 
     @model_validator(mode="after")
     def validate_platforms(self) -> Self:
-        """Require both supported platforms and both installation roots.
+        """Accept the complete platform set or the historical pair, each with both installation roots.
+
+        Promoted assets predate `linux-arm64`; the installer must keep reading them for their
+        original targets. New promotions and source locks use `require_complete`.
 
         Returns:
-            Self: the validated source-selected runtime graph set.
+            Self: the validated runtime graph set.
 
         Raises:
-            RuntimeLockError: a platform or root is missing or unexpected.
+            RuntimeLockError: the platform set is unsupported, or a root is missing or unexpected.
         """
-        if set(self.platforms) != PLATFORMS:
-            raise RuntimeLockError("Runtime locks must cover exactly darwin-arm64 and linux-x64")
+        if frozenset(self.platforms) not in {PLATFORMS, HISTORICAL_PLATFORMS}:
+            raise RuntimeLockError(
+                f"Runtime locks must cover {', '.join(sorted(PLATFORMS))} (or the historical "
+                f"{', '.join(sorted(HISTORICAL_PLATFORMS))})"
+            )
         if any(set(graphs) != {"core", "agent"} for graphs in self.platforms.values()):
             raise RuntimeLockError("Each runtime platform must contain exactly core and agent graphs")
         return self
+
+    def require_complete(self) -> None:
+        """Require a graph for every supported platform, as every new promotion must carry.
+
+        Returns:
+            None: all supported platforms are present.
+
+        Raises:
+            RuntimeLockError: a supported platform has no graph.
+        """
+        if set(self.platforms) != PLATFORMS:
+            raise RuntimeLockError(f"Runtime locks must cover exactly: {', '.join(sorted(PLATFORMS))}")
 
     def bind(self, stack: Stack) -> None:
         """Require the graphs' roots and digest to equal the exact selected stack.
@@ -216,6 +243,8 @@ def validate_entry(key: str, entry: Any, entries: dict[str, Any]) -> None:
         raise RuntimeLockError(f"Unsupported runtime lock entry '{key}'")
     if not isinstance(entry.get("version"), str) or not entry["version"]:
         raise RuntimeLockError(f"Runtime lock entry '{key}' has no exact version")
+    if "libc" in entry:
+        raise RuntimeLockError(f"Runtime lock entry '{key}' is libc-specific; graphs must be distro neutral")
     if entry.get("inBundle") is True:
         parent = key.rsplit("/node_modules/", 1)[0]
         if parent == key or parent not in entries:
@@ -676,7 +705,7 @@ def selected_graphs(runtime: RuntimeLocks) -> dict[str, NpmGraph]:
     """Select only a supported physical platform; admission remains installer-owned.
 
     Parameters:
-        runtime (RuntimeLocks): authenticated source-selected graphs for both targets.
+        runtime (RuntimeLocks): authenticated source-selected graphs for every supported target.
 
     Returns:
         dict[str, NpmGraph]: core/agent graphs for this native target.
@@ -684,10 +713,8 @@ def selected_graphs(runtime: RuntimeLocks) -> dict[str, NpmGraph]:
     Raises:
         RuntimeLockError: this OS/architecture has no supported graph.
     """
-    key = {("Darwin", "arm64"): "darwin-arm64", ("Linux", "x86_64"): "linux-x64"}.get(
-        (platform.system(), platform.machine())
-    )
-    if key is None:
+    key = PLATFORM_KEYS.get((platform.system(), platform.machine()))
+    if key is None or key not in runtime.platforms:
         raise RuntimeLockError("No authenticated runtime graph for this platform")
     return runtime.platforms[key]
 
@@ -761,6 +788,7 @@ def replay_source(runtime: RuntimeLocks, stack: Stack, scratch: Path, npm: str) 
         RuntimeLockError: the authenticated source runtime cannot start.
     """
     with replay_phase("selection"):
+        runtime.require_complete()
         runtime.bind(stack)
         graphs = selected_graphs(runtime)
     with replay_phase("checksums"):

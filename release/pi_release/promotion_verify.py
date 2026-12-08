@@ -175,6 +175,7 @@ def build_candidate(ctx: VerifyContext, source_sha: str) -> None:
             f"{source_sha}:{directory}/{Path(SOURCE_LOCK).name}",
         ).stdout
     )
+    runtime.require_complete()
     runtime.bind(stack)
     for target, graphs in runtime.platforms.items():
         for owned_package in owned:

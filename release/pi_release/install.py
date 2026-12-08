@@ -125,6 +125,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
     from contextlib import AbstractContextManager
 
+    from pi_release.runtime_lock import NpmGraph
     from pi_release.stack import Stack
 
 LOGGER = logging.getLogger(__name__)
@@ -432,6 +433,22 @@ def node_version(node: str) -> tuple[int, int, int]:
     raise failure from failure.__cause__
 
 
+def is_glibc() -> bool:
+    """Report whether this process runs on glibc, the only supported Linux libc.
+
+    musl (Alpine) exposes no `CS_GNU_LIBC_VERSION`, so it is refused rather than left to fail late.
+
+    Returns:
+        bool: True when the C library identifies itself as glibc, or the host is not Linux.
+    """
+    if sys.platform != "linux":
+        return True
+    try:
+        return (os.confstr("CS_GNU_LIBC_VERSION") or "").startswith("glibc")
+    except (OSError, ValueError):
+        return False
+
+
 def platform_problems(system: str, machine: str, *, wsl: bool | None) -> list[str]:
     """Return why a full install refuses this platform, in order.
 
@@ -459,6 +476,7 @@ def preflight(
     *,
     wsl: bool | None = None,
     packages_only: bool = False,
+    glibc: bool | None = None,
 ) -> dict[str, str]:
     """Check the platform and every prerequisite, reporting all problems at once.
 
@@ -470,6 +488,7 @@ def preflight(
         which (Callable[[str], str | None]): executable lookup.
         wsl (bool | None): whether this is WSL; `None` detects it on Linux. Tests inject it.
         packages_only (bool): also require the caller-owned `pi` core.
+        glibc (bool | None): whether Linux runs glibc; `None` detects it. Tests inject it.
 
     Returns:
         dict[str, str]: tool name -> absolute path as discovered, links not followed.
@@ -478,6 +497,8 @@ def preflight(
         UnsupportedError: the platform is unsupported, this is WSL, or a tool is missing.
     """
     problems = [] if packages_only else platform_problems(system, machine, wsl=wsl)
+    if system == "Linux" and not (is_glibc() if glibc is None else glibc):
+        problems.append("unsupported libc: only glibc Linux is supported (musl, e.g. Alpine, is not)")
     tools = {}
     required = REQUIRED_TOOLS | ({"pi": PI_REASON} if packages_only else {})
     for name, reason in required.items():
@@ -845,6 +866,29 @@ def verify_release(
     )
 
 
+def select_runtime(graph: DependencyGraph, stack: Stack, source_sha: str) -> dict[str, NpmGraph]:
+    """Bind an authenticated graph to the pinned promotion and select this host's core/agent graphs.
+
+    This is the exact step `--packages-only` runs after the graph attestation; `pi-verify-host`
+    calls it too, so a host with no graph fails acceptance, not only the real install.
+
+    Parameters:
+        graph (DependencyGraph): parsed dependency graph asset.
+        stack (Stack): the pinned promotion's stack.
+        source_sha (str): the pinned promotion's source commit.
+
+    Returns:
+        dict[str, NpmGraph]: `core` and `agent` graphs for this OS and CPU.
+
+    Raises:
+        RuntimeLockError: the graph names another source, differs from the stack, or has no graph here.
+    """
+    if graph.source_sha != source_sha:
+        raise RuntimeLockError("Dependency graph source SHA differs from the pinned promotion")
+    graph.runtime.bind(stack)
+    return selected_graphs(graph.runtime)
+
+
 def verify_runtime(
     snapshot: StackSnapshot, workdir: Path, core_checksums: dict[str, str], *, gh_bin: str | None = None
 ) -> tuple[DependencyGraph, dict[str, dict[str, Path]]]:
@@ -873,10 +917,7 @@ def verify_runtime(
             path, SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF, gh_bin=gh_bin
         )
         graph = DependencyGraph.model_validate_json(path.read_bytes())
-        if graph.source_sha != snapshot.source_sha:
-            raise RuntimeLockError("Dependency graph source SHA differs from the pinned promotion")
-        graph.runtime.bind(snapshot.stack)
-        graphs = selected_graphs(graph.runtime)
+        graphs = select_runtime(graph, snapshot.stack, snapshot.source_sha)
         for owned in snapshot.gates.owned_packages:
             name, version = owned.package.rsplit("@", 1)
             entry = graphs["agent"].lock["packages"].get(f"node_modules/{name}", {})

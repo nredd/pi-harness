@@ -161,7 +161,7 @@ def test_source_runtime_locks_match_the_selected_stack() -> None:
     stack = Stack.model_validate_json((ROOT / "release/stacks/personal.json").read_bytes())
     runtime = RuntimeLocks.model_validate_json((ROOT / runtime_lock.SOURCE_LOCK).read_bytes())
     runtime.bind(stack)
-    assert set(runtime.platforms) == {"darwin-arm64", "linux-x64"}
+    assert set(runtime.platforms) == {"darwin-arm64", "linux-x64", "linux-arm64"}
     for graphs in runtime.platforms.values():
         assert all(graph.manifest == root_manifest(stack, kind) for kind, graph in graphs.items())
 
@@ -497,15 +497,18 @@ def test_bundled_entry_inherits_its_authenticated_parent() -> None:
 @pytest.mark.parametrize(
     ("mutation", "message"),
     [
-        ("platform", "Runtime locks must cover exactly darwin-arm64 and linux-x64"),
+        (
+            "platform",
+            "Runtime locks must cover darwin-arm64, linux-arm64, linux-x64 (or the historical",
+        ),
         ("root", "Each runtime platform must contain exactly core and agent graphs"),
     ],
 )
-def test_runtime_locks_require_both_platforms_and_roots(mutation: str, message: str) -> None:
-    """A missing platform or installation root is refused at parse time."""
+def test_runtime_locks_refuse_an_unknown_platform_and_a_missing_root(mutation: str, message: str) -> None:
+    """An unknown platform or a missing installation root is refused at parse time."""
     document = source_locks()
     if mutation == "platform":
-        del document["platforms"]["linux-x64"]
+        document["platforms"]["darwin-x64"] = document["platforms"].pop("linux-x64")
     else:
         del document["platforms"]["linux-x64"]["agent"]
     with pytest.raises(ValueError, match=re.escape(message)):
@@ -770,8 +773,47 @@ def test_install_graph_requires_an_empty_root(tmp_path: Path) -> None:
         install_graph(graph, tmp_path / "root", tmp_path / "scratch", "/fixture/npm", {})
 
 
+def test_source_locks_are_distro_neutral() -> None:
+    """Audit: no committed package is os/cpu/libc conditional, so one graph serves every glibc distro.
+
+    A native optional dependency (e.g. an `-linux-arm64-gnu` binary) would need per-target
+    selection; adding one must be a deliberate change that updates this audit.
+    """
+    for graphs in source_locks()["platforms"].values():
+        for graph in graphs.values():
+            conditional = [
+                key
+                for key, entry in graph["lock"]["packages"].items()
+                if {"os", "cpu", "libc"} & entry.keys()
+            ]
+            assert conditional == []
+
+
+def test_historical_two_platform_locks_parse_but_are_not_complete() -> None:
+    """Published assets predate `linux-arm64`: readable by the installer, refused for new promotions."""
+    document = source_locks()
+    del document["platforms"]["linux-arm64"]
+    runtime = RuntimeLocks.model_validate(document)
+    with pytest.raises(RuntimeLockError, match="must cover exactly: darwin-arm64, linux-arm64, linux-x64"):
+        runtime.require_complete()
+    del document["platforms"]["darwin-arm64"]
+    with pytest.raises(ValueError, match="must cover darwin-arm64"):
+        RuntimeLocks.model_validate(document)
+    RuntimeLocks.model_validate(source_locks()).require_complete()
+
+
+def test_libc_specific_entries_are_refused() -> None:
+    """A libc-conditional package would bake distro-specific bytes into a graph."""
+    document = source_locks()
+    entry = document["platforms"]["linux-arm64"]["agent"]["lock"]["packages"]
+    key = next(name for name in entry if name)
+    entry[key]["libc"] = ["glibc"]
+    with pytest.raises(ValueError, match="libc-specific; graphs must be distro neutral"):
+        RuntimeLocks.model_validate(document)
+
+
 def test_selected_graphs_refuses_an_unsupported_platform(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Only darwin-arm64 and linux-x64 select a graph."""
+    """Only the supported OS/CPU pairs select a graph; Intel macOS and other CPUs are refused."""
     runtime = RuntimeLocks.model_validate(source_locks())
     monkeypatch.setattr(runtime_lock.platform, "system", lambda: "Linux")
     monkeypatch.setattr(runtime_lock.platform, "machine", lambda: "riscv64")
@@ -779,11 +821,19 @@ def test_selected_graphs_refuses_an_unsupported_platform(monkeypatch: pytest.Mon
         runtime_lock.selected_graphs(runtime)
     monkeypatch.setattr(runtime_lock.platform, "machine", lambda: "x86_64")
     assert runtime_lock.selected_graphs(runtime) is runtime.platforms["linux-x64"]
+    monkeypatch.setattr(runtime_lock.platform, "system", lambda: "Darwin")
+    with pytest.raises(RuntimeLockError, match="No authenticated runtime graph for this platform"):
+        runtime_lock.selected_graphs(runtime)
 
 
 @pytest.mark.parametrize(
     ("system", "machine", "key"),
-    [("Darwin", "arm64", "darwin-arm64"), ("Linux", "x86_64", "linux-x64")],
+    [
+        ("Darwin", "arm64", "darwin-arm64"),
+        ("Linux", "x86_64", "linux-x64"),
+        ("Linux", "aarch64", "linux-arm64"),
+        ("Linux", "arm64", "linux-arm64"),
+    ],
 )
 def test_selected_graphs_selects_each_supported_platform(
     monkeypatch: pytest.MonkeyPatch, system: str, machine: str, key: str
@@ -794,7 +844,7 @@ def test_selected_graphs_selects_each_supported_platform(
     assert runtime_lock.selected_graphs(runtime) is runtime.platforms[key]
 
 
-def test_generate_writes_bound_locks_for_both_platforms(
+def test_generate_writes_bound_locks_for_every_platform(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Generation resolves each root per target OS/CPU in private npm config and binds the stack."""
@@ -806,6 +856,8 @@ def test_generate_writes_bound_locks_for_both_platforms(
     assert [(root.relative_to(tmp_path).as_posix(), args[-2:]) for args, root, _ in calls] == [
         ("darwin-arm64/core", ["--os=darwin", "--cpu=arm64"]),
         ("darwin-arm64/agent", ["--os=darwin", "--cpu=arm64"]),
+        ("linux-arm64/core", ["--os=linux", "--cpu=arm64"]),
+        ("linux-arm64/agent", ["--os=linux", "--cpu=arm64"]),
         ("linux-x64/core", ["--os=linux", "--cpu=x64"]),
         ("linux-x64/agent", ["--os=linux", "--cpu=x64"]),
     ]
@@ -970,7 +1022,7 @@ def test_main_generates_reviewed_locks(tmp_path: Path, monkeypatch: pytest.Monke
     runtime_lock.main()
     RuntimeLocks.model_validate_json(output.read_bytes()).bind(selected_stack())
     assert output.read_text().endswith("}\n")
-    assert len(calls) == 4
+    assert len(calls) == 6
     assert all(not root.exists() for _, root, _ in calls)
 
 

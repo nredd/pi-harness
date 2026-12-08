@@ -1,0 +1,92 @@
+---
+# Native Linux acceptance of the source-selected runtime graphs (docs/install.md, #1710). Not a required
+# check. Each cell runs on the real CPU named by `machine` and proves two things with no promotion needed:
+#
+# - `runtime_lock --replay`: offline `npm ci` of both graphs from verified tarballs, an installed-byte audit
+#   and `pi --version` from the installed core, on that CPU and distro userland
+# - `runtime_probe`: the installer's own `select_runtime` step (the one `--packages-only` runs after
+#   attestation) finds a bound graph for this OS and CPU
+#
+# The three cells vary CPU, distro and glibc on purpose: the graphs are selected by OS and CPU only, so
+# no cell may need a distro-specific input. The published-snapshot install (`installer.yml`) cannot run
+# on linux-arm64 until a promotion contains the `linux-arm64` graph.
+name: Runtime graph
+
+'on':
+  pull_request:
+    paths:
+      - release/pi_release/runtime_lock.py
+      - release/pi_release/runtime_probe.py
+      - release/pi_release/install.py
+      - release/stacks/**
+      - release/pyproject.toml
+      - release/uv.lock
+      - .node-version
+      - .github/workflows/runtime-graph.yml
+  push:
+    branches: [main]
+    paths:
+      - release/pi_release/runtime_lock.py
+      - release/pi_release/runtime_probe.py
+      - release/pi_release/install.py
+      - release/stacks/**
+      - release/pyproject.toml
+      - release/uv.lock
+      - .node-version
+      - .github/workflows/runtime-graph.yml
+  workflow_dispatch:
+
+concurrency:
+  group: runtime-graph-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  graph:
+    name: graph (${{ matrix.machine }}, ${{ matrix.userland }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {machine: aarch64, runner: ubuntu-24.04-arm, userland: ubuntu-24.04, container: ''}
+          - {machine: aarch64, runner: ubuntu-24.04-arm, userland: debian-12, container: 'debian:12'}
+          - {machine: x86_64, runner: ubuntu-24.04, userland: ubuntu-22.04, container: 'ubuntu:22.04'}
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container || null }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -e {0}
+    steps:
+      - name: Install container prerequisites
+        if: matrix.container != ''
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates curl git libatomic1 xz-utils
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0
+        with:
+          version: "0.13.1"
+      - name: Identify the host and require the modeled CPU
+        env:
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          . /etc/os-release
+          echo "kernel machine: $(uname -m); userland: $PRETTY_NAME"
+          ldd --version | head -1
+          node --version
+          test "$(uname -m)" = "$MACHINE"
+      - name: Replay source-selected runtime locks natively
+        working-directory: release
+        run: uv run --locked python -m pi_release.runtime_lock --stack stacks/personal.json --replay stacks/runtime-locks.json
+      - name: Select this host's graph through the installer step
+        working-directory: release
+        run: uv run --locked python -m pi_release.runtime_probe --root .. --source-sha "$GITHUB_SHA"

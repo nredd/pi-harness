@@ -19,13 +19,13 @@ Host acceptance (#1632) is required before a stack is promoted or pinned. Run `p
 the clean candidate checkout on each primary host class, macOS arm64 and ARM64 WSL2, and paste its
 stdout (never Make output or stderr) on the promotion PR or issue:
 
-- One passing receipt per host class: `result: PASS` with `PASS:` for every stage, including `PASS: tool-smoke` and `PASS: doctor`. A `SKIP: doctor` receipt (no live install found) does not satisfy this
+- One passing receipt per host class: `result: PASS` with `PASS:` for every stage, including `PASS: runtime-graph`, `PASS: tool-smoke` and `PASS: doctor`. A `SKIP: doctor` receipt (no live install found) does not satisfy this
 - The WSL receipt must show `wsl: 2` and `machine: aarch64`; the macOS receipt `system: Darwin` and `machine: arm64`
 - A receipt is stale once the promoted inputs change: compare its `inputs:` line with `pi-verify-host --inputs-only --rev <promoted commit>` (SHA-256 over the git object ids of the `forks/pi` Gitlink, `packages/`, `release/`, `package.json` and `package-lock.json`). A differing digest means rerun
 - Network: only the `dev-bundle` stage reaches the public npm registry; later stages get a dead loopback registry and `PI_OFFLINE=1`. Reads of live state: only `doctor` runs `pi-doctor --dev-bundle` read-only against the real agent directory (`PI_CODING_AGENT_DIR` or `~/.pi/agent`), consuming only check names and statuses. Everything else runs in scratch under `~/.cache/pi-verify-host`, removed on exit
 - `tool-smoke` runs the built core CLI with the scripted faux provider and one `bash` call. No real model is involved, and context-file, skill, prompt-template, theme and extension discovery are off, so no live user context loads
 - The receipt is an owner attestation. It supplements, never replaces, attested verification, and nothing in CI or the publish gate checks it
-- Packages-only installs on Linux aarch64 and WSL are allowed since [nredd/pi-harness#1654](https://github.com/nredd/pi-harness/pull/1654) (merged), so ARM64 WSL2 can pass `installer-plan`. Its receipt still needs a real run on an ARM64 WSL2 host
+- Packages-only installs on Linux aarch64 and WSL are allowed since [nredd/pi-harness#1654](https://github.com/nredd/pi-harness/pull/1654) (merged). The `runtime-graph` stage (since [#1710](https://github.com/nredd/pi-harness/issues/1710)) runs the installer's own graph selection over the candidate's source locks wrapped as a promoted `dependency-graph.json`, so a host with no graph fails acceptance as `--packages-only` would; `installer-plan` alone never reads a graph. Every receipt must show `PASS: runtime-graph`, so an ARM64 WSL2 receipt proves the `linux-arm64` graph. A `promote` or `verify-only` dispatch of a SHA published before #1710 is refused (`require_complete`): its two-platform assets stay installable but cannot be re-verified for resume
 
 Before publishing, require [full frozen-candidate verification](../README.md#frozen-release-verification).
 PR HEAD checks need not be rerun solely because main advanced. Release verification does:
