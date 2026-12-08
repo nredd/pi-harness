@@ -4,7 +4,7 @@ Pi-independent, dependency-free ESM library for passive host resource dashboards
 `@nredd/pi-resource-sampler` is not a Pi extension. No tools, timers, hooks, output or policy are
 registered. Runs on Node >=22.14 and Bun.
 
-Current `0.2.1` provides native Darwin interval CPU/footprint and host used/swap metrics, plus
+Current `0.3.0` provides native Darwin interval CPU/footprint and host used/swap metrics, the macOS memory categories and pressure level, plus
 names-only Linux `/proc` enumeration. Consumers pin exact registry dependencies, never workspace links.
 Avoid `0.2.0` on Linux: its `opendir` listing can fail when a PID exits mid-iteration, losing the
 process list and next-sample CPU baseline. The current names-only enumeration skips that process

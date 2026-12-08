@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
+### Changed
+- Report the exporter-owned retry class in the final refusal line, `pi-stats-refusal: {"code":...,"retry":"never-until-changed"|"after-time"}` (`after-time` only for `watermark-ahead`), so a scheduler honours one field; `sync` and the scheduler honour the validated wire `retry` and fall back to the kit's per-code class only for a legacy code-only line, and an unknown `retry`, unknown code, malformed JSON, extra or duplicate member, or multiple trailers leaves the refusal unclassified and retryable ([#1494](https://github.com/nredd/pi-harness/issues/1494)).
+- Build generated test inputs before the typecheck and tests in `npm run check`, so publish checks no longer depend on a prior build ([#1617](https://github.com/nredd/pi-harness/issues/1617)).
+- Show macOS `cached` and the kernel `pressure` level on the `/mon` memory card from the sampler's one accounting, and label the remaining macOS figure `free pages` rather than `free` ([#1674](https://github.com/nredd/pi-harness/issues/1674)).
+- Pin published `@nredd/pi-resource-sampler@0.3.0` exactly (was `0.2.1`), so `/mon` gets the macOS memory budget, categories and pressure level from the sampler ([#1701](https://github.com/nredd/pi-harness/issues/1701)).
+
+
+### Fixed
+- Never show `total - freemem` as macOS used memory: a failed native read keeps the last A+W+C value labelled `Ns old` for up to 30s, then shows `--` ([#1673](https://github.com/nredd/pi-harness/issues/1673)).
+
 ## [0.13.0] - 2026-12-02
 
 

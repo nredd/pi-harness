@@ -32,7 +32,7 @@ These exercise real TERM-resistant descendant processes, leader exit with closed
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, and no sibling plugin is required. Its only runtime dependency in current source is the exact published `@nredd/pi-resource-sampler@0.2.1` library (no Pi imports), which npm installs from the registry for `/mon`. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, and no sibling plugin is required. Its only runtime dependency in current source is the exact published `@nredd/pi-resource-sampler@0.3.0` library (no Pi imports), which npm installs from the registry for `/mon`. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
 
 Persisted goal state follows the active session branch; restored goals remain paused.
 
@@ -417,7 +417,7 @@ it only warns; it never samples there.
 ### Source
 
 `src/mon/source.ts` is a thin mapping over the published `@nredd/pi-resource-sampler`, declared
-as the exact runtime dependency `0.2.1` (`0.1.0` leaked argv-style process titles as macOS names
+as the exact runtime dependency `0.3.0` (`0.1.0` leaked argv-style process titles as macOS names
 and could fake Bun host CPU). No collector lives in session-kit. Each open view creates
 one sampler (its own CPU baseline) and disposes it on close; disposal aborts and awaits any active
 sample, including its `ps` child on macOS. Mapping rules:
@@ -487,12 +487,12 @@ sample, including its `ps` child on macOS. Mapping rules:
   App + Wired + Compressed physical RAM. total-free is a Linux basis only: on macOS free pages sit near
   zero, so it would read ~95%+. A failed native read there never flips the basis. The source keeps the
   last good A+W+C value for up to 30s and labels it `used (A+W+C, Ns old)` (`A+W+C~` compact);
-  after that (on the monotonic or the wall clock, since a sleep pauses only the former), or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show swap used/allocated (missing swap stays `--/--`) and, on macOS, `cached` (Cached Files: file-backed + purgeable pages) and the kernel pressure level (`normal`, `warn`, `critical`, from `kern.memorystatus_vm_pressure_level`, as a suffix on the meter row), both read from the sampler's one accounting and shown only once a sampler release provides them; the exactly pinned `0.2.1` predates both, so until the pin bump macOS shows `free pages` instead (near zero by design, NOT available RAM) and no pressure. Neither is retained when stale. Plain `free` appears only on the Linux total-free basis.
+  after that (on the monotonic or the wall clock, since a sleep pauses only the former), or with no good reading yet, the metric is `--`. Swap is not retained: it stays `--`. Cards also show swap used/allocated (missing swap stays `--/--`) and, on macOS, `cached` (Cached Files: file-backed + purgeable pages) and the kernel pressure level (`normal`, `warn`, `critical`, from `kern.memorystatus_vm_pressure_level`, as a suffix on the meter row), both read from the sampler's one accounting and shown only when the sampler provides them; the exactly pinned `0.3.0` does, while an older sampler (e.g. `0.2.1`) predates both, and then macOS shows `free pages` instead (near zero by design, NOT available RAM) and no pressure. Neither is retained when stale. Plain `free` appears only on the Linux total-free basis.
   `?` explains each basis, RSS excluding compressed pages versus Activity Monitor's footprint,
   executable names (`pi` runs as `node`), and decaying `ps %cpu` versus interval CPU.
   Load averages are not percentages. Process CPU is interval CPU, where 100% is one logical CPU and
   multithreaded processes can exceed 100%.
-- The source registry dependency is `0.2.1`, which removes the known Linux `/proc` iterator PID-exit race (the historical WSL incident's errno remains unproven). On native-capable macOS it supplies used/swap memory,
+- The source registry dependency is `0.3.0` (`0.2.1` first removed the known Linux `/proc` iterator PID-exit race; the historical WSL incident's errno remains unproven). On native-capable macOS it supplies used/swap memory,
   footprint and interval process CPU; unsupported or inaccessible metrics remain `--`, never zero
   or an invented total-free fallback. Both consumer registry-resolution tests require those
   published bytes rather than a workspace link.

@@ -1,6 +1,6 @@
 {
   "name": "@nredd/pi-session-kit",
-  "version": "0.13.0",
+  "version": "0.14.0",
   "publishConfig": {
     "access": "public"
   },
@@ -25,7 +25,7 @@
     "pi-extension"
   ],
   "dependencies": {
-    "@nredd/pi-resource-sampler": "0.2.1"
+    "@nredd/pi-resource-sampler": "0.3.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",

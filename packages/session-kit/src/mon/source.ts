@@ -53,7 +53,7 @@ function finite(value: number): number | null {
 const PRESSURE_LEVELS = ["normal", "warn", "critical"] as const;
 
 /**
- * Read the sampler's macOS cached-files and pressure-level figures. The exactly pinned sampler may predate
+ * Read the sampler's macOS cached-files and pressure-level figures. An older sampler may predate
  * them, so they are validated at runtime rather than trusted from its types; absent or malformed is unknown.
  * @param snapshot Producer snapshot.
  * @returns Cached bytes and pressure level, each null when not provided or invalid.
