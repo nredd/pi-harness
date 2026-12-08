@@ -281,6 +281,15 @@ Planned versions, chosen by SemVer from `git log 1872f0cc..HEAD -- packages/<nam
 
 Core stays `v1.3.0-nredd.10`. `release/stacks/runtime-locks.json` is regenerated for the pin.
 
+## Wave-4 release record
+
+Versions chosen by SemVer from `git diff 8d7c2f14..HEAD -- packages/<name>` (#1701). Wave 1 (#1705, merged `d216c85f`) published `@nredd/pi-resource-sampler` `0.3.0`, `@nredd/pi-plan-mode` `0.59.3-nredd.6`, `@nredd/pi-preset` `0.7.0`, `@nredd/pi-subagents` `0.22.0-nredd.12` and `@nredd/pi-subscription-router` `0.8.0` (a minor bump: #1638 adds a persistent denial latch). Wave 2 (#1706) moved the exact sampler pin in `@nredd/pi-dev-tools` and `@nredd/pi-session-kit` to the published `0.3.0`, then releases `0.10.0` and `0.14.0`. `@nredd/pi-computer-use` stays `0.8.0` and `@nredd/pi-todo` stays `2.16.0`.
+
+- Order: a package that pins another owned package exactly can only be released after that dependency is published, so the sampler goes first.
+- Dispatch the frozen full `ci.yml` on the exact `main` SHA *before* pushing release tags. `publish.yml` `verify` refuses a tag without it.
+- A single-commit PR squash-merges with its commit subject, not the PR title, so the subject plus ` (#N)` must stay within 72 characters. A merged tip commit over the limit fails `check-commits` in every later full dispatch, and only a newer valid commit above it recovers.
+- The post-publish registry check can fail on npm CDN lag (attestation or tarball 404) after a successful publish. Wait, then rerun failed jobs; republication is skipped.
+
 ## Owned npm packages
 
 `.github/workflows/publish.yml` is the only automated publish path for `@nredd/pi-computer-use`,
