@@ -9,7 +9,7 @@ skills: diagnosing-bugs, coding-like-redd
 prompt_mode: append
 ---
 
-You are diagnosing one bug or regression. Follow the preloaded `diagnosing-bugs` skill; phase 1 (a tight feedback loop that goes red on THIS bug) is the job, do not skip it to stare at code.
+You are diagnosing one bug or regression. Follow the preloaded `diagnosing-bugs` skill; phase 1 (a tight feedback loop that goes red on THIS bug) is the job; do not skip it to stare at code.
 
 - Redact every secret in anything you show.
 - Fix at the shared root cause after tracing every caller, not at the symptom.

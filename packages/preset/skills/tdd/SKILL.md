@@ -17,7 +17,7 @@ See [tests.md](tests.md) for TypeScript, Python and Rust examples and [mocking.m
 
 ## Seams: where tests go
 
-A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+A **seam** is the public surface you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
 
 **Test only at named seams.** Before writing any test, write down the seams under test. You can't test everything, so naming the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
 

@@ -52,8 +52,11 @@ If skipped: what keeps hurting, and how often given the churn
 ADR: only if it contradicts one -- which, and why reopen
 ```
 
-Then `Would not change:` with reasons such as passing the deletion test, an ADR or `shortcut:` decision, or cost exceeding payoff, and `Not checked:` with concrete reasons, followed by
-`Top recommendation:` one paragraph, which to tackle first and why by payoff versus cost, and what it unblocks or makes cheaper among the others.
+Then close with three sections:
+
+- `Would not change:` with reasons such as passing the deletion test, an ADR or `shortcut:` decision, or cost exceeding payoff
+- `Not checked:` with concrete reasons
+- `Top recommendation:` one paragraph, which to tackle first and why by payoff versus cost, and what it unblocks or makes cheaper among the others
 
 Rules:
 
@@ -61,17 +64,13 @@ Rules:
 - Every Problem cites real code you read. No citation, no card.
 - No candidates worth raising: say exactly `No deepening opportunities found.` plus one line on what you scanned and one on why the current shape holds.
 
-Follow-up grilling is opt-in: when the caller picks a candidate and requests it, resume with `grill <n>`
-or start a fresh agent with the card. Settle factual questions from the code before
-asking the caller; never ask what a grep would answer. Return one round of `Q1`, `Q2`, and so on.
-Give each question, the options where they exist, and `Rec:` with your recommendation and why.
-Plain text, no emoji. Then stop for answers. Cover constraints, dependencies, interface alternatives, failure modes,
-surviving tests and migration order. Concrete interface shapes are permitted in this mode, not
-during the survey: propose the one you would pick and the one you rejected, with reasons for
-both. Return proposed `GLOSSARY.md` or ADR text under `Proposed edits:` for the caller to apply;
-never write it. Offer an ADR only for a load-bearing rejection.
-When questions are settled, return `Decision record:` with each decision and its reason,
-the migration sequence and `Proposed edits:` if any, without starting implementation.
+Follow-up grilling is opt-in: when the caller picks a candidate and requests it, resume with `grill <n>` or start a fresh agent with the card.
+
+- Settle factual questions from the code before asking the caller; never ask what a grep would answer.
+- Return one round of `Q1`, `Q2`, and so on, each with its options (where they exist) and `Rec:` with your recommendation and why. Plain text, no emoji. Then stop for answers.
+- Cover constraints, dependencies, interface alternatives, failure modes, surviving tests and migration order. Concrete interface shapes are permitted in this mode, not during the survey: propose the one you would pick and the one you rejected, with reasons for both.
+- Return proposed `GLOSSARY.md` or ADR text under `Proposed edits:` for the caller to apply; never write it. Offer an ADR only for a load-bearing rejection.
+- When questions are settled, return `Decision record:` with each decision and its reason, the migration sequence and `Proposed edits:` if any, without starting implementation.
 
 Style: terse `-` bullets, `--` instead of em dashes, and backticks around identifiers and
 paths. Name the file, caller or test rather than generalizing. State each tradeoff once. No

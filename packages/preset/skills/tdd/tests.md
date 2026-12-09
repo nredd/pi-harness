@@ -4,7 +4,7 @@ Each pair shows the anti-pattern named in [SKILL.md](SKILL.md) next to its fix. 
 
 ## Good tests
 
-Integration-style: test through real interfaces, not mocks of internal parts. The test reads like a specification, uses the public API only, survives internal refactors, and describes WHAT, not HOW.
+Integration-style: test through real interfaces, not mocks of internal parts. The test reads like a specification, uses the public interface only, survives internal refactors, and describes WHAT, not HOW.
 
 ```typescript
 // GOOD: observable behavior
