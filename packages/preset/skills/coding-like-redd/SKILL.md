@@ -1,6 +1,6 @@
 ---
 name: coding-like-redd
-description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/ruff/ty; cargo/clippy/nextest; Bun/biome/tsc/vitest), the 100% coverage gate, code style rules, error/logging/subprocess conventions, and required-project-file templates (including Makefiles). Load whenever writing, reviewing, editing, or scaffolding Python, Rust or TypeScript code, or asked about Redd's coding standards, in ANY project.
+description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/ruff/ty; cargo/clippy/nextest; Node/npm/Bun/biome/tsc/vitest), the 100% coverage gate, code style rules, error/logging/subprocess conventions, and required-project-file templates (including Makefiles). Load whenever writing, reviewing, editing, or scaffolding Python, Rust or TypeScript code, or asked about Redd's coding standards, in ANY project.
 ---
 
 ## Cross-language
@@ -13,7 +13,6 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 
 ### Tooling (Astral Ecosystem)
 - **Package Manager**: `uv` for all dependency management
-- **Virtual Environments**: Use them!
 - **Formatting & Linting**: `ruff` -- single tool for both
 - **Type Checking**: `ty`. Not mypy, not pyright
 - **Testing**: `pytest` with branch coverage held at 100% (see Coverage below)
@@ -147,12 +146,11 @@ all: lint type test  ## Run the full gate (what CI runs)
 - **Additional Tools**: cargo-deny, cargo-outdated
 
 ### Code Standards
-- Follow Rust idioms and conventions religiously
-- Leverage the type system fully
-- Modern patterns (async/await, Result/Option)
-- Zero-cost abstractions
-- Comprehensive documentation comments (`///` and `//!`)
-- Proper error handling, avoid unwrap/expect in production
+- No `unwrap()` or `expect()` in production code; propagate typed errors with `?` and `Result`/`Option`
+- Document every public item and module with `///` and `//!` (`cargo doc --no-deps` must build warning-free)
+- Prefer borrowed slices (`&str`, `&[T]`), iterators, and `async`/`await` over unnecessary allocations or blocking I/O
+- Encode invariants in types (newtypes, enums, typestates) instead of primitive strings or booleans
+- Never silence clippy with `#[allow(...)]` without a written reason; fix the source or change the workspace lint config
 
 ### Required Project Files
 1. **Cargo.toml** -- complete project configuration
