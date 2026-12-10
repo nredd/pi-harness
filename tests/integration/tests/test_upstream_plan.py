@@ -171,7 +171,18 @@ def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InventoryFixture
     ]
 
     def gh_only(cmd: list[str], **kwargs: Any) -> str:
-        """Accept only the gh attestation call and return its synthetic statement."""
+        """Accept only the gh attestation call and return its synthetic statement.
+
+        Parameters:
+            cmd (list[str]): verifier command arguments.
+            **kwargs (Any): subprocess options.
+
+        Returns:
+            str: synthetic verified attestation JSON.
+
+        Raises:
+            AssertionError: the command does not invoke the expected verifier.
+        """
         assert cmd[0] == str(gh)
         assert cmd[1:3] == ["attestation", "verify"]
         return json.dumps(response)
@@ -333,8 +344,11 @@ def test_resolves_archive_symlinks_and_streams(tmp_path: Path, monkeypatch: pyte
     assert result.archives[SIBLING] == sibling.resolve()
 
 
-def test_relative_coding_archive_rejected_before_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep the absolute coding archive contract even when a relative file exists."""
+@pytest.mark.parametrize("relative", ["coding_archive", "bundle", "gh"])
+def test_relative_path_rejected_before_pair(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, relative: str
+) -> None:
+    """Reject each relative verifier input before checking a missing pair."""
     data = fixture(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
     data.package.unlink()
@@ -348,9 +362,9 @@ def test_relative_coding_archive_rejected_before_gh(tmp_path: Path, monkeypatch:
         verify_core_inventory(
             data.package,
             data.lock_path,
-            coding_archive=Path(data.root.name),
-            bundle=data.bundle,
-            gh=data.gh,
+            coding_archive=Path(data.root.name) if relative == "coding_archive" else data.root,
+            bundle=Path(data.bundle.name) if relative == "bundle" else data.bundle,
+            gh=Path(data.gh.name) if relative == "gh" else data.gh,
             pin=data.pin,
             archives=data.archives,
         )

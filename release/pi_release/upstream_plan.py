@@ -65,8 +65,8 @@ def verify_core_inventory(
         OSError: a local input cannot be read.
         KeyError, TypeError: the reviewed JSON has an invalid shape.
     """
-    if not coding_archive.is_absolute():
-        raise ValueError("`coding_archive` must be an absolute path")
+    if not coding_archive.is_absolute() or not bundle.is_absolute() or not gh.is_absolute():
+        raise ValueError("`coding_archive`, `bundle`, and `gh` must be absolute paths")
     verify_install_pair(package, lock, pin)
     manifest = json.loads(package.read_text())
     native_lock = json.loads(lock.read_text())
