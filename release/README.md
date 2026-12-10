@@ -46,13 +46,16 @@ archives fail closed; local bytes and registry metadata are not sources of trust
 lock entries and dependency and override data, and applies `NpmGraph` structural checks. It does
 not validate dependency-edge closure, npm version or override semantics, or graph runnability;
 native semantic replay is a later gate. It does not resolve, install, assemble, or execute packages.
-The archive inputs are local; the trusted `gh` verifier may require network access for trust metadata.
+All archive paths are resolved to regular files and checked with bounded reads before `gh` runs;
+the coding-agent archive path must be absolute. The trusted `gh` verifier may require network
+access for trust metadata.
 Callers must protect the pair, pin, bundle, verifier and all archives from concurrent modification
 through verification and subsequent use. The real upstream lock lacks sibling integrity, so this
 check cannot establish a complete real inventory with the current reviewed inputs alone.
 
-Runtime archive validation rejects duplicate member identities after POSIX path normalization,
-including redundant separators and `.` components, before native npm consumes the archive.
+The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
+including redundant separators and `.` components. Shipping runtime validation retains its original
+raw-name duplicate check for compatibility with pinned fork archives.
 
 ## Stack settings contract
 

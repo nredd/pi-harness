@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from pi_release.runtime_lock import NpmGraph, RuntimeLockError, check_sri, validate_archive
+from pi_release.runtime_lock import NpmGraph, RuntimeLockError, stream_digest, validate_archive
 from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestation
 
 if TYPE_CHECKING:
@@ -66,7 +66,8 @@ def verify_core_inventory(
         KeyError, TypeError: the reviewed JSON has an invalid shape.
     """
     verify_install_pair(package, lock, pin)
-    verify_npm_attestation(coding_archive, bundle, gh, pin)
+    if not coding_archive.is_absolute():
+        raise ValueError("`coding_archive` must be an absolute path")
     manifest = json.loads(package.read_text())
     native_lock = json.loads(lock.read_text())
     projected = {
@@ -95,8 +96,17 @@ def verify_core_inventory(
     needed = {key for key, entry in entries.items() if key and entry.get("inBundle") is not True} - {ROOT_KEY}
     if set(archives) != needed:
         raise RuntimeLockError("Local archive inventory differs from pinned lock")
-    inventory = archives | {ROOT_KEY: coding_archive}
+    inventory = {}
+    for key, path in (archives | {ROOT_KEY: coding_archive}).items():
+        resolved = path.resolve(strict=True)
+        if not resolved.is_file():
+            raise FileNotFoundError(f"Expected regular archive: '{resolved}'")
+        inventory[key] = resolved
     for key, path in inventory.items():
-        check_sri(path.read_bytes(), entries[key]["integrity"])
-        validate_archive(path)
+        with path.open("rb") as source:
+            actual = "sha512-" + base64.b64encode(stream_digest(source)).decode("ascii")
+        if actual != entries[key]["integrity"]:
+            raise RuntimeLockError("Runtime tarball bytes do not match authenticated npm SRI")
+        validate_archive(path, strict_paths=True)
+    verify_npm_attestation(inventory[ROOT_KEY], bundle, gh, pin)
     return CoreInventory(graph=graph, archives=inventory)
