@@ -481,7 +481,7 @@ def validate_archive(archive: Path) -> None:
         RuntimeLockError: parsing, layout or extraction bounds fail.
     """
     total = 0
-    names: set[str] = set()
+    names: set[tuple[str, ...]] = set()
     top: str | None = None
     try:
         with tarfile.open(archive) as package:
@@ -489,9 +489,9 @@ def validate_archive(archive: Path) -> None:
                 parts = PurePosixPath(member.name).parts
                 if not parts or ".." in parts or member.name.startswith("/"):
                     raise RuntimeLockError("Runtime tarball has an unsafe member path")
-                if member.name in names or (top is not None and parts[0] != top):
+                if parts in names or (top is not None and parts[0] != top):
                     raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
-                names.add(member.name)
+                names.add(parts)
                 top = parts[0]
                 total += member.size
                 if len(names) > 100_000 or total > 512 * 1024**2:

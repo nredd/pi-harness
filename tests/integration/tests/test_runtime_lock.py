@@ -16,6 +16,7 @@ import runpy
 import shutil
 import sys
 import tarfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,15 @@ def tarball(path: Path, members: list[tuple[tarfile.TarInfo, bytes | None]]) -> 
                 info.size = len(data)
             archive.addfile(info, io.BytesIO(data) if data is not None else None)
     return path
+
+
+@pytest.mark.parametrize("alias", ["package/./file", "package//file"])
+def test_archive_rejects_normalized_duplicate_paths(monkeypatch: pytest.MonkeyPatch, alias: str) -> None:
+    """Reject equivalent member identities without writing or extracting an archive."""
+    members = [tarfile.TarInfo("package/file"), tarfile.TarInfo(alias)]
+    monkeypatch.setattr(runtime_lock.tarfile, "open", lambda *args: nullcontext(members))
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        runtime_lock.validate_archive(Path("unused"))
 
 
 def member(name: str, kind: bytes = tarfile.REGTYPE, linkname: str = "") -> tarfile.TarInfo:

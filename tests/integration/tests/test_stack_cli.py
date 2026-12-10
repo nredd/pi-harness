@@ -353,6 +353,41 @@ def test_repin_packages_handles_retired_filters_and_conflicts() -> None:
         repin_packages(["git:github.com/nredd/pi-plan-mode@v1.0.0"], pins)
 
 
+def test_upstream_shaped_snapshot_fails_closed_at_consumer_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """An upstream tag cannot be smuggled into the current fork-only snapshot contract."""
+    raw, pin = make_snapshot_bytes()
+    document = json.loads(raw)
+    canonical_stack = Stack.model_validate(document["stack"]).model_dump(mode="json")
+    document["stack"]["core"]["tag"] = "v1.9.0"
+    document["gates"]["core"]["tag"] = "v1.9.0"
+    canonical_stack["core"]["tag"] = "v1.9.0"
+    canonical = json.dumps(canonical_stack, sort_keys=True, separators=(",", ":")).encode()
+    document["stack_sha256"] = hashlib.sha256(canonical).hexdigest()
+    raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
+    pin = pin.model_copy(update={"snapshot_sha256": hashlib.sha256(raw).hexdigest()})
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    new_pin_path = tmp_path / "new-pin.json"
+    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
+    calls: list[str] = []
+    monkeypatch.setattr(stack_cli, "fetch_bytes", lambda _url: raw)
+    monkeypatch.setattr(stack_cli, "verify_public_attestation", lambda *_args: calls.append("verify"))
+
+    assert main(["sync", "--pin", str(pin_path)], env) == 1
+    capsys.readouterr()
+    assert main(["pin", "--pin", str(new_pin_path), SOURCE_SHA], env) == 1
+    capsys.readouterr()
+    assert not calls
+    assert not new_pin_path.exists()
+    assert not (tmp_path / "cache" / f"{pin.snapshot_sha256}.json").exists()
+    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    capsys.readouterr()
+    monkeypatch.setattr("sys.stdin", io.StringIO('["npm:@nredd/pi-subagents@0.1.0"]'))
+    assert main(["repin", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    assert capsys.readouterr().out == ""
+
+
 def test_main_cli_subcommands(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

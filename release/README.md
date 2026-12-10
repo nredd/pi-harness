@@ -38,6 +38,22 @@ automated gate. `gh` stderr is intentionally captured separately from stdout as 
 convention exception: stdout is machine-readable JSON and diagnostics must not contaminate it.
 Do not log the unsanitized diagnostics.
 
+`pi_release.upstream_plan.verify_core_inventory` is an experimental, nonshipping check of a
+reviewed install pair and local archive inventory. It authenticates the supplied coding-agent
+archive using the same verifier, binds its reviewed SHA-512 to the lock, and checks every other
+non-bundled archive against integrity already present in the reviewed lock. Missing integrity or
+archives fail closed; local bytes and registry metadata are not sources of trust. It preserves
+lock entries and dependency and override data, and applies `NpmGraph` structural checks. It does
+not validate dependency-edge closure, npm version or override semantics, or graph runnability;
+native semantic replay is a later gate. It does not resolve, install, assemble, or execute packages.
+The archive inputs are local; the trusted `gh` verifier may require network access for trust metadata.
+Callers must protect the pair, pin, bundle, verifier and all archives from concurrent modification
+through verification and subsequent use. The real upstream lock lacks sibling integrity, so this
+check cannot establish a complete real inventory with the current reviewed inputs alone.
+
+Runtime archive validation rejects duplicate member identities after POSIX path normalization,
+including redundant separators and `.` components, before native npm consumes the archive.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
