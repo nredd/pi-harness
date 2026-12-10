@@ -25,30 +25,38 @@ class ReviewedAsset(BaseModel):
     """Reviewed asset byte and API identity."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    id: int = Field(gt=0)
-    size: int = Field(ge=0)
-    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    id: int = Field(gt=0, description="Reviewed release asset ID.")
+    size: int = Field(ge=0, description="Reviewed asset byte length.")
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$", description="Reviewed asset SHA-256.")
 
 
 class ReviewedNpm(BaseModel):
     """Reviewed npm subject and producer identity."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    subject: str = Field(min_length=1)
-    sha512: str = Field(pattern=r"^[0-9a-f]{128}$")
-    signer_workflow: str = Field(min_length=1)
+    subject: str = Field(min_length=1, description="Expected signed npm subject.")
+    sha512: str = Field(pattern=r"^[0-9a-f]{128}$", description="Reviewed npm artifact SHA-512.")
+    signer_workflow: str = Field(min_length=1, description="Expected producer workflow.")
 
 
 class ReviewedPin(BaseModel):
     """Validated reviewed release inputs, not producer authentication."""
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
-    repository: str = Field(min_length=1)
-    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
-    tag: str = Field(min_length=1)
-    release_id: int = Field(gt=0)
-    npm: ReviewedNpm
-    assets: dict[str, ReviewedAsset] = Field(min_length=1)
+    repository: str = Field(min_length=1, description="Expected upstream repository.")
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$", description="Reviewed source commit.")
+    tag: str = Field(min_length=1, description="Reviewed release tag.")
+    release_id: int = Field(gt=0, description="Reviewed GitHub release ID.")
+    npm: ReviewedNpm = Field(description="Reviewed npm artifact and producer.")
+    assets: dict[str, ReviewedAsset] = Field(min_length=1, description="Reviewed release assets by name.")
+
+
+def _regular_file(path: Path) -> Path:
+    """Resolve a local input and require an existing regular file."""
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file():
+        raise FileNotFoundError(f"Expected regular file: '{resolved}'")
+    return resolved
 
 
 class SelectedAsset(TypedDict):
@@ -144,6 +152,9 @@ def verify_npm_attestation(artifact: Path, bundle: Path, gh: Path, pin: Reviewed
     """
     if not gh.is_absolute() or not artifact.is_absolute() or not bundle.is_absolute():
         raise ValueError("`gh`, `artifact`, and `bundle` must be absolute paths")
+    artifact = _regular_file(artifact)
+    bundle = _regular_file(bundle)
+    gh = _regular_file(gh)
     npm = pin.npm
     with artifact.open("rb") as source:
         if file_digest(source, "sha512").hexdigest() != npm.sha512:
@@ -211,6 +222,7 @@ def verify_bytes(path: Path, *, size: int, sha256: str) -> None:
         OSError: the artifact could not be opened or read.
         ValueError: the byte length or digest disagrees with the reviewed input.
     """
+    path = _regular_file(path)
     with path.open("rb") as artifact:
         actual_size = fstat(artifact.fileno()).st_size
         if actual_size != size:

@@ -34,7 +34,9 @@ install pair, bundle, `gh` executable, release metadata, and reviewed pin from c
 during verification and until subsequent use of checked inputs; the checks do not provide that
 isolation. The npm artifact, bundle, and trusted `gh` paths must be absolute. These checks do not
 fetch, install, or execute upstream inputs, and are not yet wired into release selection or an
-automated gate.
+automated gate. `gh` stderr is intentionally captured separately from stdout as a narrow subprocess
+convention exception: stdout is machine-readable JSON and diagnostics must not contaminate it.
+Do not log the unsanitized diagnostics.
 
 ## Stack settings contract
 

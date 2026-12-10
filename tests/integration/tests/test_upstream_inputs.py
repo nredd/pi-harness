@@ -70,8 +70,31 @@ def test_verify_bytes(tmp_path: Path, payload: bytes, error: str | None) -> None
 
 def test_verify_bytes_requires_asset(tmp_path: Path) -> None:
     """Refuse to treat unavailable evidence as a byte match."""
-    with pytest.raises(FileNotFoundError):
-        verify_bytes(tmp_path / "absent.tar.gz", size=3, sha256=ABC_SHA256)
+    for path in (tmp_path / "absent.tar.gz", tmp_path):
+        with pytest.raises(FileNotFoundError):
+            verify_bytes(path, size=3, sha256=ABC_SHA256)
+
+
+def test_resolves_regular_file_symlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pass resolved regular paths to gh and accept a resolved byte input."""
+    artifact, bundle, gh = (tmp_path / name for name in ("artifact", "bundle", "gh"))
+    artifact.write_bytes(b"abc")
+    bundle.touch()
+    gh.touch()
+    links = [tmp_path / f"link-{path.name}" for path in (artifact, bundle, gh)]
+    for link, path in zip(links, (artifact, bundle, gh), strict=True):
+        link.symlink_to(path)
+    verify_bytes(links[0], size=3, sha256=ABC_SHA256)
+
+    def run(cmd: list[str], **kwargs: Any) -> str:
+        assert cmd[0] == str(gh.resolve())
+        assert cmd[3] == str(artifact.resolve())
+        assert cmd[5] == str(bundle.resolve())
+        raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(subprocess, "check_output", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        verify_npm_attestation(links[0], links[1], links[2], reviewed_pin())
 
 
 def test_release_selection() -> None:
@@ -82,13 +105,14 @@ def test_release_selection() -> None:
     assert select_release_asset(release, pin, "a") == asset
     for bad in (
         release | {"id": 0},
+        release | {"id": 1.0},
         release | {"tag_name": "v2"},
         release | {"assets": None},
         release | {"assets": []},
         release | {"assets": [asset, asset]},
         *(
             release | {"assets": [asset | {key: value}]}
-            for key, value in (("id", 0), ("size", 0), ("digest", "sha256:bad"))
+            for key, value in (("id", 0), ("id", 2.0), ("size", 0), ("size", 3.0), ("digest", "sha256:bad"))
         ),
     ):
         with pytest.raises(ValueError, match=r"Release|release"):
@@ -144,6 +168,8 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(subprocess, "check_output", run)
     artifact, bundle, gh = tmp_path / "npm.tgz", tmp_path / "bundle.json", tmp_path / "gh"
     artifact.write_bytes(b"abc")
+    bundle.touch()
+    gh.touch()
     verify_npm_attestation(artifact, bundle, gh, pin)
     assert calls == [
         [
@@ -229,11 +255,32 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
     assert len(calls) == previous_calls
 
 
+@pytest.mark.parametrize("index", [0, 1, 2])
+@pytest.mark.parametrize("missing", [False, True])
+def test_npm_requires_regular_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, index: int, missing: bool
+) -> None:
+    """Reject each absent or non-regular input before invoking the verifier."""
+    paths = [tmp_path / "artifact", tmp_path / "bundle", tmp_path / "gh"]
+    for path in paths:
+        path.touch()
+    paths[index] = tmp_path / "missing" if missing else tmp_path
+
+    def unexpected(*args: Any, **kwargs: Any) -> str:
+        pytest.fail("verifier must not run for invalid inputs")
+
+    monkeypatch.setattr(subprocess, "check_output", unexpected)
+    with pytest.raises(FileNotFoundError):
+        verify_npm_attestation(paths[0], paths[1], paths[2], reviewed_pin())
+
+
 def test_npm_verifier_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Refuse wrong source and propagate unavailable verifier and artifact failures."""
     pin = reviewed_pin()
     artifact, bundle, gh = tmp_path / "npm.tgz", tmp_path / "bundle.json", tmp_path / "gh"
     artifact.write_bytes(b"abc")
+    bundle.touch()
+    gh.touch()
 
     def fail(cmd: list[str], **kwargs: Any) -> str:
         expected_ref = cmd[cmd.index("--source-ref") + 1]
