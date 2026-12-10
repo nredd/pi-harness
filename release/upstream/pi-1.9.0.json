@@ -1,0 +1,48 @@
+{
+  "repository": "earendil-works/pi",
+  "commit": "1a6ac0bd5f435e21e35f1f9314ac24765664820d",
+  "tag": "v1.9.0",
+  "release_id": 475803970,
+  "npm": {
+    "subject": "pkg:npm/%40earendil-works/pi-coding-agent@1.9.0",
+    "sha512": "92d1374739183e32a8c4900e53a72d8518c4f41b51984be1101f4b08f0b24018d97d081f95c04b08757a6dff9df8d8364719b9ae0f9b918b919260dc8011f8a0",
+    "signer_workflow": "earendil-works/pi/.github/workflows/build-binaries.yml"
+  },
+  "assets": {
+    "pi-1.9.0-source.tar.gz": {
+      "id": 857194991,
+      "size": 21514955,
+      "sha256": "bf8deda5d3c5cf51246f863190dcc5e934dbaa342adc57ba647dcef3aeb2d821"
+    },
+    "pi-coding-agent-install-package.json": {
+      "id": 857195190,
+      "size": 317,
+      "sha256": "5b9d029a1ea233fb23397a04d821a9c23e32a1e3b9419610580faeb63079f9e7"
+    },
+    "pi-coding-agent-install-package-lock.json": {
+      "id": 857195209,
+      "size": 52229,
+      "sha256": "2cd7bca961459b18742d022769fbe7ecba769d9095e2f534bd5b9a32d05356ce"
+    },
+    "pi-darwin-arm64.tar.gz": {
+      "id": 857194988,
+      "size": 48202359,
+      "sha256": "44f7e12c56ab2e444014dfc1ac5356be074f035d581da2b308514216aa2d38b9"
+    },
+    "pi-linux-arm64.tar.gz": {
+      "id": 857194985,
+      "size": 58913253,
+      "sha256": "e3608e828dacdfaf0e02f5fece102ce71a11659027f2c8c902818684de1e27ad"
+    },
+    "pi-linux-x64.tar.gz": {
+      "id": 857194989,
+      "size": 59044354,
+      "sha256": "fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842"
+    },
+    "SHA256SUMS": {
+      "id": 857195211,
+      "size": 822,
+      "sha256": "57bbea67b4dab03cfd720e3ff770c854aa10133d38d0a34c49e26a2d82437f14"
+    }
+  }
+}

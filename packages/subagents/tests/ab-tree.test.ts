@@ -137,8 +137,8 @@ describe("ab.mjs CLI", () => {
 			timeout: 110_000,
 		});
 		const row = out.split("\n").find((line) => line.includes("ab smoke > noop"));
-		expect(row).toBeDefined();
-		expect(row).not.toContain("n/a");
+		// A zero baseline has a numeric timing but no meaningful percentage delta.
+		expect(row).toMatch(/^\s*ab smoke > noop\s+\d+(?:\.\d+)?(?:ns|us|ms)\s+\d+(?:\.\d+)?(?:ns|us|ms)\s+/);
 		expect(out).not.toContain("ran on only one side");
 	}, 120_000);
 });
