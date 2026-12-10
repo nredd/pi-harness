@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import tarfile
+from dataclasses import dataclass
 from hashlib import sha256, sha512
 from pathlib import Path
 from types import SimpleNamespace
@@ -19,6 +20,21 @@ from pydantic import ValidationError
 
 ROOT = "node_modules/@earendil-works/pi-coding-agent"
 SIBLING = "node_modules/@earendil-works/pi-ai"
+
+
+@dataclass(frozen=True)
+class InventoryFixture:
+    """Synthetic reviewed inputs and their original lock documents."""
+
+    package: Path
+    lock_path: Path
+    root: Path
+    bundle: Path
+    gh: Path
+    pin: ReviewedPin
+    archives: dict[str, Path]
+    manifest: dict[str, Any]
+    lock: dict[str, Any]
 
 
 def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,9 +91,7 @@ def archive(path: Path) -> None:
         tar.addfile(info, io.BytesIO(contents))
 
 
-def fixture(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> tuple[Path, Path, Path, Path, Path, ReviewedPin, dict[str, Path], dict[str, Any], dict[str, Any]]:
+def fixture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> InventoryFixture:
     """Create reviewed local inputs and stub only the gh subprocess.
 
     Parameters:
@@ -85,7 +99,7 @@ def fixture(
         monkeypatch (pytest.MonkeyPatch): subprocess replacement owner.
 
     Returns:
-        tuple: pair, root archive, bundle, gh, pin, sibling paths, manifest and lock.
+        InventoryFixture: named paths, identities and pinned documents.
     """
     root, sibling, bundle, gh = (tmp_path / name for name in ("root.tgz", "sibling.tgz", "bundle", "gh"))
     archive(root)
@@ -163,7 +177,17 @@ def fixture(
         return json.dumps(response)
 
     monkeypatch.setattr("subprocess.check_output", gh_only)
-    return package_path, lock_path, root, bundle, gh, pin, {SIBLING: sibling}, manifest, lock
+    return InventoryFixture(
+        package=package_path,
+        lock_path=lock_path,
+        root=root,
+        bundle=bundle,
+        gh=gh,
+        pin=pin,
+        archives={SIBLING: sibling},
+        manifest=manifest,
+        lock=lock,
+    )
 
 
 def repin_lock(path: Path, pin: ReviewedPin, lock: dict[str, Any]) -> ReviewedPin:
@@ -189,17 +213,25 @@ def repin_lock(path: Path, pin: ReviewedPin, lock: dict[str, Any]) -> ReviewedPi
 
 def test_verified_inventory_preserves_pinned_graph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Preserve pinned edges and overrides while binding the attested archive."""
-    package, lock_path, root, bundle, gh, pin, archives, manifest, lock = fixture(tmp_path, monkeypatch)
+    data = fixture(tmp_path, monkeypatch)
     before = set(tmp_path.iterdir())
     result = verify_core_inventory(
-        package, lock_path, coding_archive=root, bundle=bundle, gh=gh, pin=pin, archives=archives
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=data.pin,
+        archives=data.archives,
     )
-    assert result.graph.manifest == {key: value for key, value in manifest.items() if key != "description"}
-    assert result.graph.lock["packages"][ROOT] == lock["packages"][ROOT] | {
-        "integrity": sri(root.read_bytes())
+    assert result.graph.manifest == {
+        key: value for key, value in data.manifest.items() if key != "description"
     }
-    assert result.graph.lock["packages"][SIBLING] == lock["packages"][SIBLING]
-    assert result.archives == archives | {ROOT: root}
+    assert result.graph.lock["packages"][ROOT] == data.lock["packages"][ROOT] | {
+        "integrity": sri(data.root.read_bytes())
+    }
+    assert result.graph.lock["packages"][SIBLING] == data.lock["packages"][SIBLING]
+    assert result.archives == data.archives | {ROOT: data.root}
     assert set(tmp_path.iterdir()) == before
 
 
@@ -210,15 +242,16 @@ def test_substituted_or_missing_input_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: str
 ) -> None:
     """Reject substituted inputs or an incomplete archive inventory."""
-    package, lock, root, bundle, gh, pin, archives, _, _ = fixture(tmp_path, monkeypatch)
+    data = fixture(tmp_path, monkeypatch)
+    root = data.root
     if target == "missing_archive":
-        archives.clear()
+        data.archives.clear()
     elif target == "root_directory":
         root = tmp_path
     else:
-        {"package": package, "lock": lock, "root": root, "sibling": archives[SIBLING]}[target].write_bytes(
-            b"substituted"
-        )
+        {"package": data.package, "lock": data.lock_path, "root": root, "sibling": data.archives[SIBLING]}[
+            target
+        ].write_bytes(b"substituted")
 
     def refuse_gh(*args: Any, **kwargs: Any) -> str:
         """Reject a verifier invocation for a bad local input."""
@@ -227,7 +260,13 @@ def test_substituted_or_missing_input_fails(
     monkeypatch.setattr("subprocess.check_output", refuse_gh)
     with pytest.raises((ValueError, ValidationError, FileNotFoundError)):
         verify_core_inventory(
-            package, lock, coding_archive=root, bundle=bundle, gh=gh, pin=pin, archives=archives
+            data.package,
+            data.lock_path,
+            coding_archive=root,
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=data.pin,
+            archives=data.archives,
         )
 
 
@@ -238,7 +277,8 @@ def test_untrusted_lock_or_archive_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str
 ) -> None:
     """Reject missing pinned integrity, incompatible origins and mismatched identities."""
-    package, lock_path, root, bundle, gh, pin, archives, _, lock = fixture(tmp_path, monkeypatch)
+    data = fixture(tmp_path, monkeypatch)
+    lock = data.lock
     if failure == "missing_sri":
         del lock["packages"][SIBLING]["integrity"]
     elif failure == "origin":
@@ -249,12 +289,12 @@ def test_untrusted_lock_or_archive_fails(
         lock["packages"][ROOT]["version"] = "2.0.0"
     elif failure == "false_bundle":
         lock["packages"][SIBLING]["inBundle"] = "false"
-        archives.clear()
+        data.archives.clear()
     elif failure == "directory":
-        archives[SIBLING] = tmp_path
+        data.archives[SIBLING] = tmp_path
     else:
-        archives[SIBLING].unlink()
-    pin = repin_lock(lock_path, pin, lock)
+        data.archives[SIBLING].unlink()
+    pin = repin_lock(data.lock_path, data.pin, lock)
 
     def refuse_gh(*args: Any, **kwargs: Any) -> str:
         """Reject a verifier invocation for invalid local inputs."""
@@ -263,28 +303,41 @@ def test_untrusted_lock_or_archive_fails(
     monkeypatch.setattr("subprocess.check_output", refuse_gh)
     with pytest.raises((ValueError, ValidationError, FileNotFoundError, RuntimeLockError)):
         verify_core_inventory(
-            package, lock_path, coding_archive=root, bundle=bundle, gh=gh, pin=pin, archives=archives
+            data.package,
+            data.lock_path,
+            coding_archive=data.root,
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=pin,
+            archives=data.archives,
         )
 
 
 def test_resolves_archive_symlinks_and_streams(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Resolve local archive paths and avoid unbounded archive reads."""
-    package, lock, root, bundle, gh, pin, archives, _, _ = fixture(tmp_path, monkeypatch)
-    sibling = archives[SIBLING]
+    data = fixture(tmp_path, monkeypatch)
+    sibling = data.archives[SIBLING]
     link = tmp_path / "sibling-link"
     link.symlink_to(sibling)
-    archives[SIBLING] = link
+    data.archives[SIBLING] = link
     monkeypatch.setattr(Path, "read_bytes", lambda self: pytest.fail("unbounded archive read"))
     result = verify_core_inventory(
-        package, lock, coding_archive=root, bundle=bundle, gh=gh, pin=pin, archives=archives
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=data.pin,
+        archives=data.archives,
     )
     assert result.archives[SIBLING] == sibling.resolve()
 
 
 def test_relative_coding_archive_rejected_before_gh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep the absolute coding archive contract even when a relative file exists."""
-    package, lock, root, bundle, gh, pin, archives, _, _ = fixture(tmp_path, monkeypatch)
+    data = fixture(tmp_path, monkeypatch)
     monkeypatch.chdir(tmp_path)
+    data.package.unlink()
 
     def refuse_gh(*args: Any, **kwargs: Any) -> str:
         """Reject a verifier invocation for a relative archive path."""
@@ -293,5 +346,11 @@ def test_relative_coding_archive_rejected_before_gh(tmp_path: Path, monkeypatch:
     monkeypatch.setattr("subprocess.check_output", refuse_gh)
     with pytest.raises(ValueError, match="absolute"):
         verify_core_inventory(
-            package, lock, coding_archive=Path(root.name), bundle=bundle, gh=gh, pin=pin, archives=archives
+            data.package,
+            data.lock_path,
+            coding_archive=Path(data.root.name),
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=data.pin,
+            archives=data.archives,
         )
