@@ -22,6 +22,22 @@ providers, probes, goldens and historical baselines stay under `tests/integratio
 
 See the [scripts gate](../README.md#development) for native-lint smoke test prerequisites.
 
+## Reviewed upstream inputs
+
+`upstream/pi-1.9.0.json` records reviewed upstream identities. Validate it with
+`ReviewedPin.model_validate_json` before passing it to the callable checks in
+`pi_release.upstream_inputs`. They select release assets by release and asset identity, compare the
+install pair's bytes with the reviewed pin, and authenticate the npm tarball with a trusted
+`gh attestation verify` executable before checking its verified statement. Byte equality alone
+is not producer verification. Callers must supply trusted local inputs and protect the artifacts,
+install pair, bundle, `gh` executable, release metadata, and reviewed pin from concurrent writes
+during verification and until subsequent use of checked inputs; the checks do not provide that
+isolation. The npm artifact, bundle, and trusted `gh` paths must be absolute. These checks do not
+fetch, install, or execute upstream inputs, and are not yet wired into release selection or an
+automated gate. `gh` stderr is intentionally captured separately from stdout as a narrow subprocess
+convention exception: stdout is machine-readable JSON and diagnostics must not contaminate it.
+Do not log the unsanitized diagnostics.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
