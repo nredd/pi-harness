@@ -4,23 +4,53 @@ from __future__ import annotations
 
 import json
 import subprocess
-from hashlib import sha512
-from typing import TYPE_CHECKING, Any
+from hashlib import sha256, sha512
+from pathlib import Path
+from typing import Any
 
 import pytest
 from pi_release.upstream_inputs import (
+    ReviewedPin,
     select_release_asset,
     verify_bytes,
     verify_install_pair,
     verify_npm_attestation,
 )
-
-if TYPE_CHECKING:
-    from pathlib import Path
-
+from pydantic import ValidationError
 
 # Published SHA-256 example for the message `abc`.
 ABC_SHA256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+
+
+def reviewed_pin(**overrides: Any) -> ReviewedPin:
+    """Build a validated synthetic reviewed pin."""
+    data = {
+        "repository": "owner/repo",
+        "tag": "v1",
+        "commit": "a" * 40,
+        "release_id": 1,
+        "npm": {
+            "signer_workflow": "owner/repo/.github/workflows/build.yml",
+            "subject": "pkg:npm/example@1",
+            "sha512": sha512(b"abc").hexdigest(),
+        },
+        "assets": {"a": {"id": 2, "size": 3, "sha256": ABC_SHA256}},
+    }
+    return ReviewedPin.model_validate(data | overrides)
+
+
+def test_reviewed_pin_validation() -> None:
+    """Load the reviewed file and reject malformed typed identities."""
+    path = Path(__file__).resolve().parents[3] / "release/upstream/pi-1.9.0.json"
+    assert ReviewedPin.model_validate_json(path.read_text()).tag == "v1.9.0"
+    for overrides in (
+        {"commit": "abc"},
+        {"release_id": True},
+        {"assets": {}},
+        {"npm": {"subject": "x", "sha512": "bad", "signer_workflow": "x"}},
+    ):
+        with pytest.raises(ValidationError):
+            reviewed_pin(**overrides)
 
 
 @pytest.mark.parametrize(
@@ -47,7 +77,7 @@ def test_verify_bytes_requires_asset(tmp_path: Path) -> None:
 def test_release_selection() -> None:
     """Require the exact release, unique name, ID, size and digest."""
     asset = {"name": "a", "id": 2, "size": 3, "digest": f"sha256:{ABC_SHA256}"}
-    pin = {"release_id": 1, "tag": "v1", "assets": {"a": {"id": 2, "size": 3, "sha256": ABC_SHA256}}}
+    pin = reviewed_pin()
     release = {"id": 1, "tag_name": "v1", "assets": [asset]}
     assert select_release_asset(release, pin, "a") == asset
     for bad in (
@@ -71,32 +101,30 @@ def test_install_pair(tmp_path: Path) -> None:
     """Both files must match their reviewed identity independently."""
     package, lock = tmp_path / "package", tmp_path / "lock"
     package.write_bytes(b"abc")
-    lock.write_bytes(b"abc")
-    spec = {"size": 3, "sha256": ABC_SHA256}
-    pin = {
-        "assets": {
-            "pi-coding-agent-install-package.json": spec,
-            "pi-coding-agent-install-package-lock.json": spec,
+    lock.write_bytes(b"def")
+    pin = reviewed_pin(
+        assets={
+            "pi-coding-agent-install-package.json": {"id": 1, "size": 3, "sha256": ABC_SHA256},
+            "pi-coding-agent-install-package-lock.json": {
+                "id": 2,
+                "size": 3,
+                "sha256": sha256(b"def").hexdigest(),
+            },
         }
-    }
+    )
     verify_install_pair(package, lock, pin)
-    lock.write_bytes(b"abd")
+    package.write_bytes(b"def")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        verify_install_pair(package, lock, pin)
+    package.write_bytes(b"abc")
+    lock.write_bytes(b"abc")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         verify_install_pair(package, lock, pin)
 
 
 def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Require gh success, fixed verification policy and matching verified subject."""
-    pin = {
-        "repository": "owner/repo",
-        "tag": "v1",
-        "commit": "abc",
-        "npm": {
-            "signer_workflow": "owner/repo/.github/workflows/build.yml",
-            "subject": "pkg:npm/example@1",
-            "sha512": sha512(b"abc").hexdigest(),
-        },
-    }
+    pin = reviewed_pin()
     statement = {
         "predicateType": "https://slsa.dev/provenance/v1",
         "subject": [{"name": "pkg:npm/example@1", "digest": {"sha512": sha512(b"abc").hexdigest()}}],
@@ -132,7 +160,7 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
             "--source-ref",
             "refs/tags/v1",
             "--source-digest",
-            "abc",
+            "a" * 40,
             "--deny-self-hosted-runners",
             "--digest-alg",
             "sha512",
@@ -147,6 +175,7 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         [{}],
         [{"verificationResult": {"statement": statement | {"predicateType": "bad"}}}],
         [{"verificationResult": {"statement": statement | {"subject": []}}}],
+        [{"verificationResult": {"statement": statement | {"subject": None}}}],
         [
             {
                 "verificationResult": {
@@ -159,8 +188,10 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         responses[0] = response
         with pytest.raises(ValueError, match=r"attestation|Attestation"):
             verify_npm_attestation(artifact, bundle, gh, pin)
-    with pytest.raises(ValueError, match="absolute"):
-        verify_npm_attestation(artifact, bundle, tmp_path.relative_to(tmp_path) / "gh", pin)
+    relative = tmp_path.relative_to(tmp_path) / "relative"
+    for args in ((artifact, bundle, relative), (relative, bundle, gh), (artifact, relative, gh)):
+        with pytest.raises(ValueError, match="absolute"):
+            verify_npm_attestation(*args, pin)
 
     responses[0] = [
         {
@@ -176,15 +207,42 @@ def test_npm_attestation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         }
     ]
     verify_npm_attestation(artifact, bundle, gh, pin)
+    responses[0] = [
+        {
+            "verificationResult": {
+                "statement": statement
+                | {
+                    "subject": [
+                        statement["subject"][0],
+                        {"name": "pkg:npm/example@1", "digest": {"sha512": sha512(b"other").hexdigest()}},
+                    ]
+                }
+            }
+        }
+    ]
+    with pytest.raises(ValueError, match="Attestation subject mismatch"):
+        verify_npm_attestation(artifact, bundle, gh, pin)
     artifact.write_bytes(b"other")
     previous_calls = len(calls)
     with pytest.raises(ValueError, match="SHA-512 mismatch"):
         verify_npm_attestation(artifact, bundle, gh, pin)
     assert len(calls) == previous_calls
+
+
+def test_npm_verifier_failures(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Refuse wrong source and propagate unavailable verifier and artifact failures."""
+    pin = reviewed_pin()
+    artifact, bundle, gh = tmp_path / "npm.tgz", tmp_path / "bundle.json", tmp_path / "gh"
     artifact.write_bytes(b"abc")
 
     def fail(cmd: list[str], **kwargs: Any) -> str:
-        raise subprocess.CalledProcessError(1, cmd)
+        expected_ref = cmd[cmd.index("--source-ref") + 1]
+        expected_digest = cmd[cmd.index("--source-digest") + 1]
+        assert (expected_ref, expected_digest) == ("refs/tags/v1", "a" * 40)
+        synthetic_source = ("refs/tags/v2", "b" * 40)
+        if synthetic_source != (expected_ref, expected_digest):
+            raise subprocess.CalledProcessError(1, cmd)
+        return "[]"
 
     monkeypatch.setattr(subprocess, "check_output", fail)
     with pytest.raises(subprocess.CalledProcessError):
