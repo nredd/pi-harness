@@ -51,15 +51,6 @@ function supervisedRun(args, root, deadline) {
 	});
 }
 
-// Signal zero observes existence only. Give init a bounded interval to reap the orphan.
-async function assertGone(pid) {
-	for (let attempt = 0; attempt < 40; attempt++) {
-		try { process.kill(pid, 0); } catch (error) { if (error.code === "ESRCH") return; throw error; }
-		await new Promise(resolve => setTimeout(resolve, 25));
-	}
-	assert.fail("Timeout left the fixture descendant alive");
-}
-
 const supervisorPath = fileURLToPath(new URL("./supervise.mjs", import.meta.url));
 const descendantScript = `
 const fs = require('node:fs');
@@ -77,7 +68,9 @@ spawn(process.execPath, ['-e', script, lease, ready], { stdio: 'ignore' });
 const wait = setInterval(() => {
 	if (!fs.existsSync(ready)) return;
 	clearInterval(wait);
-	if (overflow === 'disconnect') {
+	if (overflow === 'success' || overflow === 'failure') {
+		process.exit(overflow === 'success' ? 0 : 7);
+	} else if (overflow === 'disconnect' || overflow === 'external kill') {
 		setInterval(() => { if (fs.existsSync(ready + '-exit')) process.exit(0); }, 10);
 	} else {
 		process[overflow].write(Buffer.alloc(1024 * 1024 + 1));
@@ -107,7 +100,7 @@ function isRunning(pid) {
 	}
 }
 
-for (const trigger of ["disconnect", "stdout", "stderr"]) {
+for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "external kill"]) {
 	test(`supervisor stops a TERM-resistant descendant after ${trigger}`, { timeout: 7500 }, async () => {
 		const owned = makeOwnedTempDir("pi-smoke-group-test-");
 		const lease = join(owned.dir, "lease");
@@ -138,15 +131,21 @@ for (const trigger of ["disconnect", "stdout", "stderr"]) {
 			if (trigger === "disconnect") {
 				supervisor.disconnect();
 				writeFileSync(`${ready}-exit`, "");
+			} else if (trigger === "external kill") {
+				assert.ok(supervisor.kill("SIGKILL"));
+				writeFileSync(`${ready}-exit`, "");
 			}
 			const [status, signal] = await closed;
 			const pid = Number(readFileSync(ready, "utf8"));
 			assert.ok(Number.isSafeInteger(pid) && pid > 1);
 			await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
 			assert.equal(expired, false, "Supervisor exceeded independent deadline");
-			assert.equal(status, null);
-			assert.equal(signal, "SIGKILL");
-			if (trigger !== "disconnect") assert.equal(result?.error, "exit ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+			assert.equal(status, trigger === "external kill" ? null : 0);
+			assert.equal(signal, trigger === "external kill" ? "SIGKILL" : null);
+			if (trigger === "stdout" || trigger === "stderr") assert.equal(result?.error, "exit ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+			if (trigger === "success") assert.equal(result?.stdout, "");
+			if (trigger === "failure") assert.equal(result?.error, "exit 7");
+			if (trigger === "disconnect" || trigger === "external kill") assert.equal(result, undefined);
 		} finally {
 			clearTimeout(watchdog);
 			if (supervisor.connected) supervisor.disconnect();
@@ -178,7 +177,7 @@ if (JSON.stringify(Object.keys(process.env).filter(k => k !== '__CF_USER_TEXT_EN
 const root = path.dirname(process.env.HOME);
 for (const [key, dir] of Object.entries({HOME:'home',PI_CODING_AGENT_DIR:'agent',PI_SESSION_DIR:'sessions',TMPDIR:'tmp',XDG_CACHE_HOME:'cache',XDG_CONFIG_HOME:'config',XDG_DATA_HOME:'data'})) if (process.env[key] !== path.join(root, dir)) process.exit(92);
 if (process.cwd() !== path.join(root, 'work', process.argv[2] === '--version' ? '' : 'invocation') || process.env.PI_OFFLINE !== '1' || process.env.PATH !== '/usr/bin:/bin') process.exit(93);
-if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { require('node:child_process').spawn(process.execPath, ['-e', \`process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 45000);\`, path.join(__dirname, 'helper-pid')], {stdio:'ignore'}); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
+if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { require('node:child_process').spawn(process.execPath, ['-e', \`const fs = require('node:fs'); process.on('SIGTERM', () => {}); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0); }, 25); setTimeout(() => process.exit(0), 45000);\`, path.join(__dirname, 'helper-pid'), path.join(__dirname, 'hang')], {stdio:'ignore'}); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
 else {
 if (fs.existsSync(${JSON.stringify(join(root, "fail"))})) process.exit(7);
 if (fs.existsSync(${JSON.stringify(join(root, "no-marker"))})) process.exit(0);
@@ -231,7 +230,7 @@ default: throw Error('Unknown marker mode');
 		assert.match(hung.stderr, /ETIMEDOUT/);
 		const helper = Number(readFileSync(join(root, "helper-pid"), "utf8"));
 		assert.ok(Number.isSafeInteger(helper) && helper > 1);
-		await assertGone(helper);
+		await waitFor(() => !isRunning(helper), "Timeout left the fixture descendant alive");
 		assert.equal(readdirSync(root).some((name) => name.startsWith("pi-upstream-smoke-")), false);
 	} finally {
 		owned.remove();

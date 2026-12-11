@@ -78,11 +78,12 @@ node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi
 
 The runner verifies the reported version, loads the fixture, invokes its command offline and
 checks the `upstream-smoke\n` fixture marker. It deletes its scratch directory on normal exit and
-failure. Each invocation gets a dedicated POSIX process group. On a 30-second timeout, loss of
-the runner IPC connection, or more than 1 MiB on either output stream, the supervisor sends
-`SIGTERM` to that group. The supervisor stays alive to send `SIGKILL` 250 ms later, even if the
-executable has exited or the runner cannot receive a result. This does not contain helpers that
-start a new session or leave the group. The runner replaces the
+failure. Each invocation gets a dedicated POSIX process group. The group leader sends `SIGTERM`
+on command completion, a 30-second timeout, loss of runner IPC, or more than 1 MiB on either
+output stream. After a 250 ms grace period, the supervisor outside the group sends `SIGKILL`
+and only then reports the command result. The group leader falls back to killing its own group
+if it loses IPC or gets no signal within another second. This is not containment for helpers
+that start a new session or leave the group. The runner replaces the
 child environment and directs state to scratch from the first invocation, including the version
 check. This is not a security sandbox: the executable has the caller's filesystem and network
 permissions, so the external isolation above is required even for `--version`. The fake-only

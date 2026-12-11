@@ -49,7 +49,7 @@ try {
 		supervisor.once("error", reject);
 		supervisor.once("close", (status, signal) => {
 			if (status === 0 && typeof result?.stdout === "string") resolve(result.stdout.trim());
-			else reject(new Error(`Upstream invocation failed: ${result?.error ?? signal ?? status}`));
+			else reject(new Error(`Upstream invocation failed: ${signal ?? result?.error ?? status}`));
 		});
 		supervisor.send({ executable, args });
 	});
