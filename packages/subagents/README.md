@@ -430,7 +430,7 @@ An explicit `0` means unlimited but cannot override a finite cap. The project
 `defaultMaxTurns` is only a fallback when neither side specifies a cap.
 
 Turn 12 steers `Explore` to wrap up. The default five grace turns allow up to 17
-ordinary turns, followed, if needed, by one tool-free final-report turn (18 total).
+ordinary turns. An unfinished answer is reported as incomplete, without another prompt.
 `graceTurns` changes that allowance globally. Replacing the built-in definition also
 replaces these defaults. `Plan`, implementation agents and review roles are unchanged.
 
@@ -890,15 +890,15 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 1. At `max_turns` — steering message: *"Wrap up immediately — provide your final answer now."*
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
-4. Whenever a limit fired and the agent did not end on a finished answer (text, no pending tool call), one more tool-less turn asks for the full final report. The steer is only a request: an agent deep in a tool loop ignores it, and without that turn the result was whatever it narrated before the abort ("Now let me check the tests..."). That turn is tool-free even when another extension re-activates its tools from `before_agent_start` (e.g. pi-deferred-context-engine): the loadout is pinned empty for the turn, any call that still gets through is refused, and the turn is stopped if it calls a tool or runs past one turn
+4. Judge completion after the last permitted prompt, including a structured-output retry that reaches the limit. If the agent did not finish with an answer, mark the run incomplete; preserve any provider error as the primary diagnostic. No extra report prompt is sent: extensions can reactivate tools before a prompt, so a tool-free follow-up cannot be guaranteed.
 
-A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same bounded, tool-free final report applies on resume. A caller stop, including one arriving while an aborted batch drains, never launches that report.
+A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same incomplete-result rule applies on resume.
 
 | Status | Meaning | Icon |
 |--------|---------|------|
 | `completed` | Finished naturally | `✓` green |
-| `steered` | Hit limit, wrapped up (on its own, or via the forced final report) | `✓` yellow |
-| `aborted` | Grace period exceeded and the final report turn produced nothing | `✗` red |
+| `steered` | Hit limit and wrapped up on its own | `✓` yellow |
+| `aborted` | Hit the limit without a complete answer | `✗` red |
 | `stopped` | User-initiated abort | `■` dim |
 
 ## Concurrency

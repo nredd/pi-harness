@@ -1,6 +1,6 @@
 /**
  * #145: once a stale-ctx failure occurs the runtime is dead, so follow-up
- * prompts (structured-output retry, forced final report) must not be sent: each
+ * prompts (including the structured-output retry) must not be sent: each
  * would fail the same way and mask the real outcome.
  */
 import type { AgentSession } from "@earendil-works/pi-coding-agent";

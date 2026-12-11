@@ -3502,215 +3502,88 @@ describe("agent-runner turn limits", () => {
 		expect(session.steer).not.toHaveBeenCalled();
 	});
 
-	describe("final report after a cap", () => {
-		const TEASER = "Now let me check the remaining modules...";
-		const REPORT = "FINAL REPORT: modules a, b, c reviewed; see src/a.ts:10.";
-
-		/**
-		 * An agent deep in a tool loop: every turn narrates and calls a tool, and it
-		 * never heeds the wrap-up steer. The first prompt ends on the teaser (as an
-		 * abort mid-turn leaves it); a second, tool-less prompt can only answer.
-		 */
-		async function runRunaway(opts: {
-			maxTurns: number;
-			turns: number;
-			signal?: AbortSignal;
-			trailingToolResult?: boolean;
-		}) {
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-			const { session, listeners } = createSession("unused");
-			const toolsDuringPrompt: string[][] = [];
-			session.prompt.mockImplementation(async () => {
-				toolsDuringPrompt.push([...session.getActiveToolNames()]);
-				if (toolsDuringPrompt.length === 1) {
-					for (let i = 0; i < opts.turns; i++) {
-						session.messages.push({
-							role: "assistant",
-							stopReason: "toolUse",
-							content: [
-								{ type: "text", text: TEASER },
-								{ type: "toolCall", name: "read" },
-							],
-						});
-						for (const l of [...listeners]) l({ type: "turn_end" });
-					}
-					// A tool result after the teaser carries text of its own, which is not an answer.
-					if (opts.trailingToolResult)
-						session.messages.push({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
-					return;
-				}
-				// The report turn counts turns too; it must not trip the cap again.
-				for (const l of [...listeners]) l({ type: "turn_end" });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
-			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: opts.maxTurns, signal: opts.signal });
-			return { session, result, toolsDuringPrompt };
-		}
-
-		it("forces a tool-less report turn when the grace window ends in a hard abort", async () => {
-			setGraceTurns(2);
-			const { session, result, toolsDuringPrompt } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(session.prompt.mock.calls[1]![0]).toContain("final report");
-			expect(toolsDuringPrompt[1]).toEqual([]);
-			expect(result.responseText).toBe(REPORT);
-			expect(result.responseText).not.toBe(TEASER);
-			// Delivered, so a wrap-up rather than a failure.
-			expect(result.aborted).toBe(false);
-			expect(result.steered).toBe(true);
-		});
-
-		it("looks past a trailing tool result to judge whether the run ended with a report", async () => {
-			setGraceTurns(2);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7, trailingToolResult: true });
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("restores the tool set after the report turn", async () => {
-			setGraceTurns(2);
-			const { session } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-		});
-
-		it("forces the report when the steer was ignored but the grace window was not exhausted", async () => {
-			setGraceTurns(10);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).not.toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("does not re-abort or re-steer during the report turn", async () => {
-			setGraceTurns(1);
-			const { session } = await runRunaway({ maxTurns: 2, turns: 3 });
-			expect(session.steer).toHaveBeenCalledTimes(1);
-			expect(session.abort).toHaveBeenCalledTimes(1);
-		});
-
-		it("leaves a run alone that wrapped up on its own after the steer", async () => {
+	describe("incomplete result after a cap", () => {
+		it("classifies an incomplete capped structured retry", async () => {
 			setGraceTurns(5);
-			const { session, result } = await runWithTurns(5, { maxTurns: 5 });
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				session.messages.push({
+					role: "assistant",
+					stopReason: session.prompt.mock.calls.length === 1 ? "stop" : "length",
+					content: [{ type: "text", text: "Partial" }],
+				});
+				for (const listener of listeners) listener({ type: "turn_end" });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2, structuredOutput: STRUCTURED });
+			expect(session.prompt).toHaveBeenCalledTimes(2);
+			expect(result).toMatchObject({ aborted: true, structuredRetried: true });
+			expect(result.failure).toContain("without a complete report");
+		});
+
+		it.each(["spawn", "resume"] as const)("preserves a provider error after the soft cap on %s", async (mode) => {
+			setGraceTurns(5);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				for (const listener of listeners) listener({ type: "turn_end" });
+				session.messages.push({
+					role: "assistant",
+					stopReason: "error",
+					errorMessage: "Fixture provider disconnected",
+					content: [],
+				});
+				for (const listener of listeners) listener({ type: "turn_end" });
+			});
+			const result =
+				mode === "spawn"
+					? await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 })
+					: await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "go", {
+							type: "Explore",
+							maxTurns: 1,
+						});
 			expect(session.prompt).toHaveBeenCalledTimes(1);
-			expect(result.responseText).toBe("OK");
-			expect(result.steered).toBe(true);
+			expect(result).toMatchObject({ aborted: true, steered: true });
+			expect(result.failure).toBe("Fixture provider disconnected");
 		});
-
-		it("does not force a report on a user stop", async () => {
+		it("does not count a newly appended tool result as an assistant report on resume", async () => {
 			setGraceTurns(1);
-			const controller = new AbortController();
-			controller.abort();
-			const { session } = await runRunaway({ maxTurns: 2, turns: 4, signal: controller.signal });
-			expect(session.prompt).not.toHaveBeenCalled();
+			const { session, listeners } = createSession("unused");
+			session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "previous" }] });
+			session.prompt.mockImplementation(async () => {
+				session.messages.push({ role: "toolResult", toolName: "read", content: [] });
+				for (const listener of listeners) listener({ type: "turn_end" });
+			});
+			const result = await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "continue", {
+				type: "Explore",
+				maxTurns: 1,
+			});
+			expect(session.prompt).toHaveBeenCalledTimes(1);
+			expect(result.failure).toContain("without a complete report");
 		});
 
-		/** A run that hits the cap, then plays `reportTurn` as the forced report prompt. */
-		async function runWithReportTurn(reportTurn: (session: any, listeners: any[]) => void) {
+		it("does not prompt again when an extension could reactivate tools", async () => {
 			setGraceTurns(1);
 			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
 			const { session, listeners } = createSession("unused");
-			let calls = 0;
 			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) return reportTurn(session, listeners);
-				// Three turns: steer at 2, one grace-window abort at 3.
 				for (let i = 0; i < 3; i++) {
 					session.messages.push({
 						role: "assistant",
 						stopReason: "toolUse",
 						content: [
-							{ type: "text", text: TEASER },
+							{ type: "text", text: "Partial" },
 							{ type: "toolCall", name: "read" },
 						],
 					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
+					for (const listener of [...listeners]) listener({ type: "turn_end" });
 				}
 			});
 			createAgentSession.mockResolvedValue({ session });
 			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			return { session, result, calls: () => calls };
-		}
-
-		it("keeps the report turn tool-free when another extension re-activates tools inside prompt()", async () => {
-			// pi-deferred-context-engine re-pins its spine from before_agent_start,
-			// which fires inside prompt() after our clear and before the snapshot.
-			let offered: string[] = [];
-			let verdict: any;
-			const { session, result } = await runWithReportTurn(async (session, listeners) => {
-				session.setActiveToolsByName(["search_tools", "read", "bash"]);
-				offered = [...session.getActiveToolNames()];
-				verdict = await session.agent.beforeToolCall?.({ toolCall: { name: "search_tools" } });
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
-			});
-			expect(offered).toEqual([]);
-			// A call that slips through anyway is refused and ends the loop.
-			expect(verdict).toMatchObject({ block: true, terminate: true });
-			expect(result.responseText).toBe(REPORT);
-			expect(result.aborted).toBe(false);
-			// Both shadows are undone: the loadout and the scope hook come back.
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-			session.setActiveToolsByName(["read"]);
-			expect(session.getActiveToolNames()).toEqual(["read"]);
-			expect(session.agent.beforeToolCall).toBeUndefined();
-		});
-
-		it("hard-stops a report turn that still calls a tool", async () => {
-			// The cap is off during the report turn, so without its own stop a model
-			// offered tools anyway (the 66-call loop) would never end.
-			const { session, result } = await runWithReportTurn((session, listeners) => {
-				session.messages.push({
-					role: "assistant",
-					stopReason: "toolUse",
-					content: [
-						{ type: "text", text: TEASER },
-						{ type: "toolCall", name: "bash" },
-					],
-				});
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [{ role: "toolResult" }] });
-			});
-			// Once for the grace window, once for the report turn.
-			expect(session.abort).toHaveBeenCalledTimes(2);
+			expect(session.prompt).toHaveBeenCalledTimes(1);
 			expect(result.aborted).toBe(true);
-		});
-
-		it("hard-stops a report turn that runs past one turn", async () => {
-			let abortsAfterFirst = -1;
-			const { session } = await runWithReportTurn((session, listeners) => {
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				abortsAfterFirst = session.abort.mock.calls.length;
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-			});
-			// A clean first report turn is left alone; the second is stopped.
-			expect(abortsAfterFirst).toBe(1);
-			expect(session.abort).toHaveBeenCalledTimes(2);
-		});
-
-		it("keeps the hard abort when the report turn itself fails", async () => {
-			setGraceTurns(1);
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-			const { session, listeners } = createSession("unused");
-			let calls = 0;
-			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) throw new Error("provider down");
-				for (let i = 0; i < 4; i++) {
-					session.messages.push({
-						role: "assistant",
-						stopReason: "toolUse",
-						content: [
-							{ type: "text", text: TEASER },
-							{ type: "toolCall", name: "read" },
-						],
-					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
-				}
-			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			expect(result.aborted).toBe(true);
-			expect(result.responseText).toBe(TEASER);
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
+			expect(result.failure).toContain("without a complete report");
 		});
 	});
 
