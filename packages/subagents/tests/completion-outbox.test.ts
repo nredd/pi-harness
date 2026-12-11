@@ -37,6 +37,22 @@ it("does not keep a process alive indefinitely while a parent remains busy", () 
 	expect(result.status, result.stderr).toBe(0);
 });
 
+it("keeps the process alive to deliver after the run ends following a busy recheck", () => {
+	const modulePath = new URL("../src/completion-outbox.ts", import.meta.url).href;
+	const source = `import { CompletionOutbox } from ${JSON.stringify(modulePath)};
+		let running = true;
+		const box = new CompletionOutbox(() => console.log("sent"), () => running);
+		box.add({ ids: ["a"], build: () => ({ content: "x", details: { id: "a" } }) });
+		setTimeout(() => { running = false; box.onAgentEnd(); }, 250);`;
+	const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+		cwd: fileURLToPath(new URL("..", import.meta.url)),
+		encoding: "utf8",
+		timeout: 3000,
+	});
+	expect(result.error).toBeUndefined();
+	expect(result.stdout.trim()).toBe("sent");
+});
+
 describe("CompletionOutbox", () => {
 	let running: boolean;
 	let send: ReturnType<typeof vi.fn<ConstructorParameters<typeof CompletionOutbox>[0]>>;

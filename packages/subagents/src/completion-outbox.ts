@@ -16,6 +16,10 @@
  *   queues on Esc — and sent once the run has ended, starting a turn. Claude
  *   Code keeps an agent's completion queued through Esc the same way and runs
  *   it as soon as the interrupted turn stops.
+ * - One outbox-local timer runs from the first unread completion. While the
+ *   parent stays busy it rechecks every hold, unreferenced so it cannot keep an
+ *   idle process alive; the run's end replaces it with a referenced hold. A
+ *   context that throws on the run-state read is stale: the outbox holds.
  */
 
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
@@ -52,6 +56,8 @@ export type ResultAllotment = (chars: Readonly<Record<string, number>>) => Recor
 export class CompletionOutbox {
 	private items: OutboxItem[] = [];
 	private timer: TimerHandle | undefined;
+	/** The armed timer is an unreferenced busy recheck, not a delivery hold. */
+	private recheck = false;
 	/** Set by {@link hold}: completions still queue, but nothing is sent. */
 	private held = false;
 
@@ -106,7 +112,10 @@ export class CompletionOutbox {
 	 * Called at `agent_end` and again at `agent_settled`: one can land while the ending run is still open.
 	 */
 	onAgentEnd(): void {
-		if (this.items.length > 0) this.arm();
+		if (this.items.length === 0) return;
+		// The run is over: delivery must now keep the process alive, unlike a busy recheck.
+		if (this.recheck) this.stopTimer();
+		this.arm();
 	}
 
 	/**
@@ -121,6 +130,7 @@ export class CompletionOutbox {
 	private stopTimer(): void {
 		this.timer?.cancel();
 		this.timer = undefined;
+		this.recheck = false;
 	}
 
 	dispose(): void {
@@ -133,6 +143,7 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
+			this.recheck = false;
 			this.flush({ atTurnEnd: false });
 		}, NOTIFICATION_HOLD_MS);
 	}
@@ -164,6 +175,7 @@ export class CompletionOutbox {
 			// Prompt preparation can clear the run signal without a lifecycle event.
 			this.arm();
 			this.timer?.unref?.();
+			this.recheck = true;
 			return;
 		}
 		const message = this.takePending()!;
