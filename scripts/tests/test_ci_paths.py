@@ -1724,6 +1724,11 @@ def test_dispatch_never_receives_the_partial_flag(monkeypatch: pytest.MonkeyPatc
         "execFileSync('y')",
         "// /private/var alias",
         "fs.symlinkSync(a, b)",
+        'import { exec } from "node:child_process"; exec("ps -o etimes= -p 1");',
+        "const h = process.env.HOME;",
+        "os.homedir()",
+        "fs.watch(dir, cb)",
+        "cp.fork(file)",
     ],
 )
 def test_partial_darwin_reads_file_text_not_only_names(repo: Path, text: str) -> None:
@@ -1751,3 +1756,21 @@ def test_partial_darwin_content_check_fails_closed_on_unreadable_revisions(repo:
         ci_paths.reads_platform_behavior(repo, "0" * 40, head, "packages/todo/src/a.ts")
     assert not ci_paths.reads_platform_behavior(repo, head, head, "packages/todo/src/never-existed.ts")
     assert classify_change(repo, {"docs/macos-notes.md": "darwin realpath spawn\n"}).partial_darwin_ok
+
+
+def test_partial_darwin_only_trusts_typescript_text_and_fails_closed_on_binary(repo: Path) -> None:
+    """Non-TypeScript files and non-text blobs under `src/` or `tests/` plan the full run.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    for name in ("sizes.sh", "helper.mjs", "fixture.json", "logo.png"):
+        assert not ci_paths.is_partial_darwin_safe(f"packages/dev-tools/tests/fixtures/{name}")
+    # A binary blob under a TypeScript name cannot be scanned, so it is never safe.
+    target = repo / "packages/todo/src/blob.ts"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\x89PNG\xff\xfe\x00")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "add", ".")
+    commit(repo, "binary")
+    assert not ci_paths.classify(repo, base, "HEAD").partial_darwin_ok

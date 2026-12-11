@@ -74,8 +74,8 @@ STACK_INPUT_PREFIXES = (
 # such as macOS `/var` -> `/private/var`, process or scheduler boundaries) however it is named, so it never
 # takes the partial path. The reviewed subset cannot be assumed to cover it.
 PARTIAL_PLATFORM_CONTENT = re.compile(
-    r"realpath|process\.platform|os\.platform|tmpdir|spawn|exec(?:File|Sync)|launchctl|launchd|darwin|macos"
-    r"|libproc|symlink|/private/",
+    r"realpath|process\.platform|os\.platform|tmpdir|homedir|\bHOME\b|node:os|child_process|spawn|\bfork\("
+    r"|\bexec\w*\(|\bwatch\w*\(|launchctl|launchd|darwin|macos|libproc|symlink|/private/",
     re.IGNORECASE,
 )
 EVENT_PULL_REQUEST = "pull_request"
@@ -109,7 +109,7 @@ PARTIAL_SAFE_WORKSPACES = frozenset(
 PARTIAL_SAFE_PATH = re.compile(
     r"packages/(?:"
     + "|".join(sorted(re.escape(w.split("/")[1]) for w in PARTIAL_SAFE_WORKSPACES))
-    + r")/(?:src|tests)/.+"
+    + r")/(?:src|tests)/.+\.(?:ts|mts|cts|tsx)"
 )
 PARTIAL_PLATFORM_PATH = re.compile(
     r"darwin|macos|mac-|launchd|launch|native|ffi|libproc|platform|sampler|resource|schedul|wake|alias|"
@@ -458,8 +458,14 @@ def reads_platform_behavior(repo: Path, base: str, head: str, path: str) -> bool
         ClassificationError: Git cannot read a revision.
     """
     for revision in (base, head):
-        present = run_git(repo, "ls-tree", "--name-only", revision, "--", path).strip()
-        if present and PARTIAL_PLATFORM_CONTENT.search(run_git(repo, "show", f"{revision}:{path}")):
+        if not run_git(repo, "ls-tree", "--name-only", revision, "--", path).strip():
+            continue
+        try:
+            text = run_git(repo, "show", f"{revision}:{path}")
+        except UnicodeDecodeError:
+            # Not text: nothing can vouch for it, so it never takes the partial path.
+            return True
+        if PARTIAL_PLATFORM_CONTENT.search(text):
             return True
     return False
 

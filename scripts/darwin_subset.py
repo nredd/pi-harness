@@ -41,6 +41,7 @@ VERSION_TIMEOUT_SECONDS = 30
 # Node before 26 has no native Darwin process reads, so the sampler cases would test a fallback instead.
 MIN_NODE_MAJOR = 26
 VERSION_PATTERN = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
+ENGINE_LABEL = re.compile(r"\b(node|bun) v?\d")
 
 
 @dataclass(frozen=True)
@@ -370,7 +371,7 @@ def labelled_other_engine(name: str, engine: str) -> bool:
     Returns:
         bool: True for `node v26...` under a Bun receipt or `bun 1.4...` under a Node one.
     """
-    label = re.search(r"\b(node|bun) v?\d", name)
+    label = ENGINE_LABEL.search(name)
     return label is not None and label[1] != engine
 
 
