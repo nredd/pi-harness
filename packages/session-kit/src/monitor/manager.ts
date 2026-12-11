@@ -180,7 +180,7 @@ export class MonitorManager {
 		try {
 			mkdirSync(this.sessionDir, { recursive: true, mode: 0o700 });
 		} catch (error) {
-			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`);
+			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`, { cause: error });
 		}
 		const ring = new RingBuffer();
 		let monitor: Monitor | undefined;
@@ -225,7 +225,7 @@ export class MonitorManager {
 			});
 		} catch (error) {
 			if (pending.proc) await this.abandon(id, pending.proc);
-			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${(error as Error).message}`);
+			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${(error as Error).message}`, { cause: error });
 		}
 		if (pending.proc !== proc) {
 			// A spawner that never reported ownership left no recovery record: fail closed.
@@ -241,6 +241,7 @@ export class MonitorManager {
 			await this.abandon(id, proc);
 			throw new MonitorError(
 				`started pid ${proc.pid} but cannot record monitor pidfile, so killed it: ${recordError.message}`,
+				{ cause: recordError },
 			);
 		}
 
@@ -249,7 +250,7 @@ export class MonitorManager {
 			matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
 		} catch (error) {
 			await this.abandon(id, proc);
-			throw new MonitorError(`cannot start match worker: ${(error as Error).message}`);
+			throw new MonitorError(`cannot start match worker: ${(error as Error).message}`, { cause: error });
 		}
 		const coalescer = new Coalescer<TaggedLine>(
 			this.opts.coalesceMs,

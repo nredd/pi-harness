@@ -33,7 +33,8 @@ export interface SpawnOptions {
 	cwd: string;
 	/**
 	 * Called synchronously with the started process, after the runtime confirmed exec and before
-	 * control returns to the event loop. Must not throw; a throw kills the group and rejects.
+	 * control returns to the event loop. Must not throw; a throw kills the group and rejects. A custom
+	 * spawner for `MonitorManager` must call it with the process it returns, or the start is refused.
 	 */
 	onSpawn?: (proc: MonitorProcess) => void;
 	/** Resolves when complete lines have been ingested, including matching. Real pipes need not await it. */

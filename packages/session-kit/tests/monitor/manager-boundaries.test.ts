@@ -161,9 +161,11 @@ describe("monitor manager spawn failure outcomes", () => {
 	it("reports a started child whose pidfile write fails as killed, not denied, and permits retry", async () => {
 		const mgr = manager();
 		pidfileFault.fail = true;
-		await expect(mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir)).rejects.toThrow(
+		const failed = mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir);
+		await expect(failed).rejects.toThrow(
 			"started pid 900000 but cannot record monitor pidfile, so killed it: disk full",
 		);
+		await expect(failed).rejects.toMatchObject({ cause: { message: "disk full" } });
 		expect(processes.last.kills).toBe(1);
 		expect(processes.last.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
