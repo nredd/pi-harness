@@ -889,6 +889,23 @@ def select_runtime(graph: DependencyGraph, stack: Stack, source_sha: str) -> dic
     return selected_graphs(graph.runtime)
 
 
+def verify_owned_graph(snapshot: StackSnapshot, agent: NpmGraph) -> None:
+    """Require the agent lock to match snapshot-owned package versions and SRI.
+
+    Parameters:
+        snapshot (StackSnapshot): independently authenticated release selection.
+        agent (NpmGraph): selected agent lock.
+
+    Raises:
+        RuntimeLockError: an owned package is missing or disagrees with provenance.
+    """
+    for owned in snapshot.gates.owned_packages:
+        name, version = owned.package.rsplit("@", 1)
+        entry = agent.lock["packages"].get(f"node_modules/{name}", {})
+        if entry.get("version") != version or entry.get("integrity") != owned.integrity:
+            raise RuntimeLockError(f"Runtime lock differs from owned provenance for '{name}'")
+
+
 def verify_runtime(
     snapshot: StackSnapshot, workdir: Path, core_checksums: dict[str, str], *, gh_bin: str | None = None
 ) -> tuple[DependencyGraph, dict[str, dict[str, Path]]]:
@@ -918,11 +935,7 @@ def verify_runtime(
         )
         graph = DependencyGraph.model_validate_json(path.read_bytes())
         graphs = select_runtime(graph, snapshot.stack, snapshot.source_sha)
-        for owned in snapshot.gates.owned_packages:
-            name, version = owned.package.rsplit("@", 1)
-            entry = graphs["agent"].lock["packages"].get(f"node_modules/{name}", {})
-            if entry.get("version") != version or entry.get("integrity") != owned.integrity:
-                raise RuntimeLockError(f"Runtime lock differs from owned provenance for '{name}'")
+        verify_owned_graph(snapshot, graphs["agent"])
         archives = {
             kind: acquire(item, workdir / "runtime" / kind, core_checksums) for kind, item in graphs.items()
         }

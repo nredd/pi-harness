@@ -70,8 +70,9 @@ not a CLI option or a guarantee of recovery after power loss.
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
 both selected graphs offline into private core and agent trees for the existing journaled switch;
 it rejects noncanonical fork release URLs in both graphs first, then rejects nonregular archives
-in either inventory before hashing or replay. Snapshot-pinned assets must match their SHA-256;
-canonical unpinned archives still require graph SRI. Staging reuses
+in either inventory before hashing or replay. Replay uses the same absolute paths as verification.
+Snapshot-pinned assets must match their SHA-256, and the agent lock must match the snapshot's
+owned-package versions and SRI before either graph is replayed. Staging reuses
 installed-byte audits. The caller must
 independently authenticate the snapshot and graph, retain all selected archives, protect the inputs
 and staging paths, and hold the installer lock and anchors. These internal nonshipping interfaces

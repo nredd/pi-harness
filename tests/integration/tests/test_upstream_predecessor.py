@@ -21,6 +21,8 @@ def fixture() -> tuple[StackPin, bytes, bytes]:
     """Build an internally consistent snapshot and full source graph."""
     stack = Stack.model_validate_json((ROOT / "release/stacks/personal.json").read_bytes())
     runtime = RuntimeLocks.model_validate_json((ROOT / "release/stacks/runtime-locks.json").read_bytes())
+    name = "@nredd/pi-preset"
+    preset = next(iter(runtime.platforms.values()))["agent"].lock["packages"][f"node_modules/{name}"]
     snapshot = StackSnapshot(
         schema_version=1,
         source_sha="a" * 40,
@@ -29,7 +31,7 @@ def fixture() -> tuple[StackPin, bytes, bytes]:
         gates=GateEvidence(
             required_checks=["fixture"],
             stack_run_ids=[1],
-            owned_packages=[{"package": "@nredd/pi-preset@1.0.0", "integrity": "sha512-" + "A" * 86 + "=="}],
+            owned_packages=[{"package": f"{name}@{preset['version']}", "integrity": preset["integrity"]}],
             core=CoreEvidence(tag=stack.core.tag, integrity=stack.core.integrity),
         ),
     )
@@ -87,7 +89,7 @@ def test_stage_predecessor_passes_original_selection_and_complete_archives(
         return staging / "agent"
 
     monkeypatch.setattr(install, "stage", stage)
-    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: None)
+    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: archives)
     layout = install.Layout.from_env({}, tmp_path, None)
     with install.AnchoredStore() as anchors:
         prepared = stage_predecessor(
@@ -119,7 +121,7 @@ def test_stage_predecessor_refuses_incomplete_input(
         }
         for kind, item in graphs.items()
     }
-    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: None)
+    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: archives)
     monkeypatch.setattr(install, "stage", lambda *args, **kwargs: None)
     if case == "graph_digest":
         predecessor = replace(predecessor, graph_sha256="0" * 64)

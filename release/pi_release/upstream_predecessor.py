@@ -96,9 +96,10 @@ def stage_predecessor(
         for kind, item in graphs.items()
     ):
         raise ValueError("Predecessor archive inventory differs from selected graphs")
-    verify_snapshot_pinned_assets(snapshot.stack, graphs, archives)
+    retained = verify_snapshot_pinned_assets(snapshot.stack, graphs, archives)
+    install.verify_owned_graph(snapshot, graphs["agent"])
     verified = install.Verified(
-        snapshot, [source_string(item) for item in snapshot.stack.sources], {}, graph, archives
+        snapshot, [source_string(item) for item in snapshot.stack.sources], {}, graph, retained
     )
     plan = install.Plan(install_core=True, install_packages=True)
     agent = install.stage(layout, verified, plan, staging, tools={"npm": npm}, anchors=anchors)
@@ -109,13 +110,16 @@ def stage_predecessor(
 
 def verify_snapshot_pinned_assets(
     stack: Stack, graphs: dict[str, NpmGraph], archives: dict[str, dict[str, Path]]
-) -> None:
+) -> dict[str, dict[str, Path]]:
     """Check both graphs' fork URLs and archive types before comparing pinned digests.
 
     Parameters:
         stack (Stack): captured predecessor stack.
         graphs (dict[str, NpmGraph]): selected core and agent graphs.
         archives (dict[str, dict[str, Path]]): selected local archive inventories.
+
+    Returns:
+        dict[str, dict[str, Path]]: resolved regular archives to use for replay.
 
     Raises:
         ValueError: a URL or archive is invalid, the root pin is absent, or pinned bytes differ.
@@ -129,7 +133,7 @@ def verify_snapshot_pinned_assets(
     expected = {
         release_asset_url(stack.core.tag, name): digest for name, digest in stack.core.integrity.items()
     }
-    pinned: list[tuple[Path, str]] = []
+    pinned: list[tuple[str, str, str]] = []
     for kind, graph in graphs.items():
         for key, entry in graph.lock["packages"].items():
             if not key or entry.get("inBundle") is True:
@@ -141,16 +145,21 @@ def verify_snapshot_pinned_assets(
             if not ASSET_FILENAME.fullmatch(name) or url != release_asset_url(stack.core.tag, name):
                 raise ValueError(f"Noncanonical predecessor fork release URL for '{key}'")
             if url in expected:
-                pinned.append((archives[kind][key], expected[url]))
+                pinned.append((kind, key, expected[url]))
+    retained: dict[str, dict[str, Path]] = {}
     for kind, inventory in archives.items():
-        for archive in inventory.values():
-            if not archive.is_file():
+        retained[kind] = {}
+        for key, archive in inventory.items():
+            resolved = archive.resolve()
+            if not resolved.is_file():
                 raise ValueError(f"Expected regular predecessor archive for '{kind}': '{archive}'")
-    for archive, expected_digest in pinned:
-        with archive.open("rb") as source:
+            retained[kind][key] = resolved
+    for kind, key, expected_digest in pinned:
+        with retained[kind][key].open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()
         if digest != expected_digest:
             raise ValueError("Predecessor archive differs from snapshot asset")
+    return retained
 
 
 def capture_predecessor(pin: StackPin, snapshot: bytes, graph: bytes) -> Predecessor:

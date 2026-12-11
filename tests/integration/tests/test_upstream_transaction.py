@@ -138,7 +138,9 @@ def predecessor_fixture(directory: Path, version: str) -> tuple[Predecessor, dic
 
 
 @pytest.mark.parametrize("kind", ["core", "agent"])
-def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: Path, kind: str) -> None:
+def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(
+    tmp_path: Path, kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Refuse graph-matching bytes that differ from a separately pinned release asset."""
     predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
     snapshot = StackSnapshot.model_validate_json(predecessor.snapshot)
@@ -174,8 +176,10 @@ def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: 
         canonical + "?",
     ):
         lock["packages"][key]["resolved"] = equivalent
-        with pytest.raises(ValueError, match="Noncanonical"):
-            verify_snapshot_pinned_assets(stack, graphs, archives)
+        with monkeypatch.context() as guard:
+            guard.setattr(hashlib, "file_digest", lambda *_: pytest.fail("hashed before URL validation"))
+            with pytest.raises(ValueError, match="Noncanonical"):
+                verify_snapshot_pinned_assets(stack, graphs, archives)
     lock["packages"][key]["resolved"] = canonical
     archives[kind][key] = alternate
     del stack.core.integrity[name]
@@ -226,9 +230,47 @@ def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> Non
     assert not layout.agent_dir.exists()
 
 
+def test_owned_sri_must_agree_before_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject graph-matching agent bytes that disagree with snapshot-owned provenance."""
+    predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    snapshot = json.loads(predecessor.snapshot)
+    snapshot["gates"]["owned_packages"][0]["integrity"] = sri(b"different snapshot-owned archive")
+    snapshot_bytes = json.dumps(snapshot).encode()
+    pin = predecessor.pin.model_copy(update={"snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest()})
+    predecessor = capture_predecessor(pin, snapshot_bytes, predecessor.graph)
+    layout = install.Layout.from_env({}, tmp_path, None)
+    monkeypatch.setattr(install, "stage", lambda *args, **kwargs: pytest.fail("started replay"))
+    with AnchoredStore() as held, pytest.raises(ValueError, match="differs from owned provenance"):
+        stage_predecessor(predecessor, archives, layout, layout.root / "refused", "/unused/npm", anchors=held)
+
+
+def test_relative_archives_replay_from_absolute_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Replay from a different npm cwd using the same files the caller verified."""
+    npm = shutil.which("npm")
+    assert npm is not None
+    predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    relative = {
+        kind: {key: Path("..") / path.relative_to(tmp_path) for key, path in inventory.items()}
+        for kind, inventory in archives.items()
+    }
+    cwd = tmp_path / "caller"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    layout = install.Layout.from_env({}, tmp_path, None)
+    with install.locked(layout) as held:
+        staged = stage_predecessor(predecessor, relative, layout, layout.root / "stage", npm, anchors=held)
+    assert staged.verified.archives == archives
+    install.audit_runtime(staged.verified, "core", staged.core)
+    install.audit_runtime(staged.verified, "agent", staged.agent / "npm")
+
+
 @pytest.mark.parametrize("kind", ["core", "agent"])
 @pytest.mark.parametrize("special", ["fifo", "directory"])
-def test_predecessor_rejects_nonregular_archive(tmp_path: Path, kind: str, special: str) -> None:
+def test_predecessor_rejects_nonregular_archive(
+    tmp_path: Path, kind: str, special: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reject real special files before hashing or creating offline staging paths."""
     npm = shutil.which("npm")
     assert npm is not None
@@ -249,6 +291,7 @@ def test_predecessor_rejects_nonregular_archive(tmp_path: Path, kind: str, speci
     if special == "fifo":
         assert rejected_fifo(predecessor, archives, layout, staging, npm, home=home) == message
     else:
+        monkeypatch.setattr(hashlib, "file_digest", lambda *_: pytest.fail("hashed before type validation"))
         with (
             install.locked(layout) as held,
             pytest.raises(ValueError, match="Expected regular predecessor archive") as error,
@@ -372,6 +415,32 @@ def assert_interrupted_selection(
         assert installed["stack_sha256"] == interrupted.verified.snapshot.stack_sha256
 
 
+def interrupt_and_recover(
+    layout: install.Layout,
+    home: Path,
+    interrupted: PreparedPredecessor,
+    plan: install.Plan,
+    stop: str,
+    *,
+    candidate_state: bytes,
+    candidate_tag: str,
+) -> None:
+    """Prove replacement of the old core prefix and its recovery from the journal."""
+    tag = interrupted.verified.stack.core.tag
+    prefix = layout.core(tag)
+    previous, staged = prefix.stat(), interrupted.core.stat()
+    assert not os.path.samestat(previous, staged)
+    interrupt_switch(layout, home, interrupted, plan, stop)
+    assert os.path.samestat(prefix.stat(), staged)
+    assert_interrupted_selection(layout, interrupted, candidate_state, stop)
+    assert layout.link.readlink() == layout.core(tag if stop == "state" else candidate_tag) / "bin" / "pi"
+    if stop == "state":
+        assert_launcher(layout, tag, "1.0.0")
+    recover_in_fresh_process(home)
+    assert os.path.samestat(prefix.stat(), previous)
+    install.audit_runtime(interrupted.verified, "core", prefix)
+
+
 @pytest.mark.parametrize("stop", ["package:npm", "state"])
 def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: str) -> None:
     """Replay exact private inventories and restore the complete prior selection offline."""
@@ -414,10 +483,9 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: st
         interrupted = stage_predecessor(
             original, old_archives, layout, layout.root / "staging/interrupted", npm, anchors=held
         )
-    interrupt_switch(layout, home, interrupted, old_plan, stop)
-    assert_interrupted_selection(layout, interrupted, candidate_state, stop)
-    assert layout.link.readlink() == layout.core(old_tag if stop == "state" else new_tag) / "bin" / "pi"
-    recover_in_fresh_process(home)
+    interrupt_and_recover(
+        layout, home, interrupted, old_plan, stop, candidate_state=candidate_state, candidate_tag=new_tag
+    )
     assert not layout.journal.exists()
     assert layout.state.read_bytes() == candidate_state
     install.audit_runtime(upgrade.verified, "core", layout.core(upgrade.verified.stack.core.tag))
