@@ -325,8 +325,9 @@ def repin_lock(path: Path, pin: ReviewedPin, lock: dict[str, Any]) -> ReviewedPi
     )
 
 
+@pytest.mark.parametrize("lock_has_integrity", [False, True], ids=["missing-sri", "matching-sri"])
 def test_sibling_authentication_is_independent_of_archive_admission(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, lock_has_integrity: bool
 ) -> None:
     """Authenticate reviewed bytes without granting unsafe archives replay eligibility."""
     data = fixture(tmp_path, monkeypatch)
@@ -336,7 +337,10 @@ def test_sibling_authentication_is_independent_of_archive_admission(
         sha512=sha512(sibling.read_bytes()).hexdigest(),
         signer_workflow=data.pin.npm.signer_workflow,
     )
-    pin = data.pin.model_copy(update={"siblings": {SIBLING: npm}})
+    if not lock_has_integrity:
+        del data.lock["packages"][SIBLING]["integrity"]
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    pin = pin.model_copy(update={"siblings": {SIBLING: npm}})
     calls: list[tuple[Path, str]] = []
     monkeypatch.setattr(
         upstream_plan, "validate_archive", lambda *args, **kwargs: pytest.fail("archive admission")
@@ -364,6 +368,9 @@ def test_sibling_authentication_is_independent_of_archive_admission(
         "origin",
         "bundled",
         "foreign",
+        "invalid-sri",
+        "null-sri",
+        "conflicting-sri",
     ],
 )
 def test_independent_sibling_authentication_rejects_mixed_identity(
@@ -397,6 +404,12 @@ def test_independent_sibling_authentication_rejects_mixed_identity(
         data.lock["packages"][SIBLING]["resolved"] = "https://registry.npmjs.org/wrong.tgz"
     elif case == "bundled":
         data.lock["packages"][SIBLING]["inBundle"] = True
+    elif case == "invalid-sri":
+        data.lock["packages"][SIBLING]["integrity"] = "sha512-not-an-sri"
+    elif case == "null-sri":
+        data.lock["packages"][SIBLING]["integrity"] = None
+    elif case == "conflicting-sri":
+        data.lock["packages"][SIBLING]["integrity"] = sri(b"different reviewed bytes")
     pin = repin_lock(data.lock_path, data.pin, data.lock)
     pin = pin.model_copy(update={"siblings": {} if case == "missing-pin" else {key: npm}})
     monkeypatch.setattr(

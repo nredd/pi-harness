@@ -79,6 +79,11 @@ def verify_reviewed_sibling(
         or entry.get("inBundle") is True
     ):
         raise RuntimeLockError("Invalid reviewed sibling identity")
+    integrity = "sha512-" + base64.b64encode(bytes.fromhex(npm.sha512)).decode("ascii")
+    if entry.get("integrity", integrity) != integrity:
+        raise RuntimeLockError(
+            "Invalid reviewed sibling integrity: lock SRI differs from reviewed npm digest"
+        )
     verify_npm_attestation(archive, bundle, gh, pin.model_copy(update={"npm": npm}))
 
 

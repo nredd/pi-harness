@@ -45,7 +45,7 @@ non-bundled archive against integrity in the reviewed lock or a separately revie
 and verified attestation. Missing identities, bundles or archives fail closed; local bytes and
 registry metadata are not sources of trust. It preserves
 lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
-[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L45-L49) for graph validation limits
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L148-L152) for graph validation limits
 and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
 install, assemble, or execute packages. All archive paths are resolved to regular files and checked
 with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
@@ -53,7 +53,9 @@ verifier may require network access for trust metadata. The real upstream lock l
 sibling subjects and digests. Its real graph remains rejected by strict archive path validation.
 
 `verify_reviewed_sibling` independently authenticates one reviewed sibling against the reviewed
-install pair and its own npm subject. It does not inspect archive paths or admit an archive for replay.
+install pair and its own npm subject. If the lock supplies SRI, it must match the reviewed sibling's
+SHA-512 digest before attestation verification. This check does not inspect archive paths or admit
+an archive for replay.
 
 The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
 including redundant separators and `.` components. Shipping runtime validation retains its original

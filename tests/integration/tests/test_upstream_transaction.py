@@ -27,6 +27,7 @@ from pi_release.stack import Stack
 from pi_release.stack_cli import StackPin
 from pi_release.upstream_predecessor import (
     Predecessor,
+    PreparedPredecessor,
     capture_predecessor,
     stage_predecessor,
     verify_snapshot_pinned_assets,
@@ -60,9 +61,10 @@ def predecessor_fixture(directory: Path, version: str) -> tuple[Predecessor, dic
     )
     archive(agent_archive, "@nredd/pi-preset", version, f"synthetic-{version}")
     original = Stack.model_validate_json((ROOT / "release/stacks/personal.json").read_bytes())
-    core_asset = release_package_urls(original.core.tag)["pi-coding-agent"].rsplit("/", 1)[-1]
+    tag = f"v1.0.0-nredd.{1 if version == '1.0.0' else 2}"
+    core_asset = release_package_urls(tag)["pi-coding-agent"].rsplit("/", 1)[-1]
     core = original.core.model_copy(
-        update={"integrity": {core_asset: hashlib.sha256(core_archive.read_bytes()).hexdigest()}}
+        update={"tag": tag, "integrity": {core_asset: hashlib.sha256(core_archive.read_bytes()).hexdigest()}}
     )
     stack = Stack(schema_version=1, name="personal", core=core, sources=[f"npm:@nredd/pi-preset@{version}"])
     graphs: dict[str, NpmGraph] = {}
@@ -222,60 +224,24 @@ def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> Non
     assert not layout.agent_dir.exists()
 
 
-@pytest.mark.parametrize("stop", ["package:npm", "state"])
-def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: str) -> None:
-    """Replay exact private inventories and restore the complete prior selection offline."""
-    npm = shutil.which("npm")
-    assert npm is not None
-    original, old_archives = predecessor_fixture(tmp_path / "old", "1.0.0")
-    candidate, new_archives = predecessor_fixture(tmp_path / "new", "2.0.0")
-    home = tmp_path / "home"
-    home.mkdir()
-    layout = install.Layout.from_env({}, home, None)
-    plan = install.Plan(install_core=True, install_packages=True)
-    with install.locked(layout) as held:
-        old = stage_predecessor(
-            original, old_archives, layout, layout.root / "staging/old", npm, anchors=held
-        )
-        journal = install.Journal(layout, layout.backups / "old", anchors=held)
-        install.switch(layout, old.verified, plan, old.agent, journal, staged_core=old.core)
-        journal.commit()
-        before = layout.state.read_bytes()
-        upgrade = stage_predecessor(
-            candidate, new_archives, layout, layout.root / "staging/new", npm, anchors=held
-        )
-        journal = install.Journal(layout, layout.backups / "new", anchors=held)
-        install.switch(layout, upgrade.verified, plan, upgrade.agent, journal, staged_core=upgrade.core)
-        journal.commit()
-        assert json.loads(layout.state.read_text())["source_sha"] == candidate.pin.source_sha
-    assert json.loads(before)["source_sha"] == original.pin.source_sha
-    candidate_state = layout.state.read_bytes()
+def assert_launcher(layout: install.Layout, tag: str, version: str) -> None:
+    """Check the managed link's exact target and run the synthetic Pi behind it."""
+    prefix = layout.core(tag)
+    assert layout.link.readlink() == prefix / "bin" / "pi"
+    assert layout.link.resolve(strict=True) == (
+        prefix / "node_modules/@earendil-works/pi-coding-agent/index.js"
+    )
+    result = subprocess.check_output(
+        [str(layout.link)],
+        env={"PATH": os.environ["PATH"]},
+        timeout=10,
+        text=True,
+    )
+    assert result == f"synthetic-core-{version}\n"
 
-    with install.locked(layout) as held:
-        interrupted = stage_predecessor(
-            original, old_archives, layout, layout.root / "staging/interrupted", npm, anchors=held
-        )
-    script = dedent(
-        """\
-        import os, pickle, sys
-        from pi_release import install
-        layout, verified, plan, agent, core, stop = pickle.load(sys.stdin.buffer)
-        with install.locked(layout) as held:
-            journal = install.Journal(layout, layout.backups / 'interrupted', anchors=held)
-            install.switch(layout, verified, plan, agent, journal, staged_core=core,
-                           after_switch_step=lambda step: os._exit(77) if step == stop else None)
-        os._exit(78)
-        """
-    )
-    result = subprocess.run(
-        [sys.executable, "-c", script],
-        input=pickle.dumps((layout, interrupted.verified, plan, interrupted.agent, interrupted.core, stop)),
-        env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "release")},
-        timeout=30,
-        check=False,
-    )
-    assert result.returncode == 77
-    assert layout.journal.is_file()
+
+def recover_in_fresh_process(home: Path) -> None:
+    """Recover using only the fixture home and the durable journal on disk."""
     recovery = dedent(
         """\
         from pathlib import Path
@@ -292,22 +258,95 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: st
         timeout=30,
         check=True,
     )
+
+
+def interrupt_switch(
+    layout: install.Layout, home: Path, staged: PreparedPredecessor, plan: install.Plan, stop: str
+) -> None:
+    """Exit at a durable switch checkpoint without unwinding the installer."""
+    script = dedent(
+        """\
+        import os, pickle, sys
+        from pi_release import install
+        layout, verified, plan, agent, core, stop = pickle.load(sys.stdin.buffer)
+        with install.locked(layout) as held:
+            journal = install.Journal(layout, layout.backups / 'interrupted', anchors=held)
+            install.switch(layout, verified, plan, agent, journal, staged_core=core,
+                           after_switch_step=lambda step: os._exit(77) if step == stop else None)
+        os._exit(78)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=pickle.dumps((layout, staged.verified, plan, staged.agent, staged.core, stop)),
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "release")},
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 77
+
+
+@pytest.mark.parametrize("stop", ["package:npm", "state"])
+def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: str) -> None:
+    """Replay exact private inventories and restore the complete prior selection offline."""
+    npm = shutil.which("npm")
+    assert npm is not None
+    original, old_archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    candidate, new_archives = predecessor_fixture(tmp_path / "new", "2.0.0")
+    home = tmp_path / "home"
+    home.mkdir()
+    layout = install.Layout.from_env({}, home, None)
+    old_tag = StackSnapshot.model_validate_json(original.snapshot).stack.core.tag
+    new_tag = StackSnapshot.model_validate_json(candidate.snapshot).stack.core.tag
+    old_plan, new_plan = (
+        install.Plan(install_core=True, install_packages=True, link=str(layout.core(tag) / "bin" / "pi"))
+        for tag in (old_tag, new_tag)
+    )
+    with install.locked(layout) as held:
+        old = stage_predecessor(
+            original, old_archives, layout, layout.root / "staging/old", npm, anchors=held
+        )
+        journal = install.Journal(layout, layout.backups / "old", anchors=held)
+        install.switch(layout, old.verified, old_plan, old.agent, journal, staged_core=old.core)
+        journal.commit()
+        assert_launcher(layout, old_tag, "1.0.0")
+        before = layout.state.read_bytes()
+        upgrade = stage_predecessor(
+            candidate, new_archives, layout, layout.root / "staging/new", npm, anchors=held
+        )
+        journal = install.Journal(layout, layout.backups / "new", anchors=held)
+        install.switch(layout, upgrade.verified, new_plan, upgrade.agent, journal, staged_core=upgrade.core)
+        journal.commit()
+        assert_launcher(layout, new_tag, "2.0.0")
+        candidate_state = layout.state.read_bytes()
+    assert (json.loads(before)["source_sha"], json.loads(candidate_state)["source_sha"]) == (
+        original.pin.source_sha,
+        candidate.pin.source_sha,
+    )
+
+    with install.locked(layout) as held:
+        interrupted = stage_predecessor(
+            original, old_archives, layout, layout.root / "staging/interrupted", npm, anchors=held
+        )
+    interrupt_switch(layout, home, interrupted, old_plan, stop)
+    assert layout.journal.is_file()
+    assert layout.link.readlink() == layout.core(old_tag if stop == "state" else new_tag) / "bin" / "pi"
+    recover_in_fresh_process(home)
     assert not layout.journal.exists()
     assert layout.state.read_bytes() == candidate_state
     install.audit_runtime(upgrade.verified, "core", layout.core(upgrade.verified.stack.core.tag))
     install.audit_runtime(upgrade.verified, "agent", layout.agent_dir / "npm")
     package = layout.agent_dir / "npm/node_modules/@nredd/pi-preset/package.json"
     assert json.loads(package.read_text())["version"] == "2.0.0"
-    core = layout.core(interrupted.verified.stack.core.tag)
-    assert (
-        "synthetic-core-2.0.0" in (core / "node_modules/@earendil-works/pi-coding-agent/index.js").read_text()
-    )
+    assert_launcher(layout, upgrade.verified.stack.core.tag, "2.0.0")
     with install.locked(layout) as held:
         restored = stage_predecessor(
             original, old_archives, layout, layout.root / "staging/restore", npm, anchors=held
         )
         journal = install.Journal(layout, layout.backups / "restore", anchors=held)
-        install.switch(layout, restored.verified, plan, restored.agent, journal, staged_core=restored.core)
+        install.switch(
+            layout, restored.verified, old_plan, restored.agent, journal, staged_core=restored.core
+        )
         journal.commit()
     assert json.loads(layout.state.read_text())["source_sha"] == original.pin.source_sha
     assert restored.verified.snapshot.stack_sha256 == json.loads(original.snapshot)["stack_sha256"]
@@ -315,11 +354,4 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: st
     install.audit_runtime(restored.verified, "agent", layout.agent_dir / "npm")
     package = layout.agent_dir / "npm/node_modules/@nredd/pi-preset/package.json"
     assert json.loads(package.read_text())["version"] == "1.0.0"
-    assert (
-        (
-            layout.core(restored.verified.stack.core.tag)
-            / "node_modules/@earendil-works/pi-coding-agent/index.js"
-        )
-        .read_text()
-        .endswith("console.log('synthetic-core-1.0.0')\n")
-    )
+    assert_launcher(layout, restored.verified.stack.core.tag, "1.0.0")
