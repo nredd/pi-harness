@@ -691,5 +691,4 @@ uv run --locked pytest scenarios/bench/test_throttled_pty.py --stack stacks/loca
 
 ### Remaining
 
-- Quiet benchmark runner (`bench`): GitHub-hosted runners do NOT meet the [bench admission policy](.github/workflows/ci.yml)
-- Alerting: the daemon only logs to journald; nothing pages when it is down
+- Bench: NOT RUN. CI schedules no runner meeting the quiet-host admission policy.

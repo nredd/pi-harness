@@ -67,10 +67,10 @@ def report() -> None:
         if env["GITHUB_EVENT_NAME"] == "pull_request"
         else ""
     )
+    bench = "CI schedules no runner meeting the quiet-host admission policy. This is not a pass."
     sys.stdout.write(
         f"Changed-path classification: docs-only={docs} stack-inputs={stack}\n"
-        "::notice title=bench not run::CI schedules no runner meeting the quiet-host admission policy. "
-        "This is not a pass.\n"
+        f"::notice title=bench not run::{bench}\n"
     )
     with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(
@@ -78,7 +78,7 @@ def report() -> None:
             f"Docs-only: `{docs}`\n\nStack inputs: `{stack}`\n\n{macos_skip}"
             f"Changed files:\n```text\n{env['CHANGED_FILES']}\n```\n\n"
             "### bench: NOT RUN\n"
-            "CI schedules no runner meeting the quiet-host admission policy. This is not a pass.\n"
+            f"{bench}\n"
         )
 
 
