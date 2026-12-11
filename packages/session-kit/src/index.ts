@@ -29,7 +29,10 @@ export interface SessionKitOptions {
 	monitorRoot?: string;
 	/** Time for stats ranges, loops, goal wakes, monitor batching/timeouts and /mon cadence. Defaults to real time. */
 	clock?: Clock;
-	/** Child boundary only; validation, matching, ring buffering and message delivery stay in the manager. */
+	/**
+	 * Child boundary only; validation, matching, ring buffering and message delivery stay in the manager.
+	 * Must call `options.onSpawn` synchronously with the process it returns, or the start is refused and that process killed.
+	 */
 	spawnMonitor?: (argv: readonly string[], options: SpawnOptions) => Promise<MonitorProcess>;
 }
 
