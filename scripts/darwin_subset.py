@@ -324,7 +324,7 @@ def run(workspaces: Sequence[str], out: Path, shard: str, env: dict[str, str]) -
     """
     chosen = [workspace for workspace in SUBSET_WORKSPACES if workspace in workspaces]
     if not chosen:
-        sys.stdout.write(f"::error title=Darwin subset empty::Shard {shard} owns no subset workspace\n")
+        sys.stdout.write(f"::error title=Darwin subset empty::Shard '{shard}' owns no subset workspace\n")
         return 1
     out.mkdir(parents=True, exist_ok=True)
     failed = 0
@@ -404,7 +404,7 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
     if version is None:
         problems.append("engine version missing")
     elif receipt.get("engine") == "node" and int(version[1]) < MIN_NODE_MAJOR:
-        problems.append(f"node {receipt.get('engine_version')} predates native Darwin sampling")
+        problems.append(f"node '{receipt.get('engine_version')}' predates native Darwin sampling")
     workspace = str(receipt.get("workspace"))
     engine = receipt.get("engine")
     wanted = [case for case in CASES if case.workspace == workspace]

@@ -1729,6 +1729,12 @@ def test_dispatch_never_receives_the_partial_flag(monkeypatch: pytest.MonkeyPatc
         "os.homedir()",
         "fs.watch(dir, cb)",
         "cp.fork(file)",
+        "import { platform } from 'node:process'; if (platform === 'linux') {}",
+        "process.kill(-pgid, 'SIGTERM')",
+        "readlinkSync(p)",
+        "statfsSync(p)",
+        "mkdtempSync(p)",
+        "import os from 'os';",
     ],
 )
 def test_partial_darwin_reads_file_text_not_only_names(repo: Path, text: str) -> None:

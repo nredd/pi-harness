@@ -74,8 +74,9 @@ STACK_INPUT_PREFIXES = (
 # such as macOS `/var` -> `/private/var`, process or scheduler boundaries) however it is named, so it never
 # takes the partial path. The reviewed subset cannot be assumed to cover it.
 PARTIAL_PLATFORM_CONTENT = re.compile(
-    r"realpath|process\.platform|os\.platform|tmpdir|homedir|\bHOME\b|node:os|child_process|spawn|\bfork\("
-    r"|\bexec\w*\(|\bwatch\w*\(|launchctl|launchd|darwin|macos|libproc|symlink|/private/",
+    r"realpath|readlink|statfs|mkdtemp|process\.platform|os\.platform|\bplatform\b|process\.kill|node:process"
+    r"|node:os|[\"']os[\"']|tmpdir|homedir|\bHOME\b|child_process|spawn|\bfork\(|\bexec\w*\(|\bwatch\w*\("
+    r"|launchctl|launchd|darwin|macos|libproc|symlink|/private/",
     re.IGNORECASE,
 )
 EVENT_PULL_REQUEST = "pull_request"
@@ -138,13 +139,13 @@ class Shard:
 OWNED_SHARDS: dict[str, tuple[Shard, ...]] = {
     "ubuntu-24.04": (
         Shard("subagents", (CHECK_TS,), ("packages/subagents",)),
-        Shard("computer-use", (CHECK_TS,), ("packages/computer-use",)),
+        Shard("computer-use", (CHECK_TS,), (COMPUTER_USE,)),
         Shard("ts", (CHECK_TS,)),
         Shard("python", ("check-scripts", "check-integration")),
     ),
     "macos-14": (
         Shard("subagents", (CHECK_TS,), ("packages/subagents",)),
-        Shard("computer-use", (CHECK_TS,), ("packages/computer-use",)),
+        Shard("computer-use", (CHECK_TS,), (COMPUTER_USE,)),
         Shard("ts", (CHECK_TS,)),
         # CI 44008954118: scripts took 19m01s before two full coverage suites and the JS producers.
         # Give scripts its own unchanged 30-minute job budget; keep the integration recipe intact.
@@ -796,7 +797,7 @@ def native_plan(
         guest=RUNNERS[os_name][1],
         coverage_os=COVERAGE_OS[os_name],
         windows_native_required=os_name == "ubuntu-24.04"
-        and any("packages/computer-use" in shard.workspaces for shard in shards),
+        and any(COMPUTER_USE in shard.workspaces for shard in shards),
         skipped_gates=tuple(gate for gate in OWNED_GATES[os_name] if gate in path_gated),
         partial=partial,
         skipped_packages=partial_skipped_packages(REPO_ROOT, shards) if partial else (),

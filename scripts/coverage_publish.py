@@ -51,7 +51,8 @@ API = "https://api.github.com"
 WORKFLOW = ".github/workflows/ci.yml"
 ARTIFACT = "coverage-{host}"
 PARTIAL_ARTIFACT = "coverage-partial-{host}"
-# Display names from ci.yml:630, :650 and :734; keep the publisher contract test in sync.
+# Display names of the `owned` fan-in job and its plan and upload steps in ci.yml; keep the publisher contract
+# test in sync.
 OWNED_JOB = "owned ({host})"
 PLAN_STEP = "Report execution plan"
 UPLOAD_STEP = "Preserve independent coverage reports and summary"

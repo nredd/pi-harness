@@ -258,6 +258,18 @@ def test_engine_version_is_empty_when_the_engine_is_missing_hung_or_failing(
     """
 
     def fake(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        """Raise or return the parametrized outcome in place of `subprocess.run`.
+
+        Parameters:
+            *args (object): Ignored command.
+            **kwargs (object): Ignored options.
+
+        Returns:
+            subprocess.CompletedProcess[str]: The failing completed process.
+
+        Raises:
+            BaseException: The parametrized exception.
+        """
         if isinstance(outcome, BaseException):
             raise outcome
         return outcome
@@ -397,6 +409,15 @@ def test_run_executes_every_subset_workspace_the_shard_owns_under_both_engines(
     reports = {ws: vitest_report(ws, "node") for ws in ds.SUBSET_WORKSPACES}
 
     def launcher(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        """Write the canned report of the workspace the launcher runs in.
+
+        Parameters:
+            argv (list[str]): Launcher command.
+            **kwargs (Any): Subprocess options, including `cwd`.
+
+        Returns:
+            subprocess.CompletedProcess[str]: A successful result.
+        """
         cwd = Path(kwargs["cwd"]).relative_to(ds.REPO_ROOT).as_posix()
         output = next(arg for arg in argv if arg.startswith("--outputFile=")).split("=", 1)[1]
         Path(output).write_text(json.dumps(reports[cwd]), encoding="utf-8")
