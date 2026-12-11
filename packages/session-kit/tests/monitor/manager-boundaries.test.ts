@@ -184,6 +184,29 @@ describe("monitor manager spawn failure outcomes", () => {
 });
 
 describe("monitor manager lookups and stop races", () => {
+	it("waits for the same owned process on concurrent disposal calls", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_003, clock.now(), options);
+				child.terminate = () => {};
+				return child;
+			},
+		});
+		await mgr.start({ argv: ["fixture"], name: "held" }, tmp.dir);
+		const first = mgr.dispose();
+		let secondFinished = false;
+		const second = mgr.dispose().then(() => {
+			secondFinished = true;
+		});
+		await Promise.resolve();
+		expect(secondFinished).toBe(false);
+		child?.exit(null, "SIGTERM");
+		await Promise.all([first, second]);
+		expect(mgr.list()).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
 	it("records under the default per-user root when none is injected", async () => {
 		vi.stubEnv("TMPDIR", tmp.dir);
 		try {
@@ -195,6 +218,26 @@ describe("monitor manager lookups and stop races", () => {
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it("disposes one owner without stopping or delivering the other owner's monitor", async () => {
+		const firstMessages: MonitorMessage[] = [];
+		const secondMessages: MonitorMessage[] = [];
+		const first = manager({ sessionId: "owner-one", send: (message) => firstMessages.push(message) });
+		const second = manager({ sessionId: "owner-two", send: (message) => secondMessages.push(message) });
+		await first.start({ argv: ["fixture"], name: "check" }, tmp.dir);
+		const firstChild = processes.last;
+		await second.start({ argv: ["fixture"], name: "check" }, tmp.dir);
+		const secondChild = processes.last;
+		await first.dispose();
+		expect(firstChild.alive).toBe(false);
+		expect(secondChild.alive).toBe(true);
+		expect(firstMessages).toEqual([]);
+		expect(secondMessages).toEqual([]);
+		secondChild.exit(0);
+		await second.find("check")?.done;
+		expect(secondMessages).toHaveLength(1);
+		expect(secondMessages[0]?.details.status).toBe("exited");
 	});
 
 	it("answers info by id or name and nothing for an unknown monitor", async () => {

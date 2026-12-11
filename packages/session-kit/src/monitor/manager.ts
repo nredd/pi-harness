@@ -78,6 +78,7 @@ export class MonitorManager {
 	private readonly clock: Clock;
 	private counter = 0;
 	private disposed = false;
+	private disposal: Promise<void> | undefined;
 	private readonly exitBackstop = () => {
 		for (const m of this.monitors.values()) if (m.status === "running") m.proc.killNow();
 	};
@@ -249,9 +250,14 @@ export class MonitorManager {
 	}
 
 	/** Kill everything silently (no messages) and forget it. Idempotent. */
-	async dispose(): Promise<void> {
-		if (this.disposed) return;
+	dispose(): Promise<void> {
+		if (this.disposal) return this.disposal;
 		this.disposed = true;
+		this.disposal = this.disposeOwned();
+		return this.disposal;
+	}
+
+	private async disposeOwned(): Promise<void> {
 		const running = [...this.monitors.values()].filter((m) => m.status === "running");
 		for (const m of running) {
 			m.timeoutTimer.cancel();
