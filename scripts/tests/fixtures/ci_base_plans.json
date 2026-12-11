@@ -1,6 +1,6 @@
 {
   "_comment": [
-    "Retained base plans; obsolete pool routing scenarios were removed in #1728."
+    "Originally generated from the reviewed base 3430c69337b950b323d5a3c7411ce8f770101d62; the retained expected plans are not regenerated from it. Obsolete pool routing scenarios were removed in #1728. The historical generation command is in `test_windows_native_decision_preserves_base_plan` (test_ci_paths.py)."
   ],
   "scenarios": {
     "docs": {

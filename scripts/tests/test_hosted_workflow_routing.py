@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
 import pytest
@@ -12,8 +11,12 @@ ROOT = Path(__file__).resolve().parents[2]
 HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm", "xcode-27", "windows-2025"}
 
 
-def test_every_workflow_runner_is_hosted() -> None:
-    """Pin every dynamic runner expression and every static matrix runner."""
+def check_workflow_runners(root: Path) -> None:
+    """Pin every dynamic runner expression and every static matrix runner under `root`.
+
+    Parameters:
+        root (Path): Repository root whose `.github/workflows` directory is scanned.
+    """
     expressions = {
         "${{ matrix.os == 'xcode-27' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ matrix.runner }}",
@@ -25,7 +28,7 @@ def test_every_workflow_runner_is_hosted() -> None:
         "matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}",
     }
-    workflows = ROOT / ".github/workflows"
+    workflows = root / ".github/workflows"
     for path in (*workflows.glob("*.yml"), *workflows.glob("*.yaml")):
         workflow = yaml.safe_load(path.read_text())
         for job_id, job in workflow["jobs"].items():
@@ -48,21 +51,23 @@ def test_every_workflow_runner_is_hosted() -> None:
                 assert all(cell["runner"] in HOSTED for cell in matrix["include"])
 
 
+def test_every_workflow_runner_is_hosted() -> None:
+    """Every checked-in workflow job routes only to a reviewed hosted runner."""
+    check_workflow_runners(ROOT)
+
+
 @pytest.mark.parametrize(
     "callee", ["example/repo/.github/workflows/build.yml@main", "./.github/workflows/forks.yml"]
 )
-def test_reusable_workflow_cannot_bypass_runner_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, callee: str
-) -> None:
+def test_reusable_workflow_cannot_bypass_runner_check(tmp_path: Path, callee: str) -> None:
     """Reject delegated jobs even when another job uses an allowed hosted runner."""
     workflows = tmp_path / ".github/workflows"
     workflows.mkdir(parents=True)
     (workflows / "ci.yml").write_text(
         f"jobs:\n  checked:\n    runs-on: ubuntu-24.04\n    steps: []\n  delegated:\n    uses: {callee}\n"
     )
-    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     with pytest.raises(AssertionError, match="unreviewed reusable workflow"):
-        test_every_workflow_runner_is_hosted()
+        check_workflow_runners(tmp_path)
 
 
 def test_runtime_graph_keeps_only_the_two_ubuntu_cells() -> None:
