@@ -267,7 +267,7 @@ Required checks on `main`, four contexts:
 
 Docs-only PRs still report the four Ubuntu checks without running their gates. macOS is not required and runs only on `main` pushes and full dispatches. Overlapping `main` pushes supersede running and older pending macOS jobs per cell, regardless of runner routing; GitHub keeps one pending job per group. Ubuntu jobs still run for every push. The separate macOS owned fan-in skips cancelled push shards rather than reporting them as failed or NOT RUN. Report-only macOS jobs cannot displace executing cells. `CI` workflow admission and macOS job groups are private per dispatch attempt, but `release-core` calls `forks.yml`, where same-SHA dispatches still share a group and can replace a pending call. Push workflow admission stays keyed by SHA. Promotion still requires the full executed evidence.
 
-GitHub does not order job admission by push age: a delayed or re-run older push can cancel a newer push’s macOS cell. A tip check cannot make admission atomic with `main` moving. These are not required checks; the cancelled cell is visible, and the next push or an eligible dispatch re-measures it.
+GitHub does not order job admission by push age: a delayed or re-run older push can cancel a newer push’s macOS cell. A tip check cannot make admission atomic with `main` moving. These are not required checks; the cancelled cell is visible, and the next full-planned push or an eligible dispatch re-measures it (a following push that plans the partial subset does not, see [partial macOS evidence](#partial-macos-typescript-evidence)).
 
 For a running owned cell, `scripts/ci_require_shards.py` requires a successful shard result and an explicit `WINDOWS_REQUIRED` decision. The planner sets `windows_native_required` when an executing Ubuntu cell selects the `packages/computer-use` workspace. The Windows job and Ubuntu fan-in both read that boolean and fail on a missing or malformed decision for an executing cell. macOS does not require the Windows producer.
 The fan-in then merges the downloaded shard reports with `scripts/ci_merge_shard_coverage.py` (held at 0/0/0 uncovered like the other `scripts/` Python). It refuses a report path that more than one shard produced, before copying anything, then copies each shard over the checkout with `cp -R`. Only files below a shard's top-level directory count: files directly under the download root are ignored, and a hidden top-level directory is checked for duplicates but not merged. An unreadable subdirectory is skipped without the stderr diagnostic `find` printed.
@@ -411,6 +411,11 @@ comparison and any mixed diff, plans the full run.
   `coverage_accounting.py --skipped-packages`; nothing ratchets and no Linux result stands in.
 - The fan-in uploads `coverage-partial-macos-14`, never `coverage-macos-14`, so the coverage publisher walks
   past a partial run to the latest full macOS baseline. The job summary says PARTIAL and lists what did not run.
+- A push is judged against the previous push (`github.event.before`) only. If that push's macOS run was cancelled
+  or failed, its changes stay unmeasured on full Darwin until a later full-planned push or a dispatch; the
+  planner cannot see CI state. Frozen release verification is the backstop.
+- File text counts, not only names: a changed `src/` or `tests/` file whose text mentions `realpath`,
+  `process.platform`, `tmpdir`, `spawn`, `launchctl`, `darwin`, `symlink` or similar (before or after) plans the full run.
 - `workflow_dispatch` (including frozen release verification), pull requests and pushes to other refs never
   plan the subset (`ci_classify.py` passes `--darwin-partial` only for a push to `main`), and
   `pi_release.release_gate` still requires every planned `Owned gate check-ts` step.

@@ -25,7 +25,7 @@ SAMPLER = "resource_snapshot on the real host through the published sampler"
 SCHEDULE = "installSchedule and transportWarning"
 SHA = "a" * 40
 RUN_ID = "4242"
-SUBSET_GATE = "check-darwin-ts-subset"
+SUBSET_GATE = ds.CHECK_TS_DARWIN_SUBSET
 CELL = {
     "partial": True,
     "shards": [
@@ -158,7 +158,7 @@ def write_all(directory: Path, attempt: str = "1", skip: tuple[str, str, str] | 
     for key in required:
         if key != skip:
             shard, workspace, engine = key
-            path = directory / f"{shard}-{ds.short(workspace)}-{engine}.{attempt}.receipt.json"
+            path = directory / f"{shard}-{ds.workspace_name(workspace)}-{engine}.{attempt}.receipt.json"
             path.write_text(
                 json.dumps(receipt_for(shard, workspace, engine, run_attempt=attempt)), encoding="utf-8"
             )
@@ -198,7 +198,7 @@ def test_every_reviewed_case_has_a_concrete_name_and_the_subset_covers_each_nati
         "packages/subagents",
         "packages/session-kit",
     )
-    assert ds.short("packages/todo") == "todo"
+    assert ds.workspace_name("packages/todo") == "todo"
     assert ds.Case("b", "w", "f", "", "title").full_name == "title"
 
 
@@ -696,3 +696,18 @@ def test_the_module_runs_as_a_script(tmp_path: Path) -> None:
     finally:
         sys.argv = old
     assert stopped.value.code == 1
+
+
+def test_a_receipt_whose_matched_names_label_the_other_engine_fails(tmp_path: Path) -> None:
+    """Tie the claimed engine to the runtime the executed test itself reported.
+
+    Parameters:
+        tmp_path (Path): Receipt directory.
+    """
+    write_all(tmp_path, skip=("ts", "packages/resource-sampler", "node"))
+    receipt = receipt_for("ts", "packages/resource-sampler", "node")
+    for case in receipt["cases"]:
+        for matched in case["matched"]:
+            matched["name"] = matched["name"].replace("node v26.12.0", "bun 1.4.4")
+    (tmp_path / "wrong-engine.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert any("did not pass exactly 1 time(s)" in problem for problem in verified(tmp_path))

@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import logging
 import os
 import platform
 import re
@@ -29,7 +28,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-LOGGER = logging.getLogger(__name__)
+from ci_paths import CHECK_TS_DARWIN_SUBSET
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 GIT = "/usr/bin/git"
@@ -148,7 +147,7 @@ CASES = (
 SUBSET_WORKSPACES = tuple(dict.fromkeys(case.workspace for case in CASES))
 
 
-def short(workspace: str) -> str:
+def workspace_name(workspace: str) -> str:
     """Return a workspace's directory name.
 
     Parameters:
@@ -263,7 +262,7 @@ def run_workspace(
         tuple[Path, bool]: The receipt path and whether Vitest and every case succeeded.
     """
     cases = [case for case in CASES if case.workspace == workspace]
-    stem = f"{shard}-{short(workspace)}-{engine}"
+    stem = f"{shard}-{workspace_name(workspace)}-{engine}"
     raw = out / f"{stem}.vitest.json"
     argv = [
         "node",
@@ -351,7 +350,7 @@ def planned(cell: object) -> tuple[dict[tuple[str, str, str], None], list[str]]:
     omitted: list[str] = []
     shards = cell.get("shards", []) if isinstance(cell, dict) and cell.get("partial") is True else []
     for shard in shards:
-        if "check-darwin-ts-subset" not in str(shard.get("gates", "")).split():
+        if CHECK_TS_DARWIN_SUBSET not in str(shard.get("gates", "")).split():
             continue
         for workspace in str(shard.get("workspaces", "")).split():
             if workspace in SUBSET_WORKSPACES:
@@ -359,6 +358,20 @@ def planned(cell: object) -> tuple[dict[tuple[str, str, str], None], list[str]]:
             else:
                 omitted.append(workspace)
     return required, omitted
+
+
+def labelled_other_engine(name: str, engine: str) -> bool:
+    """Return whether a test name carries a runtime label that is not the receipt's engine.
+
+    Parameters:
+        name (str): Matched Vitest full name.
+        engine (str): The engine the receipt claims.
+
+    Returns:
+        bool: True for `node v26...` under a Bun receipt or `bun 1.4...` under a Node one.
+    """
+    label = re.search(r"\b(node|bun) v?\d", name)
+    return label is not None and label[1] != engine
 
 
 def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
@@ -392,6 +405,7 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
     elif receipt.get("engine") == "node" and int(version[1]) < MIN_NODE_MAJOR:
         problems.append(f"node {receipt.get('engine_version')} predates native Darwin sampling")
     workspace = str(receipt.get("workspace"))
+    engine = receipt.get("engine")
     wanted = [case for case in CASES if case.workspace == workspace]
     recorded = receipt.get("cases")
     if not isinstance(recorded, list) or [(c.get("file"), c.get("name")) for c in recorded] != [
@@ -407,6 +421,7 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
             or len(matched) != case.expected
             or any(m.get("status") != "passed" for m in matched)
             or any(re.fullmatch(case.full_name, str(name)) is None for name in names)
+            or any(labelled_other_engine(str(name), str(engine)) for name in names)
         ):
             problems.append(
                 f"case did not pass exactly {case.expected} time(s): {case.file} {case.full_name}"
@@ -494,7 +509,8 @@ def summary(cell: object, omitted: Sequence[str], sha: str, *, verified: bool) -
         f"Commit `{sha}`: {outcome} (Node and Bun; {behaviors}).\n\n"
         f"NOT RUN on macOS: the full TypeScript suites and their coverage, including workspaces {skipped}. "
         "This is not full Darwin evidence and never a baseline or ratchet input; frozen candidates and "
-        "dispatches run the full `check-ts`.\n"
+        "dispatches run the full `check-ts`. A previous push whose macOS run was cancelled or failed is not "
+        "re-measured by this partial run.\n"
     )
 
 

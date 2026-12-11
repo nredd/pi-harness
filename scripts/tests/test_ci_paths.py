@@ -1712,3 +1712,42 @@ def test_dispatch_never_receives_the_partial_flag(monkeypatch: pytest.MonkeyPatc
     assert ci_classify.classify() == 0
     assert "--darwin-partial" not in seen[0]
     assert "--full" in seen[0]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "const real = realpathSync(dir);",
+        "if (process.platform === 'darwin') {}",
+        "import { tmpdir } from 'node:os';",
+        "spawn('x')",
+        "execFileSync('y')",
+        "// /private/var alias",
+        "fs.symlinkSync(a, b)",
+    ],
+)
+def test_partial_darwin_reads_file_text_not_only_names(repo: Path, text: str) -> None:
+    """A platform-touching file never takes the partial path, whatever it is called, before or after.
+
+    Parameters:
+        repo (Path): Disposable repository.
+        text (str): Platform-sensitive source.
+    """
+    quiet = "export const a = 1;\n"
+    assert classify_change(repo, {"packages/dev-tools/src/core/root.ts": quiet}).partial_darwin_ok
+    assert not classify_change(repo, {"packages/dev-tools/src/core/root.ts": text}).partial_darwin_ok
+    # Removing the platform text is also a change to it, so the base side counts.
+    assert not classify_change(repo, {"packages/dev-tools/src/core/root.ts": quiet}).partial_darwin_ok
+
+
+def test_partial_darwin_content_check_fails_closed_on_unreadable_revisions(repo: Path) -> None:
+    """An unreadable revision plans the full run; documentation paths are not scanned.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    head = git(repo, "rev-parse", "HEAD")
+    with pytest.raises(ci_paths.ClassificationError):
+        ci_paths.reads_platform_behavior(repo, "0" * 40, head, "packages/todo/src/a.ts")
+    assert not ci_paths.reads_platform_behavior(repo, head, head, "packages/todo/src/never-existed.ts")
+    assert classify_change(repo, {"docs/macos-notes.md": "darwin realpath spawn\n"}).partial_darwin_ok

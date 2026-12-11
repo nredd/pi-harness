@@ -70,6 +70,14 @@ STACK_INPUT_PREFIXES = (
     "tests/integration/scenarios/",
     "release/",
 )
+# A TypeScript file whose base or head text mentions any of these touches platform behavior (path aliases
+# such as macOS `/var` -> `/private/var`, process or scheduler boundaries) however it is named, so it never
+# takes the partial path. The reviewed subset cannot be assumed to cover it.
+PARTIAL_PLATFORM_CONTENT = re.compile(
+    r"realpath|process\.platform|os\.platform|tmpdir|spawn|exec(?:File|Sync)|launchctl|launchd|darwin|macos"
+    r"|libproc|symlink|/private/",
+    re.IGNORECASE,
+)
 EVENT_PULL_REQUEST = "pull_request"
 EVENT_PUSH = "push"
 # GitHub squashes a PR to `<title> (#N)`; `main` lints that subject (`check-commit-messages.mjs`).
@@ -433,6 +441,29 @@ def is_stack_input(path: str) -> bool:
     return path in STACK_INPUT_FILES or path.startswith(STACK_INPUT_PREFIXES)
 
 
+def reads_platform_behavior(repo: Path, base: str, head: str, path: str) -> bool:
+    """Return whether a changed file's text, before or after, touches platform behavior.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        base (str): Earlier Git revision.
+        head (str): Later Git revision.
+        path (str): Changed path.
+
+    Returns:
+        bool: Whether `PARTIAL_PLATFORM_CONTENT` matches the file at either revision. A side where the file
+            does not exist is empty.
+
+    Raises:
+        ClassificationError: Git cannot read a revision.
+    """
+    for revision in (base, head):
+        present = run_git(repo, "ls-tree", "--name-only", revision, "--", path).strip()
+        if present and PARTIAL_PLATFORM_CONTENT.search(run_git(repo, "show", f"{revision}:{path}")):
+            return True
+    return False
+
+
 def is_partial_darwin_safe(path: str) -> bool:
     """Return whether one changed path may leave the macOS TypeScript suites to the reviewed subset.
 
@@ -489,6 +520,15 @@ def classify(repo: Path, base: str, head: str) -> ChangeClassification:
             and all(map(is_documentation_path, paths))
             and not changes_package_doc_presence(repo, paths, base, head)
         )
+        partial_ok = (
+            bool(paths)
+            and all(map(is_partial_darwin_safe, paths))
+            and not any(
+                reads_platform_behavior(repo, base, head, path)
+                for path in paths
+                if not is_documentation_path(path)
+            )
+        )
     except ClassificationError as e:
         LOGGER.error(f"Failed to classify changed paths: {e}")
         return ChangeClassification(paths=(), docs_only=False, inputs=dict.fromkeys(INPUT_CLASSES, True))
@@ -496,7 +536,7 @@ def classify(repo: Path, base: str, head: str) -> ChangeClassification:
         paths=paths,
         docs_only=docs_only,
         inputs={name: not paths or any(map(predicate, paths)) for name, predicate in INPUT_CLASSES.items()},
-        partial_darwin_ok=bool(paths) and all(map(is_partial_darwin_safe, paths)),
+        partial_darwin_ok=partial_ok,
     )
 
 
@@ -606,6 +646,7 @@ def shard_plans(
     os_name: str,
     workspaces: tuple[str, ...],
     path_gated: frozenset[str] = frozenset(),
+    *,
     partial: bool = False,
 ) -> tuple[ShardPlan, ...]:
     """Expand an `owned` cell's `OWNED_SHARDS` entry into its shard jobs.
@@ -739,7 +780,7 @@ def native_plan(
     if job != "owned":
         return CellPlan(run=True, scenarios=True, gates=(), reason="")
     path_gated = skipped_gates(result, event)
-    shards = shard_plans(os_name, workspaces, path_gated, partial)
+    shards = shard_plans(os_name, workspaces, path_gated, partial=partial)
     return CellPlan(
         run=True,
         scenarios=True,
