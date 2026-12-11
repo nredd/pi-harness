@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Fixed
+- Record monitor ownership and its pidfile in the spawn's own synchronous turn, after Node or Bun confirmed exec, so the exit backstop kills a start in flight when its owner exits; deny before spawning when the recovery directory cannot be created; kill and wait for starts in flight on disposal and never publish a start that finishes after disposal began. No pre-exec gate: an uncatchable owner death between exec and that record can still leak a group, and a pidfile write failure kills a target that already ran ([#1727](https://github.com/nredd/pi-harness/issues/1727)).
+
 ## [0.14.0] - 2026-12-07
 
 ### Changed

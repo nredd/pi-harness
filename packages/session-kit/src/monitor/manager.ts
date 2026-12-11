@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { type CoalescedBatch, Coalescer } from "./coalescer.ts";
@@ -42,6 +43,18 @@ export interface ManagerOptions {
 
 export class MonitorError extends Error {}
 
+const SHUTTING_DOWN = "this session is shutting down";
+
+/**
+ * A start in flight. Reserves its name before spawn, owns the leader from the synchronous `onSpawn`
+ * on (so the exit backstop and disposal see it), and releases once the start registered or cleaned up.
+ */
+interface PendingStart {
+	name: string;
+	proc?: MonitorProcess;
+	done: Promise<void>;
+}
+
 interface Monitor {
 	id: string;
 	name: string;
@@ -73,13 +86,14 @@ export class MonitorManager {
 	private readonly monitors = new Map<string, Monitor>();
 	private readonly sessionDir: string;
 	private readonly opts: Required<Pick<ManagerOptions, "coalesceMs" | "killGraceMs" | "ownerPid">> & ManagerOptions;
-	/** Names of monitors being spawned right now; reserved so parallel starts cannot exceed the caps. */
-	private readonly starting = new Set<string>();
+	/** Starts in flight by id; their names count toward the caps so parallel starts cannot exceed them. */
+	private readonly starting = new Map<string, PendingStart>();
 	private readonly clock: Clock;
 	private counter = 0;
 	private disposed = false;
 	private disposal: Promise<void> | undefined;
 	private readonly exitBackstop = () => {
+		for (const pending of this.starting.values()) pending.proc?.killNow();
 		for (const m of this.monitors.values()) if (m.status === "running") m.proc.killNow();
 	};
 
@@ -122,23 +136,52 @@ export class MonitorManager {
 	}
 
 	async start(params: StartParams, cwd: string): Promise<MonitorInfo> {
-		if (this.disposed) throw new MonitorError("this session is shutting down");
+		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		const live = this.running();
-		const names = new Set([...live.map((m) => m.name), ...this.starting]);
+		const pendingNames = [...this.starting.values()].map((p) => p.name);
+		const names = new Set([...live.map((m) => m.name), ...pendingNames]);
 		const checked = validateStart(params, names, live.length + this.starting.size);
 		if (!checked.ok) throw new MonitorError(checked.error);
-		const { name } = checked.value;
-		this.starting.add(name);
+		const id = `m${++this.counter}`;
+		let release!: () => void;
+		const pending: PendingStart = {
+			name: checked.value.name,
+			done: new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		};
+		this.starting.set(id, pending);
 		try {
-			return await this.spawn(checked.value, params.match, cwd);
+			const m = await this.spawn(id, pending, checked.value, params.match, cwd);
+			// Disposal may begin while this continuation is queued. It owns the registered monitor now;
+			// never publish a start that shutdown already announced as gone.
+			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
+			this.opts.onChange?.();
+			return toInfo(m);
+		} catch (error) {
+			// Pidfile writes recreate it, so dropping an empty directory never races a concurrent start.
+			removeSessionDirIfEmpty(this.sessionDir);
+			throw error;
 		} finally {
-			this.starting.delete(name);
+			this.starting.delete(id);
+			release();
 		}
 	}
 
-	private async spawn(valid: ValidStart, matchSource: string | undefined, cwd: string): Promise<MonitorInfo> {
+	private async spawn(
+		id: string,
+		pending: PendingStart,
+		valid: ValidStart,
+		matchSource: string | undefined,
+		cwd: string,
+	): Promise<Monitor> {
 		const { argv, name, regex, wake, timeoutMs, todos } = valid;
-		const id = `m${++this.counter}`;
+		// Fail before anything runs when the recovery directory cannot exist; leaves only write I/O errors.
+		try {
+			mkdirSync(this.sessionDir, { recursive: true, mode: 0o700 });
+		} catch (error) {
+			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`);
+		}
 		const ring = new RingBuffer();
 		let monitor: Monitor | undefined;
 		const early: string[] = [];
@@ -152,42 +195,60 @@ export class MonitorManager {
 		};
 		const out = new LineSplitter();
 		const err = new LineSplitter();
+		let recordError: Error | undefined;
+		// Runs in the spawn's own synchronous turn: from here the exit backstop and disposal own the leader.
+		const record = (started: MonitorProcess): void => {
+			pending.proc = started;
+			if (this.disposed) return;
+			const entry: PidRecord = {
+				ownerPid: this.opts.ownerPid,
+				childPid: started.pid,
+				pgid: started.pid,
+				startedAt: started.startedAt,
+				name,
+				command: argv.join(" "),
+			};
+			try {
+				writePidfile(this.sessionDir, id, entry);
+			} catch (error) {
+				// Killed by the continuation below; until then the exit backstop already owns it.
+				recordError = error as Error;
+			}
+		};
 		let proc: MonitorProcess;
 		try {
 			proc = await (this.opts.spawnMonitor ?? spawnMonitor)(argv, {
 				cwd,
+				onSpawn: record,
 				onStdout: (chunk) => consume(out, chunk),
 				onStderr: (chunk) => consume(err, chunk),
 			});
 		} catch (error) {
+			if (pending.proc) await this.abandon(id, pending.proc);
 			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${(error as Error).message}`);
 		}
-		if (this.disposed) {
-			proc.killNow();
-			throw new MonitorError("this session is shutting down");
+		if (pending.proc !== proc) {
+			// A spawner that never reported ownership left no recovery record: fail closed.
+			if (pending.proc) await this.abandon(id, pending.proc);
+			await this.abandon(id, proc);
+			throw new MonitorError("monitor spawner did not report the started process");
 		}
-
-		const record: PidRecord = {
-			ownerPid: this.opts.ownerPid,
-			childPid: proc.pid,
-			pgid: proc.pid,
-			startedAt: proc.startedAt,
-			name,
-			command: argv.join(" "),
-		};
-		try {
-			writePidfile(this.sessionDir, id, record);
-		} catch (error) {
-			proc.killNow();
-			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`);
+		if (this.disposed) {
+			await this.abandon(id, proc);
+			throw new MonitorError(SHUTTING_DOWN);
+		}
+		if (recordError) {
+			await this.abandon(id, proc);
+			throw new MonitorError(
+				`started pid ${proc.pid} but cannot record monitor pidfile, so killed it: ${recordError.message}`,
+			);
 		}
 
 		let matcher: BoundedMatcher | undefined;
 		try {
 			matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
 		} catch (error) {
-			proc.killNow();
-			removePidfile(this.sessionDir, id);
+			await this.abandon(id, proc);
 			throw new MonitorError(`cannot start match worker: ${(error as Error).message}`);
 		}
 		const coalescer = new Coalescer<TaggedLine>(
@@ -230,8 +291,14 @@ export class MonitorManager {
 		this.monitors.set(id, m);
 		for (const text of early) this.ingest(m, text);
 		this.prune();
-		this.opts.onChange?.();
-		return toInfo(m);
+		return m;
+	}
+
+	/** Kill an unregistered leader and keep its recovery record until its exit is processed. */
+	private async abandon(id: string, proc: MonitorProcess): Promise<void> {
+		proc.killNow();
+		await proc.exited;
+		removePidfile(this.sessionDir, id);
 	}
 
 	/** Stop one monitor (id or name) and wait for it to be gone. Returns undefined when unknown. */
@@ -264,6 +331,9 @@ export class MonitorManager {
 	}
 
 	private async disposeOwned(): Promise<void> {
+		// A start in flight kills its own leader once it sees `disposed`; this only makes that immediate.
+		const pending = [...this.starting.values()];
+		for (const p of pending) p.proc?.killNow();
 		const running = [...this.monitors.values()].filter((m) => m.status === "running");
 		for (const m of running) {
 			m.timeoutTimer.cancel();
@@ -272,7 +342,7 @@ export class MonitorManager {
 			// Interrupt a busy regex immediately, rather than making shutdown wait for its deadline.
 			void m.matcher?.close();
 		}
-		await Promise.all(running.map((m) => m.done));
+		await Promise.all([...running.map((m) => m.done), ...pending.map((p) => p.done)]);
 		for (const m of this.monitors.values()) removePidfile(this.sessionDir, m.id);
 		removeSessionDirIfEmpty(this.sessionDir);
 		this.monitors.clear();
