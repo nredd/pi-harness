@@ -46,6 +46,8 @@ from pi_release.stack import Stack, canonical_stack_bytes, source_string
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
+    from pi_release.upstream_inputs import ArchiveAlias
+
 LOGGER = logging.getLogger(__name__)
 ASSET = "dependency-graph.json"
 SOURCE_LOCK = "release/stacks/runtime-locks.json"
@@ -467,22 +469,30 @@ def acquire(graph: NpmGraph, scratch: Path, core_checksums: dict[str, str] | Non
     return archives
 
 
-def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
+def validate_archive(archive: Path, *, strict_paths: bool = False, alias: ArchiveAlias | None = None) -> None:
     """Bound and validate npm's strip-one extraction envelope before native cache/extraction.
 
     Parameters:
         archive (Path): SRI-verified tarball.
         strict_paths (bool): reject duplicate normalized member identities when true.
+        alias (ArchiveAlias | None): reviewed record, bound by the caller to this archive's SRI, that
+            admits exactly one pair of identical aliases. Requires `strict_paths`; an unused or
+            mismatched record is rejected.
 
     Returns:
         None: member names, kinds, links and expansion fit the supported envelope.
 
     Raises:
         OSError: the archive cannot be read.
-        RuntimeLockError: parsing, layout or extraction bounds fail.
+        RuntimeLockError: parsing, layout, extraction bounds or the alias record fail.
+        ValueError: `alias` is supplied without `strict_paths`.
     """
+    if alias is not None and not strict_paths:
+        raise ValueError("`alias` requires `strict_paths`")
     total = 0
-    names: set[str | tuple[str, ...]] = set()
+    holders: dict[str | tuple[str, ...], str] = {}
+    aliased: set[tuple[str, ...]] = set()
+    matched: list[str] = []
     top: str | None = None
     try:
         with tarfile.open(archive) as package:
@@ -490,13 +500,26 @@ def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
                 parts = PurePosixPath(member.name).parts
                 if not parts or ".." in parts or member.name.startswith("/"):
                     raise RuntimeLockError("Runtime tarball has an unsafe member path")
+                if alias is not None and member.name in alias.names:
+                    check_alias_member(package, member, alias)
+                    matched.append(member.name)
                 identity = parts if strict_paths else member.name
-                if identity in names or (top is not None and parts[0] != top):
+                previous = holders.get(identity)
+                if previous is not None and not (
+                    alias is not None
+                    and identity not in aliased
+                    and previous != member.name
+                    and {previous, member.name} == set(alias.names)
+                ):
                     raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
-                names.add(identity)
+                if previous is not None:
+                    aliased.add(parts)
+                if top is not None and parts[0] != top:
+                    raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
+                holders.setdefault(identity, member.name)
                 top = parts[0]
                 total += member.size
-                if len(names) > 100_000 or total > 512 * 1024**2:
+                if len(holders) > 100_000 or total > 512 * 1024**2:
                     raise RuntimeLockError("Runtime tarball exceeds extraction limits")
                 if not (member.isfile() or member.isdir() or member.issym()):
                     raise RuntimeLockError("Runtime tarball has an unsupported member kind")
@@ -506,6 +529,30 @@ def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
                         raise RuntimeLockError("Runtime tarball has an escaping symbolic link")
     except tarfile.TarError as error:
         raise RuntimeLockError(f"Runtime tarball is not a readable npm archive: {error}") from error
+    if alias is not None and (len(aliased) != 1 or sorted(matched) != sorted(alias.names)):
+        raise RuntimeLockError("Reviewed archive alias is stale or unmatched")
+
+
+def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias: ArchiveAlias) -> None:
+    """Require one aliased member to be exactly the reviewed regular file.
+
+    Parameters:
+        package (tarfile.TarFile): archive positioned at `member`.
+        member (tarfile.TarInfo): member whose raw name is in the record.
+        alias (ArchiveAlias): reviewed record.
+
+    Raises:
+        RuntimeLockError: the member is not a regular file or differs in metadata or bytes.
+    """
+    source = package.extractfile(member) if member.isreg() else None
+    if source is None:
+        raise RuntimeLockError("Reviewed archive alias member is not a regular file")
+    facts = (member.size, member.mode, member.uid, member.gid, member.uname, member.gname, member.mtime)
+    reviewed = (alias.size, alias.mode, alias.uid, alias.gid, alias.uname, alias.gname, alias.mtime)
+    with source:
+        digest = stream_digest(source).hex()
+    if facts != reviewed or digest != alias.sha512:
+        raise RuntimeLockError("Reviewed archive alias member differs from its record")
 
 
 def stream_digest(stream: IO[bytes]) -> bytes:
@@ -657,6 +704,8 @@ def install_graph(
     archives: dict[str, Path],
     *,
     checkpoint: Callable[[], None] = lambda: None,
+    strict_paths: bool = False,
+    aliases: Mapping[str, ArchiveAlias] | None = None,
 ) -> None:
     """Replay one authenticated graph offline with scripts disabled, then audit all bytes.
 
@@ -668,6 +717,8 @@ def install_graph(
         archives (dict[str, Path]): previously verified complete tarball inventory.
         checkpoint (Callable[[], None]): caller's identity check, run after replay and right
             before the pathname audit reads the prefix.
+        strict_paths (bool): apply the same strict duplicate rule admission used.
+        aliases (Mapping[str, ArchiveAlias] | None): the reviewed records admission accepted.
 
     Returns:
         None: native offline replay and installed-byte audit both passed.
@@ -682,7 +733,7 @@ def install_graph(
     with replay_phase("archive-verification"):
         for key, archive in archives.items():
             check_sri(archive.read_bytes(), graph.lock["packages"][key]["integrity"])
-            validate_archive(archive)
+            validate_archive(archive, strict_paths=strict_paths, alias=(aliases or {}).get(key))
     env = npm_env(scratch) | {"npm_config_offline": "true"}
     root.mkdir(parents=True, exist_ok=True)
     (root / "package.json").write_text(json.dumps(graph.manifest))

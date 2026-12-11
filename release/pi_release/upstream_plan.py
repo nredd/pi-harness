@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
@@ -25,8 +25,9 @@ from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestati
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
+    from typing import Any
 
-    from pi_release.upstream_inputs import ReviewedPin
+    from pi_release.upstream_inputs import ArchiveAlias, ReviewedPin
 
 CODING_AGENT = "@earendil-works/pi-coding-agent"
 ROOT_KEY = f"node_modules/{CODING_AGENT}"
@@ -38,6 +39,7 @@ class CoreInventory:
 
     graph: NpmGraph
     archives: dict[str, Path]
+    aliases: dict[str, ArchiveAlias] = field(default_factory=dict)
 
 
 def verify_reviewed_sibling(
@@ -114,7 +116,16 @@ def stage_core_inventory(
     Raises:
         OSError | ValueError: offline replay or installed-byte audit fails.
     """
-    install_graph(inventory.graph, prefix, scratch, npm, inventory.archives, checkpoint=checkpoint)
+    install_graph(
+        inventory.graph,
+        prefix,
+        scratch,
+        npm,
+        inventory.archives,
+        checkpoint=checkpoint,
+        strict_paths=True,
+        aliases=inventory.aliases,
+    )
     checkpoint()
     package = prefix / ROOT_KEY
     manifest = json.loads((package / "package.json").read_bytes())
@@ -132,6 +143,22 @@ def stage_core_inventory(
         raise RuntimeLockError("Staged Pi launcher differs from the core package")
     checkpoint()
     return executable
+
+
+def bind_alias_records(pin: ReviewedPin, entries: dict[str, Any], inventory: dict[str, Path]) -> None:
+    """Require every reviewed alias record to name a locked archive with the recorded SRI.
+
+    Parameters:
+        pin (ReviewedPin): reviewed identities and alias records.
+        entries (dict[str, Any]): locked package entries with integrity filled in.
+        inventory (dict[str, Path]): resolved local archives by lock key.
+
+    Raises:
+        RuntimeLockError: a record names an absent archive or a different SRI.
+    """
+    for key, record in pin.aliases.items():
+        if key not in inventory or entries[key].get("integrity") != record.integrity:
+            raise RuntimeLockError("Reviewed archive alias differs from the locked archive identity")
 
 
 def verify_core_inventory(
@@ -227,15 +254,16 @@ def verify_core_inventory(
         if not resolved.is_file():
             raise FileNotFoundError(f"Expected regular archive: '{resolved}'")
         inventory[key] = resolved
+    bind_alias_records(pin, entries, inventory)
     for key, path in inventory.items():
         with path.open("rb") as source:
             actual = "sha512-" + base64.b64encode(stream_digest(source)).decode("ascii")
         if actual != entries[key]["integrity"]:
             raise RuntimeLockError("Runtime tarball bytes do not match authenticated npm SRI")
-        validate_archive(path, strict_paths=True)
+        validate_archive(path, strict_paths=True, alias=pin.aliases.get(key))
     verify_npm_attestation(inventory[ROOT_KEY], bundle, gh, pin)
     for key, sibling_bundle in sibling_bundles.items():
         verify_npm_attestation(
             inventory[key], sibling_bundle, gh, pin.model_copy(update={"npm": pin.siblings[key]})
         )
-    return CoreInventory(graph=graph, archives=inventory)
+    return CoreInventory(graph=graph, archives=inventory, aliases=dict(pin.aliases))

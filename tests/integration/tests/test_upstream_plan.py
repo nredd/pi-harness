@@ -15,9 +15,9 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from pi_release import upstream_plan
+from pi_release import runtime_lock, upstream_plan
 from pi_release.runtime_lock import RuntimeLockError, sri
-from pi_release.upstream_inputs import ReviewedAsset, ReviewedNpm, ReviewedPin
+from pi_release.upstream_inputs import ArchiveAlias, ReviewedAsset, ReviewedNpm, ReviewedPin
 from pi_release.upstream_plan import stage_core_inventory, verify_core_inventory, verify_reviewed_sibling
 from pydantic import ValidationError
 
@@ -139,6 +139,143 @@ def test_fixture_core_replays_offline_and_runs_without_credentials(
     assert result.stdout == "synthetic-pi\n"
 
 
+def write_aliased_core(data: InventoryFixture) -> ArchiveAlias:
+    """Write synthetic core archives whose sibling carries one identical alias pair.
+
+    Parameters:
+        data (InventoryFixture): reviewed fixture whose archives are replaced.
+
+    Returns:
+        ArchiveAlias: the reviewed record for the sibling's alias pair.
+    """
+    index = b"#!/usr/bin/env node\nconsole.log('synthetic-pi')\n"
+    for path, name in ((data.root, "pi-coding-agent"), (data.archives[SIBLING], "pi-ai")):
+        manifest: dict[str, Any] = {"name": f"@earendil-works/{name}", "version": "1.0.0"}
+        if name == "pi-coding-agent":
+            manifest |= {"bin": {"pi": "index.js"}, "dependencies": {"@earendil-works/pi-ai": "1.0.0"}}
+        members = {"package.json": json.dumps(manifest).encode(), "index.js": index}
+        if name == "pi-ai":
+            members = {"package.json": members["package.json"], "./index.js": index, "index.js": index}
+        with tarfile.open(path, "w:gz") as tar:
+            for filename, contents in members.items():
+                info = tarfile.TarInfo(f"package/{filename}")
+                info.mode, info.size, info.mtime = 0o644, len(contents), 499162500
+                tar.addfile(info, io.BytesIO(contents))
+    data.lock["packages"][ROOT]["bin"] = {"pi": "index.js"}
+    data.lock["packages"][SIBLING]["integrity"] = sri(data.archives[SIBLING].read_bytes())
+    return ArchiveAlias(
+        integrity=data.lock["packages"][SIBLING]["integrity"],
+        names=("package/./index.js", "package/index.js"),
+        size=len(index),
+        sha512=sha512(index).hexdigest(),
+        mode=0o644,
+        uid=0,
+        gid=0,
+        uname="",
+        gname="",
+        mtime=499162500,
+    )
+
+
+def alias_pin(data: InventoryFixture, aliases: dict[str, ArchiveAlias]) -> ReviewedPin:
+    """Repin the aliased fixture with reviewed alias records.
+
+    Parameters:
+        data (InventoryFixture): fixture with archives already written.
+        aliases (dict[str, ArchiveAlias]): reviewed records by lock key.
+
+    Returns:
+        ReviewedPin: pin bound to the edited lock, root bytes and records.
+    """
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    npm = pin.npm.model_copy(update={"sha512": sha512(data.root.read_bytes()).hexdigest()})
+    return pin.model_copy(update={"npm": npm, "aliases": aliases})
+
+
+def verify_aliased(data: InventoryFixture, pin: ReviewedPin) -> upstream_plan.CoreInventory:
+    """Run inventory verification on the aliased fixture.
+
+    Parameters:
+        data (InventoryFixture): fixture inputs.
+        pin (ReviewedPin): pin to verify against.
+
+    Returns:
+        upstream_plan.CoreInventory: the verified inventory.
+    """
+    return verify_core_inventory(
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=pin,
+        archives=data.archives,
+    )
+
+
+def test_reviewed_alias_replays_offline_with_the_same_admissibility_recheck(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Admit the reviewed pair, replay it with native npm, and keep the pre-npm recheck strict."""
+    check_output = subprocess.check_output
+    data = fixture(tmp_path, monkeypatch)
+    record = write_aliased_core(data)
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        verify_aliased(data, alias_pin(data, {}))
+    inventory = verify_aliased(data, alias_pin(data, {SIBLING: record}))
+    assert inventory.aliases == {SIBLING: record}
+    npm = shutil.which("npm")
+    assert npm is not None
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    npm_calls: list[list[str]] = []
+    original = runtime_lock.run_npm
+    monkeypatch.setattr(
+        runtime_lock, "run_npm", lambda *args: npm_calls.append(list(args[1])) or original(*args)
+    )
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        stage_core_inventory(
+            upstream_plan.CoreInventory(inventory.graph, inventory.archives),
+            tmp_path / "unreviewed",
+            tmp_path / "unreviewed-scratch",
+            npm,
+            checkpoint=lambda: None,
+        )
+    assert npm_calls == []
+    executable = stage_core_inventory(
+        inventory, tmp_path / "prefix", tmp_path / "scratch", npm, checkpoint=lambda: None
+    )
+    result = subprocess.run([str(executable)], capture_output=True, text=True, check=True, timeout=30)
+    assert result.stdout == "synthetic-pi\n"
+    assert npm_calls
+
+
+@pytest.mark.parametrize("case", ["integrity", "unlocked-key", "missing-alias", "root-key"])
+def test_stale_or_unmatched_alias_record_is_rejected_before_replay(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Reject records for a different archive, an absent key, or an alias the archive lacks."""
+    data = fixture(tmp_path, monkeypatch)
+    record = write_aliased_core(data)
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    key = SIBLING
+    if case == "integrity":
+        record = record.model_copy(update={"integrity": sri(b"another archive")})
+    elif case == "unlocked-key":
+        key = "node_modules/@earendil-works/pi-other"
+    elif case == "root-key":
+        key = ROOT
+    else:
+        archive(data.archives[SIBLING])
+        data.lock["packages"][SIBLING]["integrity"] = sri(data.archives[SIBLING].read_bytes())
+        record = record.model_copy(update={"integrity": data.lock["packages"][SIBLING]["integrity"]})
+    pin = alias_pin(data, {key: record})
+    with pytest.raises(
+        RuntimeLockError, match=r"differs from the locked archive identity|stale or unmatched"
+    ):
+        verify_aliased(data, pin)
+
+
 def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPatch) -> None:
     """Require strict member identities for every inventory entry without archive files."""
     contents = b"abstract bytes"
@@ -161,6 +298,7 @@ def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPat
                 subject="pkg:npm/%40earendil-works/pi-coding-agent@1.0.0", sha512=sha512(contents).hexdigest()
             ),
             siblings={},
+            aliases={},
         ),
     )
     monkeypatch.setattr(upstream_plan, "verify_install_pair", lambda *args: None)
@@ -171,14 +309,16 @@ def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(Path, "resolve", lambda self, **kwargs: self)
     monkeypatch.setattr(Path, "is_file", lambda self: True)
     monkeypatch.setattr(Path, "open", lambda self, *args: io.BytesIO(contents))
-    calls: list[tuple[Path, bool]] = []
+    calls: list[tuple[Path, bool, object]] = []
     monkeypatch.setattr(
-        upstream_plan, "validate_archive", lambda path, *, strict_paths: calls.append((path, strict_paths))
+        upstream_plan,
+        "validate_archive",
+        lambda path, *, strict_paths, alias: calls.append((path, strict_paths, alias)),
     )
     verify_core_inventory(
         package, lock, coding_archive=root, bundle=Path("/bundle"), gh=Path("/gh"), pin=pin, archives={}
     )
-    assert calls == [(root, True)]
+    assert calls == [(root, True, None)]
 
 
 def archive(path: Path) -> None:

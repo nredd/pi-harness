@@ -45,12 +45,12 @@ non-bundled archive against integrity in the reviewed lock or a separately revie
 and verified attestation. Missing identities, bundles or archives fail closed; local bytes and
 registry metadata are not sources of trust. It preserves
 lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
-[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L148-L152) for graph validation limits
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L161-L163) for graph validation limits
 and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
 install, assemble, or execute packages. All archive paths are resolved to regular files and checked
 with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
 verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity; `upstream/pi-1.9.0.json` records separately reviewed
-sibling subjects and digests. Its real graph remains rejected by strict archive path validation.
+sibling subjects and digests. Its real graph is admitted only through the reviewed alias records described below.
 
 `verify_reviewed_sibling` independently authenticates one reviewed sibling against the reviewed
 install pair and its own npm subject. If the lock supplies SRI, it must match the reviewed sibling's
@@ -65,6 +65,17 @@ install or qualify a platform. The caller must protect inputs and staging paths 
 The internal `switch(..., after_switch_step=...)` callback identifies `package:<tree>` and `state`
 after their journaled replacements; fixture processes may terminate there and call `rollback` on restart. This is
 not a CLI option or a guarantee of recovery after power loss.
+
+`upstream/pi-1.9.0.json` `aliases` records the only normalized duplicates admitted: one record per lock
+key, bound to the archive's original SRI, naming the exact two raw member names and the reviewed
+size, SHA-512, mode, owner, group and mtime of both members. Admission requires the record's SRI to equal
+the locked SRI, both members to be regular files that match every recorded fact, and no other duplicate
+in the archive. A raw-name repeat, a third copy, a link, directory or device, differing bytes or metadata,
+an unlocked key, or a record the archive does not exhibit (stale) is rejected. Archive bytes are never
+rewritten, and URL, SRI and attestation ordering is unchanged. `stage_core_inventory` rechecks the same
+strict rule and records, with `CoreInventory.aliases`, right before native npm. The shipping baseline path
+keeps its non-strict raw-name rule and no records. Real stock replay is validated only on a disposable
+hosted runner; nothing here executes stock npm locally.
 
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays

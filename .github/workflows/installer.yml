@@ -9,6 +9,7 @@ name: Installer
   pull_request:
     paths:
       - release/pi_release/runtime_lock.py
+      - release/pi_release/upstream_inputs.py
       - release/stacks/runtime-locks.json
       - tests/integration/tests/test_runtime_lock.py
       - release/pi_release/install_paths.py
@@ -41,6 +42,7 @@ name: Installer
     branches: [main]
     paths:
       - release/pi_release/runtime_lock.py
+      - release/pi_release/upstream_inputs.py
       - release/stacks/runtime-locks.json
       - tests/integration/tests/test_runtime_lock.py
       - release/pi_release/install_paths.py
