@@ -28,10 +28,14 @@ def test_every_workflow_runner_is_hosted() -> None:
     workflows = ROOT / ".github/workflows"
     for path in (*workflows.glob("*.yml"), *workflows.glob("*.yaml")):
         workflow = yaml.safe_load(path.read_text())
-        for job in workflow["jobs"].values():
+        for job_id, job in workflow["jobs"].items():
             runner = job.get("runs-on")
             if "uses" in job:
-                assert job["uses"] == "./.github/workflows/forks.yml", (path, "unreviewed reusable workflow")
+                assert (path.name, job_id, job["uses"]) == (
+                    "ci.yml",
+                    "release-core",
+                    "./.github/workflows/forks.yml",
+                ), (path, "unreviewed reusable workflow")
                 assert runner is None, path
                 assert (workflows / "forks.yml").is_file(), path
                 continue
@@ -44,15 +48,17 @@ def test_every_workflow_runner_is_hosted() -> None:
                 assert all(cell["runner"] in HOSTED for cell in matrix["include"])
 
 
+@pytest.mark.parametrize(
+    "callee", ["example/repo/.github/workflows/build.yml@main", "./.github/workflows/forks.yml"]
+)
 def test_reusable_workflow_cannot_bypass_runner_check(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, callee: str
 ) -> None:
     """Reject delegated jobs even when another job uses an allowed hosted runner."""
     workflows = tmp_path / ".github/workflows"
     workflows.mkdir(parents=True)
     (workflows / "ci.yml").write_text(
-        "jobs:\n  checked:\n    runs-on: ubuntu-24.04\n    steps: []\n"
-        "  delegated:\n    uses: example/repo/.github/workflows/build.yml@main\n"
+        f"jobs:\n  checked:\n    runs-on: ubuntu-24.04\n    steps: []\n  delegated:\n    uses: {callee}\n"
     )
     monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
     with pytest.raises(AssertionError, match="unreviewed reusable workflow"):

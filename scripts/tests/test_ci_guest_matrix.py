@@ -1971,13 +1971,9 @@ NATIVE_HOST_STEPS = ("Smoke the native guest", "Bootstrap tools in the native gu
 
 def test_every_action_in_ci_stays_pinned_to_a_full_sha() -> None:
     """Repo setting `sha_pinning_required`: no `uses:` may name a tag or branch."""
-    for workflow in ("ci.yml",):
-        text = (ROOT / ".github/workflows" / workflow).read_text()
-        for ref in re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.MULTILINE):
-            assert ref.startswith("./") or re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), (
-                workflow,
-                ref,
-            )
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    for ref in re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.MULTILINE):
+        assert ref.startswith("./") or re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), ref
 
 
 def test_workflows_do_not_use_wsl2() -> None:
