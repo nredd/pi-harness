@@ -11,6 +11,17 @@ import { tempDir } from "../fixtures/monitor/helpers.ts";
 import { ControlledProcess, ControlledProcesses } from "../fixtures/session.ts";
 
 const matcherFault = vi.hoisted(() => ({ fail: false }));
+const pidfileFault = vi.hoisted(() => ({ fail: false }));
+vi.mock("../../src/monitor/pidfiles.ts", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("../../src/monitor/pidfiles.ts")>();
+	return {
+		...actual,
+		writePidfile: (...args: Parameters<typeof actual.writePidfile>) => {
+			if (pidfileFault.fail) throw new Error("disk full");
+			return actual.writePidfile(...args);
+		},
+	};
+});
 vi.mock("../../src/monitor/matcher.ts", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("../../src/monitor/matcher.ts")>();
 	return {
@@ -38,6 +49,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
 	matcherFault.fail = false;
+	pidfileFault.fail = false;
 	for (const manager of managers) await manager.dispose();
 	vi.restoreAllMocks();
 	tmp.cleanup();
@@ -68,6 +80,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		const mgr = manager({
 			spawnMonitor: async (_argv, options) => {
 				child = new ControlledProcess(900_001, clock.now(), options);
+				options.onSpawn?.(child);
 				await options.onStdout(Buffer.from("early stdout\nlast stdout"));
 				await options.onStderr(Buffer.from("early stderr\nlast stderr"));
 				return child;
@@ -90,7 +103,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(clock.pending).toBe(0);
 	});
 
-	it("kills a child whose pending spawn resolves after disposal without registering it", async () => {
+	it("waits for a pending spawn that reports after disposal and kills it without registering or recording", async () => {
 		const entered = deferred<void>();
 		const gate = deferred<MonitorProcess>();
 		let options: SpawnOptions | undefined;
@@ -104,11 +117,18 @@ describe("monitor manager spawn failure outcomes", () => {
 		const starting = mgr.start({ argv: ["fixture"], name: "pending" }, tmp.dir);
 		const rejected = expect(starting).rejects.toThrow("this session is shutting down");
 		await entered.promise;
-		await mgr.dispose();
+		let disposed = false;
+		const disposal = mgr.dispose().then(() => {
+			disposed = true;
+		});
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		expect(disposed).toBe(false);
 		if (!options) throw new Error("spawn did not provide callbacks");
 		const child = new ControlledProcess(900_002, clock.now(), options);
+		options.onSpawn?.(child);
+		expect(pidfiles()).toEqual([]);
 		gate.resolve(child);
-		await rejected;
+		await Promise.all([rejected, disposal]);
 		expect(child.kills).toBe(1);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
@@ -117,15 +137,14 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(sent).toEqual([]);
 	});
 
-	it("kills an unrecordable child, releases its name, and recovers with a valid root", async () => {
+	it("denies before spawning when the recovery directory cannot exist, releases its name, and recovers", async () => {
 		const blocked = join(tmp.dir, "blocked");
 		writeFileSync(blocked, "not a directory");
 		const mgr = manager({ root: blocked });
 		await expect(mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir)).rejects.toThrow(
 			"cannot record monitor pidfile",
 		);
-		expect(processes.last.kills).toBe(1);
-		expect(processes.last.alive).toBe(false);
+		expect(processes.calls).toEqual([]);
 		expect(mgr.list()).toEqual([]);
 		expect(readFileSync(blocked, "utf8")).toBe("not a directory");
 		expect(clock.pending).toBe(0);
@@ -133,9 +152,159 @@ describe("monitor manager spawn failure outcomes", () => {
 		await expect(mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir)).rejects.toThrow(
 			"cannot record monitor pidfile",
 		);
+		expect(processes.calls).toEqual([]);
 		const recovered = manager();
 		const info = await recovered.start({ argv: ["fixture"], name: "retry" }, tmp.dir);
 		expect(recovered.info(info.id)?.status).toBe("running");
+	});
+
+	it("reports a started child whose pidfile write fails as killed, not denied, and permits retry", async () => {
+		const mgr = manager();
+		pidfileFault.fail = true;
+		await expect(mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir)).rejects.toThrow(
+			"started pid 900000 but cannot record monitor pidfile, so killed it: disk full",
+		);
+		expect(processes.last.kills).toBe(1);
+		expect(processes.last.alive).toBe(false);
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+		pidfileFault.fail = false;
+		const info = await mgr.start({ argv: ["fixture"], name: "retry" }, tmp.dir);
+		expect(mgr.info(info.id)?.status).toBe("running");
+		expect(pidfiles(info.id)).toHaveLength(1);
+	});
+
+	it("fails closed and kills a child the spawner returned without reporting ownership", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_004, clock.now(), options);
+				return child;
+			},
+		});
+		await expect(mgr.start({ argv: ["fixture"], name: "silent" }, tmp.dir)).rejects.toThrow(
+			"monitor spawner did not report the started process",
+		);
+		expect(child?.kills).toBe(1);
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("kills both the reported and the returned child when a spawner reports a different process", async () => {
+		const children: ControlledProcess[] = [];
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				children.push(new ControlledProcess(900_005, clock.now(), options));
+				children.push(new ControlledProcess(900_006, clock.now(), options));
+				options.onSpawn?.(children[0] as ControlledProcess);
+				return children[1] as ControlledProcess;
+			},
+		});
+		await expect(mgr.start({ argv: ["fixture"], name: "swapped" }, tmp.dir)).rejects.toThrow(
+			"monitor spawner did not report the started process",
+		);
+		expect(children.map((c) => c.kills)).toEqual([1, 1]);
+		expect(pidfiles()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("kills a reported child and removes its record when the spawner then rejects", async () => {
+		let child: ControlledProcess | undefined;
+		let recorded: string[] = [];
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_007, clock.now(), options);
+				options.onSpawn?.(child);
+				recorded = pidfiles();
+				throw new Error("late spawn failure");
+			},
+		});
+		await expect(mgr.start({ argv: ["fixture"], name: "late" }, tmp.dir)).rejects.toThrow(
+			'cannot start "fixture": late spawn failure',
+		);
+		expect(recorded).toHaveLength(1);
+		expect(child?.kills).toBe(1);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("leaves no recovery directory behind when the spawn itself fails", async () => {
+		const mgr = manager();
+		await expect(mgr.start({ argv: ["/nonexistent/binary"], name: "missing" }, tmp.dir)).rejects.toThrow(
+			'cannot start "/nonexistent/binary"',
+		);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("exit backstop kills a child reported but not yet returned by the spawner", async () => {
+		const once = vi.spyOn(process, "once");
+		const release = deferred<void>();
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_008, clock.now(), options);
+				options.onSpawn?.(child);
+				await release.promise;
+				return child;
+			},
+		});
+		const backstop = once.mock.calls.find(([event]) => event === "exit")?.[1];
+		if (!backstop) throw new Error("manager did not register an exit backstop");
+		const starting = mgr.start({ argv: ["fixture"], name: "pending" }, tmp.dir);
+		// Recorded in the start's synchronous turn, before any await could let an owner exit slip in.
+		expect(pidfiles()).toHaveLength(1);
+		backstop(0);
+		expect(child?.kills).toBe(1);
+		release.resolve();
+		await starting;
+	});
+
+	it("kills a recorded pending child at once when disposal starts before the spawner returns", async () => {
+		const release = deferred<void>();
+		let child: ControlledProcess | undefined;
+		const changed = vi.fn();
+		const mgr = manager({
+			onChange: changed,
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_009, clock.now(), options);
+				options.onSpawn?.(child);
+				await release.promise;
+				return child;
+			},
+		});
+		const registered = vi.spyOn(clock, "setTimeout");
+		const starting = mgr.start({ argv: ["fixture"], name: "recorded" }, tmp.dir);
+		const rejected = expect(starting).rejects.toThrow("this session is shutting down");
+		expect(pidfiles()).toHaveLength(1);
+		const disposal = mgr.dispose();
+		expect(child?.kills).toBe(1);
+		release.resolve();
+		await Promise.all([rejected, disposal]);
+		expect(registered).not.toHaveBeenCalled();
+		expect(changed).not.toHaveBeenCalled();
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
+	it("does not publish a registered start after disposal begins in a microtask", async () => {
+		const changed = vi.fn();
+		const mgr = manager({ onChange: changed });
+		const register = clock.setTimeout.bind(clock);
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce((cb, ms) => {
+			queueMicrotask(() => {
+				void mgr.dispose();
+			});
+			return register(cb, ms);
+		});
+		await expect(mgr.start({ argv: ["fixture"], name: "shutdown-race" }, tmp.dir)).rejects.toThrow(
+			"this session is shutting down",
+		);
+		await mgr.dispose();
+		expect(processes.last.alive).toBe(false);
+		expect(changed).not.toHaveBeenCalled();
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+		expect(sent).toEqual([]);
 	});
 
 	it("kills the child and removes recovery when matcher construction fails, then permits retry", async () => {
@@ -205,6 +374,7 @@ describe("monitor manager lookups and stop races", () => {
 			spawnMonitor: async (_argv, options) => {
 				child = new ControlledProcess(900_003, clock.now(), options);
 				child.terminate = () => {};
+				options.onSpawn?.(child);
 				return child;
 			},
 		});

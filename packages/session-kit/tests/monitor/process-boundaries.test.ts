@@ -69,6 +69,8 @@ it.each(["close", "error-close", "exit-close"] as const)(
 
 it("rejects a synchronous pre-spawn error without exposing a monitor or entering wrap", async () => {
 	const child = new ImmediateChild("spawn-error");
+	// The runtime leaves `pid` unset when exec failed.
+	Object.defineProperty(child, "pid", { value: undefined });
 	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
 	const kill = vi.spyOn(process, "kill").mockReturnValue(true);
 	await expect(spawnMonitor(["fixture"], { cwd: "/fixture", onStdout: vi.fn(), onStderr: vi.fn() })).rejects.toBe(
@@ -78,6 +80,36 @@ it("rejects a synchronous pre-spawn error without exposing a monitor or entering
 	expect(child.stderr.listenerCount("data")).toBe(0);
 	expect(child.listenerCount("close")).toBe(0);
 	expect(kill).not.toHaveBeenCalled();
+});
+
+it("reports the started process to onSpawn before spawnMonitor returns", async () => {
+	const child = new Child();
+	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+	vi.spyOn(process, "kill").mockReturnValue(true);
+	const onSpawn = vi.fn();
+	const starting = spawnMonitor(["fixture"], { cwd: "/fixture", onSpawn, onStdout: vi.fn(), onStderr: vi.fn() });
+	// No spawn event, no microtask: ownership is reported in the caller's synchronous turn.
+	expect(onSpawn).toHaveBeenCalledOnce();
+	const monitor = await starting;
+	expect(onSpawn).toHaveBeenCalledWith(monitor);
+	expect(monitor.pid).toBe(child.pid);
+});
+
+it("kills the group and rejects when onSpawn throws, without leaking the error past wrap", async () => {
+	const child = new Child();
+	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+	const kill = vi.spyOn(process, "kill").mockReturnValue(true);
+	const failure = new Error("cannot record");
+	const onSpawn = vi.fn(() => {
+		throw failure;
+	});
+	await expect(
+		spawnMonitor(["fixture"], { cwd: "/fixture", onSpawn, onStdout: vi.fn(), onStderr: vi.fn() }),
+	).rejects.toBe(failure);
+	expect(kill).toHaveBeenCalledExactlyOnceWith(-child.pid, "SIGKILL");
+	// Exit handlers were attached before onSpawn ran, so the killed leader still settles and drains.
+	expect(child.listenerCount("close")).toBe(1);
+	child.emit("close", null, "SIGKILL");
 });
 
 it("ignores post-spawn errors but still drains output, settles exit and reaps the owned group", async () => {
