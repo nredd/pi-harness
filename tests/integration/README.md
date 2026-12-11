@@ -1,5 +1,16 @@
 # Assembled-stack gate
 
+The draft `fixtures/stock-pi/` graph is separate from the shipping workspace lock. Its upstream
+manifest and lock match the reviewed release byte pins; the test lock adds SHA-512 integrities
+for the eight Pi npm artifacts without changing the graph. Those digests were verified against
+npm provenance for the pinned upstream commit and release workflow. Run the offline graph checks
+with `node --test tests/integration/tests/stock-pi-{lock,resolution}.test.mjs`. The opt-in,
+networked `make -C tests/integration stock-contract` also packs and installs `@nredd/pi-todo`,
+checks its Pi import resolution including missing, wrong-version, ambient and nested controls,
+and asks stock Pi's RPC for its registered `todos` command in a disposable, credential-free
+environment. It runs no model or tool calls. This target is not part of the integration gate;
+other packages and contracts are not covered.
+
 - `release/stacks/personal.json` is promoted only through the attested `stack/<sha>` snapshot release contract in ["Stack promotion"](../../README.md#stack-promotion); this gate supplies its registry-byte personal-stack evidence.
 
 - CI is the gate for tap and profile pin bumps. `pi-harness-e2e`'s local `make verify` is retired by this gate, not a prerequisite for it. Owner-local installation/render checks belong to the consumer of a promoted stack (the machine owner's own setup), not to this repository.

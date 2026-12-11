@@ -1,0 +1,23 @@
+{
+  "version": "1.9.0",
+  "packages": [
+    "@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-agent-core",
+    "@earendil-works/pi-ai",
+    "@earendil-works/pi-tui"
+  ],
+  "cases": [
+    {"id": "exact-reviewed-graph", "expect": "accept", "mutation": "none"},
+    {"id": "wrong-version", "expect": "reject", "mutation": "change one installed Pi package version"},
+    {"id": "wrong-installed-name", "expect": "reject", "mutation": "change one installed Pi package name while retaining its version"},
+    {"id": "fork-alias", "expect": "reject", "mutation": "alias a Pi dependency to a fork tarball with the expected package name and version"},
+    {"id": "unreviewed-origin", "expect": "reject", "mutation": "replace a reviewed Pi artifact origin with an unrelated origin"},
+    {"id": "ambient-parent", "expect": "reject", "mutation": "resolve a missing Pi package from a parent node_modules outside the isolated graph"},
+    {"id": "ambient-symlink", "expect": "reject", "mutation": "resolve a Pi package through a symlink escaping the isolated graph"},
+    {"id": "root-override", "expect": "reject", "mutation": "apply the shipping workspace override to a Pi dependency"},
+    {"id": "missing-evidence", "expect": "reject", "mutation": "remove origin and integrity evidence from one present Pi package"},
+    {"id": "missing-integrity", "expect": "reject", "mutation": "remove integrity evidence from one present Pi package"},
+    {"id": "wrong-integrity", "expect": "reject", "mutation": "change integrity evidence for one present Pi package"},
+    {"id": "nested-fork", "expect": "reject", "mutation": "add a forked nested copy alongside an otherwise valid direct Pi dependency"}
+  ]
+}
