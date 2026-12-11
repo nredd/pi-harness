@@ -819,12 +819,15 @@ interface TurnCapState {
 	hardAborted: boolean;
 }
 
-/** Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a hard abort. */
-function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState) {
+/**
+ * Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a
+ * hard abort. A captured structured payload is itself the complete report, so it is never incomplete.
+ */
+function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState, delivered = false) {
 	const turnError = finalTurnError(session, startIndex);
-	const incomplete = run.steered && !endedWithReport(session, startIndex);
+	const incomplete = !delivered && run.steered && !endedWithReport(session, startIndex);
 	return {
-		aborted: run.hardAborted || (turnError === undefined && incomplete),
+		aborted: (run.hardAborted && !delivered) || (turnError === undefined && incomplete),
 		failure: turnError ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
 	};
 }
@@ -1682,7 +1685,7 @@ async function runClaimedAgent(
 				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
-	const outcome = settleTurnCap(session, startLen, run);
+	const outcome = settleTurnCap(session, startLen, run, structuredCapture?.json !== undefined);
 	const failure = stale?.failure ?? outcome.failure ?? structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {

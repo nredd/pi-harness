@@ -3524,6 +3524,33 @@ describe("agent-runner turn limits", () => {
 			expect(result.failure).toContain("without a complete report");
 		});
 
+		it.each(["last grace turn", "empty follow-up turn"] as const)(
+			"treats a captured structured payload as a complete report on the %s",
+			async (when) => {
+				setGraceTurns(1);
+				vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+				vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+				vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
+				withExtensions({ "/ext/ok.ts": ["ok_ext"] });
+				const { session, listeners } = createSession("unused");
+				createAgentSession.mockResolvedValue({ session });
+				session.prompt.mockImplementation(async () => {
+					for (const listener of listeners) listener({ type: "turn_end" });
+					await customTool("StructuredOutput").execute("tc-1", { answer: "42" });
+					session.messages.push(
+						when === "last grace turn"
+							? { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "StructuredOutput" }] }
+							: { role: "assistant", stopReason: "stop", content: [] },
+					);
+					for (const listener of listeners) listener({ type: "turn_end", message: session.messages.at(-1) });
+				});
+				const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1, structuredOutput: STRUCTURED });
+				expect(result.structuredJson).toBe(JSON.stringify({ answer: "42" }));
+				expect(result).toMatchObject({ aborted: false, steered: true });
+				expect(result.failure).toBeUndefined();
+			},
+		);
+
 		it("does not count a newly appended tool result as an assistant report on resume", async () => {
 			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");

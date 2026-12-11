@@ -123,7 +123,7 @@ describe("resumed turn-cap settlement", () => {
 		expect(run.fake.getActiveToolNames()).toEqual(["bash"]);
 	});
 
-	it("does not launch the report if stopped while the aborted batch drains", async () => {
+	it("does not prompt again after a caller stop during resume", async () => {
 		const run = controlledSession();
 		const controller = new AbortController();
 		run.fake.prompt.mockImplementation(async () => {

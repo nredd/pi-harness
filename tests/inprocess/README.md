@@ -46,7 +46,6 @@ Mutation checks (each reverted before the final gates):
 | `annotated-tools.test.ts` | Remove dev-tools git read-only hint | `Plan admits annotated dev-tools reads` receives Plan refusal |
 | `child-tools.test.ts` | Register child kit tools without hidden exposure | Both orders expose `monitor_start` in child schemas |
 | `nesting.test.ts` | Remove foreign `workflow` from subagents' blocked set | Missing workflow refusal reason |
-| `turn-cap.test.ts` (before removal of the forced report) | Allow `setActiveToolsByName` during forced final report | Final schemas contain `bash`, `search_tools`, `Agent` |
 | `specialists.test.ts` | Add `write` to preset architect tools | Surface and explicit-write rejection fail |
 | `reviewer.test.ts` | Add `write` to preset reviewer tools | Exact surface and explicit-write rejection fail |
 | `workflow-trigger.test.ts` | Ignore keyword enable setting in installed workspace runtime | Keyword-arming directive appears in request |
