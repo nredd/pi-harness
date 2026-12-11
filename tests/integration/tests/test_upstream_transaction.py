@@ -8,19 +8,29 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import os
+import pickle
 import shutil
+import subprocess
+import sys
 import tarfile
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 from pi_release import install
 from pi_release.install_paths import AnchoredStore
 from pi_release.promotion import CoreEvidence, GateEvidence, StackSnapshot, stack_bytes
-from pi_release.release import release_package_urls
+from pi_release.release import release_asset_url, release_package_urls
 from pi_release.runtime_lock import DependencyGraph, NpmGraph, RuntimeLocks, root_manifest, sri
 from pi_release.stack import Stack
 from pi_release.stack_cli import StackPin
-from pi_release.upstream_predecessor import Predecessor, capture_predecessor, stage_predecessor
+from pi_release.upstream_predecessor import (
+    Predecessor,
+    capture_predecessor,
+    stage_predecessor,
+    verify_predecessor_core,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -45,7 +55,9 @@ def predecessor_fixture(directory: Path, version: str) -> tuple[Predecessor, dic
     """Freeze a synthetic personal stack, both platform graphs, and archive bytes."""
     directory.mkdir()
     core_archive, agent_archive = directory / "core.tgz", directory / "agent.tgz"
-    archive(core_archive, "@earendil-works/pi-coding-agent", "1.0.0", "synthetic-core", executable=True)
+    archive(
+        core_archive, "@earendil-works/pi-coding-agent", "1.0.0", f"synthetic-core-{version}", executable=True
+    )
     archive(agent_archive, "@nredd/pi-preset", version, f"synthetic-{version}")
     original = Stack.model_validate_json((ROOT / "release/stacks/personal.json").read_bytes())
     core_asset = release_package_urls(original.core.tag)["pi-coding-agent"].rsplit("/", 1)[-1]
@@ -123,6 +135,34 @@ def predecessor_fixture(directory: Path, version: str) -> tuple[Predecessor, dic
     return capture_predecessor(pin, snapshot_bytes, graph), inventories
 
 
+@pytest.mark.parametrize("kind", ["core", "agent"])
+def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: Path, kind: str) -> None:
+    """Refuse graph-matching bytes that differ from a separately pinned release asset."""
+    predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    snapshot = StackSnapshot.model_validate_json(predecessor.snapshot)
+    graph = DependencyGraph.model_validate_json(predecessor.graph)
+    graphs = next(iter(graph.runtime.platforms.values()))
+    name = "pi-tui.tgz"
+    alternate = tmp_path / "alternate.tgz"
+    archive(alternate, "@earendil-works/pi-tui", "1.0.0", "different")
+    integrity = snapshot.stack.core.integrity | {name: "0" * 64}
+    stack = snapshot.stack.model_copy(
+        update={"core": snapshot.stack.core.model_copy(update={"integrity": integrity})}
+    )
+    key = "node_modules/@earendil-works/pi-tui"
+    lock = graphs[kind].lock
+    lock["packages"][key] = {
+        "version": "1.0.0",
+        "resolved": release_asset_url(stack.core.tag, name),
+        "integrity": sri(alternate.read_bytes()),
+    }
+    archives[kind][key] = alternate
+    with pytest.raises(ValueError, match="differs from snapshot"):
+        verify_predecessor_core(stack, graphs, archives)
+    stack.core.integrity[name] = hashlib.sha256(alternate.read_bytes()).hexdigest()
+    verify_predecessor_core(stack, graphs, archives)
+
+
 @pytest.mark.parametrize("failure", ["core-bytes", "agent-bytes", "missing-archive", "missing-core-pin"])
 def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> None:
     """Fail before switch when predecessor artifacts are missing, mixed or altered."""
@@ -164,7 +204,8 @@ def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> Non
     assert not layout.agent_dir.exists()
 
 
-def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stop", ["package:npm", "state"])
+def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: str) -> None:
     """Replay exact private inventories and restore the complete prior selection offline."""
     npm = shutil.which("npm")
     assert npm is not None
@@ -174,7 +215,7 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path) -> None:
     home.mkdir()
     layout = install.Layout.from_env({}, home, None)
     plan = install.Plan(install_core=True, install_packages=True)
-    with AnchoredStore() as held:
+    with install.locked(layout) as held:
         old = stage_predecessor(
             original, old_archives, layout, layout.root / "staging/old", npm, anchors=held
         )
@@ -192,30 +233,40 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path) -> None:
     assert json.loads(before)["source_sha"] == original.pin.source_sha
     candidate_state = layout.state.read_bytes()
 
-    def interrupt(step: str) -> None:
-        if step == "state":
-            raise RuntimeError("fixture interruption")
-
-    with AnchoredStore() as held:
+    with install.locked(layout) as held:
         interrupted = stage_predecessor(
             original, old_archives, layout, layout.root / "staging/interrupted", npm, anchors=held
         )
-        journal = install.Journal(layout, layout.backups / "interrupted", anchors=held)
-        with pytest.raises(RuntimeError, match="fixture interruption"):
-            install.switch(
-                layout,
-                interrupted.verified,
-                plan,
-                interrupted.agent,
-                journal,
-                staged_core=interrupted.core,
-                after_switch_step=interrupt,
-            )
+    script = dedent(
+        """\
+        import os, pickle, sys
+        from pi_release import install
+        layout, verified, plan, agent, core, stop = pickle.load(sys.stdin.buffer)
+        with install.locked(layout) as held:
+            journal = install.Journal(layout, layout.backups / 'interrupted', anchors=held)
+            install.switch(layout, verified, plan, agent, journal, staged_core=core,
+                           after_switch_step=lambda step: os._exit(77) if step == stop else None)
+        os._exit(78)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=pickle.dumps((layout, interrupted.verified, plan, interrupted.agent, interrupted.core, stop)),
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "release")},
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 77
+    with install.locked(layout) as held:
         assert install.rollback(layout, anchors=held)
     assert layout.state.read_bytes() == candidate_state
     package = layout.agent_dir / "npm/node_modules/@nredd/pi-preset/package.json"
     assert json.loads(package.read_text())["version"] == "2.0.0"
-    with AnchoredStore() as held:
+    core = layout.core(interrupted.verified.stack.core.tag)
+    assert (
+        "synthetic-core-2.0.0" in (core / "node_modules/@earendil-works/pi-coding-agent/index.js").read_text()
+    )
+    with install.locked(layout) as held:
         restored = stage_predecessor(
             original, old_archives, layout, layout.root / "staging/restore", npm, anchors=held
         )
@@ -234,5 +285,5 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path) -> None:
             / "node_modules/@earendil-works/pi-coding-agent/index.js"
         )
         .read_text()
-        .endswith("console.log('synthetic-core')\n")
+        .endswith("console.log('synthetic-core-1.0.0')\n")
     )

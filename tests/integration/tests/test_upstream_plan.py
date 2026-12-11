@@ -18,7 +18,7 @@ import pytest
 from pi_release import upstream_plan
 from pi_release.runtime_lock import RuntimeLockError, sri
 from pi_release.upstream_inputs import ReviewedAsset, ReviewedNpm, ReviewedPin
-from pi_release.upstream_plan import stage_core_inventory, verify_core_inventory
+from pi_release.upstream_plan import stage_core_inventory, verify_core_inventory, verify_reviewed_sibling
 from pydantic import ValidationError
 
 ROOT = "node_modules/@earendil-works/pi-coding-agent"
@@ -323,6 +323,95 @@ def repin_lock(path: Path, pin: ReviewedPin, lock: dict[str, Any]) -> ReviewedPi
     return pin.model_copy(
         update={"assets": pin.assets | {"pi-coding-agent-install-package-lock.json": asset}}
     )
+
+
+def test_sibling_authentication_is_independent_of_archive_admission(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Authenticate reviewed bytes without granting unsafe archives replay eligibility."""
+    data = fixture(tmp_path, monkeypatch)
+    sibling = data.archives[SIBLING]
+    npm = ReviewedNpm(
+        subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+        sha512=sha512(sibling.read_bytes()).hexdigest(),
+        signer_workflow=data.pin.npm.signer_workflow,
+    )
+    pin = data.pin.model_copy(update={"siblings": {SIBLING: npm}})
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        upstream_plan, "validate_archive", lambda *args, **kwargs: pytest.fail("archive admission")
+    )
+    monkeypatch.setattr(
+        upstream_plan,
+        "verify_npm_attestation",
+        lambda artifact, bundle, gh, pin: calls.append((artifact, pin.npm.subject)),
+    )
+    verify_reviewed_sibling(
+        data.package, data.lock_path, SIBLING, archive=sibling, bundle=data.bundle, gh=data.gh, pin=pin
+    )
+    assert calls == [(sibling, npm.subject)]
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "invalid-key",
+        "root",
+        "missing-pin",
+        "missing-entry",
+        "subject",
+        "workflow",
+        "origin",
+        "bundled",
+        "foreign",
+    ],
+)
+def test_independent_sibling_authentication_rejects_mixed_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Reject mismatched reviewed identities before invoking the verifier."""
+    data = fixture(tmp_path, monkeypatch)
+    npm = ReviewedNpm(
+        subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+        sha512=sha512(data.archives[SIBLING].read_bytes()).hexdigest(),
+        signer_workflow=data.pin.npm.signer_workflow,
+    )
+    key = SIBLING
+    if case == "invalid-key":
+        key = "../bad"
+    elif case == "root":
+        key = ROOT
+    elif case == "missing-entry":
+        del data.lock["packages"][SIBLING]
+    elif case == "foreign":
+        key = "node_modules/foreign"
+        data.lock["packages"][key] = {
+            "version": "1.0.0",
+            "resolved": "https://registry.npmjs.org/foreign/-/foreign-1.0.0.tgz",
+        }
+    elif case == "subject":
+        npm = npm.model_copy(update={"subject": "pkg:npm/wrong@1.0.0"})
+    elif case == "workflow":
+        npm = npm.model_copy(update={"signer_workflow": "other"})
+    elif case == "origin":
+        data.lock["packages"][SIBLING]["resolved"] = "https://registry.npmjs.org/wrong.tgz"
+    elif case == "bundled":
+        data.lock["packages"][SIBLING]["inBundle"] = True
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    pin = pin.model_copy(update={"siblings": {} if case == "missing-pin" else {key: npm}})
+    monkeypatch.setattr(
+        upstream_plan, "verify_npm_attestation", lambda *args: pytest.fail("unexpected verifier")
+    )
+    with pytest.raises(RuntimeLockError, match="Invalid reviewed sibling"):
+        verify_reviewed_sibling(
+            data.package,
+            data.lock_path,
+            key,
+            archive=data.archives[SIBLING],
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=pin,
+        )
 
 
 def test_missing_sibling_integrity_requires_attested_reviewed_identity(

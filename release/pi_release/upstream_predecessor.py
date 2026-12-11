@@ -12,8 +12,8 @@ from typing import TYPE_CHECKING
 
 from pi_release import install
 from pi_release.promotion import load_promoted_snapshot
-from pi_release.release import release_package_urls
-from pi_release.runtime_lock import DependencyGraph, selected_graphs
+from pi_release.release import release_asset_url, release_package_urls
+from pi_release.runtime_lock import DependencyGraph, NpmGraph, selected_graphs
 from pi_release.stack import source_string
 
 if TYPE_CHECKING:
@@ -91,7 +91,7 @@ def stage_predecessor(
         for kind, item in graphs.items()
     ):
         raise ValueError("Predecessor archive inventory differs from selected graphs")
-    verify_predecessor_core(snapshot.stack, archives["core"])
+    verify_predecessor_core(snapshot.stack, graphs, archives)
     verified = install.Verified(
         snapshot, [source_string(item) for item in snapshot.stack.sources], {}, graph, archives
     )
@@ -102,25 +102,34 @@ def stage_predecessor(
     return PreparedPredecessor(verified, staging / "core", agent)
 
 
-def verify_predecessor_core(stack: Stack, archives: dict[str, Path]) -> None:
-    """Bind the predecessor core root to the snapshot's exact asset SHA-256.
+def verify_predecessor_core(
+    stack: Stack, graphs: dict[str, NpmGraph], archives: dict[str, dict[str, Path]]
+) -> None:
+    """Bind every snapshot-pinned release asset present in either selected graph.
 
     Parameters:
         stack (Stack): captured predecessor stack.
-        archives (dict[str, Path]): selected core graph's local archive inventory.
+        graphs (dict[str, NpmGraph]): selected core and agent graphs.
+        archives (dict[str, dict[str, Path]]): selected local archive inventories.
 
     Raises:
-        ValueError: the snapshot lacks the core asset or its bytes differ.
-        OSError: the core archive cannot be read.
+        ValueError: the snapshot lacks the core root asset or pinned bytes differ.
+        OSError: a pinned archive cannot be read.
     """
-    url = release_package_urls(stack.core.tag)["pi-coding-agent"]
-    expected = stack.core.integrity.get(url.rsplit("/", 1)[-1])
-    if expected is None:
+    root_url = release_package_urls(stack.core.tag)["pi-coding-agent"]
+    if root_url.rsplit("/", 1)[-1] not in stack.core.integrity:
         raise ValueError("Predecessor snapshot lacks the core root asset")
-    with archives["node_modules/@earendil-works/pi-coding-agent"].open("rb") as source:
-        digest = hashlib.file_digest(source, "sha256").hexdigest()
-    if digest != expected:
-        raise ValueError("Predecessor core differs from snapshot asset")
+    expected = {
+        release_asset_url(stack.core.tag, name): digest for name, digest in stack.core.integrity.items()
+    }
+    for kind, graph in graphs.items():
+        for key, entry in graph.lock["packages"].items():
+            if not key or entry.get("inBundle") is True or entry.get("resolved") not in expected:
+                continue
+            with archives[kind][key].open("rb") as source:
+                digest = hashlib.file_digest(source, "sha256").hexdigest()
+            if digest != expected[entry["resolved"]]:
+                raise ValueError("Predecessor core differs from snapshot asset")
 
 
 def capture_predecessor(pin: StackPin, snapshot: bytes, graph: bytes) -> Predecessor:

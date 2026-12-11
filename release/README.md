@@ -52,6 +52,9 @@ with bounded reads before `gh` runs; the coding-agent archive path must be absol
 verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity; `upstream/pi-1.9.0.json` records separately reviewed
 sibling subjects and digests. Its real graph remains rejected by strict archive path validation.
 
+`verify_reviewed_sibling` independently authenticates one reviewed sibling against the reviewed
+install pair and its own npm subject. It does not inspect archive paths or admit an archive for replay.
+
 The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
 including redundant separators and `.` components. Shipping runtime validation retains its original
 raw-name duplicate check for compatibility with pinned fork archives. `stage_core_inventory` can replay
@@ -64,7 +67,8 @@ not a CLI option or a guarantee of recovery after power loss.
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
 both selected graphs offline into private core and agent trees for the existing journaled switch;
-it checks the snapshot's core asset SHA-256 and reuses installed-byte audits. The caller must
+it checks every snapshot-pinned release asset present in either graph against its SHA-256 and reuses
+installed-byte audits. The caller must
 independently authenticate the snapshot and graph, retain all selected archives, protect the inputs
 and staging paths, and hold the installer lock and anchors. These internal nonshipping interfaces
 never change the pin, resolve packages or authorize a live switch. Fixture transactions use synthetic

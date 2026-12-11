@@ -12,7 +12,14 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from pi_release.runtime_lock import NpmGraph, RuntimeLockError, install_graph, stream_digest, validate_archive
+from pi_release.runtime_lock import (
+    NODE_KEY,
+    NpmGraph,
+    RuntimeLockError,
+    install_graph,
+    stream_digest,
+    validate_archive,
+)
 from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestation
 
 if TYPE_CHECKING:
@@ -31,6 +38,48 @@ class CoreInventory:
 
     graph: NpmGraph
     archives: dict[str, Path]
+
+
+def verify_reviewed_sibling(
+    package: Path, lock: Path, key: str, *, archive: Path, bundle: Path, gh: Path, pin: ReviewedPin
+) -> None:
+    """Authenticate one sibling independently of archive extraction or replay admission.
+
+    The caller must protect all inputs from concurrent writes until their subsequent use.
+    Successful authentication does not validate an archive's extraction envelope or graph.
+
+    Parameters:
+        package (Path): reviewed upstream install manifest.
+        lock (Path): reviewed upstream npm lock.
+        key (str): sibling lock entry key.
+        archive (Path): absolute sibling tarball path.
+        bundle (Path): absolute attestation bundle path.
+        gh (Path): trusted absolute verifier executable.
+        pin (ReviewedPin): reviewed release and sibling identity.
+
+    Raises:
+        ValueError: inputs or verified identity disagree.
+        OSError: an input cannot be read.
+        subprocess.SubprocessError: attestation verification fails.
+    """
+    verify_install_pair(package, lock, pin)
+    entries = json.loads(lock.read_text())["packages"]
+    if NODE_KEY.fullmatch(key) is None or key == ROOT_KEY or key not in pin.siblings or key not in entries:
+        raise RuntimeLockError("Invalid reviewed sibling key")
+    name = key.rsplit("node_modules/", 1)[-1]
+    entry = entries[key]
+    npm = pin.siblings[key]
+    subject = f"pkg:npm/{quote(name, safe='/')}@{entry['version']}"
+    expected_url = f"https://registry.npmjs.org/{name}/-/{name.split('/', 1)[-1]}-{entry['version']}.tgz"
+    if (
+        not name.startswith("@earendil-works/")
+        or npm.subject != subject
+        or npm.signer_workflow != pin.npm.signer_workflow
+        or entry.get("resolved") != expected_url
+        or entry.get("inBundle") is True
+    ):
+        raise RuntimeLockError("Invalid reviewed sibling identity")
+    verify_npm_attestation(archive, bundle, gh, pin.model_copy(update={"npm": npm}))
 
 
 def stage_core_inventory(
