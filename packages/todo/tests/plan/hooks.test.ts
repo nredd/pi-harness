@@ -1243,6 +1243,7 @@ describe("settling with nothing armed to wake the parent", () => {
 			{ type: "custom", customType: "first" },
 			{ type: "custom", customType: "second" },
 		];
+		const snapshot = structuredClone(entries);
 		const event = { ...settleEvent([user, assistant]), entries, continue: true };
 		const result = (await handler("agent_before_settle")(event, ctx)) as {
 			entries: Array<{ customType: string }>;
@@ -1250,7 +1251,9 @@ describe("settling with nothing armed to wake the parent", () => {
 		};
 		expect(result.continue).toBe(true);
 		expect(result.entries.map((entry) => entry.customType)).toEqual(["first", "second", HELD_REMINDER_MESSAGE_TYPE]);
-		expect(event.entries).toEqual(entries);
+		expect(result.entries.slice(0, 2)).toEqual(snapshot);
+		expect(result.entries).not.toBe(event.entries);
+		expect(event.entries).toEqual(snapshot);
 		expect(await handler("agent_before_settle")({ ...event, outcome: "aborted" }, ctx)).toBeUndefined();
 	});
 

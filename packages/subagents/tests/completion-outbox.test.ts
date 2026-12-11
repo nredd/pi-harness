@@ -137,21 +137,26 @@ describe("CompletionOutbox", () => {
 		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
 		outbox.add({ ids: ["a", "b"], build });
 		outbox.cancel("a");
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).not.toHaveBeenCalled();
 		outbox.onTurnEnd("stop");
+		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
 		outbox.onAgentEnd();
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
-		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
+		expect(send).toHaveBeenCalledOnce();
 	});
 
 	it("replaces one grouped completion without losing its unread sibling", () => {
 		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
 		outbox.add({ ids: ["a", "b"], build });
 		outbox.add({ ids: ["a"], build: () => ({ content: "new a", details: details("a") }) });
-		outbox.cancel("a");
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
-		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
+		expect(send).toHaveBeenCalledExactlyOnceWith({
+			content: "2 background tasks finished.\n\nb\n\nnew a",
+			details: details("b", [details("a")]),
+		});
 	});
 
 	it("replaces an agent's pending notification with its newer completion", () => {
@@ -241,7 +246,7 @@ describe("CompletionOutbox", () => {
 		expect(outbox.takePending()!.content).toBe("2 background tasks finished.\n\n<done a>\n\n<done b>");
 	});
 
-	it("does not deliver a disposed session's pending completion to a replacement", () => {
+	it("drops pending work on dispose independently of a new outbox", () => {
 		const replacementSend = vi.fn();
 		outbox.add(item("old"));
 		outbox.dispose();
