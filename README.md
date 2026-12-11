@@ -53,6 +53,30 @@ put the why in the commit.
     must authenticate the run and artifacts.
 - `coverage/policy.json`: enforced coverage policy
 
+## Isolated upstream extension smoke
+
+This opt-in check is separate from the supported runtime and the normal gate. In a disposable,
+credential-free environment with network access blocked and no live home or credentials mounted,
+provision the published upstream `v1.9.0` npm artifact with Node `26.12.0` and npm `11.20.0`.
+Before isolation, verify npm SLSA provenance for the exact artifact and its SHA-256 against the
+trusted attestation; verify the locked dependency artifacts too. Provision from the verified lock
+with lifecycle scripts disabled, then copy the resulting runtime into the isolated environment.
+Do not fetch dependencies during replay. Supply its absolute executable path; its interpreter
+must be available without a caller-provided `PATH` (the child uses `/usr/bin:/bin`). With
+`TMPDIR` pointing to an exclusive disposable directory, run:
+
+```sh
+node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi
+```
+
+The runner verifies the reported version, loads the fixture, invokes its command offline and
+checks the `upstream-smoke\n` fixture marker. It deletes its scratch directory on normal exit and
+failure. It replaces the
+child environment and directs state to scratch from the first invocation, including the version
+check. This is not a security sandbox: the executable has the caller's filesystem and network
+permissions, so the external isolation above is required even for `--version`. The fake-only
+boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs`.
+
 ## Development
 
 Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13.15`
