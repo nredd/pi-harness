@@ -5,10 +5,11 @@ manifest and lock match the reviewed release byte pins; the test lock adds SHA-5
 for the eight Pi npm artifacts without changing the graph. Those digests were verified against
 npm provenance for the pinned upstream commit and release workflow. Run the offline graph checks
 with `node --test tests/integration/tests/stock-pi-{lock,resolution}.test.mjs`. The opt-in,
-networked `make -C tests/integration stock-contract` also packs and installs `@nredd/pi-todo`,
-checks each Pi import against its exact canonical package slot, then queries stock Pi RPC in a
-disposable, credential-free environment. `todos` must be absent with empty package settings and
-registered when settings name the installed package; Pi reads `pi.extensions` itself. It runs no model or tool calls. This target is not part of the integration gate;
+networked `make -C tests/integration stock-contract` also packs and installs `@nredd/pi-todo`.
+A separate Node probe resolves four Pi package names from the installed extension directory and
+checks each against its canonical package slot. Stock Pi RPC shows no `todos` with empty package
+settings and an extension-provided `todos` when settings name the packed package. Neither check
+identifies the Pi loader's actual module bindings. The RPC check runs no model or tool calls. This target is not part of the integration gate;
 other packages and behavioral contracts were not exercised, so their compatibility is unknown.
 Environment scrubbing is not same-user filesystem isolation; final integration requires the `#1716` boundary.
 The one-off owner approval for the stock test on this Mac does not change the restriction below.
