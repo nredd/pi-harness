@@ -29,7 +29,7 @@ from pi_release.upstream_predecessor import (
     Predecessor,
     capture_predecessor,
     stage_predecessor,
-    verify_predecessor_core,
+    verify_snapshot_pinned_assets,
 )
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -158,9 +158,27 @@ def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: 
     }
     archives[kind][key] = alternate
     with pytest.raises(ValueError, match="differs from snapshot"):
-        verify_predecessor_core(stack, graphs, archives)
+        verify_snapshot_pinned_assets(stack, graphs, archives)
     stack.core.integrity[name] = hashlib.sha256(alternate.read_bytes()).hexdigest()
-    verify_predecessor_core(stack, graphs, archives)
+    verify_snapshot_pinned_assets(stack, graphs, archives)
+    canonical = release_asset_url(stack.core.tag, name)
+    for equivalent in (
+        canonical.replace("github.com", "github.com:443"),
+        canonical.replace("github.com", "GitHub.com"),
+        canonical.replace("https:", "HTTPS:"),
+        canonical.replace(name, f"./{name}"),
+        canonical.replace(name, "%70i-tui.tgz"),
+        canonical + "?",
+    ):
+        lock["packages"][key]["resolved"] = equivalent
+        with pytest.raises(ValueError, match="Noncanonical"):
+            verify_snapshot_pinned_assets(stack, graphs, archives)
+    lock["packages"][key]["resolved"] = canonical
+    del stack.core.integrity[name]
+    verify_snapshot_pinned_assets(stack, graphs, archives)
+    stack.core.integrity["%70i-tui.tgz"] = "0" * 64
+    with pytest.raises(ValueError, match="Noncanonical predecessor snapshot asset filename"):
+        verify_snapshot_pinned_assets(stack, graphs, archives)
 
 
 @pytest.mark.parametrize("failure", ["core-bytes", "agent-bytes", "missing-archive", "missing-core-pin"])
@@ -257,9 +275,27 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: st
         check=False,
     )
     assert result.returncode == 77
-    with install.locked(layout) as held:
-        assert install.rollback(layout, anchors=held)
+    assert layout.journal.is_file()
+    recovery = dedent(
+        """\
+        from pathlib import Path
+        from pi_release import install
+        layout = install.Layout.from_env({}, Path.home(), None)
+        with install.locked(layout) as held:
+            assert install.rollback(layout, anchors=held)
+        """
+    )
+    subprocess.run(
+        [sys.executable, "-c", recovery],
+        stdin=subprocess.DEVNULL,
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "release")},
+        timeout=30,
+        check=True,
+    )
+    assert not layout.journal.exists()
     assert layout.state.read_bytes() == candidate_state
+    install.audit_runtime(upgrade.verified, "core", layout.core(upgrade.verified.stack.core.tag))
+    install.audit_runtime(upgrade.verified, "agent", layout.agent_dir / "npm")
     package = layout.agent_dir / "npm/node_modules/@nredd/pi-preset/package.json"
     assert json.loads(package.read_text())["version"] == "2.0.0"
     core = layout.core(interrupted.verified.stack.core.tag)

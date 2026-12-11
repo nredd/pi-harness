@@ -67,7 +67,8 @@ not a CLI option or a guarantee of recovery after power loss.
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
 both selected graphs offline into private core and agent trees for the existing journaled switch;
-it checks every snapshot-pinned release asset present in either graph against its SHA-256 and reuses
+it rejects noncanonical fork release URLs in both graphs before comparing any snapshot-pinned
+asset with its SHA-256. Canonical unpinned archives still require graph SRI. Staging reuses
 installed-byte audits. The caller must
 independently authenticate the snapshot and graph, retain all selected archives, protect the inputs
 and staging paths, and hold the installer lock and anchors. These internal nonshipping interfaces

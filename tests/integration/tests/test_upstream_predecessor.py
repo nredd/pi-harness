@@ -87,7 +87,7 @@ def test_stage_predecessor_passes_original_selection_and_complete_archives(
         return staging / "agent"
 
     monkeypatch.setattr(install, "stage", stage)
-    monkeypatch.setattr(upstream_predecessor, "verify_predecessor_core", lambda *args: None)
+    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: None)
     layout = install.Layout.from_env({}, tmp_path, None)
     with install.AnchoredStore() as anchors:
         prepared = stage_predecessor(
@@ -119,7 +119,7 @@ def test_stage_predecessor_refuses_incomplete_input(
         }
         for kind, item in graphs.items()
     }
-    monkeypatch.setattr(upstream_predecessor, "verify_predecessor_core", lambda *args: None)
+    monkeypatch.setattr(upstream_predecessor, "verify_snapshot_pinned_assets", lambda *args: None)
     monkeypatch.setattr(install, "stage", lambda *args, **kwargs: None)
     if case == "graph_digest":
         predecessor = replace(predecessor, graph_sha256="0" * 64)

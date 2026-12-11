@@ -7,8 +7,10 @@ References:
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 from pi_release import install
 from pi_release.promotion import load_promoted_snapshot
@@ -22,6 +24,9 @@ if TYPE_CHECKING:
     from pi_release.install_paths import AnchoredStore
     from pi_release.stack import Stack
     from pi_release.stack_cli import StackPin
+
+
+ASSET_FILENAME = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9._-]*\.tgz")
 
 
 @dataclass(frozen=True)
@@ -91,7 +96,7 @@ def stage_predecessor(
         for kind, item in graphs.items()
     ):
         raise ValueError("Predecessor archive inventory differs from selected graphs")
-    verify_predecessor_core(snapshot.stack, graphs, archives)
+    verify_snapshot_pinned_assets(snapshot.stack, graphs, archives)
     verified = install.Verified(
         snapshot, [source_string(item) for item in snapshot.stack.sources], {}, graph, archives
     )
@@ -102,7 +107,7 @@ def stage_predecessor(
     return PreparedPredecessor(verified, staging / "core", agent)
 
 
-def verify_predecessor_core(
+def verify_snapshot_pinned_assets(
     stack: Stack, graphs: dict[str, NpmGraph], archives: dict[str, dict[str, Path]]
 ) -> None:
     """Bind every snapshot-pinned release asset present in either selected graph.
@@ -119,17 +124,29 @@ def verify_predecessor_core(
     root_url = release_package_urls(stack.core.tag)["pi-coding-agent"]
     if root_url.rsplit("/", 1)[-1] not in stack.core.integrity:
         raise ValueError("Predecessor snapshot lacks the core root asset")
+    if not all(ASSET_FILENAME.fullmatch(name) for name in stack.core.integrity):
+        raise ValueError("Noncanonical predecessor snapshot asset filename")
     expected = {
         release_asset_url(stack.core.tag, name): digest for name, digest in stack.core.integrity.items()
     }
+    pinned: list[tuple[Path, str]] = []
     for kind, graph in graphs.items():
         for key, entry in graph.lock["packages"].items():
-            if not key or entry.get("inBundle") is True or entry.get("resolved") not in expected:
+            if not key or entry.get("inBundle") is True:
                 continue
-            with archives[kind][key].open("rb") as source:
-                digest = hashlib.file_digest(source, "sha256").hexdigest()
-            if digest != expected[entry["resolved"]]:
-                raise ValueError("Predecessor core differs from snapshot asset")
+            url = entry["resolved"]
+            if urlsplit(url).hostname == "registry.npmjs.org":
+                continue
+            name = url.rsplit("/", 1)[-1]
+            if not ASSET_FILENAME.fullmatch(name) or url != release_asset_url(stack.core.tag, name):
+                raise ValueError(f"Noncanonical predecessor fork release URL for '{key}'")
+            if url in expected:
+                pinned.append((archives[kind][key], expected[url]))
+    for archive, expected_digest in pinned:
+        with archive.open("rb") as source:
+            digest = hashlib.file_digest(source, "sha256").hexdigest()
+        if digest != expected_digest:
+            raise ValueError("Predecessor archive differs from snapshot asset")
 
 
 def capture_predecessor(pin: StackPin, snapshot: bytes, graph: bytes) -> Predecessor:
