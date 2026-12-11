@@ -37,6 +37,10 @@ function supervise(invocation) {
 		process.removeListener("disconnect", abandon);
 		if (!process.connected) return;
 		if (!cleanedResult || signal !== "SIGKILL") {
+			// The leader died without our kill (e.g. an external SIGKILL). While any member
+			// lives the kernel keeps this PGID reserved, so the group is still ours to reap;
+			// an empty group yields ESRCH. Residual: a reused PID that became a group leader.
+			try { process.kill(-leader.pid, "SIGKILL"); } catch { /* ESRCH: empty group; the failure below is reported either way */ }
 			process.exitCode = 1;
 			cleanedResult = { error: `group cleanup not acknowledged (exit ${signal ?? status})` };
 		}

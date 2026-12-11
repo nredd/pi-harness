@@ -82,7 +82,8 @@ failure. Each invocation gets a dedicated POSIX process group. The group leader 
 on command completion, a 30-second timeout, loss of runner IPC, or more than 1 MiB on either
 output stream. After a 250 ms grace period, the supervisor outside the group sends `SIGKILL`
 and only then reports the command result. The group leader falls back to killing its own group
-if it loses IPC or gets no signal within another second. This is not containment for helpers
+if it loses IPC or gets no signal within another second. If the leader dies without that
+acknowledgement, the supervisor kills the leftover group before failing. This is not containment for helpers
 that start a new session or leave the group. The runner replaces the
 child environment and directs state to scratch from the first invocation, including the version
 check. This is not a security sandbox: the executable has the caller's filesystem and network
