@@ -813,8 +813,14 @@ function finalTurnError(session: AgentSession, startIndex: number): string | und
 	return undefined;
 }
 
+/** Live turn-cap state shared by the observer, wake gating and settlement. */
+interface TurnCapState {
+	steered: boolean;
+	hardAborted: boolean;
+}
+
 /** Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a hard abort. */
-function settleTurnCap(session: AgentSession, startIndex: number, run: { steered: boolean; hardAborted: boolean }) {
+function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState) {
 	const turnError = finalTurnError(session, startIndex);
 	const incomplete = run.steered && !endedWithReport(session, startIndex);
 	return {
@@ -841,7 +847,7 @@ function mayFollowUp(session: AgentSession, startIndex: number, signal: AbortSig
 export async function drainBackgroundWakes(
 	session: AgentSession,
 	wake: BackgroundWake | undefined,
-	run: { steered: boolean; hardAborted: boolean },
+	run: TurnCapState,
 	startIndex: number,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
@@ -938,9 +944,11 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
 				} else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
-					// A failed provider turn already ends the loop. Do not mask its diagnostic as a cap abort.
-					const failedTurn = event.message?.role === "assistant" && event.message.stopReason === "error";
-					if (!failedTurn) {
+					// Abort only a loop that would continue. A terminal turn (answer, provider error, empty
+					// token-limit stop) already ended it; let settlement classify it instead of masking it.
+					const msg = event.message;
+					const continues = msg?.role !== "assistant" || msg.stopReason === "toolUse";
+					if (continues) {
 						run.hardAborted = true;
 						session.abort();
 					}

@@ -101,6 +101,39 @@ it.each([
 	expect(h.session.getLastAssistantText()).toBe("PARENT DONE");
 });
 
+it("settles a clean answer on the last grace turn without a hard abort", async () => {
+	const status = "steered";
+	const text = "LAST GRACE ANSWER";
+	const final = () => fauxAssistantMessage(text);
+	const steps: Step[] = [
+		...Array.from({ length: 5 }, () =>
+			fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+		),
+		final,
+	];
+	h.setResponses([
+		toolCall("Agent", {
+			subagent_type: "Explore",
+			description: "bounded search",
+			prompt: "work",
+			model: `${h.getModel().provider}/${h.getModel().id}`,
+			max_turns: 1,
+			run_in_background: false,
+		}),
+		...steps,
+		fauxAssistantMessage("PARENT DONE"),
+	]);
+	await h.session.prompt("check terminal last grace");
+	const result = h
+		.eventsOfType("tool_execution_end")
+		.filter((event) => event.toolName === "Agent")
+		.at(-1)?.result;
+	if (!result) throw new Error("Missing Agent completion");
+	expect(result.details).toMatchObject({ status });
+	expect(getMessageText(result)).toContain(text);
+	expect(getMessageText(result)).not.toContain("aborted at the turn limit");
+});
+
 it("clips an Explore notice but keeps its head, tail and full-result pointer", async () => {
 	const body = `src/first.ts:1 ${"x".repeat(6_000)} src/last.ts:9`;
 	const response: Step = (ctx) =>

@@ -890,7 +890,7 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 1. At `max_turns` — steering message: *"Wrap up immediately — provide your final answer now."*
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
-4. Judge completion after the last permitted prompt, including a structured-output retry that reaches the limit. Report a provider error even if it arrives on the last grace turn, rather than classifying that already-ended turn as a cap abort. Otherwise, if the agent did not finish with an answer, mark the run incomplete. No extra report prompt is sent: extensions can reactivate tools before a prompt, so a tool-free follow-up cannot be guaranteed.
+4. Judge completion after the last permitted prompt, including a structured-output retry that reaches the limit. The hard abort applies only to a loop that would continue: an answer or provider error on the last grace turn has already ended the run, so it settles as itself (a provider error is reported as a failure) rather than as a cap abort. Otherwise, if the agent did not finish with an answer, mark the run incomplete. No extra report prompt is sent: extensions can reactivate tools before a prompt, so a tool-free follow-up cannot be guaranteed.
 
 A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same incomplete-result rule applies on resume.
 
