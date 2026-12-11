@@ -139,7 +139,12 @@ class GitHub:
         self.binary = str(binary.resolve())
 
     def command(self, *args: str) -> JsonValue:
-        """Decode JSON CLI output while preserving the pending-check exit code.
+        """Decode JSON CLI stdout while preserving the pending-check exit code.
+
+        Only stdout is the response body. `gh` writes advisories to stderr even on
+        success (e.g. the `gh event listen` hint on a pull request read when it
+        detects an agent), so stderr is logged on success and reported on failure,
+        never parsed.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -152,14 +157,15 @@ class GitHub:
         """
         cmd = [self.binary, *args]
         try:
-            output = subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
-        except subprocess.CalledProcessError as e:
-            if args[:2] != ("pr", "checks") or e.returncode != 8:
-                raise CheckError(f"`gh {' '.join(args)}` failed: {e.output.strip()}") from e
-            output = e.output
+            done = subprocess.run(cmd, capture_output=True, text=True, check=False)
         except OSError as e:
             raise CheckError(f"Cannot execute `gh`: {e}") from e
-        return JSON.validate_json(output)
+        if done.returncode and (args[:2] != ("pr", "checks") or done.returncode != 8):
+            detail = "\n".join(s.strip() for s in (done.stderr, done.stdout) if s.strip())
+            raise CheckError(f"`gh {' '.join(args)}` failed (exit {done.returncode}): {detail}")
+        if done.stderr.strip():
+            LOGGER.warning(f"`gh {' '.join(args)}` stderr: {done.stderr.strip()}")
+        return JSON.validate_json(done.stdout)
 
     def api(self, endpoint: str) -> JsonValue:
         """Read one REST object without a method override or request body.
