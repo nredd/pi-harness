@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { globSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -140,6 +140,36 @@ it("disposes with a match reply still withheld and reaps both children", async (
 	expect(alive(matcher.pid)).toBe(false);
 }, 15_000);
 
+it("releases the exited child even when the exit widget refresh throws", async () => {
+	const root = tempDir();
+	const widgetError = new Error("exit widget failed");
+	const manager = new MonitorManager({
+		sessionId: "widget",
+		root: join(root.dir, "recovery"),
+		send: () => {},
+		onChange: () => {
+			if (manager.info("widget")?.status === "exited") throw widgetError;
+		},
+	});
+	try {
+		const info = await manager.start(
+			{
+				argv: node('setInterval(() => { if (require("fs").existsSync("exit")) process.exit(0) }, 10)'),
+				name: "widget",
+			},
+			root.dir,
+		);
+		const notified = expect(manager.find(info.id)?.done).rejects.toBe(widgetError);
+		writeFileSync(join(root.dir, "exit"), "");
+		await notified;
+		expect(alive(info.pid)).toBe(false);
+		await manager.dispose();
+		expect(readdirSync(join(root.dir, "recovery"))).toEqual([]);
+	} finally {
+		root.cleanup();
+	}
+});
+
 describe("MonitorManager", () => {
 	beforeEach(() => {
 		tmp = tempDir();
@@ -249,7 +279,7 @@ describe("MonitorManager", () => {
 		await waitFor(() => !alive(grandchild));
 		expect(alive(info.pid)).toBe(false);
 		expect(sent.filter((m) => m.wake)).toEqual([]);
-		expect(existsSync(join(tmp.dir, "sess-1", `${info.id}.json`))).toBe(false);
+		expect(globSync(`*/${info.id}.json`, { cwd: tmp.dir })).toEqual([]);
 		expect(await mgr.stop("ghost")).toBeUndefined();
 	});
 
@@ -293,12 +323,13 @@ describe("MonitorManager", () => {
 		);
 		await expect(mgr.start({ argv: [""], name: "w" }, tmp.dir)).rejects.toThrow(/argv\[0\]/);
 		expect(mgr.list()).toEqual([]);
-		expect(existsSync(join(tmp.dir, `sess-1.${process.pid}`))).toBe(false);
+		expect(readdirSync(tmp.dir)).toEqual([]);
 	});
 
 	it("writes a pidfile per monitor with the recorded shape", async () => {
 		const info = await mgr.start({ argv: node(STAY), name: "w" }, tmp.dir);
-		const file = join(tmp.dir, `sess-1.${process.pid}`, `${info.id}.json`);
+		const [file] = globSync(`*/${info.id}.json`, { cwd: tmp.dir }).map((entry) => join(tmp.dir, entry));
+		if (!file) throw new Error("missing monitor pidfile");
 		const rec = JSON.parse((await import("node:fs")).readFileSync(file, "utf8"));
 		expect(rec).toMatchObject({ ownerPid: process.pid, childPid: info.pid, pgid: info.pid, name: "w" });
 		expect(typeof rec.startedAt).toBe("number");
@@ -317,7 +348,7 @@ describe("MonitorManager", () => {
 		// Like `stop` above, observe group cleanup rather than assuming signal delivery is synchronous.
 		await waitFor(() => !alive(grandchild));
 		expect(sent).toEqual([]);
-		expect(existsSync(join(tmp.dir, `sess-1.${process.pid}`))).toBe(false);
+		expect(readdirSync(tmp.dir)).toEqual([]);
 		await expect(mgr.start({ argv: node(STAY), name: "c" }, tmp.dir)).rejects.toThrow(/shutting down/);
 		await mgr.dispose();
 	});
@@ -329,7 +360,7 @@ describe("MonitorManager", () => {
 		expect(all?.lines).toHaveLength(2000);
 		expect(all?.lines[0]).toEqual({ n: 501, text: "501" });
 		expect(all?.missed).toBe(500);
-		expect(readdirSync(join(tmp.dir, `sess-1.${process.pid}`))).toEqual([`${info.id}.json`]);
+		expect(globSync(`*/*.json`, { cwd: tmp.dir })).toHaveLength(1);
 	});
 
 	it("keeps another session's directory untouched", async () => {
@@ -339,7 +370,7 @@ describe("MonitorManager", () => {
 			await mgr.start({ argv: node(STAY), name: "w" }, tmp.dir);
 			await mgr.dispose();
 			expect(alive(o.pid)).toBe(true);
-			expect(existsSync(join(tmp.dir, `sess-2.${process.pid}`, `${o.id}.json`))).toBe(true);
+			expect(globSync(`*/${o.id}.json`, { cwd: tmp.dir })).toHaveLength(1);
 		} finally {
 			await other.dispose();
 		}

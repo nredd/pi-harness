@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COALESCE_MS, MonitorManager } from "../../src/monitor/manager.ts";
-import { rootDir } from "../../src/monitor/pidfiles.ts";
+import { rootDir, sweepOrphans } from "../../src/monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
 import type { MonitorMessage } from "../../src/monitor/types.ts";
 import { tempDir } from "../fixtures/monitor/helpers.ts";
@@ -58,8 +58,8 @@ function manager(overrides: Partial<ConstructorParameters<typeof MonitorManager>
 }
 
 /** Durable recovery location for this test's session and generated monitor ID. */
-function pidfile(id = "m1", root = tmp.dir): string {
-	return join(root, `boundaries.${process.pid}`, `${id}.json`);
+function pidfiles(id = "m1", root = tmp.dir): string[] {
+	return globSync(`*/${id}.json`, { cwd: root }).map((file) => join(root, file));
 }
 
 describe("monitor manager spawn failure outcomes", () => {
@@ -86,7 +86,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(mgr.info(info.id)).toMatchObject({ status: "exited", exitCode: 4, lines: 4, endedAt: clock.now() });
 		expect(sent).toHaveLength(1);
 		expect(sent[0]?.text).toContain("exited with code 4");
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 	});
 
@@ -104,17 +104,70 @@ describe("monitor manager spawn failure outcomes", () => {
 		const starting = mgr.start({ argv: ["fixture"], name: "pending" }, tmp.dir);
 		const rejected = expect(starting).rejects.toThrow("this session is shutting down");
 		await entered.promise;
-		await mgr.dispose();
+		const disposal = mgr.dispose();
 		if (!options) throw new Error("spawn did not provide callbacks");
 		const child = new ControlledProcess(900_002, clock.now(), options);
 		gate.resolve(child);
-		await rejected;
+		await Promise.all([rejected, disposal]);
 		expect(child.kills).toBe(1);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 		expect(sent).toEqual([]);
+	});
+
+	it("rejects registration if disposal starts after ownership is recorded but before spawn returns", async () => {
+		const release = deferred<void>();
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				const child = new ControlledProcess(900_002, clock.now(), options);
+				options.onSpawn?.(child);
+				await release.promise;
+				return child;
+			},
+		});
+		const starting = mgr.start({ argv: ["fixture"], name: "recorded" }, tmp.dir);
+		const registeredTimer = vi.spyOn(clock, "setTimeout");
+		try {
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			void mgr.dispose();
+			release.resolve();
+		}
+		await expect(starting).rejects.toThrow("this session is shutting down");
+		await mgr.dispose();
+		expect(registeredTimer).not.toHaveBeenCalled();
+		expect(pidfiles()).toEqual([]);
+		expect(mgr.list()).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
+	it("joins the owned leader when timer registration reenters disposal", async () => {
+		const mgr = manager({ sessionId: "a".repeat(220) });
+		let disposed = false;
+		const register = clock.setTimeout.bind(clock);
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce((cb, ms) => {
+			vi.spyOn(processes.last, "killNow").mockImplementation(() => {});
+			void mgr.dispose().then(() => {
+				disposed = true;
+			});
+			return register(cb, ms);
+		});
+		const start = mgr.start({ argv: ["fixture"], name: "held" }, tmp.dir);
+		const outcome = Promise.allSettled([start]);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		try {
+			expect(processes.last.alive).toBe(true);
+			expect(disposed).toBe(false);
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			processes.last.exit(null, "SIGKILL");
+		}
+		expect((await outcome)[0]?.status).toBe("rejected");
+		await mgr.dispose();
+		expect(clock.pending).toBe(0);
+		expect(readdirSync(tmp.dir)).toEqual([]);
 	});
 
 	it("kills an unrecordable child, releases its name, and recovers with a valid root", async () => {
@@ -147,7 +200,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(processes.last.kills).toBe(1);
 		expect(processes.last.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 		expect(sent).toEqual([]);
 		matcherFault.fail = false;
@@ -178,23 +231,101 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(mgr.info(running.id)).toMatchObject({ status: "exited", signal: "SIGKILL" });
 		await mgr.dispose();
 		expect(process.listeners("exit")).not.toContain(backstop);
-		expect(existsSync(pidfile(running.id))).toBe(false);
+		expect(pidfiles(running.id)).toEqual([]);
 		expect(clock.pending).toBe(0);
 	});
 });
 
 describe("monitor manager lookups and stop races", () => {
+	it("returns the same disposal promise when terminate reenters without terminating twice", async () => {
+		const mgr = manager();
+		await mgr.start({ argv: ["fixture"], name: "reentrant" }, tmp.dir);
+		const child = processes.last;
+		let nested: Promise<void> | undefined;
+		const terminate = vi.spyOn(child, "terminate").mockImplementationOnce(() => {
+			nested = mgr.dispose();
+			child.exit(null, "SIGTERM");
+		});
+		const first = mgr.dispose();
+		await first;
+		expect(nested).toBe(first);
+		expect(terminate).toHaveBeenCalledTimes(1);
+	});
+
+	it("waits for the same owned process on concurrent disposal calls", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_003, clock.now(), options);
+				child.terminate = () => {};
+				return child;
+			},
+		});
+		await mgr.start({ argv: ["fixture"], name: "held" }, tmp.dir);
+		const first = mgr.dispose();
+		let secondFinished = false;
+		const second = mgr.dispose().then(() => {
+			secondFinished = true;
+		});
+		await Promise.resolve();
+		const finishedEarly = secondFinished;
+		child?.exit(null, "SIGTERM");
+		await Promise.all([first, second]);
+		expect(finishedEarly).toBe(false);
+		expect(mgr.list()).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
 	it("records under the default per-user root when none is injected", async () => {
 		vi.stubEnv("TMPDIR", tmp.dir);
 		try {
 			const mgr = manager({ root: undefined });
 			await mgr.start({ argv: ["fixture"], name: "default-root" }, tmp.dir);
-			expect(existsSync(pidfile("m1", rootDir()))).toBe(true);
+			expect(pidfiles("m1", rootDir())).toHaveLength(1);
 			await mgr.dispose();
-			expect(existsSync(pidfile("m1", rootDir()))).toBe(false);
+			expect(pidfiles("m1", rootDir())).toEqual([]);
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it("preserves recovery for overlapping managers of the same session", async () => {
+		const first = manager();
+		const second = manager();
+		const [a, b] = await Promise.all([
+			first.start({ argv: ["fixture"], name: "first" }, tmp.dir),
+			second.start({ argv: ["fixture"], name: "second" }, tmp.dir),
+		]);
+		expect([a.id, b.id]).toEqual(["m1", "m1"]);
+		const records = pidfiles();
+		expect(records).toHaveLength(2);
+		expect((await sweepOrphans(tmp.dir, "me")).skippedLive.sort()).toEqual(records.sort());
+		await first.dispose();
+		const remaining = pidfiles();
+		expect(remaining).toHaveLength(1);
+		expect(JSON.parse(readFileSync(remaining[0] as string, "utf8"))).toMatchObject({ childPid: b.pid });
+		await second.dispose();
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("disposes one owner without stopping or delivering the other owner's monitor", async () => {
+		const firstMessages: MonitorMessage[] = [];
+		const secondMessages: MonitorMessage[] = [];
+		const first = manager({ sessionId: "owner-one", send: (message) => firstMessages.push(message) });
+		const second = manager({ sessionId: "owner-two", send: (message) => secondMessages.push(message) });
+		await first.start({ argv: ["fixture"], name: "check" }, tmp.dir);
+		const firstChild = processes.last;
+		await second.start({ argv: ["fixture"], name: "check" }, tmp.dir);
+		const secondChild = processes.last;
+		await first.dispose();
+		expect(firstChild.alive).toBe(false);
+		expect(secondChild.alive).toBe(true);
+		expect(firstMessages).toEqual([]);
+		expect(secondMessages).toEqual([]);
+		secondChild.exit(0);
+		await second.find("check")?.done;
+		expect(secondMessages).toHaveLength(1);
+		expect(secondMessages[0]?.details.status).toBe("exited");
 	});
 
 	it("answers info by id or name and nothing for an unknown monitor", async () => {

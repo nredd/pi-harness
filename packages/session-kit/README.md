@@ -176,10 +176,13 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
   Spawn failures after child creation kill the child; matcher initialization failures also remove
-  its pidfile. A spawn completing after session disposal is killed without registration. Files live at
-  `$TMPDIR/pi-monitors-<uid>/<sessionId>.<ownerPid>/<monitorId>.json`. Startup checks dead-owner
+  its pidfile. Concurrent disposal calls, including calls from termination callbacks, return the same cleanup promise. Disposing one
+  manager does not stop another manager's monitors. A spawn completing after session disposal is killed
+  without registration. Files live at
+  `$TMPDIR/pi-monitors-<uid>/<generation-uuid>/<monitorId>.json`. Startup checks dead-owner
   records, including a resumed session, and validates process identity before signalling. It never
-  sweeps a live owner's monitors. Two panes resuming the same session have separate directories.
+  sweeps a live owner's monitors. Legacy directory names are swept using the same record checks. Disposal waits for pending starts and confirmed leader exit; a missing spawn result or unconfirmed exit keeps disposal pending, even after SIGKILL. Each manager gets its own generation, even when two managers share a session and process.
+  After confirmed exit, ownership release precedes the widget refresh. A refresh error remains visible without blocking disposal.
   A group whose leader already exited is reaped only when a member started at spawn anchors it: its
   `ps lstart` must read under one second after, or under two before, the recorded spawn (`lstart` is
   a whole-second floor). A member that reads a second or more after the spawn cannot authenticate a

@@ -1,12 +1,14 @@
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
+import { existsSync } from "node:fs";
+import { dirname } from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, expect, it, vi } from "vitest";
 import { spawnMonitor } from "../../src/monitor/process.ts";
 
 vi.mock("node:child_process", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("node:child_process")>();
-	return { ...actual, spawn: vi.fn(actual.spawn) };
+	return { ...actual, execFileSync: vi.fn(actual.execFileSync), spawn: vi.fn(actual.spawn) };
 });
 
 /** Event/pipe boundary only: no fake child is ever passed to a real signal capability. */
@@ -43,6 +45,23 @@ afterEach(() => {
 	vi.useRealTimers();
 	vi.restoreAllMocks();
 	vi.mocked(spawn).mockReset();
+	vi.mocked(execFileSync).mockReset();
+});
+
+it("removes the private grant directory without spawning when FIFO creation fails", async () => {
+	const failure = new Error("mkfifo failed");
+	vi.mocked(execFileSync).mockImplementationOnce(() => {
+		throw failure;
+	});
+	const onSpawn = vi.fn();
+	await expect(
+		spawnMonitor(["fixture"], { cwd: "/fixture", onSpawn, onStdout: vi.fn(), onStderr: vi.fn() }),
+	).rejects.toBe(failure);
+	const args = vi.mocked(execFileSync).mock.calls[0]?.[1];
+	if (!Array.isArray(args) || typeof args[2] !== "string") throw new Error("missing FIFO path");
+	expect(existsSync(dirname(args[2]))).toBe(false);
+	expect(spawn).not.toHaveBeenCalled();
+	expect(onSpawn).not.toHaveBeenCalled();
 });
 
 it.each(["close", "error-close", "exit-close"] as const)(
@@ -61,6 +80,7 @@ it.each(["close", "error-close", "exit-close"] as const)(
 		expect(child.stdout.destroyed).toBe(true);
 		expect(child.stderr.destroyed).toBe(true);
 		child.emit("close", 99, null);
+		monitor.killNow();
 		expect(await monitor.exited).toEqual({ exitCode: 7, signal: null });
 		expect(kill).toHaveBeenCalledOnce();
 		expect(vi.getTimerCount()).toBe(0);
@@ -69,6 +89,7 @@ it.each(["close", "error-close", "exit-close"] as const)(
 
 it("rejects a synchronous pre-spawn error without exposing a monitor or entering wrap", async () => {
 	const child = new ImmediateChild("spawn-error");
+	Object.defineProperty(child, "pid", { value: undefined });
 	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
 	const kill = vi.spyOn(process, "kill").mockReturnValue(true);
 	await expect(spawnMonitor(["fixture"], { cwd: "/fixture", onStdout: vi.fn(), onStderr: vi.fn() })).rejects.toBe(
@@ -107,7 +128,7 @@ it("ignores post-spawn errors but still drains output, settles exit and reaps th
 	expect(vi.getTimerCount()).toBe(0);
 });
 
-it("terminates once, hard-resolves past a held pipe, and ignores the leader's late exit and close", async () => {
+it("terminates once and bounds pipe drain only after confirmed leader exit", async () => {
 	vi.useFakeTimers();
 	const child = new Child();
 	vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
@@ -121,14 +142,19 @@ it("terminates once, hard-resolves past a held pipe, and ignores the leader's la
 	await vi.advanceTimersByTimeAsync(100);
 	expect(kill.mock.calls.at(-1)).toEqual([-child.pid, "SIGKILL"]);
 	await vi.advanceTimersByTimeAsync(1_000);
-	expect(await monitor.exited).toEqual({ exitCode: null, signal: null });
-	const signals = kill.mock.calls.length;
+	let settled = false;
+	void monitor.exited.then(() => {
+		settled = true;
+	});
+	child.emit("close");
+	await Promise.resolve();
+	expect(settled).toBe(false);
 	child.signalCode = "SIGKILL";
 	child.emit("exit", null, "SIGKILL");
 	await vi.advanceTimersByTimeAsync(250);
 	child.emit("close", null, "SIGKILL");
 	monitor.terminate();
-	expect(kill).toHaveBeenCalledTimes(signals);
-	expect(await monitor.exited).toEqual({ exitCode: null, signal: null });
+	expect(kill).toHaveBeenCalledTimes(3);
+	expect(await monitor.exited).toEqual({ exitCode: null, signal: "SIGKILL" });
 	expect(vi.getTimerCount()).toBe(0);
 });
