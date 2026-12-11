@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { fork } from "node:child_process";
 import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -40,23 +40,29 @@ try {
 		PI_OFFLINE: "1",
 		PATH: "/usr/bin:/bin",
 	};
-	const run = (args) => {
-		const result = spawnSync(executable, args, {
-			cwd: join(scratch, "work", args[0] === "--version" ? "" : "invocation"), env, encoding: "utf8", timeout: 30000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
+	const run = (args, cwd) => new Promise((resolve, reject) => {
+		const supervisor = fork(fileURLToPath(new URL("./supervise.mjs", import.meta.url)), [], {
+			detached: true, cwd, env, execArgv: [], stdio: ["ignore", "ignore", "ignore", "ipc"],
 		});
-		if (result.error || result.status !== 0) {
-			throw new Error(`Upstream invocation failed: ${result.error?.message ?? `exit ${result.status}`}`);
-		}
-		return result.stdout.trim();
-	};
-	const version = run(["--version"]);
+		let result;
+		supervisor.once("message", message => { result = message; });
+		supervisor.once("error", reject);
+		supervisor.once("close", (status, signal) => {
+			if (status === 0 && typeof result?.stdout === "string") resolve(result.stdout.trim());
+			else reject(new Error(`Upstream invocation failed: ${result?.error ?? signal ?? status}`));
+		});
+		supervisor.send({ executable, args });
+	});
+	const work = join(scratch, "work");
+	const version = await run(["--version"], work);
 	if (version !== "1.9.0") throw new Error(`Expected upstream version '1.9.0', got '${version}'`);
-	mkdirSync(join(scratch, "work", "invocation"));
-	run(["--offline", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--extension", fixture, "--print", "/upstream-smoke"]);
-	if (!validMarker(join(scratch, "work", "invocation", "invoked"))) {
+	const invocation = join(work, "invocation");
+	mkdirSync(invocation);
+	await run(["--offline", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--extension", fixture, "--print", "/upstream-smoke"], invocation);
+	if (!validMarker(join(invocation, "invoked"))) {
 		throw new Error("Fixture command produced an invalid marker");
 	}
-	console.log("Upstream extension smoke passed (1.9.0)");
+	console.log(`Upstream extension smoke passed (${version})`);
 } catch (error) {
 	console.error(`Upstream smoke failed: ${error.message}`);
 	process.exitCode = 1;

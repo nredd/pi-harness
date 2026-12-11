@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -26,8 +26,7 @@ test("fixture registers and invokes its command", async () => {
 	}
 });
 
-// Supervise the runner from outside its event loop. On expiry, kill its POSIX process
-// group so a stuck synthetic child cannot survive the failed regression test.
+// Independent runner deadline. The synthetic descendant also has its own finite lifetime.
 function supervisedRun(args, root, deadline) {
 	return new Promise((resolve, reject) => {
 		const child = spawn(process.execPath, args, {
@@ -39,7 +38,7 @@ function supervisedRun(args, root, deadline) {
 		let expired = false;
 		const timer = setTimeout(() => {
 			expired = true;
-			try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") reject(error); }
+			child.kill("SIGKILL");
 		}, deadline);
 		child.once("error", reject);
 		child.once("close", status => {
@@ -48,6 +47,15 @@ function supervisedRun(args, root, deadline) {
 			else resolve({ status, stderr });
 		});
 	});
+}
+
+// Signal zero observes existence only. Give init a bounded interval to reap the orphan.
+async function assertGone(pid) {
+	for (let attempt = 0; attempt < 40; attempt++) {
+		try { process.kill(pid, 0); } catch (error) { if (error.code === "ESRCH") return; throw error; }
+		await new Promise(resolve => setTimeout(resolve, 25));
+	}
+	assert.fail("Timeout left the fixture descendant alive");
 }
 
 test("isolates both invocations and rejects wrong versions and failed commands", async () => {
@@ -63,7 +71,7 @@ if (JSON.stringify(Object.keys(process.env).filter(k => k !== '__CF_USER_TEXT_EN
 const root = path.dirname(process.env.HOME);
 for (const [key, dir] of Object.entries({HOME:'home',PI_CODING_AGENT_DIR:'agent',PI_SESSION_DIR:'sessions',TMPDIR:'tmp',XDG_CACHE_HOME:'cache',XDG_CONFIG_HOME:'config',XDG_DATA_HOME:'data'})) if (process.env[key] !== path.join(root, dir)) process.exit(92);
 if (process.cwd() !== path.join(root, 'work', process.argv[2] === '--version' ? '' : 'invocation') || process.env.PI_OFFLINE !== '1' || process.env.PATH !== '/usr/bin:/bin') process.exit(93);
-if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
+if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { require('node:child_process').spawn(process.execPath, ['-e', \`process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 45000);\`, path.join(__dirname, 'helper-pid')], {stdio:'ignore'}); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
 else {
 if (fs.existsSync(${JSON.stringify(join(root, "fail"))})) process.exit(7);
 if (fs.existsSync(${JSON.stringify(join(root, "no-marker"))})) process.exit(0);
@@ -114,6 +122,9 @@ default: throw Error('Unknown marker mode');
 		const hung = await run(fake, 40000);
 		assert.equal(hung.status, 1);
 		assert.match(hung.stderr, /ETIMEDOUT/);
+		const helper = Number(readFileSync(join(root, "helper-pid"), "utf8"));
+		assert.ok(Number.isSafeInteger(helper) && helper > 1);
+		await assertGone(helper);
 		assert.equal(readdirSync(root).some((name) => name.startsWith("pi-upstream-smoke-")), false);
 	} finally {
 		owned.remove();
