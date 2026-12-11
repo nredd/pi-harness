@@ -45,24 +45,13 @@ jobs:
   # dispatch also runs the Gitlink gate and qualifies for release evidence.
   # Only macOS execution jobs share a per-cell concurrency group across main pushes. GitHub keeps
   # only one pending job per group and replaces older pending jobs; that is intentional here.
-  # Group by cell, not runner, so changes in pool routing do not prevent supersession. Dispatches
+  # Group by cell, not runner. Dispatches
   # get a run/attempt key at both levels in this workflow. Report-only macOS jobs get private job
   # groups so they cannot displace executing cells. Ubuntu jobs have no job-level concurrency.
-
-  # Policy: Self-hosted routing policy
-  # Heavy eligible Linux cells may use the `pi-linux` pool. macOS always uses hosted runners
-  # on main pushes and manual dispatch; pull requests do not expand macOS cells.
-  # Fresh `PI_LINUX_HEARTBEAT` capacity is shared through the read-only unfinished-run census.
-  # Missing, stale, draining or untrusted capacity fails closed to hosted. Retries exclude every
-  # earlier attempt's pools; rescue moves only unstarted stranded cells back to hosted.
-  # Snapshots are not atomic leases, and the rescue has no queue-time SLA.
 
   classify:
     name: classify changed paths
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      actions: read
     timeout-minutes: 5
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -81,19 +70,11 @@ jobs:
         name: Classify changed paths
         # `plan` is every cell's decision (run, scenarios, gates, NOT RUN reason); the jobs below only read it.
         env:
-          # Same-repo runs only: a fork PR stays anonymous (see the Token policy bullet).
-          GH_TOKEN: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && github.token || '' }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           EVENT: ${{ github.event_name }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # Self-hosted pools write these; a pool that is missing, stopped or stale leaves its cells hosted.
-          # A fork PR never gets a pool (a fork also controls its own workflow, so this is not the boundary).
-          PI_LINUX_HEARTBEAT: ${{ vars.PI_LINUX_HEARTBEAT }}
-          # Maintainer kill switch: any non-empty value sends every cell back to hosted runners.
-          PI_POOLS_DISABLED: ${{ vars.PI_POOLS_DISABLED }}
-          UNTRUSTED: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'true' || '' }}
         run: python3 scripts/ci_classify.py plan
       - name: Report classification
         env:
@@ -240,7 +221,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.classify.outputs.plan)['owned (ubuntu-24.04)'].shards }}
-    runs-on: &owned-shard-runner ${{ matrix.runner }}
+    runs-on: &owned-shard-runner ${{ matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
     defaults: &owned-shard-defaults
       run:
         shell: bash -e {0}
@@ -751,8 +732,7 @@ jobs:
         os: [ubuntu-24.04]
     # A cell the plan does not run (NOT RUN, or blocked, or no plan at all) reports from a cheap Ubuntu job and holds
     # no macOS or Windows slot.
-    # A running cell the plan hands to a self-hosted pool carries its `runner`; otherwise the matrix's hosted one.
-    runs-on: &contracts-runner ${{ !fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run && 'ubuntu-24.04' || fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].runner || (matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04') }}
+    runs-on: &contracts-runner ${{ fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
     defaults: &contracts-defaults
       run:
         shell: bash -e {0}
@@ -1071,7 +1051,7 @@ jobs:
         include:
           - {os: ubuntu-24.04, stack: personal, runner: ubuntu-24.04, platform: linux-x64}
           - {os: ubuntu-24.04, stack: local, runner: ubuntu-24.04, platform: linux-x64}
-    runs-on: &stack-runner ${{ !fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && 'ubuntu-24.04' || fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].runner || matrix.runner }}
+    runs-on: &stack-runner ${{ fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
     defaults: &stack-defaults
       run:
         shell: bash -e {0}

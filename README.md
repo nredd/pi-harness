@@ -240,7 +240,7 @@ make help                    # every target
 - CI expands only Ubuntu cells on PRs; macOS runs on `main` and full dispatches, including frozen release verification. See `macOS PR skip` in the PR CI summary. WSL2 is not a CI target.
 - Shared tool and cache setup: [setup-ci-tools](.github/actions/setup-ci-tools/action.yml).
 - Other workflow policy: [installer](.github/workflows/installer.yml), [runtime graph](.github/workflows/runtime-graph.yml), [core forks](.github/workflows/forks.yml),
-  [publishing](.github/workflows/publish.yml), [runner rescue](.github/workflows/runner-rescue.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
+  [publishing](.github/workflows/publish.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
 - The path-filtered `Installer` workflow is not required. Its default promotion includes an attested
   dependency graph, so it exercises packages-only, fresh install and rerun, existing-config consent,
   and interrupted install and recovery. A manual `stack_sha` override can still select the legacy
@@ -596,52 +596,9 @@ Run `verify-only` on a `main` SHA whose CI ran the stack job, then `promote` wit
 
 `stack/17236539759ccc8858e605ed3f07531cacf2d9e0` is an immutable historical owner-waived record, not green-CI evidence. Do not alter its tag or release, and do not treat retrospective review as satisfying its pre-release gates. The `owner-override` operation no longer exists; recovery requires an ordinary reviewed, green-CI `verify-only` then `promote` flow.
 
-## Self-hosted runners
+## CI runners
 
-`nredd/pi-harness` is PUBLIC. A self-hosted runner executes whatever a workflow says, and a fork PR brings its own workflow file, so the design assumes any job may be hostile and makes the runner worthless to compromise.
-
-Infra code and runbook live in the private `nredd/ci-runners` repo. This page is the policy and the spec.
-
-### Pools
-
-CI plans cells across these pools and hosted runners by effective capacity, and a cron rescue moves cells
-queued too long on a pool back to hosted. Policy, bounds and residuals live in the `Self-hosted routing policy` comment
-in [`ci.yml`](.github/workflows/ci.yml) and the header of [`runner-rescue.yml`](.github/workflows/runner-rescue.yml);
-there is no hard queue-time guarantee.
-
-The self-hosted macOS pool is decommissioned. macOS CI and the native helper run on
-GitHub-hosted `xcode-27` on main pushes and manual dispatch only; PRs skip macOS.
-The installer stays hosted for its read-only token; publish stays hosted for OIDC and attestation.
-If `windows-helper` cannot bootstrap the pinned Python interpreter through `uv` (including when
-an earlier step fails and skips bootstrap), it attempts to upload only `build.txt` with
-`staging=BOOTSTRAP_FAILED`, `executable=NOT_BUILT`, and `fixture=NOT_REACHED`.
-
-| Label | Host | Isolation |
-| --- | --- | --- |
-| `pi-linux` | Linux VM host | One linked-clone VM per job, destroyed after the job. Per-VM PVE firewall drops every private net, so no LAN, no tailnet. 8 vCPU, 10 GiB, 50 min cap |
-
-
-The Linux runner registers repo-scoped with a single-use JIT config: it takes one job and its registration dies with it. No org or user level runners, no runner groups to misconfigure, nothing persistent to steal. The PAT that mints configs (`Administration: write`, `Actions: read`, this repo only) lives root-only on the host, never inside a job VM.
-
-### Repo settings (enforced, check with `gh api`)
-
-- Actions allowed: `selected` -- GitHub-owned plus `astral-sh/setup-uv`, `oven-sh/setup-bun`, `taiki-e/install-action`
-- `sha_pinning_required: true` (every `uses:` is already a full SHA)
-- Fork PR approval: `all_external_contributors`, i.e. EVERY fork PR run waits for the owner. Never use "first-time contributors". Do NOT approve a fork PR run without reading its workflow diff: a fork can rewrite `runs-on` to a self-hosted label
-- Workflow token default `read`, `can_approve_pull_request_reviews: false`
-- No collaborators, no repo or org secrets (environments `npm`, `stack-promotion` are branch-gated), no `pull_request_target` or `issue_comment` workflows. The `workflow_run` exception is the hosted coverage publisher: it runs reviewed default-branch code and reads artifacts as data, never executing them. The publisher only writes the PR comment. Adding any of these triggers with a self-hosted `runs-on` is a blocking change.
-- Ruleset `main required checks` requires the same names the hosted cells report
-
-### Threat model
-
-- Fork PR: never reaches a runner unless the owner approves the run (see above). Even then it gets a throwaway VM with public internet only
-- Same-repo PR or push: owner-authored, trusted like hosted, but still ephemeral
-- Compromised dependency in a job: can burn that one VM, cannot reach the LAN, tailnet, the PAT, the owner's home or any credential, and leaves nothing for the next job
-- RESIDUAL on `pi-linux`: `runner` has passwordless sudo inside the throwaway VM (apt installs); link-local IPv6 is not dropped
-
-### Smoke
-
-`runner-smoke.yml` is `workflow_dispatch` only. The `pi-linux` private-network probe is `scripts/ci_runner_smoke.py`, part of the `python-scripts` signal and compared with the original Bash in `scripts/tests/test_ci_runner_smoke.py`; its job checks out the repository without credentials and runs the script with the pool's `python3` (no uv). NOT VERIFIED: that the pool has a `python3` (the script is written to the py39 syntax floor) and that a `workflow_dispatch` run passes; the owner confirms both. A target port outside 1..65535 is reported as malformed, not probed. The Linux pool must show: runner name and arch, public internet reachable, and non-identifying private, shared-address and link-local targets blocked. These probes do not prove every address is blocked. Host-specific extra targets go in the repository variable `SMOKE_EXTRA_TARGETS` (space-separated `host:port`, appended to the neutral targets in the loop; the job prints a note when it is empty and fails on any entry that is not `host:port`). Set it privately, never in the repository. `scripts/tests/test_private_probe_addresses.py` enforces this across every tracked file except `forks/`, lockfiles and generated build output (`dist/` and `*.map`). Any RFC1918, CGNAT (`100.64/10`) or link-local address, tailnet-style hostname (`*.ts.net`, `*.tailscale.net`) or ULA/link-local IPv6 address (also zero-padded octets and IPv4-mapped IPv6 forms), and any path rooted at a `Users` or `home` directory whose next segment is not `<user>`, `$USER` or `runner`, fails unless it is one of the neutral probe targets allowlisted in that test. Fixture files that carry synthetic values (e.g. made-up home names or private-range test addresses) are scanned too: their exact values are listed per file in `FIXTURE_VALUES`, and a stale entry fails the test.
+All CI jobs run on GitHub-hosted runners. macOS CI and the native helper run on `xcode-27` on main pushes and eligible manual dispatches; PRs skip macOS. The runtime graph checks Ubuntu ARM and Ubuntu x86_64, not Debian ARM. No runner pool or fallback is used.
 
 ### Throttled synthetic PTY experiment
 
@@ -703,5 +660,5 @@ uv run --locked pytest scenarios/bench/test_throttled_pty.py --stack stacks/loca
 
 ### Remaining
 
-- Quiet benchmark runner (`bench`): `pi-linux` is a shared host, so it does NOT yet meet the [bench admission policy](.github/workflows/ci.yml)
+- Quiet benchmark runner (`bench`): GitHub-hosted runners do NOT meet the [bench admission policy](.github/workflows/ci.yml)
 - Alerting: the daemon only logs to journald; nothing pages when it is down

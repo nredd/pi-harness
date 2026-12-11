@@ -108,7 +108,7 @@ jobs:
         # Stay hosted: same-UID package code can reach the read-only gh login; no token-free replacement
         # for that acceptance path (see AGENTS.md KNOWN RESIDUAL).
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04"]' || '["ubuntu-24.04","xcode-27"]') }}
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.os == 'xcode-27' && 'xcode-27' || 'ubuntu-24.04' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,18 +1,43 @@
-"""Contract tests for hosted-only macOS CI routing."""
+"""Contract tests for GitHub-hosted workflow routing."""
 
 from __future__ import annotations
 
-import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import yaml
 
-import runner_pools
+ROOT = Path(__file__).resolve().parents[2]
+HOSTED = {"ubuntu-24.04", "ubuntu-24.04-arm", "xcode-27", "windows-2025"}
 
 
-def test_macos_cells_are_not_routed_to_a_pool() -> None:
-    """macOS cells never consume self-hosted capacity; Linux routing is unchanged."""
-    cells = [("owned", "macos-14", "ts"), ("owned", "ubuntu-24.04", "ts")]
-    assert set(runner_pools.POOLS) == {"pi-linux"}
-    assert runner_pools.cell_pool("owned shard (macos-14, ts)") is None
-    assert runner_pools.assign_cells(cells, {"pi-linux": 2}) == {cells[1]: "pi-linux"}
+def test_every_workflow_runner_is_hosted() -> None:
+    """Pin every dynamic runner expression and every static matrix runner."""
+    expressions = {
+        "${{ matrix.os == 'xcode-27' && 'xcode-27' || 'ubuntu-24.04' }}",
+        "${{ matrix.runner }}",
+        "${{ matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
+        "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run "
+        "&& matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
+        "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', "
+        "matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
+        "${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}",
+    }
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        workflow = yaml.safe_load(path.read_text())
+        for job in workflow["jobs"].values():
+            runner = job.get("runs-on")
+            if runner is None:
+                continue
+            assert isinstance(runner, str), path
+            assert runner in HOSTED or runner in expressions, (path, runner)
+            matrix = job.get("strategy", {}).get("matrix", {})
+            if runner == "${{ matrix.runner }}":
+                assert all(cell["runner"] in HOSTED for cell in matrix["include"])
+
+
+def test_runtime_graph_keeps_ubuntu_arm_without_debian_arm() -> None:
+    """Keep the Ubuntu ARM cell while dropping the Debian ARM cell."""
+    path = ROOT / ".github/workflows/runtime-graph.yml"
+    cells = yaml.safe_load(path.read_text())["jobs"]["graph"]["strategy"]["matrix"]["include"]
+    assert any(cell["machine"] == "aarch64" and cell["userland"] == "ubuntu-24.04" for cell in cells)
+    assert not any(cell["machine"] == "aarch64" and cell["userland"].startswith("debian") for cell in cells)

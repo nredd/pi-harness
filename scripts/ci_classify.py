@@ -29,19 +29,7 @@ def classify() -> int:
         event,
         "--github-output",
         env["GITHUB_OUTPUT"],
-        "--pool-run-id",
-        env.get("GITHUB_RUN_ID") or "0",
-        "--pool-repository",
-        env.get("GITHUB_REPOSITORY", ""),
-        "--pool-attempt",
-        env.get("GITHUB_RUN_ATTEMPT") or "1",
     ]
-    args += [
-        "--pool-heartbeat",
-        f"pi-linux={env.get('PI_LINUX_HEARTBEAT', '')}",
-    ]
-    if env.get("UNTRUSTED") or env.get("PI_POOLS_DISABLED"):
-        args.append("--no-pools")
     if event != "workflow_dispatch":
         base, head = env.get("BASE"), env.get("HEAD")
         if not base or not head:

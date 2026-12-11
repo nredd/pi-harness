@@ -6,6 +6,9 @@
     { "path": "forks", "issue": 693, "reason": "Carried core fork patches have no coverage producer; diff coverage vs explicit exclusion is an open owner decision." }
   ],
   "reclassifications": [
+    { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_runner_smoke.py", "reason": "Delete the smoke probe when self-hosted runner workflows are removed (#1728)." },
+    { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_pools.py", "reason": "Delete pool admission and census because CI uses only hosted runners (#1728)." },
+    { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_rescue.py", "reason": "Delete rescue for retired self-hosted runner pools (#1728)." },
     { "package": "shell-scripts", "signal": "owned", "path": "scripts/wsl2_apt.sh", "reason": "Delete retired WSL apt setup after Forks switched to the shared helper (#1084)." },
     { "package": "shell-scripts", "signal": "owned", "path": "scripts/wsl2_dns_diagnostics.sh", "reason": "Delete diagnostics used only by the retired WSL apt setup (#1084)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/install_wsl_owned_tools.py", "reason": "Delete unused WSL CI tooling after #1081 (#1084)." },

@@ -21,21 +21,12 @@ import json
 import logging
 import re
 import subprocess
-import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 
 from changelog_fragments import PACKAGES as FRAGMENT_PACKAGES
-from runner_pools import (
-    POOLS,
-    CellKey,
-    assign_cells,
-    live_capacity,
-    parse_heartbeats,
-    pool_capacity,
-)
 
 LOGGER = logging.getLogger(__name__)
 
@@ -229,8 +220,6 @@ class CellPlan:
             and the fan-in needs a successful native Windows producer.
         skipped_gates (tuple[str, ...]): Planned `gates` this run skips (`coverage_accounting.py
             --skipped-gates`).
-        runner (str): The self-hosted pool label a `contracts` or `stack` cell runs on, empty to keep the
-            hosted runner its matrix names.
     """
 
     run: bool
@@ -243,7 +232,6 @@ class CellPlan:
     coverage_os: str = ""
     windows_native_required: bool = False
     skipped_gates: tuple[str, ...] = ()
-    runner: str = ""
 
     def to_output(self) -> dict[str, object]:
         """Return the JSON-ready form the workflow reads with `fromJSON`.
@@ -264,9 +252,6 @@ class CellPlan:
             "windows_native_required": self.windows_native_required,
             "skipped_gates": " ".join(self.skipped_gates),
         }
-        # Only a pool-routed cell carries a runner, so the runner-less plan is unchanged while no pool is up.
-        if self.runner:
-            output["runner"] = self.runner
         return output
 
 
@@ -675,65 +660,10 @@ def stack_plan(stack: str, result: ChangeClassification, event: str) -> CellPlan
     return CellPlan(run=True, scenarios=True, gates=(), reason="")
 
 
-def running_cells(cells: Mapping[str, CellPlan]) -> dict[CellKey, str]:
-    """List the cells this run executes in full, the only ones a pool can take.
-
-    Parameters:
-        cells (Mapping[str, CellPlan]): Per check name plan.
-
-    Returns:
-        dict[CellKey, str]: `(job, os, variant)` -> check name. A `stack` cell that only runs setup
-            (`scenarios` false), a bypass cell and a blocked cell are left out: they are short or not run.
-    """
-    found: dict[CellKey, str] = {}
-    for os_name in OWNED_SHARDS:
-        owned = cells.get(f"owned ({os_name})")
-        if owned is None:
-            continue
-        if owned.run:
-            found |= {("owned", os_name, shard.name): f"owned ({os_name})" for shard in owned.shards}
-        if cells[f"contracts ({os_name})"].run:
-            found[("contracts", os_name, "")] = f"contracts ({os_name})"
-        for stack in STACKS[os_name]:
-            plan = cells[f"stack ({os_name}, {stack})"]
-            if plan.run and plan.scenarios:
-                found[("stack", os_name, stack)] = f"stack ({os_name}, {stack})"
-    return found
-
-
-def apply_capacity(cells: Mapping[str, CellPlan], capacity: Mapping[str, int]) -> dict[str, CellPlan]:
-    """Move the longest running cells onto the pools that have free slots.
-
-    Parameters:
-        cells (Mapping[str, CellPlan]): Per check name plan, every runner still hosted.
-        capacity (Mapping[str, int]): Pool name -> free slots, from `pool_capacity`.
-
-    Returns:
-        dict[str, CellPlan]: The plan with each chosen `owned` shard and `contracts`/`stack` cell on its
-            pool's label; unchanged when `capacity` is empty.
-    """
-    running = running_cells(cells)
-    chosen = assign_cells(running, capacity)
-    planned = dict(cells)
-    for (job, os_name, variant), pool in chosen.items():
-        name = running[job, os_name, variant]
-        label = POOLS[pool].label
-        if job == "owned":
-            shards = tuple(
-                replace(shard, runner=label) if shard.name == variant else shard
-                for shard in planned[name].shards
-            )
-            planned[name] = replace(planned[name], shards=shards)
-        else:
-            planned[name] = replace(cells[name], runner=label)
-    return planned
-
-
 def plan_cells(
     result: ChangeClassification,
     event: str,
     title_problem: str = "",
-    capacity: Mapping[str, int] | None = None,
 ) -> dict[str, CellPlan]:
     """Plan every required check name, so each one keeps reporting.
 
@@ -741,8 +671,6 @@ def plan_cells(
         result (ChangeClassification): Diff classification.
         event (str): Triggering event name.
         title_problem (str): A PR title failure; it blocks every cell before any slot does real work.
-        capacity (Mapping[str, int] | None): Pool name -> free slots; the longest running cells go to pools
-            with room, the rest stay hosted. None or empty plans every cell hosted.
 
     Returns:
         dict[str, CellPlan]: One plan per active cell, keyed by the check name.
@@ -763,7 +691,7 @@ def plan_cells(
     if title_problem:
         blocked = CellPlan(run=False, scenarios=False, gates=(), reason=title_problem, blocked=True)
         return dict.fromkeys(cells, blocked)
-    return apply_capacity(cells, capacity or {})
+    return cells
 
 
 def write_github_output(path: Path, result: ChangeClassification, cells: Mapping[str, CellPlan]) -> None:
@@ -806,23 +734,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--pr-title", default="", help="Pull request title, checked as the squash subject")
     parser.add_argument("--pr-number", type=int, default=0, help="Pull request number")
     parser.add_argument("--github-output", type=Path, required=True)
-    parser.add_argument(
-        "--pool-heartbeat",
-        action="append",
-        default=[],
-        metavar="POOL=VALUE",
-        help="A self-hosted pool's heartbeat variable value (epoch seconds); repeatable, empty when unset",
-    )
-    parser.add_argument(
-        "--no-pools",
-        action="store_true",
-        help="Never route a cell to a self-hosted pool (fork PR, or the PI_POOLS_DISABLED kill switch)",
-    )
-    parser.add_argument("--pool-run-id", type=int, default=0, help="Read cross-run admission for this CI run")
-    parser.add_argument("--pool-repository", default="", help="Repository for read-only admission census")
-    parser.add_argument(
-        "--pool-attempt", type=int, default=1, help="Run attempt; excludes the previous attempt's pools"
-    )
     args = parser.parse_args(argv)
     if not (args.full or (args.base and args.head)):
         parser.error("--base and --head are required unless --full is given")
@@ -839,19 +750,6 @@ def main(argv: list[str] | None = None) -> int:
         int: Process exit status.
     """
     args = parse_args(argv)
-    try:
-        heartbeats = parse_heartbeats(args.pool_heartbeat)
-    except ValueError as e:
-        LOGGER.error(f"Invalid --pool-heartbeat: {e}")
-        return 2
-    capacity = pool_capacity(heartbeats, time.time(), trusted=not args.no_pools)
-    if args.pool_run_id > 0:
-        capacity = live_capacity(capacity, args.pool_repository, args.pool_run_id, args.pool_attempt)
-    elif capacity:
-        # Without the run's identity there is no admission census: fail closed, never spend the raw beat.
-        LOGGER.warning("No `--pool-run-id`: pool admission is unavailable, so every cell stays hosted")
-        capacity = {}
-    LOGGER.info(f"Self-hosted pools admitted (working slots): {capacity}")
     problem = ""
     if args.event == EVENT_PULL_REQUEST:
         # Block the cells rather than exit non-zero: a missing title must not skip the one rule only this
@@ -863,7 +761,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     result = full_classification() if args.full else classify(args.repo, args.base, args.head)
     try:
-        cells = plan_cells(result, args.event, problem, capacity)
+        cells = plan_cells(result, args.event, problem)
     except ClassificationError as e:
         # A failed `classify` turns every required check red; a plan without shards would skip real work.
         LOGGER.error(f"Failed to plan the CI cells: {e}")

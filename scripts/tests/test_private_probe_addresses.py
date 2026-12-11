@@ -228,7 +228,7 @@ def test_scope_covers_whole_tree_but_not_forks_locks_or_generated() -> None:
     paths = scanned_paths()
     for expected in (
         "README.md",
-        ".github/workflows/runner-smoke.yml",
+        ".github/workflows/ci.yml",
         "scripts/ubuntu_apt.sh",
         "scripts/tests/test_private_probe_addresses.py",
     ):
