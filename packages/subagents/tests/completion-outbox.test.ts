@@ -1,3 +1,5 @@
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHarness } from "@earendil-works/pi-coding-agent/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS, type OutboxItem } from "../src/completion-outbox.ts";
 import type { NotificationDetails } from "../src/types.ts";
@@ -139,13 +141,12 @@ describe("CompletionOutbox", () => {
 			expect(send).toHaveBeenCalledOnce();
 		});
 
-		it("sends a completion between end and settle after the second boundary", () => {
+		it("delivers a late completion when a timer check observes the cleared run signal", () => {
 			outbox.onAgentEnd();
 			outbox.add(item("a"));
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).not.toHaveBeenCalled();
 			running = false;
-			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
 			expect(send).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(1);
@@ -230,6 +231,40 @@ describe("CompletionOutbox", () => {
 		});
 		outbox.add(item("a"));
 		expect(() => vi.advanceTimersByTime(NOTIFICATION_HOLD_MS)).not.toThrow();
+	});
+
+	it("stops checking and sending when SDK disposal invalidates the signal without shutdown", async () => {
+		let parentCtx: ExtensionContext | undefined;
+		const shutdown = vi.fn();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						parentCtx = ctx;
+					});
+					pi.on("session_shutdown", shutdown);
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({ mode: "print" });
+			expect(parentCtx).toBeDefined();
+			outbox.dispose();
+			outbox = new CompletionOutbox(send, () => parentCtx?.signal !== undefined);
+			outbox.add(item("a"));
+			harness.session.dispose();
+			expect(shutdown).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			outbox.onAgentEnd();
+			outbox.onTurnEnd("stop");
+			expect(vi.getTimerCount()).toBe(0);
+			expect(send).not.toHaveBeenCalled();
+			expect(outbox.takePending()).toEqual(message("a"));
+			expect(outbox.takePending()).toBeUndefined();
+		} finally {
+			harness.cleanup();
+		}
 	});
 
 	it("takes a coalesced snapshot for a session transfer without also delivering it", () => {

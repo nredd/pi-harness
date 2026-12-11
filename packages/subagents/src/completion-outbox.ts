@@ -110,10 +110,8 @@ export class CompletionOutbox {
 	}
 
 	/**
-	 * The session is shutting down: from now on nothing is sent, so no notice
-	 * reaches a closing session, while completions still queue for
-	 * {@link takePending} to hand to the session's spool. Not undone: shutdown
-	 * ends with {@link dispose}.
+	 * Stop sending to this session permanently. Completions still queue for
+	 * {@link takePending} to hand to the session's spool on shutdown.
 	 */
 	hold(): void {
 		this.held = true;
@@ -135,8 +133,16 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
+			let running: boolean;
+			try {
+				running = this.parentRunning();
+			} catch {
+				// SDK disposal can invalidate the context without session_shutdown.
+				this.hold();
+				return;
+			}
 			// Prompt preparation can clear the run signal without a lifecycle event.
-			if (this.parentRunning()) this.arm();
+			if (running) this.arm();
 			else this.flush();
 		}, NOTIFICATION_HOLD_MS);
 	}
