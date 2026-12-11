@@ -127,7 +127,7 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
-			this.flush();
+			if (!this.parentRunning()) this.flush();
 		}, NOTIFICATION_HOLD_MS);
 	}
 

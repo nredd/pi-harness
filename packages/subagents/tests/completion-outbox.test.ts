@@ -47,6 +47,19 @@ describe("CompletionOutbox", () => {
 			expect(send).toHaveBeenCalledExactlyOnceWith({ content: "<done a>", details: details("a") });
 		});
 
+		it("waits for an eligible turn end if the parent started running during the hold", () => {
+			outbox.add(item("a"));
+			running = true;
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			outbox.onTurnEnd("toolUse");
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+			running = false;
+			outbox.onAgentEnd();
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).toHaveBeenCalledOnce();
+		});
+
 		it("folds a completion inside the hold into the same message, without pushing the first back", () => {
 			outbox.add(item("a"));
 			vi.advanceTimersByTime(150);
@@ -77,13 +90,20 @@ describe("CompletionOutbox", () => {
 			);
 		});
 
-		it("holds an aborted turn's completions until the run has ended, then sends them", () => {
+		it.each(["aborted", "error"])("re-arms at idle after a busy %s run ends", (reason) => {
 			outbox.add(item("a"));
-			outbox.onTurnEnd("aborted");
+			outbox.onTurnEnd(reason);
+			outbox.onAgentEnd(); // agent_end while the signal is still present
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).not.toHaveBeenCalled();
 
-			outbox.onAgentEnd();
-			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			running = false;
+			outbox.onAgentEnd(); // agent_settled after the signal cleared
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
+			expect(send).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+			outbox.onTurnEnd("stop");
 			expect(send).toHaveBeenCalledOnce();
 		});
 
@@ -98,6 +118,7 @@ describe("CompletionOutbox", () => {
 
 		it("sends what landed after the run's last turn once the run ends", () => {
 			outbox.add(item("a"));
+			running = false;
 			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).toHaveBeenCalledOnce();
@@ -108,6 +129,7 @@ describe("CompletionOutbox", () => {
 			outbox.add(item("a"));
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).not.toHaveBeenCalled();
+			running = false;
 			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
 			expect(send).not.toHaveBeenCalled();
