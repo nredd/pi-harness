@@ -77,9 +77,9 @@ export class CompletionOutbox {
 
 	/** A newer completion of the same agent (a resume) replaces its pending one. */
 	add(item: OutboxItem): void {
-		for (const id of item.ids) this.cancel(id);
+		for (const id of item.ids) this.removeId(id);
 		this.items.push(item);
-		if (!this.parentRunning()) this.arm();
+		this.arm();
 	}
 
 	/** The parent finished a turn: its tool batch is done, the next model call is not. */
@@ -92,6 +92,11 @@ export class CompletionOutbox {
 
 	/** The agent's result was read: it must not also be notified. */
 	cancel(id: string): void {
+		this.removeId(id);
+		if (!this.items.length) this.stopTimer();
+	}
+
+	private removeId(id: string): void {
 		for (const item of this.items) item.ids = item.ids.filter((i) => i !== id);
 		this.items = this.items.filter((item) => item.ids.length > 0);
 	}
@@ -112,13 +117,16 @@ export class CompletionOutbox {
 	 */
 	hold(): void {
 		this.held = true;
+		this.stopTimer();
+	}
+
+	private stopTimer(): void {
 		this.timer?.cancel();
 		this.timer = undefined;
 	}
 
 	dispose(): void {
-		this.timer?.cancel();
-		this.timer = undefined;
+		this.hold();
 		this.items = [];
 	}
 
@@ -127,14 +135,15 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
-			if (!this.parentRunning()) this.flush();
+			// Prompt preparation can clear the run signal without a lifecycle event.
+			if (this.parentRunning()) this.arm();
+			else this.flush();
 		}, NOTIFICATION_HOLD_MS);
 	}
 
 	/** Remove held completions for transfer to their session's detached spool. */
 	takePending(): OutboxMessage | undefined {
-		this.timer?.cancel();
-		this.timer = undefined;
+		this.stopTimer();
 		const items = this.items;
 		this.items = [];
 		const chars: Record<string, number> = {};

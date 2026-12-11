@@ -71,6 +71,21 @@ describe("CompletionOutbox", () => {
 		});
 	});
 
+	it.each([true, false])("wakes after silent preparation failure (busy at arrival: %s)", (busyAtArrival) => {
+		running = busyAtArrival;
+		outbox.add(item("a"));
+		running = true;
+		vi.advanceTimersByTime(3 * NOTIFICATION_HOLD_MS);
+		expect(vi.getTimerCount()).toBe(1);
+		expect(send).not.toHaveBeenCalled();
+		running = false; // Prompt preparation failed without a lifecycle event.
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+		outbox.onTurnEnd("stop");
+		expect(send).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
+	});
+
 	describe("busy parent", () => {
 		beforeEach(() => {
 			running = true;
@@ -161,6 +176,7 @@ describe("CompletionOutbox", () => {
 			outbox.add({ ids: ["a", "b"], build });
 			outbox.cancel("a");
 			outbox.cancel("b");
+			expect(vi.getTimerCount()).toBe(0);
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(build).not.toHaveBeenCalled();
 			expect(send).not.toHaveBeenCalled();
@@ -283,8 +299,12 @@ describe("CompletionOutbox", () => {
 
 	it("drops pending work on dispose independently of a new outbox", () => {
 		const replacementSend = vi.fn();
+		running = true;
 		outbox.add(item("old"));
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 		outbox.dispose();
+		running = false;
+		outbox.add(item("late old"));
 		expect(vi.getTimerCount()).toBe(0);
 		const replacement = new CompletionOutbox(replacementSend, () => false);
 		try {
