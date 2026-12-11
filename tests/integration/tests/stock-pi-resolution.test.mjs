@@ -56,7 +56,7 @@ for (const scenario of fixture.cases) {
 		const packageDir = join(root, "node_modules", name);
 		let from = importer;
 		switch (scenario.id) {
-			case "exact-reviewed-graph":
+			case "matching-synthetic-pins":
 				break;
 			case "wrong-version":
 				writePackage(root, name, { name, version: "0.0.0" });

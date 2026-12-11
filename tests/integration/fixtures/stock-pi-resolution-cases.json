@@ -7,7 +7,7 @@
     "@earendil-works/pi-tui"
   ],
   "cases": [
-    {"id": "exact-reviewed-graph", "expect": "accept", "mutation": "none"},
+    {"id": "matching-synthetic-pins", "expect": "accept", "mutation": "none"},
     {"id": "wrong-version", "expect": "reject", "mutation": "change one installed Pi package version"},
     {"id": "wrong-installed-name", "expect": "reject", "mutation": "change one installed Pi package name while retaining its version"},
     {"id": "unreviewed-origin", "expect": "reject", "mutation": "replace the recorded origin of a reviewed Pi artifact with an unrelated origin"},

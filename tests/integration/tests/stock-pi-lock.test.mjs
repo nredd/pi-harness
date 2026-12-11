@@ -44,12 +44,25 @@ test("stock test lock preserves the pinned upstream graph and its recorded Pi di
 		assert.equal(entry.integrity, undefined);
 		entry.integrity = `sha512-${Buffer.from(digest, "hex").toString("base64")}`;
 	}
+	// Root manifest edits (npm alias dependency, root override) must break the byte pin npm reads.
+	const manifestPinned = (bytes) => sha256(bytes) === pin.assets["pi-coding-agent-install-package.json"].sha256;
+	assert.ok(manifestPinned(read("package.json")));
+	const manifest = JSON.parse(read("package.json"));
+	const serialize = (value) => Buffer.from(`${JSON.stringify(value, null, "\t")}\n`);
+	assert.ok(manifestPinned(serialize(manifest)), "serialization control must reproduce the pinned bytes");
+	const aliased = structuredClone(manifest);
+	aliased.dependencies["@earendil-works/pi-coding-agent"] = "npm:@fork-example/pi-coding-agent@1.9.0";
+	assert.ok(!manifestPinned(serialize(aliased)));
+	const overridden = structuredClone(manifest);
+	overridden.overrides["@earendil-works/pi-ai"] = "npm:@fork-example/pi-ai@1.9.0";
+	assert.ok(!manifestPinned(serialize(overridden)));
 	const validate = (candidate) => assert.deepEqual(candidate, upstream);
 	validate(actual);
-	const alias = structuredClone(actual);
-	alias.packages["node_modules/@earendil-works/pi-ai"].resolved = "https://fork.example.invalid/pi-ai.tgz";
-	assert.throws(() => validate(alias));
-	const override = structuredClone(actual);
-	override.packages[""].overrides = { "@earendil-works/pi-ai": "https://fork.example.invalid/pi-ai.tgz" };
-	assert.throws(() => validate(override));
+	// Lockfile drift: a foreign tarball URL, and a lockfile-root overrides entry.
+	const foreignUrl = structuredClone(actual);
+	foreignUrl.packages["node_modules/@earendil-works/pi-ai"].resolved = "https://fork.example.invalid/pi-ai.tgz";
+	assert.throws(() => validate(foreignUrl));
+	const lockOverride = structuredClone(actual);
+	lockOverride.packages[""].overrides = { "@earendil-works/pi-ai": "https://fork.example.invalid/pi-ai.tgz" };
+	assert.throws(() => validate(lockOverride));
 });

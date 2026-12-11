@@ -15,8 +15,8 @@ credential-free runner, never from a developer account; it refuses to run unless
 `PI_STOCK_CONTRACT_RUNNER=1` is set, which asserts that boundary but does not provide it. It packs and
 installs `@nredd/pi-todo`. The extension's non-Pi runtime dependencies (e.g. `@juicesharp/rpiv-config`,
 `@juicesharp/rpiv-i18n`) are resolved live from the registry within their declared ranges, with no
-lock or integrity check, so two runs of the same commit can load different third-party code; only the
-four Pi packages are pinned.
+lock or integrity check, so two runs of the same commit can load different third-party code. The Pi
+packages are the only pinned part of the graph (eight lock integrities, one tied to a reviewed pin).
 A separate Node probe resolves four Pi package names from the installed extension directory and
 checks each against its canonical package slot. Stock Pi RPC separately checks that `todos` is
 absent with empty package settings and registered by an extension when settings name the packed
@@ -28,8 +28,8 @@ The contract hard-kills a direct child on timeout; that is not process-tree cont
 Environment scrubbing is not same-user filesystem isolation; final integration requires the
 `#1716` boundary. The one-off owner approval for a prior Mac run does not authorize another.
 
-To reproduce the producer checks, download each `@earendil-works/pi-*` 1.9.0 tarball and its
-npm registry provenance bundle. Verify with `gh attestation verify` using `--repo earendil-works/pi`,
+To verify the digests, download each `@earendil-works/pi-*` 1.9.0 tarball and its npm registry
+provenance bundle. Verify with `gh attestation verify <tarball> --bundle <bundle>` using `--repo earendil-works/pi`,
 `--signer-workflow earendil-works/pi/.github/workflows/build-binaries.yml`, `--source-ref
 refs/tags/v1.9.0`, `--source-digest 1a6ac0bd5f435e21e35f1f9314ac24765664820d`,
 `--deny-self-hosted-runners`, `--digest-alg sha512`, and `--predicate-type
