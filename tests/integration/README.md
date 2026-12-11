@@ -2,10 +2,11 @@
 
 The draft `fixtures/stock-pi/` graph is separate from the shipping workspace lock. Its upstream
 manifest and lock match the reviewed release byte pins; the test lock adds SHA-512 integrities
-for the eight Pi npm artifacts without changing the graph. Those digests are not backed by a
-recorded provenance verification in this repository: `release/upstream/pi-1.9.0.json` pins only the
-upstream commit, and the lock test checks self-consistency. Run the procedure below before relying
-on them. Run the offline checks with `make -C tests/integration stock-offline` (also part of
+for the eight Pi npm artifacts without changing the graph. Only the `pi-coding-agent` digest is tied
+to a reviewed pin (`npm.sha512` in `release/upstream/pi-1.9.0.json`, with the upstream commit and the
+install manifest and lock SHA-256 values). The other seven digests have no recorded provenance
+verification in this repository; the lock test checks only their consistency with the lock. Run the
+procedure below before relying on them. Run the offline checks with `make -C tests/integration stock-offline` (also part of
 `make -C tests/integration test`; not part of `make check` or any required CI gate). The lock test
 validates the real fixture lock; `stock-pi-resolution` exercises a synthetic validator over fabricated
 pins and a scratch tree, and does not validate the real graph or lockfile.

@@ -1,4 +1,5 @@
-// The test lock extends the byte-pinned upstream install lock with authenticated Pi digests.
+// The test lock extends the byte-pinned upstream install lock with Pi digests. Only `pi-coding-agent`'s is
+// tied to the reviewed release pin; the other seven are checked for consistency with the lock, not provenance.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -26,7 +27,7 @@ const digests = {
 		"fb9bf7b34053bf3fef66c99c6069a866a8c756b819a0288ca1e8165391a6b2ddb0defa1183094ffc411df0b6d1ebe128eb10642e15ae48bc036f970cf70169ab",
 };
 
-test("stock test lock preserves the pinned upstream graph and attested Pi digests", () => {
+test("stock test lock preserves the pinned upstream graph and its recorded Pi digests", () => {
 	const pin = JSON.parse(readFileSync(new URL("../../../release/upstream/pi-1.9.0.json", import.meta.url)));
 	assert.equal(sha256(read("package.json")), pin.assets["pi-coding-agent-install-package.json"].sha256);
 	assert.equal(
