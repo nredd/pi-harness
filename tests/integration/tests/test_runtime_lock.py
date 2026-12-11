@@ -16,6 +16,7 @@ import runpy
 import shutil
 import sys
 import tarfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,27 @@ def tarball(path: Path, members: list[tuple[tarfile.TarInfo, bytes | None]]) -> 
                 info.size = len(data)
             archive.addfile(info, io.BytesIO(data) if data is not None else None)
     return path
+
+
+@pytest.mark.parametrize("alias", ["package/./file", "package//file"])
+def test_archive_normalized_duplicates_are_opt_in(monkeypatch: pytest.MonkeyPatch, alias: str) -> None:
+    """Preserve shipping behavior and reject normalized duplicates when explicitly requested."""
+    members = [tarfile.TarInfo("package/file"), tarfile.TarInfo(alias)]
+    monkeypatch.setattr(runtime_lock.tarfile, "open", lambda *args: nullcontext(members))
+    runtime_lock.validate_archive(Path("unused"))
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        runtime_lock.validate_archive(Path("unused"), strict_paths=True)
+
+
+@pytest.mark.parametrize("strict_paths", [False, True])
+def test_archive_duplicate_raw_names_always_rejected(
+    monkeypatch: pytest.MonkeyPatch, strict_paths: bool
+) -> None:
+    """Keep the original duplicate-name check in both modes."""
+    members = [tarfile.TarInfo("package/file"), tarfile.TarInfo("package/file")]
+    monkeypatch.setattr(runtime_lock.tarfile, "open", lambda *args: nullcontext(members))
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        runtime_lock.validate_archive(Path("unused"), strict_paths=strict_paths)
 
 
 def member(name: str, kind: bytes = tarfile.REGTYPE, linkname: str = "") -> tarfile.TarInfo:

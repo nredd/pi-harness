@@ -467,11 +467,12 @@ def acquire(graph: NpmGraph, scratch: Path, core_checksums: dict[str, str] | Non
     return archives
 
 
-def validate_archive(archive: Path) -> None:
+def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
     """Bound and validate npm's strip-one extraction envelope before native cache/extraction.
 
     Parameters:
         archive (Path): SRI-verified tarball.
+        strict_paths (bool): reject duplicate normalized member identities when true.
 
     Returns:
         None: member names, kinds, links and expansion fit the supported envelope.
@@ -481,7 +482,7 @@ def validate_archive(archive: Path) -> None:
         RuntimeLockError: parsing, layout or extraction bounds fail.
     """
     total = 0
-    names: set[str] = set()
+    names: set[str | tuple[str, ...]] = set()
     top: str | None = None
     try:
         with tarfile.open(archive) as package:
@@ -489,9 +490,10 @@ def validate_archive(archive: Path) -> None:
                 parts = PurePosixPath(member.name).parts
                 if not parts or ".." in parts or member.name.startswith("/"):
                     raise RuntimeLockError("Runtime tarball has an unsafe member path")
-                if member.name in names or (top is not None and parts[0] != top):
+                identity = parts if strict_paths else member.name
+                if identity in names or (top is not None and parts[0] != top):
                     raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
-                names.add(member.name)
+                names.add(identity)
                 top = parts[0]
                 total += member.size
                 if len(names) > 100_000 or total > 512 * 1024**2:

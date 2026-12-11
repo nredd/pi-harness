@@ -38,6 +38,23 @@ automated gate. `gh` stderr is intentionally captured separately from stdout as 
 convention exception: stdout is machine-readable JSON and diagnostics must not contaminate it.
 Do not log the unsanitized diagnostics.
 
+`pi_release.upstream_plan.verify_core_inventory` is an experimental, nonshipping check of a
+reviewed install pair and local archive inventory. It authenticates the supplied coding-agent
+archive using the same verifier, binds its reviewed SHA-512 to the lock, and checks every other
+non-bundled archive against integrity already present in the reviewed lock. Missing integrity or
+archives fail closed; local bytes and registry metadata are not sources of trust. It preserves
+lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L45-L49) for graph validation limits
+and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
+install, assemble, or execute packages. All archive paths are resolved to regular files and checked
+with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
+verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity,
+so this check cannot establish a complete real inventory with the current reviewed inputs alone.
+
+The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
+including redundant separators and `.` components. Shipping runtime validation retains its original
+raw-name duplicate check for compatibility with pinned fork archives.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to
