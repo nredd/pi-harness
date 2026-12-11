@@ -176,13 +176,15 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
   Spawn failures after child creation kill the child; matcher initialization failures also remove
-  its pidfile. Concurrent disposal calls, including calls from termination callbacks, return the same cleanup promise. Disposing one
-  manager does not stop another manager's monitors. A spawn completing after session disposal is killed
-  without registration. Files live at
-  `$TMPDIR/pi-monitors-<uid>/<sessionId>.<ownerPid>.<generation>/<monitorId>.json`. Startup checks dead-owner
-  records, including a resumed session, and validates process identity before signalling. It never
-  sweeps a live owner's monitors. Each manager gets its own generation, even when two managers share a session and process.
-  Earlier recovery directories remain discoverable by the same sweep.
+  its pidfile. Concurrent disposal calls, including calls from termination callbacks, share one
+  cleanup promise for registered monitors. A spawn completing after disposal is killed without
+  registration; disposal does not wait for the pending spawn. Root commands still launch directly.
+  The pidfile is written after spawn, so this does not guarantee cleanup if the owner exits before
+  recording the child. Files live at
+  `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own
+  directory even when two managers share a session and process, so disposal leaves other managers
+  alone. Startup sweeps validate dead-owner records before signalling, including records in legacy
+  `<sessionId>.<ownerPid>` directories, and never sweep a live owner's monitors.
   A group whose leader already exited is reaped only when a member started at spawn anchors it: its
   `ps lstart` must read under one second after, or under two before, the recorded spawn (`lstart` is
   a whole-second floor). A member that reads a second or more after the spawn cannot authenticate a

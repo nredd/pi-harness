@@ -337,10 +337,12 @@ describe("MonitorManager", () => {
 		const other = new MonitorManager({ sessionId: "sess-2", root: tmp.dir, send: () => {} });
 		try {
 			const o = await other.start({ argv: node(STAY), name: "o" }, tmp.dir);
+			const records = globSync(`*/${o.id}.json`, { cwd: tmp.dir });
+			expect(records).toHaveLength(1);
 			await mgr.start({ argv: node(STAY), name: "w" }, tmp.dir);
 			await mgr.dispose();
 			expect(alive(o.pid)).toBe(true);
-			expect(globSync(`sess-2.${process.pid}.*/${o.id}.json`, { cwd: tmp.dir })).toHaveLength(1);
+			expect(globSync(`*/${o.id}.json`, { cwd: tmp.dir })).toEqual(records);
 		} finally {
 			await other.dispose();
 		}

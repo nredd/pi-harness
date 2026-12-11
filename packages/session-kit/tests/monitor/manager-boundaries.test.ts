@@ -236,9 +236,11 @@ describe("monitor manager lookups and stop races", () => {
 		}
 	});
 
-	it("preserves recovery for overlapping managers of the same session", async () => {
-		const first = manager();
-		const second = manager();
+	it("preserves recovery for overlapping managers with a long session ID", async () => {
+		// Fits the legacy directory component, but not with a UUID appended.
+		const sessionId = "s".repeat(230);
+		const first = manager({ sessionId });
+		const second = manager({ sessionId });
 		const [a, b] = await Promise.all([
 			first.start({ argv: ["fixture"], name: "first" }, tmp.dir),
 			second.start({ argv: ["fixture"], name: "second" }, tmp.dir),

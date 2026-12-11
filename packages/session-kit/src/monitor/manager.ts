@@ -15,7 +15,6 @@ import {
 	type PidRecord,
 	removePidfile,
 	removeSessionDirIfEmpty,
-	sessionDirName,
 	writePidfile,
 } from "./pidfiles.ts";
 import { type ExitInfo, KILL_GRACE_MS, type MonitorProcess, spawnMonitor } from "./process.ts";
@@ -87,10 +86,8 @@ export class MonitorManager {
 	constructor(opts: ManagerOptions) {
 		this.clock = opts.clock ?? realClock;
 		this.opts = { coalesceMs: COALESCE_MS, killGraceMs: KILL_GRACE_MS, ownerPid: process.pid, ...opts };
-		this.sessionDir = join(
-			opts.root ?? defaultRootDir(),
-			`${sessionDirName(opts.sessionId, this.opts.ownerPid)}.${randomUUID()}`,
-		);
+		// Recovery authenticates record contents, not directory names. Keep the component independent of session ID length.
+		this.sessionDir = join(opts.root ?? defaultRootDir(), `${this.opts.ownerPid}.${randomUUID()}`);
 		// SIGKILL cannot be caught (the pidfile sweep covers that), but any other exit path must not leak children.
 		process.once("exit", this.exitBackstop);
 	}
