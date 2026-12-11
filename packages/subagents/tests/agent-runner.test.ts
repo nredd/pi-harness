@@ -580,7 +580,8 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 	it("flags the failure even when an EARLIER turn produced text (no masking)", async () => {
 		const session = sessionEnding(
 			{ role: "assistant", content: [{ type: "text", text: "partial progress" }] },
-			{ role: "toolResult", content: [] },
+			{ role: "toolResult", toolName: "read", isError: true, content: [] },
+			{ role: "toolResult", toolName: "fixture_private_tool", isError: false, content: [] },
 			errorFinal,
 		);
 		createAgentSession.mockResolvedValue({ session });
@@ -589,7 +590,9 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 
 		expect(result.failure).toBe("retries exhausted: 529 overloaded");
 		// The earlier text stays available as context — status honesty, not data loss.
-		expect(result.responseText).toBe("Earlier progress:\npartial progress\n\nLatest activity: other tool (completed).");
+		expect(result.responseText).toBe(
+			"Earlier progress:\npartial progress\n\nLatest activity: read (failed), other tool (completed).",
+		);
 	});
 
 	it("flags a provider error that left partial text in the SAME final message", async () => {

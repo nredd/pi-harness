@@ -53,7 +53,12 @@ it.each([
 	},
 );
 
-it.each(["spawn", "resume"] as const)("surfaces the provider error after a soft cap on %s", async (mode) => {
+it.each([
+	{ mode: "spawn", graceTurn: 1 },
+	{ mode: "resume", graceTurn: 1 },
+	{ mode: "spawn", graceTurn: 5 },
+	{ mode: "resume", graceTurn: 5 },
+])("surfaces the provider error on grace turn $graceTurn of $mode", async ({ mode, graceTurn }) => {
 	const args = {
 		subagent_type: "Explore",
 		description: "bounded search",
@@ -77,7 +82,9 @@ it.each(["spawn", "resume"] as const)("surfaces the provider error after a soft 
 	const diagnostic = "Fixture provider disconnected";
 	h.setResponses([
 		toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
-		fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+		...Array.from({ length: graceTurn }, () =>
+			fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+		),
 		(ctx) => {
 			expect(ctx.messages.some((message) => getMessageText(message).includes("You have reached your turn limit"))).toBe(
 				true,

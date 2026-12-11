@@ -814,11 +814,11 @@ function finalTurnError(session: AgentSession, startIndex: number): string | und
 }
 
 /** Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a hard abort. */
-function settleTurnCap(session: AgentSession, startIndex: number, run: { steered: boolean; aborted: boolean }) {
+function settleTurnCap(session: AgentSession, startIndex: number, run: { steered: boolean; hardAborted: boolean }) {
 	const turnError = finalTurnError(session, startIndex);
 	const incomplete = run.steered && !endedWithReport(session, startIndex);
 	return {
-		aborted: run.aborted || (turnError === undefined && incomplete),
+		aborted: run.hardAborted || (turnError === undefined && incomplete),
 		failure: turnError ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
 	};
 }
@@ -841,19 +841,19 @@ function mayFollowUp(session: AgentSession, startIndex: number, signal: AbortSig
 export async function drainBackgroundWakes(
 	session: AgentSession,
 	wake: BackgroundWake | undefined,
-	run: { steered: boolean; aborted: boolean },
+	run: { steered: boolean; hardAborted: boolean },
 	startIndex: number,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
 	if (wake === undefined) return;
 	while (
 		!run.steered &&
-		!run.aborted &&
+		!run.hardAborted &&
 		mayFollowUp(session, startIndex, signal) &&
 		finalTurnError(session, startIndex) === undefined
 	) {
 		const prompt = await wake.next(signal);
-		if (prompt === undefined || run.aborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
+		if (prompt === undefined || run.hardAborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
 		await session.prompt(prompt);
 	}
 }
@@ -918,8 +918,7 @@ type RunObserverOptions = Pick<
 /**
  * Observe one prompt of a session — a spawn's or a resume's — and enforce its
  * turn limit: steer once at `maxTurns`, hard-abort after the grace turns.
- * `steered` / `aborted` are live fields, read while the prompt is still in
- * flight (the structured-output retry) and after it settles (the result).
+ * `steered` / `hardAborted` are live fields for prompt admission and final settlement.
  * Shared by `runAgent` and `resumeAgent` so a resumed run is bounded exactly
  * like the first one (#368).
  */
@@ -928,7 +927,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 	let currentMessageText = "";
 	const run = {
 		steered: false,
-		aborted: false,
+		hardAborted: false,
 	};
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "turn_end") {
@@ -939,8 +938,12 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
 				} else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
-					run.aborted = true;
-					session.abort();
+					// A failed provider turn already ends the loop. Do not mask its diagnostic as a cap abort.
+					const failedTurn = event.message?.role === "assistant" && event.message.stopReason === "error";
+					if (!failedTurn) {
+						run.hardAborted = true;
+						session.abort();
+					}
 				}
 			}
 		}
