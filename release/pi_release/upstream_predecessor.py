@@ -110,7 +110,7 @@ def stage_predecessor(
 def verify_snapshot_pinned_assets(
     stack: Stack, graphs: dict[str, NpmGraph], archives: dict[str, dict[str, Path]]
 ) -> None:
-    """Bind every snapshot-pinned release asset present in either selected graph.
+    """Check both graphs' fork URLs and archive types before comparing pinned digests.
 
     Parameters:
         stack (Stack): captured predecessor stack.
@@ -118,8 +118,8 @@ def verify_snapshot_pinned_assets(
         archives (dict[str, dict[str, Path]]): selected local archive inventories.
 
     Raises:
-        ValueError: the snapshot lacks the core root asset or pinned bytes differ.
-        OSError: a pinned archive cannot be read.
+        ValueError: a URL or archive is invalid, the root pin is absent, or pinned bytes differ.
+        OSError: archive metadata or pinned bytes cannot be read.
     """
     root_url = release_package_urls(stack.core.tag)["pi-coding-agent"]
     if root_url.rsplit("/", 1)[-1] not in stack.core.integrity:
@@ -142,6 +142,10 @@ def verify_snapshot_pinned_assets(
                 raise ValueError(f"Noncanonical predecessor fork release URL for '{key}'")
             if url in expected:
                 pinned.append((archives[kind][key], expected[url]))
+    for kind, inventory in archives.items():
+        for archive in inventory.values():
+            if not archive.is_file():
+                raise ValueError(f"Expected regular predecessor archive for '{kind}': '{archive}'")
     for archive, expected_digest in pinned:
         with archive.open("rb") as source:
             digest = hashlib.file_digest(source, "sha256").hexdigest()

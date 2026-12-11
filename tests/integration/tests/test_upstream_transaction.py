@@ -164,6 +164,7 @@ def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: 
     stack.core.integrity[name] = hashlib.sha256(alternate.read_bytes()).hexdigest()
     verify_snapshot_pinned_assets(stack, graphs, archives)
     canonical = release_asset_url(stack.core.tag, name)
+    archives[kind][key] = tmp_path  # URL rejection must win even with a nonregular retained path.
     for equivalent in (
         canonical.replace("github.com", "github.com:443"),
         canonical.replace("github.com", "GitHub.com"),
@@ -176,6 +177,7 @@ def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(tmp_path: 
         with pytest.raises(ValueError, match="Noncanonical"):
             verify_snapshot_pinned_assets(stack, graphs, archives)
     lock["packages"][key]["resolved"] = canonical
+    archives[kind][key] = alternate
     del stack.core.integrity[name]
     verify_snapshot_pinned_assets(stack, graphs, archives)
     stack.core.integrity["%70i-tui.tgz"] = "0" * 64
@@ -222,6 +224,74 @@ def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> Non
     assert not layout.state.exists()
     assert not layout.journal.exists()
     assert not layout.agent_dir.exists()
+
+
+@pytest.mark.parametrize("kind", ["core", "agent"])
+@pytest.mark.parametrize("special", ["fifo", "directory"])
+def test_predecessor_rejects_nonregular_archive(tmp_path: Path, kind: str, special: str) -> None:
+    """Reject real special files before hashing or creating offline staging paths."""
+    npm = shutil.which("npm")
+    assert npm is not None
+    predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    path = next(iter(archives[kind].values()))
+    path.unlink()
+    if special == "fifo":
+        os.mkfifo(path)
+    else:
+        path.mkdir()
+    if kind == "agent":
+        next(iter(archives["core"].values())).write_bytes(b"core bytes that must not be hashed")
+    home = tmp_path / "home"
+    home.mkdir()
+    layout = install.Layout.from_env({}, home, None)
+    staging = layout.root / "staging/refused"
+    message = f"Expected regular predecessor archive for '{kind}': '{path}'"
+    if special == "fifo":
+        assert rejected_fifo(predecessor, archives, layout, staging, npm, home=home) == message
+    else:
+        with (
+            install.locked(layout) as held,
+            pytest.raises(ValueError, match="Expected regular predecessor archive") as error,
+        ):
+            stage_predecessor(predecessor, archives, layout, staging, npm, anchors=held)
+        assert str(error.value) == message
+    assert not staging.exists()
+    assert not layout.state.exists()
+    assert not layout.journal.exists()
+
+
+def rejected_fifo(
+    predecessor: Predecessor,
+    archives: dict[str, dict[str, Path]],
+    layout: install.Layout,
+    staging: Path,
+    npm: str,
+    *,
+    home: Path,
+) -> str:
+    """Report a real FIFO rejection from a child killed on timeout if hashing stalls."""
+    script = dedent(
+        """\
+        import pickle, sys
+        from pi_release import install
+        from pi_release.upstream_predecessor import stage_predecessor
+        predecessor, archives, layout, staging, npm = pickle.load(sys.stdin.buffer)
+        with install.locked(layout) as held:
+            try:
+                stage_predecessor(predecessor, archives, layout, staging, npm, anchors=held)
+            except ValueError as error:
+                print(error)
+            else:
+                sys.exit('Nonregular archive was accepted')
+        """
+    )
+    result = subprocess.check_output(
+        [sys.executable, "-c", script],
+        input=pickle.dumps((predecessor, archives, layout, staging, npm)),
+        env={"PATH": os.environ["PATH"], "HOME": str(home), "PYTHONPATH": str(ROOT / "release")},
+        timeout=10,
+    )
+    return result.decode().strip()
 
 
 def assert_launcher(layout: install.Layout, tag: str, version: str) -> None:
@@ -286,6 +356,22 @@ def interrupt_switch(
     assert result.returncode == 77
 
 
+def assert_interrupted_selection(
+    layout: install.Layout, interrupted: PreparedPredecessor, candidate_state: bytes, stop: str
+) -> None:
+    """Prove the journal is live and both replacements occurred at the expected steps."""
+    assert layout.journal.is_file()
+    install.audit_runtime(interrupted.verified, "agent", layout.agent_dir / "npm")
+    state = layout.state.read_bytes()
+    if stop == "package:npm":
+        assert state == candidate_state
+    else:
+        assert state != candidate_state
+        installed = json.loads(state)
+        assert installed["source_sha"] == interrupted.verified.snapshot.source_sha
+        assert installed["stack_sha256"] == interrupted.verified.snapshot.stack_sha256
+
+
 @pytest.mark.parametrize("stop", ["package:npm", "state"])
 def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: str) -> None:
     """Replay exact private inventories and restore the complete prior selection offline."""
@@ -329,7 +415,7 @@ def test_offline_predecessor_switch_upgrade_and_restore(tmp_path: Path, stop: st
             original, old_archives, layout, layout.root / "staging/interrupted", npm, anchors=held
         )
     interrupt_switch(layout, home, interrupted, old_plan, stop)
-    assert layout.journal.is_file()
+    assert_interrupted_selection(layout, interrupted, candidate_state, stop)
     assert layout.link.readlink() == layout.core(old_tag if stop == "state" else new_tag) / "bin" / "pi"
     recover_in_fresh_process(home)
     assert not layout.journal.exists()
