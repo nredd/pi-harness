@@ -176,7 +176,7 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
   Spawn failures after child creation kill the child; matcher initialization failures also remove
-  its pidfile. Concurrent disposal calls wait for the same registered-process cleanup; disposing one
+  its pidfile. Concurrent disposal calls, including calls from termination callbacks, return the same cleanup promise. Disposing one
   manager does not stop another manager's monitors. A spawn completing after session disposal is killed
   without registration. Files live at
   `$TMPDIR/pi-monitors-<uid>/<sessionId>.<ownerPid>.<generation>/<monitorId>.json`. Startup checks dead-owner

@@ -184,6 +184,21 @@ describe("monitor manager spawn failure outcomes", () => {
 });
 
 describe("monitor manager lookups and stop races", () => {
+	it("returns the same disposal promise when terminate reenters without terminating twice", async () => {
+		const mgr = manager();
+		await mgr.start({ argv: ["fixture"], name: "reentrant" }, tmp.dir);
+		const child = processes.last;
+		let nested: Promise<void> | undefined;
+		const terminate = vi.spyOn(child, "terminate").mockImplementationOnce(() => {
+			nested = mgr.dispose();
+			child.exit(null, "SIGTERM");
+		});
+		const first = mgr.dispose();
+		await first;
+		expect(nested).toBe(first);
+		expect(terminate).toHaveBeenCalledTimes(1);
+	});
+
 	it("waits for the same owned process on concurrent disposal calls", async () => {
 		let child: ControlledProcess | undefined;
 		const mgr = manager({

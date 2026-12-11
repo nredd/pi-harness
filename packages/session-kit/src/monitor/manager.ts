@@ -257,7 +257,12 @@ export class MonitorManager {
 	dispose(): Promise<void> {
 		if (this.disposal) return this.disposal;
 		this.disposed = true;
-		this.disposal = this.disposeOwned();
+		// Publish before cleanup: a termination callback can synchronously reenter dispose().
+		let startCleanup!: () => void;
+		this.disposal = new Promise<void>((resolve) => {
+			startCleanup = () => resolve(this.disposeOwned());
+		});
+		startCleanup();
 		return this.disposal;
 	}
 
