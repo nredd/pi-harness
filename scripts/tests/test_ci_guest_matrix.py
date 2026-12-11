@@ -992,11 +992,14 @@ def test_classify_summary_discloses_bench_and_pr_skips(tmp_path: Path, event: st
         text=True,
         check=True,
     )
-    assert "::notice title=bench not run::" in result.stdout
+    assert (
+        "::notice title=bench not run::CI schedules no runner meeting the quiet-host admission policy. "
+        "This is not a pass." in result.stdout
+    )
     assert "stack-inputs=false" in result.stdout
     text = summary.read_text()
     assert "### bench: NOT RUN" in text
-    assert "This is not a pass." in text
+    assert "CI schedules no runner meeting the quiet-host admission policy. This is not a pass." in text
     assert "Changed files:\n```text\na.txt\n```" in text
     assert ("macOS PR skip: macOS cells are not in the PR matrix." in text) == (event == "pull_request")
 

@@ -69,8 +69,8 @@ def report() -> None:
     )
     sys.stdout.write(
         f"Changed-path classification: docs-only={docs} stack-inputs={stack}\n"
-        "::notice title=bench not run::No quiet self-hosted runner yet; "
-        "hosted runners cannot meet the bench admission policy\n"
+        "::notice title=bench not run::CI schedules no runner meeting the quiet-host admission policy. "
+        "This is not a pass.\n"
     )
     with Path(env["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         summary.write(
@@ -78,7 +78,7 @@ def report() -> None:
             f"Docs-only: `{docs}`\n\nStack inputs: `{stack}`\n\n{macos_skip}"
             f"Changed files:\n```text\n{env['CHANGED_FILES']}\n```\n\n"
             "### bench: NOT RUN\n"
-            "No quiet self-hosted runner exists yet (migration plan section 7). This is not a pass.\n"
+            "CI schedules no runner meeting the quiet-host admission policy. This is not a pass.\n"
         )
 
 

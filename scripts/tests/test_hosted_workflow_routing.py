@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -28,14 +30,33 @@ def test_every_workflow_runner_is_hosted() -> None:
         workflow = yaml.safe_load(path.read_text())
         for job in workflow["jobs"].values():
             runner = job.get("runs-on")
-            if runner is None:
+            if "uses" in job:
+                assert job["uses"] == "./.github/workflows/forks.yml", (path, "unreviewed reusable workflow")
+                assert runner is None, path
+                assert (workflows / "forks.yml").is_file(), path
                 continue
+            assert runner is not None, (path, "missing runner")
             assert isinstance(runner, str), path
             assert runner in HOSTED or runner in expressions, (path, runner)
             matrix = job.get("strategy", {}).get("matrix", {})
             if runner == "${{ matrix.runner }}":
                 assert set(matrix) == {"include"}
                 assert all(cell["runner"] in HOSTED for cell in matrix["include"])
+
+
+def test_reusable_workflow_cannot_bypass_runner_check(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject delegated jobs even when another job uses an allowed hosted runner."""
+    workflows = tmp_path / ".github/workflows"
+    workflows.mkdir(parents=True)
+    (workflows / "ci.yml").write_text(
+        "jobs:\n  checked:\n    runs-on: ubuntu-24.04\n    steps: []\n"
+        "  delegated:\n    uses: example/repo/.github/workflows/build.yml@main\n"
+    )
+    monkeypatch.setattr(sys.modules[__name__], "ROOT", tmp_path)
+    with pytest.raises(AssertionError, match="unreviewed reusable workflow"):
+        test_every_workflow_runner_is_hosted()
 
 
 def test_runtime_graph_keeps_only_the_two_ubuntu_cells() -> None:

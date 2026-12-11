@@ -7,8 +7,9 @@
 # - `runtime_probe`: the installer's own `select_runtime` step (the one `--packages-only` runs after
 #   attestation) finds a bound graph for this OS and CPU
 #
-# The two cells vary CPU, distro and glibc on purpose: the graphs are selected by OS and CPU only, so
-# no cell may need a distro-specific input. The published-snapshot install (`installer.yml`) cannot run
+# The two cells test ARM and x86_64 on different Ubuntu releases and glibc versions. Graphs are selected
+# by OS and CPU only, not distribution; these cells do not establish cross-distribution coverage.
+# The published-snapshot install (`installer.yml`) cannot run
 # on linux-arm64 until a promotion contains the `linux-arm64` graph.
 name: Runtime graph
 
