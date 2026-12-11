@@ -43,15 +43,13 @@ reviewed install pair and local archive inventory. It authenticates the supplied
 archive using the same verifier, binds its reviewed SHA-512 to the lock, and checks every other
 non-bundled archive against integrity already present in the reviewed lock. Missing integrity or
 archives fail closed; local bytes and registry metadata are not sources of trust. It preserves
-lock entries and dependency and override data, and applies `NpmGraph` structural checks. It does
-not validate dependency-edge closure, npm version or override semantics, or graph runnability;
-native semantic replay is a later gate. It does not resolve, install, assemble, or execute packages.
-All archive paths are resolved to regular files and checked with bounded reads before `gh` runs;
-the coding-agent archive path must be absolute. The trusted `gh` verifier may require network
-access for trust metadata.
-Callers must protect the pair, pin, bundle, verifier and all archives from concurrent modification
-through verification and subsequent use. The real upstream lock lacks sibling integrity, so this
-check cannot establish a complete real inventory with the current reviewed inputs alone.
+lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L45-L49) for graph validation limits
+and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
+install, assemble, or execute packages. All archive paths are resolved to regular files and checked
+with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
+verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity,
+so this check cannot establish a complete real inventory with the current reviewed inputs alone.
 
 The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
 including redundant separators and `.` components. Shipping runtime validation retains its original
