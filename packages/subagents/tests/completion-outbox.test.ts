@@ -1,5 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { createHarness } from "@earendil-works/pi-coding-agent/testing";
+import { createHarness, fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS, type OutboxItem } from "../src/completion-outbox.ts";
 import type { NotificationDetails } from "../src/types.ts";
@@ -262,6 +262,69 @@ describe("CompletionOutbox", () => {
 			expect(send).not.toHaveBeenCalled();
 			expect(outbox.takePending()).toEqual(message("a"));
 			expect(outbox.takePending()).toBeUndefined();
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("preserves the pending batch when an entered SDK turn_end handler resumes after disposal", async () => {
+		let enterTurnEnd!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			enterTurnEnd = resolve;
+		});
+		let resumeTurnEnd!: () => void;
+		const resume = new Promise<void>((resolve) => {
+			resumeTurnEnd = resolve;
+		});
+		const shutdown = vi.fn();
+		const laterTurnEnd = vi.fn();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						outbox.dispose();
+						send.mockImplementation(({ content }) =>
+							pi.sendMessage({ customType: "outbox-test", content, display: false }),
+						);
+						outbox = new CompletionOutbox(send, () => ctx.signal !== undefined);
+					});
+					// The production listener is synchronous. Suspend this fixture only after the runner enters it.
+					pi.on("turn_end", async ({ message }) => {
+						enterTurnEnd();
+						await resume;
+						outbox.onTurnEnd(message.role === "assistant" ? message.stopReason : undefined);
+					});
+					pi.on("turn_end", laterTurnEnd);
+					pi.on("session_shutdown", shutdown);
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({ mode: "print" });
+			harness.setResponses([fauxAssistantMessage("done")]);
+			const prompt = harness.session.prompt("finish this turn");
+			try {
+				await Promise.race([
+					entered,
+					prompt.then(() => {
+						throw new Error("Prompt ended before turn_end");
+					}),
+				]);
+				outbox.add(item("a"));
+				harness.session.dispose();
+			} finally {
+				resumeTurnEnd();
+				await prompt;
+			}
+			expect(shutdown).not.toHaveBeenCalled();
+			expect(laterTurnEnd).not.toHaveBeenCalled();
+			expect({ sends: send.mock.calls.length, pending: outbox.takePending() }).toEqual({
+				sends: 0,
+				pending: message("a"),
+			});
+			expect(outbox.takePending()).toBeUndefined();
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
 		} finally {
 			harness.cleanup();
 		}

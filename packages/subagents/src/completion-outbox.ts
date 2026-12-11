@@ -62,7 +62,7 @@ export class CompletionOutbox {
 	constructor(
 		/** Delivers one message as a steer that triggers a turn when the parent is idle. */
 		send: (message: OutboxMessage) => void,
-		/** Whether the parent has a run in flight, so a `turn_end` is coming. */
+		/** Whether the parent has a run in flight. Throws if its context is stale. */
 		parentRunning: () => boolean,
 		/** Shared with the scheduler by hosts that control time in-process. */
 		clock: Clock = realClock,
@@ -87,7 +87,7 @@ export class CompletionOutbox {
 		// An aborted turn ends its run; a failed one may be retried. Either way
 		// what is held waits for the next boundary or the run's end — sent now,
 		// it would sit in a queue pi is about to clear.
-		if (stopReason !== "aborted" && stopReason !== "error") this.flush();
+		if (stopReason !== "aborted" && stopReason !== "error") this.flush({ atTurnEnd: true });
 	}
 
 	/** The agent's result was read: it must not also be notified. */
@@ -133,17 +133,7 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
-			let running: boolean;
-			try {
-				running = this.parentRunning();
-			} catch {
-				// SDK disposal can invalidate the context without session_shutdown.
-				this.hold();
-				return;
-			}
-			// Prompt preparation can clear the run signal without a lifecycle event.
-			if (running) this.arm();
-			else this.flush();
+			this.flush({ atTurnEnd: false });
 		}, NOTIFICATION_HOLD_MS);
 	}
 
@@ -160,16 +150,27 @@ export class CompletionOutbox {
 		return messages.length > 0 ? combine(messages) : undefined;
 	}
 
-	private flush(): void {
-		if (this.held) return;
-		const message = this.takePending();
-		if (!message) return;
-		// A send from a timer can outlive the session it was meant for (pi -p
-		// tearing down): pi throws on the stale context, and nothing is left to tell.
+	private flush({ atTurnEnd }: { atTurnEnd: boolean }): void {
+		if (this.held || this.items.length === 0) return;
+		let running: boolean;
+		try {
+			running = this.parentRunning();
+		} catch {
+			// SDK disposal can invalidate the context without session_shutdown.
+			this.hold();
+			return;
+		}
+		if (running && !atTurnEnd) {
+			// Prompt preparation can clear the run signal without a lifecycle event.
+			this.arm();
+			return;
+		}
+		const message = this.takePending()!;
+		// Do not retry a failed send: it may already have queued the message.
 		try {
 			this.send(message);
 		} catch {
-			/* stale context */
+			/* send failed */
 		}
 	}
 }
