@@ -13,6 +13,7 @@ import argparse
 import logging
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
@@ -143,8 +144,12 @@ class GitHub:
 
         Only stdout is the response body. `gh` writes advisories to stderr even on
         success (e.g. the `gh event listen` hint on a pull request read when it
-        detects an agent), so stderr is logged on success and reported on failure,
-        never parsed.
+        detects an agent), so this deliberately uses `subprocess.run` with separate
+        byte streams instead of the merged-stream `check_output` default. Stderr is
+        logged at debug level on success, since `GH_DEBUG` traces can carry
+        response bodies, and reported on failure, never parsed. Stdout is validated
+        as strict UTF-8 JSON; diagnostics decode with replacement so an undecodable
+        byte cannot hide the exit status.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -157,14 +162,16 @@ class GitHub:
         """
         cmd = [self.binary, *args]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, check=False)
+            done = subprocess.run(cmd, capture_output=True, check=False)
         except OSError as e:
             raise CheckError(f"Cannot execute `gh`: {e}") from e
+        stderr = done.stderr.decode(errors="replace").strip()
         if done.returncode and (args[:2] != ("pr", "checks") or done.returncode != 8):
-            detail = "\n".join(s.strip() for s in (done.stderr, done.stdout) if s.strip())
-            raise CheckError(f"`gh {' '.join(args)}` failed (exit {done.returncode}): {detail}")
-        if done.stderr.strip():
-            LOGGER.warning(f"`gh {' '.join(args)}` stderr: {done.stderr.strip()}")
+            stdout = done.stdout.decode(errors="replace").strip()
+            detail = "\n".join(s for s in (stderr, stdout) if s)
+            raise CheckError(f"`gh {shlex.join(args)}` failed (exit {done.returncode}): {detail}")
+        if stderr:
+            LOGGER.debug(f"`gh {shlex.join(args)}` stderr: {stderr}")
         return JSON.validate_json(done.stdout)
 
     def api(self, endpoint: str) -> JsonValue:

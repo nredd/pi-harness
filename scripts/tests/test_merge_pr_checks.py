@@ -12,8 +12,10 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import textwrap
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,10 @@ TEMPLATE_MODES: dict[str, tuple[bool, bool]] = {
     "template-no-spec": (False, True),
     "template-no-spec-inline-none": (True, True),
 }
+# `gh` 2.106 prints this advisory on stderr after a successful pull request read in an agent environment.
+GH_HINT = (
+    b"hint: if you need to wait for this pull request, use this instead of polling:\n    gh event listen\n"
+)
 
 
 class Replay(checks.GitHub):
@@ -464,7 +470,7 @@ def test_cli_failures_and_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
     with pytest.raises(checks.CheckError):
         gh.gate()
 
-    def failed(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def failed(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[bytes]:
         """Return a credential-free HTTP failure from the executable seam.
 
         Parameters:
@@ -472,9 +478,9 @@ def test_cli_failures_and_pagination(monkeypatch: pytest.MonkeyPatch) -> None:
             **kwargs (Any): Subprocess options accepted by the fixture replacement.
 
         Returns:
-            subprocess.CompletedProcess[str]: Always reports the captured HTTP refusal on stderr.
+            subprocess.CompletedProcess[bytes]: Always reports the captured HTTP refusal on stderr.
         """
-        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="HTTP 403")
+        return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"HTTP 403")
 
     monkeypatch.setattr(subprocess, "run", failed)
     with pytest.raises(checks.CheckError, match="HTTP 403"):
@@ -859,25 +865,22 @@ def test_subprocess_pending_and_failure(monkeypatch: pytest.MonkeyPatch, code: i
     """
     gh = Replay()
 
-    def output(
-        cmd: list[str], *, capture_output: bool, text: bool, check: bool
-    ) -> subprocess.CompletedProcess[str]:
+    def output(cmd: list[str], *, capture_output: bool, check: bool) -> subprocess.CompletedProcess[bytes]:
         """Check the prescribed subprocess contract and return fixture output.
 
         Parameters:
             cmd (list[str]): Absolute executable and CLI argument vector.
             capture_output (bool): Whether stdout and stderr are captured separately.
-            text (bool): Whether the subprocess returns decoded text.
             check (bool): Whether `subprocess.run` raises on nonzero exit, required off.
 
         Returns:
-            subprocess.CompletedProcess[str]: Pending JSON on a nonzero exit, else successful check JSON.
+            subprocess.CompletedProcess[bytes]: The selected exit code, with pending check JSON as
+                fixture stdout when it is nonzero and successful check JSON otherwise.
         """
         assert capture_output is True
-        assert text is True
         assert check is False
-        stdout = '[{"state":"PENDING"}]' if code else '[{"state":"SUCCESS"}]'
-        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr="")
+        stdout = b'[{"state":"PENDING"}]' if code else b'[{"state":"SUCCESS"}]'
+        return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=b"")
 
     monkeypatch.setattr(subprocess, "run", output)
     if code == 1:
@@ -890,72 +893,78 @@ def test_subprocess_pending_and_failure(monkeypatch: pytest.MonkeyPatch, code: i
             checks.GitHub.command(gh, "api", "repos/example")
 
 
-def fake_gh(tmp_path: Path, stdout: str, stderr: str, code: int) -> Path:
+def fake_gh(tmp_path: Path, stdout: bytes, stderr: bytes, code: int) -> checks.GitHub:
     """Write a real executable that emits separate stdout and stderr streams like `gh`.
 
     Parameters:
-        tmp_path (Path): Per-test directory to hold the executable.
-        stdout (str): Exact text written to stdout.
-        stderr (str): Exact text written to stderr.
-        code (int): Process exit code.
+        tmp_path (Path): Parent directory; each call gets its own subdirectory.
+        stdout (bytes): Exact bytes written and flushed to stdout.
+        stderr (bytes): Exact bytes written and flushed to stderr.
+        code (int): Process exit code, or a negated signal number the process sends itself.
 
     Returns:
-        Path: Absolute executable path accepted by `GitHub`.
+        checks.GitHub: Client bound to the absolute fake executable.
     """
-    script = tmp_path / "gh"
+    directory = Path(tempfile.mkdtemp(dir=tmp_path))
+    script = directory / "gh"
     script.write_text(
         textwrap.dedent(f"""\
             #!{sys.executable}
-            import sys
-            sys.stdout.write({stdout!r})
-            sys.stderr.write({stderr!r})
+            import os, sys
+            sys.stdout.buffer.write({stdout!r})
+            sys.stdout.flush()
+            sys.stderr.buffer.write({stderr!r})
+            sys.stderr.flush()
+            if {code} < 0:
+                os.kill(os.getpid(), {-code})
             sys.exit({code})
         """)
     )
     script.chmod(0o755)
-    return script
-
-
-HINT = "hint: if you need to wait for this pull request, use this instead of polling:\n    gh event listen\n"
+    return checks.GitHub(script)
 
 
 def test_success_stderr_does_not_contaminate_json(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Advisory stderr on a successful or pending read is logged, never parsed as part of the JSON body.
+    """Advisory stderr on a successful or pending read is debug-logged, never parsed as part of the JSON body.
 
     Parameters:
-        tmp_path (Path): Holds the fake `gh` executable.
-        caplog (pytest.LogCaptureFixture): Captures the forwarded advisory.
+        tmp_path (Path): Holds the fake `gh` executables.
+        caplog (pytest.LogCaptureFixture): Captures the debug-level advisory.
 
     Returns:
         None: Completes after strict JSON decoding of stdout alone.
     """
-    gh = checks.GitHub(fake_gh(tmp_path, '{"number": 1733}\n', HINT, 0))
-    with caplog.at_level("WARNING"):
-        assert gh.api("repos/nredd/pi-harness/pulls/1733") == {"number": 1733}
-    assert "instead of polling" in caplog.text
-    pending = tmp_path / "pending"
-    pending.mkdir()
-    gh = checks.GitHub(fake_gh(pending, '[{"state":"PENDING"}]\n', HINT, 8))
-    assert gh.command("pr", "checks", "1733") == [{"state": "PENDING"}]
+    with caplog.at_level("INFO"):
+        assert fake_gh(tmp_path, b'{"number": 1733}\n', GH_HINT, 0).api("repos/x/y/pulls/1733") == {
+            "number": 1733
+        }
+    assert not caplog.text
+    with caplog.at_level("DEBUG"):
+        assert fake_gh(tmp_path, b'[{"state":"PENDING"}]\n', GH_HINT + b"\xff", 8).command(
+            "pr", "checks", "1"
+        ) == [{"state": "PENDING"}]
+    assert "`gh pr checks 1` stderr: hint:" in caplog.text
 
 
-def test_nonzero_exit_reports_stderr_and_trailing_stdout_still_refuses(tmp_path: Path) -> None:
-    """A failed CLI keeps its stderr in the refusal; stdout validation stays strict.
+def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -> None:
+    """A failed or killed CLI keeps its status and stderr; stdout validation stays strict.
 
     Parameters:
         tmp_path (Path): Holds the fake `gh` executables.
 
     Returns:
-        None: Completes after both refusals.
+        None: Completes after every refusal.
     """
-    failed = tmp_path / "failed"
-    failed.mkdir()
-    with pytest.raises(checks.CheckError, match=r"exit 1.*HTTP 404: Not Found"):
-        checks.GitHub(fake_gh(failed, "", "HTTP 404: Not Found\n", 1)).api("repos/example")
-    trailing = tmp_path / "trailing"
-    trailing.mkdir()
+    with pytest.raises(
+        checks.CheckError, match=r"`gh api 'repos/a b'` failed \(exit 1\): HTTP 404\ufffd\n\{\}"
+    ):
+        fake_gh(tmp_path, b"{}\n", b"HTTP 404\xff\n", 1).api("repos/a b")
+    with pytest.raises(checks.CheckError, match=rf"exit -{signal.SIGTERM.value}\): \["):
+        fake_gh(tmp_path, b'[{"state":"SUCCESS"}]', b"", -signal.SIGTERM).command("pr", "checks", "1")
     with pytest.raises(ValidationError, match="trailing characters"):
-        checks.GitHub(fake_gh(trailing, '{"number": 1}\nnot json\n', "", 0)).api("repos/example")
+        fake_gh(tmp_path, b'{"number": 1}\nnot json\n', b"", 0).api("repos/example")
+    with pytest.raises(ValidationError, match="invalid unicode code point"):
+        fake_gh(tmp_path, b'{"number": "\xff"}', b"", 0).api("repos/example")
 
 
 @pytest.mark.parametrize("binary", ["gh", "/nonexistent/gh"])
