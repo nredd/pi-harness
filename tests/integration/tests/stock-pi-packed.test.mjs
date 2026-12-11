@@ -1,28 +1,24 @@
 // Opt-in networked contract: exercise an owned packed extension against the isolated stock graph.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { makeTestTempDir } from "../../lib/src/temp-dir.ts";
+import { runStockStep } from "./stock-pi-subprocess.mjs";
 
 const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixtures = join(root, "tests/integration/fixtures/stock-pi");
 const npm = join(dirname(process.execPath), "npm");
 
-function run(binary, args, cwd, env, input) {
-	return execFileSync(binary, args, {
-		cwd,
-		env,
-		input,
-		encoding: "utf8",
-		timeout: 120_000,
-		maxBuffer: 8 * 1024 * 1024,
-	});
-}
-
-test("packed todo registers its command through the pinned stock runtime", { timeout: 300_000 }, (t) => {
+test("packed todo registers its command through the pinned stock runtime", (t) => {
+	// Node's test timer cannot interrupt a synchronous child. Cap each step by the remaining budget.
+	const deadline = performance.now() + 300_000;
+	const run = (binary, args, cwd, env, input) => {
+		const remaining = Math.floor(deadline - performance.now());
+		assert.ok(remaining > 0, "stock contract exceeded its subprocess budget");
+		return runStockStep(binary, args, { cwd, env, input, timeout: Math.min(120_000, remaining) });
+	};
 	const temp = makeTestTempDir("stock-pi-packed-", (cleanup) => t.after(cleanup));
 	const home = join(temp, "home");
 	const graph = join(temp, "graph");

@@ -62,7 +62,7 @@ Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)
 make check                   # owned-code gate: check-commits check-ts check-scripts check-integration
 make check-package-contracts # packed tarballs through exact stock Pi; not part of `make check`
-make -C tests/integration stock-contract # opt-in stock v1.9.0 packed registration; see tests/integration/README.md
+make -C tests/integration stock-contract # stock v1.9.0 packed registration; disposable, credential-free runner ONLY
 make help                    # every target
 ```
 

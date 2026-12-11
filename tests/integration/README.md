@@ -4,15 +4,19 @@ The draft `fixtures/stock-pi/` graph is separate from the shipping workspace loc
 manifest and lock match the reviewed release byte pins; the test lock adds SHA-512 integrities
 for the eight Pi npm artifacts without changing the graph. Those digests were verified against
 npm provenance for the pinned upstream commit and release workflow. Run the offline graph checks
-with `node --test tests/integration/tests/stock-pi-{lock,resolution}.test.mjs`. The opt-in,
-networked `make -C tests/integration stock-contract` also packs and installs `@nredd/pi-todo`.
+locally with `node --test tests/integration/tests/stock-pi-{lock,resolution,subprocess}.test.mjs`.
+Run the networked `make -C tests/integration stock-contract` only on a disposable,
+credential-free runner, never from a developer account. It packs and installs `@nredd/pi-todo`.
 A separate Node probe resolves four Pi package names from the installed extension directory and
-checks each against its canonical package slot. Stock Pi RPC shows no `todos` with empty package
-settings and an extension-provided `todos` when settings name the packed package. Neither check
-identifies the Pi loader's actual module bindings. The RPC check runs no model or tool calls. This target is not part of the integration gate;
-other packages and behavioral contracts were not exercised, so their compatibility is unknown.
-Environment scrubbing is not same-user filesystem isolation; final integration requires the `#1716` boundary.
-The one-off owner approval for the stock test on this Mac does not change the restriction below.
+checks each against its canonical package slot. Stock Pi RPC separately checks that `todos` is
+absent with empty package settings and registered by an extension when settings name the packed
+package. Neither check identifies the Pi loader's actual module bindings. The RPC check runs no
+model or tool calls. This target is outside the integration gate and does not establish
+compatibility for other packages or behaviors.
+
+The contract hard-kills a direct child on timeout; that is not process-tree containment.
+Environment scrubbing is not same-user filesystem isolation; final integration requires the
+`#1716` boundary. The one-off owner approval for a prior Mac run does not authorize another.
 
 To reproduce the producer checks, download each `@earendil-works/pi-*` 1.9.0 tarball and its
 npm registry provenance bundle. Verify with `gh attestation verify` using `--repo earendil-works/pi`,
