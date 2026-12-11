@@ -94,8 +94,8 @@ test("packed todo registers its command through the pinned stock runtime", { tim
 		);
 		for (const [index, name] of names.entries()) {
 			const location = realpathSync(fileURLToPath(resolved[index]));
-			const expected = realpathSync(join(graph, "node_modules/@earendil-works", name));
-			assert.ok(within(realpathSync(graph), expected), `stock package escaped graph: ${name}`);
+			const expected = join(realpathSync(graph), "node_modules/@earendil-works", name);
+			assert.equal(realpathSync(expected), expected, `unexpected package slot: ${name}`);
 			assert.ok(within(expected, location), `unexpected resolution: ${name}`);
 			const manifest = JSON.parse(readFileSync(join(expected, "package.json")));
 			assert.equal(manifest.name, `@earendil-works/${name}`);
@@ -121,7 +121,10 @@ test("packed todo registers its command through the pinned stock runtime", { tim
 		assert.throws(checkResolution, /Cannot find package '@earendil-works\/pi-ai'/);
 		cpSync(backup, ambient, { recursive: true });
 		symlinkSync(ambient, target, "dir");
-		assert.throws(checkResolution, /stock package escaped graph/);
+		assert.throws(checkResolution, /unexpected package slot/);
+		rmSync(target);
+		symlinkSync(backup, target, "dir");
+		assert.throws(checkResolution, /unexpected package slot/);
 	} finally {
 		rmSync(target, { force: true });
 		renameSync(backup, target);
@@ -139,32 +142,23 @@ test("packed todo registers its command through the pinned stock runtime", { tim
 	const coreManifest = JSON.parse(readFileSync(join(core, "package.json")));
 	const cli = realpathSync(join(core, coreManifest.bin.pi));
 	assert.ok(within(realpathSync(core), cli), "stock CLI escaped the pinned package");
-	const output = run(
-		process.execPath,
-		[
-			cli,
-			"--mode",
-			"rpc",
-			"--no-session",
-			"--no-approve",
-			"-nc",
-			"-ns",
-			"-np",
-			"--no-themes",
-			"-ne",
-			"--no-mcp",
-			"-e",
-			extension,
-		],
-		work,
-		env,
-		'{"id":"probe","type":"get_commands"}\n',
-	);
-	const response = output
-		.trim()
-		.split("\n")
-		.map((line) => JSON.parse(line))
-		.find((line) => line.id === "probe");
-	assert.equal(response?.success, true);
-	assert.ok(response.data.commands.some((command) => command.name === "todos" && command.source === "extension"));
+	const commands = (packages) => {
+		writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages }));
+		const output = run(
+			process.execPath,
+			[cli, "--mode", "rpc", "--no-session", "--no-approve", "-nc", "-ns", "-np", "--no-themes", "--no-mcp"],
+			work,
+			env,
+			'{"id":"probe","type":"get_commands"}\n',
+		);
+		const response = output
+			.trim()
+			.split("\n")
+			.map((line) => JSON.parse(line))
+			.find((line) => line.id === "probe");
+		assert.equal(response?.success, true);
+		return response.data.commands;
+	};
+	assert.ok(!commands([]).some((command) => command.name === "todos"));
+	assert.ok(commands([packageRoot]).some((command) => command.name === "todos" && command.source === "extension"));
 });

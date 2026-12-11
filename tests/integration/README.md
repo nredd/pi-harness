@@ -6,12 +6,11 @@ for the eight Pi npm artifacts without changing the graph. Those digests were ve
 npm provenance for the pinned upstream commit and release workflow. Run the offline graph checks
 with `node --test tests/integration/tests/stock-pi-{lock,resolution}.test.mjs`. The opt-in,
 networked `make -C tests/integration stock-contract` also packs and installs `@nredd/pi-todo`,
-checks its Pi import resolution including missing, wrong-version, ambient and nested controls,
-and asks stock Pi's RPC for its registered `todos` command in a disposable, credential-free
-environment. It runs no model or tool calls. This target is not part of the integration gate;
+checks each Pi import against its exact canonical package slot, then queries stock Pi RPC in a
+disposable, credential-free environment. `todos` must be absent with empty package settings and
+registered when settings name the installed package; Pi reads `pi.extensions` itself. It runs no model or tool calls. This target is not part of the integration gate;
 other packages and behavioral contracts were not exercised, so their compatibility is unknown.
-The `todos` registration passed; no unsupported contract was established by this test. Environment
-scrubbing is not same-user filesystem isolation; final integration requires the `#1716` boundary.
+Environment scrubbing is not same-user filesystem isolation; final integration requires the `#1716` boundary.
 The one-off owner approval for the stock test on this Mac does not change the restriction below.
 
 To reproduce the producer checks, download each `@earendil-works/pi-*` 1.9.0 tarball and its
