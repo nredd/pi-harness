@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, fork, spawn } from "node:child_process";
+import { once } from "node:events";
+import { chmodSync, existsSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { setTimeout as delay } from "node:timers/promises";
 import { makeOwnedTempDir } from "../../lib/src/temp-dir.ts";
 import fixture from "./fixture.mjs";
 
@@ -56,6 +58,111 @@ async function assertGone(pid) {
 		await new Promise(resolve => setTimeout(resolve, 25));
 	}
 	assert.fail("Timeout left the fixture descendant alive");
+}
+
+const supervisorPath = fileURLToPath(new URL("./supervise.mjs", import.meta.url));
+const descendantScript = `
+const fs = require('node:fs');
+const lease = process.argv[1];
+process.on('SIGTERM', () => {});
+setTimeout(() => process.exit(0), 8000);
+setInterval(() => { if (!fs.existsSync(lease)) process.exit(0); }, 25);
+fs.writeFileSync(process.argv[2], String(process.pid));
+`;
+const executableScript = `
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const [script, lease, ready, overflow] = process.argv.slice(1);
+spawn(process.execPath, ['-e', script, lease, ready], { stdio: 'ignore' });
+const wait = setInterval(() => {
+	if (!fs.existsSync(ready)) return;
+	clearInterval(wait);
+	if (overflow === 'disconnect') {
+		setInterval(() => { if (fs.existsSync(ready + '-exit')) process.exit(0); }, 10);
+	} else {
+		process[overflow].write(Buffer.alloc(1024 * 1024 + 1));
+	}
+}, 10);
+setTimeout(() => process.exit(0), 8000);
+setInterval(() => { if (!fs.existsSync(lease)) process.exit(0); }, 25);
+`;
+
+async function waitFor(predicate, failure, timeout = 2000) {
+	const deadline = performance.now() + timeout;
+	do {
+		if (predicate()) return;
+		await delay(25);
+	} while (performance.now() < deadline);
+	assert.fail(failure);
+}
+
+// An exited orphan can still be a zombie until the host reaps it. Never signal a recorded PID.
+function isRunning(pid) {
+	try {
+		const status = execFileSync("/bin/ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+		return status !== "" && !status.startsWith("Z");
+	} catch (error) {
+		if (error.status === 1 && error.stdout === "" && error.stderr === "") return false;
+		throw error;
+	}
+}
+
+for (const trigger of ["disconnect", "stdout", "stderr"]) {
+	test(`supervisor stops a TERM-resistant descendant after ${trigger}`, { timeout: 7500 }, async () => {
+		const owned = makeOwnedTempDir("pi-smoke-group-test-");
+		const lease = join(owned.dir, "lease");
+		const ready = join(owned.dir, "descendant");
+		writeFileSync(lease, "");
+		const supervisor = fork(supervisorPath, [], {
+			detached: true,
+			env: {},
+			execArgv: [],
+			stdio: ["ignore", "ignore", "ignore", "ipc"],
+		});
+		const closed = once(supervisor, trigger === "disconnect" ? "exit" : "close");
+		// Observe rejection even if readiness fails before the test awaits the close event.
+		closed.catch(() => {});
+		let expired = false;
+		const watchdog = setTimeout(() => {
+			expired = true;
+			supervisor.kill("SIGKILL");
+		}, 6000);
+		let result;
+		supervisor.once("message", message => { result = message; });
+		try {
+			supervisor.send({
+				executable: process.execPath,
+				args: ["-e", executableScript, descendantScript, lease, ready, trigger],
+			});
+			await waitFor(() => existsSync(ready), "Descendant did not start");
+			if (trigger === "disconnect") {
+				supervisor.disconnect();
+				writeFileSync(`${ready}-exit`, "");
+			}
+			const [status, signal] = await closed;
+			const pid = Number(readFileSync(ready, "utf8"));
+			assert.ok(Number.isSafeInteger(pid) && pid > 1);
+			await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
+			assert.equal(expired, false, "Supervisor exceeded independent deadline");
+			assert.equal(status, null);
+			assert.equal(signal, "SIGKILL");
+			if (trigger !== "disconnect") assert.equal(result?.error, "exit ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+		} finally {
+			clearTimeout(watchdog);
+			if (supervisor.connected) supervisor.disconnect();
+			supervisor.kill("SIGKILL");
+			unlinkSync(lease);
+			try {
+				await closed;
+				if (existsSync(ready)) {
+					const pid = Number(readFileSync(ready, "utf8"));
+					await waitFor(() => !isRunning(pid), "Fixture did not stop after its lease was removed");
+				}
+			} finally {
+				owned.remove();
+			}
+		}
+	});
 }
 
 test("isolates both invocations and rejects wrong versions and failed commands", async () => {
