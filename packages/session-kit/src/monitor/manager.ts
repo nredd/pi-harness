@@ -15,7 +15,6 @@ import {
 	type PidRecord,
 	removePidfile,
 	removeSessionDirIfEmpty,
-	sessionDirName,
 	writePidfile,
 } from "./pidfiles.ts";
 import { type ExitInfo, KILL_GRACE_MS, type MonitorProcess, spawnMonitor } from "./process.ts";
@@ -42,6 +41,15 @@ export interface ManagerOptions {
 }
 
 export class MonitorError extends Error {}
+
+/** Reserved before spawn; disposal joins the same record until exit cleanup completes. */
+interface Ownership {
+	proc?: MonitorProcess;
+	monitor?: Monitor;
+	timer?: TimerHandle;
+	matcher?: BoundedMatcher;
+	done: Promise<void>;
+}
 
 interface Monitor {
 	id: string;
@@ -74,23 +82,19 @@ export class MonitorManager {
 	private readonly monitors = new Map<string, Monitor>();
 	private readonly sessionDir: string;
 	private readonly opts: Required<Pick<ManagerOptions, "coalesceMs" | "killGraceMs" | "ownerPid">> & ManagerOptions;
-	/** Names of monitors being spawned right now; reserved so parallel starts cannot exceed the caps. */
-	private readonly starting = new Set<string>();
+	private readonly owned = new Map<string, Ownership>();
 	private readonly clock: Clock;
 	private counter = 0;
 	private disposed = false;
 	private disposal: Promise<void> | undefined;
 	private readonly exitBackstop = () => {
-		for (const m of this.monitors.values()) if (m.status === "running") m.proc.killNow();
+		for (const owner of this.owned.values()) owner.proc?.killNow();
 	};
 
 	constructor(opts: ManagerOptions) {
 		this.clock = opts.clock ?? realClock;
 		this.opts = { coalesceMs: COALESCE_MS, killGraceMs: KILL_GRACE_MS, ownerPid: process.pid, ...opts };
-		this.sessionDir = join(
-			opts.root ?? defaultRootDir(),
-			`${sessionDirName(opts.sessionId, this.opts.ownerPid)}.${randomUUID()}`,
-		);
+		this.sessionDir = join(opts.root ?? defaultRootDir(), randomUUID());
 		// SIGKILL cannot be caught (the pidfile sweep covers that), but any other exit path must not leak children.
 		process.once("exit", this.exitBackstop);
 	}
@@ -126,22 +130,49 @@ export class MonitorManager {
 
 	async start(params: StartParams, cwd: string): Promise<MonitorInfo> {
 		if (this.disposed) throw new MonitorError("this session is shutting down");
-		const live = this.running();
-		const names = new Set([...live.map((m) => m.name), ...this.starting]);
-		const checked = validateStart(params, names, live.length + this.starting.size);
+		const checked = validateStart(params, new Set(this.owned.keys()), this.owned.size);
 		if (!checked.ok) throw new MonitorError(checked.error);
 		const { name } = checked.value;
-		this.starting.add(name);
+		let release!: () => void;
+		const owner: Ownership = {
+			done: new Promise<void>((resolve) => {
+				release = resolve;
+			}),
+		};
+		this.owned.set(name, owner);
+		const finish = () => {
+			this.owned.delete(name);
+			release();
+		};
+		const id = `m${++this.counter}`;
 		try {
-			return await this.spawn(checked.value, params.match, cwd);
-		} finally {
-			this.starting.delete(name);
+			const m = await this.spawn(owner, id, checked.value, params.match, cwd, finish);
+			this.opts.onChange?.();
+			return toInfo(m);
+		} catch (error) {
+			// A widget refresh error surfaces to the caller without rolling back a registered monitor.
+			if (owner.monitor) throw error;
+			if (owner.proc) {
+				owner.proc.killNow();
+				owner.timer?.cancel();
+				await Promise.all([owner.proc.exited, owner.matcher?.close()]);
+				removePidfile(this.sessionDir, id);
+				removeSessionDirIfEmpty(this.sessionDir);
+			}
+			finish();
+			throw error;
 		}
 	}
 
-	private async spawn(valid: ValidStart, matchSource: string | undefined, cwd: string): Promise<MonitorInfo> {
+	private async spawn(
+		owner: Ownership,
+		id: string,
+		valid: ValidStart,
+		matchSource: string | undefined,
+		cwd: string,
+		releaseOwnership: () => void,
+	): Promise<Monitor> {
 		const { argv, name, regex, wake, timeoutMs, todos } = valid;
-		const id = `m${++this.counter}`;
 		const ring = new RingBuffer();
 		let monitor: Monitor | undefined;
 		const early: string[] = [];
@@ -155,44 +186,45 @@ export class MonitorManager {
 		};
 		const out = new LineSplitter();
 		const err = new LineSplitter();
+		const recordOwnership = (proc: MonitorProcess) => {
+			owner.proc = proc;
+			if (this.disposed) throw new MonitorError("this session is shutting down");
+			const record: PidRecord = {
+				ownerPid: this.opts.ownerPid,
+				childPid: proc.pid,
+				pgid: proc.pid,
+				startedAt: proc.startedAt,
+				name,
+				command: argv.join(" "),
+			};
+			try {
+				writePidfile(this.sessionDir, id, record);
+			} catch (error) {
+				throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`);
+			}
+		};
 		let proc: MonitorProcess;
 		try {
 			proc = await (this.opts.spawnMonitor ?? spawnMonitor)(argv, {
 				cwd,
+				onSpawn: recordOwnership,
 				onStdout: (chunk) => consume(out, chunk),
 				onStderr: (chunk) => consume(err, chunk),
 			});
 		} catch (error) {
 			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${(error as Error).message}`);
 		}
-		if (this.disposed) {
-			proc.killNow();
-			throw new MonitorError("this session is shutting down");
-		}
+		if (!owner.proc) recordOwnership(proc);
 
-		const record: PidRecord = {
-			ownerPid: this.opts.ownerPid,
-			childPid: proc.pid,
-			pgid: proc.pid,
-			startedAt: proc.startedAt,
-			name,
-			command: argv.join(" "),
-		};
-		try {
-			writePidfile(this.sessionDir, id, record);
-		} catch (error) {
-			proc.killNow();
-			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`);
-		}
+		if (this.disposed) throw new MonitorError("this session is shutting down");
 
 		let matcher: BoundedMatcher | undefined;
 		try {
 			matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
 		} catch (error) {
-			proc.killNow();
-			removePidfile(this.sessionDir, id);
 			throw new MonitorError(`cannot start match worker: ${(error as Error).message}`);
 		}
+		owner.matcher = matcher;
 		const coalescer = new Coalescer<TaggedLine>(
 			this.opts.coalesceMs,
 			(batch) => this.emitBatch(monitor as Monitor, batch),
@@ -200,6 +232,8 @@ export class MonitorManager {
 			this.clock,
 		);
 		const timeoutTimer = this.clock.setTimeout(() => this.finishRequested(monitor as Monitor, "timeout"), timeoutMs);
+		owner.timer = timeoutTimer;
+		if (this.disposed) throw new MonitorError("this session is shutting down");
 		monitor = {
 			id,
 			name,
@@ -228,13 +262,13 @@ export class MonitorManager {
 			err.flush().forEach(onLine);
 			await m.matcher?.drain();
 			await m.matcher?.close();
-			this.onExited(m, exit);
+			this.onExited(m, exit, releaseOwnership);
 		});
 		this.monitors.set(id, m);
+		owner.monitor = m;
 		for (const text of early) this.ingest(m, text);
 		this.prune();
-		this.opts.onChange?.();
-		return toInfo(m);
+		return m;
 	}
 
 	/** Stop one monitor (id or name) and wait for it to be gone. Returns undefined when unknown. */
@@ -267,16 +301,18 @@ export class MonitorManager {
 	}
 
 	private async disposeOwned(): Promise<void> {
-		const running = [...this.monitors.values()].filter((m) => m.status === "running");
-		for (const m of running) {
+		const owners = [...this.owned.values()];
+		for (const { monitor: m, proc } of owners) {
+			if (!m) {
+				proc?.killNow();
+				continue;
+			}
 			m.timeoutTimer.cancel();
 			m.coalescer.cancel();
-			m.proc.terminate(this.opts.killGraceMs);
-			// Interrupt a busy regex immediately, rather than making shutdown wait for its deadline.
+			this.finishRequested(m, "stop");
 			void m.matcher?.close();
 		}
-		await Promise.all(running.map((m) => m.done));
-		for (const m of this.monitors.values()) removePidfile(this.sessionDir, m.id);
+		await Promise.all(owners.map((owner) => owner.done));
 		removeSessionDirIfEmpty(this.sessionDir);
 		this.monitors.clear();
 		process.off("exit", this.exitBackstop);
@@ -301,12 +337,13 @@ export class MonitorManager {
 		m.proc.terminate(this.opts.killGraceMs);
 	}
 
-	private onExited(m: Monitor, exit: ExitInfo): void {
+	private onExited(m: Monitor, exit: ExitInfo, releaseOwnership: () => void): void {
 		m.timeoutTimer.cancel();
 		m.exit = exit;
 		m.endedAt = this.clock.now();
 		m.status = m.stopReason === "timeout" ? "timeout" : m.stopReason === "stop" ? "stopped" : "exited";
 		removePidfile(this.sessionDir, m.id);
+		releaseOwnership();
 		const pending = m.coalescer.take();
 		if (this.disposed) return;
 		// A requested stop is already known to whoever asked. Passive output stays only in the ring;

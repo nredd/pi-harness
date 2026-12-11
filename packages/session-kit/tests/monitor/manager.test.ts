@@ -1,5 +1,5 @@
 import type { ChildProcess } from "node:child_process";
-import { globSync, readdirSync } from "node:fs";
+import { globSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
@@ -139,6 +139,36 @@ it("disposes with a match reply still withheld and reaps both children", async (
 	expect(alive(info.pid)).toBe(false);
 	expect(alive(matcher.pid)).toBe(false);
 }, 15_000);
+
+it("releases the exited child even when the exit widget refresh throws", async () => {
+	const root = tempDir();
+	const widgetError = new Error("exit widget failed");
+	const manager = new MonitorManager({
+		sessionId: "widget",
+		root: join(root.dir, "recovery"),
+		send: () => {},
+		onChange: () => {
+			if (manager.info("widget")?.status === "exited") throw widgetError;
+		},
+	});
+	try {
+		const info = await manager.start(
+			{
+				argv: node('setInterval(() => { if (require("fs").existsSync("exit")) process.exit(0) }, 10)'),
+				name: "widget",
+			},
+			root.dir,
+		);
+		const notified = expect(manager.find(info.id)?.done).rejects.toBe(widgetError);
+		writeFileSync(join(root.dir, "exit"), "");
+		await notified;
+		expect(alive(info.pid)).toBe(false);
+		await manager.dispose();
+		expect(readdirSync(join(root.dir, "recovery"))).toEqual([]);
+	} finally {
+		root.cleanup();
+	}
+});
 
 describe("MonitorManager", () => {
 	beforeEach(() => {
@@ -340,7 +370,7 @@ describe("MonitorManager", () => {
 			await mgr.start({ argv: node(STAY), name: "w" }, tmp.dir);
 			await mgr.dispose();
 			expect(alive(o.pid)).toBe(true);
-			expect(globSync(`sess-2.${process.pid}.*/${o.id}.json`, { cwd: tmp.dir })).toHaveLength(1);
+			expect(globSync(`*/${o.id}.json`, { cwd: tmp.dir })).toHaveLength(1);
 		} finally {
 			await other.dispose();
 		}

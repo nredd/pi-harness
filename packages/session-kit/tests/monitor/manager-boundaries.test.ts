@@ -104,17 +104,70 @@ describe("monitor manager spawn failure outcomes", () => {
 		const starting = mgr.start({ argv: ["fixture"], name: "pending" }, tmp.dir);
 		const rejected = expect(starting).rejects.toThrow("this session is shutting down");
 		await entered.promise;
-		await mgr.dispose();
+		const disposal = mgr.dispose();
 		if (!options) throw new Error("spawn did not provide callbacks");
 		const child = new ControlledProcess(900_002, clock.now(), options);
 		gate.resolve(child);
-		await rejected;
+		await Promise.all([rejected, disposal]);
 		expect(child.kills).toBe(1);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
 		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 		expect(sent).toEqual([]);
+	});
+
+	it("rejects registration if disposal starts after ownership is recorded but before spawn returns", async () => {
+		const release = deferred<void>();
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				const child = new ControlledProcess(900_002, clock.now(), options);
+				options.onSpawn?.(child);
+				await release.promise;
+				return child;
+			},
+		});
+		const starting = mgr.start({ argv: ["fixture"], name: "recorded" }, tmp.dir);
+		const registeredTimer = vi.spyOn(clock, "setTimeout");
+		try {
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			void mgr.dispose();
+			release.resolve();
+		}
+		await expect(starting).rejects.toThrow("this session is shutting down");
+		await mgr.dispose();
+		expect(registeredTimer).not.toHaveBeenCalled();
+		expect(pidfiles()).toEqual([]);
+		expect(mgr.list()).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
+	it("joins the owned leader when timer registration reenters disposal", async () => {
+		const mgr = manager({ sessionId: "a".repeat(220) });
+		let disposed = false;
+		const register = clock.setTimeout.bind(clock);
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce((cb, ms) => {
+			vi.spyOn(processes.last, "killNow").mockImplementation(() => {});
+			void mgr.dispose().then(() => {
+				disposed = true;
+			});
+			return register(cb, ms);
+		});
+		const start = mgr.start({ argv: ["fixture"], name: "held" }, tmp.dir);
+		const outcome = Promise.allSettled([start]);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		try {
+			expect(processes.last.alive).toBe(true);
+			expect(disposed).toBe(false);
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			processes.last.exit(null, "SIGKILL");
+		}
+		expect((await outcome)[0]?.status).toBe("rejected");
+		await mgr.dispose();
+		expect(clock.pending).toBe(0);
+		expect(readdirSync(tmp.dir)).toEqual([]);
 	});
 
 	it("kills an unrecordable child, releases its name, and recovers with a valid root", async () => {
