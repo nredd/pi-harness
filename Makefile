@@ -1,4 +1,4 @@
-.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
+.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-darwin-ts-subset check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
 
 # One Python gate: ruff, ty, then pytest across cores (`--dist loadfile` keeps each test file on one worker)
 # with branch-measured LCOV written under `<dir>/coverage/python/` for `scripts/coverage_accounting.py`.
@@ -46,6 +46,9 @@ check-ts:  ## Test temp and toMatchObject regex contracts, Biome, tsc and Vitest
 	node scripts/check-test-matchers.ts
 	PATH="$$PATH:$${HOME}/.pi/agent/bin" npm run check$(foreach workspace,$(WORKSPACES), --workspace=$(workspace))
 
+check-darwin-ts-subset:  ## PARTIAL macOS evidence for ordinary main pushes: reviewed native Darwin cases on Node and Bun, one receipt per workspace and engine. Needs SHARD and WORKSPACES; SUBSET_OUT names the receipt directory. Never replaces check-ts on frozen candidates
+	python3 scripts/darwin_subset.py run --out "$(or $(SUBSET_OUT),$(or $(RUNNER_TEMP),$(or $(TMPDIR),/tmp))/darwin-subset)" --shard "$(SHARD)" --workspaces $(WORKSPACES)
+
 SWEEP_GUARD := ../packages/preset/skills/ship-issue/sweep_guard.py
 
 check-scripts: check-changelog-fragments check-native-lint  ## Format/lint/type/tests for scripts/ (real disposable git repos), then the package layout gate (allowlist may only shrink vs BASE; unset or empty BASE means origin/main)
@@ -80,8 +83,8 @@ report-script-coverage:
 	exit "$$scripts_rc"
 
 # Unset BASE: compare against where HEAD diverged from origin/main. Any explicit BASE, even empty, is passed unchanged.
-check-coverage:  ## Account for existing reports without running any tests; compare budgets to BASE, else HEAD's merge base with origin/main; COVERAGE_OS=darwin|linux names the reports' OS, COVERAGE_HOST the CI host class, COVERAGE_SKIPPED_GATES the gates the CI plan skipped
-	uv run --locked --project tests/integration python scripts/coverage_accounting.py $(if $(filter undefined,$(origin BASE)),--compare-ref origin/main,--base "$(BASE)")$(if $(COVERAGE_OS), --os "$(COVERAGE_OS)")$(if $(COVERAGE_HOST), --host "$(COVERAGE_HOST)")$(if $(COVERAGE_SKIPPED_GATES), --skipped-gates "$(COVERAGE_SKIPPED_GATES)")
+check-coverage:  ## Account for existing reports without running any tests; compare budgets to BASE, else HEAD's merge base with origin/main; COVERAGE_OS=darwin|linux names the reports' OS, COVERAGE_HOST the CI host class, COVERAGE_SKIPPED_GATES the gates the CI plan skipped, COVERAGE_SKIPPED_PACKAGES the packages a partial macOS run did not produce
+	uv run --locked --project tests/integration python scripts/coverage_accounting.py $(if $(filter undefined,$(origin BASE)),--compare-ref origin/main,--base "$(BASE)")$(if $(COVERAGE_OS), --os "$(COVERAGE_OS)")$(if $(COVERAGE_HOST), --host "$(COVERAGE_HOST)")$(if $(COVERAGE_SKIPPED_GATES), --skipped-gates "$(COVERAGE_SKIPPED_GATES)")$(if $(COVERAGE_SKIPPED_PACKAGES), --skipped-packages "$(COVERAGE_SKIPPED_PACKAGES)")
 
 check-integration:  ## Integration and release units; requires initialized `forks/pi` Gitlink (no real pi or scenarios)
 	$(call PY_GATE,release,,-c pyproject.toml ../tests/integration/tests,pi_release)

@@ -1862,7 +1862,13 @@ def validate_signal_inventory(owned: set[str], signal_name: str, signal: Signal)
 
 
 def not_run_reason(
-    signal: Signal, host: str | None, skipped_gates: frozenset[str], runner_os: str = sys.platform
+    signal: Signal,
+    host: str | None,
+    skipped_gates: frozenset[str],
+    runner_os: str = sys.platform,
+    *,
+    package: str = "",
+    skipped_packages: frozenset[str] = frozenset(),
 ) -> str:
     """Return why this run has no producer for a signal, or an empty string when the report is required.
 
@@ -1871,6 +1877,9 @@ def not_run_reason(
         host (str | None): CI host class, or null outside CI.
         skipped_gates (frozenset[str]): Make targets this run planned but skipped.
         runner_os (str): Measured platform selecting explicit native producer skips.
+        package (str): The signal's package name.
+        skipped_packages (frozenset[str]): Packages a partial run did not produce; all their signals are
+            reported NOT RUN.
     Returns:
         str: The NOT RUN reason, empty when the signal must be accounted.
     Raises:
@@ -1882,6 +1891,8 @@ def not_run_reason(
         return f"host '{host}' has no producer in that cell"
     if signal.gate and signal.gate in skipped_gates:
         return f"this run skipped its producer gate '{signal.gate}'"
+    if package and package in skipped_packages:
+        return "this partial run did not run the package's full suite"
     return ""
 
 
@@ -1900,6 +1911,29 @@ def require_declared_gates(policy: Policy, skipped_gates: frozenset[str]) -> Non
     undeclared = sorted(skipped_gates - (declared - {""}))
     if undeclared:
         raise ValueError(f"Skipped gates no policy signal declares: {undeclared}")
+
+
+def require_declared_packages(policy: Policy, skipped_packages: frozenset[str]) -> None:
+    """Reject skipped packages the policy does not declare, so a typo cannot silently skip nothing.
+
+    Parameters:
+        policy (Policy): Validated coverage inventory.
+        skipped_packages (frozenset[str]): Packages a partial run did not produce.
+    Returns:
+        None: The packages are all declared.
+    Raises:
+        ValueError: A skipped package is not in the policy, or has a gate or no signals to report NOT RUN.
+    """
+    undeclared = sorted(skipped_packages - policy.packages.keys())
+    if undeclared:
+        raise ValueError(f"Skipped packages the policy does not declare: {undeclared}")
+    gated = sorted(
+        name
+        for name in skipped_packages
+        if any(signal.gate for signal in policy.packages[name].signals.values())
+    )
+    if gated:
+        raise ValueError(f"Skipped packages must not have gated signals: {gated}")
 
 
 def check_branch_cap(package: Package, signal: Signal, cap: Counts, records: dict[str, FileCoverage]) -> None:
@@ -2182,6 +2216,7 @@ def account(
     *,
     host: str | None = None,
     skipped_gates: frozenset[str] = frozenset(),
+    skipped_packages: frozenset[str] = frozenset(),
 ) -> tuple[list[dict[str, object]], list[str]]:
     """Account for independent package/file counters and retain signal failures.
 
@@ -2194,15 +2229,18 @@ def account(
         host (str | None): CI host class; signals listing it in `skip_hosts` are reported NOT RUN.
         skipped_gates (frozenset[str]): Make targets this run planned but skipped; a signal whose `gate`
             is one of them is reported NOT RUN.
+        skipped_packages (frozenset[str]): Packages a partial run did not produce; every signal is reported
+            NOT RUN.
     Returns:
         tuple[list[dict[str, object]], list[str]]: Per-file metrics and explicit accounting failures.
     Raises:
-        ValueError: The OS is unmeasured, a skipped gate is declared by no policy signal, or a package
-            inventory cannot be expanded.
+        ValueError: The OS is unmeasured, a skipped gate or package is declared by no policy signal, or a
+            package inventory cannot be expanded.
     """
     if runner_os not in COVERAGE_OSES:
         raise ValueError(f"Coverage is not measured on OS: '{runner_os}'")
     require_declared_gates(policy, skipped_gates)
+    require_declared_packages(policy, skipped_packages)
     results: list[dict[str, object]] = []
     errors: list[str] = []
     for name, package in policy.packages.items():
@@ -2214,7 +2252,9 @@ def account(
             continue
         for signal_name, signal in package.signals.items():
             label = f"{name}/{signal_name}"
-            reason = not_run_reason(signal, host, skipped_gates, runner_os)
+            reason = not_run_reason(
+                signal, host, skipped_gates, runner_os, package=name, skipped_packages=skipped_packages
+            )
             if reason:
                 LOGGER.warning(f"NOT RUN: '{label}': {reason}")
                 continue
@@ -2413,6 +2453,11 @@ def parse_args() -> argparse.Namespace:
         default="",
         help="Space-separated Make targets the CI plan skipped; signals produced by them report NOT RUN.",
     )
+    parser.add_argument(
+        "--skipped-packages",
+        default="",
+        help="Space-separated packages a partial CI run did not produce; all their signals report NOT RUN.",
+    )
     parser.add_argument("--reports-root", type=Path, help="Root of downloaded CI artifacts.")
     parser.add_argument("--measure", action="store_true", help="Print measured policy diff; NOT a gate.")
     parser.add_argument("--summary", type=Path, default=Path("coverage/summary.json"))
@@ -2479,6 +2524,7 @@ def main() -> int:
             args.measure,
             host=args.host,
             skipped_gates=frozenset(args.skipped_gates.split()),
+            skipped_packages=frozenset(args.skipped_packages.split()),
         )
         # Assigned before the check raises, so a failing summary still lists the stale files.
         check_stale_mapped_totals(
@@ -2527,6 +2573,7 @@ def main() -> int:
                 "signals": signal_comparisons(policy, totals, args.os) if policy is not None else {},
                 "files": results,
                 "not_measured": pending,
+                "skipped_packages": sorted(args.skipped_packages.split()),
                 "errors": errors,
             },
             indent=2,

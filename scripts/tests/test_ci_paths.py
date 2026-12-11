@@ -19,8 +19,10 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import ci_classify
 import ci_paths
 import coverage_accounting
+import darwin_subset
 import merge_pr_checks
 
 GIT = ci_paths.GIT
@@ -715,6 +717,8 @@ def test_write_github_output_publishes_one_line_plan_json(repo: Path, tmp_path: 
         "gates": "check-ts check-scripts check-integration",
         "reason": "",
         "blocked": False,
+        "partial": False,
+        "skipped_packages": "",
         "shards": [
             {
                 "os": "macos-14",
@@ -1162,7 +1166,9 @@ def test_owned_cells_publish_the_fan_ins_accounting_platform(
 
 def test_gate_names_never_contain_one_another() -> None:
     """Keep `contains(<space-joined gates>, '<gate>')` in the workflow an exact membership test."""
-    names = {gate for gates in ci_paths.OWNED_GATES.values() for gate in gates}
+    names = {gate for gates in ci_paths.OWNED_GATES.values() for gate in gates} | {
+        ci_paths.CHECK_TS_DARWIN_SUBSET
+    }
     assert not any(a != b and a in b for a in names for b in names)
 
 
@@ -1282,6 +1288,8 @@ def test_windows_native_decision_preserves_base_plan(repo: Path, scenario: str) 
     for name, expected in base.items():
         cell = actual[name]
         decision = cell.pop("windows_native_required")
+        # The partial macOS fields post-date the fixture; every base scenario plans the full run.
+        assert (cell.pop("partial"), cell.pop("skipped_packages")) == (False, ""), name
         expected_json = json.dumps(expected, sort_keys=True)
         assert json.dumps(cell, sort_keys=True) == expected_json, name
         # Only the Ubuntu owned fan-in and producer used `contains(toJSON(...))`.
@@ -1414,3 +1422,293 @@ def test_full_verification_runs_every_path_gated_gate() -> None:
         for signal in package["signals"].values()
     }
     assert set(ci_paths.PATH_GATED_GATES) <= declared
+
+
+MAIN_REF = "refs/heads/main"
+PARTIAL_SKIPPED = {
+    "dev-tools",
+    "plan-mode",
+    "preset",
+    "resource-sampler",
+    "session-kit",
+    "subagents",
+    "subscription-router",
+    "todo",
+    "runtime-build-tooling",
+    "subagents-runtime-tooling",
+    "workflow-examples",
+    "inprocess",
+    "test-lib",
+}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "packages/todo/src/list.ts",
+        "packages/subagents/tests/tool-names.test.ts",
+        "packages/plan-mode/src/policy/rules.ts",
+        "docs/guide.md",
+        "packages/dev-tools/README.md",
+    ],
+)
+def test_partial_darwin_accepts_platform_independent_typescript_and_documentation(path: str) -> None:
+    """Accept only source, tests or untested documentation of a platform-independent workspace.
+
+    Parameters:
+        path (str): Changed path.
+    """
+    assert ci_paths.is_partial_darwin_safe(path)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        # Everything the subset exercises, or any platform, launcher, native, path, process or schedule name.
+        "packages/resource-sampler/src/index.ts",
+        "packages/dev-tools/src/resource/index.ts",
+        "packages/session-kit/src/stats/schedule.ts",
+        "packages/subagents/src/background-wake.ts",
+        "packages/subagents/src/output-file-path.ts",
+        "packages/todo/src/darwin.ts",
+        "packages/todo/src/macos.ts",
+        "packages/todo/src/launchd-agent.ts",
+        "packages/todo/src/native/bridge.ts",
+        "packages/todo/tests/Alias.test.ts",
+        # Workspaces outside the allowlist, manifests, configs and unknown paths.
+        "packages/computer-use/src/index.ts",
+        "packages/unknown/src/index.ts",
+        "packages/todo/package.json",
+        "packages/todo/vitest.config.ts",
+        "packages/todo/src",
+        "tests/lib/src/index.ts",
+        "tests/inprocess/a.test.ts",
+        "scripts/darwin_subset.py",
+        "scripts/ci_paths.py",
+        ".github/workflows/ci.yml",
+        "coverage/policy.json",
+        "Makefile",
+        ".node-version",
+        ".bun-version",
+        "package-lock.json",
+        "AGENTS.md",
+        "packages/todo/README.md",
+        "forks/pi",
+        "something-new.ts",
+    ],
+)
+def test_partial_darwin_rejects_platform_launcher_toolchain_workspace_coverage_and_unknown_paths(
+    path: str,
+) -> None:
+    """Keep every sensitive or unrecognised path on the full macOS run.
+
+    Parameters:
+        path (str): Changed path.
+    """
+    assert not ci_paths.is_partial_darwin_safe(path)
+
+
+def test_classify_selects_partial_only_for_a_valid_nonempty_safe_diff(repo: Path) -> None:
+    """Read real diffs: all-safe, mixed, deleted and renamed paths, then empty and invalid comparisons.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    assert classify_change(repo, {"packages/todo/src/a.ts": "1\n", "docs/n.md": "n\n"}).partial_darwin_ok
+    assert classify_change(repo, {"packages/todo/src/a.ts": "2\n"}).partial_darwin_ok
+    assert not classify_change(repo, {"packages/todo/src/a.ts": "3\n", "Makefile": "x\n"}).partial_darwin_ok
+    assert not classify_change(
+        repo, {"packages/todo/src/b.ts": "1\n", "packages/todo/package.json": "{}\n"}
+    ).partial_darwin_ok
+    # A safe path renamed into or out of an unsafe one lists both sides, so it never qualifies.
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "mv", "packages/todo/src/b.ts", "packages/todo/src/darwin-b.ts")
+    commit(repo, "rename into unsafe")
+    assert not ci_paths.classify(repo, base, "HEAD").partial_darwin_ok
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "mv", "Makefile", "packages/todo/src/make.ts")
+    commit(repo, "rename out of unsafe")
+    assert not ci_paths.classify(repo, base, "HEAD").partial_darwin_ok
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "rm", "-q", "packages/todo/src/a.ts")
+    commit(repo, "delete safe")
+    assert ci_paths.classify(repo, base, "HEAD").partial_darwin_ok
+    head = git(repo, "rev-parse", "HEAD")
+    assert not ci_paths.classify(repo, head, head).partial_darwin_ok
+    assert not ci_paths.classify(repo, "0" * 40, head).partial_darwin_ok
+    assert not ci_paths.full_classification().partial_darwin_ok
+
+
+def partial_cells(**overrides: Any) -> dict[str, ci_paths.CellPlan]:
+    """Plan every cell for an all-safe classification, with the partial flag and event overridable.
+
+    Parameters:
+        **overrides (Any): `event`, `darwin_partial` or `ok` overrides.
+
+    Returns:
+        dict[str, ci_paths.CellPlan]: Plan per check name.
+    """
+    result = ci_paths.ChangeClassification(
+        paths=("packages/todo/src/a.ts",),
+        docs_only=False,
+        inputs={"stack_inputs": False},
+        partial_darwin_ok=overrides.get("ok", True),
+    )
+    return ci_paths.plan_cells(
+        result, overrides.get("event", PUSH), darwin_partial=overrides.get("darwin_partial", True)
+    )
+
+
+def test_partial_plan_replaces_check_ts_only_in_the_subset_shards() -> None:
+    """Plan the subset for the TypeScript shards and keep computer-use, scripts, python and Ubuntu intact."""
+    cells = partial_cells()
+    mac = cells["owned (macos-14)"]
+    assert mac.partial
+    shards = {shard.name: shard for shard in mac.shards}
+    assert shards["subagents"].gates == shards["ts"].gates == ("check-darwin-ts-subset",)
+    assert shards["computer-use"].gates == ("check-ts",)
+    assert shards["scripts"].gates == ("check-scripts",)
+    assert shards["python"].gates == ("check-integration",)
+    assert shards["ts"].workspaces
+    assert shards["subagents"].workspaces == ("packages/subagents",)
+    assert mac.gates == ("check-darwin-ts-subset", "check-ts", "check-scripts", "check-integration")
+    assert mac.skipped_gates == ()
+    assert set(mac.skipped_packages) == PARTIAL_SKIPPED
+    assert mac.to_output()["partial"] is True
+    # Ubuntu, the macOS contracts and stack cells, and their shard layout never change.
+    full = partial_cells(darwin_partial=False)
+    for name in cells:
+        if name != "owned (macos-14)":
+            assert cells[name] == full[name], name
+    assert not full["owned (macos-14)"].partial
+    assert full["owned (macos-14)"].skipped_packages == ()
+    assert all(
+        ci_paths.CHECK_TS_DARWIN_SUBSET not in shard.gates for shard in full["owned (macos-14)"].shards
+    )
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"event": "workflow_dispatch"},
+        {"event": PULL_REQUEST},
+        {"darwin_partial": False},
+        {"ok": False},
+    ],
+)
+def test_partial_plan_needs_an_ordinary_push_a_safe_diff_and_the_caller_flag(
+    overrides: dict[str, Any],
+) -> None:
+    """Never plan the subset for a dispatch, a PR, an unflagged push or an unsafe diff.
+
+    Parameters:
+        overrides (dict[str, Any]): One missing condition.
+    """
+    cells = partial_cells(**overrides)
+    assert not any(cell.partial or cell.skipped_packages for cell in cells.values())
+    assert not any(
+        ci_paths.CHECK_TS_DARWIN_SUBSET in shard.gates for cell in cells.values() for shard in cell.shards
+    )
+
+
+def test_every_subset_workspace_runs_in_a_partial_shard_and_every_skipped_package_is_declared() -> None:
+    """Tie the reviewed cases, the planned shards and the real coverage policy together."""
+    mac = partial_cells()["owned (macos-14)"]
+    partial_workspaces = {
+        w for shard in mac.shards if ci_paths.CHECK_TS_DARWIN_SUBSET in shard.gates for w in shard.workspaces
+    }
+    assert set(darwin_subset.SUBSET_WORKSPACES) <= partial_workspaces
+    assert ci_paths.COMPUTER_USE not in partial_workspaces
+    assert set(darwin_subset.SUBSET_WORKSPACES) <= ci_paths.PARTIAL_SAFE_WORKSPACES | {
+        "packages/resource-sampler"
+    }
+    policy = coverage_accounting.Policy.model_validate_json(
+        (ci_paths.REPO_ROOT / "coverage/policy.json").read_text(encoding="utf-8")
+    )
+    coverage_accounting.require_declared_packages(policy, frozenset(mac.skipped_packages))
+
+
+def test_partial_skipped_packages_fail_closed_without_a_readable_policy(tmp_path: Path) -> None:
+    """Refuse to plan a partial run whose NOT RUN packages cannot be derived.
+
+    Parameters:
+        tmp_path (Path): Checkout without a coverage policy.
+    """
+    with pytest.raises(ci_paths.ClassificationError, match="Cannot read coverage packages"):
+        ci_paths.partial_skipped_packages(tmp_path, ())
+    (tmp_path / "coverage").mkdir()
+    (tmp_path / "coverage/policy.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ci_paths.ClassificationError, match="Cannot read coverage packages"):
+        ci_paths.partial_skipped_packages(tmp_path, ())
+
+
+def test_cli_publishes_the_partial_plan_only_with_the_flag(repo: Path, tmp_path: Path) -> None:
+    """Drive the entry point over a real safe diff, with and without `--darwin-partial`.
+
+    Parameters:
+        repo (Path): Disposable repository.
+        tmp_path (Path): Pytest temporary directory.
+    """
+    classify_change(repo, {"packages/todo/src/list.ts": "x\n"})
+    flagged, plain = tmp_path / "flagged", tmp_path / "plain"
+    assert run_cli(repo, flagged, "--event", PUSH, "--darwin-partial") == 0
+    assert run_cli(repo, plain, "--event", PUSH) == 0
+    assert read_plan(flagged)["owned (macos-14)"]["partial"] is True
+    assert read_plan(plain)["owned (macos-14)"]["partial"] is False
+    with pytest.raises(SystemExit):
+        ci_paths.main(["--event", PUSH, "--full", "--darwin-partial", "--github-output", str(tmp_path / "x")])
+
+
+@pytest.mark.parametrize(
+    ("event", "ref", "flagged"),
+    [
+        ("push", MAIN_REF, True),
+        ("push", "refs/heads/topic", False),
+        ("push", "refs/heads/release-verification/abc", False),
+        ("pull_request", MAIN_REF, False),
+    ],
+)
+def test_classify_flags_only_an_ordinary_push_to_main(
+    event: str, ref: str, flagged: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Pass `--darwin-partial` to the planner only for a push whose ref is `main`.
+
+    Parameters:
+        event (str): GitHub event name.
+        ref (str): GitHub ref.
+        flagged (bool): Whether the planner must receive the flag.
+        monkeypatch (pytest.MonkeyPatch): Environment and planner stub.
+    """
+    seen: list[list[str]] = []
+    monkeypatch.setattr(ci_classify.ci_paths, "main", lambda argv: seen.append(argv) or 0)
+    for name, value in {
+        "EVENT": event,
+        "GITHUB_REF": ref,
+        "GITHUB_OUTPUT": "/dev/null",
+        "BASE": "a",
+        "HEAD": "b",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert ci_classify.classify() == 0
+    assert ("--darwin-partial" in seen[0]) is flagged
+
+
+def test_dispatch_never_receives_the_partial_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A frozen dispatch plans the full run even on a path-safe candidate.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Environment and planner stub.
+    """
+    seen: list[list[str]] = []
+    monkeypatch.setattr(ci_classify.ci_paths, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(ci_classify.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0))
+    for name, value in {
+        "EVENT": "workflow_dispatch",
+        "GITHUB_REF": MAIN_REF,
+        "GITHUB_SHA": "a" * 40,
+        "GITHUB_OUTPUT": "/dev/null",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert ci_classify.classify() == 0
+    assert "--darwin-partial" not in seen[0]
+    assert "--full" in seen[0]

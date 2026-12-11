@@ -403,7 +403,9 @@ def test_accounting_and_artifacts_follow_tests_even_on_failure() -> None:
     merge = step_named(fan_in, "Merge the shards' coverage reports")
     assert fan_in.index(merge) < fan_in.index(accounting) < fan_in.index(artifacts)
     assert accounting["if"] == "always() && steps.plan.outputs.run == 'true'"
-    assert artifacts["if"] == "always() && steps.plan.outputs.run == 'true'"
+    # A partial macOS run uploads the same files under `coverage-partial-<os>` instead (see its own test).
+    assert artifacts["if"].startswith("${{ always() && steps.plan.outputs.run == 'true' && !")
+    assert artifacts["if"].endswith(".partial }}")
     assert accounting["run"].startswith('make check-coverage BASE="$BASE"')
     assert "github.event.pull_request.base.sha" in accounting["env"]["BASE"]
     full = next(step for step in fan_in if step.get("with", {}).get("fetch-depth") == 0)

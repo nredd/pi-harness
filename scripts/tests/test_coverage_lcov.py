@@ -527,3 +527,87 @@ def test_report_skips_sibling_owned_source_and_test_helpers(tmp_path: Path) -> N
     cfg = Policy.model_validate(data)
     package = cfg.packages["example"]
     assert scoped_records(tmp_path, cfg, package, package.signals["primary"]).keys() == {"src/index.ts"}
+
+
+def test_skipped_package_reports_not_run_but_every_other_package_still_fails_closed(tmp_path: Path) -> None:
+    """Report a partial run's package NOT RUN without exempting anything it did not name.
+
+    Parameters:
+        tmp_path (Path): Disposable source root with no LCOV report.
+    Returns:
+        None: The skipped package reports nothing; the same run without the skip fails on the missing report.
+    Raises:
+        AssertionError: A skipped package is gated, or an unskipped package is exempt.
+    """
+    setup_report(tmp_path)
+    (tmp_path / "packages/example/coverage/lcov.info").unlink()
+    assert account(tmp_path, policy(), skipped_packages=frozenset({"example"})) == ([], [])
+    _, errors = account(tmp_path, policy())
+    assert errors
+
+
+@pytest.mark.parametrize(
+    ("skipped", "message"),
+    [
+        (frozenset({"exampl"}), "Skipped packages the policy does not declare: ['exampl']"),
+        (frozenset({"example"}), "Skipped packages must not have gated signals: ['example']"),
+    ],
+)
+def test_skipped_packages_reject_undeclared_or_gated_packages(
+    tmp_path: Path, skipped: frozenset[str], message: str
+) -> None:
+    """Fail closed on a typo or on a package whose gate already owns its NOT RUN decision.
+
+    Parameters:
+        tmp_path (Path): Disposable source root with a passing report.
+        skipped (frozenset[str]): Skipped packages.
+        message (str): Expected refusal.
+    Returns:
+        None: Accounting refuses before reading any report.
+    Raises:
+        AssertionError: The package list is accepted.
+    """
+    setup_report(tmp_path)
+    scoped = policy()
+    if "gated" in message:
+        scoped.packages["example"].signals["primary"].gate = "check-example"
+    with pytest.raises(ValueError, match=re.escape(message)):
+        account(tmp_path, scoped, skipped_packages=skipped)
+
+
+def test_skipped_packages_cli_reports_not_run_and_records_the_skip(tmp_path: Path) -> None:
+    """Drive `--skipped-packages` through the real command line and read it back from the summary.
+
+    Parameters:
+        tmp_path (Path): Disposable repository root with no LCOV report.
+    Returns:
+        None: The partial run exits 0, says NOT RUN and lists the package; without the flag it fails.
+    Raises:
+        AssertionError: The flag is ignored or unrecorded.
+    """
+    setup_report(tmp_path)
+    (tmp_path / "packages/example/coverage/lcov.info").unlink()
+    (tmp_path / "coverage").mkdir()
+    (tmp_path / "coverage/policy.json").write_text(json.dumps(policy().model_dump(mode="json")))
+    git_read(tmp_path, ["init", "-q", "--template="])
+    summary = tmp_path / "summary.json"
+    command = [
+        sys.executable,
+        str(SCRIPT),
+        "--root",
+        str(tmp_path),
+        "--measure",
+        "--os",
+        "linux",
+        "--summary",
+        str(summary),
+    ]
+    skipped = subprocess.run(
+        [*command, "--skipped-packages", "example"], capture_output=True, text=True, check=False
+    )
+    assert skipped.returncode == 0, skipped.stderr
+    assert (
+        "NOT RUN: 'example/primary': this partial run did not run the package's full suite" in skipped.stderr
+    )
+    assert json.loads(summary.read_text())["skipped_packages"] == ["example"]
+    assert subprocess.run(command, capture_output=True, text=True, check=False).returncode == 1

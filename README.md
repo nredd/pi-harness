@@ -238,6 +238,7 @@ make help                    # every target
   Windows build-routing failures retain bounded child output tails and exit/deadline provenance;
   the native build deadline is still 120 seconds, not a claim that a cold-build cause is proven.
 - CI expands only Ubuntu cells on PRs; macOS runs on `main` and full dispatches, including frozen release verification. See `macOS PR skip` in the PR CI summary. WSL2 is not a CI target.
+- Partial macOS TypeScript evidence: see [below](#partial-macos-typescript-evidence).
 - Shared tool and cache setup: [setup-ci-tools](.github/actions/setup-ci-tools/action.yml).
 - Other workflow policy: [installer](.github/workflows/installer.yml), [runtime graph](.github/workflows/runtime-graph.yml), [core forks](.github/workflows/forks.yml),
   [publishing](.github/workflows/publish.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
@@ -388,6 +389,34 @@ See [releases](docs/releases.md) for the artifact and provenance details.
   network fetch.
 - The extension forks are imported workspaces, not submodules. They are not kept in sync with
   upstream; each README records where it came from
+
+## Partial macOS TypeScript evidence
+
+An ordinary push to `main` runs the macOS TypeScript shards as a measured subset when every changed path is
+platform-independent: `src/` or `tests/` of `dev-tools`, `plan-mode`, `preset`, `session-kit`, `subagents`,
+`subscription-router` or `todo`, or safe documentation, with no platform, launcher, native, path, process,
+scheduling or sampler name (`ci_paths.is_partial_darwin_safe`). Anything else, including manifests, configs,
+workflows, toolchain pins, `coverage/policy.json`, other workspaces, unknown paths, an empty or invalid
+comparison and any mixed diff, plans the full run.
+
+- `scripts/darwin_subset.py` (`make check-darwin-ts-subset`) runs the reviewed `CASES` under Node and Bun:
+  sampling, child discovery, background wake, path aliases and LaunchAgent scheduling. It uses the isolated
+  Vitest launcher with coverage off and writes one receipt per workspace and engine (checkout SHA, OS, arch,
+  engine and version, run and attempt, every matched assertion).
+- The macOS fan-in verifies the receipts against the shards the plan names: wrong OS, SHA or run, a missing,
+  duplicate, unplanned or future-attempt receipt, a skipped or failed case and an old Node all fail the
+  required check. A rerun may carry an earlier attempt's receipt; the newest attempt decides.
+- Computer-use, `check-scripts` and `check-integration` shards, the macOS contracts and stack cells, and
+  every Ubuntu cell run unchanged. Only the TypeScript packages the subset replaces are NOT RUN, via
+  `coverage_accounting.py --skipped-packages`; nothing ratchets and no Linux result stands in.
+- The fan-in uploads `coverage-partial-macos-14`, never `coverage-macos-14`, so the coverage publisher walks
+  past a partial run to the latest full macOS baseline. The job summary says PARTIAL and lists what did not run.
+- `workflow_dispatch` (including frozen release verification), pull requests and pushes to other refs never
+  plan the subset (`ci_classify.py` passes `--darwin-partial` only for a push to `main`), and
+  `pi_release.release_gate` still requires every planned `Owned gate check-ts` step.
+
+Measured locally on Apple Silicon with Node 26.14 and Bun 1.4.5, the subset took about 13 s wall time (hosted
+timings are not yet measured; do not assume savings).
 
 ## Frozen release verification
 

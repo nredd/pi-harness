@@ -75,6 +75,7 @@ class Trigger:
     stack_inputs: str = "true"
     title_problem: str = ""
     classify_result: str = "success"
+    partial: bool = False
 
 
 PULL_REQUEST = Trigger()
@@ -210,11 +211,12 @@ def classify_outputs(trigger: Trigger) -> dict[str, str]:
         inputs={
             "stack_inputs": trigger.stack_inputs != "false",
         },
+        partial_darwin_ok=trigger.partial,
     )
     with tempfile.TemporaryDirectory() as directory:
         output = Path(directory) / "classify-output"
         output.write_text("")
-        plan = ci_paths.plan_cells(result, trigger.event, trigger.title_problem)
+        plan = ci_paths.plan_cells(result, trigger.event, trigger.title_problem, trigger.partial)
         ci_paths.write_github_output(output, result, plan)
         return dict(
             line.split("=", 1) for line in output.read_text().splitlines() if "=" in line and "<<" not in line
@@ -1006,7 +1008,9 @@ def test_classify_summary_discloses_bench_and_pr_skips(tmp_path: Path, event: st
 
 def test_every_planned_gate_has_a_step_that_survives_other_gate_failures() -> None:
     """Give each gate the plan can list its own step, so one red gate never hides another's evidence."""
-    planned = {gate for gates in ci_paths.OWNED_GATES.values() for gate in gates}
+    planned = {gate for gates in ci_paths.OWNED_GATES.values() for gate in gates} | {
+        ci_paths.CHECK_TS_DARWIN_SUBSET
+    }
     steps = {
         step["name"].removeprefix("Owned gate ").split(" ")[0]: step
         for step in jobs()["owned-shards-ubuntu"]["steps"]
@@ -1052,6 +1056,97 @@ def test_owned_shards_run_exactly_the_gates_the_plan_lists(os_name: str, gates: 
     for entry in entries:
         assert executed[entry["shard"]] == set(entry["gates"].split())
     assert set().union(*executed.values()) == gates
+
+
+PARTIAL_PUSH = Trigger(event="push", partial=True)
+SUBSET_STEPS = {
+    "Owned gate check-darwin-ts-subset (PARTIAL native Darwin cases on Node and Bun)",
+    "Preserve Darwin subset receipts",
+}
+FULL_TS_STEP = "Owned gate check-ts (biome, tsc, Vitest on Node and Bun, computer-use checks)"
+
+
+def test_partial_macos_shards_run_the_subset_instead_of_the_full_gate_except_computer_use() -> None:
+    """Walk the real step conditions over a partial plan: subset steps only where `check-ts` was replaced."""
+    entries = shard_entries("macos-14", PARTIAL_PUSH)
+    assert {entry["shard"] for entry in entries} == {"subagents", "computer-use", "ts", "scripts", "python"}
+    for entry in entries:
+        steps = shard_steps("macos-14", entry, PARTIAL_PUSH)
+        gates = entry["gates"].split()
+        if entry["shard"] in {"subagents", "ts"}:
+            assert gates == ["check-darwin-ts-subset"]
+            assert steps >= SUBSET_STEPS
+            assert FULL_TS_STEP not in steps
+        else:
+            assert not SUBSET_STEPS & steps
+            assert (FULL_TS_STEP in steps) == ("check-ts" in gates)
+    # Every other trigger keeps the complete TypeScript gate on macOS and never runs the subset.
+    for trigger in (Trigger(event="push"), Trigger(event="workflow_dispatch", partial=False)):
+        for entry in shard_entries("macos-14", trigger):
+            assert not SUBSET_STEPS & shard_steps("macos-14", entry, trigger)
+
+
+def test_subset_receipts_upload_per_attempt_and_shard_without_naming_a_shard_in_a_command() -> None:
+    """Keep receipt artifacts distinct per shard and attempt, and the shard name out of `run` and `if`."""
+    steps = {step.get("name"): step for step in jobs()["owned-shards-macos"]["steps"]}
+    upload = steps["Preserve Darwin subset receipts"]
+    assert (
+        upload["with"]["name"]
+        == "darwin-subset-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_attempt }}"
+    )
+    assert upload["with"]["if-no-files-found"] == "error"
+    assert upload["if"].startswith("${{ always()")
+
+
+def fan_in_context(trigger: Trigger, os_name: str = "macos-14") -> dict[str, str]:
+    """Return the context a running owned fan-in step sees.
+
+    Parameters:
+        trigger (Trigger): Event and plan.
+        os_name (str): Matrix `os` of the cell.
+
+    Returns:
+        dict[str, str]: Dotted context values.
+    """
+    return classify_context(trigger) | {"matrix.os": os_name, "steps.plan.outputs.run": "true"}
+
+
+def test_partial_fan_in_verifies_receipts_and_uploads_only_the_partial_artifact() -> None:
+    """A partial macOS fan-in verifies the subset and never uploads the full-named coverage artifact."""
+    steps = jobs()["owned-macos"]["steps"]
+    partial = walk_steps(steps, fan_in_context(PARTIAL_PUSH))
+    for name in (
+        "Download Darwin subset receipts",
+        "Verify Darwin subset receipts (PARTIAL evidence)",
+        "Preserve partial coverage reports and summary",
+    ):
+        assert name in partial
+    assert "Preserve independent coverage reports and summary" not in partial
+    for trigger in (Trigger(event="push"), Trigger(event="workflow_dispatch")):
+        full = walk_steps(steps, fan_in_context(trigger))
+        assert "Preserve independent coverage reports and summary" in full
+        assert not {n for n in full if "Darwin subset" in n or "partial coverage" in n}
+    ubuntu = walk_steps(jobs()["owned-ubuntu"]["steps"], fan_in_context(PARTIAL_PUSH, "ubuntu-24.04"))
+    assert "Verify Darwin subset receipts (PARTIAL evidence)" not in ubuntu
+    by_name = {step.get("name"): step for step in steps}
+    verify = by_name["Verify Darwin subset receipts (PARTIAL evidence)"]
+    assert '--sha "$GITHUB_SHA"' in verify["run"]
+    assert '--run-attempt "$GITHUB_RUN_ATTEMPT"' in verify["run"]
+    upload = by_name["Preserve partial coverage reports and summary"]
+    assert upload["with"]["name"] == "coverage-partial-${{ matrix.os }}"
+    assert (
+        upload["with"]["path"] == by_name["Preserve independent coverage reports and summary"]["with"]["path"]
+    )
+
+
+def test_partial_fan_in_accounting_skips_exactly_the_planned_packages() -> None:
+    """Hand the accounting the plan's skipped packages, empty for every full run."""
+    step = fan_in_step("Coverage accounting (existing reports, including test failures)")
+    partial = render(step["env"]["COVERAGE_SKIPPED_PACKAGES"], fan_in_context(PARTIAL_PUSH))
+    cell = json.loads(classify_outputs(PARTIAL_PUSH)["plan"])["owned (macos-14)"]
+    assert partial == cell["skipped_packages"] != ""
+    for trigger in (Trigger(event="push"), Trigger(event="workflow_dispatch")):
+        assert render(step["env"]["COVERAGE_SKIPPED_PACKAGES"], fan_in_context(trigger)) == ""
 
 
 def test_partition_preserves_native_budget_and_both_full_coverage_runs() -> None:
@@ -1620,7 +1715,8 @@ def test_fan_in_accounts_each_cell_against_its_own_os_floors(os_name: str, cover
     assert render(step["env"]["COVERAGE_OS"], context) == coverage_os
     assert step["run"] == (
         'make check-coverage BASE="$BASE" COVERAGE_OS="$COVERAGE_OS" COVERAGE_HOST="$COVERAGE_HOST" '
-        'COVERAGE_SKIPPED_GATES="$COVERAGE_SKIPPED_GATES"'
+        'COVERAGE_SKIPPED_GATES="$COVERAGE_SKIPPED_GATES" '
+        'COVERAGE_SKIPPED_PACKAGES="$COVERAGE_SKIPPED_PACKAGES"'
     )
     recipe = subprocess.run(
         ["make", "--no-print-directory", "-n", "check-coverage", "BASE=base", f"COVERAGE_OS={coverage_os}"],
@@ -1638,6 +1734,14 @@ def test_fan_in_accounts_each_cell_against_its_own_os_floors(os_name: str, cover
         check=True,
     ).stdout
     assert skipping.strip().endswith('--skipped-gates "check-example"')
+    packages = subprocess.run(
+        ["make", "--no-print-directory", "-n", "check-coverage", "COVERAGE_SKIPPED_PACKAGES=todo dev-tools"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert packages.strip().endswith('--skipped-packages "todo dev-tools"')
 
 
 @pytest.mark.parametrize(

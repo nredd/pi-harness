@@ -36,6 +36,10 @@ def classify() -> int:
             missing = ", ".join(f"`{name}`" for name, value in (("BASE", base), ("HEAD", head)) if not value)
             sys.stderr.write(f"Missing required CI environment variable(s): {missing}\n")
             return 1
+        # Only an ordinary push to `main` may take the partial Darwin TypeScript path; a push to any other ref
+        # (and every PR and dispatch) keeps the full plan.
+        if event == "push" and env.get("GITHUB_REF") == "refs/heads/main":
+            args.append("--darwin-partial")
         return ci_paths.main(
             [
                 *args,

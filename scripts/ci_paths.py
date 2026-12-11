@@ -71,9 +71,43 @@ STACK_INPUT_PREFIXES = (
     "release/",
 )
 EVENT_PULL_REQUEST = "pull_request"
+EVENT_PUSH = "push"
 # GitHub squashes a PR to `<title> (#N)`; `main` lints that subject (`check-commit-messages.mjs`).
 SQUASH_SUBJECT_LIMIT = 72
 CHECK_TS = "check-ts"
+# The macOS TypeScript gate of a partial ordinary-main run: `scripts/darwin_subset.py` runs the reviewed
+# native Darwin cases instead of every suite. It never stands in for `check-ts` on frozen candidates or
+# dispatches.
+CHECK_TS_DARWIN_SUBSET = "check-darwin-ts-subset"
+COMPUTER_USE = "packages/computer-use"
+# Workspaces whose platform-independent TypeScript needs no full native Darwin run on an ordinary push;
+# `scripts/darwin_subset.py` owns the cases that measure the Darwin behavior.
+PARTIAL_SAFE_WORKSPACES = frozenset(
+    f"packages/{name}"
+    for name in (
+        "dev-tools",
+        "plan-mode",
+        "preset",
+        "session-kit",
+        "subagents",
+        "subscription-router",
+        "todo",
+    )
+)
+# Positive allowlist for a partial push: a changed file is safe only inside `src/` or `tests/` of a safe
+# workspace and outside anything the subset exercises or that touches the platform, a launcher, a native
+# binding or a path/process/scheduling boundary. Everything else (manifests, configs, workflows, toolchain
+# pins, coverage policy, the subset itself, unknown paths) selects the full macOS run.
+PARTIAL_SAFE_PATH = re.compile(
+    r"packages/(?:"
+    + "|".join(sorted(re.escape(w.split("/")[1]) for w in PARTIAL_SAFE_WORKSPACES))
+    + r")/(?:src|tests)/.+"
+)
+PARTIAL_PLATFORM_PATH = re.compile(
+    r"darwin|macos|mac-|launchd|launch|native|ffi|libproc|platform|sampler|resource|schedul|wake|alias|"
+    r"child|process|spawn|path|symlink|tmp|temp|home|env|monitor|stats|worktree|hermetic",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -156,11 +190,14 @@ class ChangeClassification:
         paths (tuple[str, ...]): Changed paths relative to the repository root.
         docs_only (bool): Whether every changed path is safe documentation.
         inputs (Mapping[str, bool]): Per `INPUT_CLASSES` name, whether a change reaches that work.
+        partial_darwin_ok (bool): Whether a valid, non-empty comparison changed only paths that
+            `is_partial_darwin_safe` accepts, so an ordinary main push may run the Darwin TypeScript subset.
     """
 
     paths: tuple[str, ...]
     docs_only: bool
     inputs: Mapping[str, bool]
+    partial_darwin_ok: bool = False
 
 
 @dataclass(frozen=True)
@@ -220,6 +257,10 @@ class CellPlan:
             and the fan-in needs a successful native Windows producer.
         skipped_gates (tuple[str, ...]): Planned `gates` this run skips (`coverage_accounting.py
             --skipped-gates`).
+        partial (bool): Whether this macOS cell runs the Darwin TypeScript subset instead of the full
+            TypeScript suites. Only an ordinary main push can set it.
+        skipped_packages (tuple[str, ...]): Coverage packages the partial run reports NOT RUN
+            (`coverage_accounting.py --skipped-packages`).
     """
 
     run: bool
@@ -232,6 +273,8 @@ class CellPlan:
     coverage_os: str = ""
     windows_native_required: bool = False
     skipped_gates: tuple[str, ...] = ()
+    partial: bool = False
+    skipped_packages: tuple[str, ...] = ()
 
     def to_output(self) -> dict[str, object]:
         """Return the JSON-ready form the workflow reads with `fromJSON`.
@@ -251,6 +294,8 @@ class CellPlan:
             "coverage_os": self.coverage_os,
             "windows_native_required": self.windows_native_required,
             "skipped_gates": " ".join(self.skipped_gates),
+            "partial": self.partial,
+            "skipped_packages": " ".join(self.skipped_packages),
         }
         return output
 
@@ -388,6 +433,21 @@ def is_stack_input(path: str) -> bool:
     return path in STACK_INPUT_FILES or path.startswith(STACK_INPUT_PREFIXES)
 
 
+def is_partial_darwin_safe(path: str) -> bool:
+    """Return whether one changed path may leave the macOS TypeScript suites to the reviewed subset.
+
+    Parameters:
+        path (str): Git-relative path with POSIX separators.
+
+    Returns:
+        bool: Safe documentation, or TypeScript source or tests of a platform-independent workspace
+            that no platform, launcher, native, path, process or scheduling name touches.
+    """
+    if is_documentation_path(path):
+        return True
+    return PARTIAL_SAFE_PATH.fullmatch(path) is not None and PARTIAL_PLATFORM_PATH.search(path) is None
+
+
 # One entry per class of paths that wakes optional work; `ChangeClassification.inputs` and the published
 # outputs follow this mapping.
 INPUT_CLASSES: dict[str, Callable[[str], bool]] = {
@@ -436,6 +496,7 @@ def classify(repo: Path, base: str, head: str) -> ChangeClassification:
         paths=paths,
         docs_only=docs_only,
         inputs={name: not paths or any(map(predicate, paths)) for name, predicate in INPUT_CLASSES.items()},
+        partial_darwin_ok=bool(paths) and all(map(is_partial_darwin_safe, paths)),
     )
 
 
@@ -542,7 +603,10 @@ def skipped_gates(result: ChangeClassification, event: str) -> frozenset[str]:
 
 
 def shard_plans(
-    os_name: str, workspaces: tuple[str, ...], path_gated: frozenset[str] = frozenset()
+    os_name: str,
+    workspaces: tuple[str, ...],
+    path_gated: frozenset[str] = frozenset(),
+    partial: bool = False,
 ) -> tuple[ShardPlan, ...]:
     """Expand an `owned` cell's `OWNED_SHARDS` entry into its shard jobs.
 
@@ -550,6 +614,8 @@ def shard_plans(
         os_name (str): Matrix `os` value.
         workspaces (tuple[str, ...]): Every npm workspace, in npm order.
         path_gated (frozenset[str]): Path-gated gates this run skips.
+        partial (bool): Replace `check-ts` with the Darwin subset gate in every shard except the one that
+            owns `packages/computer-use`, whose native Swift and desktop checks always run in full.
 
     Returns:
         tuple[ShardPlan, ...]: One entry per shard; a `check-ts` shard naming no workspaces takes the rest.
@@ -572,18 +638,61 @@ def shard_plans(
             raise ClassificationError(
                 f"owned shard ({os_name}, {shard.name}) runs check-ts with no workspaces"
             )
+        gates = shard.gates
+        if partial and CHECK_TS in gates and COMPUTER_USE not in selected:
+            gates = tuple(CHECK_TS_DARWIN_SUBSET if gate == CHECK_TS else gate for gate in gates)
         plans.append(
             ShardPlan(
                 os_name,
                 shard.name,
                 runner,
                 guest,
-                shard.gates,
+                gates,
                 selected if CHECK_TS in shard.gates else (),
                 tuple(gate for gate in shard.gates if gate in path_gated),
             )
         )
     return tuple(plans)
+
+
+def partial_skipped_packages(root: Path, shards: tuple[ShardPlan, ...]) -> tuple[str, ...]:
+    """Return the coverage packages a partial macOS run reports NOT RUN.
+
+    Parameters:
+        root (Path): Checkout holding `coverage/policy.json`.
+        shards (tuple[ShardPlan, ...]): The cell's planned shards.
+
+    Returns:
+        tuple[str, ...]: Policy packages whose every signal is ungated and read from a workspace that only
+            runs the subset. Gated, computer-use, scripts and integration signals keep their full accounting.
+
+    Raises:
+        ClassificationError: The policy cannot be read.
+    """
+    partial = tuple(
+        workspace
+        for shard in shards
+        if CHECK_TS_DARWIN_SUBSET in shard.gates
+        for workspace in shard.workspaces
+    )
+    try:
+        packages = json.loads((root / "coverage" / "policy.json").read_text(encoding="utf-8"))["packages"]
+    except (OSError, json.JSONDecodeError, KeyError) as e:
+        raise ClassificationError(f"Cannot read coverage packages from '{root}': {e}") from e
+    skipped = []
+    for name, package in packages.items():
+        signals = package.get("signals") or {}
+        reports = [
+            Path(package["root"], signal["report"]).as_posix().removeprefix("./")
+            for signal in signals.values()
+        ]
+        if (
+            signals
+            and not any(signal.get("gate") for signal in signals.values())
+            and all(any(report.startswith(f"{ws}/") for ws in partial) for report in reports)
+        ):
+            skipped.append(name)
+    return tuple(skipped)
 
 
 def pr_bypass(result: ChangeClassification, event: str) -> CellPlan | None:
@@ -609,6 +718,8 @@ def native_plan(
     result: ChangeClassification,
     event: str,
     workspaces: tuple[str, ...],
+    *,
+    partial: bool = False,
 ) -> CellPlan:
     """Plan an `owned` or `contracts` cell.
 
@@ -618,6 +729,7 @@ def native_plan(
         result (ChangeClassification): Diff classification.
         event (str): Triggering event name.
         workspaces (tuple[str, ...]): Every npm workspace, for the `owned` shards.
+        partial (bool): Run the Darwin TypeScript subset in this macOS `owned` cell.
 
     Returns:
         CellPlan: Whether the cell runs and, for `owned`, which gates on which shards.
@@ -627,11 +739,11 @@ def native_plan(
     if job != "owned":
         return CellPlan(run=True, scenarios=True, gates=(), reason="")
     path_gated = skipped_gates(result, event)
-    shards = shard_plans(os_name, workspaces, path_gated)
+    shards = shard_plans(os_name, workspaces, path_gated, partial)
     return CellPlan(
         run=True,
         scenarios=True,
-        gates=OWNED_GATES[os_name],
+        gates=tuple(dict.fromkeys(gate for shard in shards for gate in shard.gates)),
         reason="",
         shards=shards,
         guest=RUNNERS[os_name][1],
@@ -639,6 +751,8 @@ def native_plan(
         windows_native_required=os_name == "ubuntu-24.04"
         and any("packages/computer-use" in shard.workspaces for shard in shards),
         skipped_gates=tuple(gate for gate in OWNED_GATES[os_name] if gate in path_gated),
+        partial=partial,
+        skipped_packages=partial_skipped_packages(REPO_ROOT, shards) if partial else (),
     )
 
 
@@ -664,6 +778,7 @@ def plan_cells(
     result: ChangeClassification,
     event: str,
     title_problem: str = "",
+    darwin_partial: bool = False,
 ) -> dict[str, CellPlan]:
     """Plan every required check name, so each one keeps reporting.
 
@@ -671,6 +786,8 @@ def plan_cells(
         result (ChangeClassification): Diff classification.
         event (str): Triggering event name.
         title_problem (str): A PR title failure; it blocks every cell before any slot does real work.
+        darwin_partial (bool): The caller verified an ordinary `main` push. Only then may a classification
+            that `partial_darwin_ok` run the macOS Darwin TypeScript subset; dispatches never do.
 
     Returns:
         dict[str, CellPlan]: One plan per active cell, keyed by the check name.
@@ -680,11 +797,14 @@ def plan_cells(
     """
     # The checkout under test, which the shard jobs check out too, not the `--repo` the diff is read from.
     workspaces = npm_workspaces(REPO_ROOT)
+    partial = darwin_partial and event == EVENT_PUSH and result.partial_darwin_ok
     cells: dict[str, CellPlan] = {}
     for os_name in OWNED_SHARDS:
         if event == EVENT_PULL_REQUEST and os_name != "ubuntu-24.04":
             continue
-        cells[f"owned ({os_name})"] = native_plan("owned", os_name, result, event, workspaces)
+        cells[f"owned ({os_name})"] = native_plan(
+            "owned", os_name, result, event, workspaces, partial=partial and os_name == "macos-14"
+        )
         cells[f"contracts ({os_name})"] = native_plan("contracts", os_name, result, event, workspaces)
         for stack in STACKS[os_name]:
             cells[f"stack ({os_name}, {stack})"] = stack_plan(stack, result, event)
@@ -730,6 +850,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--base")
     parser.add_argument("--head")
     parser.add_argument("--full", action="store_true", help="No diff to read: run every cell for real")
+    parser.add_argument(
+        "--darwin-partial",
+        action="store_true",
+        help="Ordinary main push: a path-safe diff may run the Darwin TypeScript subset (never with --full)",
+    )
     parser.add_argument("--event", required=True, help="GitHub event name, e.g. pull_request or push")
     parser.add_argument("--pr-title", default="", help="Pull request title, checked as the squash subject")
     parser.add_argument("--pr-number", type=int, default=0, help="Pull request number")
@@ -737,6 +862,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if not (args.full or (args.base and args.head)):
         parser.error("--base and --head are required unless --full is given")
+    if args.full and args.darwin_partial:
+        parser.error("--darwin-partial reads a diff and cannot combine with --full")
     return args
 
 
@@ -761,7 +888,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     result = full_classification() if args.full else classify(args.repo, args.base, args.head)
     try:
-        cells = plan_cells(result, args.event, problem)
+        cells = plan_cells(result, args.event, problem, args.darwin_partial)
     except ClassificationError as e:
         # A failed `classify` turns every required check red; a plan without shards would skip real work.
         LOGGER.error(f"Failed to plan the CI cells: {e}")

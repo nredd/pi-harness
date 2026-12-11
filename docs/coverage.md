@@ -25,6 +25,10 @@ Rust modules anywhere under `src`, including nested test/fixture modules, remain
 source inventory. Only conservative module/re-export-only source can validate an absent LLVM map.
 `platforms` defaults to `darwin` and `linux`; Windows opts into `win32` instead. Explicit `skip_os`
 and `skip_hosts` also declare unsupported cells as NOT RUN. Selected cells fail on missing reports.
+A partial ordinary-main macOS run (README "Partial macOS TypeScript evidence") passes
+`--skipped-packages` with the plan's `skipped_packages`: every signal of those packages reports NOT RUN, and
+accounting refuses a package the policy does not declare or one with a gated signal. The summary records the list
+under `skipped_packages`. Its artifact is `coverage-partial-<os>`, which no baseline, ratchet or frozen check reads.
 Dropping a platform or adding an explicit skip to an established signal fails the base ratchet.
 
 The initial integration checkpoint is recorded [here](https://github.com/nredd/pi-harness/blob/8b87a89a7c39447ad658f07bf507ab144eb5b330/coverage/receipts/main-integration.md).

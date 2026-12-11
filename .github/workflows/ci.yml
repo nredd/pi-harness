@@ -273,6 +273,20 @@ jobs:
           # shallow fetch, and the check compares source trees, so one OS is enough.
           PI_CU_UPSTREAM_SYNC: ${{ matrix.os == 'ubuntu-24.04' && '1' || '' }}
         run: make check-ts WORKSPACES="${{ matrix.workspaces }}"
+      # PARTIAL macOS evidence for an ordinary push to `main` whose diff the planner proved path-safe: the reviewed native
+      # Darwin cases on Node and Bun, never the full suites. Frozen candidates and dispatches plan `check-ts` instead.
+      - name: Owned gate check-darwin-ts-subset (PARTIAL native Darwin cases on Node and Bun)
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && contains(matrix.gates, 'check-darwin-ts-subset') }}
+        env:
+          SUBSET_SHARD: ${{ matrix.shard }}
+        run: make check-darwin-ts-subset SHARD="$SUBSET_SHARD" WORKSPACES="${{ matrix.workspaces }}" SUBSET_OUT="${{ runner.temp }}/darwin-subset"
+      - name: Preserve Darwin subset receipts
+        if: ${{ always() && steps.install.outcome == 'success' && contains(matrix.gates, 'check-darwin-ts-subset') }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: darwin-subset-${{ matrix.os }}-${{ matrix.shard }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/darwin-subset/*.receipt.json
+          if-no-files-found: error
       - name: Install pinned native Ubuntu coverage tools
         if: ${{ !cancelled() && steps.install.outcome == 'success' && matrix.os == 'ubuntu-24.04' && contains(matrix.workspaces, 'packages/computer-use') }}
         timeout-minutes: 8
@@ -582,6 +596,22 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # A partial macOS run proves its subset here: every planned (shard, workspace, engine) receipt, for this exact
+      # commit and run, with each case passed. Missing, duplicate, skipped, wrong-OS or wrong-SHA evidence fails.
+      - name: Download Darwin subset receipts
+        id: download-subset
+        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' && fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: darwin-subset-${{ matrix.os }}-*
+          path: ${{ runner.temp }}/darwin-subset
+      - name: Verify Darwin subset receipts (PARTIAL evidence)
+        if: ${{ !cancelled() && steps.plan.outputs.run == 'true' && fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}
+        env:
+          PLAN_CELL: ${{ toJSON(fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)]) }}
+        run: >-
+          python3 scripts/darwin_subset.py verify --receipts "$RUNNER_TEMP/darwin-subset" --plan-cell "$PLAN_CELL"
+          --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --run-attempt "$GITHUB_RUN_ATTEMPT"
       - uses: ./.github/actions/setup-ci-tools
         if: ${{ !cancelled() && steps.plan.outputs.run == 'true' }}
         with:
@@ -610,7 +640,9 @@ jobs:
           COVERAGE_OS: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].coverage_os }}
           COVERAGE_HOST: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].guest }}
           COVERAGE_SKIPPED_GATES: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].skipped_gates }}
-        run: make check-coverage BASE="$BASE" COVERAGE_OS="$COVERAGE_OS" COVERAGE_HOST="$COVERAGE_HOST" COVERAGE_SKIPPED_GATES="$COVERAGE_SKIPPED_GATES"
+          # A partial macOS run reports the packages it did not run NOT RUN instead of failing on missing reports.
+          COVERAGE_SKIPPED_PACKAGES: ${{ fromJSON(needs.classify.outputs.plan)[format('owned ({0})', matrix.os)].skipped_packages }}
+        run: make check-coverage BASE="$BASE" COVERAGE_OS="$COVERAGE_OS" COVERAGE_HOST="$COVERAGE_HOST" COVERAGE_SKIPPED_GATES="$COVERAGE_SKIPPED_GATES" COVERAGE_SKIPPED_PACKAGES="$COVERAGE_SKIPPED_PACKAGES"
       - name: Download Windows x64 coverage
         if: >-
           ${{ !cancelled() && steps.plan.outputs.run == 'true'
@@ -656,11 +688,11 @@ jobs:
               --shards "$RUNNER_TEMP/shard-coverage" --summary coverage/summary.json --output coverage/provenance.json
           fi
       - name: Preserve independent coverage reports and summary
-        if: always() && steps.plan.outputs.run == 'true'
+        if: ${{ always() && steps.plan.outputs.run == 'true' && !fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: coverage-${{ matrix.os }}
-          path: |
+          path: &fan-in-coverage-paths |
             packages/*/coverage/**/lcov.info
             packages/computer-use/coverage/native-linux/coverage.json
             packages/computer-use/coverage/native-linux/setup.log
@@ -684,6 +716,15 @@ jobs:
             coverage/summary.json
             coverage/windows-x64-summary.json
             coverage/provenance.json
+          if-no-files-found: error
+      # A partial run's reports upload under their own name, so no full Darwin baseline, ratchet or release check
+      # can ever select them (`scripts/coverage_publish.py` walks past such a run to the latest full one).
+      - name: Preserve partial coverage reports and summary
+        if: ${{ always() && steps.plan.outputs.run == 'true' && fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-partial-${{ matrix.os }}
+          path: *fan-in-coverage-paths
           if-no-files-found: error
       - name: Packages without a Bun run (not run)
         if: steps.plan.outputs.run == 'true'

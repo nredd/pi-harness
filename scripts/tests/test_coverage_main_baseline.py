@@ -615,6 +615,45 @@ def test_missing_mac_without_cancellation_does_not_walk_back() -> None:
     assert len(api.reads) == 3
 
 
+def test_partial_mac_run_is_never_a_baseline_and_the_walk_continues() -> None:
+    """A partial macOS run keeps its Ubuntu baseline but macOS comes from the latest full run.
+
+    Parameters:
+        None.
+    Returns:
+        None.
+    Raises:
+        AssertionError: Fixture or contract did not match.
+    """
+    api = MainGitHub()
+    _, partial = api.add(main_push(20))
+    # The partial fan-in uploads under its own name; no full `coverage-macos-14` exists for this run.
+    partial[-1]["name"] = "coverage-partial-macos-14"
+    api.add(main_push(19))
+    baselines = pub.main_baselines(api, pub.Run.parse(api.data), pub.read_summary(POLICY))
+    assert baselines[UBUNTU][0].id == 220
+    assert baselines[MACOS][0].id == 219
+    assert api.downloads == [2200, 2191]
+
+
+def test_partial_mac_artifact_alone_never_supplies_a_baseline() -> None:
+    """With no earlier full macOS run, the partial run leaves macOS unavailable rather than substituting.
+
+    Parameters:
+        None.
+    Returns:
+        None.
+    Raises:
+        AssertionError: Fixture or contract did not match.
+    """
+    api = MainGitHub()
+    _, partial = api.add(main_push(20))
+    partial[-1]["name"] = "coverage-partial-macos-14"
+    baselines = pub.main_baselines(api, pub.Run.parse(api.data), pub.read_summary(POLICY))
+    assert set(baselines) == {UBUNTU}
+    assert api.downloads == [2200]
+
+
 def test_walkback_does_not_reuse_evidence_past_an_expired_artifact() -> None:
     """The first earlier listing with a macOS artifact is authoritative even if expired.
 

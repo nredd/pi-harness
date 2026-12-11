@@ -50,6 +50,7 @@ LOGGER = logging.getLogger(__name__)
 API = "https://api.github.com"
 WORKFLOW = ".github/workflows/ci.yml"
 ARTIFACT = "coverage-{host}"
+PARTIAL_ARTIFACT = "coverage-partial-{host}"
 # Display names from ci.yml:630, :650 and :734; keep the publisher contract test in sync.
 OWNED_JOB = "owned ({host})"
 PLAN_STEP = "Report execution plan"
@@ -792,6 +793,23 @@ def macos_cancelled(jobs: list[Any]) -> bool:
     )
 
 
+def macos_partial(artifacts: list[Any]) -> bool:
+    """Recognize a main push whose macOS cell ran only the Darwin TypeScript subset.
+
+    Such a run uploads `coverage-partial-macos-14` instead of the full artifact, so it can never be a
+    baseline; the walk continues to the latest run with full macOS evidence.
+
+    Parameters:
+        artifacts (list[Any]): Run-wide artifact rows.
+    Returns:
+        bool: Whether the partial macOS artifact exists.
+    Raises:
+        KeyError: A row has no name.
+        TypeError: A row has an unexpected shape.
+    """
+    return any(row["name"] == PARTIAL_ARTIFACT.format(host="macos-14") for row in artifacts)
+
+
 def main_baselines(
     api: GitHub, trigger: Run, policy: dict[str, object], *, clock: Callable[[], float] | None = None
 ) -> dict[str, tuple[Run, Evidence]]:
@@ -852,7 +870,7 @@ def main_baselines(
                 if step["name"] == UPLOAD_STEP
             ):
                 break
-            if hosts != ("macos-14",) and not macos_cancelled(jobs):
+            if hosts != ("macos-14",) and not (macos_cancelled(jobs) or macos_partial(census.artifacts)):
                 break
             hosts = ("macos-14",)
     except (KeyError, OSError, HTTPException, TypeError, ValueError):
