@@ -31,6 +31,11 @@ export interface MonitorProcess {
 
 export interface SpawnOptions {
 	cwd: string;
+	/**
+	 * Called synchronously with the started process, after the runtime confirmed exec and before
+	 * control returns to the event loop. Must not throw; a throw kills the group and rejects.
+	 */
+	onSpawn?: (proc: MonitorProcess) => void;
 	/** Resolves when complete lines have been ingested, including matching. Real pipes need not await it. */
 	onStdout: (chunk: Buffer) => void | Promise<void>;
 	onStderr: (chunk: Buffer) => void | Promise<void>;
@@ -49,7 +54,14 @@ export function signalGroup(pgid: number, sig: NodeJS.Signals): void {
 	}
 }
 
-/** Spawn `argv`. Rejects with the spawn error (e.g. ENOENT) when the process never started. */
+/**
+ * Spawn `argv`. Rejects with the spawn error (e.g. ENOENT) when the process never started.
+ *
+ * Node and Bun return from `spawn()` only after the target exec'd (pid set) or failed to (pid unset,
+ * `error` emitted later), so a pid here is the target itself. The process is wrapped and handed to
+ * `onSpawn` in that same synchronous turn. That is no pre-exec gate: the target may already run
+ * before `onSpawn` records it.
+ */
 export function spawnMonitor(argv: readonly string[], opts: SpawnOptions): Promise<MonitorProcess> {
 	const [cmd, ...args] = argv;
 	if (cmd === undefined || cmd.trim() === "") return Promise.reject(new Error("argv[0] must be non-empty"));
@@ -59,19 +71,27 @@ export function spawnMonitor(argv: readonly string[], opts: SpawnOptions): Promi
 			stdio: ["ignore", "pipe", "pipe"],
 			detached: true,
 		});
-		child.once("error", (error) => reject(error));
-		child.once("spawn", () => {
-			child.removeAllListeners("error");
-			child.on("error", () => {
-				// post-spawn errors (kill failures) are non-fatal; `exit`/`close` still fire
-			});
-			resolve(wrap(child, opts));
+		const pid = child.pid;
+		if (pid === undefined) {
+			child.once("error", reject);
+			return;
+		}
+		child.on("error", () => {
+			// post-spawn errors (kill failures) are non-fatal; `exit`/`close` still fire
 		});
+		const proc = wrap(child, pid, opts);
+		try {
+			opts.onSpawn?.(proc);
+		} catch (error) {
+			proc.killNow();
+			reject(error);
+			return;
+		}
+		resolve(proc);
 	});
 }
 
-function wrap(child: ChildProcess, opts: SpawnOptions): MonitorProcess {
-	const pid = child.pid as number;
+function wrap(child: ChildProcess, pid: number, opts: SpawnOptions): MonitorProcess {
 	const startedAt = Date.now();
 	let settled = false;
 	let termTimer: NodeJS.Timeout | undefined;
