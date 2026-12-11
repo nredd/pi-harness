@@ -330,7 +330,7 @@ describe("MonitorManager", () => {
 		expect(all?.lines).toHaveLength(2000);
 		expect(all?.lines[0]).toEqual({ n: 501, text: "501" });
 		expect(all?.missed).toBe(500);
-		expect(globSync(`*/*.json`, { cwd: tmp.dir })).toHaveLength(1);
+		expect(globSync(`*/*.json`, { cwd: tmp.dir })).toEqual([expect.stringMatching(new RegExp(`/${info.id}\\.json$`))]);
 	});
 
 	it("keeps another session's directory untouched", async () => {

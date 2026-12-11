@@ -1,6 +1,6 @@
 /**
  * Orphan safety. See the [monitor README](../../README.md#monitor) for the recovery file layout.
- * A clean exit removes the file. After SIGKILL, the next session's sweep kills the recorded process group.
+ * A clean exit removes the file. After SIGKILL, the next session's sweep attempts authenticated recovery.
  *
  * Safety rules, in order of importance:
  * - never touch a file whose `ownerPid` is alive (`kill(pid, 0)` succeeds or fails with EPERM)
