@@ -1,4 +1,4 @@
-.PHONY: help install format lint type test stock-contract stack installer bench live baselines clean
+.PHONY: help install format lint type test stock-offline stock-contract stack installer bench live baselines clean
 
 PYTEST := uv run --locked pytest
 STACK_ARGS = --stack "$(STACK)"
@@ -23,9 +23,15 @@ type:  ## Type check with ty
 test:  ## Infrastructure units only, no Pi
 	$(PYTEST) tests -v
 	$(MAKE) -C ../.. check-probes
+	$(MAKE) stock-offline
+
+stock-offline:  ## Offline stock graph lock, synthetic resolution and subprocess deadline tests; no network, no Pi
+	node --test tests/stock-pi-lock.test.mjs tests/stock-pi-resolution.test.mjs tests/stock-pi-subprocess.test.mjs
 
 stock-contract:  ## Opt-in networked packed-extension contract against isolated stock Pi
-	node --test tests/stock-pi-lock.test.mjs tests/stock-pi-resolution.test.mjs tests/stock-pi-packed.test.mjs
+	@test "$$PI_STOCK_CONTRACT_RUNNER" = 1 || { printf 'Refusing: set PI_STOCK_CONTRACT_RUNNER=1 on a disposable, credential-free runner only\n'; exit 2; }
+	$(MAKE) stock-offline
+	node --test tests/stock-pi-packed.test.mjs
 
 stack:  ## Real D/E boundaries; explicit PI_BIN and STACK, CI/runner only
 	@test -n "$(STACK)" || (printf 'Set STACK=../../release/stacks/personal.json or stacks/local.json\n'; exit 2)

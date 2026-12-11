@@ -64,9 +64,7 @@ for (const scenario of fixture.cases) {
 			case "wrong-installed-name":
 				writePackage(root, name, { name: "fixture-fork", version: pin.version });
 				break;
-			case "fork-alias":
 			case "unreviewed-origin":
-			case "root-override":
 				evidence.set(join("node_modules", name, "package.json"), {
 					origin: "https://fork.example.invalid/fixture.tgz",
 					integrity: pin.integrity,

@@ -11,7 +11,9 @@ const root = fileURLToPath(new URL("../../../", import.meta.url));
 const fixtures = join(root, "tests/integration/fixtures/stock-pi");
 const npm = join(dirname(process.execPath), "npm");
 
-test("packed todo registers its command through the pinned stock runtime", (t) => {
+// Networked: broad `node --test` discovery must not start it outside a disposable runner.
+const skip = process.env.PI_STOCK_CONTRACT_RUNNER !== "1" && "set PI_STOCK_CONTRACT_RUNNER=1 on a disposable runner";
+test("packed todo registers its command through the pinned stock runtime", { skip }, (t) => {
 	// Node's test timer cannot interrupt a synchronous child. Cap each step by the remaining budget.
 	const deadline = performance.now() + 300_000;
 	const run = (binary, args, cwd, env, input) => {

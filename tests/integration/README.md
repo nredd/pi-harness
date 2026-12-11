@@ -2,11 +2,20 @@
 
 The draft `fixtures/stock-pi/` graph is separate from the shipping workspace lock. Its upstream
 manifest and lock match the reviewed release byte pins; the test lock adds SHA-512 integrities
-for the eight Pi npm artifacts without changing the graph. Those digests were verified against
-npm provenance for the pinned upstream commit and release workflow. Run the offline graph checks
-locally with `node --test tests/integration/tests/stock-pi-{lock,resolution,subprocess}.test.mjs`.
+for the eight Pi npm artifacts without changing the graph. Those digests are not backed by a
+recorded provenance verification in this repository: `release/upstream/pi-1.9.0.json` pins only the
+upstream commit, and the lock test checks self-consistency. Run the procedure below before relying
+on them. Run the offline checks with `make -C tests/integration stock-offline` (also part of
+`make -C tests/integration test`; not part of `make check` or any required CI gate). The lock test
+validates the real fixture lock; `stock-pi-resolution` exercises a synthetic validator over fabricated
+pins and a scratch tree, and does not validate the real graph or lockfile.
 Run the networked `make -C tests/integration stock-contract` only on a disposable,
-credential-free runner, never from a developer account. It packs and installs `@nredd/pi-todo`.
+credential-free runner, never from a developer account; it refuses to run unless
+`PI_STOCK_CONTRACT_RUNNER=1` is set, which asserts that boundary but does not provide it. It packs and
+installs `@nredd/pi-todo`. The extension's non-Pi runtime dependencies (e.g. `@juicesharp/rpiv-config`,
+`@juicesharp/rpiv-i18n`) are resolved live from the registry within their declared ranges, with no
+lock or integrity check, so two runs of the same commit can load different third-party code; only the
+four Pi packages are pinned.
 A separate Node probe resolves four Pi package names from the installed extension directory and
 checks each against its canonical package slot. Stock Pi RPC separately checks that `todos` is
 absent with empty package settings and registered by an extension when settings name the packed
