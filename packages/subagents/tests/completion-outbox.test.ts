@@ -132,6 +132,28 @@ describe("CompletionOutbox", () => {
 		});
 	});
 
+	it("consumes one busy sibling before the boundary and never redelivers it", () => {
+		running = true;
+		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+		outbox.add({ ids: ["a", "b"], build });
+		outbox.cancel("a");
+		outbox.onTurnEnd("stop");
+		outbox.onAgentEnd();
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
+		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
+	});
+
+	it("replaces one grouped completion without losing its unread sibling", () => {
+		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+		outbox.add({ ids: ["a", "b"], build });
+		outbox.add({ ids: ["a"], build: () => ({ content: "new a", details: details("a") }) });
+		outbox.cancel("a");
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
+		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
+	});
+
 	it("replaces an agent's pending notification with its newer completion", () => {
 		outbox.add(item("a"));
 		outbox.add({ ids: ["a"], build: () => ({ content: "<done a again>", details: details("a") }) });
@@ -217,6 +239,23 @@ describe("CompletionOutbox", () => {
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS * 2);
 		expect(send).not.toHaveBeenCalled();
 		expect(outbox.takePending()!.content).toBe("2 background tasks finished.\n\n<done a>\n\n<done b>");
+	});
+
+	it("does not deliver a disposed session's pending completion to a replacement", () => {
+		const replacementSend = vi.fn();
+		outbox.add(item("old"));
+		outbox.dispose();
+		const replacement = new CompletionOutbox(replacementSend, () => false);
+		try {
+			replacement.add(item("new"));
+			outbox.onAgentEnd();
+			outbox.onTurnEnd("stop");
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			expect(replacementSend).toHaveBeenCalledExactlyOnceWith(message("new"));
+		} finally {
+			replacement.dispose();
+		}
 	});
 
 	it("dispose drops pending completions and their timer", () => {
