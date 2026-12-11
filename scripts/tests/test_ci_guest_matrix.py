@@ -1211,6 +1211,18 @@ def test_hostile_plan_runner_fields_cannot_select_a_pool(event: str) -> None:
         )
 
 
+@pytest.mark.parametrize("name", ["contracts", "stack"])
+def test_late_classifier_failure_uses_hosted_ubuntu_reporter(name: str) -> None:
+    """A plan published before a later classifier failure cannot reserve a macOS runner."""
+    trigger = Trigger(event="push")
+    for cell in expand(name, "push").values():
+        if cell["os"] != "macos-14":
+            continue
+        context = {f"matrix.{key}": value for key, value in cell.items()} | classify_context(trigger)
+        context["needs.classify.result"] = "failure"
+        assert render(jobs()[cell_job(name, cell)]["runs-on"], context) == "ubuntu-24.04"
+
+
 def test_every_job_reports_through_the_one_shared_action() -> None:
     """Keep the reporter in one composite action; the jobs differ only in the cell they name."""
     cfg = jobs()

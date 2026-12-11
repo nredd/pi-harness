@@ -15,9 +15,11 @@ def test_every_workflow_runner_is_hosted() -> None:
     expressions = {
         "${{ matrix.os == 'xcode-27' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ matrix.runner }}",
-        "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run "
+        "${{ needs.classify.result == 'success' && "
+        "fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run "
         "&& matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
-        "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', "
+        "${{ needs.classify.result == 'success' && "
+        "fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', "
         "matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}",
     }
