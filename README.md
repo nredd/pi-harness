@@ -600,6 +600,8 @@ Run `verify-only` on a `main` SHA whose CI ran the stack job, then `promote` wit
 
 All CI jobs run on GitHub-hosted runners. macOS CI and the native helper run on `xcode-27` on main pushes and eligible manual dispatches; PRs skip macOS. The runtime graph checks Ubuntu ARM and Ubuntu x86_64, not Debian ARM. No runner pool or fallback is used.
 
+Repository settings: Actions allow GitHub-owned actions and the explicitly selected setup actions, and require full SHA pins. The default workflow token is read-only and cannot approve pull requests. External contributor PRs require approval; review workflow changes before approval. The hosted coverage publisher is the `workflow_run` exception: it executes reviewed default-branch code and treats downloaded artifacts as data, not code. The `main` ruleset requires the four Ubuntu check names.
+
 ### Throttled synthetic PTY experiment
 
 `tests/integration/scenarios/bench/test_throttled_pty.py` is a separate POSIX experiment

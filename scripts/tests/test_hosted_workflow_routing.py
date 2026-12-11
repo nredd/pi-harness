@@ -15,14 +15,14 @@ def test_every_workflow_runner_is_hosted() -> None:
     expressions = {
         "${{ matrix.os == 'xcode-27' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ matrix.runner }}",
-        "${{ matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('contracts ({0})', matrix.os)].run "
         "&& matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', "
         "matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}",
         "${{ startsWith(github.ref_name, '@nredd/pi-computer-use@') && 'xcode-27' || 'ubuntu-24.04' }}",
     }
-    for path in (ROOT / ".github/workflows").glob("*.yml"):
+    workflows = ROOT / ".github/workflows"
+    for path in (*workflows.glob("*.yml"), *workflows.glob("*.yaml")):
         workflow = yaml.safe_load(path.read_text())
         for job in workflow["jobs"].values():
             runner = job.get("runs-on")
@@ -32,6 +32,7 @@ def test_every_workflow_runner_is_hosted() -> None:
             assert runner in HOSTED or runner in expressions, (path, runner)
             matrix = job.get("strategy", {}).get("matrix", {})
             if runner == "${{ matrix.runner }}":
+                assert set(matrix) == {"include"}
                 assert all(cell["runner"] in HOSTED for cell in matrix["include"])
 
 

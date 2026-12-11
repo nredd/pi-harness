@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path, PurePath, PurePosixPath, PureWindowsPath
 from typing import Any
@@ -909,7 +910,7 @@ def test_obsolete_pool_environment_cannot_change_the_plan(
         "BASE": "HEAD~1",
         "HEAD": "HEAD",
         "GITHUB_OUTPUT": str(output),
-        "PI_LINUX_HEARTBEAT": "9999999999:100",
+        "PI_LINUX_HEARTBEAT": f"{int(time.time())}:100",
         "PI_POOLS_DISABLED": "",
         "GITHUB_RUN_ID": "42",
         "GITHUB_REPOSITORY": "fixture/runner",
@@ -917,7 +918,15 @@ def test_obsolete_pool_environment_cannot_change_the_plan(
         monkeypatch.setenv(key, value)
     monkeypatch.setattr(ci_paths, "changed_paths", lambda *_: ("scripts/ci_paths.py",))
     assert ci_classify.classify() == 0
-    plan = json.loads(next(line[5:] for line in output.read_text().splitlines() if line.startswith("plan=")))
+    overridden = output.read_text()
+    monkeypatch.delenv("PI_LINUX_HEARTBEAT")
+    output.write_text("")
+    assert ci_classify.classify() == 0
+    plan = json.loads(next(line[5:] for line in overridden.splitlines() if line.startswith("plan=")))
+    baseline = json.loads(
+        next(line[5:] for line in output.read_text().splitlines() if line.startswith("plan="))
+    )
+    assert plan == baseline
     for cell in plan.values():
         assert "runner" not in cell
         assert all(shard["runner"] in {"ubuntu-24.04", "xcode-27"} for shard in cell["shards"])
@@ -1157,6 +1166,7 @@ def test_a_cell_missing_from_a_successful_plan_fails_instead_of_passing_vacuousl
         Trigger(stack_inputs="false"),
         Trigger(event="push"),
         Trigger(event="push", docs_only="true"),
+        Trigger(event="workflow_dispatch"),
         Trigger(title_problem="too long"),
     ],
 )
@@ -1178,6 +1188,27 @@ def test_a_cell_holds_a_native_slot_only_when_the_plan_runs_it(trigger: Trigger)
         assert bool(entries) is published[check]["run"], check
         runner = ci_paths.RUNNERS[cell["os"]][0]
         assert {shard_runner(cell["os"], entry) for entry in entries} <= {runner}
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push", "workflow_dispatch"])
+def test_hostile_plan_runner_fields_cannot_select_a_pool(event: str) -> None:
+    """Plan-supplied runner and shard OS fields cannot override a job's hosted runner."""
+    trigger = Trigger(event=event)
+    published = json.loads(classify_outputs(trigger)["plan"])
+    for name in ("contracts", "stack"):
+        for check, cell in expand(name, event).items():
+            published[check]["runner"] = "self-hosted"
+            context = {f"matrix.{key}": value for key, value in cell.items()}
+            context["matrix.runner"] = "self-hosted"
+            context |= classify_context(trigger)
+            context["needs.classify.outputs.plan"] = json.dumps(published)
+            actual = render(jobs()[cell_job(name, cell)]["runs-on"], context)
+            assert actual == PLATFORMS[cell["os"]][0]
+    for os_name, job in OWNED_SHARD_JOBS.items():
+        hostile = {"os": "macos-14", "runner": "self-hosted"}
+        assert render(jobs()[job]["runs-on"], {f"matrix.{k}": v for k, v in hostile.items()}) == (
+            "ubuntu-24.04" if os_name == "ubuntu-24.04" else "xcode-27"
+        )
 
 
 def test_every_job_reports_through_the_one_shared_action() -> None:

@@ -221,7 +221,7 @@ jobs:
       fail-fast: false
       matrix:
         include: ${{ fromJSON(needs.classify.outputs.plan)['owned (ubuntu-24.04)'].shards }}
-    runs-on: &owned-shard-runner ${{ matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     defaults: &owned-shard-defaults
       run:
         shell: bash -e {0}
@@ -365,7 +365,7 @@ jobs:
     concurrency:
       group: ${{ github.workflow }}-owned-shards-macos-${{ matrix.os }}-${{ matrix.shard }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run || false }}
-    runs-on: *owned-shard-runner
+    runs-on: xcode-27
     defaults: *owned-shard-defaults
     timeout-minutes: *owned-shard-timeout
     steps: *owned-shard-steps
