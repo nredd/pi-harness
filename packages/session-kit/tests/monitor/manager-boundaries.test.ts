@@ -1,10 +1,10 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { COALESCE_MS, MonitorManager } from "../../src/monitor/manager.ts";
-import { rootDir } from "../../src/monitor/pidfiles.ts";
+import { rootDir, sweepOrphans } from "../../src/monitor/pidfiles.ts";
 import type { MonitorProcess, SpawnOptions } from "../../src/monitor/process.ts";
 import type { MonitorMessage } from "../../src/monitor/types.ts";
 import { tempDir } from "../fixtures/monitor/helpers.ts";
@@ -58,8 +58,8 @@ function manager(overrides: Partial<ConstructorParameters<typeof MonitorManager>
 }
 
 /** Durable recovery location for this test's session and generated monitor ID. */
-function pidfile(id = "m1", root = tmp.dir): string {
-	return join(root, `boundaries.${process.pid}`, `${id}.json`);
+function pidfiles(id = "m1", root = tmp.dir): string[] {
+	return globSync(`*/${id}.json`, { cwd: root }).map((file) => join(root, file));
 }
 
 describe("monitor manager spawn failure outcomes", () => {
@@ -86,7 +86,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(mgr.info(info.id)).toMatchObject({ status: "exited", exitCode: 4, lines: 4, endedAt: clock.now() });
 		expect(sent).toHaveLength(1);
 		expect(sent[0]?.text).toContain("exited with code 4");
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 	});
 
@@ -112,7 +112,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(child.kills).toBe(1);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 		expect(sent).toEqual([]);
 	});
@@ -147,7 +147,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(processes.last.kills).toBe(1);
 		expect(processes.last.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
-		expect(existsSync(pidfile())).toBe(false);
+		expect(pidfiles()).toEqual([]);
 		expect(clock.pending).toBe(0);
 		expect(sent).toEqual([]);
 		matcherFault.fail = false;
@@ -178,7 +178,7 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(mgr.info(running.id)).toMatchObject({ status: "exited", signal: "SIGKILL" });
 		await mgr.dispose();
 		expect(process.listeners("exit")).not.toContain(backstop);
-		expect(existsSync(pidfile(running.id))).toBe(false);
+		expect(pidfiles(running.id)).toEqual([]);
 		expect(clock.pending).toBe(0);
 	});
 });
@@ -200,9 +200,10 @@ describe("monitor manager lookups and stop races", () => {
 			secondFinished = true;
 		});
 		await Promise.resolve();
-		expect(secondFinished).toBe(false);
+		const finishedEarly = secondFinished;
 		child?.exit(null, "SIGTERM");
 		await Promise.all([first, second]);
+		expect(finishedEarly).toBe(false);
 		expect(mgr.list()).toEqual([]);
 		expect(sent).toEqual([]);
 	});
@@ -212,12 +213,31 @@ describe("monitor manager lookups and stop races", () => {
 		try {
 			const mgr = manager({ root: undefined });
 			await mgr.start({ argv: ["fixture"], name: "default-root" }, tmp.dir);
-			expect(existsSync(pidfile("m1", rootDir()))).toBe(true);
+			expect(pidfiles("m1", rootDir())).toHaveLength(1);
 			await mgr.dispose();
-			expect(existsSync(pidfile("m1", rootDir()))).toBe(false);
+			expect(pidfiles("m1", rootDir())).toEqual([]);
 		} finally {
 			vi.unstubAllEnvs();
 		}
+	});
+
+	it("preserves recovery for overlapping managers of the same session", async () => {
+		const first = manager();
+		const second = manager();
+		const [a, b] = await Promise.all([
+			first.start({ argv: ["fixture"], name: "first" }, tmp.dir),
+			second.start({ argv: ["fixture"], name: "second" }, tmp.dir),
+		]);
+		expect([a.id, b.id]).toEqual(["m1", "m1"]);
+		const records = pidfiles();
+		expect(records).toHaveLength(2);
+		expect((await sweepOrphans(tmp.dir, "me")).skippedLive.sort()).toEqual(records.sort());
+		await first.dispose();
+		const remaining = pidfiles();
+		expect(remaining).toHaveLength(1);
+		expect(JSON.parse(readFileSync(remaining[0] as string, "utf8"))).toMatchObject({ childPid: b.pid });
+		await second.dispose();
+		expect(readdirSync(tmp.dir)).toEqual([]);
 	});
 
 	it("disposes one owner without stopping or delivering the other owner's monitor", async () => {

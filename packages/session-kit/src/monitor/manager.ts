@@ -4,6 +4,7 @@
  * look at other session directories, lives in `pidfiles.ts` and only touches dead owners).
  */
 
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { type CoalescedBatch, Coalescer } from "./coalescer.ts";
@@ -86,7 +87,10 @@ export class MonitorManager {
 	constructor(opts: ManagerOptions) {
 		this.clock = opts.clock ?? realClock;
 		this.opts = { coalesceMs: COALESCE_MS, killGraceMs: KILL_GRACE_MS, ownerPid: process.pid, ...opts };
-		this.sessionDir = join(opts.root ?? defaultRootDir(), sessionDirName(opts.sessionId, this.opts.ownerPid));
+		this.sessionDir = join(
+			opts.root ?? defaultRootDir(),
+			`${sessionDirName(opts.sessionId, this.opts.ownerPid)}.${randomUUID()}`,
+		);
 		// SIGKILL cannot be caught (the pidfile sweep covers that), but any other exit path must not leak children.
 		process.once("exit", this.exitBackstop);
 	}

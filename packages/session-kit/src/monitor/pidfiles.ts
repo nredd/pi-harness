@@ -1,5 +1,5 @@
 /**
- * Orphan safety. Each monitor writes `<root>/<sessionId>/<id>.json`; a clean exit removes it. When pi
+ * Orphan safety. Each monitor writes `<root>/<manager-generation>/<id>.json`; a clean exit removes it. When pi
  * is SIGKILLed the files stay behind, and the next session's sweep kills the recorded process group.
  *
  * Safety rules, in order of importance:
