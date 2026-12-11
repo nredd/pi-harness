@@ -30,7 +30,7 @@ try {
 	};
 	const run = (args) => {
 		const result = spawnSync(executable, args, {
-			cwd: join(scratch, "work"), env, encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"],
+			cwd: join(scratch, "work", args[0] === "--version" ? "" : "invocation"), env, encoding: "utf8", timeout: 30000, killSignal: "SIGKILL", stdio: ["ignore", "pipe", "pipe"],
 		});
 		if (result.error || result.status !== 0) {
 			throw new Error(`Upstream invocation failed: ${result.error?.message ?? `exit ${result.status}`}`);
@@ -39,8 +39,9 @@ try {
 	};
 	const version = run(["--version"]);
 	if (version !== "1.9.0") throw new Error(`Expected upstream version '1.9.0', got '${version}'`);
+	mkdirSync(join(scratch, "work", "invocation"));
 	run(["--offline", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--extension", fixture, "--print", "/upstream-smoke"]);
-	if (readFileSync(join(scratch, "work", "invoked"), "utf8") !== "upstream-smoke\n") {
+	if (readFileSync(join(scratch, "work", "invocation", "invoked"), "utf8") !== "upstream-smoke\n") {
 		throw new Error("Fixture command produced an invalid marker");
 	}
 	console.log("Upstream extension smoke passed (1.9.0)");
