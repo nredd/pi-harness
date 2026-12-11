@@ -298,15 +298,16 @@ describe("wrap-up reminder", () => {
 		await announce(approval("p1"));
 		const prior = { type: "custom", customType: "other" };
 		const event = { ...settleEvent([user, assistant]), entries: [prior], continue: true };
+		const snapshot = structuredClone(event.entries);
 		const result = (await handler("agent_before_settle")(event, ctx)) as {
 			entries: Record<string, unknown>[];
 			continue: boolean;
 		};
 		expect(result.continue).toBe(true);
 		expect(result.entries).toHaveLength(2);
-		expect(result.entries[0]).toEqual(prior);
+		expect(result.entries.slice(0, 1)).toEqual(snapshot);
 		expect(result.entries[1]).toMatchObject({ customType: PLAN_REMINDER_MESSAGE_TYPE });
-		expect(event.entries).toEqual([prior]);
+		expect(event.entries).toEqual(snapshot);
 		expect(await handler("agent_before_settle")({ ...event, outcome: "aborted" }, ctx)).toBeUndefined();
 	});
 
@@ -1237,14 +1238,14 @@ describe("settling with nothing armed to wake the parent", () => {
 		expect(await handler("agent_before_settle")(settleEvent([user, assistant]), ctx)).toBeDefined();
 	});
 
-	it("preserves earlier drafts when requesting a held-work continuation", async () => {
+	it.each([false, true])("preserves drafts when held (prior: %s)", async (prior) => {
 		const { handler, ctx } = await start(tasks({ id: 1 }));
 		const entries = [
 			{ type: "custom", customType: "first" },
 			{ type: "custom", customType: "second" },
 		];
 		const snapshot = structuredClone(entries);
-		const event = { ...settleEvent([user, assistant]), entries, continue: true };
+		const event = { ...settleEvent([user, assistant]), entries, continue: prior };
 		const result = (await handler("agent_before_settle")(event, ctx)) as {
 			entries: Array<{ customType: string }>;
 			continue: boolean;

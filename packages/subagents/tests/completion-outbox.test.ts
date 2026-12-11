@@ -18,6 +18,7 @@ function details(id: string, others?: NotificationDetails[]): NotificationDetail
 
 const message = (id: string) => ({ content: `<done ${id}>`, details: details(id) });
 const item = (id: string): OutboxItem => ({ ids: [id], build: () => message(id) });
+const groupBuilder = () => vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
 
 describe("CompletionOutbox", () => {
 	let running: boolean;
@@ -101,6 +102,18 @@ describe("CompletionOutbox", () => {
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).toHaveBeenCalledOnce();
 		});
+
+		it("sends a completion between end and settle after the second boundary", () => {
+			outbox.onAgentEnd();
+			outbox.add(item("a"));
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			outbox.onAgentEnd();
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
+			expect(send).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+		});
 	});
 
 	describe("cancel — the result was read before the send", () => {
@@ -113,7 +126,7 @@ describe("CompletionOutbox", () => {
 		});
 
 		it("builds a group's notification from the members still unread", () => {
-			const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+			const build = groupBuilder();
 			outbox.add({ ids: ["a", "b"], build });
 			outbox.cancel("a");
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
@@ -134,7 +147,7 @@ describe("CompletionOutbox", () => {
 
 	it("consumes one busy sibling before the boundary and never redelivers it", () => {
 		running = true;
-		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+		const build = groupBuilder();
 		outbox.add({ ids: ["a", "b"], build });
 		outbox.cancel("a");
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
@@ -148,7 +161,7 @@ describe("CompletionOutbox", () => {
 	});
 
 	it("replaces one grouped completion without losing its unread sibling", () => {
-		const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+		const build = groupBuilder();
 		outbox.add({ ids: ["a", "b"], build });
 		outbox.add({ ids: ["a"], build: () => ({ content: "new a", details: details("a") }) });
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
@@ -250,6 +263,7 @@ describe("CompletionOutbox", () => {
 		const replacementSend = vi.fn();
 		outbox.add(item("old"));
 		outbox.dispose();
+		expect(vi.getTimerCount()).toBe(0);
 		const replacement = new CompletionOutbox(replacementSend, () => false);
 		try {
 			replacement.add(item("new"));
