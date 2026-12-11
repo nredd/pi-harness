@@ -12,10 +12,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
-from pi_release.runtime_lock import NpmGraph, RuntimeLockError, stream_digest, validate_archive
+from pi_release.runtime_lock import NpmGraph, RuntimeLockError, install_graph, stream_digest, validate_archive
 from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestation
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from pi_release.upstream_inputs import ReviewedPin
@@ -32,6 +33,53 @@ class CoreInventory:
     archives: dict[str, Path]
 
 
+def stage_core_inventory(
+    inventory: CoreInventory,
+    prefix: Path,
+    scratch: Path,
+    npm: str,
+    *,
+    checkpoint: Callable[[], None],
+) -> Path:
+    """Replay the verified core offline and return its audited Pi executable.
+
+    The caller must keep the inputs and staging directories protected from concurrent writes,
+    supply a trusted npm executable, and retain its checkpoint through any subsequent use.
+    This is nonshipping and performs neither a live switch nor platform qualification.
+
+    Parameters:
+        inventory (CoreInventory): verified lock and complete archive inventory.
+        prefix (Path): empty private staged prefix.
+        scratch (Path): private npm scratch directory.
+        npm (str): trusted preflight-selected npm executable.
+        checkpoint (Callable[[], None]): caller's directory identity check.
+
+    Returns:
+        Path: the staged Pi executable, after offline replay and byte audit.
+
+    Raises:
+        OSError | ValueError: offline replay or installed-byte audit fails.
+    """
+    install_graph(inventory.graph, prefix, scratch, npm, inventory.archives, checkpoint=checkpoint)
+    checkpoint()
+    package = prefix / ROOT_KEY
+    manifest = json.loads((package / "package.json").read_bytes())
+    bins = manifest.get("bin")
+    target = bins.get("pi") if isinstance(bins, dict) else None
+    executable = prefix / "node_modules" / ".bin" / "pi"
+    if not isinstance(target, str) or not target or not executable.is_symlink():
+        raise RuntimeLockError("Staged core has no authenticated Pi launcher")
+    resolved = (package / target).resolve()
+    if (
+        not resolved.is_relative_to(package.resolve())
+        or executable.resolve() != resolved
+        or not resolved.is_file()
+    ):
+        raise RuntimeLockError("Staged Pi launcher differs from the core package")
+    checkpoint()
+    return executable
+
+
 def verify_core_inventory(
     package: Path,
     lock: Path,
@@ -41,6 +89,7 @@ def verify_core_inventory(
     gh: Path,
     pin: ReviewedPin,
     archives: dict[str, Path],
+    sibling_bundles: dict[str, Path] | None = None,
 ) -> CoreInventory:
     """Verify the reviewed pair, attested root and every local pinned archive.
 
@@ -56,6 +105,8 @@ def verify_core_inventory(
         gh (Path): absolute trusted gh executable.
         pin (ReviewedPin): reviewed identities and producer policy.
         archives (dict[str, Path]): local archives keyed by non-root lock entry.
+        sibling_bundles (dict[str, Path] | None): attestation bundles keyed by sibling lock entry;
+            their reviewed identities must be present in `pin`.
 
     Returns:
         CoreInventory: structural graph and verified archive inventory.
@@ -85,6 +136,26 @@ def verify_core_inventory(
     if root.get("integrity", integrity) != integrity:
         raise RuntimeLockError("Coding-agent lock integrity differs from reviewed npm subject")
     root["integrity"] = integrity
+    sibling_bundles = sibling_bundles or {}
+    missing = {
+        key
+        for key, entry in entries.items()
+        if key and entry.get("inBundle") is not True and "integrity" not in entry
+    }
+    if set(sibling_bundles) != missing or set(pin.siblings) != missing:
+        raise RuntimeLockError("Reviewed sibling identities differ from missing lock integrity")
+    for key, sibling_bundle in sibling_bundles.items():
+        npm = pin.siblings[key]
+        name = key.rsplit("node_modules/", 1)[-1]
+        expected_subject = f"pkg:npm/{quote(name, safe='/')}@{entries[key]['version']}"
+        if (
+            not name.startswith("@earendil-works/")
+            or npm.subject != expected_subject
+            or npm.signer_workflow != pin.npm.signer_workflow
+            or not sibling_bundle.is_absolute()
+        ):
+            raise RuntimeLockError("Invalid reviewed sibling identity")
+        entries[key]["integrity"] = "sha512-" + base64.b64encode(bytes.fromhex(npm.sha512)).decode("ascii")
     graph = NpmGraph(manifest=projected, lock=native_lock)
     for key, entry in entries.items():
         name = key.rsplit("node_modules/", 1)[-1]
@@ -109,4 +180,8 @@ def verify_core_inventory(
             raise RuntimeLockError("Runtime tarball bytes do not match authenticated npm SRI")
         validate_archive(path, strict_paths=True)
     verify_npm_attestation(inventory[ROOT_KEY], bundle, gh, pin)
+    for key, sibling_bundle in sibling_bundles.items():
+        verify_npm_attestation(
+            inventory[key], sibling_bundle, gh, pin.model_copy(update={"npm": pin.siblings[key]})
+        )
     return CoreInventory(graph=graph, archives=inventory)

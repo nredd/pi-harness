@@ -19,6 +19,7 @@ import inspect
 import io
 import json
 import os
+import pickle
 import re
 import runpy
 import shutil
@@ -2652,6 +2653,76 @@ def test_kind_changed_after_planning_never_enters_the_journal(
     assert rollback(layout)
     assert {k: v for k, v in tree(harness.home).items() if "pi-stack" not in k} == before
     assert not layout.journal.exists()
+
+
+def test_switch_reports_completed_journaled_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Expose deterministic post-placement events without requiring process termination."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    layout = harness.layout
+    plan = plan_install(layout, harness.verified)
+    layout.root.mkdir(parents=True)
+    staged = install.stage(layout, harness.verified, plan, layout.root / "staging" / "x")
+    events: list[str] = []
+    with AnchoredStore() as held:
+        switch(
+            layout,
+            harness.verified,
+            plan,
+            staged,
+            Journal(layout, layout.backups / "observed", anchors=held),
+            after_switch_step=events.append,
+        )
+    assert "package:npm" in events
+    assert events[-1] == "state"
+    assert rollback(layout)
+
+
+@pytest.mark.parametrize("stop", ["package:npm", "state"])
+def test_switch_process_interruption_restores_predecessor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stop: str
+) -> None:
+    """Stop after a journaled package switch and recover the predecessor without resolution."""
+    harness = Harness(tmp_path, monkeypatch)
+    seed_existing(harness.home)
+    layout = harness.layout
+    layout.root.mkdir(parents=True)
+    predecessor = b'{"source_sha":"previous","stack_sha256":"previous","sentinel":"complete"}'
+    layout.state.write_bytes(predecessor)
+    plan = plan_install(layout, harness.verified)
+    staged = install.stage(layout, harness.verified, plan, layout.root / "staging" / "x")
+    before = {k: v for k, v in tree(harness.home).items() if "pi-stack" not in k}
+    script = dedent(
+        """\
+        import os, pickle, sys
+        from pi_release.install import Journal, switch
+        from pi_release.install_paths import AnchoredStore
+        layout, verified, plan, staged, stop = pickle.load(sys.stdin.buffer)
+        with AnchoredStore() as held:
+            journal = Journal(layout, layout.backups / 'interrupt', anchors=held)
+            switch(layout, verified, plan, staged, journal,
+                   after_switch_step=lambda step: os._exit(77) if step == stop else None)
+        os._exit(78)
+        """
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", script],
+        input=pickle.dumps((layout, harness.verified, plan, staged, stop)),
+        env={
+            "PATH": os.environ["PATH"],
+            "HOME": str(harness.home),
+            "PYTHONPATH": str(INTEGRATION.parents[1] / "release"),
+        },
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 77
+    assert layout.journal.is_file()
+    assert rollback(layout)
+    assert not layout.journal.exists()
+    assert layout.state.read_bytes() == predecessor
+    assert {k: v for k, v in tree(harness.home).items() if "pi-stack" not in k} == before
+    assert rollback(layout) == []
 
 
 def test_kind_changed_mid_run_rolls_back_and_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

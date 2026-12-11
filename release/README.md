@@ -41,19 +41,34 @@ Do not log the unsanitized diagnostics.
 `pi_release.upstream_plan.verify_core_inventory` is an experimental, nonshipping check of a
 reviewed install pair and local archive inventory. It authenticates the supplied coding-agent
 archive using the same verifier, binds its reviewed SHA-512 to the lock, and checks every other
-non-bundled archive against integrity already present in the reviewed lock. Missing integrity or
-archives fail closed; local bytes and registry metadata are not sources of trust. It preserves
+non-bundled archive against integrity in the reviewed lock or a separately reviewed sibling identity
+and verified attestation. Missing identities, bundles or archives fail closed; local bytes and
+registry metadata are not sources of trust. It preserves
 lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
 [`verify_core_inventory` docstring](pi_release/upstream_plan.py#L45-L49) for graph validation limits
 and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
 install, assemble, or execute packages. All archive paths are resolved to regular files and checked
 with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
-verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity,
-so this check cannot establish a complete real inventory with the current reviewed inputs alone.
+verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity; `upstream/pi-1.9.0.json` records separately reviewed
+sibling subjects and digests. Its real graph remains rejected by strict archive path validation.
 
 The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
 including redundant separators and `.` components. Shipping runtime validation retains its original
-raw-name duplicate check for compatibility with pinned fork archives.
+raw-name duplicate check for compatibility with pinned fork archives. `stage_core_inventory` can replay
+a verified inventory with native npm offline and audit its installed bytes; it does not switch a live
+install or qualify a platform. The caller must protect inputs and staging paths from concurrent writes.
+The internal `switch(..., after_switch_step=...)` callback identifies `package:<tree>` and `state`
+after their journaled replacements; fixture processes may terminate there and call `rollback` on restart. This is
+not a CLI option or a guarantee of recovery after power loss.
+
+`capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
+bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
+both selected graphs offline into private core and agent trees for the existing journaled switch;
+it checks the snapshot's core asset SHA-256 and reuses installed-byte audits. The caller must
+independently authenticate the snapshot and graph, retain all selected archives, protect the inputs
+and staging paths, and hold the installer lock and anchors. These internal nonshipping interfaces
+never change the pin, resolve packages or authorize a live switch. Fixture transactions use synthetic
+snapshot content and do not require or establish promotion evidence.
 
 ## Stack settings contract
 

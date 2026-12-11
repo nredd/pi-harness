@@ -48,6 +48,9 @@ class ReviewedPin(BaseModel):
     tag: str = Field(min_length=1, description="Reviewed release tag.")
     release_id: int = Field(gt=0, description="Reviewed GitHub release ID.")
     npm: ReviewedNpm = Field(description="Reviewed npm artifact and producer.")
+    siblings: dict[str, ReviewedNpm] = Field(
+        default_factory=dict, description="Reviewed sibling npm identities by lock key."
+    )
     assets: dict[str, ReviewedAsset] = Field(min_length=1, description="Reviewed release assets by name.")
 
 

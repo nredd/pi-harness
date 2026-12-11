@@ -3111,6 +3111,7 @@ def switch(
     journal: Journal,
     *,
     staged_core: Path | None = None,
+    after_switch_step: Callable[[str], None] | None = None,
 ) -> None:
     """Move staged state into place, journaling every replacement first.
 
@@ -3121,9 +3122,19 @@ def switch(
         staged_agent (Path | None): staged agent tree, when packages changed.
         journal (Journal): durable step record.
         staged_core (Path | None): verified private core prefix, when the core changed.
+        after_switch_step (Callable[[str], None] | None): caller-controlled process interruption
+            checkpoint after a package tree or state is journaled and placed. Not exposed by the CLI.
     """
     with journal.open_backups():
-        switch_anchored(layout, verified, plan, staged_agent, journal, staged_core=staged_core)
+        switch_anchored(
+            layout,
+            verified,
+            plan,
+            staged_agent,
+            journal,
+            staged_core=staged_core,
+            after_switch_step=after_switch_step,
+        )
 
 
 def switch_anchored(
@@ -3134,6 +3145,7 @@ def switch_anchored(
     journal: Journal,
     *,
     staged_core: Path | None,
+    after_switch_step: Callable[[str], None] | None,
 ) -> None:
     """Switch targets while `journal` holds the backup directory descriptors open.
 
@@ -3144,6 +3156,7 @@ def switch_anchored(
         staged_agent (Path | None): staged packages.
         journal (Journal): journal with an open backup directory.
         staged_core (Path | None): staged core prefix.
+        after_switch_step (Callable[[str], None] | None): optional post-placement checkpoint.
     """
     journal.anchors.directory(layout.agent_dir, create=True)
     if staged_core is not None:
@@ -3169,6 +3182,8 @@ def switch_anchored(
             if backup is not None:
                 journal.save(live, backup)
             journal.place(staged if staged.exists() else None, live)
+            if after_switch_step is not None:
+                after_switch_step(f"package:{tree}")
     for name, desired in ((SETTINGS_FILE, plan.settings), (SUBAGENTS_FILE, plan.subagents)):
         if desired is not None:
             replace_file(journal, layout.agent_dir / name, name, json.dumps(desired, indent=2) + "\n")
@@ -3194,6 +3209,8 @@ def switch_anchored(
     else:
         state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
     replace_file(journal, layout.state, STATE_FILE, json.dumps(state, indent=2) + "\n")
+    if after_switch_step is not None:
+        after_switch_step("state")
 
 
 def retire_path(journal: Journal, target: Path, name: str) -> None:

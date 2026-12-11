@@ -1,0 +1,150 @@
+"""Capture complete predecessor selection bytes for nonshipping transactions.
+
+References:
+- https://docs.npmjs.com/cli/v11/configuring-npm/package-lock-json
+"""
+
+from __future__ import annotations
+
+import hashlib
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from pi_release import install
+from pi_release.promotion import load_promoted_snapshot
+from pi_release.release import release_package_urls
+from pi_release.runtime_lock import DependencyGraph, selected_graphs
+from pi_release.stack import source_string
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+    from pi_release.install_paths import AnchoredStore
+    from pi_release.stack import Stack
+    from pi_release.stack_cli import StackPin
+
+
+@dataclass(frozen=True)
+class Predecessor:
+    """Original consumer pin and exact snapshot and all platform graph bytes.
+
+    This captures identity only. It does not authenticate the graph, retain archive bytes,
+    or guarantee an offline reinstall; the caller must verify and retain those separately.
+    """
+
+    pin: StackPin
+    snapshot: bytes
+    graph: bytes
+    graph_sha256: str
+
+
+@dataclass(frozen=True)
+class PreparedPredecessor:
+    """Exact prior verified selection and its private staged core and agent trees."""
+
+    verified: install.Verified
+    core: Path
+    agent: Path
+
+
+def stage_predecessor(
+    predecessor: Predecessor,
+    archives: dict[str, dict[str, Path]],
+    layout: install.Layout,
+    staging: Path,
+    npm: str,
+    *,
+    anchors: AnchoredStore,
+) -> PreparedPredecessor:
+    """Stage both predecessor graphs offline without switching or resolving packages.
+
+    Caller must independently authenticate the retained graph and snapshot, protect every
+    input and staging path from concurrent writes, and hold the installer lock and anchors.
+    `install.stage` rechecks SRI and audits installed bytes. This is an internal nonshipping
+    interface; it does not grant admission to a live installation or attest the inputs.
+
+    Parameters:
+        predecessor (Predecessor): captured original pin, snapshot and all-platform graph.
+        archives (dict[str, dict[str, Path]]): complete core and agent inventories for this host.
+        layout (install.Layout): caller's isolated installer layout.
+        staging (Path): private empty staging directory.
+        npm (str): trusted native npm executable selected by the caller.
+        anchors (AnchoredStore): caller-held directory identity owner.
+
+    Returns:
+        PreparedPredecessor: verified selection and private staged tree paths.
+
+    Raises:
+        ValueError: identity, platform or inventory is inconsistent.
+        install.InstallError: authenticated staging fails.
+        OSError: input or staging files cannot be read or written.
+    """
+    if hashlib.sha256(predecessor.graph).hexdigest() != predecessor.graph_sha256:
+        raise ValueError("Predecessor graph bytes differ from captured identity")
+    checked = capture_predecessor(predecessor.pin, predecessor.snapshot, predecessor.graph)
+    snapshot = load_promoted_snapshot(checked.snapshot, checked.pin.source_sha)
+    graph = DependencyGraph.model_validate_json(checked.graph)
+    graphs = selected_graphs(graph.runtime)
+    if set(archives) != {"core", "agent"} or any(
+        set(archives[kind])
+        != {key for key, entry in item.lock["packages"].items() if key and entry.get("inBundle") is not True}
+        for kind, item in graphs.items()
+    ):
+        raise ValueError("Predecessor archive inventory differs from selected graphs")
+    verify_predecessor_core(snapshot.stack, archives["core"])
+    verified = install.Verified(
+        snapshot, [source_string(item) for item in snapshot.stack.sources], {}, graph, archives
+    )
+    plan = install.Plan(install_core=True, install_packages=True)
+    agent = install.stage(layout, verified, plan, staging, tools={"npm": npm}, anchors=anchors)
+    if agent is None:
+        raise ValueError("Predecessor agent staging did not return a tree")
+    return PreparedPredecessor(verified, staging / "core", agent)
+
+
+def verify_predecessor_core(stack: Stack, archives: dict[str, Path]) -> None:
+    """Bind the predecessor core root to the snapshot's exact asset SHA-256.
+
+    Parameters:
+        stack (Stack): captured predecessor stack.
+        archives (dict[str, Path]): selected core graph's local archive inventory.
+
+    Raises:
+        ValueError: the snapshot lacks the core asset or its bytes differ.
+        OSError: the core archive cannot be read.
+    """
+    url = release_package_urls(stack.core.tag)["pi-coding-agent"]
+    expected = stack.core.integrity.get(url.rsplit("/", 1)[-1])
+    if expected is None:
+        raise ValueError("Predecessor snapshot lacks the core root asset")
+    with archives["node_modules/@earendil-works/pi-coding-agent"].open("rb") as source:
+        digest = hashlib.file_digest(source, "sha256").hexdigest()
+    if digest != expected:
+        raise ValueError("Predecessor core differs from snapshot asset")
+
+
+def capture_predecessor(pin: StackPin, snapshot: bytes, graph: bytes) -> Predecessor:
+    """Bind the existing pin, snapshot and complete source-selected runtime graph.
+
+    The caller must authenticate the snapshot and graph independently and retain the graph's
+    referenced archives for offline replay. This function does not promote, resolve or install.
+
+    Parameters:
+        pin (StackPin): existing consumer pin, unchanged.
+        snapshot (bytes): exact pinned snapshot bytes.
+        graph (bytes): exact separately authenticated dependency graph bytes.
+
+    Returns:
+        Predecessor: original bytes and graph digest for identity comparison.
+
+    Raises:
+        ValueError: the pin, snapshot and graph do not identify the same source and stack.
+    """
+    if hashlib.sha256(snapshot).hexdigest() != pin.snapshot_sha256:
+        raise ValueError("Predecessor snapshot differs from pin")
+    selected = load_promoted_snapshot(snapshot, pin.source_sha)
+    runtime = DependencyGraph.model_validate_json(graph)
+    if runtime.source_sha != pin.source_sha:
+        raise ValueError("Predecessor graph differs from pin source")
+    runtime.runtime.bind(selected.stack)
+    return Predecessor(pin, snapshot, graph, hashlib.sha256(graph).hexdigest())

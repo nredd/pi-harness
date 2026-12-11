@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import shutil
+import subprocess
 import tarfile
 from dataclasses import dataclass
 from hashlib import sha256, sha512
@@ -14,8 +17,8 @@ from typing import Any, cast
 import pytest
 from pi_release import upstream_plan
 from pi_release.runtime_lock import RuntimeLockError, sri
-from pi_release.upstream_inputs import ReviewedAsset, ReviewedPin
-from pi_release.upstream_plan import verify_core_inventory
+from pi_release.upstream_inputs import ReviewedAsset, ReviewedNpm, ReviewedPin
+from pi_release.upstream_plan import stage_core_inventory, verify_core_inventory
 from pydantic import ValidationError
 
 ROOT = "node_modules/@earendil-works/pi-coding-agent"
@@ -35,6 +38,105 @@ class InventoryFixture:
     archives: dict[str, Path]
     manifest: dict[str, Any]
     lock: dict[str, Any]
+
+
+@pytest.mark.parametrize(
+    "case", ["valid", "missing-bin", "empty-bin", "no-link", "escape", "wrong-link", "missing-target"]
+)
+def test_stage_replays_only_verified_inventory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Replay the exact inventory and reject launchers outside the audited core."""
+    data = fixture(tmp_path, monkeypatch)
+    inventory = verify_core_inventory(
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=data.pin,
+        archives=data.archives,
+    )
+    calls: list[tuple[Any, ...]] = []
+
+    def checkpoint() -> None:
+        pass
+
+    def replay(*args: Any, **kwargs: Any) -> None:
+        calls.append((*args, kwargs["checkpoint"]))
+
+    monkeypatch.setattr(upstream_plan, "install_graph", replay)
+    prefix, scratch = tmp_path / "prefix", tmp_path / "scratch"
+    package = prefix / ROOT
+    package.mkdir(parents=True)
+    target = "" if case == "empty-bin" else ("../../../../escape" if case == "escape" else "index.js")
+    manifest = {} if case == "missing-bin" else {"bin": {"pi": target}}
+    (package / "package.json").write_text(json.dumps(manifest))
+    if case != "missing-target":
+        (package / "index.js").write_text("fixture")
+    link = prefix / "node_modules/.bin/pi"
+    link.parent.mkdir()
+    if case != "no-link":
+        link.symlink_to(package / ("other.js" if case == "wrong-link" else target or "index.js"))
+    if case == "valid":
+        assert stage_core_inventory(inventory, prefix, scratch, "/trusted/npm", checkpoint=checkpoint) == link
+    else:
+        with pytest.raises(RuntimeLockError, match="launcher"):
+            stage_core_inventory(inventory, prefix, scratch, "/trusted/npm", checkpoint=checkpoint)
+    assert calls == [(inventory.graph, prefix, scratch, "/trusted/npm", inventory.archives, checkpoint)]
+
+
+def test_fixture_core_replays_offline_and_runs_without_credentials(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Stage synthetic core bytes with native npm and execute its audited fixture launcher."""
+    check_output = subprocess.check_output
+    data = fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    for path, name in ((data.root, "pi-coding-agent"), (data.archives[SIBLING], "pi-ai")):
+        manifest: dict[str, Any] = {"name": f"@earendil-works/{name}", "version": "1.0.0"}
+        if name == "pi-coding-agent":
+            manifest |= {"bin": {"pi": "index.js"}, "dependencies": {"@earendil-works/pi-ai": "1.0.0"}}
+        with tarfile.open(path, "w:gz") as tar:
+            for filename, contents in {
+                "package.json": json.dumps(manifest).encode(),
+                "index.js": b"#!/usr/bin/env node\nconsole.log('synthetic-pi')\n",
+            }.items():
+                info = tarfile.TarInfo(f"package/{filename}")
+                info.mode = 0o755
+                info.size = len(contents)
+                tar.addfile(info, io.BytesIO(contents))
+    data.lock["packages"][ROOT]["bin"] = {"pi": "index.js"}
+    data.lock["packages"][SIBLING]["integrity"] = sri(data.archives[SIBLING].read_bytes())
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    pin = pin.model_copy(
+        update={"npm": pin.npm.model_copy(update={"sha512": sha512(data.root.read_bytes()).hexdigest()})}
+    )
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    inventory = verify_core_inventory(
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=pin,
+        archives=data.archives,
+    )
+    npm = shutil.which("npm")
+    assert npm is not None
+    executable = stage_core_inventory(
+        inventory, tmp_path / "prefix", tmp_path / "scratch", npm, checkpoint=lambda: None
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(tmp_path / "home"),
+        "PI_CODING_AGENT_DIR": str(tmp_path / "pi"),
+        "XDG_CACHE_HOME": str(tmp_path / "cache"),
+    }
+    result = subprocess.run(
+        [str(executable)], env=env, capture_output=True, text=True, check=True, timeout=30
+    )
+    assert result.stdout == "synthetic-pi\n"
 
 
 def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -57,7 +159,8 @@ def test_inventory_requests_strict_path_validation(monkeypatch: pytest.MonkeyPat
         SimpleNamespace(
             npm=SimpleNamespace(
                 subject="pkg:npm/%40earendil-works/pi-coding-agent@1.0.0", sha512=sha512(contents).hexdigest()
-            )
+            ),
+            siblings={},
         ),
     )
     monkeypatch.setattr(upstream_plan, "verify_install_pair", lambda *args: None)
@@ -220,6 +323,94 @@ def repin_lock(path: Path, pin: ReviewedPin, lock: dict[str, Any]) -> ReviewedPi
     return pin.model_copy(
         update={"assets": pin.assets | {"pi-coding-agent-install-package-lock.json": asset}}
     )
+
+
+def test_missing_sibling_integrity_requires_attested_reviewed_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Bind a missing sibling SRI to its own reviewed and verified npm subject."""
+    data = fixture(tmp_path, monkeypatch)
+    del data.lock["packages"][SIBLING]["integrity"]
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    sibling = data.archives[SIBLING]
+    npm = ReviewedNpm(
+        subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+        sha512=sha512(sibling.read_bytes()).hexdigest(),
+        signer_workflow=pin.npm.signer_workflow,
+    )
+    pin = pin.model_copy(update={"siblings": {SIBLING: npm}})
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        upstream_plan,
+        "verify_npm_attestation",
+        lambda artifact, bundle, gh, pin: calls.append((artifact, pin.npm.subject)),
+    )
+    result = verify_core_inventory(
+        data.package,
+        data.lock_path,
+        coding_archive=data.root,
+        bundle=data.bundle,
+        gh=data.gh,
+        pin=pin,
+        archives=data.archives,
+        sibling_bundles={SIBLING: data.bundle},
+    )
+    assert result.graph.lock["packages"][SIBLING]["integrity"] == sri(sibling.read_bytes())
+    assert calls == [(data.root, pin.npm.subject), (sibling, npm.subject)]
+    with pytest.raises(RuntimeLockError, match="Invalid reviewed sibling identity"):
+        verify_core_inventory(
+            data.package,
+            data.lock_path,
+            coding_archive=data.root,
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=pin.model_copy(
+                update={"siblings": {SIBLING: npm.model_copy(update={"subject": "pkg:npm/wrong@1.0.0"})}}
+            ),
+            archives=data.archives,
+            sibling_bundles={SIBLING: data.bundle},
+        )
+
+
+@pytest.mark.parametrize("failure", ["missing", "extra", "workflow", "relative", "bytes"])
+def test_sibling_identity_fails_closed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    """Reject absent, extra, untrusted or mismatched sibling evidence before running gh."""
+    data = fixture(tmp_path, monkeypatch)
+    del data.lock["packages"][SIBLING]["integrity"]
+    pin = repin_lock(data.lock_path, data.pin, data.lock)
+    sibling = data.archives[SIBLING]
+    npm = ReviewedNpm(
+        subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+        sha512=sha512(sibling.read_bytes()).hexdigest(),
+        signer_workflow=pin.npm.signer_workflow,
+    )
+    siblings = {SIBLING: npm}
+    bundles = {SIBLING: data.bundle}
+    if failure == "missing":
+        bundles.clear()
+    elif failure == "extra":
+        bundles["node_modules/extra"] = data.bundle
+    elif failure == "workflow":
+        siblings[SIBLING] = npm.model_copy(update={"signer_workflow": "other"})
+    elif failure == "relative":
+        bundles[SIBLING] = Path("relative")
+    else:
+        sibling.write_bytes(b"wrong")
+    pin = pin.model_copy(update={"siblings": siblings})
+    monkeypatch.setattr(
+        upstream_plan, "verify_npm_attestation", lambda *args: pytest.fail("unexpected verifier invocation")
+    )
+    with pytest.raises(RuntimeLockError, match=r"Reviewed sibling|Invalid reviewed sibling|Runtime tarball"):
+        verify_core_inventory(
+            data.package,
+            data.lock_path,
+            coding_archive=data.root,
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=pin,
+            archives=data.archives,
+            sibling_bundles=bundles,
+        )
 
 
 def test_verified_inventory_preserves_pinned_graph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
