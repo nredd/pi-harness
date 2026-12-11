@@ -2,7 +2,7 @@
 
 Inverted guard: every RFC1918, CGNAT (100.64/10) and link-local IPv4 address (zero-padded octets and
 IPv4-mapped IPv6 forms included), tailnet-style hostname, ULA/link-local IPv6 address and `/Users/<user>` or
-`/home/<user>` path in tracked text is rejected unless it is an allowed neutral value. Fixture files that
+`/home/<user>` path in tracked text is rejected. Fixture files that
 intentionally carry synthetic values list those exact values in `FIXTURE_VALUES` (production source only
 with a justification comment); no file is exempt wholesale.
 The test never names a real network or user and builds its own inputs from parts, so it cannot leak one.
@@ -46,21 +46,6 @@ SENSITIVE = tuple(
     )
 )
 
-# Neutral probe targets: boundary addresses of each range, the Tailscale DNS address and the cloud metadata
-# address.
-ALLOWED = frozenset(
-    ipaddress.ip_address(a)
-    for a in (
-        "10.0.0.1",
-        "172.16.0.1",
-        "192.168.0.1",
-        "192.168.255.254",
-        "100.64.0.1",
-        "100.100.100.100",
-        "169.254.169.254",
-    )
-)
-
 # Exact synthetic values (normalized IPv4 text, or a home path name) that a fixture file may carry. Every
 # entry must still appear in its file, so a stale entry fails instead of lingering as a blind spot. An entry
 # for production source (not a fixture or test) is allowed only with a comment saying why it is public.
@@ -80,6 +65,7 @@ FIXTURE_VALUES: dict[str, frozenset[str]] = {
     "packages/subagents/tests/output-file-path.test.ts": frozenset({"user"}),
     "packages/subagents/tests/output-file.test.ts": frozenset({"foo", "user"}),
     "packages/subagents/tests/transcript-root-hardening.test.ts": frozenset({"u"}),
+    "tests/integration/providers/preloads.test.ts": frozenset({ip(10, 0, 0, 1)}),
 }
 # Machine-generated dependency locks are not authored text.
 LOCKFILE = re.compile(r"(?:^|/)(?:package-lock\.json|[^/]*\.lock)$")
@@ -98,11 +84,11 @@ def findings(text: str) -> list[tuple[str, str]]:
             address = ipaddress.ip_address(normalized)
         except ValueError:
             continue
-        if address not in ALLOWED and any(address in net for net in SENSITIVE):
+        if any(address in net for net in SENSITIVE):
             found.append(("ipv4", normalized))
     for match in MAPPED_V6.finditer(text):
         mapped = ipaddress.IPv6Address(match.group()).ipv4_mapped
-        if mapped is not None and mapped not in ALLOWED and any(mapped in net for net in SENSITIVE):
+        if mapped is not None and any(mapped in net for net in SENSITIVE):
             found.append(("ipv4", str(mapped)))
     found += [("ipv6", m.group()) for m in IPV6.finditer(text)]
     found += [("tailnet-host", m.group()) for m in TAILNET_HOST.finditer(text)]
@@ -150,8 +136,8 @@ LINUX_HOME = "/home" + "/"
 @pytest.mark.parametrize(
     ("text", "bad"),
     [
-        (f"{ip(10, 0, 0, 1)} {ip(172, 16, 0, 1)} {ip(192, 168, 0, 1)} {ip(192, 168, 255, 254)}", False),
-        (f"{ip(100, 64, 0, 1)} {ip(100, 100, 100, 100)} {ip(169, 254, 169, 254)}", False),
+        (f"{ip(10, 0, 0, 1)} {ip(172, 16, 0, 1)} {ip(192, 168, 0, 1)} {ip(192, 168, 255, 254)}", True),
+        (f"{ip(100, 64, 0, 1)} {ip(100, 100, 100, 100)} {ip(169, 254, 169, 254)}", True),
         (ip(192, 168, 1, 1), True),
         (ip(10, 0, 0, 2), True),
         (f"host is {ip(192, 168, 7, 9)}.", True),
@@ -171,10 +157,10 @@ LINUX_HOME = "/home" + "/"
         (ip(999, 999, 999, 999), False),
         ("010.000." + "000.002", True),
         ("192.168." + "001.009", True),
-        ("010.000." + "000.001", False),
+        ("010.000." + "000.001", True),
         ("::ff" + "ff:" + ip(10, 0, 0, 2), True),
         (V6_MAPPED_HEX, True),
-        (V6_MAPPED_OK, False),
+        (V6_MAPPED_OK, True),
         ("0:0:0:0:0:ff" + "ff:0a00:0002", True),
         ("::ff" + "ff:" + ip(8, 8, 8, 8), False),
         ("::ff" + "ff:0808:0808", False),
@@ -228,7 +214,7 @@ def test_scope_covers_whole_tree_but_not_forks_locks_or_generated() -> None:
     paths = scanned_paths()
     for expected in (
         "README.md",
-        ".github/workflows/runner-smoke.yml",
+        ".github/workflows/ci.yml",
         "scripts/ubuntu_apt.sh",
         "scripts/tests/test_private_probe_addresses.py",
     ):

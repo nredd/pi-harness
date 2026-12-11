@@ -528,15 +528,13 @@ def test_macos_jobs_expand_only_outside_pull_requests() -> None:
 
 
 def test_hosted_macos_helper_skips_prs() -> None:
-    """Keep hosted macOS off PRs without skipping the Windows helper or Linux smoke."""
+    """Keep hosted macOS off PRs without skipping the Windows helper."""
     workflows = ROOT / ".github/workflows"
     helper = yaml.safe_load((workflows / "native-helper.yml").read_text())["jobs"]
-    smoke = yaml.safe_load((workflows / "runner-smoke.yml").read_text())["jobs"]
     pr_guard = "github.event_name != 'pull_request'"
     assert helper["build"]["if"] == "${{ " + pr_guard + " }}"
     assert helper["build"]["runs-on"] == "xcode-27"
     assert "if" not in helper["windows-helper"]
-    assert set(smoke) == {"pi-linux"}
     report = next(step for step in jobs()["classify"]["steps"] if step.get("name") == "Report classification")
     assert report["run"] == "python3 scripts/ci_classify.py report"
 
@@ -902,45 +900,36 @@ def test_dispatch_classifies_only_frozen_main_candidates(
             assert "requires main or an exact frozen candidate ref" in result.stderr
 
 
-@pytest.mark.parametrize("disable", ["", "UNTRUSTED", "PI_POOLS_DISABLED"])
-def test_workflow_classify_preserves_pool_admission_inputs(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, disable: str
+def test_obsolete_pool_environment_cannot_change_the_plan(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Route a docs-independent push only when its live census admits a fresh pool.
-
-    Parameters:
-        tmp_path (Path): Disposable output file.
-        monkeypatch (pytest.MonkeyPatch): Isolate GitHub inputs and replace the live census.
-        disable (str): Trust boundary or kill switch to exercise, if any.
-    """
+    """Attempted pool overrides cannot affect any cell on a push."""
     output = tmp_path / "output"
     for key, value in {
         "EVENT": "push",
         "BASE": "HEAD~1",
         "HEAD": "HEAD",
         "GITHUB_OUTPUT": str(output),
+        "PI_LINUX_HEARTBEAT": f"{int(time.time())}:100",
+        "PI_POOLS_DISABLED": "",
         "GITHUB_RUN_ID": "42",
-        "GITHUB_RUN_ATTEMPT": "3",
         "GITHUB_REPOSITORY": "fixture/runner",
-        "PI_LINUX_HEARTBEAT": f"{int(time.time())}:2",
-        "UNTRUSTED": "true" if disable == "UNTRUSTED" else "",
-        "PI_POOLS_DISABLED": "true" if disable == "PI_POOLS_DISABLED" else "",
     }.items():
         monkeypatch.setenv(key, value)
-    calls: list[tuple[dict[str, int], str, int, int]] = []
-
-    def live_capacity(capacity: dict[str, int], repo: str, run: int, attempt: int) -> dict[str, int]:
-        """Record the live admission request and admit exactly the fresh pools it considered."""
-        calls.append((capacity, repo, run, attempt))
-        return capacity
-
     monkeypatch.setattr(ci_paths, "changed_paths", lambda *_: ("scripts/ci_paths.py",))
-    monkeypatch.setattr(ci_paths, "live_capacity", live_capacity)
     assert ci_classify.classify() == 0
-    assert calls == [({} if disable else {"pi-linux": 2}, "fixture/runner", 42, 3)]
-    plan = json.loads(next(line[5:] for line in output.read_text().splitlines() if line.startswith("plan=")))
-    shards = {entry["shard"]: entry["runner"] for entry in plan["owned (ubuntu-24.04)"]["shards"]}
-    assert shards["ts"] == ("ubuntu-24.04" if disable else "pi-linux")
+    overridden = output.read_text()
+    monkeypatch.delenv("PI_LINUX_HEARTBEAT")
+    output.write_text("")
+    assert ci_classify.classify() == 0
+    plan = json.loads(next(line[5:] for line in overridden.splitlines() if line.startswith("plan=")))
+    baseline = json.loads(
+        next(line[5:] for line in output.read_text().splitlines() if line.startswith("plan="))
+    )
+    assert plan == baseline
+    for cell in plan.values():
+        assert "runner" not in cell
+        assert all(shard["runner"] in {"ubuntu-24.04", "xcode-27"} for shard in cell["shards"])
 
 
 @pytest.mark.parametrize(
@@ -1003,11 +992,14 @@ def test_classify_summary_discloses_bench_and_pr_skips(tmp_path: Path, event: st
         text=True,
         check=True,
     )
-    assert "::notice title=bench not run::" in result.stdout
+    assert (
+        "::notice title=bench not run::CI schedules no runner meeting the quiet-host admission policy. "
+        "This is not a pass." in result.stdout
+    )
     assert "stack-inputs=false" in result.stdout
     text = summary.read_text()
     assert "### bench: NOT RUN" in text
-    assert "This is not a pass." in text
+    assert "CI schedules no runner meeting the quiet-host admission policy. This is not a pass." in text
     assert "Changed files:\n```text\na.txt\n```" in text
     assert ("macOS PR skip: macOS cells are not in the PR matrix." in text) == (event == "pull_request")
 
@@ -1177,6 +1169,7 @@ def test_a_cell_missing_from_a_successful_plan_fails_instead_of_passing_vacuousl
         Trigger(stack_inputs="false"),
         Trigger(event="push"),
         Trigger(event="push", docs_only="true"),
+        Trigger(event="workflow_dispatch"),
         Trigger(title_problem="too long"),
     ],
 )
@@ -1198,6 +1191,43 @@ def test_a_cell_holds_a_native_slot_only_when_the_plan_runs_it(trigger: Trigger)
         assert bool(entries) is published[check]["run"], check
         runner = ci_paths.RUNNERS[cell["os"]][0]
         assert {shard_runner(cell["os"], entry) for entry in entries} <= {runner}
+
+
+@pytest.mark.parametrize("event", ["pull_request", "push", "workflow_dispatch"])
+def test_hostile_plan_runner_fields_cannot_select_a_pool(event: str) -> None:
+    """Plan-supplied runner and shard OS fields cannot override a job's hosted runner."""
+    trigger = Trigger(event=event)
+    published = json.loads(classify_outputs(trigger)["plan"])
+    for name in ("contracts", "stack"):
+        for check, cell in expand(name, event).items():
+            published[check]["runner"] = "self-hosted"
+            context = {f"matrix.{key}": value for key, value in cell.items()}
+            context["matrix.runner"] = "self-hosted"
+            context |= classify_context(trigger)
+            context["needs.classify.outputs.plan"] = json.dumps(published)
+            actual = render(jobs()[cell_job(name, cell)]["runs-on"], context)
+            assert actual == PLATFORMS[cell["os"]][0]
+    for os_name, job in OWNED_SHARD_JOBS.items():
+        hostile = {"os": "macos-14", "runner": "self-hosted"}
+        assert render(jobs()[job]["runs-on"], {f"matrix.{k}": v for k, v in hostile.items()}) == (
+            "ubuntu-24.04" if os_name == "ubuntu-24.04" else "xcode-27"
+        )
+
+
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
+@pytest.mark.parametrize("name", ["contracts", "stack"])
+def test_late_classifier_failure_uses_hosted_ubuntu_reporter(name: str, event: str) -> None:
+    """A plan published before a later classifier failure cannot reserve a macOS runner."""
+    cells = [cell for cell in expand(name, event).values() if cell["os"] == "macos-14"]
+    assert cells
+    for cell in cells:
+        context = {f"matrix.{key}": value for key, value in cell.items()} | classify_context(
+            Trigger(event=event)
+        )
+        runner = jobs()[cell_job(name, cell)]["runs-on"]
+        assert render(runner, context) == "xcode-27"
+        context["needs.classify.result"] = "failure"
+        assert render(runner, context) == "ubuntu-24.04"
 
 
 def test_every_job_reports_through_the_one_shared_action() -> None:
@@ -1939,22 +1969,15 @@ def test_release_verify_restores_the_ci_npm_cache_without_saving() -> None:
 NATIVE_HOST_STEPS = ("Smoke the native guest", "Bootstrap tools in the native guest")
 
 
-def test_every_action_in_the_pool_workflows_stays_pinned_to_a_full_sha() -> None:
+def test_every_action_in_ci_stays_pinned_to_a_full_sha() -> None:
     """Repo setting `sha_pinning_required`: no `uses:` may name a tag or branch."""
-    for workflow in ("ci.yml", "runner-smoke.yml", "runner-rescue.yml"):
-        text = (ROOT / ".github/workflows" / workflow).read_text()
-        for ref in re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.MULTILINE):
-            assert ref.startswith("./") or re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), (
-                workflow,
-                ref,
-            )
+    text = (ROOT / ".github/workflows/ci.yml").read_text()
+    for ref in re.findall(r"^\s*(?:-\s+)?uses:\s*(\S+)", text, re.MULTILINE):
+        assert ref.startswith("./") or re.fullmatch(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}", ref), ref
 
 
-def test_runner_smoke_is_dispatch_only() -> None:
-    """No pool smoke job is queued by a pull request."""
-    workflow = yaml.safe_load((ROOT / ".github/workflows/runner-smoke.yml").read_text())
-    assert set(workflow[True]) == {"workflow_dispatch"}
-    assert set(workflow["jobs"]) == {"pi-linux"}
+def test_workflows_do_not_use_wsl2() -> None:
+    """No workflow queues a WSL2 job."""
     for path in WORKFLOW.parent.glob("*.yml"):
         workflow = yaml.safe_load(path.read_text())
         assert "wsl2" not in yaml.safe_dump(workflow["jobs"]).lower(), path.name
