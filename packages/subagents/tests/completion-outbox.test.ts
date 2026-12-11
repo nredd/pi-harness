@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { createHarness, fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -21,6 +23,19 @@ function details(id: string, others?: NotificationDetails[]): NotificationDetail
 const message = (id: string) => ({ content: `<done ${id}>`, details: details(id) });
 const item = (id: string): OutboxItem => ({ ids: [id], build: () => message(id) });
 const groupBuilder = () => vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+
+it("does not keep a process alive indefinitely while a parent remains busy", () => {
+	const modulePath = new URL("../src/completion-outbox.ts", import.meta.url).href;
+	const source = `import { CompletionOutbox } from ${JSON.stringify(modulePath)};
+		new CompletionOutbox(() => {}, () => true).add({ ids: ["a"], build() { throw new Error("unexpected drain"); } });`;
+	const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+		cwd: fileURLToPath(new URL("..", import.meta.url)),
+		encoding: "utf8",
+		timeout: 3000,
+	});
+	expect(result.error).toBeUndefined();
+	expect(result.status, result.stderr).toBe(0);
+});
 
 describe("CompletionOutbox", () => {
 	let running: boolean;

@@ -19,7 +19,7 @@ export const realClock: Clock = {
 	monotonicNow: () => performance.now(),
 	setTimeout(callback, ms) {
 		const timer = setTimeout(callback, ms);
-		return { cancel: () => clearTimeout(timer) };
+		return { cancel: () => clearTimeout(timer), unref: () => timer.unref() };
 	},
 	setInterval(callback, ms) {
 		const timer = setInterval(callback, ms);

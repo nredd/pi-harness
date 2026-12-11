@@ -163,6 +163,7 @@ export class CompletionOutbox {
 		if (running && !atTurnEnd) {
 			// Prompt preparation can clear the run signal without a lifecycle event.
 			this.arm();
+			this.timer?.unref?.();
 			return;
 		}
 		const message = this.takePending()!;
