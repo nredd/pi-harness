@@ -55,15 +55,22 @@ put the why in the commit.
 
 ## Isolated upstream extension smoke
 
-This opt-in check is separate from the supported runtime and the normal gate. In a disposable,
-credential-free environment with network access blocked and no live home or credentials mounted,
-provision the published upstream `v1.9.0` npm artifact with Node `26.12.0` and npm `11.20.0`.
-Before isolation, verify npm SLSA provenance for the exact artifact and its SHA-256 against the
-trusted attestation; verify the locked dependency artifacts too. Provision from the verified lock
-with lifecycle scripts disabled, then copy the resulting runtime into the isolated environment.
-Do not fetch dependencies during replay. Supply its absolute executable path; its interpreter
-must be available without a caller-provided `PATH` (the child uses `/usr/bin:/bin`). With
-`TMPDIR` pointing to an exclusive disposable directory, run:
+This opt-in check does not change the supported runtime. For macOS arm64, acquire the published
+release archive in an empty staging directory. Verify the pinned release asset SHA-256 before
+extraction; this checks the digest, not an independent provenance attestation.
+
+```sh
+set -e
+asset=pi-darwin-arm64.tar.gz
+curl --fail --location --output "$asset" "https://github.com/earendil-works/pi/releases/download/v1.9.0/$asset"
+printf '%s  %s\n' 44f7e12c56ab2e444014dfc1ac5356be074f035d581da2b308514216aa2d38b9 "$asset" | shasum -a 256 -c -
+tar -xzf "$asset"
+```
+
+Do not execute the runtime in the acquisition environment. Transfer the extracted `pi/` directory
+without credentials into a separately verified disposable environment with network access blocked,
+no access to live configuration or credential services, and Node available. Set `TMPDIR` to an
+exclusive disposable directory. From the checkout there, pass the absolute path to `pi/pi`:
 
 ```sh
 node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi

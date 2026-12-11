@@ -1,11 +1,23 @@
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, closeSync, constants, fstatSync, mkdirSync, openSync, readSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { makeOwnedTempDir } from "../../lib/src/temp-dir.ts";
 
 const executable = process.argv[2];
 const fixture = fileURLToPath(new URL("./fixture.mjs", import.meta.url));
+function validMarker(path) {
+	const expected = Buffer.from("upstream-smoke\n");
+	const fd = openSync(path, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW);
+	try {
+		if (!fstatSync(fd).isFile()) return false;
+		const bytes = Buffer.alloc(expected.length + 1);
+		return readSync(fd, bytes) === expected.length && bytes.subarray(0, expected.length).equals(expected);
+	} finally {
+		closeSync(fd);
+	}
+}
+
 let owned;
 try {
 	if (!executable || !isAbsolute(executable) || process.argv.length !== 3) {
@@ -41,7 +53,7 @@ try {
 	if (version !== "1.9.0") throw new Error(`Expected upstream version '1.9.0', got '${version}'`);
 	mkdirSync(join(scratch, "work", "invocation"));
 	run(["--offline", "--no-session", "--no-extensions", "--no-mcp", "--no-skills", "--no-prompt-templates", "--no-themes", "--no-context-files", "--no-approve", "--extension", fixture, "--print", "/upstream-smoke"]);
-	if (readFileSync(join(scratch, "work", "invocation", "invoked"), "utf8") !== "upstream-smoke\n") {
+	if (!validMarker(join(scratch, "work", "invocation", "invoked"))) {
 		throw new Error("Fixture command produced an invalid marker");
 	}
 	console.log("Upstream extension smoke passed (1.9.0)");

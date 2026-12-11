@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmodSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,7 +26,31 @@ test("fixture registers and invokes its command", async () => {
 	}
 });
 
-test("isolates both invocations and rejects wrong versions and failed commands", () => {
+// Supervise the runner from outside its event loop. On expiry, kill its POSIX process
+// group so a stuck synthetic child cannot survive the failed regression test.
+function supervisedRun(args, root, deadline) {
+	return new Promise((resolve, reject) => {
+		const child = spawn(process.execPath, args, {
+			detached: true, env: { TMPDIR: root, HOME: root, SECRET_SENTINEL: "must-not-leak" },
+			stdio: ["ignore", "ignore", "pipe"],
+		});
+		let stderr = "";
+		child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+		let expired = false;
+		const timer = setTimeout(() => {
+			expired = true;
+			try { process.kill(-child.pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") reject(error); }
+		}, deadline);
+		child.once("error", reject);
+		child.once("close", status => {
+			clearTimeout(timer);
+			if (expired) reject(new Error("Smoke runner exceeded independent deadline"));
+			else resolve({ status, stderr });
+		});
+	});
+}
+
+test("isolates both invocations and rejects wrong versions and failed commands", async () => {
 	const owned = makeOwnedTempDir("pi-smoke-test-");
 	const root = owned.dir;
 	try {
@@ -40,42 +64,56 @@ const root = path.dirname(process.env.HOME);
 for (const [key, dir] of Object.entries({HOME:'home',PI_CODING_AGENT_DIR:'agent',PI_SESSION_DIR:'sessions',TMPDIR:'tmp',XDG_CACHE_HOME:'cache',XDG_CONFIG_HOME:'config',XDG_DATA_HOME:'data'})) if (process.env[key] !== path.join(root, dir)) process.exit(92);
 if (process.cwd() !== path.join(root, 'work', process.argv[2] === '--version' ? '' : 'invocation') || process.env.PI_OFFLINE !== '1' || process.env.PATH !== '/usr/bin:/bin') process.exit(93);
 if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { process.on('SIGTERM', () => {}); setInterval(() => {}, 1000); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
-if (process.argv[2] !== '--version') {
+else {
 if (fs.existsSync(${JSON.stringify(join(root, "fail"))})) process.exit(7);
 if (fs.existsSync(${JSON.stringify(join(root, "no-marker"))})) process.exit(0);
 if (!['--offline','--no-session','--no-extensions','--no-mcp','--no-skills','--no-prompt-templates','--no-themes','--no-context-files','--no-approve','--print','/upstream-smoke'].every(arg => process.argv.includes(arg))) process.exit(94);
 const extension = process.argv.indexOf('--extension');
 if (extension < 0 || process.argv[extension + 1] !== ${JSON.stringify(fileURLToPath(new URL("./fixture.mjs", import.meta.url)))}) process.exit(95);
-fs.writeFileSync(path.join(process.cwd(), 'invoked'), 'upstream-smoke\\n');
+switch (fs.readFileSync(path.join(__dirname, 'marker-mode'), 'utf8')) {
+case 'fifo': require('node:child_process').execFileSync('mkfifo', ['invoked']); break;
+case 'symlink': fs.symlinkSync('../invoked', 'invoked'); break;
+case 'directory': fs.mkdirSync('invoked'); break;
+case 'short': fs.writeFileSync('invoked', 'upstream'); break;
+case 'trailing': fs.writeFileSync('invoked', 'upstream-smoke\\nx'); break;
+case 'valid': fs.writeFileSync('invoked', 'upstream-smoke\\n'); break;
+default: throw Error('Unknown marker mode');
+}
 }
 `);
 		chmodSync(fake, 0o755);
-		const run = (path = fake) => spawnSync(process.execPath, [runner, path], { encoding: "utf8", env: { ...process.env, TMPDIR: root, SECRET_SENTINEL: "must-not-leak" } });
+		const run = (path = fake, deadline = 5000) => supervisedRun([runner, path], root, deadline);
+		writeFileSync(join(root, "marker-mode"), "valid");
 		writeFileSync(join(root, "version"), "1.9.0");
-		const success = run();
+		const success = await run();
 		assert.equal(success.status, 0, success.stderr);
 		writeFileSync(join(root, "version"), "9.9.9");
-		const wrong = run();
+		const wrong = await run();
 		assert.equal(wrong.status, 1);
 		assert.match(wrong.stderr, /Expected upstream version/);
 		writeFileSync(join(root, "version"), "1.9.0");
 		writeFileSync(join(root, "fail"), "");
-		const failed = run();
+		const failed = await run();
 		assert.equal(failed.status, 1);
 		assert.match(failed.stderr, /exit 7/);
 		unlinkSync(join(root, "fail"));
 		writeFileSync(join(root, "no-marker"), "");
-		assert.equal(run().status, 1);
-		assert.equal(run(join(root, "missing")).status, 1);
-		const noArgs = spawnSync(process.execPath, [runner], { encoding: "utf8" });
+		assert.equal((await run()).status, 1);
+		unlinkSync(join(root, "no-marker"));
+		for (const mode of ["fifo", "symlink", "directory", "short", "trailing"]) {
+			writeFileSync(join(root, "marker-mode"), mode);
+			const rejected = await run();
+			assert.equal(rejected.status, 1, mode);
+			assert.match(rejected.stderr, mode === "symlink" ? /ELOOP/ : /invalid marker/, mode);
+		}
+		assert.equal((await run(join(root, "missing"))).status, 1);
+		const noArgs = await supervisedRun([runner], root, 5000);
 		assert.equal(noArgs.status, 1);
 		assert.match(noArgs.stderr, /absolute upstream executable path/);
 		writeFileSync(join(root, "hang"), "");
-		const start = Date.now();
-		const hung = run();
+		const hung = await run(fake, 40000);
 		assert.equal(hung.status, 1);
 		assert.match(hung.stderr, /ETIMEDOUT/);
-		assert.ok(Date.now() - start < 40000);
 		assert.equal(readdirSync(root).some((name) => name.startsWith("pi-upstream-smoke-")), false);
 	} finally {
 		owned.remove();
