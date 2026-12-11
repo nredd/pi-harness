@@ -31,6 +31,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { promptResponses } from "./fixtures/prompt-responses.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -86,12 +87,19 @@ beforeEach(async () => {
 		refreshOnCreate: false,
 	});
 	registry = new ModelRegistry(runtime);
-	registry.registerProvider(model.provider, {
+	const fixtureProvider = {
 		baseUrl: model.baseUrl,
 		api: provider.api,
 		apiKey: "faux",
 		models: provider.models,
-	});
+	};
+	registry.registerProvider(model.provider, fixtureProvider);
+	writeFileSync(
+		join(process.env.PI_CODING_AGENT_DIR!, "models.json"),
+		JSON.stringify({
+			providers: { [model.provider]: fixtureProvider },
+		}),
+	);
 });
 afterEach(async () => {
 	try {
@@ -908,7 +916,12 @@ describe("index retained defensive guards", () => {
 	});
 
 	it("skips only the unformattable group member and delivers its healthy sibling", async () => {
-		provider.setResponses([answer("bad member result"), answer("healthy member result")]);
+		provider.setResponses(
+			promptResponses({
+				"bad member": answer("bad member result"),
+				"good member": answer("healthy member result"),
+			}),
+		);
 		const bound = await bind();
 		const bad = await spawn(bound, "bad member");
 		const good = await spawn(bound, "good member");
@@ -1183,39 +1196,51 @@ describe("index retained lifecycle callbacks", () => {
 		expect(message.details.resultPreview).toBe(`${body.slice(0, 500)}…`);
 	});
 
-	it("clips survivors spooled across a reload against one shared batch budget at delivery (#441)", async () => {
-		configure({ notificationResultChars: 1_000 });
-		const bodies = Array.from({ length: 6 }, (_, i) => `S${i}-HEAD${"x".repeat(1_500)}S${i}-TAIL`);
-		const holds = bodies.map((body) => heldResponse(body));
-		provider.setResponses(holds.map((h) => h.response));
-		const first = await bind();
-		const ids = await Promise.all(bodies.map((_, i) => spawn(first, `survivor ${i}`)));
-		await Promise.all(holds.map((h) => h.entered));
-		await shutdown(first, "reload");
-		for (const h of holds) h.release();
-		await first.registry.waitForAll();
-		await flush();
-		const next = await bind();
-		await turnEnd(next);
-		expect(next.boot.pi.sendMessage).toHaveBeenCalledTimes(1);
-		const [message] = next.boot.pi.sendMessage.mock.calls[0];
-		// Budget 4 x 1000 over six long results: 666 or 667 each, not 1000 each.
-		const kept = ids.map((id, i) => {
-			const notice = message.content.slice(message.content.indexOf(`<task-id>${id}</task-id>`));
-			const result = notice.slice(notice.indexOf("<result>") + 8, notice.indexOf("</result>"));
-			expect(result.startsWith(`S${i}-HEAD`)).toBe(true);
-			expect(result.endsWith(`S${i}-TAIL`)).toBe(true);
-			return result.replace(/\n\.\.\.\(truncated[^\n]*\n/, "").length;
-		});
-		expect(Math.min(...kept)).toBe(666);
-		expect(Math.max(...kept)).toBe(667);
-		expect(kept.reduce((a, b) => a + b, 0)).toBe(4_000);
-	});
+	it.each([false, true])(
+		"clips survivors spooled across a reload against one shared batch budget at delivery (#441), reverse=%s",
+		async (reverse) => {
+			configure({ notificationResultChars: 1_000 });
+			const bodies = Array.from({ length: 6 }, (_, i) => `S${i}-HEAD${"x".repeat(1_500)}S${i}-TAIL`);
+			const holds = bodies.map((body) => heldResponse(body));
+			provider.setResponses(
+				promptResponses(Object.fromEntries(holds.map((hold, i) => [`survivor ${i}`, hold.response]))),
+			);
+			const first = await bind();
+			const order = bodies.map((_, i) => i);
+			if (reverse) order.reverse();
+			const ids: string[] = [];
+			await Promise.all(
+				order.map(async (i) => {
+					ids[i] = await spawn(first, `survivor ${i}`);
+				}),
+			);
+			await Promise.all(holds.map((h) => h.entered));
+			await shutdown(first, "reload");
+			for (const h of holds) h.release();
+			await first.registry.waitForAll();
+			await flush();
+			const next = await bind();
+			await turnEnd(next);
+			expect(next.boot.pi.sendMessage).toHaveBeenCalledTimes(1);
+			const [message] = next.boot.pi.sendMessage.mock.calls[0];
+			// Budget 4 x 1000 over six long results: 666 or 667 each, not 1000 each.
+			const kept = ids.map((id, i) => {
+				const notice = message.content.slice(message.content.indexOf(`<task-id>${id}</task-id>`));
+				const result = notice.slice(notice.indexOf("<result>") + 8, notice.indexOf("</result>"));
+				expect(result.startsWith(`S${i}-HEAD`)).toBe(true);
+				expect(result.endsWith(`S${i}-TAIL`)).toBe(true);
+				return result.replace(/\n\.\.\.\(truncated[^\n]*\n/, "").length;
+			});
+			expect(Math.min(...kept)).toBe(666);
+			expect(Math.max(...kept)).toBe(667);
+			expect(kept.reduce((a, b) => a + b, 0)).toBe(4_000);
+		},
+	);
 
 	it("restores both members of a held grouped completion once after reload", async () => {
 		const a = heldResponse("alpha private result");
 		const b = heldResponse("beta private result");
-		provider.setResponses([a.response, b.response]);
+		provider.setResponses(promptResponses({ alpha: a.response, beta: b.response }));
 		const first = await bind();
 		const ids = await Promise.all([spawn(first, "alpha"), spawn(first, "beta")]);
 		await Promise.all([a.entered, b.entered]);

@@ -14,7 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setRememberAgents } from "../src/agent-runner.ts";
 import { registerAgents } from "../src/agent-types.ts";
 import type { AgentConfig } from "../src/types.ts";
-import { registerFauxProvider } from "./fixtures/pi-ai.ts";
+import { registerFauxProvider, writeChildFauxModel } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 
 let root: string;
@@ -30,6 +30,7 @@ beforeEach(async ({ onTestFinished }) => {
 		models: [{ id: "model", reasoning: true }],
 		tokensPerSecond: 1000000,
 	});
+	writeChildFauxModel(join(root, "agent"), faux);
 	registry = new ModelRegistry(
 		await ModelRuntime.create({ authPath: join(root, "auth.json"), modelsPath: null, refreshOnCreate: false }),
 	);

@@ -1,7 +1,13 @@
 /** Isolated kit stacks and shared clocks; only provider replies and quota snapshots are doubles. */
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import type { ExtensionContext, ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionContext,
+	ExtensionFactory,
+	ModelRuntime,
+	VirtualModelDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { registerFixtureProvider, seedChildModelRuntime } from "@nredd/pi-test-lib/child-model-fixture";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import type { Harness, HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
@@ -46,6 +52,7 @@ export const OFFLINE: Pick<UsageTransport, "fetch" | "getAccessToken"> = {
  * Parameters:
  *   runtime (Pick<ModelRuntime, "registerProvider" | "getAuth">): the session's model runtime.
  *   physical (FauxProviderRegistration): transport owned by the stack.
+ *   apiKey (string): synthetic credential for this runtime.
  *
  * Raises:
  *   Error: core resolves no auth for the registered model.
@@ -53,14 +60,10 @@ export const OFFLINE: Pick<UsageTransport, "fetch" | "getAccessToken"> = {
 export async function routePhysical(
 	runtime: Pick<ModelRuntime, "registerProvider" | "getAuth">,
 	physical: FauxProviderRegistration,
+	apiKey = "faux",
 ): Promise<void> {
 	const model = physical.getModel();
-	runtime.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		apiKey: "faux",
-		api: physical.api,
-		models: physical.models,
-	});
+	registerFixtureProvider(runtime, physical, apiKey);
 	if (!(await runtime.getAuth(model))) {
 		throw new Error(`Missing faux auth for '${model.provider}/${model.id}'`);
 	}
@@ -117,9 +120,19 @@ export class GoalStack {
 	readonly notifications: string[] = [];
 	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];
+	private readonly childRoutes: (() => VirtualModelDefinition)[] = [];
+	private readonly restoreChildRuntime: () => void;
 	private serial = 0;
 
-	private constructor(readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
+	private constructor(readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {
+		const modelsPath = join(home.root, "agent", "models.json");
+		this.restoreChildRuntime = seedChildModelRuntime(modelsPath, this.physical, this.childRoutes, "child-faux-key");
+	}
+
+	/** Seed an optional virtual route in a fresh child runtime without loading an extension. */
+	registerChildRoute(defineRoute: () => VirtualModelDefinition): void {
+		this.childRoutes.push(defineRoute);
+	}
 
 	/** Isolate the home (and hold macOS wake assertions) before freezing timers. */
 	static async create(): Promise<GoalStack> {
@@ -189,6 +202,7 @@ export class GoalStack {
 			cwd,
 			factories,
 			withConfiguredAuth: true,
+			childProviders: this.physical,
 			ui: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 			...options,
@@ -210,6 +224,7 @@ export class GoalStack {
 			}
 		} finally {
 			try {
+				this.restoreChildRuntime();
 				for (const p of this.physical.splice(0)) p.unregister();
 				await this.home.cleanup();
 			} finally {

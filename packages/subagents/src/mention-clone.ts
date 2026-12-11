@@ -53,11 +53,12 @@
  * an invisible turn with the full toolset could do invisible work.
  */
 
-import type { Model } from "@earendil-works/pi-ai";
+import { join } from "node:path";
 import {
 	createAgentSession,
 	type ExtensionContext,
 	type ExtensionToolContext,
+	ModelRuntime,
 	SessionManager,
 	type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
@@ -131,10 +132,6 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 
 	let session: Awaited<ReturnType<typeof createAgentSession>>["session"] | undefined;
 	try {
-		// Pi 0.80.8 moved createAgentSession from modelRegistry to modelRuntime;
-		// agent-runner.ts carries the same shim for the same reason — pass both so
-		// the clone keeps the parent's providers across the supported range.
-		const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: unknown }).runtime;
 		// Absent when the session has no level of its own; the clone then takes the
 		// settings level, which is what a session that never ran `/think` is on.
 		const thinkingLevel = ctx.thinkingLevel;
@@ -144,6 +141,11 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 		// rendered prompt, so it is suppressed, as agent-runner does.
 		const systemPrompt = ctx.getSystemPrompt();
 		const agentDir = resolveAgentDir(opts.homeDir);
+		const modelRuntime = await ModelRuntime.create({
+			authPath: join(agentDir, "auth.json"),
+			modelsPath: join(agentDir, "models.json"),
+			refreshOnCreate: false,
+		});
 		const loader = createHomeResourceLoader(
 			{
 				cwd: ctx.cwd,
@@ -159,6 +161,12 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 			opts.homeDir,
 		);
 		await bindChildResourceLoader(loader).reload();
+		const model = ctx.model && modelRuntime.getModel(ctx.model.provider, ctx.model.id);
+		if (!model || !(await modelRuntime.getAuth(model))) {
+			throw new Error(
+				`Mention clone model '${ctx.model?.provider ?? "unknown"}/${ctx.model?.id ?? "unknown"}' is unavailable.`,
+			);
+		}
 		const created = await runInChildSessionContext(() =>
 			createAgentSession({
 				cwd: ctx.cwd,
@@ -170,10 +178,9 @@ export async function runMentionClone(opts: MentionCloneOptions): Promise<Mentio
 				// untouched.
 				sessionManager: SessionManager.inMemory(ctx.cwd, undefined, ctx.sessionManager.getBranch()),
 				resourceLoader: loader,
-				model: ctx.model as Model<never> | undefined,
+				model,
 				...(thinkingLevel && { thinkingLevel }),
-				modelRegistry: ctx.modelRegistry,
-				...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime as never }),
+				modelRuntime,
 				// An allowlist naming exactly the clone's own tool. NOT `noTools:
 				// "all"`, whose doc comment ("start with no tools enabled") reads like
 				// it spares custom tools and does not: it resolves to an EMPTY

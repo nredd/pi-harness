@@ -72,6 +72,9 @@ writeFileSync(
 );
 const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200000 }] });
 const model = faux.getModel();
+json(join(agent, "models.json"), {
+	providers: { [model.provider]: { api: faux.api, apiKey: "faux", baseUrl: model.baseUrl, models: faux.models } },
+});
 const modelRegistry = {
 	find: () => model,
 	getAll: () => [model],

@@ -203,7 +203,7 @@ With a subscription router installed (e.g. [pi-subscription-router](https://gith
   - A park saved disabled across restart and re-enabled in the new process has no retained budget or arming. It arms from `target - clock.now()` in wall-clock time and fires a plain 100ms cached admission without refresh: rollback before re-arming adds time, and a target inside router warm-up can still fail open ([follow-up](https://github.com/nredd/pi-harness/issues/1534#issuecomment-7336455640))
 - Refused otherwise (foreground, `inherit_context`, `cwd`, `required_tools`, scheduling off, unknown/past reset, or `wait: false`): the call fails with the reset time and no agent starts. A parked job cannot carry `required_tools`, so a quota-blocked background spawn that sets it fails with the reset instead of parking
 
-Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. A `router/*` virtual model still routes and fails over inside the child.
+Live resumes keep their existing selection. Tier requests are admitted on every fresh entry path, including RPC, mentions, nested and workflow children, and every scheduled fire. Only top-level `Agent` background calls and scheduled fires can persist a quota wait; other refused starts error. Each child builds its own model runtime from its agent directory and loaded extensions. A model or credential available only in the parent is not copied; the child refuses an unavailable selection rather than substituting another. A `router/*` virtual model routes inside the child only when its extension registers it there. The child SDK resolves command-backed credentials before sending a request. If the helper fails, no request is sent; the child keeps the prompt and can resume after the helper is fixed.
 
 ## UI
 
@@ -347,7 +347,7 @@ The cost is a visible turn — the model's reasoning and its tool block, narrati
             ▸ Cyan Agent   favorite color        ← widget, fleet row, handle
 ```
 
-It is a literal clone — the session's own entries and the same system prompt, not [`inherit_context`](#frontmatter-fields)'s text rendering of them — taken from memory and compaction-aware, so what the copy reads is what the main model is working from. The clone gets one tool and one job; it cannot read, write or run anything, because an invisible turn with the full toolset could do invisible work. The agent it starts is attributed to the *real* session, so its transcript and `rootSessionId` land where they would have anyway, and it carries no `tool-use-id` — the main conversation never issued one.
+It is a literal clone — the session's own entries and the same system prompt, not [`inherit_context`](#frontmatter-fields)'s text rendering of them — taken from memory and compaction-aware, so what the copy reads is what the main model is working from. The clone gets one tool and one job; it cannot read, write or run anything, because an invisible turn with the full toolset could do invisible work. The clone owns its model runtime and falls back to direct start if the parent's selected model is unavailable there. The agent it starts is attributed to the *real* session, so its transcript and `rootSessionId` land where they would have anyway, and it carries no `tool-use-id` — the main conversation never issued one.
 
 | Mode | `@plan sketch the migration`, with no Plan agent running |
 |------|----------------------------------------------------------|
@@ -430,7 +430,7 @@ An explicit `0` means unlimited but cannot override a finite cap. The project
 `defaultMaxTurns` is only a fallback when neither side specifies a cap.
 
 Turn 12 steers `Explore` to wrap up. The default five grace turns allow up to 17
-ordinary turns, followed, if needed, by one tool-free final-report turn (18 total).
+ordinary turns. An unfinished answer is reported as incomplete, without another prompt.
 `graceTurns` changes that allowance globally. Replacing the built-in definition also
 replaces these defaults. `Plan`, implementation agents and review roles are unchanged.
 
@@ -890,15 +890,15 @@ Instead of hard-aborting at the turn limit, agents get a graceful shutdown:
 1. At `max_turns` — steering message: *"Wrap up immediately — provide your final answer now."*
 2. Up to 5 grace turns to finish cleanly
 3. Hard abort only after the grace period
-4. Whenever a limit fired and the agent did not end on a finished answer (text, no pending tool call), one more tool-less turn asks for the full final report. The steer is only a request: an agent deep in a tool loop ignores it, and without that turn the result was whatever it narrated before the abort ("Now let me check the tests..."). That turn is tool-free even when another extension re-activates its tools from `before_agent_start` (e.g. pi-deferred-context-engine): the loadout is pinned empty for the turn, any call that still gets through is refused, and the turn is stopped if it calls a tool or runs past one turn
+4. If the agent did not finish with an answer, return an explicit incomplete result. No extra report prompt is sent: extensions can reactivate tools before a prompt, so a tool-free follow-up cannot be guaranteed.
 
-A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same bounded, tool-free final report applies on resume. A caller stop, including one arriving while an aborted batch drains, never launches that report.
+A resumed agent gets a fresh budget: `max_turns` is counted from the resume prompt, capped by the lower of the agent definition and the resume call (or original invocation if the call omits it), with the project default as a fallback. The same incomplete-result rule applies on resume.
 
 | Status | Meaning | Icon |
 |--------|---------|------|
 | `completed` | Finished naturally | `✓` green |
-| `steered` | Hit limit, wrapped up (on its own, or via the forced final report) | `✓` yellow |
-| `aborted` | Grace period exceeded and the final report turn produced nothing | `✗` red |
+| `steered` | Hit limit and wrapped up on its own | `✓` yellow |
+| `aborted` | Hit the limit without a complete answer | `✗` red |
 | `stopped` | User-initiated abort | `■` dim |
 
 ## Concurrency

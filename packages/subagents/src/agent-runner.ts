@@ -18,6 +18,7 @@ import {
 	defineTool,
 	type ExtensionAPI,
 	type InlineExtension,
+	ModelRuntime,
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
@@ -295,7 +296,7 @@ export function parseExtSelectors(entries: string[]): {
  *   - `turn_end` re-narrows the ACTIVE set. pi emits `turn_end` immediately before
  *     `prepareNextTurn` re-snapshots `agent.state.tools`, and session listeners run
  *     synchronously, so the narrow lands in time for turns 2..N.
- *   - `beforeToolCall` blocks out-of-scope calls. Turn 1 cannot be narrowed at all:
+ *   - The `tool_call` extension blocks out-of-scope calls. Turn 1 cannot be narrowed at all:
  *     `before_agent_start` fires INSIDE `prompt()` and may widen the tool set, but
  *     `createContextSnapshot()` freezes that turn's tools immediately after — there
  *     is no hook in between. A call-time check is the only correct guard there.
@@ -354,7 +355,7 @@ export function installExtensionToolScope(
 		}
 		for (const name of EXCLUDED_TOOL_NAMES) keep.delete(name);
 		// Injected tools are legitimately active for this agent — re-admit them so
-		// the renarrow keeps them in the active set and beforeToolCall doesn't
+		// the renarrow keeps them in the active set and the admission gate doesn't
 		// block them. Already vetted against `disallowed_tools` by the caller,
 		// which is the only place that knows which kind may be taken back.
 		for (const name of readmitToolNames) keep.add(name);
@@ -402,39 +403,22 @@ export function installExtensionToolScope(
 	nestedCallGate.allows = (name) => inScope().has(name);
 	registerSessionToolScope(session, inScope);
 
-	const priorBeforeToolCall = session.agent.beforeToolCall;
-	session.agent.beforeToolCall = async (context, signal) => {
-		// Ahead of the scope check so a workflow tool registered by another
-		// extension gets the reason, not "not available": it is loaded here like
-		// any extension tool, and would otherwise run and report to a dead session.
-		if (BLOCKED_IN_SUBAGENT.has(context.toolCall.name)) {
-			return { block: true, reason: workflowError };
-		}
-		if (!inScope().has(context.toolCall.name)) {
-			return {
-				block: true,
-				reason: `Tool "${context.toolCall.name}" is not available to this subagent.`,
-			};
-		}
-		return priorBeforeToolCall?.(context, signal);
-	};
+	nestedCallGate.workflowError = workflowError;
 }
 
 /**
  * Set once the child's tool scope (and, while planning, its Plan check) is
- * installed; until then the gate admits everything.
+ * installed; until then the gate refuses every call.
  */
 type NestedCallGate = {
 	allows?: (name: string) => boolean;
 	planReason?: (toolName: string, input: unknown, cwd: string) => string | undefined;
+	workflowError?: string;
 };
 
 /**
- * Inline extension that applies the subagent's tool scope to calls a tool makes
- * through `ctx.executeTool()` — codemode scripts calling MCP tools. pi runs those
- * past extensions' `tool_call` handlers only, never `agent.beforeToolCall`, and
- * every registered `codemode`/`deferred` tool is callable there whether or not
- * it is in scope.
+ * Apply the child's scope and Plan policy through the supported `tool_call`
+ * extension event, including calls made through `ctx.executeTool()`.
  */
 const SCOPE_GATE_NAME = "pi-subagents-scope";
 
@@ -444,7 +428,10 @@ function scopeGateExtension(gate: NestedCallGate): InlineExtension {
 		hidden: true,
 		factory: (ext) => {
 			ext.on("tool_call", (event, ctx) => {
-				if (gate.allows?.(event.toolName) === false) {
+				if (gate.workflowError && BLOCKED_IN_SUBAGENT.has(event.toolName)) {
+					return { block: true, reason: gate.workflowError };
+				}
+				if (gate.allows?.(event.toolName) !== true) {
 					return { block: true, reason: `Tool "${event.toolName}" is not available to this subagent.` };
 				}
 				const reason = gate.planReason?.(event.toolName, event.input, ctx.cwd);
@@ -511,16 +498,6 @@ export function getGraceTurns(): number {
 export function setGraceTurns(n: number): void {
 	graceTurns = Math.max(1, n);
 }
-
-/**
- * Sent as a tool-less turn when a turn cap or its grace wrap-up fired, so the
- * result is a report rather than whatever the agent last narrated before it
- * was cut off ("Now let me check the tests...").
- */
-const FINAL_REPORT_PROMPT =
-	"You are out of turns and have no tools left. Do NOT call any tool or say what you would do next. " +
-	"Write your complete final report now: everything you found, concrete file paths and line numbers, " +
-	"what you changed or concluded, and anything unfinished or unverified.";
 
 /** Info about a tool event in the subagent. */
 export interface ToolActivity {
@@ -794,46 +771,6 @@ function endedWithReport(session: AgentSession, startIndex: number): boolean {
 	return false;
 }
 
-/** The reason a tool call gets during the forced report turn. */
-const FINAL_REPORT_TOOL_BLOCKED = "No tools are available for the final report. Write the report as text now.";
-
-/**
- * Prompt the session once more with its tools switched off and ask for the full
- * report. Returns whether that produced assistant text. Never throws: the run
- * keeps whatever it had if the extra turn fails.
- *
- * Clearing the active set alone is not enough: `prompt()` fires
- * `before_agent_start`, and an extension may re-activate its tools there
- * (pi-deferred-context-engine re-pins its always-active spine), after which the
- * turn's tools are snapshotted. So for this turn the loadout is pinned empty by
- * shadowing `setActiveToolsByName` (the path `pi.setActiveTools` takes), and any
- * call that still gets through (a tool activated by a registry refresh) is
- * blocked with `terminate`, which ends the loop after that batch. The caller's
- * turn hook is the hard stop behind both.
- */
-async function forceFinalReport(session: AgentSession, startIndex: number, signal?: AbortSignal): Promise<boolean> {
-	const previousTools = session.getActiveToolNames();
-	const setActiveTools = session.setActiveToolsByName;
-	const priorBeforeToolCall = session.agent.beforeToolCall;
-	try {
-		await session.waitForIdle?.();
-		// A stop can arrive while an aborted tool batch drains. Never start a new
-		// prompt after that stop just because the report was already scheduled.
-		if (signal?.aborted) return false;
-		setActiveTools.call(session, []);
-		session.setActiveToolsByName = () => setActiveTools.call(session, []);
-		session.agent.beforeToolCall = async () => ({ block: true, terminate: true, reason: FINAL_REPORT_TOOL_BLOCKED });
-		await session.prompt(FINAL_REPORT_PROMPT);
-	} catch {
-		return false;
-	} finally {
-		session.setActiveToolsByName = setActiveTools;
-		session.agent.beforeToolCall = priorBeforeToolCall;
-		session.setActiveToolsByName(previousTools);
-	}
-	return endedWithReport(session, startIndex);
-}
-
 /**
  * Error message of THIS invocation's final assistant message, when that turn
  * failed. Two failure shapes, both keyed off how the final turn STOPPED:
@@ -967,24 +904,15 @@ type RunObserverOptions = Pick<
 function observeRun(session: AgentSession, options: RunObserverOptions) {
 	let turnCount = 0;
 	let currentMessageText = "";
-	let finalizingTurns = 0;
 	const run = {
 		steered: false,
 		aborted: false,
-		finalizing: false,
 	};
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
 		if (event.type === "turn_end") {
 			turnCount++;
 			options.onTurnEnd?.(turnCount);
-			if (run.finalizing) {
-				// The report gets one tool-free turn, even if an extension promotes tools.
-				finalizingTurns++;
-				if (finalizingTurns > 1 || (event.toolResults?.length ?? 0) > 0) {
-					run.aborted = true;
-					session.abort();
-				}
-			} else if (options.maxTurns != null) {
+			if (options.maxTurns != null) {
 				if (!run.steered && turnCount >= options.maxTurns) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
@@ -1306,8 +1234,7 @@ async function runClaimedAgent(
 				{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 				{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 				{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-				// Under `noExtensions` the static allowlist gates the registry itself.
-				...(noExtensions ? [] : [scopeGateExtension(nestedCallGate)]),
+				scopeGateExtension(nestedCallGate),
 			],
 			// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
 			// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1331,6 +1258,9 @@ async function runClaimedAgent(
 		options.homeDir,
 	);
 	await bindChildResourceLoader(loader).reload();
+	if (!loader.getExtensions().extensions.some((extension) => extension.path === `<inline:${SCOPE_GATE_NAME}>`)) {
+		throw new Error("Child tool admission extension did not load; refusing to run the subagent.");
+	}
 
 	// A subagent spawns mid-task, so a bad `extensions:`/`ext:` entry warns rather
 	// than aborts. Two distinct misconfigurations to catch:
@@ -1554,24 +1484,19 @@ async function runClaimedAgent(
 				})()
 			: SessionManager.inMemory(effectiveCwd);
 
-	// Pi 0.80.8 replaced createAgentSession's modelRegistry option with
-	// modelRuntime, but ExtensionContext still exposes only the registry facade.
-	// Pass both so the full supported Pi range retains the parent's providers.
-	const parentModelRuntime = (ctx.modelRegistry as unknown as { runtime?: unknown }).runtime;
-	const sessionOpts: Parameters<typeof createAgentSession>[0] & {
-		modelRegistry: ExtensionContext["modelRegistry"];
-		modelRuntime?: unknown;
-	} = {
+	// Each child owns its model runtime. Parent-only in-memory providers and
+	// credentials are intentionally not copied into another session.
+	const modelRuntime = await ModelRuntime.create({
+		authPath: join(agentDir, "auth.json"),
+		modelsPath: join(agentDir, "models.json"),
+		refreshOnCreate: false,
+	});
+	const sessionOpts: Parameters<typeof createAgentSession>[0] = {
 		cwd: effectiveCwd,
 		agentDir,
 		sessionManager,
 		settingsManager: sessionSettingsManager,
-		modelRegistry: ctx.modelRegistry,
-		// `as never` is what keeps this assignable across the supported Pi range:
-		// pre-0.80.8 the field exists only via the `modelRuntime?: unknown` shim
-		// above, while newer Pi types it as `ModelRuntime` — a shape an opaque
-		// `unknown` read off the private facade field can never satisfy.
-		...(parentModelRuntime !== undefined && { modelRuntime: parentModelRuntime as never }),
+		modelRuntime,
 		model,
 		tools: sessionTools,
 		customTools: [...nestedTools, ...structuredTools, ...refusalTools],
@@ -1601,6 +1526,19 @@ async function runClaimedAgent(
 			});
 		},
 	});
+	try {
+		const childModel = model && modelRuntime.getModel(model.provider, model.id);
+		if (!childModel) {
+			throw new Error(`Child model '${model?.provider ?? "unknown"}/${model?.id ?? "unknown"}' is unavailable.`);
+		}
+		// Select the child-owned model, but leave credential resolution to the
+		// SDK's request path. A failing or stalled helper must not prevent the
+		// session and its first user message from being retained for resume.
+		await session.setModel(childModel);
+	} catch (error) {
+		await shutdownChildSession(session);
+		throw error;
+	}
 
 	// With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
 	// the ACTIVE set still needs managing: pi activates only its four default
@@ -1619,6 +1557,9 @@ async function runClaimedAgent(
 			nestedCallGate,
 			workflowError,
 		});
+	} else {
+		const allowed = new Set(sessionTools);
+		nestedCallGate.allows = (name) => allowed.has(name);
 	}
 
 	// Verify caller-declared required tools against the actual bound session
@@ -1649,12 +1590,6 @@ async function runClaimedAgent(
 		const planReason = (toolName: string, input: unknown, cwd: string) =>
 			planGateReason(planGate, { toolName, input, cwd }, () => session.getAllTools(), planExemptToolNames);
 		nestedCallGate.planReason = planReason;
-		const priorBeforeToolCall = session.agent.beforeToolCall;
-		session.agent.beforeToolCall = async (context, signal) => {
-			const reason = planReason(context.toolCall.name, context.args, effectiveCwd);
-			if (reason !== undefined) return { block: true, reason };
-			return priorBeforeToolCall?.(context, signal);
-		};
 	}
 
 	options.onSessionCreated?.(session);
@@ -1680,6 +1615,7 @@ async function runClaimedAgent(
 	// on counts as this run's output (a fresh session, so usually 0).
 	const startLen = session.messages.length;
 	let structuredRetried = false;
+	let incomplete = false;
 	try {
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
@@ -1687,16 +1623,11 @@ async function runClaimedAgent(
 		if (options.signal?.aborted !== true) await session.prompt(effectivePrompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 
-		// A cap fired. The wrap-up steer is only a request: a model deep in a tool
-		// loop keeps calling tools through the grace turns and is then aborted
-		// mid-turn, leaving its last narration as the "result". Demand the report
-		// in a turn that cannot call tools.
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			const reported = await forceFinalReport(session, startLen, options.signal);
-			// A delivered report is a wrap-up, not a failure: the agent did hand back
-			// its findings, just later than it would have chosen.
-			if (reported) run.aborted = false;
+		// Extensions can reactivate tools before a follow-up prompt. Do not issue a
+		// supposedly tool-free report turn when that guarantee cannot be enforced.
+		if (run.steered && !endedWithReport(session, startLen)) {
+			incomplete = true;
+			run.aborted = true;
 		}
 
 		// One more prompt when a schema was asked for and nothing usable came back
@@ -1733,7 +1664,11 @@ async function runClaimedAgent(
 				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
-	const failure = stale?.failure ?? finalTurnError(session, startLen) ?? structuredFailure;
+	const failure =
+		stale?.failure ??
+		(incomplete ? "The agent reached its turn limit without a complete report." : undefined) ??
+		finalTurnError(session, startLen) ??
+		structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure
@@ -1826,14 +1761,15 @@ async function resumeClaimedAgent(
 		...options,
 		maxTurns: resolveEffectiveMaxTurns(options.maxTurns, getAgentConfig(options.type)?.maxTurns),
 	});
+	let incomplete = false;
 
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await session.prompt(prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			if (await forceFinalReport(session, startLen, options.signal)) run.aborted = false;
+		if (run.steered && !endedWithReport(session, startLen)) {
+			incomplete = true;
+			run.aborted = true;
 		}
 	} finally {
 		collector.unsubscribe();
@@ -1842,7 +1778,10 @@ async function resumeClaimedAgent(
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
-	const failure = stale?.failure ?? finalTurnError(session, startLen);
+	const failure =
+		stale?.failure ??
+		(incomplete ? "The agent reached its turn limit without a complete report." : undefined) ??
+		finalTurnError(session, startLen);
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {

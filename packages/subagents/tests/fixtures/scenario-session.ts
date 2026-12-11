@@ -10,7 +10,8 @@ import {
 	registerFauxProvider,
 	unregisterApiProviders,
 } from "@earendil-works/pi-ai/compat";
-import type { ExtensionAPI, ExtensionFactory } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionFactory, VirtualModelDefinition } from "@earendil-works/pi-coding-agent";
+import { seedChildModelRuntime } from "@nredd/pi-test-lib/child-model-fixture";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text } from "@nredd/pi-test-lib/faux";
@@ -62,6 +63,8 @@ export class ScenarioSession {
 	host?: InteractiveHarness;
 	pi?: ExtensionAPI;
 	private releases: (() => void)[] = [];
+	private readonly routes: (() => VirtualModelDefinition)[] = [];
+	private restoreChildRuntime?: () => void;
 	private readonly transports = new Map<string, NonNullable<ReturnType<typeof getApiProvider>>>();
 
 	constructor(settings: Record<string, unknown> = {}) {
@@ -97,6 +100,13 @@ export class ScenarioSession {
 		this.transports.set(p.api, transport);
 		if (this.h) this.installProvider(this.h, p);
 		return p;
+	}
+
+	/** Register the route independently in the parent and in each fresh child. */
+	virtual(definition: VirtualModelDefinition) {
+		if (!this.h) throw new Error("Start the parent before registering a virtual model");
+		this.h.session.modelRuntime.registerVirtualModel(definition);
+		this.routes.push(() => ({ ...definition }));
 	}
 
 	/** Hold an open provider stream with start already visible to the production observer. */
@@ -174,11 +184,22 @@ export class ScenarioSession {
 	async start(
 		options: {
 			terminal?: boolean;
+			/** Use disk configuration for tests of the real credential resolver. */
+			childModelsFromDisk?: boolean;
 			noRouter?: boolean;
 			factories?: NonNullable<HarnessOptions["extensionFactories"]>;
 			harness?: HarnessOptions;
 		} = {},
 	) {
+		// Restarts use the same catalog path and live fixture registrations.
+		if (!options.childModelsFromDisk && !this.restoreChildRuntime) {
+			this.restoreChildRuntime = seedChildModelRuntime(
+				join(this.agentDir, "models.json"),
+				this.providers,
+				this.routes,
+				"faux",
+			);
+		}
 		const observer: ExtensionFactory = (pi) => {
 			this.pi = pi;
 			pi.events.on("router:rpc:admit", (raw) => {
@@ -264,6 +285,7 @@ export class ScenarioSession {
 			process.chdir(this.previousCwd);
 			if (this.previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 			else process.env.PI_CODING_AGENT_DIR = this.previousAgentDir;
+			this.restoreChildRuntime?.();
 			this.cleanupRoot?.();
 		}
 	}

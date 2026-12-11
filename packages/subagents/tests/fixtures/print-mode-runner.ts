@@ -42,6 +42,8 @@
  * names. See `test/subagents-print-mode-e2e.test.ts` for usage.
  */
 
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
 	type AssistantMessage,
@@ -55,6 +57,7 @@ import {
 	type Model,
 	type ToolCall,
 } from "@earendil-works/pi-ai";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import {
 	type AgentSession,
 	type AgentSessionEvent,
@@ -66,6 +69,8 @@ import {
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { createSubagentsExtension } from "../../src/index.ts";
+import { installChildFauxRuntime } from "./child-faux-runtime.ts";
 import { fauxModelBackend } from "./faux-model-backend.ts";
 import { getModel, registerFauxProvider } from "./pi-ai.ts";
 
@@ -126,6 +131,8 @@ export interface RunPrintModeOptions {
 	 * false in live mode (so real auth/config resolve). Restored on `dispose()`.
 	 */
 	isolateGlobals?: boolean;
+	/** Explicit disposable child agent directory for a faux provider fixture. */
+	childFixtureDir?: string;
 	/**
 	 * Faux mode: pi's project-trust answer for `cwd`, as the host session reports
 	 * it to extensions. Omitted keeps pi's in-memory default (trusted).
@@ -144,6 +151,8 @@ export interface RunPrintModeOptions {
 	 * `createSubagentsExtension({ homeDir })` bound to an injected home.
 	 */
 	subagentsFactory?: ExtensionFactory;
+	/** Load the extension from its CLI path for tests that assert discovery metadata. */
+	useExtensionPath?: boolean;
 	/** Called once after the real parent session is created and extensions are bound. */
 	onParentSession?: (session: AgentSession, manager: ManagerHandle | undefined) => void;
 	/**
@@ -312,6 +321,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 			throw new Error("runPrintMode (faux mode): provide `respond` or `steps`");
 		}
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		registerCleanup(installChildFauxRuntime(faux));
 		model = faux.getModel();
 		// Structural faux registry + runtime (see faux-model-backend.ts): the parent
 		// session uses `model` directly; subagents inherit it via ctx.model since
@@ -339,15 +349,57 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	// --- build the parent host session with the extension loaded ---
 	// Resolved after globals are isolated, so it honors the hermetic dir.
 	const agentDir = getAgentDir();
+	if (!live && (isolateGlobals || options.childFixtureDir) && faux && model) {
+		const transport = getApiProvider(faux.api);
+		if (!transport) throw new Error("Synthetic provider has no registered transport");
+		// The dynamically loaded SDK can use native ESM while Vitest uses its own
+		// module graph. Register this same synthetic transport in both registries.
+		const compatUrl = import.meta.resolve("@earendil-works/pi-ai/compat");
+		const nativeCompat = await import(compatUrl);
+		const sourceId = `print-fixture-${faux.api}`;
+		nativeCompat.registerApiProvider(transport, sourceId);
+		registerCleanup(() => nativeCompat.unregisterApiProviders(sourceId));
+		const fixtureDir = options.childFixtureDir ?? agentDir;
+		writeFileSync(
+			join(fixtureDir, "models.json"),
+			JSON.stringify({
+				providers: { [model.provider]: { baseUrl: model.baseUrl, api: faux.api, apiKey: "faux", models: faux.models } },
+			}),
+		);
+		const fixture = {
+			provider: model.provider,
+			config: {
+				baseUrl: model.baseUrl,
+				api: faux.api,
+				apiKey: "faux",
+				models: faux.models,
+				streamSimple: transport.streamSimple,
+			},
+		};
+		Reflect.set(globalThis, Symbol.for("subagents-test:print-provider"), fixture);
+		registerCleanup(() => Reflect.deleteProperty(globalThis, Symbol.for("subagents-test:print-provider")));
+		const extensionPath = join(options.childFixtureDir ?? agentDir, "fixture-provider.mjs");
+		writeFileSync(
+			extensionPath,
+			'export default function(pi) { const f = globalThis[Symbol.for("subagents-test:print-provider")]; pi.registerProvider(f.provider, f.config); }\n',
+		);
+		if (isolateGlobals && !options.childFixtureDir) {
+			writeFileSync(join(agentDir, "settings.json"), JSON.stringify({ extensions: [extensionPath] }));
+		}
+	}
 	const loader = new DefaultResourceLoader({
 		cwd,
 		agentDir,
 		additionalExtensionPaths: [
-			...(options.subagentsFactory ? [] : [EXTENSION_PATH]),
+			...(options.subagentsFactory || (!live && !options.useExtensionPath) ? [] : [EXTENSION_PATH]),
 			...(options.extensionPaths ?? []),
 		],
 		extensionFactories: [
-			...(options.subagentsFactory ? [options.subagentsFactory] : []),
+			...(options.subagentsFactory
+				? [options.subagentsFactory]
+				: live || options.useExtensionPath
+					? []
+					: [createSubagentsExtension()]),
 			...(options.extensionFactories ?? []),
 		],
 		systemPromptOverride: () => options.systemPrompt ?? DEFAULT_SYSTEM_PROMPT,
@@ -385,6 +437,7 @@ export async function runPrintMode(options: RunPrintModeOptions): Promise<PrintM
 	// Binding fires session_start so the extension initializes and publishes its
 	// manager on the global Symbol.
 	await session.bindExtensions({});
+	if (faux && !getApiProvider(faux.api)) throw new Error("Synthetic transport disappeared during parent bind");
 
 	const manager = (globalThis as Record<symbol, unknown>)[MANAGER_KEY] as ManagerHandle | undefined;
 	options.onParentSession?.(session, manager);

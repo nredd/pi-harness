@@ -115,6 +115,7 @@ describe.skipIf(LIVE)("subagents print-mode e2e (scripted faux, real pi-mono)", 
 			run = await runPrintMode({
 				cwd,
 				prompt: "Delegate a greeting",
+				useExtensionPath: true,
 				onParentSession: () => {
 					writeFileSync(join(cwd, ".pi", "settings.json"), JSON.stringify({ extensions: [copiedExtension, probe] }));
 				},

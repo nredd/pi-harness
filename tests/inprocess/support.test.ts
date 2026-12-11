@@ -1,12 +1,12 @@
 import { execFileSync } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { type ExtensionFactory, ExtensionStartupError } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, onTestFinished, vi } from "vitest";
 import {
 	assertHostIdentity,
 	type Deadline,
@@ -368,6 +368,31 @@ it("refuses a memory entry missing a reset seam", async () => {
 	const url = new URL("./fixtures/no-memory-reset.ts", import.meta.url);
 	expect(typeof (await loadFactory(url))).toBe("function");
 	await expect(loadFactory(url, true)).rejects.toThrow(`Memory isolation requires _resetBaseDir in '${url.href}'`);
+});
+
+it("does not write a synthetic catalog into a directory the stack fixture does not own", async () => {
+	const unowned = makeTestTempDir("unowned-stack-agent-", onTestFinished);
+	vi.stubEnv("PI_CODING_AGENT_DIR", unowned);
+	try {
+		const harness = await startStack({ factories: [] });
+		try {
+			expect(existsSync(join(unowned, "models.json"))).toBe(false);
+		} finally {
+			harness.cleanup();
+		}
+	} finally {
+		vi.unstubAllEnvs();
+	}
+});
+
+it("leaves the child catalog empty when configured authentication is disabled", async () => {
+	const harness = await startStack({ factories: [], withConfiguredAuth: false });
+	try {
+		const models = readFileSync(join(home.root, "agent", "models.json"), "utf8");
+		expect(JSON.parse(models)).toEqual({ providers: {} });
+	} finally {
+		harness.cleanup();
+	}
 });
 
 it("disposes a stack whose extension fails startup", async () => {

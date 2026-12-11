@@ -54,12 +54,14 @@ beforeEach(async () => {
 		refreshOnCreate: false,
 	});
 	const registry = new ModelRegistry(runtime);
-	registry.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		api: provider.api,
-		apiKey: "faux",
-		models: provider.models,
-	});
+	const fixtureProvider = { baseUrl: model.baseUrl, api: provider.api, apiKey: "faux", models: provider.models };
+	registry.registerProvider(model.provider, fixtureProvider);
+	writeFileSync(
+		join(process.env.PI_CODING_AGENT_DIR!, "models.json"),
+		JSON.stringify({
+			providers: { [model.provider]: fixtureProvider },
+		}),
+	);
 	selections = ["Create new agent", "Project", "Generate with Claude (recommended)"];
 	inputs = ["Audit private configuration", "generated"];
 	notify.mockReset();

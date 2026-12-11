@@ -113,6 +113,7 @@ it("a routed @deep child mutates once and retains its result and identity when A
 	if (!session) throw new Error("Missing active child session");
 	const sessionId = session.sessionId;
 	const active = session.getActiveToolNames();
+	const initialModelChanges = session.sessionManager.getBranch().filter((entry) => entry.type === "model_change");
 	expect(active).toContain("mutate");
 	try {
 		release.resolve();
@@ -136,7 +137,13 @@ it("a routed @deep child mutates once and retains its result and identity when A
 			model: "second",
 			thinkingLevel: "high",
 		});
-		expect(session.sessionManager.getBranch().filter((entry) => entry.type === "model_change")).toHaveLength(1);
+		// The SDK journals both initial selection and the post-bind child-owned selection.
+		// Failover must neither append a switch to a physical model nor replace an entry.
+		expect(initialModelChanges.length).toBeGreaterThan(0);
+		for (const entry of initialModelChanges) expect(entry).toMatchObject({ provider: "router", modelId: "deep" });
+		expect(session.sessionManager.getBranch().filter((entry) => entry.type === "model_change")).toEqual(
+			initialModelChanges,
+		);
 	} finally {
 		release.resolve();
 	}

@@ -237,7 +237,7 @@ async function main(): Promise<void> {
 		);
 		write(
 			join(agentDir, "agents", "scout.md"),
-			"---\nname: scout\ndescription: scout\ntools: read\nskills: packaged, review, injected-agents, ambient-only\nextensions: false\n---\nScout.\n",
+			`---\nname: scout\ndescription: scout\ntools: read\nskills: packaged, review, injected-agents, ambient-only\nextensions:\n  - ${join(agentDir, "fixture-provider.mjs")}\n---\nScout.\n`,
 		);
 		let childPrompt = "";
 		let startupPackageAccesses: string[] = [];
@@ -260,6 +260,7 @@ async function main(): Promise<void> {
 			cwd,
 			live: false,
 			isolateGlobals: false,
+			childFixtureDir: agentDir,
 			projectTrusted: packageAlias,
 			respond,
 			subagentsFactory: createSubagentsExtension({ homeDir: home }),
