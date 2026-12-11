@@ -9,7 +9,18 @@ networked `make -C tests/integration stock-contract` also packs and installs `@n
 checks its Pi import resolution including missing, wrong-version, ambient and nested controls,
 and asks stock Pi's RPC for its registered `todos` command in a disposable, credential-free
 environment. It runs no model or tool calls. This target is not part of the integration gate;
-other packages and contracts are not covered.
+other packages and behavioral contracts were not exercised, so their compatibility is unknown.
+The `todos` registration passed; no unsupported contract was established by this test. Environment
+scrubbing is not same-user filesystem isolation; final integration requires the `#1716` boundary.
+The one-off owner approval for the stock test on this Mac does not change the restriction below.
+
+To reproduce the producer checks, download each `@earendil-works/pi-*` 1.9.0 tarball and its
+npm registry provenance bundle. Verify with `gh attestation verify` using `--repo earendil-works/pi`,
+`--signer-workflow earendil-works/pi/.github/workflows/build-binaries.yml`, `--source-ref
+refs/tags/v1.9.0`, `--source-digest 1a6ac0bd5f435e21e35f1f9314ac24765664820d`,
+`--deny-self-hosted-runners`, `--digest-alg sha512`, and `--predicate-type
+https://slsa.dev/provenance/v1`. Compare the verified npm subject name and SHA-512 to each digest
+in `tests/stock-pi-lock.test.mjs`; run this verification separately from the execution environment.
 
 - `release/stacks/personal.json` is promoted only through the attested `stack/<sha>` snapshot release contract in ["Stack promotion"](../../README.md#stack-promotion); this gate supplies its registry-byte personal-stack evidence.
 

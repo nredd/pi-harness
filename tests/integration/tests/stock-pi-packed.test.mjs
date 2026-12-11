@@ -73,7 +73,11 @@ test("packed todo registers its command through the pinned stock runtime", { tim
 		work,
 		env,
 	);
-	const extension = join(prefix, "node_modules/@nredd/pi-todo/src/index.ts");
+	const packageRoot = join(prefix, "node_modules/@nredd/pi-todo");
+	const packageManifest = JSON.parse(readFileSync(join(packageRoot, "package.json")));
+	assert.equal(packageManifest.name, "@nredd/pi-todo");
+	assert.deepEqual(packageManifest.pi.extensions, ["./src/index.ts"]);
+	const extension = join(packageRoot, packageManifest.pi.extensions[0]);
 	const names = ["pi-coding-agent", "pi-agent-core", "pi-ai", "pi-tui"];
 	const resolver = join(dirname(extension), "stock-resolution-probe.mjs");
 	writeFileSync(
@@ -131,7 +135,10 @@ test("packed todo registers its command through the pinned stock runtime", { tim
 		rmSync(nested);
 	}
 	checkResolution();
-	const cli = join(graph, "node_modules/@earendil-works/pi-coding-agent/dist/cli.js");
+	const core = join(graph, "node_modules/@earendil-works/pi-coding-agent");
+	const coreManifest = JSON.parse(readFileSync(join(core, "package.json")));
+	const cli = realpathSync(join(core, coreManifest.bin.pi));
+	assert.ok(within(realpathSync(core), cli), "stock CLI escaped the pinned package");
 	const output = run(
 		process.execPath,
 		[

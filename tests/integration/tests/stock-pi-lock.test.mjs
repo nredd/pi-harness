@@ -43,5 +43,12 @@ test("stock test lock preserves the pinned upstream graph and attested Pi digest
 		assert.equal(entry.integrity, undefined);
 		entry.integrity = `sha512-${Buffer.from(digest, "hex").toString("base64")}`;
 	}
-	assert.deepEqual(actual, upstream);
+	const validate = (candidate) => assert.deepEqual(candidate, upstream);
+	validate(actual);
+	const alias = structuredClone(actual);
+	alias.packages["node_modules/@earendil-works/pi-ai"].resolved = "https://fork.example.invalid/pi-ai.tgz";
+	assert.throws(() => validate(alias));
+	const override = structuredClone(actual);
+	override.packages[""].overrides = { "@earendil-works/pi-ai": "https://fork.example.invalid/pi-ai.tgz" };
+	assert.throws(() => validate(override));
 });
