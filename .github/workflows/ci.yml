@@ -1049,8 +1049,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: ubuntu-24.04, stack: personal, runner: ubuntu-24.04, platform: linux-x64}
-          - {os: ubuntu-24.04, stack: local, runner: ubuntu-24.04, platform: linux-x64}
+          - {os: ubuntu-24.04, stack: personal, platform: linux-x64}
+          - {os: ubuntu-24.04, stack: local, platform: linux-x64}
     runs-on: &stack-runner ${{ needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && matrix.os == 'macos-14' && 'xcode-27' || 'ubuntu-24.04' }}
     defaults: &stack-defaults
       run:
@@ -1226,7 +1226,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {os: macos-14, stack: local, runner: xcode-27, platform: darwin-arm64}
+          - {os: macos-14, stack: local, platform: darwin-arm64}
     concurrency:
       group: ${{ github.workflow }}-stack-macos-${{ matrix.os }}-${{ matrix.stack }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
       cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')[format('stack ({0}, {1})', matrix.os, matrix.stack)].run || false }}

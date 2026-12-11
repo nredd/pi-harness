@@ -1211,16 +1211,20 @@ def test_hostile_plan_runner_fields_cannot_select_a_pool(event: str) -> None:
         )
 
 
+@pytest.mark.parametrize("event", ["push", "workflow_dispatch"])
 @pytest.mark.parametrize("name", ["contracts", "stack"])
-def test_late_classifier_failure_uses_hosted_ubuntu_reporter(name: str) -> None:
+def test_late_classifier_failure_uses_hosted_ubuntu_reporter(name: str, event: str) -> None:
     """A plan published before a later classifier failure cannot reserve a macOS runner."""
-    trigger = Trigger(event="push")
-    for cell in expand(name, "push").values():
-        if cell["os"] != "macos-14":
-            continue
-        context = {f"matrix.{key}": value for key, value in cell.items()} | classify_context(trigger)
+    cells = [cell for cell in expand(name, event).values() if cell["os"] == "macos-14"]
+    assert cells
+    for cell in cells:
+        context = {f"matrix.{key}": value for key, value in cell.items()} | classify_context(
+            Trigger(event=event)
+        )
+        runner = jobs()[cell_job(name, cell)]["runs-on"]
+        assert render(runner, context) == "xcode-27"
         context["needs.classify.result"] = "failure"
-        assert render(jobs()[cell_job(name, cell)]["runs-on"], context) == "ubuntu-24.04"
+        assert render(runner, context) == "ubuntu-24.04"
 
 
 def test_every_job_reports_through_the_one_shared_action() -> None:

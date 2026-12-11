@@ -598,9 +598,38 @@ Run `verify-only` on a `main` SHA whose CI ran the stack job, then `promote` wit
 
 ## CI runners
 
-All CI jobs run on GitHub-hosted runners. macOS CI and the native helper run on `xcode-27` on main pushes and eligible manual dispatches; PRs skip macOS. The runtime graph checks Ubuntu ARM and Ubuntu x86_64, not Debian ARM. No runner pool or fallback is used.
+The workflows checked in under `.github/workflows/` select only GitHub-hosted runners, with
+no self-hosted fallback. This does not establish that the external JIT provisioner is stopped,
+its registration credential revoked, or self-hosted runners and runner groups unavailable to
+other revisions. macOS CI and the macOS native helper run on `xcode-27` on main pushes and
+eligible manual dispatches; PRs skip macOS. The runtime graph checks Ubuntu ARM and Ubuntu
+x86_64, not Debian ARM.
 
-Repository settings: Actions allow GitHub-owned actions and the explicitly selected setup actions, and require full SHA pins. The default workflow token is read-only and cannot approve pull requests. External contributor PRs require approval; review workflow changes before approval. The hosted coverage publisher is the `workflow_run` exception: it executes reviewed default-branch code and treats downloaded artifacts as data, not code. The `main` ruleset requires the four Ubuntu check names.
+### Repository security controls
+
+- Set allowed actions to `selected`: GitHub-owned actions plus `astral-sh/setup-uv`,
+  `oven-sh/setup-bun`, and `taiki-e/install-action`. Require full SHA pins (`sha_pinning_required`).
+- Set fork PR approval to `all_external_contributors`, not first-time contributors only.
+  Read every fork workflow diff before approving a run, including its runner selection.
+- Keep the default workflow token read-only and `can_approve_pull_request_reviews` off.
+  Keep collaborators and repo or org secrets out of this repo; the `npm` and `stack-promotion`
+  environments are branch-gated. Publishing stays hosted for OIDC and attestation.
+- Do not add `pull_request_target` or `issue_comment` workflows. The hosted coverage publisher
+  is the `workflow_run` exception: it runs reviewed default-branch code, treats artifacts as
+  data instead of executing them, and only writes the PR comment.
+- The `main` ruleset requires the four Ubuntu check names.
+
+Keep host-specific private probe targets out of the repository and out of public logs. Use
+non-identifying synthetic values in checked-in tests. `scripts/tests/test_private_probe_addresses.py`
+scans tracked files (except forks, lockfiles and generated build output) for private addresses,
+tailnet names and identifying home paths. Synthetic fixture exceptions are exact and per file;
+stale exceptions fail the test.
+
+### Native helper failure receipt
+
+If `windows-helper` cannot bootstrap the pinned Python interpreter through `uv` (including when
+an earlier step fails and skips bootstrap), it attempts to upload only `build.txt` with
+`staging=BOOTSTRAP_FAILED`, `executable=NOT_BUILT`, and `fixture=NOT_REACHED`.
 
 ### Throttled synthetic PTY experiment
 

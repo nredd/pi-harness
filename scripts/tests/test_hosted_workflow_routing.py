@@ -38,9 +38,15 @@ def test_every_workflow_runner_is_hosted() -> None:
                 assert all(cell["runner"] in HOSTED for cell in matrix["include"])
 
 
-def test_runtime_graph_keeps_ubuntu_arm_without_debian_arm() -> None:
-    """Keep the Ubuntu ARM cell while dropping the Debian ARM cell."""
+def test_runtime_graph_keeps_only_the_two_ubuntu_cells() -> None:
+    """Keep hosted Ubuntu ARM and x86_64 with their modeled userlands, not Debian ARM."""
     path = ROOT / ".github/workflows/runtime-graph.yml"
-    cells = yaml.safe_load(path.read_text())["jobs"]["graph"]["strategy"]["matrix"]["include"]
-    assert any(cell["machine"] == "aarch64" and cell["userland"] == "ubuntu-24.04" for cell in cells)
-    assert not any(cell["machine"] == "aarch64" and cell["userland"].startswith("debian") for cell in cells)
+    job = yaml.safe_load(path.read_text())["jobs"]["graph"]
+    assert job["runs-on"] == "${{ matrix.runner }}"
+    cells = job["strategy"]["matrix"]["include"]
+    assert sorted(
+        (cell["machine"], cell["runner"], cell["userland"], cell["container"]) for cell in cells
+    ) == [
+        ("aarch64", "ubuntu-24.04-arm", "ubuntu-24.04", ""),
+        ("x86_64", "ubuntu-24.04", "ubuntu-22.04", "ubuntu:22.04"),
+    ]
