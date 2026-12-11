@@ -3551,6 +3551,25 @@ describe("agent-runner turn limits", () => {
 			},
 		);
 
+		it("aborts when core continues past a non-tool turn at the hard limit", async () => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				const emit = (event: unknown) => {
+					for (const listener of listeners) listener(event);
+				};
+				emit({ type: "turn_end" });
+				// Pending steering keeps core running after a text-only turn at the hard limit.
+				emit({ type: "turn_end", message: { role: "assistant", stopReason: "stop", content: [] } });
+				expect(session.abort).not.toHaveBeenCalled();
+				emit({ type: "turn_start" });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result.aborted).toBe(true);
+		});
+
 		it("does not count a newly appended tool result as an assistant report on resume", async () => {
 			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");

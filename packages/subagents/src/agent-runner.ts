@@ -938,7 +938,13 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 		steered: false,
 		hardAborted: false,
 	};
+	// Set when the hard-limit turn looked terminal; core may still start another one.
+	let limitReachedOnTerminalTurn = false;
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+		if (event.type === "turn_start" && limitReachedOnTerminalTurn) {
+			run.hardAborted = true;
+			session.abort();
+		}
 		if (event.type === "turn_end") {
 			turnCount++;
 			options.onTurnEnd?.(turnCount);
@@ -947,13 +953,15 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
 				} else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
-					// Abort only a loop that would continue. A terminal turn (answer, provider error, empty
-					// token-limit stop) already ended it; let settlement classify it instead of masking it.
+					// A tool-use handoff continues for certain. Any other turn (answer, provider error) usually
+					// ended the run: defer the abort to the next `turn_start` so settlement can classify it,
+					// while a loop core keeps running (pending steering, truncated tool calls) is still bounded.
 					const msg = event.message;
-					const continues = msg?.role !== "assistant" || msg.stopReason === "toolUse";
-					if (continues) {
+					if (msg?.role !== "assistant" || msg.stopReason === "toolUse") {
 						run.hardAborted = true;
 						session.abort();
+					} else {
+						limitReachedOnTerminalTurn = true;
 					}
 				}
 			}
