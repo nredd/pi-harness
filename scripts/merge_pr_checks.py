@@ -169,7 +169,7 @@ class GitHub:
         if done.returncode and (args[:2] != ("pr", "checks") or done.returncode != 8):
             stdout = done.stdout.decode(errors="replace").strip()
             detail = "\n".join(s for s in (stderr, stdout) if s)
-            raise CheckError(f"`gh {shlex.join(args)}` failed (exit {done.returncode}): {detail}")
+            raise CheckError(f"`gh {shlex.join(args)}` failed (exit {done.returncode}): '{detail}'")
         if stderr:
             LOGGER.debug(f"`gh {shlex.join(args)}` stderr: {stderr}")
         return JSON.validate_json(done.stdout)

@@ -956,10 +956,10 @@ def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -
         None: Completes after every refusal.
     """
     with pytest.raises(
-        checks.CheckError, match=r"`gh api 'repos/a b'` failed \(exit 1\): HTTP 404\ufffd\n\{\}"
+        checks.CheckError, match=r"`gh api 'repos/a b'` failed \(exit 1\): 'HTTP 404\ufffd\n\{\}'"
     ):
         fake_gh(tmp_path, b"{}\n", b"HTTP 404\xff\n", 1).api("repos/a b")
-    with pytest.raises(checks.CheckError, match=rf"exit -{signal.SIGTERM.value}\): \["):
+    with pytest.raises(checks.CheckError, match=rf"exit -{signal.SIGTERM.value}\): '\["):
         fake_gh(tmp_path, b'[{"state":"SUCCESS"}]', b"", -signal.SIGTERM).command("pr", "checks", "1")
     with pytest.raises(ValidationError, match="trailing characters"):
         fake_gh(tmp_path, b'{"number": 1}\nnot json\n', b"", 0).api("repos/example")
