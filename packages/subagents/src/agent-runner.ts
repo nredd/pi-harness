@@ -664,7 +664,7 @@ export interface RunOptions {
 export interface RunResult {
 	responseText: string;
 	session: AgentSession;
-	/** True if the agent was hard-aborted or reached its turn limit without a complete report. */
+	/** True if the run was hard-aborted or ended incomplete after steering. */
 	aborted: boolean;
 	/** True if the agent was steered to wrap up at the soft turn limit. */
 	steered: boolean;
@@ -811,6 +811,16 @@ function finalTurnError(session: AgentSession, startIndex: number): string | und
 		return undefined;
 	}
 	return undefined;
+}
+
+/** Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a hard abort. */
+function settleTurnCap(session: AgentSession, startIndex: number, run: { steered: boolean; aborted: boolean }) {
+	const turnError = finalTurnError(session, startIndex);
+	const incomplete = run.steered && !endedWithReport(session, startIndex);
+	return {
+		aborted: run.aborted || (turnError === undefined && incomplete),
+		failure: turnError ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
+	};
 }
 
 /**
@@ -1620,7 +1630,6 @@ async function runClaimedAgent(
 	// on counts as this run's output (a fresh session, so usually 0).
 	const startLen = session.messages.length;
 	let structuredRetried = false;
-	let incomplete = false;
 	try {
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
@@ -1637,18 +1646,11 @@ async function runClaimedAgent(
 			structuredCapture !== undefined &&
 			structuredCapture.json === undefined &&
 			!run.steered &&
-			mayFollowUp(session, startLen, options.signal) &&
-			finalTurnError(session, startLen) === undefined
+			mayFollowUp(session, startLen, options.signal)
 		) {
 			structuredRetried = true;
 			await session.prompt(structuredRetryPrompt(structuredCapture));
 			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		}
-		// Judge the last permitted prompt, including a retry that consumed the budget.
-		// Do not send another report prompt: extensions can reactivate tools.
-		if (run.steered && !endedWithReport(session, startLen)) {
-			incomplete = true;
-			run.aborted = true;
 		}
 	} finally {
 		run.unsubscribe();
@@ -1669,11 +1671,8 @@ async function runClaimedAgent(
 				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
-	const failure =
-		stale?.failure ??
-		finalTurnError(session, startLen) ??
-		(incomplete ? "The agent reached its turn limit without a complete report." : undefined) ??
-		structuredFailure;
+	const outcome = settleTurnCap(session, startLen, run);
+	const failure = stale?.failure ?? outcome.failure ?? structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure
@@ -1687,7 +1686,7 @@ async function runClaimedAgent(
 				)
 			: text,
 		session,
-		aborted: run.aborted,
+		aborted: outcome.aborted,
 		steered: run.steered,
 		failure,
 		...(structuredCapture?.json !== undefined ? { structuredJson: structuredCapture.json } : {}),
@@ -1766,16 +1765,11 @@ async function resumeClaimedAgent(
 		...options,
 		maxTurns: resolveEffectiveMaxTurns(options.maxTurns, getAgentConfig(options.type)?.maxTurns),
 	});
-	let incomplete = false;
 
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await session.prompt(prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		if (run.steered && !endedWithReport(session, startLen)) {
-			incomplete = true;
-			run.aborted = true;
-		}
 	} finally {
 		collector.unsubscribe();
 		run.unsubscribe();
@@ -1783,10 +1777,8 @@ async function resumeClaimedAgent(
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
-	const failure =
-		stale?.failure ??
-		finalTurnError(session, startLen) ??
-		(incomplete ? "The agent reached its turn limit without a complete report." : undefined);
+	const outcome = settleTurnCap(session, startLen, run);
+	const failure = stale?.failure ?? outcome.failure;
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
@@ -1801,7 +1793,7 @@ async function resumeClaimedAgent(
 				)
 			: text,
 		failure,
-		aborted: run.aborted,
+		aborted: outcome.aborted,
 		steered: run.steered,
 	};
 }

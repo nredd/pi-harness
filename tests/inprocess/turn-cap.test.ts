@@ -53,6 +53,47 @@ it.each([
 	},
 );
 
+it.each(["spawn", "resume"] as const)("surfaces the provider error after a soft cap on %s", async (mode) => {
+	const args = {
+		subagent_type: "Explore",
+		description: "bounded search",
+		prompt: "work",
+		model: `${h.getModel().provider}/${h.getModel().id}`,
+		max_turns: 1,
+		run_in_background: false,
+	};
+	const lastResult = () =>
+		h
+			.eventsOfType("tool_execution_end")
+			.filter((event) => event.toolName === "Agent")
+			.at(-1);
+	let resume: string | undefined;
+	if (mode === "resume") {
+		await ask(h, "Explore", [fauxAssistantMessage("first answer")], { max_turns: 1 });
+		const details = lastResult()?.result.details as { agentId?: string } | undefined;
+		resume = details?.agentId;
+		expect(resume).toBeTruthy();
+	}
+	const diagnostic = "Fixture provider disconnected";
+	h.setResponses([
+		toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
+		fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+		(ctx) => {
+			expect(ctx.messages.some((message) => getMessageText(message).includes("You have reached your turn limit"))).toBe(
+				true,
+			);
+			return fauxAssistantMessage("", { stopReason: "error", errorMessage: diagnostic });
+		},
+		fauxAssistantMessage("PARENT DONE"),
+	]);
+	await h.session.prompt(`check ${mode} diagnostic`);
+	const result = lastResult()?.result;
+	if (!result) throw new Error("Missing Agent completion");
+	expect(result.details).toMatchObject({ status: "error" });
+	expect(getMessageText(result)).toContain(diagnostic);
+	expect(h.session.getLastAssistantText()).toBe("PARENT DONE");
+});
+
 it("clips an Explore notice but keeps its head, tail and full-result pointer", async () => {
 	const body = `src/first.ts:1 ${"x".repeat(6_000)} src/last.ts:9`;
 	const response: Step = (ctx) =>

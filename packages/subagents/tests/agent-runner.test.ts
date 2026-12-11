@@ -3521,31 +3521,6 @@ describe("agent-runner turn limits", () => {
 			expect(result.failure).toContain("without a complete report");
 		});
 
-		it.each(["spawn", "resume"] as const)("preserves a provider error after the soft cap on %s", async (mode) => {
-			setGraceTurns(5);
-			const { session, listeners } = createSession("unused");
-			createAgentSession.mockResolvedValue({ session });
-			session.prompt.mockImplementation(async () => {
-				for (const listener of listeners) listener({ type: "turn_end" });
-				session.messages.push({
-					role: "assistant",
-					stopReason: "error",
-					errorMessage: "Fixture provider disconnected",
-					content: [],
-				});
-				for (const listener of listeners) listener({ type: "turn_end" });
-			});
-			const result =
-				mode === "spawn"
-					? await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 })
-					: await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "go", {
-							type: "Explore",
-							maxTurns: 1,
-						});
-			expect(session.prompt).toHaveBeenCalledTimes(1);
-			expect(result).toMatchObject({ aborted: true, steered: true });
-			expect(result.failure).toBe("Fixture provider disconnected");
-		});
 		it("does not count a newly appended tool result as an assistant report on resume", async () => {
 			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");
