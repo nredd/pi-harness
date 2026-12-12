@@ -399,28 +399,35 @@ otherwise it plans the full run:
   `scripts/darwin_checkpoint.py` finds that checkpoint: the newest first-parent ancestor whose `ci.yml` push run
   is read anonymously from the public run history (no token, no added privilege) and proves every macOS shard
   and the fan-in succeeded with each planned `Owned gate` step, so a partial or cancelled run never counts.
-  The range is judged cumulatively from it, so a partial successor can never stand in for an unmeasured
-  earlier change. No checkpoint within 25 ancestors, an API failure or any malformed evidence plans full.
+  The checkpoint must be an ancestor of the pushed commit, every job row must name that commit, run and
+  attempt, and the lookup has a 90 s deadline. The range is judged cumulatively from it, so a partial
+  successor can never stand in for an unmeasured earlier change. No checkpoint within 25 ancestors, an API
+  failure, a truncated response or any malformed evidence plans full. Partial shards use their own
+  concurrency group and never cancel, so a partial run cannot cancel or displace a full one.
 - The check is a positive allowlist, not a search for danger (`ci_paths.is_reviewed_change`). A file qualifies
-  only as a regular `.ts` blob under `src/` or `tests/` of `dev-tools`, `plan-mode`, `preset`, `session-kit`,
+  only as a regular `.ts`, `.mts`, `.cts` or `.tsx` blob under `src/` or `tests/` of `dev-tools`, `plan-mode`, `preset`, `session-kit`,
   `subagents`, `subscription-router` or `todo` (never a symlink or Gitlink), with no platform name or
-  platform term, no dynamic loading, `process`, `globalThis` or `import.meta`, importing only `vitest`,
+  platform term, no dynamic loading of any kind (literal `import("x")` and `require` included), `process`,
+  `globalThis` or `import.meta`, importing (comments and line breaks allowed between a keyword and its module)
+  only `vitest`,
   `typebox`, `node:assert`, `node:util`, `node:events` or relative files that pass the same rules. Everything
   unclassified, including every `node:fs`, `node:path`, `node:os` and child-process user, the Pi SDK,
   workspace packages, manifests, configs, workflows, toolchain pins, `coverage/policy.json`, other workspaces
-  and unknown paths, plans the full run. Documentation-only paths are safe.
+  and unknown paths, plans the full run. Documentation-only paths are safe when they are regular files before and after (a symlink plans full).
 
 What the partial run does:
 
-- `scripts/darwin_subset.py` (`make check-darwin-ts-subset`) runs twelve reviewed assertions, each exactly once
-  per engine, under Node and Bun: sampling, child discovery, background wake and path aliases are native.
+- `scripts/darwin_subset.py` (`make check-darwin-ts-subset`) runs sixteen reviewed assertions, each exactly once
+  per engine, under Node and Bun: sampling, child discovery, background wake and path aliases are native,
+  and a probe test in every subset workspace reports the runtime its own process runs on.
   LaunchAgent scheduling is SIMULATED (the two cases inject the platform and a launchd command runner), and
   receipts and the summary say so. It uses the isolated Vitest launcher with coverage off, a fresh report path
   per invocation, and writes one receipt per workspace and engine (checkout SHA, OS, arch, engine and version,
   run and attempt, every matched assertion).
 - The macOS fan-in verifies the receipts against the shards the plan names. Wrong OS, SHA or run, a missing,
-  duplicate or unplanned receipt, a receipt from any attempt but the current one (so producer attempts never
-  mix; rerun all jobs, not just failed ones), a skipped, failed, repeated or absent assertion and Node older
+  duplicate or unplanned receipt, a receipt from any attempt but the current one (the fan-in downloads only
+  the current attempt's receipts and producer attempts never mix; rerun all jobs, not just failed ones),
+  an engine or version that differs from what the probe reported, a skipped, failed, repeated or absent assertion and Node older
   than 26.1 (the documented builtin-FFI minimum, not executed against 26.0) all fail the required check.
 - Computer-use, `check-scripts` and `check-integration` shards, the macOS contracts and stack cells, and
   every Ubuntu cell run unchanged. Only the TypeScript packages the subset replaces are NOT RUN, via

@@ -12,6 +12,7 @@ import subprocess
 import sys
 import urllib.request
 from collections.abc import Callable
+from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any
 
@@ -62,6 +63,11 @@ def history(tmp_path: Path) -> list[str]:
     return shas
 
 
+SHA = "a" * 40
+RUN_ID = 77
+ATTEMPT = 1
+
+
 def job(name: str, conclusion: str = "success", gates: tuple[str, ...] = ()) -> dict[str, Any]:
     """Build one job with a passing `Owned gate` step per gate.
 
@@ -74,11 +80,24 @@ def job(name: str, conclusion: str = "success", gates: tuple[str, ...] = ()) -> 
         dict[str, Any]: A decoded job.
     """
     steps = [{"name": f"Owned gate {gate} (description)", "conclusion": "success"} for gate in gates]
-    return {"name": name, "conclusion": conclusion, "steps": steps}
+    return {
+        "name": name,
+        "conclusion": conclusion,
+        "status": "completed",
+        "head_sha": SHA,
+        "run_id": RUN_ID,
+        "run_attempt": ATTEMPT,
+        "steps": steps,
+    }
 
 
-def full_jobs() -> dict[str, Any]:
+def full_jobs(sha: str = SHA, run_id: int = RUN_ID, attempt: int = ATTEMPT) -> dict[str, Any]:
     """Build the job listing of a fully successful macOS run.
+
+    Parameters:
+        sha (str): Commit the jobs claim to belong to.
+        run_id (int): Run the jobs claim to belong to.
+        attempt (int): Attempt the jobs claim to belong to.
 
     Returns:
         dict[str, Any]: A decoded job listing.
@@ -88,6 +107,8 @@ def full_jobs() -> dict[str, Any]:
         for shard in ci_paths.OWNED_SHARDS["macos-14"]
     ]
     rows.append(job("owned (macos-14)"))
+    for row in rows:
+        row.update(head_sha=sha, run_id=run_id, run_attempt=attempt)
     return {"total_count": len(rows), "jobs": rows}
 
 
@@ -160,17 +181,101 @@ def test_the_newest_ancestor_with_a_validated_full_run_is_the_checkpoint(
         history (list[str]): Commits, oldest first.
     """
     c0, c1, _, c3, c4 = history
-    partial = full_jobs()
+    partial = full_jobs(c4, 14)
     partial["jobs"][2] = job("owned shard (macos-14, ts)", gates=("check-darwin-ts-subset",))
-    failed = full_jobs()
+    partial["jobs"][2].update(head_sha=c4, run_id=14)
+    failed = full_jobs(c3, 13)
     failed["jobs"][-1]["conclusion"] = "failure"
     api = Api(
         [run_row(c4, 14), run_row(c3, 13), run_row(c1, 11), run_row(c0, 10)],
-        {14: partial, 13: failed, 11: full_jobs(), 10: full_jobs()},
+        {14: partial, 13: failed, 11: full_jobs(c1, 11), 10: full_jobs(c0, 10)},
     )
-    assert dc.find_checkpoint(tmp_path, c4, REPOSITORY, api) == c1
+    assert dc.find_checkpoint(tmp_path, c4, c4, REPOSITORY, fetch=api) == c1
     assert [url.split("/runs/")[1].split("/")[0] for url in api.urls[1:]] == ["14", "13", "11"]
     assert "/attempts/1/jobs" in api.urls[1]
+
+
+def test_a_checkpoint_must_be_an_ancestor_of_the_commit_under_test(
+    tmp_path: Path, history: list[str]
+) -> None:
+    """A non-fast-forward update whose head does not contain the checkpoint plans full.
+
+    Parameters:
+        tmp_path (Path): Repository root.
+        history (list[str]): Commits, oldest first.
+    """
+    tip = history[-1]
+    git(tmp_path, "checkout", "-q", "-b", "side", history[1])
+    (tmp_path / "side.txt").write_text("x\n", encoding="utf-8")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "side")
+    side = git(tmp_path, "rev-parse", "HEAD")
+    api = Api([run_row(history[2], 12)], {12: full_jobs(history[2], 12)})
+    assert dc.find_checkpoint(tmp_path, tip, tip, REPOSITORY, fetch=api) == history[2]
+    assert dc.find_checkpoint(tmp_path, tip, side, REPOSITORY, fetch=api) is None
+    assert not dc.is_ancestor(tmp_path, tip, "0" * 40)
+
+
+def test_job_rows_must_identify_the_run_they_certify(tmp_path: Path, history: list[str]) -> None:
+    """Rows of another commit, run, attempt or an unfinished job never certify a checkpoint.
+
+    Parameters:
+        tmp_path (Path): Repository root.
+        history (list[str]): Commits, oldest first.
+    """
+    head = history[-1]
+    for field, wrong in (
+        ("head_sha", "b" * 40),
+        ("run_id", 99),
+        ("run_attempt", 2),
+        ("status", "in_progress"),
+    ):
+        jobs = full_jobs(head, 5)
+        jobs["jobs"][0][field] = wrong
+        api = Api([run_row(head, 5)], {5: jobs})
+        assert dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=api) is None, field
+    fan_in = full_jobs(head, 5)
+    fan_in["jobs"][-1]["run_id"] = 99
+    assert (
+        dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=Api([run_row(head, 5)], {5: fan_in}))
+        is None
+    )
+    assert (
+        dc.find_checkpoint(
+            tmp_path, head, head, REPOSITORY, fetch=Api([run_row(head, 5)], {5: full_jobs(head, 5)})
+        )
+        == head
+    )
+
+
+def test_a_broken_response_or_a_slow_lookup_plans_full_instead_of_failing(
+    tmp_path: Path, history: list[str]
+) -> None:
+    """A truncated body, an HTTP-library error or an exhausted deadline fall back to full.
+
+    Parameters:
+        tmp_path (Path): Repository root.
+        history (list[str]): Commits, oldest first.
+    """
+    head = history[-1]
+
+    def truncated(url: str) -> object:
+        """Fail like a chunked response cut short.
+
+        Parameters:
+            url (str): Ignored.
+
+        Raises:
+            IncompleteRead: Always.
+        """
+        raise IncompleteRead(b"partial")
+
+    assert dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=truncated) is None
+    ticks = iter([0.0, dc.LOOKUP_SECONDS + 1.0])
+    api = Api([run_row(head, 5)], {5: full_jobs(head, 5)})
+    slow = dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=api, clock=lambda: next(ticks))
+    assert slow is None
+    assert len(api.urls) == 1
 
 
 def test_no_checkpoint_when_evidence_is_missing_or_untrusted(tmp_path: Path, history: list[str]) -> None:
@@ -181,13 +286,15 @@ def test_no_checkpoint_when_evidence_is_missing_or_untrusted(tmp_path: Path, his
         history (list[str]): Commits, oldest first.
     """
     head = history[-1]
-    assert dc.find_checkpoint(tmp_path, head, REPOSITORY, Api([])) is None
+    assert dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=Api([])) is None
     assert (
-        dc.find_checkpoint(tmp_path, head, "not a repository", Api([run_row(head, 1)], {1: full_jobs()}))
+        dc.find_checkpoint(
+            tmp_path, head, head, "not a repository", fetch=Api([run_row(head, 1)], {1: full_jobs(head, 1)})
+        )
         is None
     )
-    assert dc.find_checkpoint(tmp_path, "0" * 40, REPOSITORY, Api([])) is None
-    assert dc.find_checkpoint(tmp_path, head, REPOSITORY, Api([run_row(head, 1)])) is None
+    assert dc.find_checkpoint(tmp_path, "0" * 40, head, REPOSITORY, fetch=Api([])) is None
+    assert dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=Api([run_row(head, 1)])) is None
     bad_rows: list[Any] = [
         run_row(head, 1, event="pull_request"),
         run_row(head, 1, head_branch="topic"),
@@ -203,7 +310,10 @@ def test_no_checkpoint_when_evidence_is_missing_or_untrusted(tmp_path: Path, his
         "junk",
     ]
     for row in bad_rows:
-        assert dc.find_checkpoint(tmp_path, head, REPOSITORY, Api([row], {1: full_jobs()})) is None, row
+        assert (
+            dc.find_checkpoint(tmp_path, head, head, REPOSITORY, fetch=Api([row], {1: full_jobs(head, 1)}))
+            is None
+        ), row
     assert dc.completed_main_pushes([], REPOSITORY) == {}
     assert dc.completed_main_pushes({"workflow_runs": "x"}, REPOSITORY) == {}
 
@@ -233,16 +343,16 @@ def test_a_run_is_full_only_when_every_planned_macos_gate_and_the_fan_in_passed(
         mutate (Callable[[dict[str, Any]], object]): Damage applied to a healthy listing.
     """
     healthy = full_jobs()
-    assert dc.full_macos_succeeded(healthy)
+    assert dc.full_macos_succeeded(healthy, SHA, RUN_ID, ATTEMPT)
     # A stray non-object row is ignored only when the count still matches, never counted as a job.
     healthy["jobs"].append("junk")
     healthy["total_count"] += 1
-    assert dc.full_macos_succeeded(healthy)
+    assert dc.full_macos_succeeded(healthy, SHA, RUN_ID, ATTEMPT)
     damaged = full_jobs()
     mutate(damaged)
-    assert not dc.full_macos_succeeded(damaged)
+    assert not dc.full_macos_succeeded(damaged, SHA, RUN_ID, ATTEMPT)
     for junk in (None, [], {"jobs": "x"}):
-        assert not dc.full_macos_succeeded(junk)
+        assert not dc.full_macos_succeeded(junk, SHA, RUN_ID, ATTEMPT)
 
 
 def test_first_parents_is_bounded_and_empty_for_an_unreadable_tip(tmp_path: Path, history: list[str]) -> None:

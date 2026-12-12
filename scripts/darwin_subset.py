@@ -44,7 +44,7 @@ VERSION_TIMEOUT_SECONDS = 30
 # against 26.0 here.
 MIN_NODE = (26, 1)
 VERSION_PATTERN = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
-ENGINE_LABEL = re.compile(r"\b(node|bun) v?\d")
+ENGINE_LABEL = re.compile(r"\b(node|bun) v?([0-9][0-9.]*)")
 
 
 def literal(text: str) -> str:
@@ -72,6 +72,7 @@ class Case:
         name (str): The test's own title, one concrete reviewed identity (no alternation).
         simulated (bool): Whether the case injects the platform or a command runner instead of touching the
             real facility; receipts and the summary label such cases honestly.
+        labelled (bool): Whether the title ends with the runtime label the process itself reports.
     """
 
     behavior: str
@@ -80,6 +81,7 @@ class Case:
     suite: str
     name: str
     simulated: bool = False
+    labelled: bool = False
 
     @property
     def full_name(self) -> str:
@@ -88,13 +90,30 @@ class Case:
         Returns:
             str: Suite and title joined by one space, or the title alone.
         """
-        title = literal(self.name)
+        title = literal(self.name) + (r" (?:node|bun) v?[0-9.]+" if self.labelled else "")
         return f"{self.suite} {title}" if self.suite else title
 
 
+ENGINE_PROBE = "darwin subset engine"
 SAMPLER = "resource_snapshot on the real host through the published sampler"
 SCHEDULE = "installSchedule and transportWarning"
 CASES = (
+    *(
+        Case(
+            "engine-identity",
+            workspace,
+            "tests/darwin-subset-engine.test.ts",
+            "",
+            ENGINE_PROBE,
+            labelled=True,
+        )
+        for workspace in (
+            "packages/resource-sampler",
+            "packages/dev-tools",
+            "packages/subagents",
+            "packages/session-kit",
+        )
+    ),
     Case(
         "sampling",
         "packages/resource-sampler",
@@ -245,9 +264,9 @@ def pattern_for(cases: Sequence[Case]) -> str:
         cases (Sequence[Case]): One workspace's cases.
 
     Returns:
-        str: An alternation of titles anchored at the end.
+        str: An alternation of titles, anchored at the end unless the title carries a runtime label.
     """
-    return "(?:" + "|".join(f"(?:{literal(case.name)})$" for case in cases) + ")"
+    return "(?:" + "|".join(f"(?:{literal(case.name)}){'' if case.labelled else '$'}" for case in cases) + ")"
 
 
 def evaluate(report: object, cases: Sequence[Case]) -> list[dict[str, object]]:
@@ -401,18 +420,20 @@ def planned(cell: object) -> tuple[dict[tuple[str, str, str], None], list[str]]:
     return required, omitted
 
 
-def labelled_other_engine(name: str, engine: str) -> bool:
-    """Return whether a test name carries a runtime label that is not the receipt's engine.
+def labelled_other_engine(name: str, engine: str, version: str) -> bool:
+    """Return whether a test name carries a runtime label that is not the receipt's engine and version.
 
     Parameters:
         name (str): Matched Vitest full name.
         engine (str): The engine the receipt claims.
+        version (str): The version the receipt claims.
 
     Returns:
-        bool: True for `node v26...` under a Bun receipt or `bun 1.4...` under a Node one.
+        bool: True for `node v26...` under a Bun receipt, `bun 1.4...` under a Node one, or a label whose
+            version differs from the recorded one.
     """
     label = ENGINE_LABEL.search(name)
-    return label is not None and label[1] != engine
+    return label is not None and (label[1] != engine or label[2] != version.removeprefix("v"))
 
 
 def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
@@ -462,7 +483,10 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
             or len(matched) != 1
             or any(m.get("status") != "passed" for m in matched)
             or any(re.fullmatch(case.full_name, str(name)) is None for name in names)
-            or any(labelled_other_engine(str(name), str(engine)) for name in names)
+            or any(
+                labelled_other_engine(str(name), str(engine), str(receipt.get("engine_version")))
+                for name in names
+            )
         ):
             problems.append(f"case did not pass exactly once: {case.file} {case.full_name}")
     return problems

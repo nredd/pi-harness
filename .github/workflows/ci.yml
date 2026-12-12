@@ -377,8 +377,10 @@ jobs:
       matrix:
         include: ${{ fromJSON(needs.classify.outputs.plan)['owned (macos-14)'].shards }}
     concurrency:
-      group: ${{ github.workflow }}-owned-shards-macos-${{ matrix.os }}-${{ matrix.shard }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
-      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run || false }}
+      group: ${{ github.workflow }}-owned-shards-macos-${{ matrix.os }}-${{ matrix.shard }}-${{ fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].partial && 'partial' || 'full' }}-${{ github.ref }}-${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run && 'push' || format('{0}-{1}', github.run_id, github.run_attempt) }}
+      # A partial run has its own group and never cancels: it must not cancel or displace a running or pending full
+      # run, which may be the only measurement of a newer platform change.
+      cancel-in-progress: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.classify.result == 'success' && fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].run && !fromJSON(needs.classify.outputs.plan || '{}')['owned (macos-14)'].partial || false }}
     runs-on: xcode-27
     defaults: *owned-shard-defaults
     timeout-minutes: *owned-shard-timeout
@@ -603,7 +605,8 @@ jobs:
         if: ${{ !cancelled() && steps.plan.outputs.run == 'true' && fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: darwin-subset-${{ matrix.os }}-*
+          # Only this attempt's receipts: older attempts' artifacts stay in the run and must not be downloaded.
+          pattern: darwin-subset-${{ matrix.os }}-*-${{ github.run_attempt }}
           path: ${{ runner.temp }}/darwin-subset
       - name: Verify Darwin subset receipts (PARTIAL evidence)
         if: ${{ !cancelled() && steps.plan.outputs.run == 'true' && fromJSON(needs.classify.outputs.plan || '{}')[format('owned ({0})', matrix.os)].partial }}

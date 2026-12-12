@@ -85,10 +85,14 @@ PARTIAL_PLATFORM_CONTENT = re.compile(
 # child processes, the Pi SDK, workspace packages, unknown packages) is unclassified and plans the full run.
 PARTIAL_REVIEWED_PACKAGES = frozenset({"vitest", "typebox", "typebox/value"})
 PARTIAL_REVIEWED_BUILTINS = frozenset({"node:assert", "node:assert/strict", "node:util", "node:events"})
-PARTIAL_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']""")
+# Whitespace and comments may separate a keyword from its module string (`from /* x */ "node:fs"`).
+_TRIVIA = r"(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*(?:\n|$))*"
+PARTIAL_IMPORT = re.compile(rf"""(?:\bfrom|\bimport){_TRIVIA}["']([^"']+)["']""")
+# Every loading form the import scan cannot follow is refused outright, including literal `import("x")`.
 PARTIAL_DYNAMIC_ACCESS = re.compile(
-    r"""\b(?:import|require)\s*\(\s*[^"'\s]|createRequire|\beval\s*\(|new\s+Function|\bprocess\b|globalThis|import\.meta"""
+    rf"""\b(?:import|require){_TRIVIA}\(|createRequire|\beval\s*\(|new\s+Function|\bprocess\b|globalThis|import\.meta"""
 )
+PARTIAL_MAX_BYTES = 262_144
 PARTIAL_CLOSURE_LIMIT = 200
 EVENT_PULL_REQUEST = "pull_request"
 EVENT_PUSH = "push"
@@ -511,19 +515,15 @@ def reviewed_blob(repo: Path, revision: str, path: str) -> str | None:
     Raises:
         ClassificationError: Git cannot read the revision.
     """
-    if (
-        tree_mode(repo, revision, path) != "100644"
-        or PARTIAL_SAFE_PATH.fullmatch(path) is None
-        or PARTIAL_PLATFORM_PATH.search(path)
-    ):
+    if tree_mode(repo, revision, path) != "100644" or not is_partial_source_path(path):
         return None
     try:
         text = run_git(repo, "show", f"{revision}:{path}")
     except UnicodeDecodeError:
         return None
-    if PARTIAL_PLATFORM_CONTENT.search(text) or PARTIAL_DYNAMIC_ACCESS.search(text):
+    if len(text) > PARTIAL_MAX_BYTES or PARTIAL_PLATFORM_CONTENT.search(text):
         return None
-    return text
+    return None if PARTIAL_DYNAMIC_ACCESS.search(text) else text
 
 
 def reviewed_module(repo: Path, revision: str, path: str, seen: set[str]) -> bool:
@@ -582,6 +582,37 @@ def is_reviewed_change(repo: Path, base: str, head: str, path: str) -> bool:
     return bool(present) and all(reviewed_module(repo, revision, path, set()) for revision in present)
 
 
+def is_partial_source_path(path: str) -> bool:
+    """Return whether a path is TypeScript source or tests of a safe workspace with no platform name.
+
+    Parameters:
+        path (str): Git-relative path with POSIX separators.
+
+    Returns:
+        bool: Whether the path is a candidate for the reviewed-module check. The one owner of this rule.
+    """
+    return PARTIAL_SAFE_PATH.fullmatch(path) is not None and PARTIAL_PLATFORM_PATH.search(path) is None
+
+
+def is_regular_documentation(repo: Path, base: str, head: str, path: str) -> bool:
+    """Return whether a changed documentation path is a regular file at every revision where it exists.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        base (str): Earlier Git revision.
+        head (str): Later Git revision.
+        path (str): Changed path.
+
+    Returns:
+        bool: Whether it is documentation and never a symlink or Gitlink on either side.
+
+    Raises:
+        ClassificationError: Git cannot read a revision.
+    """
+    modes = {tree_mode(repo, revision, path) for revision in (base, head)} - {""}
+    return is_documentation_path(path) and modes <= {"100644"}
+
+
 def is_partial_darwin_safe(path: str) -> bool:
     """Return whether one changed path may leave the macOS TypeScript suites to the reviewed subset.
 
@@ -592,9 +623,7 @@ def is_partial_darwin_safe(path: str) -> bool:
         bool: Safe documentation, or TypeScript source or tests of a platform-independent workspace
             that no platform, launcher, native, path, process or scheduling name touches.
     """
-    if is_documentation_path(path):
-        return True
-    return PARTIAL_SAFE_PATH.fullmatch(path) is not None and PARTIAL_PLATFORM_PATH.search(path) is None
+    return is_documentation_path(path) or is_partial_source_path(path)
 
 
 # One entry per class of paths that wakes optional work; `ChangeClassification.inputs` and the published
@@ -639,8 +668,8 @@ def classify(repo: Path, base: str, head: str) -> ChangeClassification:
             and not changes_package_doc_presence(repo, paths, base, head)
         )
         partial_ok = bool(paths) and all(
-            is_documentation_path(path)
-            or (is_partial_darwin_safe(path) and is_reviewed_change(repo, base, head, path))
+            is_regular_documentation(repo, base, head, path)
+            or (is_partial_source_path(path) and is_reviewed_change(repo, base, head, path))
             for path in paths
         )
     except ClassificationError as e:
