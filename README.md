@@ -53,6 +53,56 @@ put the why in the commit.
     must authenticate the run and artifacts.
 - `coverage/policy.json`: enforced coverage policy
 
+## Isolated upstream extension smoke
+
+This opt-in check does not change the supported runtime. For macOS arm64, acquire the published
+release archive in an empty staging directory. Verify the pinned release asset SHA-256 before
+extraction; this checks the digest, not an independent provenance attestation.
+
+```sh
+set -e
+asset=pi-darwin-arm64.tar.gz
+curl --fail --location --output "$asset" "https://github.com/earendil-works/pi/releases/download/v1.9.0/$asset"
+printf '%s  %s\n' 44f7e12c56ab2e444014dfc1ac5356be074f035d581da2b308514216aa2d38b9 "$asset" | shasum -a 256 -c -
+tar -xzf "$asset"
+```
+
+Do not execute the runtime in the acquisition environment. Transfer the extracted `pi/` directory
+without credentials into a separately verified disposable environment with network access blocked,
+no access to live configuration or credential services, and Node available. Set `TMPDIR` to an
+exclusive disposable directory. From the checkout there, pass the absolute path to `pi/pi`:
+
+```sh
+node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi
+```
+
+The runner verifies the reported version, loads the fixture, invokes its command offline and
+checks the `upstream-smoke\n` fixture marker. It attempts to delete its scratch directory on
+normal exit or handled failure. Each invocation gets a dedicated POSIX process group. The leader
+sends `SIGTERM` on command completion, IPC loss, or more than 1 MiB on either output stream.
+Completion requires both command exit and output stream closure. The supervisor outside the group
+sends `SIGKILL` after a 250 ms grace period or directly at its 30-second deadline, even if the
+leader is stopped. The leader falls back to killing its own group if IPC fails or the supervisor
+does not respond. Cleanup is best effort: if the leader is reaped without confirmed cleanup,
+the supervisor reports failure without signaling that group ID again. Helpers may survive,
+including ones that leave the group. Dispose of the isolated environment after use. The runner
+replaces the child environment and directs state to scratch from the first invocation, including
+the version check. This is not a security sandbox: the executable has the caller's filesystem and network
+permissions, so the external isolation above is required even for `--version`. The fake-only
+boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs`.
+
+One stock run exists, as a one-time record rather than repository infrastructure: Actions run
+[48913911072](https://github.com/nredd/pi-harness/actions/runs/48913911072) for #1716, from a
+since-removed PR workflow at `bdeb540fa2e99a4924540536b691f3a91e5e6332`, on a disposable hosted
+`ubuntu-24.04` runner with a metadata-only job token. It verified `pi-linux-x64.tar.gz` v1.9.0
+against `fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842`. A synthetic sentinel,
+run as a separate user in fresh mount, network, PID and IPC namespaces, was denied all 23 planted
+capabilities that the runner user reached before and after. Only then did `run.mjs` print
+`Upstream extension smoke passed (1.9.0)`. Limits: Linux x64 only; the stock process ran in fresh
+namespaces built by the same wrapper, not the probed ones; the shared kernel and world-readable
+system files were not isolated; the run is not reproducible from this repository, and its logs
+expire with Actions retention.
+
 ## Development
 
 Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13.15`
