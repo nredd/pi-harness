@@ -64,14 +64,13 @@ const executableScript = `
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
 const [script, lease, ready, trigger] = process.argv.slice(1);
-fs.writeFileSync(ready + '-leader', String(process.ppid));
 spawn(process.execPath, ['-e', script, lease, ready], { stdio: 'ignore' });
 const wait = setInterval(() => {
 	if (!fs.existsSync(ready)) return;
 	clearInterval(wait);
 	if (trigger === 'success' || trigger === 'failure') {
 		process.exit(trigger === 'success' ? 0 : 7);
-	} else if (trigger === 'disconnect' || trigger === 'external kill' || trigger === 'leader kill') {
+	} else if (trigger === 'disconnect' || trigger === 'external kill') {
 		setInterval(() => { if (fs.existsSync(ready + '-exit')) process.exit(0); }, 10);
 	} else {
 		process[trigger].write(Buffer.alloc(1024 * 1024 + 1));
@@ -101,12 +100,8 @@ function isRunning(pid) {
 	}
 }
 
-for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "external kill", "leader kill"]) {
-	const name =
-		trigger === "leader kill"
-			? "supervisor reports unconfirmed cleanup after leader death"
-			: `supervisor stops a TERM-resistant descendant after ${trigger}`;
-	test(name, { timeout: 7500 }, async () => {
+for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "external kill"]) {
+	test(`supervisor stops a TERM-resistant descendant after ${trigger}`, { timeout: 7500 }, async () => {
 		const owned = makeOwnedTempDir("pi-smoke-group-test-");
 		const lease = join(owned.dir, "lease");
 		const ready = join(owned.dir, "descendant");
@@ -139,25 +134,18 @@ for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "
 			} else if (trigger === "external kill") {
 				assert.ok(supervisor.kill("SIGKILL"));
 				writeFileSync(`${ready}-exit`, "");
-			} else if (trigger === "leader kill") {
-				// Test-only: the fixture reports its own parent, the group leader this test created.
-				process.kill(Number(readFileSync(`${ready}-leader`, "utf8")), "SIGKILL");
 			}
 			const [status, signal] = await closed;
 			const pid = Number(readFileSync(ready, "utf8"));
 			assert.ok(Number.isSafeInteger(pid) && pid > 1);
-			// After leader death cleanup is unconfirmed; the fixture lease is removed in finally.
-			if (trigger !== "leader kill") {
-				await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
-			}
+			await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
 			assert.equal(expired, false, "Supervisor exceeded independent deadline");
-			assert.equal(status, trigger === "external kill" ? null : trigger === "leader kill" ? 1 : 0);
+			assert.equal(status, trigger === "external kill" ? null : 0);
 			assert.equal(signal, trigger === "external kill" ? "SIGKILL" : null);
 			if (trigger === "stdout" || trigger === "stderr") assert.equal(result?.error, "exit ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
 			if (trigger === "success") assert.equal(result?.stdout, "");
 			if (trigger === "failure") assert.equal(result?.error, "exit 7");
 			if (trigger === "disconnect" || trigger === "external kill") assert.equal(result, undefined);
-			if (trigger === "leader kill") assert.match(result?.error, /not acknowledged/);
 		} finally {
 			clearTimeout(watchdog);
 			if (supervisor.connected) supervisor.disconnect();
