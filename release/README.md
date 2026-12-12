@@ -45,7 +45,7 @@ non-bundled archive against integrity in the reviewed lock or a separately revie
 and verified attestation. Missing identities, bundles or archives fail closed; local bytes and
 registry metadata are not sources of trust. It preserves
 lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
-[`verify_core_inventory` docstring](pi_release/upstream_plan.py#L161-L163) for graph validation limits
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py) for graph validation limits
 and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
 install, assemble, or execute packages. All archive paths are resolved to regular files and checked
 with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`

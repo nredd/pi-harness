@@ -44,7 +44,7 @@ from pi_release.release import (
 from pi_release.stack import Stack, canonical_stack_bytes, source_string
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterator, Mapping
 
     from pi_release.upstream_inputs import ArchiveAlias
 
@@ -490,7 +490,7 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
     if alias is not None and not strict_paths:
         raise ValueError("`alias` requires `strict_paths`")
     total = 0
-    holders: dict[str | tuple[str, ...], str] = {}
+    first_raw_name: dict[str | tuple[str, ...], str] = {}
     aliased: set[tuple[str, ...]] = set()
     matched: list[str] = []
     top: str | None = None
@@ -504,7 +504,7 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
                     check_alias_member(package, member, alias)
                     matched.append(member.name)
                 identity = parts if strict_paths else member.name
-                previous = holders.get(identity)
+                previous = first_raw_name.get(identity)
                 if previous is not None and not (
                     alias is not None
                     and identity not in aliased
@@ -516,10 +516,10 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
                     aliased.add(parts)
                 if top is not None and parts[0] != top:
                     raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
-                holders.setdefault(identity, member.name)
+                first_raw_name.setdefault(identity, member.name)
                 top = parts[0]
                 total += member.size
-                if len(holders) > 100_000 or total > 512 * 1024**2:
+                if len(first_raw_name) > 100_000 or total > 512 * 1024**2:
                     raise RuntimeLockError("Runtime tarball exceeds extraction limits")
                 if not (member.isfile() or member.isdir() or member.issym()):
                     raise RuntimeLockError("Runtime tarball has an unsupported member kind")
@@ -531,6 +531,25 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
         raise RuntimeLockError(f"Runtime tarball is not a readable npm archive: {error}") from error
     if alias is not None and (len(aliased) != 1 or sorted(matched) != sorted(alias.names)):
         raise RuntimeLockError("Reviewed archive alias is stale or unmatched")
+
+
+def bind_alias_records(
+    aliases: Mapping[str, ArchiveAlias], packages: Mapping[str, Any], archives: Collection[str]
+) -> None:
+    """Require every reviewed alias record to name a locked archive with the recorded SRI.
+
+    Parameters:
+        aliases (Mapping[str, ArchiveAlias]): reviewed records by lock key.
+        packages (Mapping[str, Any]): locked package entries, integrity included.
+        archives (Collection[str]): lock keys with a local archive.
+
+    Raises:
+        RuntimeLockError: a record names an absent archive or a different SRI.
+    """
+    for key, record in aliases.items():
+        entry = packages.get(key)
+        if key not in archives or entry is None or entry.get("integrity") != record.integrity:
+            raise RuntimeLockError("Reviewed archive alias differs from the locked archive identity")
 
 
 def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias: ArchiveAlias) -> None:
@@ -730,6 +749,7 @@ def install_graph(
     if root.exists() and any(root.iterdir()):
         raise RuntimeLockError("Runtime install root must be empty")
     # Recheck immediately before importing local archives into npm's private cache.
+    bind_alias_records(aliases or {}, graph.lock["packages"], archives)
     with replay_phase("archive-verification"):
         for key, archive in archives.items():
             check_sri(archive.read_bytes(), graph.lock["packages"][key]["integrity"])

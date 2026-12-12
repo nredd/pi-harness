@@ -16,6 +16,7 @@ from pi_release.runtime_lock import (
     NODE_KEY,
     NpmGraph,
     RuntimeLockError,
+    bind_alias_records,
     install_graph,
     stream_digest,
     validate_archive,
@@ -25,7 +26,6 @@ from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestati
 if TYPE_CHECKING:
     from collections.abc import Callable
     from pathlib import Path
-    from typing import Any
 
     from pi_release.upstream_inputs import ArchiveAlias, ReviewedPin
 
@@ -145,22 +145,6 @@ def stage_core_inventory(
     return executable
 
 
-def bind_alias_records(pin: ReviewedPin, entries: dict[str, Any], inventory: dict[str, Path]) -> None:
-    """Require every reviewed alias record to name a locked archive with the recorded SRI.
-
-    Parameters:
-        pin (ReviewedPin): reviewed identities and alias records.
-        entries (dict[str, Any]): locked package entries with integrity filled in.
-        inventory (dict[str, Path]): resolved local archives by lock key.
-
-    Raises:
-        RuntimeLockError: a record names an absent archive or a different SRI.
-    """
-    for key, record in pin.aliases.items():
-        if key not in inventory or entries[key].get("integrity") != record.integrity:
-            raise RuntimeLockError("Reviewed archive alias differs from the locked archive identity")
-
-
 def verify_core_inventory(
     package: Path,
     lock: Path,
@@ -254,7 +238,7 @@ def verify_core_inventory(
         if not resolved.is_file():
             raise FileNotFoundError(f"Expected regular archive: '{resolved}'")
         inventory[key] = resolved
-    bind_alias_records(pin, entries, inventory)
+    bind_alias_records(pin.aliases, entries, inventory)
     for key, path in inventory.items():
         with path.open("rb") as source:
             actual = "sha512-" + base64.b64encode(stream_digest(source)).decode("ascii")

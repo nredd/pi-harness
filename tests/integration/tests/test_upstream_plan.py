@@ -250,6 +250,28 @@ def test_reviewed_alias_replays_offline_with_the_same_admissibility_recheck(
     assert npm_calls
 
 
+@pytest.mark.parametrize("case", ["integrity", "extra-key"])
+def test_handbuilt_inventory_records_are_rebound_before_npm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Recheck record-to-SRI binding at replay, not only at admission."""
+    data = fixture(tmp_path, monkeypatch)
+    record = write_aliased_core(data)
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    inventory = verify_aliased(data, alias_pin(data, {SIBLING: record}))
+    if case == "integrity":
+        aliases = {SIBLING: record.model_copy(update={"integrity": sri(b"another archive")})}
+    else:
+        aliases = {SIBLING: record, "node_modules/@earendil-works/pi-other": record}
+    forged = upstream_plan.CoreInventory(inventory.graph, inventory.archives, aliases)
+    monkeypatch.setattr(runtime_lock, "run_npm", lambda *args: pytest.fail("reached npm"))
+    with pytest.raises(RuntimeLockError, match="differs from the locked archive identity"):
+        stage_core_inventory(
+            forged, tmp_path / "prefix", tmp_path / "scratch", "/trusted/npm", checkpoint=lambda: None
+        )
+    assert not (tmp_path / "prefix").exists()
+
+
 @pytest.mark.parametrize("case", ["integrity", "unlocked-key", "missing-alias", "root-key"])
 def test_stale_or_unmatched_alias_record_is_rejected_before_replay(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
