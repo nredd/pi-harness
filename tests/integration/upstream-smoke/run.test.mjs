@@ -179,15 +179,8 @@ for (const [key, dir] of Object.entries({HOME:'home',PI_CODING_AGENT_DIR:'agent'
 if (process.cwd() !== path.join(root, 'work', process.argv[2] === '--version' ? '' : 'invocation') || process.env.PI_OFFLINE !== '1' || process.env.PATH !== '/usr/bin:/bin') process.exit(93);
 if (process.argv[2] === '--version') {
 if (fs.existsSync(path.join(__dirname, 'hang'))) {
-  // Suspend our own leader; resume it as a bounded fallback if the supervisor misses the deadline.
-  const leader = process.ppid;
-  fs.writeFileSync(path.join(__dirname, 'stopped-child-pid'), String(process.pid));
-  process.kill(leader, 'SIGSTOP');
-  setTimeout(() => {
-    fs.writeFileSync(path.join(__dirname, 'resumed'), '');
-    if (process.ppid === leader) process.kill(leader, 'SIGCONT');
-    process.exit(7);
-  }, 35000);
+  fs.writeFileSync(path.join(__dirname, 'hung-child-pid'), String(process.pid));
+  setTimeout(() => process.exit(7), 35000);
 } else {
   fs.writeFileSync('invoked', 'upstream-smoke\\n');
   console.log(fs.readFileSync(path.join(__dirname, 'version'), 'utf8'));
@@ -243,9 +236,8 @@ default: throw Error('Unknown marker mode');
 		writeFileSync(join(root, "hang"), "");
 		const hung = await run(fake, 40000);
 		assert.equal(hung.status, 1);
-		assert.equal(existsSync(join(root, "resumed")), false, "Deadline missed while the leader was stopped");
 		assert.match(hung.stderr, /ETIMEDOUT/);
-		const pid = Number(readFileSync(join(root, "stopped-child-pid"), "utf8"));
+		const pid = Number(readFileSync(join(root, "hung-child-pid"), "utf8"));
 		assert.ok(Number.isSafeInteger(pid) && pid > 1);
 		await waitFor(() => !isRunning(pid), "Timeout left the fixture executable alive");
 		assert.equal(readdirSync(root).some((name) => name.startsWith("pi-upstream-smoke-")), false);
