@@ -57,9 +57,10 @@ put the why in the commit.
 
 This opt-in check does not change the supported runtime. The stock run happens in
 [`upstream-smoke.yml`](.github/workflows/upstream-smoke.yml), one job on a disposable GitHub-hosted
-`ubuntu-24.04` runner. It runs on `workflow_dispatch` and on PRs that touch its own inputs (the
-workflow, `scripts/upstream_smoke_isolate.sh`, `tests/integration/upstream-smoke/` and
-`tests/lib/src/temp-dir.ts`); it is not a required check. In order, the job:
+`ubuntu-24.04` runner. Only a maintainer `workflow_dispatch` on `main` runs it, so the stock
+invocation always uses reviewed code; other refs skip the job and no PR or push queues it. It is
+not a required check. Run it with `gh workflow run upstream-smoke.yml --ref main`. In order, the
+job:
 
 - Holds no credentials: workflow and job `permissions: {}`, no secrets, no actions, and no step
   reads or uses the job token. It fetches the tested commit anonymously and checks it is `github.sha`
@@ -69,25 +70,28 @@ workflow, `scripts/upstream_smoke_isolate.sh`, `tests/integration/upstream-smoke
   independent provenance attestation
 - Runs the fake-only boundary tests on Linux
 - Plants synthetic sentinels as the runner user: secret files in `$HOME`, `$RUNNER_TEMP`, `/tmp`,
-  `/dev/shm`, `/run` and a POSIX message queue in `/dev/mqueue`, an environment variable, IPv4/IPv6 loopback listeners, a world-writable
-  Unix socket, an abstract Unix socket, a SysV shared memory segment and a marked process, looked
-  up through procfs, cgroupfs and `kill -0`. As the runner user, `sentinel.mjs probe reachable`
-  must reach every one of them, plus `api.github.com:443` by name and by a numeric address resolved
-  beforehand, the `Runner.Worker` process, `sudo -n`
-  and privilege gain. That positive control runs again after the isolated probe
+  `/dev/shm`, `/run` and a POSIX message queue in `/dev/mqueue`, an environment variable,
+  IPv4/IPv6 loopback listeners, a world-writable Unix socket, an abstract Unix socket, a SysV
+  shared memory segment and a marked process, looked up through procfs, cgroupfs and `kill -0`. As
+  the runner user, `sentinel.mjs probe reachable` must reach every one of them, plus
+  `api.github.com:443` by name and by a numeric address resolved beforehand, the `Runner.Worker`
+  process, `sudo -n` and privilege gain. That positive control runs again after the isolated probe
 - Runs `sentinel.mjs probe denied` through `scripts/upstream_smoke_isolate.sh`, which must deny
   every one of those
 - Only then runs `run.mjs` against the verified `pi/pi` through the same wrapper
 
-`scripts/upstream_smoke_isolate.sh` (root only) runs a command as a dedicated system user with no sudo rights, no
-supplementary groups, `no_new_privs` and no capabilities, from `/`, with an empty environment
-except `PATH`, `HOME` and `TMPDIR`. It uses fresh mount, network, PID and IPC namespaces: empty
-tmpfs over `/home`, `/root`, `/run`, `/mnt`, `/sys/fs/cgroup`, `/tmp`, `/var/tmp` and `/dev/shm`, plus its own `/dev/mqueue`;
-loopback only; its own procfs; and every process left in the namespace dies when the command
-exits. The runner's token-bearing processes run as a different user in other namespaces. Not
-isolated: the shared kernel, world-readable files outside the hidden directories (`/etc`, `/opt`,
-`/usr`, the rest of `/sys`), and CPU, memory and disk. The job token has no permissions even if it leaked. This relies on the
-runner VM being disposable; it uses no containers, VMs or self-hosted runners.
+`scripts/upstream_smoke_isolate.sh` (root only) runs a command as a dedicated system user with no
+sudo rights, no supplementary groups, `no_new_privs` and no capabilities, from `/`, with an empty
+environment except `PATH`, `HOME` and `TMPDIR`. It uses fresh mount, network, PID and IPC
+namespaces: empty tmpfs over `/home`, `/root`, `/run`, `/mnt`, `/sys/fs/cgroup`, `/tmp`,
+`/var/tmp` and `/dev/shm`, plus its own `/dev/mqueue`; loopback only; its own procfs; and every
+process left in the namespace dies when the command exits. The runner's token-bearing processes
+run as a different user in other namespaces. The sentinel validates the wrapper, not the stock
+run's own namespaces: each invocation builds fresh ones from the same script, and only the
+denials listed above are tested. Not isolated: the shared kernel, world-readable files outside the
+hidden directories (`/etc`, `/opt`, `/usr`, the rest of `/sys`), and CPU, memory and disk. The
+job token has no permissions even if it leaked. This relies on the runner VM being disposable; it
+uses no containers, VMs or self-hosted runners.
 
 For macOS arm64, acquire the published release archive the same way in an empty staging
 directory:

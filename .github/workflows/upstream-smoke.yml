@@ -1,23 +1,19 @@
 # Opt-in stock upstream Pi extension smoke on a disposable GitHub-hosted runner. No step
 # authenticates to GitHub: the job token has no permissions, and no step uses it or any
 # action. The stock runtime runs only after the sentinel step has shown the isolation
-# boundary denies every planted capability. See "Isolated upstream extension smoke" in README.md.
+# boundary denies every planted capability. Only a maintainer dispatch on `main` runs it, so
+# the stock invocation always uses reviewed code. See "Isolated upstream extension smoke" in README.md.
 name: Upstream smoke
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/upstream-smoke.yml
-      - scripts/upstream_smoke_isolate.sh
-      - tests/integration/upstream-smoke/**
-      - tests/lib/src/temp-dir.ts
 
 permissions: {}
 
 jobs:
   stock:
     name: upstream smoke (ubuntu-24.04)
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions: {}

@@ -37,16 +37,11 @@ def steps() -> list[dict[str, Any]]:
     return load()["jobs"]["stock"]["steps"]
 
 
-def test_triggers_are_dispatch_and_path_filtered_pull_requests() -> None:
-    """Only a dispatch or a PR touching the smoke inputs queues the hosted job."""
-    on = load()[True]
-    assert set(on) == {"workflow_dispatch", "pull_request"}
-    assert on["workflow_dispatch"] is None
-    assert set(on["pull_request"]) == {"paths"}
-    for path in on["pull_request"]["paths"]:
-        assert path.startswith(
-            (".github/workflows/upstream-smoke.yml", "scripts/upstream_smoke_isolate.sh", "tests/")
-        ), path
+def test_only_a_main_dispatch_runs_the_stock_job() -> None:
+    """No PR or push queues it; a dispatch of any ref but `main` skips the job."""
+    workflow = load()
+    assert workflow[True] == {"workflow_dispatch": None}
+    assert workflow["jobs"]["stock"]["if"] == "github.ref == 'refs/heads/main'"
 
 
 def test_job_holds_no_credentials_and_runs_hosted() -> None:
