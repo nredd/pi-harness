@@ -16,6 +16,10 @@
  *   queues on Esc — and sent once the run has ended, starting a turn. Claude
  *   Code keeps an agent's completion queued through Esc the same way and runs
  *   it as soon as the interrupted turn stops.
+ * - One outbox-local timer runs from the first unread completion. While the
+ *   parent stays busy it rechecks every hold, unreferenced so it cannot keep an
+ *   idle process alive; the run's end replaces it with a referenced hold. A
+ *   context that throws on the run-state read is stale: the outbox holds.
  */
 
 import { type Clock, realClock, type TimerHandle } from "./clock.ts";
@@ -52,6 +56,8 @@ export type ResultAllotment = (chars: Readonly<Record<string, number>>) => Recor
 export class CompletionOutbox {
 	private items: OutboxItem[] = [];
 	private timer: TimerHandle | undefined;
+	/** The armed timer is an unreferenced busy recheck, not a delivery hold. */
+	private recheck = false;
 	/** Set by {@link hold}: completions still queue, but nothing is sent. */
 	private held = false;
 
@@ -62,7 +68,7 @@ export class CompletionOutbox {
 	constructor(
 		/** Delivers one message as a steer that triggers a turn when the parent is idle. */
 		send: (message: OutboxMessage) => void,
-		/** Whether the parent has a run in flight, so a `turn_end` is coming. */
+		/** Whether the parent has a run in flight. Throws if its context is stale. */
 		parentRunning: () => boolean,
 		/** Shared with the scheduler by hosts that control time in-process. */
 		clock: Clock = realClock,
@@ -77,9 +83,9 @@ export class CompletionOutbox {
 
 	/** A newer completion of the same agent (a resume) replaces its pending one. */
 	add(item: OutboxItem): void {
-		for (const id of item.ids) this.cancel(id);
+		for (const id of item.ids) this.removeId(id);
 		this.items.push(item);
-		if (!this.parentRunning()) this.arm();
+		this.arm();
 	}
 
 	/** The parent finished a turn: its tool batch is done, the next model call is not. */
@@ -87,11 +93,16 @@ export class CompletionOutbox {
 		// An aborted turn ends its run; a failed one may be retried. Either way
 		// what is held waits for the next boundary or the run's end — sent now,
 		// it would sit in a queue pi is about to clear.
-		if (stopReason !== "aborted" && stopReason !== "error") this.flush();
+		if (stopReason !== "aborted" && stopReason !== "error") this.flush({ atTurnEnd: true });
 	}
 
 	/** The agent's result was read: it must not also be notified. */
 	cancel(id: string): void {
+		this.removeId(id);
+		if (!this.items.length) this.stopTimer();
+	}
+
+	private removeId(id: string): void {
 		for (const item of this.items) item.ids = item.ids.filter((i) => i !== id);
 		this.items = this.items.filter((item) => item.ids.length > 0);
 	}
@@ -101,24 +112,29 @@ export class CompletionOutbox {
 	 * Called at `agent_end` and again at `agent_settled`: one can land while the ending run is still open.
 	 */
 	onAgentEnd(): void {
-		if (this.items.length > 0) this.arm();
+		if (this.items.length === 0) return;
+		// The run is over: delivery must now keep the process alive, unlike a busy recheck.
+		if (this.recheck) this.stopTimer();
+		this.arm();
 	}
 
 	/**
-	 * The session is shutting down: from now on nothing is sent, so no notice
-	 * reaches a closing session, while completions still queue for
-	 * {@link takePending} to hand to the session's spool. Not undone: shutdown
-	 * ends with {@link dispose}.
+	 * Stop sending to this session permanently. Completions still queue for
+	 * {@link takePending} to hand to the session's spool on shutdown.
 	 */
 	hold(): void {
 		this.held = true;
+		this.stopTimer();
+	}
+
+	private stopTimer(): void {
 		this.timer?.cancel();
 		this.timer = undefined;
+		this.recheck = false;
 	}
 
 	dispose(): void {
-		this.timer?.cancel();
-		this.timer = undefined;
+		this.hold();
 		this.items = [];
 	}
 
@@ -127,14 +143,14 @@ export class CompletionOutbox {
 		if (this.held) return;
 		this.timer ??= this.clock.setTimeout(() => {
 			this.timer = undefined;
-			this.flush();
+			this.recheck = false;
+			this.flush({ atTurnEnd: false });
 		}, NOTIFICATION_HOLD_MS);
 	}
 
 	/** Remove held completions for transfer to their session's detached spool. */
 	takePending(): OutboxMessage | undefined {
-		this.timer?.cancel();
-		this.timer = undefined;
+		this.stopTimer();
 		const items = this.items;
 		this.items = [];
 		const chars: Record<string, number> = {};
@@ -145,16 +161,29 @@ export class CompletionOutbox {
 		return messages.length > 0 ? combine(messages) : undefined;
 	}
 
-	private flush(): void {
-		if (this.held) return;
-		const message = this.takePending();
-		if (!message) return;
-		// A send from a timer can outlive the session it was meant for (pi -p
-		// tearing down): pi throws on the stale context, and nothing is left to tell.
+	private flush({ atTurnEnd }: { atTurnEnd: boolean }): void {
+		if (this.held || this.items.length === 0) return;
+		let running: boolean;
+		try {
+			running = this.parentRunning();
+		} catch {
+			// SDK disposal can invalidate the context without session_shutdown.
+			this.hold();
+			return;
+		}
+		if (running && !atTurnEnd) {
+			// Prompt preparation can clear the run signal without a lifecycle event.
+			this.arm();
+			this.timer?.unref?.();
+			this.recheck = true;
+			return;
+		}
+		const message = this.takePending()!;
+		// Do not retry a failed send: it may already have queued the message.
 		try {
 			this.send(message);
 		} catch {
-			/* stale context */
+			/* send failed */
 		}
 	}
 }

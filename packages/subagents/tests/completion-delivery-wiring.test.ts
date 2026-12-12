@@ -130,6 +130,10 @@ describe("completion delivery to a running parent", () => {
 		await vi.advanceTimersByTimeAsync(0);
 		b.lifecycle.get("agent_end")!({ type: "agent_end", messages: [] });
 		await vi.advanceTimersByTimeAsync(200);
+		expect(b.pi.sendMessage).not.toHaveBeenCalled();
+		b.parent.running = false;
+		b.lifecycle.get("agent_settled")!({ type: "agent_settled", aborted: false });
+		await vi.advanceTimersByTimeAsync(200);
 
 		expect(sentContents(b)).toEqual([expect.stringContaining("alpha done")]);
 	});

@@ -291,6 +291,26 @@ describe("wrap-up reminder", () => {
 		expect(await context({ messages: [user, assistant, marker, assistant] }, ctx)).toBeUndefined();
 	});
 
+	it("composes an existing continuation draft without mutating it", async () => {
+		const { handler, announce } = setup();
+		const ctx = createTodoCtx({ sessionId: "s1" });
+		await handler("session_start")({}, ctx);
+		await announce(approval("p1"));
+		const prior = { type: "custom", customType: "other" };
+		const event = { ...settleEvent([user, assistant]), entries: [prior], continue: true };
+		const snapshot = structuredClone(event.entries);
+		const result = (await handler("agent_before_settle")(event, ctx)) as {
+			entries: Record<string, unknown>[];
+			continue: boolean;
+		};
+		expect(result.continue).toBe(true);
+		expect(result.entries).toHaveLength(2);
+		expect(result.entries.slice(0, 1)).toEqual(snapshot);
+		expect(result.entries[1]).toMatchObject({ customType: PLAN_REMINDER_MESSAGE_TYPE });
+		expect(event.entries).toEqual(snapshot);
+		expect(await handler("agent_before_settle")({ ...event, outcome: "aborted" }, ctx)).toBeUndefined();
+	});
+
 	it("suspends old-plan reminders while replanning, including after compaction and restore", async () => {
 		const { handler, announce, call } = setup();
 		const ctx = createTodoCtx({ sessionId: "s1" });
@@ -1216,6 +1236,26 @@ describe("settling with nothing armed to wake the parent", () => {
 		await handler("session_shutdown")({ reason: "quit" }, ctx);
 		await handler("session_start")({ reason: "startup" }, ctx);
 		expect(await handler("agent_before_settle")(settleEvent([user, assistant]), ctx)).toBeDefined();
+	});
+
+	it.each([false, true])("preserves drafts when held (prior: %s)", async (prior) => {
+		const { handler, ctx } = await start(tasks({ id: 1 }));
+		const entries = [
+			{ type: "custom", customType: "first" },
+			{ type: "custom", customType: "second" },
+		];
+		const snapshot = structuredClone(entries);
+		const event = { ...settleEvent([user, assistant]), entries, continue: prior };
+		const result = (await handler("agent_before_settle")(event, ctx)) as {
+			entries: Array<{ customType: string }>;
+			continue: boolean;
+		};
+		expect(result.continue).toBe(true);
+		expect(result.entries.map((entry) => entry.customType)).toEqual(["first", "second", HELD_REMINDER_MESSAGE_TYPE]);
+		expect(result.entries.slice(0, 2)).toEqual(snapshot);
+		expect(result.entries).not.toBe(event.entries);
+		expect(event.entries).toEqual(snapshot);
+		expect(await handler("agent_before_settle")({ ...event, outcome: "aborted" }, ctx)).toBeUndefined();
 	});
 
 	it("leaves a plan reminder first, and suppresses neither", async () => {

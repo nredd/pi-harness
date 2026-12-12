@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createHarness, fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CompletionOutbox, NOTIFICATION_HOLD_MS, type OutboxItem } from "../src/completion-outbox.ts";
 import type { NotificationDetails } from "../src/types.ts";
@@ -18,6 +22,36 @@ function details(id: string, others?: NotificationDetails[]): NotificationDetail
 
 const message = (id: string) => ({ content: `<done ${id}>`, details: details(id) });
 const item = (id: string): OutboxItem => ({ ids: [id], build: () => message(id) });
+const groupBuilder = () => vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+
+it("does not keep a process alive indefinitely while a parent remains busy", () => {
+	const modulePath = new URL("../src/completion-outbox.ts", import.meta.url).href;
+	const source = `import { CompletionOutbox } from ${JSON.stringify(modulePath)};
+		new CompletionOutbox(() => {}, () => true).add({ ids: ["a"], build() { throw new Error("unexpected drain"); } });`;
+	const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+		cwd: fileURLToPath(new URL("..", import.meta.url)),
+		encoding: "utf8",
+		timeout: 3000,
+	});
+	expect(result.error).toBeUndefined();
+	expect(result.status, result.stderr).toBe(0);
+});
+
+it("keeps the process alive to deliver after the run ends following a busy recheck", () => {
+	const modulePath = new URL("../src/completion-outbox.ts", import.meta.url).href;
+	const source = `import { CompletionOutbox } from ${JSON.stringify(modulePath)};
+		let running = true;
+		const box = new CompletionOutbox(() => console.log("sent"), () => running);
+		box.add({ ids: ["a"], build: () => ({ content: "x", details: { id: "a" } }) });
+		setTimeout(() => { running = false; box.onAgentEnd(); }, 250);`;
+	const result = spawnSync(process.execPath, ["--input-type=module", "-e", source], {
+		cwd: fileURLToPath(new URL("..", import.meta.url)),
+		encoding: "utf8",
+		timeout: 3000,
+	});
+	expect(result.error).toBeUndefined();
+	expect(result.stdout.trim()).toBe("sent");
+});
 
 describe("CompletionOutbox", () => {
 	let running: boolean;
@@ -46,6 +80,19 @@ describe("CompletionOutbox", () => {
 			expect(send).toHaveBeenCalledExactlyOnceWith({ content: "<done a>", details: details("a") });
 		});
 
+		it("waits for an eligible turn end if the parent started running during the hold", () => {
+			outbox.add(item("a"));
+			running = true;
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			outbox.onTurnEnd("toolUse");
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+			running = false;
+			outbox.onAgentEnd();
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).toHaveBeenCalledOnce();
+		});
+
 		it("folds a completion inside the hold into the same message, without pushing the first back", () => {
 			outbox.add(item("a"));
 			vi.advanceTimersByTime(150);
@@ -55,6 +102,21 @@ describe("CompletionOutbox", () => {
 			expect(send).toHaveBeenCalledOnce();
 			expect(send.mock.calls[0]![0].content).toBe("2 background tasks finished.\n\n<done a>\n\n<done b>");
 		});
+	});
+
+	it.each([true, false])("wakes after silent preparation failure (busy at arrival: %s)", (busyAtArrival) => {
+		running = busyAtArrival;
+		outbox.add(item("a"));
+		running = true;
+		vi.advanceTimersByTime(3 * NOTIFICATION_HOLD_MS);
+		expect(vi.getTimerCount()).toBe(1);
+		expect(send).not.toHaveBeenCalled();
+		running = false; // Prompt preparation failed without a lifecycle event.
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+		outbox.onTurnEnd("stop");
+		expect(send).toHaveBeenCalledOnce();
+		expect(vi.getTimerCount()).toBe(0);
 	});
 
 	describe("busy parent", () => {
@@ -76,13 +138,20 @@ describe("CompletionOutbox", () => {
 			);
 		});
 
-		it("holds an aborted turn's completions until the run has ended, then sends them", () => {
+		it.each(["aborted", "error"])("re-arms at idle after a busy %s run ends", (reason) => {
 			outbox.add(item("a"));
-			outbox.onTurnEnd("aborted");
+			outbox.onTurnEnd(reason);
+			outbox.onAgentEnd(); // agent_end while the signal is still present
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).not.toHaveBeenCalled();
 
-			outbox.onAgentEnd();
-			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			running = false;
+			outbox.onAgentEnd(); // agent_settled after the signal cleared
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
+			expect(send).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
+			outbox.onTurnEnd("stop");
 			expect(send).toHaveBeenCalledOnce();
 		});
 
@@ -97,9 +166,22 @@ describe("CompletionOutbox", () => {
 
 		it("sends what landed after the run's last turn once the run ends", () => {
 			outbox.add(item("a"));
+			running = false;
 			outbox.onAgentEnd();
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(send).toHaveBeenCalledOnce();
+		});
+
+		it("delivers a late completion when a timer check observes the cleared run signal", () => {
+			outbox.onAgentEnd();
+			outbox.add(item("a"));
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			running = false;
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS - 1);
+			expect(send).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(send).toHaveBeenCalledExactlyOnceWith(message("a"));
 		});
 	});
 
@@ -113,7 +195,7 @@ describe("CompletionOutbox", () => {
 		});
 
 		it("builds a group's notification from the members still unread", () => {
-			const build = vi.fn((ids: readonly string[]) => ({ content: ids.join(","), details: details(ids[0]!) }));
+			const build = groupBuilder();
 			outbox.add({ ids: ["a", "b"], build });
 			outbox.cancel("a");
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
@@ -126,9 +208,37 @@ describe("CompletionOutbox", () => {
 			outbox.add({ ids: ["a", "b"], build });
 			outbox.cancel("a");
 			outbox.cancel("b");
+			expect(vi.getTimerCount()).toBe(0);
 			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
 			expect(build).not.toHaveBeenCalled();
 			expect(send).not.toHaveBeenCalled();
+		});
+	});
+
+	it("consumes one busy sibling before the boundary and never redelivers it", () => {
+		running = true;
+		const build = groupBuilder();
+		outbox.add({ ids: ["a", "b"], build });
+		outbox.cancel("a");
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(send).not.toHaveBeenCalled();
+		outbox.onTurnEnd("stop");
+		expect(send).toHaveBeenCalledExactlyOnceWith({ content: "b", details: details("b") });
+		outbox.onAgentEnd();
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
+		expect(send).toHaveBeenCalledOnce();
+	});
+
+	it("replaces one grouped completion without losing its unread sibling", () => {
+		const build = groupBuilder();
+		outbox.add({ ids: ["a", "b"], build });
+		outbox.add({ ids: ["a"], build: () => ({ content: "new a", details: details("a") }) });
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		expect(build).toHaveBeenCalledExactlyOnceWith(["b"], {});
+		expect(send).toHaveBeenCalledExactlyOnceWith({
+			content: "2 background tasks finished.\n\nb\n\nnew a",
+			details: details("b", [details("a")]),
 		});
 	});
 
@@ -152,6 +262,103 @@ describe("CompletionOutbox", () => {
 		});
 		outbox.add(item("a"));
 		expect(() => vi.advanceTimersByTime(NOTIFICATION_HOLD_MS)).not.toThrow();
+	});
+
+	it("stops checking and sending when SDK disposal invalidates the signal without shutdown", async () => {
+		let parentCtx: ExtensionContext | undefined;
+		const shutdown = vi.fn();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						parentCtx = ctx;
+					});
+					pi.on("session_shutdown", shutdown);
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({ mode: "print" });
+			expect(parentCtx).toBeDefined();
+			outbox.dispose();
+			outbox = new CompletionOutbox(send, () => parentCtx?.signal !== undefined);
+			outbox.add(item("a"));
+			harness.session.dispose();
+			expect(shutdown).not.toHaveBeenCalled();
+
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			outbox.onAgentEnd();
+			outbox.onTurnEnd("stop");
+			expect(vi.getTimerCount()).toBe(0);
+			expect(send).not.toHaveBeenCalled();
+			expect(outbox.takePending()).toEqual(message("a"));
+			expect(outbox.takePending()).toBeUndefined();
+		} finally {
+			harness.cleanup();
+		}
+	});
+
+	it("preserves the pending batch when an entered SDK turn_end handler resumes after disposal", async () => {
+		let enterTurnEnd!: () => void;
+		const entered = new Promise<void>((resolve) => {
+			enterTurnEnd = resolve;
+		});
+		let resumeTurnEnd!: () => void;
+		const resume = new Promise<void>((resolve) => {
+			resumeTurnEnd = resolve;
+		});
+		const shutdown = vi.fn();
+		const laterTurnEnd = vi.fn();
+		const harness = await createHarness({
+			extensionFactories: [
+				(pi) => {
+					pi.on("session_start", (_event, ctx) => {
+						outbox.dispose();
+						send.mockImplementation(({ content }) =>
+							pi.sendMessage({ customType: "outbox-test", content, display: false }),
+						);
+						outbox = new CompletionOutbox(send, () => ctx.signal !== undefined);
+					});
+					// The production listener is synchronous. Suspend this fixture only after the runner enters it.
+					pi.on("turn_end", async ({ message }) => {
+						enterTurnEnd();
+						await resume;
+						outbox.onTurnEnd(message.role === "assistant" ? message.stopReason : undefined);
+					});
+					pi.on("turn_end", laterTurnEnd);
+					pi.on("session_shutdown", shutdown);
+				},
+			],
+		});
+		try {
+			await harness.session.bindExtensions({ mode: "print" });
+			harness.setResponses([fauxAssistantMessage("done")]);
+			const prompt = harness.session.prompt("finish this turn");
+			try {
+				await Promise.race([
+					entered,
+					prompt.then(() => {
+						throw new Error("Prompt ended before turn_end");
+					}),
+				]);
+				outbox.add(item("a"));
+				harness.session.dispose();
+			} finally {
+				resumeTurnEnd();
+				await prompt;
+			}
+			expect(shutdown).not.toHaveBeenCalled();
+			expect(laterTurnEnd).not.toHaveBeenCalled();
+			expect({ sends: send.mock.calls.length, pending: outbox.takePending() }).toEqual({
+				sends: 0,
+				pending: message("a"),
+			});
+			expect(outbox.takePending()).toBeUndefined();
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+		} finally {
+			harness.cleanup();
+		}
 	});
 
 	it("takes a coalesced snapshot for a session transfer without also delivering it", () => {
@@ -217,6 +424,28 @@ describe("CompletionOutbox", () => {
 		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS * 2);
 		expect(send).not.toHaveBeenCalled();
 		expect(outbox.takePending()!.content).toBe("2 background tasks finished.\n\n<done a>\n\n<done b>");
+	});
+
+	it("drops pending work on dispose independently of a new outbox", () => {
+		const replacementSend = vi.fn();
+		running = true;
+		outbox.add(item("old"));
+		vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+		outbox.dispose();
+		running = false;
+		outbox.add(item("late old"));
+		expect(vi.getTimerCount()).toBe(0);
+		const replacement = new CompletionOutbox(replacementSend, () => false);
+		try {
+			replacement.add(item("new"));
+			outbox.onAgentEnd();
+			outbox.onTurnEnd("stop");
+			vi.advanceTimersByTime(NOTIFICATION_HOLD_MS);
+			expect(send).not.toHaveBeenCalled();
+			expect(replacementSend).toHaveBeenCalledExactlyOnceWith(message("new"));
+		} finally {
+			replacement.dispose();
+		}
 	});
 
 	it("dispose drops pending completions and their timer", () => {
