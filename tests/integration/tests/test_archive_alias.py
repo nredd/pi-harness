@@ -96,6 +96,16 @@ def test_reviewed_identical_alias_is_admitted_only_with_its_record(
     validate_archive(path)  # shipping non-strict mode keeps its raw-name behavior
 
 
+def test_alias_member_without_extractable_content_is_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject a regular alias member if the tar reader returns no content stream."""
+    path = write(tmp_path / "a.tar", PAIR)
+    monkeypatch.setattr(tarfile.TarFile, "extractfile", lambda self, member: None)
+    with pytest.raises(RuntimeLockError, match="not a plain regular file"):
+        validate_archive(path, strict_paths=True, alias=alias_record())
+
+
 def test_alias_requires_strict_mode(tmp_path: Path) -> None:
     """Refuse a record in the non-strict mode, where it could never be enforced."""
     path = write(tmp_path / "a.tar", PAIR)
