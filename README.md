@@ -282,8 +282,7 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
 - Run separate Standards + Spec reviews on the exact final HEAD; any HEAD change invalidates both
 - `scripts/merge-pr.ts` is the measured Node merge/receipt implementation; `scripts/merge-pr.sh`
   is only its unmeasured compatibility bootstrap. `scripts/merge_pr_checks.py` retains the read-only CI
-  predicate. It parses only `gh` stdout as strict UTF-8 JSON (no `NaN`/`Infinity`); stderr advisories on success are
-  debug-logged, never parsed, and a failed `gh` call or invalid stdout refuses with its exit status and stderr. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
+  predicate. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
   exact final-report HEAD and axis, unresolved-revision errors, receipt posting and
   `--match-head-commit`. Each reviewer's **final assistant report** is validated by the same
   `validateReport` as `packages/preset/skills/code-review/scripts/evidence.mjs reconcile`: the full 3-SHA
@@ -313,6 +312,9 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   It independently verifies every ruleset context against its bound app and reviewed SHA. Missing,
   pending, failed and current cancelled checks refuse. `SKIPPED` remains accepted for non-required
   conditional jobs
+- It parses only `gh` stdout, as strict UTF-8 JSON without `NaN`/`Infinity`, and never parses stderr:
+  advisories such as the `gh event listen` hint are debug-logged on success, and a failed call or
+  invalid stdout refuses with the exit status and stderr
 - A zero-step completed/cancelled literal CI matrix placeholder (`owned`, `contracts`, `stack`, and
   the non-required `owned shard` jobs)
   is stale only with a later completed/successful execution of the same workflow ID/path, event,

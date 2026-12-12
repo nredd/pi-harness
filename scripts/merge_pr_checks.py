@@ -156,11 +156,8 @@ class GitHub:
     def command(self, *args: str) -> JsonValue:
         """Decode JSON CLI stdout while preserving the pending-check exit code.
 
-        The stream contract is in `README.md` (Review and merge evidence). `gh` writes
-        advisories to stderr even on success (e.g. the `gh event listen` hint), so
-        streams are captured separately as bytes. Success stderr is only debug-logged
-        because `GH_DEBUG` traces can carry response bodies. Diagnostics decode with
-        replacement so an undecodable byte cannot hide the exit status.
+        The stream contract is in `README.md` (Review and merge evidence). Success
+        stderr stays at debug level because `GH_DEBUG` traces can carry response bodies.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -172,6 +169,7 @@ class GitHub:
             CheckError: Execution or HTTP failed, or stdout is not strict UTF-8 JSON.
         """
         cmd = [self.binary, *args]
+        label = f"`gh {shlex.join(args)}`"
         try:
             done = subprocess.run(cmd, capture_output=True, check=False)
         except OSError as e:
@@ -180,15 +178,14 @@ class GitHub:
         if done.returncode and (args[:2] != ("pr", "checks") or done.returncode != 8):
             stdout = done.stdout.decode(errors="replace").strip()
             detail = "\n".join(s for s in (stderr, stdout) if s)
-            raise CheckError(f"`gh {shlex.join(args)}` failed (exit {done.returncode}): '{detail}'")
+            raise CheckError(f"{label} failed (exit {done.returncode}): '{detail}'")
         if stderr:
-            LOGGER.debug(f"`gh {shlex.join(args)}` stderr: '{stderr}'")
+            LOGGER.debug(f"{label} stderr: '{stderr}'")
         try:
             return JSON.validate_python(json.loads(done.stdout.decode(), parse_constant=reject_json_constant))
         except ValueError as e:
             raise CheckError(
-                f"`gh {shlex.join(args)}` returned invalid JSON (exit {done.returncode}): '{e}'; "
-                f"stderr: '{stderr}'"
+                f"{label} returned invalid JSON (exit {done.returncode}): '{e}'; stderr: '{stderr}'"
             ) from e
 
     def api(self, endpoint: str) -> JsonValue:
