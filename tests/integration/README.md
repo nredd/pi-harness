@@ -1,5 +1,43 @@
 # Assembled-stack gate
 
+The draft `fixtures/stock-pi/` graph is separate from the shipping workspace lock. Its upstream
+manifest and lock match the reviewed release byte pins; the test lock adds SHA-512 integrities
+for the eight Pi npm artifacts without changing the graph. Only the `pi-coding-agent` digest is tied
+to a reviewed pin (`npm.sha512` in `release/upstream/pi-1.9.0.json`, with the upstream commit and the
+install manifest and lock SHA-256 values). The other seven digests have no recorded provenance
+verification in this repository; the lock test checks only their consistency with the lock. Run the
+procedure below before relying on them. Run the offline checks with `make -C tests/integration stock-offline` (also part of
+`make -C tests/integration test`; not part of `make check` or any required CI gate). The lock test
+validates the real fixture lock; `stock-pi-resolution` exercises a synthetic validator over fabricated
+pins and a scratch tree, and does not validate the real graph or lockfile.
+Run the networked `make -C tests/integration stock-contract` only on a disposable,
+credential-free runner, never from a developer account; it refuses to run unless
+`PI_STOCK_CONTRACT_RUNNER=1` is set, which asserts that boundary but does not provide it. It packs and
+installs `@nredd/pi-todo`. The extension's non-Pi runtime dependencies (e.g. `@juicesharp/rpiv-config`,
+`@juicesharp/rpiv-i18n`) are resolved live from the registry within their declared ranges, with no
+checked-in lock or independently reviewed digest. npm's registry-supplied integrity check does not pin
+versions, so two runs of the same commit can load different third-party code. The
+stock graph itself is pinned by the byte-pinned upstream lock, whose non-Pi packages carry integrities;
+of the eight Pi integrities the test lock adds, only `pi-coding-agent`'s is tied to a reviewed pin.
+A separate Node probe resolves four Pi package names from the installed extension directory and
+checks each against its canonical package slot. Stock Pi RPC separately checks that `todos` is
+absent with empty package settings and registered by an extension when settings name the packed
+package. Neither check identifies the Pi loader's actual module bindings. The RPC check runs no
+model or tool calls. This target is outside the integration gate and does not establish
+compatibility for other packages or behaviors.
+
+The contract hard-kills a direct child on timeout; that is not process-tree containment.
+Environment scrubbing is not same-user filesystem isolation; final integration requires the
+`#1716` boundary. The one-off owner approval for a prior Mac run does not authorize another.
+
+To verify the digests, download each `@earendil-works/pi-*` 1.9.0 tarball and its npm registry
+provenance bundle. Verify with `gh attestation verify <tarball> --bundle <bundle>` using `--repo earendil-works/pi`,
+`--signer-workflow earendil-works/pi/.github/workflows/build-binaries.yml`, `--source-ref
+refs/tags/v1.9.0`, `--source-digest 1a6ac0bd5f435e21e35f1f9314ac24765664820d`,
+`--deny-self-hosted-runners`, `--digest-alg sha512`, and `--predicate-type
+https://slsa.dev/provenance/v1`. Compare the verified npm subject name and SHA-512 to each digest
+in `tests/stock-pi-lock.test.mjs`; run this verification separately from the execution environment.
+
 - `release/stacks/personal.json` is promoted only through the attested `stack/<sha>` snapshot release contract in ["Stack promotion"](../../README.md#stack-promotion); this gate supplies its registry-byte personal-stack evidence.
 
 - CI is the gate for tap and profile pin bumps. `pi-harness-e2e`'s local `make verify` is retired by this gate, not a prerequisite for it. Owner-local installation/render checks belong to the consumer of a promoted stack (the machine owner's own setup), not to this repository.
