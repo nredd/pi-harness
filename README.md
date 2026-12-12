@@ -282,8 +282,8 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
 - Run separate Standards + Spec reviews on the exact final HEAD; any HEAD change invalidates both
 - `scripts/merge-pr.ts` is the measured Node merge/receipt implementation; `scripts/merge-pr.sh`
   is only its unmeasured compatibility bootstrap. `scripts/merge_pr_checks.py` retains the read-only CI
-  predicate. It parses only `gh` stdout as JSON; stderr advisories on success are debug-logged, never parsed, and
-  a failed `gh` call refuses with its exit status and stderr. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
+  predicate. It parses only `gh` stdout as strict UTF-8 JSON (no `NaN`/`Infinity`); stderr advisories on success are
+  debug-logged, never parsed, and a failed `gh` call or invalid stdout refuses with its exit status and stderr. Invoke the helper from an exact reviewed checkout. It validates distinct reviewer IDs,
   exact final-report HEAD and axis, unresolved-revision errors, receipt posting and
   `--match-head-commit`. Each reviewer's **final assistant report** is validated by the same
   `validateReport` as `packages/preset/skills/code-review/scripts/evidence.mjs reconcile`: the full 3-SHA

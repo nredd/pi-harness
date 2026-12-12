@@ -10,12 +10,14 @@ References:
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
 import shlex
 import subprocess
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -123,6 +125,18 @@ class CheckError(RuntimeError):
     """CI evidence is missing, ambiguous, pending, or unsuccessful."""
 
 
+def reject_json_constant(name: str) -> NoReturn:
+    """Refuse the non-standard `NaN` and `Infinity` literals that Python's parser accepts.
+
+    Parameters:
+        name (str): The literal as it appeared in the document.
+
+    Raises:
+        ValueError: Always, since RFC 8259 JSON has no such literal.
+    """
+    raise ValueError(f"Invalid JSON constant '{name}'")
+
+
 class GitHub:
     """Read GitHub through an explicitly selected trusted executable."""
 
@@ -142,14 +156,11 @@ class GitHub:
     def command(self, *args: str) -> JsonValue:
         """Decode JSON CLI stdout while preserving the pending-check exit code.
 
-        Only stdout is the response body. `gh` writes advisories to stderr even on
-        success (e.g. the `gh event listen` hint on a pull request read when it
-        detects an agent), so this deliberately uses `subprocess.run` with separate
-        byte streams instead of the merged-stream `check_output` default. Stderr is
-        logged at debug level on success, since `GH_DEBUG` traces can carry
-        response bodies, and reported on failure, never parsed. Stdout is validated
-        as strict UTF-8 JSON; diagnostics decode with replacement so an undecodable
-        byte cannot hide the exit status.
+        The stream contract is in `README.md` (Review and merge evidence). `gh` writes
+        advisories to stderr even on success (e.g. the `gh event listen` hint), so
+        streams are captured separately as bytes. Success stderr is only debug-logged
+        because `GH_DEBUG` traces can carry response bodies. Diagnostics decode with
+        replacement so an undecodable byte cannot hide the exit status.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -158,7 +169,7 @@ class GitHub:
             JsonValue: Validated JSON response.
 
         Raises:
-            CheckError: Execution or HTTP failed.
+            CheckError: Execution or HTTP failed, or stdout is not strict UTF-8 JSON.
         """
         cmd = [self.binary, *args]
         try:
@@ -171,8 +182,14 @@ class GitHub:
             detail = "\n".join(s for s in (stderr, stdout) if s)
             raise CheckError(f"`gh {shlex.join(args)}` failed (exit {done.returncode}): '{detail}'")
         if stderr:
-            LOGGER.debug(f"`gh {shlex.join(args)}` stderr: {stderr}")
-        return JSON.validate_json(done.stdout)
+            LOGGER.debug(f"`gh {shlex.join(args)}` stderr: '{stderr}'")
+        try:
+            return JSON.validate_python(json.loads(done.stdout.decode(), parse_constant=reject_json_constant))
+        except ValueError as e:
+            raise CheckError(
+                f"`gh {shlex.join(args)}` returned invalid JSON (exit {done.returncode}): '{e}'; "
+                f"stderr: '{stderr}'"
+            ) from e
 
     def api(self, endpoint: str) -> JsonValue:
         """Read one REST object without a method override or request body.

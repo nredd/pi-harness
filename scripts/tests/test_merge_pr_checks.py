@@ -910,7 +910,8 @@ def fake_gh(tmp_path: Path, stdout: bytes, stderr: bytes, code: int) -> checks.G
     script.write_text(
         textwrap.dedent(f"""\
             #!{sys.executable}
-            import os, sys
+            import os
+            import sys
             sys.stdout.buffer.write({stdout!r})
             sys.stdout.flush()
             sys.stderr.buffer.write({stderr!r})
@@ -943,11 +944,11 @@ def test_success_stderr_does_not_contaminate_json(tmp_path: Path, caplog: pytest
         assert fake_gh(tmp_path, b'[{"state":"PENDING"}]\n', GH_HINT + b"\xff", 8).command(
             "pr", "checks", "1"
         ) == [{"state": "PENDING"}]
-    assert "`gh pr checks 1` stderr: hint:" in caplog.text
+    assert "`gh pr checks 1` stderr: 'hint:" in caplog.text
 
 
 def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -> None:
-    """A failed or killed CLI keeps its status and stderr; stdout validation stays strict.
+    """A failed or killed CLI, or invalid stdout on exit 0 or pending exit 8, refuses with status and stderr.
 
     Parameters:
         tmp_path (Path): Holds the fake `gh` executables.
@@ -961,10 +962,23 @@ def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -
         fake_gh(tmp_path, b"{}\n", b"HTTP 404\xff\n", 1).api("repos/a b")
     with pytest.raises(checks.CheckError, match=rf"exit -{signal.SIGTERM.value}\): '\["):
         fake_gh(tmp_path, b'[{"state":"SUCCESS"}]', b"", -signal.SIGTERM).command("pr", "checks", "1")
-    with pytest.raises(ValidationError, match="trailing characters"):
+    with pytest.raises(checks.CheckError, match=r"invalid JSON \(exit 0\): 'Extra data"):
         fake_gh(tmp_path, b'{"number": 1}\nnot json\n', b"", 0).api("repos/example")
-    with pytest.raises(ValidationError, match="invalid unicode code point"):
+    with pytest.raises(
+        checks.CheckError, match=r"invalid JSON \(exit 0\): ''utf-8' codec can't decode byte 0xff"
+    ):
         fake_gh(tmp_path, b'{"number": "\xff"}', b"", 0).api("repos/example")
+    with pytest.raises(checks.CheckError, match="'utf-8' codec"):
+        fake_gh(tmp_path, '{"number": 1}'.encode("utf-16"), b"", 0).api("repos/example")
+    for literal in ("NaN", "Infinity", "-Infinity"):
+        with pytest.raises(checks.CheckError, match=f"Invalid JSON constant '{literal}'"):
+            fake_gh(tmp_path, b'{"number": 1, "extra": ' + literal.encode() + b"}", b"", 0).api(
+                "repos/example"
+            )
+    with pytest.raises(
+        checks.CheckError, match=r"invalid JSON \(exit 8\): 'Expecting value.*'; stderr: 'rate limited'"
+    ):
+        fake_gh(tmp_path, b"", b"rate limited\n", 8).command("pr", "checks", "1")
 
 
 @pytest.mark.parametrize("binary", ["gh", "/nonexistent/gh"])
