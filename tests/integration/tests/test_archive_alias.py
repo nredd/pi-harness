@@ -42,6 +42,7 @@ class Entry:
     gname: str = ""
     mtime: int = 499162500
     linkname: str = ""
+    pax: tuple[tuple[str, str], ...] = ()
 
 
 def write(path: Path, entries: list[Entry]) -> Path:
@@ -55,13 +56,14 @@ def write(path: Path, entries: list[Entry]) -> Path:
         Path: the written archive.
     """
     mode: Literal["w:gz", "w"] = "w:gz" if path.suffix == ".tgz" else "w"
-    with tarfile.open(path, mode) as tar:
+    with tarfile.open(path, mode, format=tarfile.PAX_FORMAT) as tar:
         for entry in entries:
             info = tarfile.TarInfo(entry.name)
             info.type = entry.kind
             info.mode, info.uid, info.gid = entry.mode, entry.uid, entry.gid
             info.uname, info.gname, info.mtime = entry.uname, entry.gname, entry.mtime
             info.linkname = entry.linkname
+            info.pax_headers = dict(entry.pax)
             if entry.data is not None and entry.kind == tarfile.REGTYPE:
                 info.size = len(entry.data)
             tar.addfile(info, io.BytesIO(entry.data or b"") if info.size else None)
@@ -150,6 +152,23 @@ def test_alias_members_must_be_regular_files(tmp_path: Path, kind: bytes, positi
     entries[position] = replace(entries[position], data=None, kind=kind, linkname="dist/other.js")
     path = write(tmp_path / "a.tar", entries)
     with pytest.raises(RuntimeLockError, match=r"not a regular file|unsupported member kind"):
+        validate_archive(path, strict_paths=True, alias=alias_record())
+
+
+@pytest.mark.parametrize("position", [1, 2])
+@pytest.mark.parametrize("case", ["contiguous", "pax-mtime", "pax-comment", "linkname"])
+def test_alias_members_need_ordinary_headers(tmp_path: Path, case: str, position: int) -> None:
+    """Reject extension metadata and nonordinary types the record does not describe."""
+    changes = {
+        "contiguous": {"kind": tarfile.CONTTYPE},
+        "pax-mtime": {"pax": (("mtime", "499162500.5"),)},
+        "pax-comment": {"pax": (("comment", "x"),)},
+        "linkname": {"linkname": "dist/other.js"},
+    }[case]
+    entries = list(PAIR)
+    entries[position] = replace(entries[position], **changes)
+    path = write(tmp_path / "a.tar", entries)
+    with pytest.raises(RuntimeLockError, match=r"nonordinary header|not a regular file"):
         validate_archive(path, strict_paths=True, alias=alias_record())
 
 

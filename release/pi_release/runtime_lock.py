@@ -561,11 +561,13 @@ def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias:
         alias (ArchiveAlias): reviewed record.
 
     Raises:
-        RuntimeLockError: the member is not a regular file or differs in metadata or bytes.
+        RuntimeLockError: the member is not an ordinary regular file or differs in metadata or bytes.
     """
     source = package.extractfile(member) if member.isreg() else None
     if source is None:
         raise RuntimeLockError("Reviewed archive alias member is not a regular file")
+    if member.type != tarfile.REGTYPE or member.pax_headers or member.sparse is not None or member.linkname:
+        raise RuntimeLockError("Reviewed archive alias member has a nonordinary header")
     facts = (member.size, member.mode, member.uid, member.gid, member.uname, member.gname, member.mtime)
     reviewed = (alias.size, alias.mode, alias.uid, alias.gid, alias.uname, alias.gname, alias.mtime)
     with source:
@@ -736,7 +738,8 @@ def install_graph(
         archives (dict[str, Path]): previously verified complete tarball inventory.
         checkpoint (Callable[[], None]): caller's identity check, run after replay and right
             before the pathname audit reads the prefix.
-        strict_paths (bool): apply the same strict duplicate rule admission used.
+        strict_paths (bool): apply the same strict duplicate rule admission used and require
+            the complete non-bundled archive inventory before any npm state exists.
         aliases (Mapping[str, ArchiveAlias] | None): the reviewed records admission accepted.
 
     Returns:
@@ -744,11 +747,18 @@ def install_graph(
 
     Raises:
         OSError: staged files cannot be created/read.
-        RuntimeLockError: root, archive bytes, cache, offline replay or installed bytes fail.
+        RuntimeLockError: root, archive bytes, cache, offline replay or installed bytes fail, or a
+            strict inventory is incomplete.
     """
     if root.exists() and any(root.iterdir()):
         raise RuntimeLockError("Runtime install root must be empty")
     # Recheck immediately before importing local archives into npm's private cache.
+    if strict_paths:
+        complete = {
+            key for key, entry in graph.lock["packages"].items() if key and entry.get("inBundle") is not True
+        }
+        if set(archives) != complete:
+            raise RuntimeLockError("Strict replay requires the complete locked archive inventory")
     bind_alias_records(aliases or {}, graph.lock["packages"], archives)
     with replay_phase("archive-verification"):
         for key, archive in archives.items():

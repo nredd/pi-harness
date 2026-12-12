@@ -35,7 +35,12 @@ ROOT_KEY = f"node_modules/{CODING_AGENT}"
 
 @dataclass(frozen=True)
 class CoreInventory:
-    """Structurally checked pinned graph and its verified local archive paths."""
+    """Structurally checked pinned graph, verified local archive paths and reviewed alias records.
+
+    Only `verify_core_inventory` produces a trustworthy value. Replay rebinds the records to the
+    locked SRIs and requires the complete archive inventory, but a hand-built inventory carries no
+    provenance: its graph, archives and records are whatever the caller supplied.
+    """
 
     graph: NpmGraph
     archives: dict[str, Path]

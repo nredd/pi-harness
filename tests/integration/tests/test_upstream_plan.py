@@ -245,9 +245,30 @@ def test_reviewed_alias_replays_offline_with_the_same_admissibility_recheck(
     executable = stage_core_inventory(
         inventory, tmp_path / "prefix", tmp_path / "scratch", npm, checkpoint=lambda: None
     )
-    result = subprocess.run([str(executable)], capture_output=True, text=True, check=True, timeout=30)
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")}
+    result = subprocess.run(
+        [str(executable)], env=env, capture_output=True, text=True, check=True, timeout=30
+    )
     assert result.stdout == "synthetic-pi\n"
     assert npm_calls
+
+
+def test_strict_replay_needs_the_complete_inventory_before_npm(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Refuse an inventory that omits a locked archive, aliased or not, before npm state exists."""
+    data = fixture(tmp_path, monkeypatch)
+    record = write_aliased_core(data)
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    inventory = verify_aliased(data, alias_pin(data, {SIBLING: record}))
+    monkeypatch.setattr(runtime_lock, "run_npm", lambda *args: pytest.fail("reached npm"))
+    short = upstream_plan.CoreInventory(inventory.graph, {ROOT: inventory.archives[ROOT]}, {})
+    with pytest.raises(RuntimeLockError, match="complete locked archive inventory"):
+        stage_core_inventory(
+            short, tmp_path / "prefix", tmp_path / "scratch", "/trusted/npm", checkpoint=lambda: None
+        )
+    assert not (tmp_path / "prefix").exists()
+    assert not (tmp_path / "scratch").exists()
 
 
 @pytest.mark.parametrize("case", ["integrity", "extra-key"])
