@@ -62,9 +62,17 @@ def predecessor_fixture(directory: Path, version: str) -> tuple[Predecessor, dic
     archive(agent_archive, "@nredd/pi-preset", version, f"synthetic-{version}")
     original = Stack.model_validate_json((ROOT / "release/stacks/personal.json").read_bytes())
     tag = f"v1.0.0-nredd.{1 if version == '1.0.0' else 2}"
-    core_asset = release_package_urls(tag)["pi-coding-agent"].rsplit("/", 1)[-1]
+    urls = release_package_urls(tag)
+    core_asset = urls["pi-coding-agent"].rsplit("/", 1)[-1]
+    tui_asset = urls["pi-tui"].rsplit("/", 1)[-1]
     core = original.core.model_copy(
-        update={"tag": tag, "integrity": {core_asset: hashlib.sha256(core_archive.read_bytes()).hexdigest()}}
+        update={
+            "tag": tag,
+            "integrity": {
+                core_asset: hashlib.sha256(core_archive.read_bytes()).hexdigest(),
+                tui_asset: "0" * 64,
+            },
+        }
     )
     stack = Stack(schema_version=1, name="personal", core=core, sources=[f"npm:@nredd/pi-preset@{version}"])
     graphs: dict[str, NpmGraph] = {}
@@ -239,6 +247,28 @@ def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> Non
     assert not layout.state.exists()
     assert not layout.journal.exists()
     assert not layout.agent_dir.exists()
+
+
+def test_missing_tui_pin_rejected_before_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject a captured predecessor missing an installed asset pin before replay."""
+    predecessor, archives = predecessor_fixture(tmp_path / "old", "1.0.0")
+    snapshot = json.loads(predecessor.snapshot)
+    tui = release_package_urls(snapshot["stack"]["core"]["tag"])["pi-tui"].rsplit("/", 1)[-1]
+    del snapshot["stack"]["core"]["integrity"][tui]
+    del snapshot["gates"]["core"]["integrity"][tui]
+    snapshot["stack_sha256"] = stack_bytes(Stack.model_validate(snapshot["stack"])).sha256
+    graph = json.loads(predecessor.graph)
+    graph["runtime"]["stack_sha256"] = snapshot["stack_sha256"]
+    snapshot_bytes = json.dumps(snapshot).encode()
+    pin = predecessor.pin.model_copy(update={"snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest()})
+    predecessor = capture_predecessor(pin, snapshot_bytes, json.dumps(graph).encode())
+    layout = install.Layout.from_env({}, tmp_path, None)
+    monkeypatch.setattr(install, "stage", lambda *args, **kwargs: pytest.fail("started replay"))
+    with (
+        AnchoredStore() as held,
+        pytest.raises(ValueError, match=r"no integrity for installed asset.*pi-tui"),
+    ):
+        stage_predecessor(predecessor, archives, layout, layout.root / "refused", "/unused/npm", anchors=held)
 
 
 def test_owned_sri_must_agree_before_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

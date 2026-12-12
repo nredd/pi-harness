@@ -126,12 +126,16 @@ def verify_snapshot_pinned_assets(
         dict[str, dict[str, Path]]: resolved regular archives to use for replay.
 
     Raises:
-        ValueError: a URL or archive is invalid, the root pin is absent, or pinned bytes differ.
+        ValueError: a URL or archive is invalid, a required pin is absent, or pinned bytes differ.
         OSError: archive metadata or pinned bytes cannot be read.
     """
-    root_url = release_package_urls(stack.core.tag)["pi-coding-agent"]
-    if root_url.rsplit("/", 1)[-1] not in stack.core.integrity:
-        raise ValueError("Predecessor snapshot lacks the core root asset")
+    urls = release_package_urls(stack.core.tag)
+    tarballs = [urls[package].rsplit("/", 1)[-1] for package in install.INSTALLED_PACKAGES]
+    missing = [name for name in tarballs if name not in stack.core.integrity]
+    if missing:
+        raise ValueError(
+            f"Predecessor snapshot records no integrity for installed asset(s) {', '.join(missing)}"
+        )
     if not all(ASSET_FILENAME.fullmatch(name) for name in stack.core.integrity):
         raise ValueError("Noncanonical predecessor snapshot asset filename")
     expected = {
