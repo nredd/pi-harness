@@ -52,14 +52,7 @@
         "package/./dist/index.js",
         "package/dist/index.js"
       ],
-      "size": 7324,
-      "sha512": "8b9df3af4f97c6102d0d17a09a1910ecf58c0de0522082ebe0c757e33b77bd591a3b74f42f44f5dc60d3d5bf450d0787cbcabd6f4631209df8c0f94aa4286f04",
-      "mode": 420,
-      "uid": 0,
-      "gid": 0,
-      "uname": "",
-      "gname": "",
-      "mtime": 499162500
+      "sha512": "8b9df3af4f97c6102d0d17a09a1910ecf58c0de0522082ebe0c757e33b77bd591a3b74f42f44f5dc60d3d5bf450d0787cbcabd6f4631209df8c0f94aa4286f04"
     },
     "node_modules/https-proxy-agent": {
       "integrity": "sha512-vK9P5/iUfdl95AI+JVyUuIcVtd4ofvtrOr3HNtM2yxC9bnMbEdp3x01OhQNnjb8IJYi38VlTE3mBXwcfvywuSw==",
@@ -67,14 +60,7 @@
         "package/./dist/index.js",
         "package/dist/index.js"
       ],
-      "size": 7451,
-      "sha512": "1bd34eb1067cbd772e794455174444b52508f21ac2d571136f28508bef8cc308d5e2dbc683979c4d7b4fb34c1258e76bfc9d784453d37a6014bb3a9d9765ec90",
-      "mode": 420,
-      "uid": 0,
-      "gid": 0,
-      "uname": "",
-      "gname": "",
-      "mtime": 499162500
+      "sha512": "1bd34eb1067cbd772e794455174444b52508f21ac2d571136f28508bef8cc308d5e2dbc683979c4d7b4fb34c1258e76bfc9d784453d37a6014bb3a9d9765ec90"
     }
   },
   "assets": {

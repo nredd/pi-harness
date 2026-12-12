@@ -166,14 +166,7 @@ def write_aliased_core(data: InventoryFixture) -> ArchiveAlias:
     return ArchiveAlias(
         integrity=data.lock["packages"][SIBLING]["integrity"],
         names=("package/./index.js", "package/index.js"),
-        size=len(index),
         sha512=sha512(index).hexdigest(),
-        mode=0o644,
-        uid=0,
-        gid=0,
-        uname="",
-        gname="",
-        mtime=499162500,
     )
 
 

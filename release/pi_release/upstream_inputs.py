@@ -44,21 +44,16 @@ class ReviewedNpm(BaseModel):
 class ArchiveAlias(BaseModel):
     """Reviewed identical-alias record bound to one locked archive's original SRI.
 
-    Exactly two raw member names may normalize to one path, and only when both are regular files
-    with these exact bytes and tar metadata. Anything else stays a rejected duplicate.
+    Exactly two raw member names may normalize to one path, and only when both are plain regular
+    files with this content digest. The original SRI fixes every other header and payload byte, so
+    header and metadata equality is review-time evidence for the reviewed archive only, not a
+    runtime proof. Anything else stays a rejected duplicate.
     """
 
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     integrity: str = Field(pattern=SRI.pattern, description="Original archive SRI this record is bound to.")
     names: tuple[str, str] = Field(description="The two exact raw member names that alias one path.")
-    size: int = Field(ge=0, description="Reviewed member byte length.")
-    sha512: str = Field(pattern=r"^[0-9a-f]{128}$", description="Reviewed member content SHA-512.")
-    mode: int = Field(ge=0, description="Reviewed tar mode.")
-    uid: int = Field(ge=0, description="Reviewed tar owner ID.")
-    gid: int = Field(ge=0, description="Reviewed tar group ID.")
-    uname: str = Field(description="Reviewed tar owner name.")
-    gname: str = Field(description="Reviewed tar group name.")
-    mtime: int = Field(ge=0, description="Reviewed tar modification time.")
+    sha512: str = Field(pattern=r"^[0-9a-f]{128}$", description="Shared SHA-512 of both members' content.")
 
     @model_validator(mode="after")
     def validate_names(self) -> Self:

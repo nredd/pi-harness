@@ -587,7 +587,7 @@ def bind_alias_records(
 
 
 def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias: ArchiveAlias) -> None:
-    """Require one aliased member to be exactly the reviewed regular file.
+    """Require one aliased member to be a plain regular file with the reviewed content.
 
     Parameters:
         package (tarfile.TarFile): archive positioned at `member`.
@@ -595,18 +595,17 @@ def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias:
         alias (ArchiveAlias): reviewed record.
 
     Raises:
-        RuntimeLockError: the member is not an ordinary regular file or differs in metadata or bytes.
+        RuntimeLockError: the member is not a plain regular file or its content differs.
     """
-    source = package.extractfile(member) if member.isreg() else None
+    # Sparse members are never `REGTYPE` without PAX records, so these three checks cover them too.
+    if member.type != tarfile.REGTYPE or member.pax_headers or member.linkname:
+        raise RuntimeLockError("Reviewed archive alias member is not a plain regular file")
+    source = package.extractfile(member)
     if source is None:
-        raise RuntimeLockError("Reviewed archive alias member is not a regular file")
-    if member.type != tarfile.REGTYPE or member.pax_headers or member.sparse is not None or member.linkname:
-        raise RuntimeLockError("Reviewed archive alias member has a nonordinary header")
-    facts = (member.size, member.mode, member.uid, member.gid, member.uname, member.gname, member.mtime)
-    reviewed = (alias.size, alias.mode, alias.uid, alias.gid, alias.uname, alias.gname, alias.mtime)
+        raise RuntimeLockError("Reviewed archive alias member is not a plain regular file")
     with source:
         digest = stream_digest(source).hex()
-    if facts != reviewed or digest != alias.sha512:
+    if digest != alias.sha512:
         raise RuntimeLockError("Reviewed archive alias member differs from its record")
 
 

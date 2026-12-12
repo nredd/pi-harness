@@ -35,12 +35,6 @@ class Entry:
     name: str
     data: bytes | None = CONTENT
     kind: bytes = tarfile.REGTYPE
-    mode: int = 0o644
-    uid: int = 0
-    gid: int = 0
-    uname: str = ""
-    gname: str = ""
-    mtime: int = 499162500
     linkname: str = ""
     pax: tuple[tuple[str, str], ...] = ()
 
@@ -60,8 +54,7 @@ def write(path: Path, entries: list[Entry]) -> Path:
         for entry in entries:
             info = tarfile.TarInfo(entry.name)
             info.type = entry.kind
-            info.mode, info.uid, info.gid = entry.mode, entry.uid, entry.gid
-            info.uname, info.gname, info.mtime = entry.uname, entry.gname, entry.mtime
+            info.mode, info.mtime = 0o644, 499162500
             info.linkname = entry.linkname
             info.pax_headers = dict(entry.pax)
             if entry.data is not None and entry.kind == tarfile.REGTYPE:
@@ -82,14 +75,7 @@ def alias_record(data: bytes = CONTENT) -> ArchiveAlias:
     return ArchiveAlias(
         integrity="sha512-" + base64.b64encode(hashlib.sha512(b"archive").digest()).decode(),
         names=(DOTTED, PLAIN),
-        size=len(data),
         sha512=hashlib.sha512(data).hexdigest(),
-        mode=0o644,
-        uid=0,
-        gid=0,
-        uname="",
-        gname="",
-        mtime=499162500,
     )
 
 
@@ -118,26 +104,21 @@ def test_alias_requires_strict_mode(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("first", [False, True])
-@pytest.mark.parametrize(
-    "field",
-    ["data", "mode", "uid", "gid", "uname", "gname", "mtime"],
-)
-def test_alias_member_must_match_every_reviewed_fact(tmp_path: Path, field: str, first: bool) -> None:
-    """Reject a differing copy in either position, whatever fact differs."""
-    changed = {
-        "data": b"export const value = 2;\n",
-        "mode": 0o755,
-        "uid": 1,
-        "gid": 1,
-        "uname": "root",
-        "gname": "wheel",
-        "mtime": 1,
-    }[field]
+def test_alias_member_content_must_match_the_record(tmp_path: Path, first: bool) -> None:
+    """Reject a copy whose bytes differ from the reviewed digest, in either position."""
     index = 1 if first else 2
     entries = list(PAIR)
-    entries[index] = replace(entries[index], **{field: changed})
+    entries[index] = replace(entries[index], data=b"export const value = 2;\n")
     path = write(tmp_path / "a.tgz", entries)
     with pytest.raises(RuntimeLockError, match="differs from its record"):
+        validate_archive(path, strict_paths=True, alias=alias_record())
+
+
+def test_alias_hardlink_to_the_other_member_is_rejected(tmp_path: Path) -> None:
+    """Reject a hardlink alias even though extraction would produce the reviewed bytes."""
+    entries = [PAIR[0], PAIR[1], Entry(PLAIN, data=None, kind=tarfile.LNKTYPE, linkname=DOTTED)]
+    path = write(tmp_path / "a.tar", entries)
+    with pytest.raises(RuntimeLockError, match=r"not a plain regular file|unsupported member kind"):
         validate_archive(path, strict_paths=True, alias=alias_record())
 
 
@@ -151,24 +132,25 @@ def test_alias_members_must_be_regular_files(tmp_path: Path, kind: bytes, positi
     entries = list(PAIR)
     entries[position] = replace(entries[position], data=None, kind=kind, linkname="dist/other.js")
     path = write(tmp_path / "a.tar", entries)
-    with pytest.raises(RuntimeLockError, match=r"not a regular file|unsupported member kind"):
+    with pytest.raises(RuntimeLockError, match=r"not a plain regular file|unsupported member kind"):
         validate_archive(path, strict_paths=True, alias=alias_record())
 
 
 @pytest.mark.parametrize("position", [1, 2])
-@pytest.mark.parametrize("case", ["contiguous", "pax-mtime", "pax-comment", "linkname"])
+@pytest.mark.parametrize("case", ["contiguous", "pax-mtime", "pax-comment", "pax-sparse", "linkname"])
 def test_alias_members_need_ordinary_headers(tmp_path: Path, case: str, position: int) -> None:
     """Reject extension metadata and nonordinary types the record does not describe."""
     changes = {
         "contiguous": {"kind": tarfile.CONTTYPE},
         "pax-mtime": {"pax": (("mtime", "499162500.5"),)},
         "pax-comment": {"pax": (("comment", "x"),)},
+        "pax-sparse": {"pax": (("GNU.sparse.major", "1"),)},
         "linkname": {"linkname": "dist/other.js"},
     }[case]
     entries = list(PAIR)
     entries[position] = replace(entries[position], **changes)
     path = write(tmp_path / "a.tar", entries)
-    with pytest.raises(RuntimeLockError, match=r"nonordinary header|not a regular file"):
+    with pytest.raises(RuntimeLockError, match=r"not a plain regular file"):
         validate_archive(path, strict_paths=True, alias=alias_record())
 
 

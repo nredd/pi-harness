@@ -67,15 +67,22 @@ after their journaled replacements; fixture processes may terminate there and ca
 not a CLI option or a guarantee of recovery after power loss.
 
 `upstream/pi-1.9.0.json` `aliases` records the only normalized duplicates admitted: one record per lock
-key, bound to the archive's original SRI, naming the exact two raw member names and the reviewed
-size, SHA-512, mode, owner, group and mtime of both members. Admission requires the record's SRI to equal
-the locked SRI, both members to be regular files that match every recorded fact, and no other duplicate
-in the archive. A raw-name repeat, a third copy, a link, directory or device, differing bytes or metadata,
-an unlocked key, or a record the archive does not exhibit (stale) is rejected. Archive bytes are never
-rewritten, and URL, SRI and attestation ordering is unchanged. `stage_core_inventory` rechecks the same
-strict rule and records, with `CoreInventory.aliases`, right before native npm. The shipping baseline path
-keeps its non-strict raw-name rule and no records. Real stock replay is validated only on a disposable
-hosted runner; nothing here executes stock npm locally.
+key, bound to the archive's original SRI, naming the exact two raw member names and the SHA-512 of their
+shared content. Admission requires the record's SRI to equal the locked SRI, each named member to be a
+plain regular file (`REGTYPE`, no PAX records, no link name) with that digest, and no other duplicate in
+the archive. A raw-name repeat, a third copy, a link, directory or device, differing bytes, an unlocked
+key, or a record the archive does not exhibit (stale) is rejected. The original SRI fixes every archive
+byte, so header and metadata equality is review-time evidence for these two reviewed archives only: raw
+ustar headers parsed from the SRI-verified originals differ only in the name and checksum fields. No claim
+is made for any future record without its own review. Archive bytes are never rewritten, and URL, SRI and
+attestation ordering is unchanged. `stage_core_inventory` rechecks the same strict rule, rebinds the
+records and requires the complete archive inventory right before native npm. `CoreInventory` is
+caller-trusted: only `verify_core_inventory` produces a verified value. The shipping baseline path keeps its
+non-strict raw-name rule and no records. SRI hashing, archive validation and npm each reopen the archive
+path, so there is no same-byte proof between them; the caller must keep archive paths protected from
+concurrent writes. Strict admission compares POSIX paths, not case-folded ones, so a case-insensitive
+volume collision is not rejected before npm; the installed-byte audit is the only backstop. Real stock
+replay is validated only on a disposable hosted runner; nothing here executes stock npm locally.
 
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
