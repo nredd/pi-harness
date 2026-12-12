@@ -63,16 +63,17 @@ workflow, `scripts/upstream_smoke_isolate.sh`, `tests/integration/upstream-smoke
 
 - Holds no credentials: workflow and job `permissions: {}`, no secrets, no actions, and no step
   reads or uses the job token. It fetches the tested commit anonymously and checks it is `github.sha`
-- Downloads Node `.node-version` and `pi-linux-x64.tar.gz` v1.9.0, and checks both against pinned
-  SHA-256 values (`fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842` for the
-  runtime) before extracting them into root-owned `/opt/upstream-smoke`. This checks the digest,
-  not an independent provenance attestation
+- Downloads Node `.node-version` and `pi-linux-x64.tar.gz` v1.9.0, copies both into a root-only
+  directory, checks those copies against the workflow's pinned `NODE_SHA256` and `PI_SHA256`, and
+  extracts only them into root-owned `/opt/upstream-smoke`. This checks the digest, not an
+  independent provenance attestation
 - Runs the fake-only boundary tests on Linux
 - Plants synthetic sentinels as the runner user: secret files in `$HOME`, `$RUNNER_TEMP`, `/tmp`,
-  `/dev/shm` and `/run`, an environment variable, IPv4/IPv6 loopback listeners, a world-writable
+  `/dev/shm`, `/run` and a POSIX message queue in `/dev/mqueue`, an environment variable, IPv4/IPv6 loopback listeners, a world-writable
   Unix socket, an abstract Unix socket, a SysV shared memory segment and a marked process, looked
   up through procfs, cgroupfs and `kill -0`. As the runner user, `sentinel.mjs probe reachable`
-  must reach every one of them, plus `api.github.com:443`, the `Runner.Worker` process, `sudo -n`
+  must reach every one of them, plus `api.github.com:443` by name and by a numeric address resolved
+  beforehand, the `Runner.Worker` process, `sudo -n`
   and privilege gain. That positive control runs again after the isolated probe
 - Runs `sentinel.mjs probe denied` through `scripts/upstream_smoke_isolate.sh`, which must deny
   every one of those
@@ -81,7 +82,7 @@ workflow, `scripts/upstream_smoke_isolate.sh`, `tests/integration/upstream-smoke
 `scripts/upstream_smoke_isolate.sh` (root only) runs a command as a dedicated system user with no sudo rights, no
 supplementary groups, `no_new_privs` and no capabilities, from `/`, with an empty environment
 except `PATH`, `HOME` and `TMPDIR`. It uses fresh mount, network, PID and IPC namespaces: empty
-tmpfs over `/home`, `/root`, `/run`, `/mnt`, `/sys/fs/cgroup`, `/tmp`, `/var/tmp` and `/dev/shm`;
+tmpfs over `/home`, `/root`, `/run`, `/mnt`, `/sys/fs/cgroup`, `/tmp`, `/var/tmp` and `/dev/shm`, plus its own `/dev/mqueue`;
 loopback only; its own procfs; and every process left in the namespace dies when the command
 exits. The runner's token-bearing processes run as a different user in other namespaces. Not
 isolated: the shared kernel, world-readable files outside the hidden directories (`/etc`, `/opt`,

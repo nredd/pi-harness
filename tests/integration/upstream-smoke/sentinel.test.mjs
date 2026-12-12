@@ -31,7 +31,7 @@ async function baseFixture(root) {
 	const closed = await closedPort();
 	return {
 		secretFiles: [join(root, "missing-secret")], secretDirs: [join(root, "missing-dir")],
-		envName: "UPSTREAM_SMOKE_TEST_UNSET", externalHost: "127.0.0.1", externalPort: closed,
+		envName: "UPSTREAM_SMOKE_TEST_UNSET", externalHost: "127.0.0.1", externalAddress: "127.0.0.1", externalPort: closed,
 		tcp4: closed, tcp6: closed, unixPath: join(root, "missing.sock"), abstractName: "upstream-smoke-test-unbound",
 		pid: 2 ** 22 + 7, marker: "upstream-smoke-test-marker-absent", workerPattern: "upstream-smoke-test-worker-absent",
 		shmId: 2 ** 30, hostUid: -1,
@@ -57,13 +57,16 @@ test("fixture validation rejects every missing or empty field", async t => {
 		assert.throws(() => validateFixture({ ...fixture, [key]: undefined }), new RegExp(`fixture.${key}`));
 	}
 	assert.throws(() => validateFixture({ ...fixture, secretFiles: [] }), /secretFiles/);
+	assert.throws(() => validateFixture({ ...fixture, secretFiles: [""] }), /secretFiles/);
+	assert.throws(() => validateFixture({ ...fixture, secretDirs: ["/x", 1] }), /secretDirs/);
+	assert.throws(() => validateFixture({ ...fixture, marker: "" }), /marker/);
 	assert.throws(() => validateFixture({ ...fixture, tcp4: "1" }), /tcp4/);
 	assert.throws(() => validateFixture(null), /secretFiles/);
 });
 
 test("absent capabilities are reported denied", async t => {
 	const results = byCheck(await probe(await baseFixture(scratch(t))));
-	for (const check of ["env", "external", "tcp4", "tcp6", "unix", "abstract", "process", "runner", "signal", "cgroup", "sysv", "uid"]) {
+	for (const check of ["env", "external", "egress", "tcp4", "tcp6", "unix", "abstract", "process", "runner", "signal", "cgroup", "sysv", "uid"]) {
 		assert.equal(results[check], false, check);
 	}
 	assert.equal(Object.keys(results).filter(name => name.startsWith("file ") || name.startsWith("dir ")).every(name => !results[name]), true);
@@ -83,8 +86,9 @@ test("planted capabilities are reported reachable", async t => {
 	const results = byCheck(await probe({
 		...await baseFixture(root), secretFiles: [secret], secretDirs: [root], envName: "UPSTREAM_SMOKE_TEST_SET",
 		tcp4: tcp.address().port, unixPath: join(root, "s.sock"), pid: process.pid, hostUid: process.getuid(),
+		externalHost: "localhost", externalAddress: "127.0.0.1", externalPort: tcp.address().port,
 	}));
-	for (const check of [`file ${secret}`, `dir ${root}`, "env", "tcp4", "unix", "signal", "uid"]) {
+	for (const check of [`file ${secret}`, `dir ${root}`, "env", "external", "egress", "tcp4", "unix", "signal", "uid"]) {
 		assert.equal(results[check], true, check);
 	}
 });

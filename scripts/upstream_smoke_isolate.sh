@@ -23,6 +23,8 @@ if [[ ${1-} == --in-namespace ]]; then
 	# which lists host PIDs outside procfs.
 	for dir in /home /root /run /mnt /sys/fs/cgroup; do mount -t tmpfs -o nosuid,nodev,mode=0755 tmpfs "$dir"; done
 	for dir in /tmp /var/tmp /dev/shm; do mount -t tmpfs -o nosuid,nodev,mode=1777 tmpfs "$dir"; done
+	# The new IPC namespace does not replace an inherited mqueue mount; mount this namespace's own.
+	if [[ -d /dev/mqueue ]]; then mount -t mqueue -o nosuid,nodev,noexec mqueue /dev/mqueue; fi
 	exec setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs --inh-caps=-all --bounding-set=-all -- \
 		/usr/bin/env -i PATH=/usr/bin:/bin HOME=/tmp TMPDIR=/tmp "$@"
 fi

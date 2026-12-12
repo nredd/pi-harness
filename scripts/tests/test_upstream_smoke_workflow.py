@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/upstream-smoke.yml"
 SENTINEL = "Prove the sentinel boundary"
 STOCK = "Run the digest-verified stock runtime in the proven boundary"
+SHA256 = re.compile(r"[0-9a-f]{64}")
 
 
 def load() -> dict[Any, Any]:
@@ -105,10 +106,14 @@ def test_artifacts_are_digest_pinned_and_verified_before_extraction() -> None:
     assert env["PI_VERSION"] == "1.9.0"
     assert env["NODE_VERSION"] == (ROOT / ".node-version").read_text().strip()
     for key in ("NODE_SHA256", "PI_SHA256"):
-        assert re.fullmatch(r"[0-9a-f]{64}", env[key]), key
-    assert env["PI_SHA256"] in (ROOT / "README.md").read_text()
+        assert SHA256.fullmatch(env[key]), key
     acquire = "Acquire and verify Node and the stock runtime"
     run = next(step["run"] for step in steps() if step["name"] == acquire)
-    verify = run.index("sha256sum --strict -c -")
+    verify = run.index("sudo sha256sum --strict -c -")
+    # Verified and extracted from the root-only copies, never the runner-writable downloads.
+    assert "staged=$(sudo mktemp -d)" in run
+    assert 'sudo install -m 0600 -o root -g root "$dl/$node_tar" "$dl/$pi_tar" "$staged/"' in run
+    assert run.count('"$staged/$node_tar"') == 2
+    assert run.count('"$staged/$pi_tar"') == 2
     assert verify < run.index("tar -xJf")
     assert verify < run.index("tar -xzf")

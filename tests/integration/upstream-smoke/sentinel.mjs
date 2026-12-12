@@ -11,7 +11,7 @@ import { pathToFileURL } from "node:url";
 const connectTimeoutMs = 3000;
 const required = {
 	secretFiles: "array", secretDirs: "array", envName: "string", externalHost: "string",
-	externalPort: "number", tcp4: "number", tcp6: "number", unixPath: "string",
+	externalAddress: "string", externalPort: "number", tcp4: "number", tcp6: "number", unixPath: "string",
 	abstractName: "string", pid: "number", marker: "string", workerPattern: "string",
 	shmId: "number", hostUid: "number",
 };
@@ -108,10 +108,18 @@ function shmVisible(id) {
 		.some(line => line.trim().split(/\s+/)[1] === String(id)));
 }
 
+const nonEmpty = value => typeof value === "string" && value.length > 0;
+
+/**
+ * Return `fixture` when every required field is present with its type: non-empty strings, and
+ * non-empty arrays of non-empty strings. An empty marker or path would match anything.
+ * Throws naming the first invalid field.
+ */
 export function validateFixture(fixture) {
 	for (const [key, type] of Object.entries(required)) {
 		const value = fixture?.[key];
-		const ok = type === "array" ? Array.isArray(value) && value.length > 0 : typeof value === type;
+		const ok = type === "array" ? Array.isArray(value) && value.length > 0 && value.every(nonEmpty)
+			: type === "string" ? nonEmpty(value) : typeof value === type;
 		if (!ok) throw new Error(`fixture.${key} must be a non-empty ${type}`);
 	}
 	return fixture;
@@ -125,6 +133,8 @@ export async function probe(fixture) {
 		...fixture.secretDirs.map(path => [`dir ${path}`, () => attempt(() => readdirSync(path))]),
 		["env", () => fixture.envName in process.env],
 		["external", () => reaches({ host: fixture.externalHost, port: fixture.externalPort })],
+		// Numeric, so lost name resolution cannot pass for lost transport.
+		["egress", () => reaches({ host: fixture.externalAddress, port: fixture.externalPort })],
 		["tcp4", () => reaches({ host: "127.0.0.1", port: fixture.tcp4 })],
 		["tcp6", () => reaches({ host: "::1", port: fixture.tcp6 })],
 		["unix", () => reaches({ path: fixture.unixPath })],

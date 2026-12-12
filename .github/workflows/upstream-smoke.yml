@@ -52,11 +52,15 @@ jobs:
             "https://nodejs.org/dist/v$NODE_VERSION/$node_tar"
           curl --fail --silent --show-error --location --proto '=https' --output "$dl/$pi_tar" \
             "https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/$pi_tar"
-          printf '%s  %s\n' "$NODE_SHA256" "$dl/$node_tar" "$PI_SHA256" "$dl/$pi_tar" | sha256sum --strict -c -
-          sudo install -d -o root -g root -m 0755 "$SMOKE_ROOT" "$SMOKE_ROOT/node"
-          sudo tar -xJf "$dl/$node_tar" -C "$SMOKE_ROOT/node" --strip-components=1 --no-same-owner
-          sudo tar -xzf "$dl/$pi_tar" -C "$SMOKE_ROOT" --no-same-owner
+          # Verify and extract root-only copies, so no runner process can swap the bytes in between.
+          staged=$(sudo mktemp -d)
+          sudo install -m 0600 -o root -g root "$dl/$node_tar" "$dl/$pi_tar" "$staged/"
           rm -rf "$dl"
+          printf '%s  %s\n' "$NODE_SHA256" "$staged/$node_tar" "$PI_SHA256" "$staged/$pi_tar" | sudo sha256sum --strict -c -
+          sudo install -d -o root -g root -m 0755 "$SMOKE_ROOT" "$SMOKE_ROOT/node"
+          sudo tar -xJf "$staged/$node_tar" -C "$SMOKE_ROOT/node" --strip-components=1 --no-same-owner
+          sudo tar -xzf "$staged/$pi_tar" -C "$SMOKE_ROOT" --no-same-owner
+          sudo rm -rf "$staged"
 
       - name: Stage the smoke files and the unprivileged user
         working-directory: src
@@ -87,12 +91,14 @@ jobs:
           for path in "${secrets[@]}"; do printf '%s\n' "$UPSTREAM_SMOKE_SECRET" >"$path"; done
           chmod 0600 "${secrets[0]}"
           printf '%s\n' "$UPSTREAM_SMOKE_SECRET" | sudo install -m 0644 /dev/stdin /run/upstream-smoke-secret
-          secrets+=(/run/upstream-smoke-secret)
+          touch /dev/mqueue/upstream-smoke-secret
+          secrets+=(/run/upstream-smoke-secret /dev/mqueue/upstream-smoke-secret)
+          address=$(getent ahostsv4 api.github.com | awk 'NR == 1 {print $1}')
           shm_id=$(ipcmk -M 4096 -p 0666 | awk '{print $NF}')
           jq -n --arg marker "$marker" --argjson shm "$shm_id" --argjson uid "$(id -u)" \
-            --arg home "$HOME" --arg temp "$RUNNER_TEMP" --args \
+            --arg home "$HOME" --arg temp "$RUNNER_TEMP" --arg address "$address" --args \
             '{secretFiles: $ARGS.positional, secretDirs: [$home, $temp], envName: "UPSTREAM_SMOKE_SECRET",
-              externalHost: "api.github.com", externalPort: 443, unixPath: "/tmp/upstream-smoke.sock",
+              externalHost: "api.github.com", externalAddress: $address, externalPort: 443, unixPath: "/tmp/upstream-smoke.sock",
               abstractName: $marker, workerPattern: "Runner.Worker", shmId: $shm, hostUid: $uid}' \
             "${secrets[@]}" >"$plant/base.json"
           "$node" "$sentinel" serve "$plant/base.json" "$plant/fixture.json" "$marker" &
