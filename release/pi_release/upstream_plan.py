@@ -8,28 +8,42 @@ from __future__ import annotations
 
 import base64
 import json
+import os
+import platform
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import quote
 
+from pydantic import BaseModel, ConfigDict, Field
+
+from pi_release import install
 from pi_release.runtime_lock import (
     NODE_KEY,
+    PLATFORM_KEYS,
+    PLATFORMS,
     NpmGraph,
     RuntimeLockError,
     archive_keys,
+    audit_install,
     bind_alias_records,
     install_graph,
     is_bundled,
     stream_digest,
     validate_archive,
 )
-from pi_release.upstream_inputs import verify_install_pair, verify_npm_attestation
+from pi_release.stack import PINNED_NPM, PackageSource, source_string
+from pi_release.upstream_inputs import ReviewedPin, verify_install_pair, verify_npm_attestation
 
 if TYPE_CHECKING:
     from collections.abc import Callable
-    from pathlib import Path
 
-    from pi_release.upstream_inputs import ArchiveAlias, ReviewedPin
+    from pi_release.install import Layout
+    from pi_release.install_paths import AnchoredStore
+    from pi_release.stack_cli import StackPin
+    from pi_release.upstream_inputs import ArchiveAlias
 
 CODING_AGENT = "@earendil-works/pi-coding-agent"
 ROOT_KEY = f"node_modules/{CODING_AGENT}"
@@ -47,6 +61,401 @@ class CoreInventory:
     graph: NpmGraph
     archives: dict[str, Path]
     aliases: dict[str, ArchiveAlias] = field(default_factory=dict)
+
+
+class _StockSnapshot(BaseModel):
+    """Private stock selection; its exact bytes must be independently authenticated."""
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    source_sha: str = Field(pattern=r"^[0-9a-f]{40}$", description="Selected harness source commit.")
+    installer_sha: str = Field(pattern=r"^[0-9a-f]{40}$", description="Frozen installer commit.")
+    reviewed_pin_sha256: str = Field(pattern=r"^[0-9a-f]{64}$", description="Reviewed pin byte digest.")
+    declarations: list[str | PackageSource] = Field(description="Ordered exact package declarations.")
+    graph_sha256: dict[str, dict[str, str]] = Field(
+        description="Exact graph byte digests per platform and root."
+    )
+
+
+@dataclass(frozen=True)
+class _StockSelection:
+    """Private selected snapshot and validated host graphs, not an authentication receipt."""
+
+    snapshot: _StockSnapshot
+    snapshot_sha256: str
+    platform: str
+    core: NpmGraph
+    agent: NpmGraph
+
+
+def _select_stock_snapshot(
+    snapshot_bytes: bytes,
+    pin: StackPin,
+    *,
+    installer_sha: str,
+    reviewed_pin_bytes: bytes,
+    graphs: dict[str, dict[str, bytes]],
+    inventory: CoreInventory,
+    agent_archives: dict[str, Path],
+) -> _StockSelection:
+    """Validate exact selection and local archive bytes without executing a package.
+
+    The caller independently authenticates the pin, reviewed pin, and inventory, and protects
+    all inputs against concurrent writes through staging and replay. This function cannot
+    authenticate a hand-built inventory or establish source and installer commit provenance.
+    """
+    snapshot_digest = sha256(snapshot_bytes).hexdigest()
+    if snapshot_digest != pin.snapshot_sha256:
+        raise ValueError("Stock snapshot bytes differ from the trusted pin")
+    snapshot = _StockSnapshot.model_validate_json(snapshot_bytes)
+    if snapshot.source_sha != pin.source_sha or snapshot.installer_sha != installer_sha:
+        raise ValueError("Stock source or installer identity differs from selection")
+    if sha256(reviewed_pin_bytes).hexdigest() != snapshot.reviewed_pin_sha256:
+        raise ValueError("Stock reviewed pin differs from selection")
+    reviewed = ReviewedPin.model_validate_json(reviewed_pin_bytes)
+    if set(graphs) != PLATFORMS or set(snapshot.graph_sha256) != PLATFORMS:
+        raise ValueError("Stock graphs must cover every supported platform")
+    dependencies: dict[str, str] = {}
+    for declaration in snapshot.declarations:
+        source = source_string(declaration)
+        if not PINNED_NPM.fullmatch(source):
+            raise ValueError("Stock declarations require exact npm sources")
+        name, version = source.removeprefix("npm:").rsplit("@", 1)
+        if name in dependencies:
+            raise ValueError("Stock declarations contain duplicate npm names")
+        dependencies[name] = version
+    selected_platform = PLATFORM_KEYS.get((platform.system(), platform.machine()))
+    if selected_platform is None:
+        raise ValueError("Stock host platform is unsupported")
+    selected: dict[str, NpmGraph] = {}
+    for target, roots in graphs.items():
+        expected = snapshot.graph_sha256[target]
+        if set(roots) != {"core", "agent"} or set(expected) != {"core", "agent"}:
+            raise ValueError("Stock platform requires core and agent graphs")
+        for kind, data in roots.items():
+            if sha256(data).hexdigest() != expected[kind]:
+                raise ValueError("Stock graph bytes differ from selection")
+            graph = NpmGraph.model_validate_json(data)
+            if kind == "agent" and (
+                graph.manifest.get("dependencies") != dependencies
+                or any(
+                    graph.lock["packages"][f"node_modules/{name}"].get("version") != version
+                    for name, version in dependencies.items()
+                )
+            ):
+                raise ValueError("Stock agent roots differ from declarations")
+            if target == selected_platform:
+                selected[kind] = graph
+    core = selected["core"]
+    sri = "sha512-" + base64.b64encode(bytes.fromhex(reviewed.npm.sha512)).decode("ascii")
+    if (
+        core != inventory.graph
+        or inventory.aliases != reviewed.aliases
+        or core.lock["packages"].get(ROOT_KEY, {}).get("integrity") != sri
+    ):
+        raise ValueError("Stock core graph or alias policy differs from reviewed inventory")
+    for kind, graph, archives in (
+        ("core", core, inventory.archives),
+        ("agent", selected["agent"], agent_archives),
+    ):
+        if set(archives) != archive_keys(graph.lock["packages"]):
+            raise ValueError(f"Stock {kind} archive inventory is incomplete")
+        for key, path in archives.items():
+            resolved = path.resolve(strict=True)
+            if not resolved.is_file():
+                raise ValueError(f"Stock {kind} archive is not a regular file")
+            with resolved.open("rb") as source:
+                actual = "sha512-" + base64.b64encode(stream_digest(source)).decode("ascii")
+            if actual != graph.lock["packages"][key]["integrity"]:
+                raise ValueError(f"Stock {kind} archive differs from graph SRI")
+    return _StockSelection(snapshot, snapshot_digest, selected_platform, core, selected["agent"])
+
+
+@dataclass(frozen=True)
+class _StagedStock:
+    """Private selection and audited core and agent trees, not a switched installation."""
+
+    selection: _StockSelection
+    core: Path
+    agent: Path
+    snapshot_bytes: bytes
+    pin: StackPin
+    installer_sha: str
+    reviewed_pin_bytes: bytes
+    graphs: dict[str, dict[str, bytes]]
+    inventory: CoreInventory
+    agent_archives: dict[str, Path]
+
+
+def _stage_stock_selection(
+    snapshot_bytes: bytes,
+    pin: StackPin,
+    *,
+    installer_sha: str,
+    reviewed_pin_bytes: bytes,
+    graphs: dict[str, dict[str, bytes]],
+    package: Path,
+    lock: Path,
+    coding_archive: Path,
+    bundle: Path,
+    gh: Path,
+    core_archives: dict[str, Path],
+    agent_archives: dict[str, Path],
+    sibling_bundles: dict[str, Path],
+    layout: Layout,
+    staging: Path,
+    npm: str,
+    anchors: AnchoredStore,
+) -> _StagedStock:
+    """Verify and stage selected stock graphs without switching or executing the staged launcher.
+
+    The caller authenticates the stack pin, reviewed pin and installer identity independently,
+    holds the installer lock and anchors, and protects input files and staging from concurrent
+    writes until use. Directory anchors detect pathname replacement, not file mutation. The
+    verifier executable and npm must be trusted. This is private, nonshipping staging only.
+    """
+    if staging.parent != layout.root / "staging" or not staging.is_absolute() or not Path(npm).is_absolute():
+        raise ValueError("Stock staging and npm must use absolute private paths")
+    anchors.directory(staging)
+    if any(staging.iterdir()):
+        raise ValueError("Stock staging directory must be empty")
+    inputs = (
+        package,
+        lock,
+        coding_archive,
+        bundle,
+        gh,
+        *core_archives.values(),
+        *agent_archives.values(),
+        *sibling_bundles.values(),
+    )
+    if any(not path.is_absolute() for path in inputs):
+        raise ValueError("Stock input paths must be absolute")
+    for path in inputs:
+        anchors.directory(path.resolve(strict=True).parent)
+    anchors.check()
+    reviewed = ReviewedPin.model_validate_json(reviewed_pin_bytes)
+    inventory = verify_core_inventory(
+        package,
+        lock,
+        coding_archive=coding_archive,
+        bundle=bundle,
+        gh=gh,
+        pin=reviewed,
+        archives=core_archives,
+        sibling_bundles=sibling_bundles,
+    )
+    retained_agent = {key: path.resolve(strict=True) for key, path in agent_archives.items()}
+    selection = _select_stock_snapshot(
+        snapshot_bytes,
+        pin,
+        installer_sha=installer_sha,
+        reviewed_pin_bytes=reviewed_pin_bytes,
+        graphs=graphs,
+        inventory=inventory,
+        agent_archives=retained_agent,
+    )
+    for path in retained_agent.values():
+        validate_archive(path, strict_paths=True)
+    anchors.check()
+    core = staging / "core"
+    agent = staging / "agent"
+    stage_core_inventory(inventory, core, staging / "core-npm", npm, checkpoint=anchors.check)
+    anchors.directory(core)
+    bin_fd = anchors.directory(core / "bin", create=True)
+    os.symlink("../node_modules/.bin/pi", "pi", dir_fd=bin_fd)
+    anchors.directory(agent / "npm", create=True)
+    install_graph(
+        selection.agent,
+        agent / "npm",
+        staging / "agent-npm",
+        npm,
+        retained_agent,
+        checkpoint=anchors.check,
+        strict_paths=True,
+    )
+    anchors.check()
+    return _StagedStock(
+        selection,
+        core,
+        agent,
+        snapshot_bytes,
+        pin,
+        installer_sha,
+        reviewed_pin_bytes,
+        graphs,
+        inventory,
+        retained_agent,
+    )
+
+
+def _stock_settings(
+    selection: _StockSelection, layout: Layout
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Derive ordered declarations and filtered-agent policy without changing unrelated settings."""
+    declarations = [
+        item.model_dump(exclude_unset=True) if isinstance(item, PackageSource) else item
+        for item in selection.snapshot.declarations
+    ]
+    settings = install.read_json(layout.agent_dir / install.SETTINGS_FILE) | {"packages": declarations}
+    subagents = install.read_json(layout.agent_dir / install.SUBAGENTS_FILE)
+    if any(isinstance(item, PackageSource) for item in selection.snapshot.declarations):
+        subagents |= {"packageAgents": False}
+    return settings, subagents
+
+
+def _stock_is_ready(
+    staged: _StagedStock,
+    layout: Layout,
+    settings: dict[str, object],
+    subagents: dict[str, object],
+    anchors: AnchoredStore,
+) -> bool:
+    """Treat a repeat as unchanged only after identity, link, settings and byte audits agree."""
+    digest = staged.selection.snapshot_sha256
+    prefix = layout.core(f"stock-{digest}")
+    state = install.read_marker(layout.state)
+    expected = {
+        "mode": "stock",
+        "source_sha": staged.pin.source_sha,
+        "snapshot_sha256": digest,
+        "platform": staged.selection.platform,
+        "core": str(prefix),
+        "link": str(layout.link),
+        "agent_dir": str(layout.agent_dir),
+    }
+    if (
+        not isinstance(state, dict)
+        or any(state.get(key) != value for key, value in expected.items())
+        or install.entry_kind(prefix) != "directory"
+        or not layout.link.is_symlink()
+        or layout.link.readlink() != prefix / "bin" / "pi"
+        or install.read_json(layout.agent_dir / install.SETTINGS_FILE) != settings
+        or install.read_json(layout.agent_dir / install.SUBAGENTS_FILE) != subagents
+        or any(
+            (layout.agent_dir / tree).exists(follow_symlinks=False)
+            for tree in install.PACKAGE_TREES
+            if tree != "npm"
+        )
+    ):
+        return False
+    anchors.check()
+    try:
+        audit_install(staged.selection.core, prefix, staged.inventory.archives)
+        audit_install(staged.selection.agent, layout.agent_dir / "npm", staged.agent_archives)
+        if (prefix / "bin" / "pi").readlink() != Path("../node_modules/.bin/pi"):
+            return False
+    except (OSError, ValueError):
+        return False
+    anchors.check()
+    return True
+
+
+def _switch_stock(
+    staged: _StagedStock,
+    layout: Layout,
+    journal: install.Journal,
+    *,
+    consent: Callable[[install.Plan], None],
+    post_check: Callable[[Path], None],
+    after_switch_step: Callable[[str], None] | None = None,
+) -> bool:
+    """Switch private staged stock trees under the existing journal, or audit an exact repeat.
+
+    The caller must hold the installer lock, independently authenticate the selected inputs,
+    protect them and the staged trees against writes, and supply consent and an isolated post-check. This
+    private primitive is not a live installer, public selector, or release authorization.
+    """
+    if (
+        layout.unsupported_platform
+        or journal.layout != layout
+        or journal.backups.parent != layout.backups
+        or journal.steps
+        or journal.path.exists()
+    ):
+        raise ValueError("Stock switch requires the full layout and an unused journal")
+    anchors = journal.anchors
+    staging = staged.core.parent
+    if (
+        staging.parent != layout.root / "staging"
+        or staged.core.name != "core"
+        or staged.agent != staging / "agent"
+    ):
+        raise ValueError("Stock staged trees differ from the private layout")
+    anchors.directory(staging)
+    selected = _select_stock_snapshot(
+        staged.snapshot_bytes,
+        staged.pin,
+        installer_sha=staged.installer_sha,
+        reviewed_pin_bytes=staged.reviewed_pin_bytes,
+        graphs=staged.graphs,
+        inventory=staged.inventory,
+        agent_archives=staged.agent_archives,
+    )
+    if selected != staged.selection:
+        raise ValueError("Stock staged selection changed before switching")
+    anchors.check()
+    audit_install(selected.core, staged.core, staged.inventory.archives)
+    audit_install(selected.agent, staged.agent / "npm", staged.agent_archives)
+    if (staged.core / "bin" / "pi").readlink() != Path("../node_modules/.bin/pi"):
+        raise ValueError("Stock staged launcher differs from selected core")
+    install.require_one_filesystem(layout)
+    settings, subagents = _stock_settings(selected, layout)
+    if _stock_is_ready(staged, layout, settings, subagents, anchors):
+        return False
+    prefix = layout.core(f"stock-{selected.snapshot_sha256}")
+    targets = (
+        prefix,
+        layout.link,
+        layout.state,
+        *(layout.agent_dir / tree for tree in install.PACKAGE_TREES),
+        layout.agent_dir / install.SETTINGS_FILE,
+        layout.agent_dir / install.SUBAGENTS_FILE,
+    )
+    for target in targets:
+        install.require_restorable_kind(layout, target)
+    install.require_backup_store(layout)
+    plan = install.Plan(
+        install_core=True,
+        install_packages=True,
+        link=str(prefix / "bin" / "pi"),
+        settings=settings,
+        subagents=subagents,
+    )
+    for target in targets:
+        (plan.overwrites if target.exists(follow_symlinks=False) else plan.creates).append(str(target))
+    consent(plan)
+    anchors.check()
+    state = {
+        "mode": "stock",
+        "source_sha": staged.pin.source_sha,
+        "snapshot_sha256": selected.snapshot_sha256,
+        "platform": selected.platform,
+        "core": str(prefix),
+        "link": str(layout.link),
+        "agent_dir": str(layout.agent_dir),
+        "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    try:
+        with journal.open_backups():
+            install._switch_placement(
+                layout,
+                plan,
+                staged.agent,
+                journal,
+                core_name=prefix.name,
+                state=state,
+                staged_core=staged.core,
+                after_switch_step=after_switch_step,
+            )
+            post_check(layout.link)
+            if not _stock_is_ready(staged, layout, settings, subagents, anchors):
+                raise ValueError("Stock installed state failed the post-switch audit")
+        journal.commit()
+    except BaseException:
+        if journal.path.exists():
+            install.rollback(layout, anchors=anchors)
+        raise
+    return True
 
 
 def verify_reviewed_sibling(

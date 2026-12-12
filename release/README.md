@@ -84,6 +84,32 @@ concurrent writes. Strict admission compares POSIX paths, not case-folded ones, 
 volume collision is not rejected before npm; the installed-byte audit is the only backstop. Real stock
 replay is validated only on a disposable hosted runner; nothing here executes stock npm locally.
 
+The private `_select_stock_snapshot` checks exact snapshot bytes against an independently trusted
+`StackPin`, source and installer identities, reviewed-pin bytes, all-platform graph digests, ordered
+npm declarations and selected local archive SRIs. It does not authenticate its caller-supplied pin
+or inventory, execute packages, or protect inputs from concurrent writes. A future transaction must
+revalidate the selection while holding protected inputs through replay; this selector alone cannot
+switch or recover an install. `_stage_stock_selection` re-verifies the core inventory and selected
+archive bytes, validates agent archive envelopes before npm, then stages both graphs offline under
+caller-held directory anchors. `_switch_stock` revalidates that selection and both staged trees,
+derives a `stock-<snapshot SHA-256>` core path, and uses the existing journal to switch core,
+packages, settings, link and stock state. Its caller supplies consent and an isolated post-check;
+a repeat skips switching only after state, settings, link and installed-byte audits agree. It is not
+connected to a public installer or promotion. The caller must authenticate the input identities,
+hold the installer lock, and protect files and staging from concurrent writes; directory anchors
+alone do not protect file contents. Agent archives currently use strict admission without core alias
+exceptions. Synthetic crash tests exercise journal recovery, not real stock platform qualification.
+
+The private `_capture_stock_candidate` binds hashes of the exact reviewed pin, candidate and ordered
+JSON declaration bytes, each platform's core and agent graph bytes, and caller-supplied source and
+installer commit identities. It hashes the core archive against the reviewed npm SRI and checks each
+core graph against the caller's corresponding inventory. `_validate_stock_candidate` compares fresh
+captures. The caller must independently verify every input, including inventory provenance, graph and
+candidate semantics, commit identities and agent graph selection, and protect the bytes and paths from
+concurrent writes until use. A hand-built `CoreInventory` is not authenticated by this binding. This
+private identity is not connected to installation, recovery, release or promotion and does not prove
+platform execution or authorize shipping.
+
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
 both selected graphs offline into private core and agent trees for the existing journaled switch;
