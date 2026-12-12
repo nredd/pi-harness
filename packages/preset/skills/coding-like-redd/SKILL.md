@@ -75,7 +75,9 @@ description: Redd's Python, Rust and TypeScript coding standards -- tooling (uv/
 - `textwrap.dedent` for any embedded script block
 - Absolute binary paths always (`/usr/bin/find . -type f`). `$PATH` is not trusted
 - `subprocess.check_output(..., text=True, stderr=subprocess.STDOUT)`, list-form args.
-  `shell=True` only for a genuine pipeline
+  `shell=True` only for a genuine pipeline. When stdout is parsed (e.g. JSON), never merge
+  stderr into it: `subprocess.run(..., capture_output=True, check=False)`, parse stdout only and
+  report the exit status plus stderr on failure
 
 ### Required Project Files
 1. **pyproject.toml** -- comprehensive, including `[tool.ruff]`, `[tool.ty]`, `[tool.coverage]`

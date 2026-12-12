@@ -312,6 +312,11 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   It independently verifies every ruleset context against its bound app and reviewed SHA. Missing,
   pending, failed and current cancelled checks refuse. `SKIPPED` remains accepted for non-required
   conditional jobs
+- It parses only `gh` stdout, as strict UTF-8 JSON without `NaN`/`Infinity`, and never parses stderr:
+  advisories such as the `gh event listen` hint are debug-logged on success, a pending `pr checks`
+  exit 8 is logged as a warning with its stderr, and a failed call or invalid stdout refuses with the
+  exit status and stderr. `gh` runs with `GH_DEBUG=0`, so an inherited `GH_DEBUG`/`DEBUG` cannot put
+  authenticated HTTP traces into that output
 - A zero-step completed/cancelled literal CI matrix placeholder (`owned`, `contracts`, `stack`, and
   the non-required `owned shard` jobs)
   is stale only with a later completed/successful execution of the same workflow ID/path, event,

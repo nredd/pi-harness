@@ -5,16 +5,20 @@ References:
     https://docs.github.com/en/rest/actions/workflow-jobs
     https://docs.github.com/en/rest/checks/runs
     https://cli.github.com/manual/gh_pr_checks
+    https://www.rfc-editor.org/rfc/rfc8259
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import re
+import shlex
 import subprocess
 from pathlib import Path
+from typing import NoReturn
 from urllib.parse import quote
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
@@ -122,6 +126,18 @@ class CheckError(RuntimeError):
     """CI evidence is missing, ambiguous, pending, or unsuccessful."""
 
 
+def reject_json_constant(name: str) -> NoReturn:
+    """Refuse the non-standard `NaN` and `Infinity` literals that Python's parser accepts.
+
+    Parameters:
+        name (str): The literal as it appeared in the document.
+
+    Raises:
+        ValueError: Always, since RFC 8259 JSON has no such literal.
+    """
+    raise ValueError(f"Invalid JSON constant '{name}'")
+
+
 class GitHub:
     """Read GitHub through an explicitly selected trusted executable."""
 
@@ -139,7 +155,11 @@ class GitHub:
         self.binary = str(binary.resolve())
 
     def command(self, *args: str) -> JsonValue:
-        """Decode JSON CLI output while preserving the pending-check exit code.
+        """Decode JSON CLI stdout while preserving the pending-check exit code.
+
+        The stream contract is in `README.md` (Review and merge evidence). Children run
+        with `GH_DEBUG=0`, which also overrides the legacy `DEBUG`, so an inherited
+        debug setting cannot put authenticated HTTP traces into the reported stderr.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -148,18 +168,29 @@ class GitHub:
             JsonValue: Validated JSON response.
 
         Raises:
-            CheckError: Execution or HTTP failed.
+            CheckError: Execution or HTTP failed, or stdout is not strict UTF-8 JSON.
         """
         cmd = [self.binary, *args]
+        label = f"`gh {shlex.join(args)}`"
         try:
-            output = subprocess.check_output(cmd, text=True, stderr=subprocess.STDOUT)
-        except subprocess.CalledProcessError as e:
-            if args[:2] != ("pr", "checks") or e.returncode != 8:
-                raise CheckError(f"`gh {' '.join(args)}` failed: {e.output.strip()}") from e
-            output = e.output
+            done = subprocess.run(cmd, capture_output=True, check=False, env={**os.environ, "GH_DEBUG": "0"})
         except OSError as e:
             raise CheckError(f"Cannot execute `gh`: {e}") from e
-        return JSON.validate_json(output)
+        stderr = done.stderr.decode(errors="replace").strip()
+        if done.returncode and (args[:2] != ("pr", "checks") or done.returncode != 8):
+            stdout = done.stdout.decode(errors="replace").strip()
+            detail = "\n".join(s for s in (stderr, stdout) if s)
+            raise CheckError(f"{label} failed (exit {done.returncode}): '{detail}'")
+        if done.returncode:
+            LOGGER.warning(f"{label} reported pending checks (exit {done.returncode}): '{stderr}'")
+        elif stderr:
+            LOGGER.debug(f"{label} stderr: '{stderr}'")
+        try:
+            return JSON.validate_python(json.loads(done.stdout.decode(), parse_constant=reject_json_constant))
+        except (ValueError, RecursionError) as e:
+            raise CheckError(
+                f"{label} returned invalid JSON (exit {done.returncode}): '{e}'; stderr: '{stderr}'"
+            ) from e
 
     def api(self, endpoint: str) -> JsonValue:
         """Read one REST object without a method override or request body.
