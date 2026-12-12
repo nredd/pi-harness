@@ -16,6 +16,7 @@ import runpy
 import shutil
 import sys
 import tarfile
+from contextlib import nullcontext
 from pathlib import Path
 from typing import Any
 
@@ -390,6 +391,27 @@ def tarball(path: Path, members: list[tuple[tarfile.TarInfo, bytes | None]]) -> 
                 info.size = len(data)
             archive.addfile(info, io.BytesIO(data) if data is not None else None)
     return path
+
+
+@pytest.mark.parametrize("alias", ["package/./file", "package//file"])
+def test_archive_normalized_duplicates_are_opt_in(monkeypatch: pytest.MonkeyPatch, alias: str) -> None:
+    """Preserve shipping behavior and reject normalized duplicates when explicitly requested."""
+    members = [tarfile.TarInfo("package/file"), tarfile.TarInfo(alias)]
+    monkeypatch.setattr(runtime_lock.tarfile, "open", lambda *args: nullcontext(members))
+    runtime_lock.validate_archive(Path("unused"))
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        runtime_lock.validate_archive(Path("unused"), strict_paths=True)
+
+
+@pytest.mark.parametrize("strict_paths", [False, True])
+def test_archive_duplicate_raw_names_always_rejected(
+    monkeypatch: pytest.MonkeyPatch, strict_paths: bool
+) -> None:
+    """Keep the original duplicate-name check in both modes."""
+    members = [tarfile.TarInfo("package/file"), tarfile.TarInfo("package/file")]
+    monkeypatch.setattr(runtime_lock.tarfile, "open", lambda *args: nullcontext(members))
+    with pytest.raises(RuntimeLockError, match="ambiguous extraction paths"):
+        runtime_lock.validate_archive(Path("unused"), strict_paths=strict_paths)
 
 
 def member(name: str, kind: bytes = tarfile.REGTYPE, linkname: str = "") -> tarfile.TarInfo:
@@ -1080,3 +1102,31 @@ def test_module_entrypoint_requires_a_mode(
         runpy.run_module("pi_release.runtime_lock", run_name="__main__")
     assert exit_info.value.code == 2
     assert "one of the arguments --output --replay is required" in capsys.readouterr().err
+
+
+NON_BOOLEAN_FLAGS = ["true", "false", 1, 0, None, [], ""]
+
+
+@pytest.mark.parametrize("flag", NON_BOOLEAN_FLAGS)
+def test_non_boolean_in_bundle_is_refused_at_parse_and_before_replay(flag: object, tmp_path: Path) -> None:
+    """Reject a present non-boolean flag in an otherwise valid lock, and again if it mutates later."""
+    document = source_locks()
+    graph = document["platforms"]["linux-x64"]["agent"]
+    key = next(key for key, entry in graph["lock"]["packages"].items() if key and "resolved" in entry)
+    graph["lock"]["packages"][key]["inBundle"] = flag
+    with pytest.raises(ValueError, match="non-boolean `inBundle`"):
+        RuntimeLocks.model_validate(document)
+    document = source_locks()
+    parsed = RuntimeLocks.model_validate(document).platforms["linux-x64"]["agent"]
+    parsed.lock["packages"][key]["inBundle"] = flag
+    for strict_paths in (False, True):
+        with pytest.raises(RuntimeLockError, match="non-boolean `inBundle`"):
+            install_graph(
+                parsed,
+                tmp_path / "prefix",
+                tmp_path / "scratch",
+                "/unused/npm",
+                {},
+                strict_paths=strict_paths,
+            )
+    assert not (tmp_path / "prefix").exists()

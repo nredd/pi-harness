@@ -590,7 +590,7 @@ def test_stack_inputs_wake_the_personal_scenarios(repo: Path) -> None:
 def test_pr_always_bypasses_macos(repo: Path, path: str) -> None:
     """The macOS PR decision is independent of docs, code and workflow inputs."""
     result = classify_change(repo, {path: "x\n"})
-    plan = ci_paths.plan_cells(result, PULL_REQUEST, capacity={"pi-linux": 2})
+    plan = ci_paths.plan_cells(result, PULL_REQUEST)
     assert set(plan) == merge_pr_checks.EXPECTED_MATRIX
 
 
@@ -1213,7 +1213,6 @@ def serialized_plan(
     event: str,
     path: str | None,
     title_problem: str = "",
-    capacity: dict[str, int] | None = None,
 ) -> dict[str, dict[str, object]]:
     """Read the planner's real `plan` GitHub output for a fixed scenario.
 
@@ -1222,7 +1221,6 @@ def serialized_plan(
         event (str): Workflow event name.
         path (str | None): Changed path, or None for a full dispatch.
         title_problem (str): PR title validation failure, or empty for a valid title.
-        capacity (dict[str, int] | None): Fixed admitted slots, or None for hosted only.
 
     Returns:
         dict[str, dict[str, object]]: Serialized plan by cell name.
@@ -1233,7 +1231,7 @@ def serialized_plan(
     """
     files = {} if path is None else {path: "change\n"}
     result = classify_change(repo, files) if files else ci_paths.full_classification()
-    cells = ci_paths.plan_cells(result, event, title_problem, capacity)
+    cells = ci_paths.plan_cells(result, event, title_problem)
     output = repo / "github-output"
     ci_paths.write_github_output(output, result, cells)
     lines = output.read_text(encoding="utf-8").splitlines()
@@ -1245,8 +1243,7 @@ def serialized_plan(
 def test_windows_native_decision_preserves_base_plan(repo: Path, scenario: str) -> None:
     """Compare every cell and both legacy Windows predicates to the retained base plans.
 
-    The fixture was originally generated from the reviewed base. For #1533 the pool scenarios were
-    hand-edited to remove retired macOS capacity and use hosted runners; other plans were retained.
+    The fixture was originally generated from the reviewed base. Obsolete pool scenarios were removed.
     Do not regenerate from the old base. The historical command was:
 
         base=3430c69337b950b323d5a3c7411ce8f770101d62

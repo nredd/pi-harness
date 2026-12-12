@@ -131,6 +131,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NODE_ENGINE = re.compile(r"^>=\s*(\d+\.\d+\.\d+)$")
+STOCK_CORE = re.compile(r"stock-[0-9a-f]{64}")
 # Only platforms an installer run was recorded on. Others are refused, not guessed.
 SUPPORTED_PLATFORMS = {("Darwin", "arm64"): "macOS on Apple silicon", ("Linux", "x86_64"): "Linux x86-64"}
 REQUIRED_TOOLS = {
@@ -889,6 +890,23 @@ def select_runtime(graph: DependencyGraph, stack: Stack, source_sha: str) -> dic
     return selected_graphs(graph.runtime)
 
 
+def verify_owned_graph(snapshot: StackSnapshot, agent: NpmGraph) -> None:
+    """Require the agent lock to match snapshot-owned package versions and SRI.
+
+    Parameters:
+        snapshot (StackSnapshot): independently authenticated release selection.
+        agent (NpmGraph): selected agent lock.
+
+    Raises:
+        RuntimeLockError: an owned package is missing or disagrees with provenance.
+    """
+    for owned in snapshot.gates.owned_packages:
+        name, version = owned.package.rsplit("@", 1)
+        entry = agent.lock["packages"].get(f"node_modules/{name}", {})
+        if entry.get("version") != version or entry.get("integrity") != owned.integrity:
+            raise RuntimeLockError(f"Runtime lock differs from owned provenance for '{name}'")
+
+
 def verify_runtime(
     snapshot: StackSnapshot, workdir: Path, core_checksums: dict[str, str], *, gh_bin: str | None = None
 ) -> tuple[DependencyGraph, dict[str, dict[str, Path]]]:
@@ -918,11 +936,7 @@ def verify_runtime(
         )
         graph = DependencyGraph.model_validate_json(path.read_bytes())
         graphs = select_runtime(graph, snapshot.stack, snapshot.source_sha)
-        for owned in snapshot.gates.owned_packages:
-            name, version = owned.package.rsplit("@", 1)
-            entry = graphs["agent"].lock["packages"].get(f"node_modules/{name}", {})
-            if entry.get("version") != version or entry.get("integrity") != owned.integrity:
-                raise RuntimeLockError(f"Runtime lock differs from owned provenance for '{name}'")
+        verify_owned_graph(snapshot, graphs["agent"])
         archives = {
             kind: acquire(item, workdir / "runtime" / kind, core_checksums) for kind, item in graphs.items()
         }
@@ -2188,7 +2202,8 @@ def journaled_path(layout: Layout, target: Path) -> tuple[str, frozenset[str]]:
     known = journaled_paths(layout).get(target)
     if known is not None:
         return known
-    if target.parent == layout.root / "core" and CORE_TAG.fullmatch(target.name):
+    stock_core = not layout.unsupported_platform and STOCK_CORE.fullmatch(target.name)
+    if target.parent == layout.root / "core" and (CORE_TAG.fullmatch(target.name) or stock_core):
         if entry_kind(target.parent) not in {None, "directory"}:
             raise ValueError(f"Core parent '{target.parent}' is not a real directory")
         return f"core-{target.name}", frozenset({"directory", "symlink"})
@@ -3111,6 +3126,7 @@ def switch(
     journal: Journal,
     *,
     staged_core: Path | None = None,
+    after_switch_step: Callable[[str], None] | None = None,
 ) -> None:
     """Move staged state into place, journaling every replacement first.
 
@@ -3121,9 +3137,19 @@ def switch(
         staged_agent (Path | None): staged agent tree, when packages changed.
         journal (Journal): durable step record.
         staged_core (Path | None): verified private core prefix, when the core changed.
+        after_switch_step (Callable[[str], None] | None): caller-controlled process interruption
+            checkpoint after a package tree or state is journaled and placed. Not exposed by the CLI.
     """
     with journal.open_backups():
-        switch_anchored(layout, verified, plan, staged_agent, journal, staged_core=staged_core)
+        switch_anchored(
+            layout,
+            verified,
+            plan,
+            staged_agent,
+            journal,
+            staged_core=staged_core,
+            after_switch_step=after_switch_step,
+        )
 
 
 def switch_anchored(
@@ -3134,6 +3160,7 @@ def switch_anchored(
     journal: Journal,
     *,
     staged_core: Path | None,
+    after_switch_step: Callable[[str], None] | None,
 ) -> None:
     """Switch targets while `journal` holds the backup directory descriptors open.
 
@@ -3144,11 +3171,60 @@ def switch_anchored(
         staged_agent (Path | None): staged packages.
         journal (Journal): journal with an open backup directory.
         staged_core (Path | None): staged core prefix.
+        after_switch_step (Callable[[str], None] | None): optional post-placement checkpoint.
+    """
+    state: dict[str, str] = {
+        "source_sha": verified.snapshot.source_sha,
+        "stack_sha256": verified.snapshot.stack_sha256,
+        "agent_dir": str(layout.agent_dir),
+        "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    if plan.packages_only:
+        state["mode"] = install_mode(True, dev=verified.dev)
+    else:
+        state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
+    _switch_placement(
+        layout,
+        plan,
+        staged_agent,
+        journal,
+        core_name=verified.stack.core.tag,
+        state=state,
+        staged_core=staged_core,
+        after_switch_step=after_switch_step,
+    )
+
+
+def _switch_placement(
+    layout: Layout,
+    plan: Plan,
+    staged_agent: Path | None,
+    journal: Journal,
+    *,
+    core_name: str,
+    state: dict[str, str],
+    staged_core: Path | None,
+    after_switch_step: Callable[[str], None] | None,
+) -> None:
+    """Place a selected core, packages and state with the existing journal.
+
+    Parameters:
+        layout (Layout): installer paths.
+        plan (Plan): desired settings, links and retirements.
+        staged_agent (Path | None): staged agent tree.
+        journal (Journal): journal with an open backup directory.
+        core_name (str): validated core directory name.
+        state (dict[str, str]): exact installation state to write last.
+        staged_core (Path | None): staged core tree.
+        after_switch_step (Callable[[str], None] | None): optional interruption checkpoint.
+
+    Raises:
+        OSError | ValueError: a path or journal operation fails.
     """
     journal.anchors.directory(layout.agent_dir, create=True)
     if staged_core is not None:
-        prefix = layout.core(verified.stack.core.tag)
-        backup = journal.record(prefix, f"core-{verified.stack.core.tag}")
+        prefix = layout.core(core_name)
+        backup = journal.record(prefix, f"core-{core_name}")
         if backup is not None:
             journal.save(prefix, backup)
         journal.anchors.directory(prefix.parent, create=True)
@@ -3169,6 +3245,8 @@ def switch_anchored(
             if backup is not None:
                 journal.save(live, backup)
             journal.place(staged if staged.exists() else None, live)
+            if after_switch_step is not None:
+                after_switch_step(f"package:{tree}")
     for name, desired in ((SETTINGS_FILE, plan.settings), (SUBAGENTS_FILE, plan.subagents)):
         if desired is not None:
             replace_file(journal, layout.agent_dir / name, name, json.dumps(desired, indent=2) + "\n")
@@ -3183,17 +3261,9 @@ def switch_anchored(
             journal.place(temporary, layout.link)
         finally:
             remove(temporary, anchors=journal.anchors)
-    state: dict[str, str] = {
-        "source_sha": verified.snapshot.source_sha,
-        "stack_sha256": verified.snapshot.stack_sha256,
-        "agent_dir": str(layout.agent_dir),
-        "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    if plan.packages_only:
-        state["mode"] = install_mode(True, dev=verified.dev)
-    else:
-        state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
     replace_file(journal, layout.state, STATE_FILE, json.dumps(state, indent=2) + "\n")
+    if after_switch_step is not None:
+        after_switch_step("state")
 
 
 def retire_path(journal: Journal, target: Path, name: str) -> None:

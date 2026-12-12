@@ -38,6 +38,77 @@ automated gate. `gh` stderr is intentionally captured separately from stdout as 
 convention exception: stdout is machine-readable JSON and diagnostics must not contaminate it.
 Do not log the unsanitized diagnostics.
 
+`pi_release.upstream_plan.verify_core_inventory` is an experimental, nonshipping check of a
+reviewed install pair and local archive inventory. It authenticates the supplied coding-agent
+archive using the same verifier, binds its reviewed SHA-512 to the lock, and checks every other
+non-bundled archive against integrity in the reviewed lock or a separately reviewed sibling identity
+and verified attestation. Missing identities, bundles or archives fail closed; local bytes and
+registry metadata are not sources of trust. It preserves
+lock entries and dependency and override data, and applies `NpmGraph` structural checks. See the
+[`verify_core_inventory` docstring](pi_release/upstream_plan.py) for graph validation limits
+and concurrent-input protection. Native semantic replay is a later gate. This check does not resolve,
+install, assemble, or execute packages. All archive paths are resolved to regular files and checked
+with bounded reads before `gh` runs; the coding-agent archive path must be absolute. The trusted `gh`
+verifier may require network access for trust metadata. The real upstream lock lacks sibling integrity; `upstream/pi-1.9.0.json` records separately reviewed
+sibling subjects and digests. Its real graph is admitted only through the reviewed alias records described below.
+
+`verify_reviewed_sibling` independently authenticates one reviewed sibling against the reviewed
+install pair and its own npm subject. If the lock supplies SRI, it must match the reviewed sibling's
+SHA-512 digest before attestation verification. This check does not inspect archive paths or admit
+an archive for replay.
+
+The nonshipping inventory rejects duplicate archive member identities after POSIX path normalization,
+including redundant separators and `.` components. Shipping runtime validation retains its original
+raw-name duplicate check for compatibility with pinned fork archives. `stage_core_inventory` can replay
+a verified inventory with native npm offline and audit its installed bytes; it does not switch a live
+install or qualify a platform. The caller must protect inputs and staging paths from concurrent writes.
+The internal `switch(..., after_switch_step=...)` callback identifies `package:<tree>` and `state`
+after their journaled replacements; fixture processes may terminate there and call `rollback` on restart. This is
+not a CLI option or a guarantee of recovery after power loss.
+
+`upstream/pi-1.9.0.json` `aliases` records the only normalized duplicates admitted: one record per lock
+key, bound to the archive's original SRI, naming the exact two raw member names and the SHA-512 of their
+shared content. Admission requires the record's SRI to equal the locked SRI, each named member to be a
+plain regular file (`REGTYPE`, no PAX records, no link name) with that digest, and no other duplicate in
+the archive. A raw-name repeat, a third copy, a link, directory or device, differing bytes, an unlocked
+key, or a record the archive does not exhibit (stale) is rejected. The original SRI fixes every archive
+byte, so header and metadata equality is review-time evidence for these two reviewed archives only: raw
+ustar headers parsed from the SRI-verified originals differ only in the name and checksum fields. No claim
+is made for any future record without its own review. Archive bytes are never rewritten, and URL, SRI and
+attestation ordering is unchanged. `stage_core_inventory` rechecks the same strict rule, rebinds the
+records and requires the complete archive inventory right before native npm. `CoreInventory` is
+caller-trusted: only `verify_core_inventory` produces a verified value. The shipping baseline path keeps its
+non-strict raw-name rule and no records. SRI hashing, archive validation and npm each reopen the archive
+path, so there is no same-byte proof between them; the caller must keep archive paths protected from
+concurrent writes. Strict admission compares POSIX paths, not case-folded ones, so a case-insensitive
+volume collision is not rejected before npm; the installed-byte audit is the only backstop. Real stock
+replay is validated only on a disposable hosted runner; nothing here executes stock npm locally.
+
+The private `_transact_stock` binds an independently trusted `StackPin` to the exact source,
+installer, reviewed-pin, ordered declarations and all-platform graph bytes. It audits a current
+installation before replay; a write requires consent before staging, rechecks protected inputs and
+replacement targets, then journals core, packages, settings, link and stock state using a
+`stock-<snapshot SHA-256>` core path. Agent archives use strict admission without core alias
+exceptions. The caller must authenticate inputs, hold the installer lock, protect files and staging
+from concurrent writes, and provide an isolated post-check; directory anchors alone do not protect
+file contents. This is not connected to a public installer or promotion. The repeat audit does not
+yet prove the launcher is executable or supplied by the selected coding agent, and the core archive's
+installed manifest name and version are not independently checked. Synthetic recovery tests do not
+qualify real stock platform execution.
+
+`capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
+bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
+both selected graphs offline into private core and agent trees for the existing journaled switch;
+it rejects noncanonical fork release URLs in both graphs first, then rejects nonregular archives
+in either inventory before hashing or replay. Replay uses the same absolute paths as verification.
+Snapshot-pinned assets must match their SHA-256, and the agent lock must match the snapshot's
+owned-package versions and SRI before either graph is replayed. Staging reuses
+installed-byte audits. The caller must
+independently authenticate the snapshot and graph, retain all selected archives, protect the inputs
+and staging paths, and hold the installer lock and anchors. These internal nonshipping interfaces
+never change the pin, resolve packages or authorize a live switch. Fixture transactions use synthetic
+snapshot content and do not require or establish promotion evidence.
+
 ## Stack settings contract
 
 `pi-stack show --pin <path>` reads the verified cached snapshot and prints JSON. In addition to

@@ -25,13 +25,6 @@ Do not claim a prerequisite, platform, gate, or live check passed without record
   pi/npm scripts and Git subprocesses that preserve PATH). It can invoke gh or read the shim's config
   path and plaintext hosts.yml. Environment scrubbing is NOT credential-capability isolation. This
   remains within the same-repo TRUST assumption and the submitted workflow's read-only token scope.
-- Second credential exception: the hosted CI `classify` job (owner-approved 2026-11-18) gets job-level
-  `actions: read` (`contents` stays read-only) and `GH_TOKEN` for the shared pool census, which only issues GET
-  reads (argv-tested; a description plus a test, not a technical restriction). The token goes to pushes
-  and `workflow_dispatch` on ANY branch and to same-repo PRs; fork PRs get an empty token and
-  `--no-pools` for CI. Fork PRs leave every cell hosted. The token is a plain env var visible to every child process of
-  repo scripts, and `actions: read` is job-wide, so those processes can read every run and job in the
-  repo. Read scope only: no write scope. It rests on the same-repo TRUST assumption above.
 - Never publish account-level incidents in this public repo, in issues, PRs, comments, commits, docs, logs or artifacts: enforcement, suspension, ban or policy-violation findings, appeal or support correspondence, plan purchases, or usage volumes and timelines tied to an account, even with credentials and identifiers removed. Describe the design risk and the fix generically (for example, a collector must not call a private endpoint), never the incident. Keep incident analysis and incident-bearing originals private and unlinked. Sanitized reports and gate evidence may be included in public review receipts. Briefs to agents that may file issues must restate this publication ban.
 - Do not alter the live Pi install, bump pins or run `chezmoi` from this repository.
 

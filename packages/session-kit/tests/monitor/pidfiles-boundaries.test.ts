@@ -133,6 +133,22 @@ describe("ps output parsing", () => {
 });
 
 describe("pidfile recovery failure boundaries", () => {
+	it("discovers a dead owner record in a legacy session directory", async () => {
+		const record: PidRecord = JSON.parse(readFileSync(path, "utf8"));
+		unlinkSync(path);
+		const legacyDir = join(tmp.dir, sessionDirName("legacy-session", record.ownerPid));
+		const legacy = writePidfile(legacyDir, "m1", record);
+		const deps = sweepDeps();
+		expect(await sweepOrphans(tmp.dir, "me", deps)).toEqual({
+			killed: [legacy],
+			removed: [legacy],
+			skippedLive: [],
+			failed: [],
+		});
+		expect(deps.killGroup).toHaveBeenCalledTimes(1);
+		expect(existsSync(legacyDir)).toBe(false);
+	});
+
 	it.each([
 		["a non-positive owner pid", { ownerPid: 0 }],
 		["a non-string command", { command: 7 }],

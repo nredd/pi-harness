@@ -3,9 +3,7 @@
 [tool.ruff]
 line-length = 110
 target-version = "py313"
-# These scripts run on a system python3 before any uv environment exists: the hosted runner's (3.12), except
-# `ci_runner_smoke.py`, which runs on the self-hosted `pi-linux` pool's python3 (version not verified here;
-# py39 is a conservative syntax floor, not a measured fact).
+# These scripts run on a hosted system python3 before any uv environment exists (3.12).
 [tool.ruff.per-file-target-version]
 "ci_account_windows_coverage.py" = "py312"
 "ci_fork_check.py" = "py312"
@@ -13,7 +11,6 @@ target-version = "py313"
 "ci_paths.py" = "py312"
 "ci_process.py" = "py312"
 "install_gh_linux.py" = "py312"
-"ci_runner_smoke.py" = "py39"
 
 [tool.ruff.lint.isort]
 # `coverage` is the PyPI package; a generated scripts/coverage/ report directory must not make it first-party.

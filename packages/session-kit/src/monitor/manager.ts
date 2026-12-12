@@ -4,6 +4,7 @@
  * look at other session directories, lives in `pidfiles.ts` and only touches dead owners).
  */
 
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { type Clock, realClock, type TimerHandle } from "../clock.ts";
 import { type CoalescedBatch, Coalescer } from "./coalescer.ts";
@@ -14,7 +15,6 @@ import {
 	type PidRecord,
 	removePidfile,
 	removeSessionDirIfEmpty,
-	sessionDirName,
 	writePidfile,
 } from "./pidfiles.ts";
 import { type ExitInfo, KILL_GRACE_MS, type MonitorProcess, spawnMonitor } from "./process.ts";
@@ -78,6 +78,7 @@ export class MonitorManager {
 	private readonly clock: Clock;
 	private counter = 0;
 	private disposed = false;
+	private disposal: Promise<void> | undefined;
 	private readonly exitBackstop = () => {
 		for (const m of this.monitors.values()) if (m.status === "running") m.proc.killNow();
 	};
@@ -85,7 +86,8 @@ export class MonitorManager {
 	constructor(opts: ManagerOptions) {
 		this.clock = opts.clock ?? realClock;
 		this.opts = { coalesceMs: COALESCE_MS, killGraceMs: KILL_GRACE_MS, ownerPid: process.pid, ...opts };
-		this.sessionDir = join(opts.root ?? defaultRootDir(), sessionDirName(opts.sessionId, this.opts.ownerPid));
+		// Recovery authenticates record contents, not directory names. Keep the component independent of session ID length.
+		this.sessionDir = join(opts.root ?? defaultRootDir(), `${this.opts.ownerPid}.${randomUUID()}`);
 		// SIGKILL cannot be caught (the pidfile sweep covers that), but any other exit path must not leak children.
 		process.once("exit", this.exitBackstop);
 	}
@@ -249,9 +251,19 @@ export class MonitorManager {
 	}
 
 	/** Kill everything silently (no messages) and forget it. Idempotent. */
-	async dispose(): Promise<void> {
-		if (this.disposed) return;
+	dispose(): Promise<void> {
+		if (this.disposal) return this.disposal;
 		this.disposed = true;
+		// Publish before cleanup: a termination callback can synchronously reenter dispose().
+		let startCleanup!: () => void;
+		this.disposal = new Promise<void>((resolve) => {
+			startCleanup = () => resolve(this.disposeOwned());
+		});
+		startCleanup();
+		return this.disposal;
+	}
+
+	private async disposeOwned(): Promise<void> {
 		const running = [...this.monitors.values()].filter((m) => m.status === "running");
 		for (const m of running) {
 			m.timeoutTimer.cancel();

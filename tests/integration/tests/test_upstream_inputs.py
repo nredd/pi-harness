@@ -42,7 +42,12 @@ def reviewed_pin(**overrides: Any) -> ReviewedPin:
 def test_reviewed_pin_validation() -> None:
     """Load the reviewed file and reject malformed typed identities."""
     path = Path(__file__).resolve().parents[3] / "release/upstream/pi-1.9.0.json"
-    assert ReviewedPin.model_validate_json(path.read_text()).tag == "v1.9.0"
+    pin = ReviewedPin.model_validate_json(path.read_text())
+    assert pin.tag == "v1.9.0"
+    assert sorted(pin.aliases) == ["node_modules/agent-base", "node_modules/https-proxy-agent"]
+    assert {tuple(record.names) for record in pin.aliases.values()} == {
+        ("package/./dist/index.js", "package/dist/index.js")
+    }
     for overrides in (
         {"commit": "abc"},
         {"release_id": True},
