@@ -1651,12 +1651,31 @@ def test_cli_publishes_the_partial_plan_only_with_the_flag(repo: Path, tmp_path:
     """
     classify_change(repo, {"packages/todo/src/list.ts": "x\n"})
     flagged, plain = tmp_path / "flagged", tmp_path / "plain"
-    assert run_cli(repo, flagged, "--event", PUSH, "--darwin-partial") == 0
+    assert run_cli(repo, flagged, "--event", PUSH, "--darwin-partial", "--darwin-base", "HEAD~1") == 0
     assert run_cli(repo, plain, "--event", PUSH) == 0
     assert read_plan(flagged)["owned (macos-14)"]["partial"] is True
     assert read_plan(plain)["owned (macos-14)"]["partial"] is False
     with pytest.raises(SystemExit):
         ci_paths.main(["--event", PUSH, "--full", "--darwin-partial", "--github-output", str(tmp_path / "x")])
+    with pytest.raises(SystemExit):
+        run_cli(repo, tmp_path / "y", "--event", PUSH, "--darwin-partial")
+
+
+def test_the_partial_decision_judges_the_whole_range_since_the_checkpoint(repo: Path, tmp_path: Path) -> None:
+    """A safe last push is not enough: an unsafe change after the checkpoint keeps the full run.
+
+    Parameters:
+        repo (Path): Disposable repository.
+        tmp_path (Path): Pytest temporary directory.
+    """
+    checkpoint = git(repo, "rev-parse", "HEAD")
+    classify_change(repo, {"Makefile": "all:\n"})
+    classify_change(repo, {"docs/notes.md": "later\n"})
+    cumulative, parent_only = tmp_path / "cumulative", tmp_path / "parent-only"
+    assert run_cli(repo, parent_only, "--event", PUSH, "--darwin-partial", "--darwin-base", "HEAD~1") == 0
+    assert read_plan(parent_only)["owned (macos-14)"]["partial"] is True
+    assert run_cli(repo, cumulative, "--event", PUSH, "--darwin-partial", "--darwin-base", checkpoint) == 0
+    assert read_plan(cumulative)["owned (macos-14)"]["partial"] is False
 
 
 @pytest.mark.parametrize(
@@ -1668,19 +1687,22 @@ def test_cli_publishes_the_partial_plan_only_with_the_flag(repo: Path, tmp_path:
         ("pull_request", MAIN_REF, False),
     ],
 )
-def test_classify_flags_only_an_ordinary_push_to_main(
-    event: str, ref: str, flagged: bool, monkeypatch: pytest.MonkeyPatch
+def test_classify_flags_only_an_ordinary_push_to_main_with_a_validated_checkpoint(
+    event: str, ref: str, flagged: bool, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Pass `--darwin-partial` to the planner only for a push whose ref is `main`.
+    """Pass `--darwin-partial` and the checkpoint only for a push to `main` that has one.
 
     Parameters:
         event (str): GitHub event name.
         ref (str): GitHub ref.
         flagged (bool): Whether the planner must receive the flag.
         monkeypatch (pytest.MonkeyPatch): Environment and planner stub.
+        capsys (pytest.CaptureFixture[str]): Checkpoint notice.
     """
     seen: list[list[str]] = []
     monkeypatch.setattr(ci_classify.ci_paths, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(ci_classify.darwin_checkpoint, "find_checkpoint", lambda *args: "c" * 40)
+    monkeypatch.setenv("GITHUB_REPOSITORY", "owner/repo")
     for name, value in {
         "EVENT": event,
         "GITHUB_REF": ref,
@@ -1691,6 +1713,34 @@ def test_classify_flags_only_an_ordinary_push_to_main(
         monkeypatch.setenv(name, value)
     assert ci_classify.classify() == 0
     assert ("--darwin-partial" in seen[0]) is flagged
+    if flagged:
+        assert seen[0][seen[0].index("--darwin-base") + 1] == "c" * 40
+        assert "Full macOS validated at" in capsys.readouterr().out
+
+
+def test_a_push_without_a_validated_checkpoint_plans_full(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Missing or untrusted macOS evidence never reaches the planner as a partial request.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Environment and planner stub.
+        capsys (pytest.CaptureFixture[str]): Checkpoint notice.
+    """
+    seen: list[list[str]] = []
+    monkeypatch.setattr(ci_classify.ci_paths, "main", lambda argv: seen.append(argv) or 0)
+    monkeypatch.setattr(ci_classify.darwin_checkpoint, "find_checkpoint", lambda *args: None)
+    for name, value in {
+        "EVENT": "push",
+        "GITHUB_REF": MAIN_REF,
+        "GITHUB_OUTPUT": "/dev/null",
+        "BASE": "a",
+        "HEAD": "b",
+    }.items():
+        monkeypatch.setenv(name, value)
+    assert ci_classify.classify() == 0
+    assert "--darwin-partial" not in seen[0]
+    assert "planning full" in capsys.readouterr().out
 
 
 def test_dispatch_never_receives_the_partial_flag(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1751,17 +1801,107 @@ def test_partial_darwin_reads_file_text_not_only_names(repo: Path, text: str) ->
     assert not classify_change(repo, {"packages/dev-tools/src/core/root.ts": quiet}).partial_darwin_ok
 
 
-def test_partial_darwin_content_check_fails_closed_on_unreadable_revisions(repo: Path) -> None:
-    """An unreadable revision plans the full run; documentation paths are not scanned.
+def test_partial_darwin_is_a_positive_allowlist_of_reviewed_modules(repo: Path) -> None:
+    """Admit only files whose whole import closure is reviewed; every unclassified module plans full.
 
     Parameters:
         repo (Path): Disposable repository.
     """
+    pure = 'import { describe } from "vitest";\nexport const a = 1;\n'
+    assert classify_change(repo, {"packages/todo/src/pure.ts": pure}).partial_darwin_ok
+    unclassified = {
+        "fs": 'import { statSync } from "node:fs/promises";\nexport const a = 1;\n',
+        "path": 'import { win32 } from "node:path";\nexport const a = win32.sep;\n',
+        "os": 'import os from "node:os";\nexport const a = 1;\n',
+        "pi-sdk": 'import type { Tool } from "@earendil-works/pi-coding-agent";\nexport type A = Tool;\n',
+        "workspace": 'import { x } from "@nredd/pi-dev-tools";\nexport const a = x;\n',
+        "unknown": 'import left from "left-pad";\nexport const a = left;\n',
+    }
+    for name, text in unclassified.items():
+        assert not classify_change(repo, {f"packages/todo/src/{name}.ts": text}).partial_darwin_ok, name
+    # A file is only as reviewed as what it imports, however deep.
+    classify_change(repo, {"packages/todo/src/leaf.ts": unclassified["fs"]})
+    importer = 'import { a } from "./leaf.js";\nexport const b = a;\n'
+    assert not classify_change(repo, {"packages/todo/src/mid.ts": importer}).partial_darwin_ok
+    deeper = 'import { b } from "./mid";\nexport const c = b;\n'
+    assert not classify_change(repo, {"packages/todo/src/top.ts": deeper}).partial_darwin_ok
+
+
+def test_partial_darwin_resolves_relative_imports_and_tolerates_cycles(repo: Path) -> None:
+    """Follow `.js`, extensionless and `index.ts` specifiers; refuse escapes and missing targets.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    files = {
+        "packages/todo/src/a.ts": 'import { b } from "./b.js";\nexport const a = b;\n',
+        "packages/todo/src/b.ts": (
+            'import { a } from "./a";\nimport { c } from "./dir";\nexport const b = c;\n'
+        ),
+        "packages/todo/src/dir/index.ts": "export const c = 1;\n",
+    }
+    assert classify_change(repo, files).partial_darwin_ok
+    assert not classify_change(
+        repo, {"packages/todo/src/e.ts": 'import { x } from "./missing";\nexport const e = x;\n'}
+    ).partial_darwin_ok
+    assert not classify_change(
+        repo, {"packages/todo/src/f.ts": 'import { x } from "../../../../outside";\nexport const f = x;\n'}
+    ).partial_darwin_ok
+    assert not classify_change(
+        repo, {"packages/todo/src/g.ts": 'import { x } from "../../dev-tools/src/z";\nexport const g = x;\n'}
+    ).partial_darwin_ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "const m = await import(name);\nexport const a = m;\n",
+        "const m = require(name);\nexport const a = m;\n",
+        'import { createRequire } from "node:module";\nexport const a = createRequire;\n',
+        "export const a = eval('1');\n",
+        "export const a = new Function('return 1');\n",
+        "export const a = globalThis;\n",
+        "export const a = import.meta.url;\n",
+        "export const a = process.cwd();\n",
+    ],
+)
+def test_partial_darwin_refuses_dynamic_loading_and_ambient_globals(repo: Path, text: str) -> None:
+    """Text that can reach a module the import scan cannot see is never reviewed.
+
+    Parameters:
+        repo (Path): Disposable repository.
+        text (str): Source using dynamic access.
+    """
+    assert not classify_change(repo, {"packages/todo/src/dyn.ts": text}).partial_darwin_ok
+
+
+def test_partial_darwin_refuses_symlinks_gitlinks_and_closure_overflow(repo: Path) -> None:
+    """A symlink or Gitlink at a safe path, a deleted file and a huge closure all plan full.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    target = repo / "packages/todo/src/real.ts"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text("export const a = 1;\n", encoding="utf-8")
+    (repo / "packages/todo/src/link.ts").symlink_to("real.ts")
+    base = git(repo, "rev-parse", "HEAD")
+    git(repo, "add", ".")
+    commit(repo, "symlink")
+    changed = ci_paths.classify(repo, base, "HEAD")
+    assert not changed.partial_darwin_ok
     head = git(repo, "rev-parse", "HEAD")
+    assert ci_paths.tree_mode(repo, head, "packages/todo/src/link.ts") == "120000"
+    assert not ci_paths.is_reviewed_change(repo, base, head, "packages/todo/src/link.ts")
+    assert ci_paths.is_reviewed_change(repo, base, head, "packages/todo/src/real.ts")
+    assert not ci_paths.is_reviewed_change(repo, base, head, "packages/todo/src/never-existed.ts")
+    git(repo, "update-index", "--add", "--cacheinfo", f"160000,{head},packages/todo/src/gitlink.ts")
+    commit(repo, "gitlink")
+    after = git(repo, "rev-parse", "HEAD")
+    assert not ci_paths.is_reviewed_change(repo, head, after, "packages/todo/src/gitlink.ts")
+    assert not ci_paths.reviewed_module(repo, head, "packages/todo/src/real.ts", {str(n) for n in range(300)})
     with pytest.raises(ci_paths.ClassificationError):
-        ci_paths.reads_platform_behavior(repo, "0" * 40, head, "packages/todo/src/a.ts")
-    assert not ci_paths.reads_platform_behavior(repo, head, head, "packages/todo/src/never-existed.ts")
-    assert classify_change(repo, {"docs/macos-notes.md": "darwin realpath spawn\n"}).partial_darwin_ok
+        ci_paths.is_reviewed_change(repo, "0" * 40, head, "packages/todo/src/real.ts")
 
 
 def test_partial_darwin_only_trusts_typescript_text_and_fails_closed_on_binary(repo: Path) -> None:

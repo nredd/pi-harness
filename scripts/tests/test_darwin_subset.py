@@ -21,8 +21,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import darwin_subset as ds
 
-SAMPLER = "resource_snapshot on the real host through the published sampler"
-SCHEDULE = "installSchedule and transportWarning"
 SHA = "a" * 40
 RUN_ID = "4242"
 SUBSET_GATE = ds.CHECK_TS_DARWIN_SUBSET
@@ -41,54 +39,22 @@ CELL = {
         {"shard": "python", "gates": "check-integration", "workspaces": ""},
     ],
 }
-CONCRETE = {
-    "tests/sampler.test.ts": [
-        "real local sampler samples the actual host twice with explicit platform semantics"
-    ],
-    "tests/darwin.test.ts": [
-        "Darwin native identity and counters keeps failed PID metrics absent and accounts fixed native "
-        "buffers within the shared cap"
-    ],
-    "tests/runtime.test.ts": [
-        "actual sampler on {engine} measures host CPU from the second sample on, "
-        "without stale runtime counters"
-    ],
-    "tests/resource/index.test.ts": [
-        f"{SAMPLER} discovers a real child under its real parent in the full sample, "
-        "matching an independent ps read",
-        f"{SAMPLER} discovers the child in the reported window after the baseline scan loses its listing",
-        f"{SAMPLER} discovers the child in the reported window after the second scan loses its listing",
-    ],
-    "tests/scenarios/nested-background-wake-e2e.test.ts": [
-        "nested background wake e2e (real pi-mono, faux model) a general-purpose worker spawns a background "
-        "code-reviewer, is woken with its transcript path, and reads it"
-    ],
-    "tests/background-wake.test.ts": [
-        "createBackgroundWake waits for the next running child to settle, then for the rest"
-    ],
-    "tests/hermetic-dir.test.ts": ["canonicalizes hermetic roots before exposing paths or changing cwd"],
-    "tests/package-resources.test.ts": [
-        "resolveDeclaredPaths still resolves a package installed under a symlinked path"
-    ],
-    "tests/stats/schedule.test.ts": [
-        f"{SCHEDULE} installs macOS LaunchAgent and preserves roots and harnesses on reinstall",
-        f"{SCHEDULE} migrates with a stateful launchd manager and recovers disabled jobs",
-    ],
-}
 
 
 def names(case: ds.Case, engine: str) -> list[str]:
-    """Return concrete Vitest full names a real run would report for a case.
+    """Return the one concrete Vitest full name a real run reports for a case.
 
     Parameters:
         case (ds.Case): Reviewed case.
         engine (str): `node` or `bun`.
 
     Returns:
-        list[str]: One full name per expected match.
+        list[str]: The single full name.
     """
     label = "node v26.12.0" if engine == "node" else "bun 1.4.4"
-    return [name.format(engine=label) for name in CONCRETE[case.file]]
+    suite = case.suite.replace("\\(", "(").replace("\\)", ")")
+    suite = suite.replace("(?:node|bun) v?[0-9.]+", label)
+    return [f"{suite} {case.name}" if suite else case.name]
 
 
 def vitest_report(workspace: str, engine: str, status: str = "passed") -> dict[str, Any]:
@@ -185,12 +151,12 @@ def test_every_reviewed_case_has_a_concrete_name_and_the_subset_covers_each_nati
         "child-discovery",
         "wake",
         "path-alias",
-        "scheduling",
+        "simulated-launchagent-scheduling",
     }
     for case in ds.CASES:
         for engine in ds.ENGINES:
             found = names(case, engine)
-            assert len(found) == case.expected
+            assert len(found) == 1
             assert all(re.fullmatch(case.full_name, name) for name in found)
     assert ds.SUBSET_WORKSPACES == (
         "packages/resource-sampler",
@@ -544,7 +510,7 @@ def test_a_skipped_or_failed_case_inside_an_otherwise_valid_receipt_fails(
     receipt["cases"][0]["matched"][0]["status"] = status
     receipt["cases"][0]["ok"] = True
     (tmp_path / "forged.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    assert any("did not pass exactly 3 time(s)" in problem for problem in verified(tmp_path))
+    assert any("did not pass exactly once" in problem for problem in verified(tmp_path))
 
 
 @pytest.mark.parametrize("edit", ["drop", "rename", "not-a-list"])
@@ -565,7 +531,7 @@ def test_a_receipt_whose_matched_assertions_do_not_fit_the_case_fails(tmp_path: 
     else:
         receipt["cases"][0]["matched"] = "three"
     (tmp_path / "bad.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    assert any("did not pass exactly 3 time(s)" in problem for problem in verified(tmp_path))
+    assert any("did not pass exactly once" in problem for problem in verified(tmp_path))
 
 
 def test_missing_duplicate_unplanned_and_unreadable_receipts_fail(tmp_path: Path) -> None:
@@ -601,28 +567,29 @@ def test_nothing_planned_or_nothing_uploaded_fails(tmp_path: Path) -> None:
     assert verified(tmp_path, cell={"partial": False}) == ["the plan requires no darwin subset receipts"]
 
 
-def test_run_attempts_must_be_current_or_earlier_and_the_newest_decides(tmp_path: Path) -> None:
-    """Accept a carried-over earlier attempt, prefer a later one, and refuse a future or malformed attempt.
+def test_every_receipt_must_come_from_the_current_attempt_and_sets_never_mix(tmp_path: Path) -> None:
+    """Refuse an earlier or later attempt, and a set that fills a missing receipt from another attempt.
 
     Parameters:
         tmp_path (Path): Receipt directory.
     """
     write_all(tmp_path, attempt="1")
-    assert verified(tmp_path, attempt="2") == []
-    failed = receipt_for("ts", "packages/dev-tools", "node", run_attempt="1", exit=1)
-    (tmp_path / "stale.receipt.json").write_text(json.dumps(failed), encoding="utf-8")
-    problems = verified(tmp_path, attempt="2")
-    assert "stale.receipt.json: Vitest exit 1" in problems
-    assert "duplicate receipt ('ts', 'packages/dev-tools', 'node')" in problems
-    fixed = receipt_for("ts", "packages/dev-tools", "node", run_attempt="2")
-    (tmp_path / "newer.receipt.json").write_text(json.dumps(fixed), encoding="utf-8")
-    # The attempt-2 receipt beats both attempt-1 copies, including the failed one.
-    assert not any("dev-tools" in p and "node" in p for p in verified(tmp_path, attempt="2"))
-    for bad in ("3", "0", "x", "", "-1"):
-        (tmp_path / "future.receipt.json").write_text(
+    assert verified(tmp_path, attempt="1") == []
+    # A rerun that did not upload everything cannot borrow the missing receipts from attempt 1.
+    mixed = tmp_path / "mixed"
+    mixed.mkdir()
+    write_all(mixed, attempt="1")
+    write_all(mixed, attempt="2", skip=("ts", "packages/dev-tools", "bun"))
+    problems = verified(mixed, attempt="2")
+    assert any("is not current '2'" in problem for problem in problems)
+    assert "missing receipt ('ts', 'packages/dev-tools', 'bun')" in problems
+    # Every earlier-attempt receipt is rejected outright, even when nothing newer exists for the key.
+    assert any("is not current '3'" in problem for problem in verified(tmp_path, attempt="3"))
+    for bad in ("0", "x", "", "-1"):
+        (tmp_path / "bad.receipt.json").write_text(
             json.dumps(receipt_for("ts", "packages/dev-tools", "node", run_attempt=bad)), encoding="utf-8"
         )
-        assert any("is not within 1..2" in p for p in verified(tmp_path, attempt="2")), bad
+        assert any("is not current '1'" in problem for problem in verified(tmp_path, attempt="1")), bad
 
 
 def test_malformed_recorded_cases_are_reported_not_raised(tmp_path: Path) -> None:
@@ -731,4 +698,89 @@ def test_a_receipt_whose_matched_names_label_the_other_engine_fails(tmp_path: Pa
         for matched in case["matched"]:
             matched["name"] = matched["name"].replace("node v26.12.0", "bun 1.4.4")
     (tmp_path / "wrong-engine.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
-    assert any("did not pass exactly 1 time(s)" in problem for problem in verified(tmp_path))
+    assert any("did not pass exactly once" in problem for problem in verified(tmp_path))
+
+
+def test_repeated_titles_cannot_stand_in_for_distinct_reviewed_assertions(tmp_path: Path) -> None:
+    """Three copies of one child-discovery title never satisfy the three distinct reviewed identities.
+
+    Parameters:
+        tmp_path (Path): Receipt directory.
+    """
+    discovery = [case for case in ds.CASES if case.behavior == "child-discovery"]
+    assert len(discovery) == 3
+    first = names(discovery[0], "node")[0]
+    report = {
+        "testResults": [
+            {
+                "name": f"/work/{discovery[0].workspace}/{discovery[0].file}",
+                "assertionResults": [{"fullName": first, "status": "passed"}] * 3,
+            }
+        ]
+    }
+    found = ds.evaluate(report, discovery)
+    assert [entry["ok"] for entry in found] == [False, False, False]
+    write_all(tmp_path, skip=("ts", "packages/dev-tools", "node"))
+    receipt = receipt_for("ts", "packages/dev-tools", "node")
+    for entry in receipt["cases"]:
+        entry["matched"] = [{"name": first, "status": "passed"}]
+    (tmp_path / "dup.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert sum("did not pass exactly once" in p for p in verified(tmp_path)) == 2
+    for entry in receipt["cases"]:
+        entry["matched"] = entry["matched"] * 3
+    (tmp_path / "dup.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert sum("did not pass exactly once" in p for p in verified(tmp_path)) == 3
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    [("v26.0.0", False), ("v26.0.9", False), ("v25.9.0", False), ("v26.1.0", True), ("v27.0.0", True)],
+)
+def test_node_below_the_documented_ffi_minimum_is_rejected(
+    tmp_path: Path, version: str, accepted: bool
+) -> None:
+    """Require Node 26.1 for native Darwin process reads, by major and minor.
+
+    Parameters:
+        tmp_path (Path): Receipt directory.
+        version (str): Reported Node version.
+        accepted (bool): Whether the receipt should verify.
+    """
+    write_all(tmp_path, skip=("ts", "packages/dev-tools", "node"))
+    receipt = receipt_for("ts", "packages/dev-tools", "node", engine_version=version)
+    (tmp_path / "node.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
+    assert (verified(tmp_path) == []) is accepted
+
+
+def test_a_fresh_report_path_means_an_older_passing_report_is_never_reused(
+    stubbed: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A run that exits 0 without writing JSON fails even when an older passing report sits beside it.
+
+    Parameters:
+        stubbed (None): Pinned observations.
+        monkeypatch (pytest.MonkeyPatch): Launcher stub.
+        tmp_path (Path): Receipt directory.
+    """
+    stale = tmp_path / "subagents-subagents-node.vitest.json"
+    stale.write_text(json.dumps(vitest_report("packages/subagents", "node")), encoding="utf-8")
+    silent = Launcher({}, code=0, write=False)
+    monkeypatch.setattr(ds.subprocess, "run", silent)
+    path, ok = ds.run_workspace("packages/subagents", "node", tmp_path, "subagents", {})
+    assert ok is False
+    assert not any(entry["ok"] for entry in json.loads(path.read_text())["cases"])
+    reports = {next(a for a in call if a.startswith("--outputFile=")) for call in silent.calls}
+    ds.run_workspace("packages/subagents", "node", tmp_path, "subagents", {})
+    reports |= {next(a for a in call if a.startswith("--outputFile=")) for call in silent.calls}
+    assert len(reports) == 2
+    assert f"--outputFile={stale}" not in reports
+
+
+def test_simulated_cases_are_labelled_in_receipts_and_the_summary() -> None:
+    """The LaunchAgent cases inject the platform and a command runner, so say so everywhere."""
+    simulated = [case for case in ds.CASES if case.simulated]
+    assert {case.behavior for case in simulated} == {"simulated-launchagent-scheduling"}
+    assert all(entry["simulated"] for entry in receipt_for("ts", "packages/session-kit", "node")["cases"])
+    text = ds.summary(CELL, [], SHA, verified=True)
+    assert "SIMULATED, not native: simulated-launchagent-scheduling" in text
+    assert "native: child-discovery, path-alias, sampling, wake;" in text

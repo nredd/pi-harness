@@ -267,7 +267,7 @@ Required checks on `main`, four contexts:
 
 Docs-only PRs still report the four Ubuntu checks without running their gates. macOS is not required and runs only on `main` pushes and full dispatches. Overlapping `main` pushes supersede running and older pending macOS jobs per cell, regardless of runner routing; GitHub keeps one pending job per group. Ubuntu jobs still run for every push. The separate macOS owned fan-in skips cancelled push shards rather than reporting them as failed or NOT RUN. Report-only macOS jobs cannot displace executing cells. `CI` workflow admission and macOS job groups are private per dispatch attempt, but `release-core` calls `forks.yml`, where same-SHA dispatches still share a group and can replace a pending call. Push workflow admission stays keyed by SHA. Promotion still requires the full executed evidence.
 
-GitHub does not order job admission by push age: a delayed or re-run older push can cancel a newer push’s macOS cell. A tip check cannot make admission atomic with `main` moving. These are not required checks; the cancelled cell is visible, and the next full-planned push or an eligible dispatch re-measures it (a following push that plans the partial subset does not, see [partial macOS evidence](#partial-macos-typescript-evidence)).
+GitHub does not order job admission by push age: a delayed or re-run older push can cancel a newer push’s macOS cell. A tip check cannot make admission atomic with `main` moving. These are not required checks; the cancelled cell is visible, and the next push re-measures it: a later partial push is only planned when every change since the last validated full macOS run is reviewed code ([partial macOS evidence](#partial-macos-typescript-evidence)), otherwise it runs the full suites.
 
 For a running owned cell, `scripts/ci_require_shards.py` requires a successful shard result and an explicit `WINDOWS_REQUIRED` decision. The planner sets `windows_native_required` when an executing Ubuntu cell selects the `packages/computer-use` workspace. The Windows job and Ubuntu fan-in both read that boolean and fail on a missing or malformed decision for an executing cell. macOS does not require the Windows producer.
 The fan-in then merges the downloaded shard reports with `scripts/ci_merge_shard_coverage.py` (held at 0/0/0 uncovered like the other `scripts/` Python). It refuses a report path that more than one shard produced, before copying anything, then copies each shard over the checkout with `cp -R`. Only files below a shard's top-level directory count: files directly under the download root are ignored, and a hidden top-level directory is checked for duplicates but not merged. An unreadable subdirectory is skipped without the stderr diagnostic `find` printed.
@@ -392,32 +392,43 @@ See [releases](docs/releases.md) for the artifact and provenance details.
 
 ## Partial macOS TypeScript evidence
 
-An ordinary push to `main` runs the macOS TypeScript shards as a measured subset when every changed path is
-platform-independent: `src/` or `tests/` of `dev-tools`, `plan-mode`, `preset`, `session-kit`, `subagents`,
-`subscription-router` or `todo`, or safe documentation, with no platform, launcher, native, path, process,
-scheduling or sampler name (`ci_paths.is_partial_darwin_safe`). Anything else, including manifests, configs,
-workflows, toolchain pins, `coverage/policy.json`, other workspaces, unknown paths, an empty or invalid
-comparison and any mixed diff, plans the full run.
+An ordinary push to `main` runs the macOS TypeScript shards as a measured subset only when two things hold;
+otherwise it plans the full run:
 
-- `scripts/darwin_subset.py` (`make check-darwin-ts-subset`) runs the reviewed `CASES` under Node and Bun:
-  sampling, child discovery, background wake, path aliases and LaunchAgent scheduling. It uses the isolated
-  Vitest launcher with coverage off and writes one receipt per workspace and engine (checkout SHA, OS, arch,
-  engine and version, run and attempt, every matched assertion).
-- The macOS fan-in verifies the receipts against the shards the plan names: wrong OS, SHA or run, a missing,
-  duplicate, unplanned or future-attempt receipt, a skipped or failed case and an old Node all fail the
-  required check. A rerun may carry an earlier attempt's receipt; the newest attempt decides.
+- Every file changed since the *last validated full macOS run* is reviewed platform-independent code.
+  `scripts/darwin_checkpoint.py` finds that checkpoint: the newest first-parent ancestor whose `ci.yml` push run
+  is read anonymously from the public run history (no token, no added privilege) and proves every macOS shard
+  and the fan-in succeeded with each planned `Owned gate` step, so a partial or cancelled run never counts.
+  The range is judged cumulatively from it, so a partial successor can never stand in for an unmeasured
+  earlier change. No checkpoint within 25 ancestors, an API failure or any malformed evidence plans full.
+- The check is a positive allowlist, not a search for danger (`ci_paths.is_reviewed_change`). A file qualifies
+  only as a regular `.ts` blob under `src/` or `tests/` of `dev-tools`, `plan-mode`, `preset`, `session-kit`,
+  `subagents`, `subscription-router` or `todo` (never a symlink or Gitlink), with no platform name or
+  platform term, no dynamic loading, `process`, `globalThis` or `import.meta`, importing only `vitest`,
+  `typebox`, `node:assert`, `node:util`, `node:events` or relative files that pass the same rules. Everything
+  unclassified, including every `node:fs`, `node:path`, `node:os` and child-process user, the Pi SDK,
+  workspace packages, manifests, configs, workflows, toolchain pins, `coverage/policy.json`, other workspaces
+  and unknown paths, plans the full run. Documentation-only paths are safe.
+
+What the partial run does:
+
+- `scripts/darwin_subset.py` (`make check-darwin-ts-subset`) runs twelve reviewed assertions, each exactly once
+  per engine, under Node and Bun: sampling, child discovery, background wake and path aliases are native.
+  LaunchAgent scheduling is SIMULATED (the two cases inject the platform and a launchd command runner), and
+  receipts and the summary say so. It uses the isolated Vitest launcher with coverage off, a fresh report path
+  per invocation, and writes one receipt per workspace and engine (checkout SHA, OS, arch, engine and version,
+  run and attempt, every matched assertion).
+- The macOS fan-in verifies the receipts against the shards the plan names. Wrong OS, SHA or run, a missing,
+  duplicate or unplanned receipt, a receipt from any attempt but the current one (so producer attempts never
+  mix; rerun all jobs, not just failed ones), a skipped, failed, repeated or absent assertion and Node older
+  than 26.1 (the documented builtin-FFI minimum, not executed against 26.0) all fail the required check.
 - Computer-use, `check-scripts` and `check-integration` shards, the macOS contracts and stack cells, and
   every Ubuntu cell run unchanged. Only the TypeScript packages the subset replaces are NOT RUN, via
   `coverage_accounting.py --skipped-packages`; nothing ratchets and no Linux result stands in.
 - The fan-in uploads `coverage-partial-macos-14`, never `coverage-macos-14`, so the coverage publisher walks
   past a partial run to the latest full macOS baseline. The job summary says PARTIAL and lists what did not run.
-- A push is judged against the previous push (`github.event.before`) only. If that push's macOS run was cancelled
-  or failed, its changes stay unmeasured on full Darwin until a later full-planned push or a dispatch; the
-  planner cannot see CI state. Frozen release verification is the backstop.
-- File text counts, not only names: a changed `src/` or `tests/` file whose text mentions `realpath`,
-  `process.platform`, `tmpdir`, `spawn`, `launchctl`, `darwin`, `symlink` or similar (before or after) plans the full run.
 - `workflow_dispatch` (including frozen release verification), pull requests and pushes to other refs never
-  plan the subset (`ci_classify.py` passes `--darwin-partial` only for a push to `main`), and
+  plan the subset (`ci_classify.py` passes `--darwin-partial` only for a push to `main` with a checkpoint), and
   `pi_release.release_gate` still requires every planned `Owned gate check-ts` step.
 
 Measured locally on Apple Silicon with Node 26.14 and Bun 1.4.5, the subset took about 13 s wall time (hosted

@@ -41,8 +41,8 @@ candidate, but changed selected inputs do.
 # macOS CI
 
 - PR CI has four required Ubuntu names: `owned`, `contracts` and both `stack` cells. It has no macOS placeholders or WSL2 jobs. See `macOS PR skip` in the CI job summary.
-- Full macOS CI runs on `main` pushes and `workflow_dispatch`, including frozen release verification.
-- An ordinary `main` push whose diff is only platform-independent TypeScript or docs runs PARTIAL macOS TypeScript evidence (the Darwin subset, `make check-darwin-ts-subset`). It is never full: the rest is NOT RUN, its coverage artifact is `coverage-partial-macos-14`, and dispatches, frozen candidates and any platform, launcher, toolchain, workspace, coverage or unknown path keep the full run. See `README.md` "Partial macOS TypeScript evidence".
+- macOS CI runs on `main` pushes and `workflow_dispatch`, and is FULL by default, including frozen release verification (dispatches are always full).
+- One exception: an ordinary `main` push runs PARTIAL macOS TypeScript evidence (the Darwin subset, `make check-darwin-ts-subset`) only when a validated full macOS ancestor exists and every change since it is positively reviewed platform-independent code. It is never full: the rest is NOT RUN, its coverage artifact is `coverage-partial-macos-14`, and its LaunchAgent cases are simulated. Any platform, launcher, toolchain, workspace, coverage, unclassified or unvalidated change keeps the full run. See `README.md` "Partial macOS TypeScript evidence".
 - To test a PR head before merge, run `make check` on macOS. Dispatch `CI` for the full matrix on `main` or an eligible frozen release candidate, not an arbitrary PR ref.
 - Each owned fan-in waits for its own OS shards; only the Ubuntu fan-in also checks the native Windows producer.
 - Fix macOS failures on `main` forward. No auto-revert; do not block other PRs on red macOS `main`.

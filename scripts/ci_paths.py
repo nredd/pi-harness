@@ -17,8 +17,10 @@ References:
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
+import posixpath
 import re
 import subprocess
 import uuid
@@ -79,6 +81,15 @@ PARTIAL_PLATFORM_CONTENT = re.compile(
     r"|launchctl|launchd|darwin|macos|libproc|symlink|/private/",
     re.IGNORECASE,
 )
+# Positive allowlist of what a reviewed module may import. Anything else (`node:fs`, `node:path`, `node:os`,
+# child processes, the Pi SDK, workspace packages, unknown packages) is unclassified and plans the full run.
+PARTIAL_REVIEWED_PACKAGES = frozenset({"vitest", "typebox", "typebox/value"})
+PARTIAL_REVIEWED_BUILTINS = frozenset({"node:assert", "node:assert/strict", "node:util", "node:events"})
+PARTIAL_IMPORT = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"']+)["']""")
+PARTIAL_DYNAMIC_ACCESS = re.compile(
+    r"""\b(?:import|require)\s*\(\s*[^"'\s]|createRequire|\beval\s*\(|new\s+Function|\bprocess\b|globalThis|import\.meta"""
+)
+PARTIAL_CLOSURE_LIMIT = 200
 EVENT_PULL_REQUEST = "pull_request"
 EVENT_PUSH = "push"
 # GitHub squashes a PR to `<title> (#N)`; `main` lints that subject (`check-commit-messages.mjs`).
@@ -442,8 +453,117 @@ def is_stack_input(path: str) -> bool:
     return path in STACK_INPUT_FILES or path.startswith(STACK_INPUT_PREFIXES)
 
 
-def reads_platform_behavior(repo: Path, base: str, head: str, path: str) -> bool:
-    """Return whether a changed file's text, before or after, touches platform behavior.
+def tree_mode(repo: Path, revision: str, path: str) -> str:
+    """Return a path's Git file mode at a revision.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        revision (str): Git revision.
+        path (str): Repository-relative path.
+
+    Returns:
+        str: The octal mode (`100644`, `120000`, `160000`, ...), or an empty string when absent.
+
+    Raises:
+        ClassificationError: Git cannot read the revision.
+    """
+    fields = run_git(repo, "ls-tree", revision, "--", path).split(maxsplit=1)
+    return fields[0] if fields else ""
+
+
+def resolve_relative_import(repo: Path, revision: str, importer: str, specifier: str) -> str | None:
+    """Resolve a relative TypeScript import to a tracked file at a revision.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        revision (str): Git revision.
+        importer (str): Repository-relative path of the importing file.
+        specifier (str): Relative module specifier.
+
+    Returns:
+        str | None: The tracked target, or None when it escapes the repository or does not exist.
+
+    Raises:
+        ClassificationError: Git cannot read the revision.
+    """
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(importer), specifier))
+    if target.startswith(".."):
+        return None
+    stem = target.removesuffix(".js").removesuffix(".mjs")
+    for candidate in (target, f"{stem}.ts", f"{target}.ts", f"{target}/index.ts"):
+        if tree_mode(repo, revision, candidate) not in {"", "040000"}:
+            return candidate
+    return None
+
+
+def reviewed_blob(repo: Path, revision: str, path: str) -> str | None:
+    """Read a file's text when it is a regular, safely named, platform-term-free TypeScript blob.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        revision (str): Git revision.
+        path (str): Repository-relative file.
+
+    Returns:
+        str | None: The text, or None for a symlink, Gitlink, missing or non-text file, a path outside the
+            safe workspaces or with a platform name, and text with a platform term or dynamic access.
+
+    Raises:
+        ClassificationError: Git cannot read the revision.
+    """
+    if (
+        tree_mode(repo, revision, path) != "100644"
+        or PARTIAL_SAFE_PATH.fullmatch(path) is None
+        or PARTIAL_PLATFORM_PATH.search(path)
+    ):
+        return None
+    try:
+        text = run_git(repo, "show", f"{revision}:{path}")
+    except UnicodeDecodeError:
+        return None
+    if PARTIAL_PLATFORM_CONTENT.search(text) or PARTIAL_DYNAMIC_ACCESS.search(text):
+        return None
+    return text
+
+
+def reviewed_module(repo: Path, revision: str, path: str, seen: set[str]) -> bool:
+    """Return whether a file and everything it imports is a positively reviewed platform-independent module.
+
+    The review is an allowlist, never a search for danger: the file must be a regular blob under a safe
+    workspace's `src/` or `tests/`, import only `PARTIAL_REVIEWED_PACKAGES`, `PARTIAL_REVIEWED_BUILTINS` or
+    relative modules that pass the same rules, and use no dynamic loading, `process`, `globalThis` or
+    `import.meta`. Filesystem, path, OS, child-process and every other unclassified module fails.
+
+    Parameters:
+        repo (Path): Existing Git working tree.
+        revision (str): Git revision to read.
+        path (str): Repository-relative file.
+        seen (set[str]): Files already visited in this closure; a cycle is fine, a huge closure is not.
+
+    Returns:
+        bool: Whether the whole import closure is reviewed.
+
+    Raises:
+        ClassificationError: Git cannot read the revision.
+    """
+    if path in seen:
+        return True
+    seen.add(path)
+    blob = reviewed_blob(repo, revision, path) if len(seen) <= PARTIAL_CLOSURE_LIMIT else None
+    if blob is None:
+        return False
+    for specifier in PARTIAL_IMPORT.findall(blob):
+        if specifier.startswith("."):
+            target = resolve_relative_import(repo, revision, path, specifier)
+            if target is None or not reviewed_module(repo, revision, target, seen):
+                return False
+        elif specifier not in PARTIAL_REVIEWED_PACKAGES | PARTIAL_REVIEWED_BUILTINS:
+            return False
+    return True
+
+
+def is_reviewed_change(repo: Path, base: str, head: str, path: str) -> bool:
+    """Return whether a changed TypeScript file is reviewed platform-independent code on both sides.
 
     Parameters:
         repo (Path): Existing Git working tree.
@@ -452,23 +572,14 @@ def reads_platform_behavior(repo: Path, base: str, head: str, path: str) -> bool
         path (str): Changed path.
 
     Returns:
-        bool: Whether `PARTIAL_PLATFORM_CONTENT` matches the file at either revision. A side where the file
-            does not exist is empty.
+        bool: Whether the file passes `reviewed_module` at every revision where it exists. A symlink, a
+            Gitlink, an unclassified import or a file absent from both revisions is never reviewed.
 
     Raises:
         ClassificationError: Git cannot read a revision.
     """
-    for revision in (base, head):
-        if not run_git(repo, "ls-tree", "--name-only", revision, "--", path).strip():
-            continue
-        try:
-            text = run_git(repo, "show", f"{revision}:{path}")
-        except UnicodeDecodeError:
-            # Not text: nothing can vouch for it, so it never takes the partial path.
-            return True
-        if PARTIAL_PLATFORM_CONTENT.search(text):
-            return True
-    return False
+    present = [revision for revision in (base, head) if tree_mode(repo, revision, path)]
+    return bool(present) and all(reviewed_module(repo, revision, path, set()) for revision in present)
 
 
 def is_partial_darwin_safe(path: str) -> bool:
@@ -527,14 +638,10 @@ def classify(repo: Path, base: str, head: str) -> ChangeClassification:
             and all(map(is_documentation_path, paths))
             and not changes_package_doc_presence(repo, paths, base, head)
         )
-        partial_ok = (
-            bool(paths)
-            and all(map(is_partial_darwin_safe, paths))
-            and not any(
-                reads_platform_behavior(repo, base, head, path)
-                for path in paths
-                if not is_documentation_path(path)
-            )
+        partial_ok = bool(paths) and all(
+            is_documentation_path(path)
+            or (is_partial_darwin_safe(path) and is_reviewed_change(repo, base, head, path))
+            for path in paths
         )
     except ClassificationError as e:
         LOGGER.error(f"Failed to classify changed paths: {e}")
@@ -897,6 +1004,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--repo", type=Path, default=REPO_ROOT)
     parser.add_argument("--base")
     parser.add_argument("--head")
+    parser.add_argument(
+        "--darwin-base",
+        help="Newest validated full-macOS ancestor; the partial decision judges the whole range from it",
+    )
     parser.add_argument("--full", action="store_true", help="No diff to read: run every cell for real")
     parser.add_argument(
         "--darwin-partial",
@@ -912,6 +1023,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("--base and --head are required unless --full is given")
     if args.full and args.darwin_partial:
         parser.error("--darwin-partial reads a diff and cannot combine with --full")
+    if args.darwin_partial and not args.darwin_base:
+        parser.error("--darwin-partial needs --darwin-base, the validated full-macOS checkpoint")
     return args
 
 
@@ -935,6 +1048,13 @@ def main(argv: list[str] | None = None) -> int:
             else "A pull_request plan needs --pr-title and --pr-number to check the squash subject."
         )
     result = full_classification() if args.full else classify(args.repo, args.base, args.head)
+    if args.darwin_partial:
+        # Judge the whole range since the last validated full macOS run, not just this push, so a partial
+        # successor can never stand in for an unmeasured earlier change.
+        cumulative = classify(args.repo, args.darwin_base, args.head)
+        result = dataclasses.replace(
+            result, partial_darwin_ok=result.partial_darwin_ok and cumulative.partial_darwin_ok
+        )
     try:
         cells = plan_cells(result, args.event, problem, args.darwin_partial)
     except ClassificationError as e:

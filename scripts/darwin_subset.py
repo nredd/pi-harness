@@ -24,6 +24,7 @@ import platform
 import re
 import subprocess
 import sys
+import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,24 +39,39 @@ ENGINES = ("node", "bun")
 DARWIN = "darwin"
 RUN_TIMEOUT_SECONDS = 1200
 VERSION_TIMEOUT_SECONDS = 30
-# Node before 26 has no native Darwin process reads, so the sampler cases would test a fallback instead.
-MIN_NODE_MAJOR = 26
+# Native Darwin process reads need builtin FFI, documented as Node >= 26.1 in the resource sampler README.
+# An older Node would run the sampler cases against their fallback instead. Documented contract, not executed
+# against 26.0 here.
+MIN_NODE = (26, 1)
 VERSION_PATTERN = re.compile(r"v?(\d+)\.(\d+)\.(\d+)")
 ENGINE_LABEL = re.compile(r"\b(node|bun) v?\d")
 
 
-@dataclass(frozen=True)
-class Case:
-    """One native Darwin assertion that must run and pass.
+def literal(text: str) -> str:
+    """Escape regular-expression metacharacters so a title matches itself, in Python and JavaScript alike.
 
     Parameters:
-        behavior (str): Native behavior the case pins, for the receipt and summary.
+        text (str): A concrete title.
+
+    Returns:
+        str: The escaped text.
+    """
+    return re.sub(r"[.*+?^${}()|\[\]\\]", r"\\\g<0>", text)
+
+
+@dataclass(frozen=True)
+class Case:
+    """One concrete native Darwin assertion that must run, exactly once, and pass.
+
+    Parameters:
+        behavior (str): Behavior the case pins, for the receipt and summary.
         workspace (str): npm workspace path relative to the repository root.
         file (str): Test file relative to the workspace.
         suite (str): Regular expression for the enclosing `describe` titles joined by spaces, as Vitest's JSON
-            `fullName` spells them; empty for a top-level test. It may span the engine version.
-        name (str): Regular expression the test's own title must match.
-        expected (int): Exact number of assertions the case must match in the file.
+            `fullName` spells them; empty for a top-level test. It may span the engine version label only.
+        name (str): The test's own title, one concrete reviewed identity (no alternation).
+        simulated (bool): Whether the case injects the platform or a command runner instead of touching the
+            real facility; receipts and the summary label such cases honestly.
     """
 
     behavior: str
@@ -63,7 +79,7 @@ class Case:
     file: str
     suite: str
     name: str
-    expected: int = 1
+    simulated: bool = False
 
     @property
     def full_name(self) -> str:
@@ -72,9 +88,12 @@ class Case:
         Returns:
             str: Suite and title joined by one space, or the title alone.
         """
-        return f"{self.suite} {self.name}" if self.suite else self.name
+        title = literal(self.name)
+        return f"{self.suite} {title}" if self.suite else title
 
 
+SAMPLER = "resource_snapshot on the real host through the published sampler"
+SCHEDULE = "installSchedule and transportWarning"
 CASES = (
     Case(
         "sampling",
@@ -101,10 +120,22 @@ CASES = (
         "child-discovery",
         "packages/dev-tools",
         "tests/resource/index.test.ts",
-        "resource_snapshot on the real host through the published sampler",
-        r"(?:discovers a real child under its real parent in the full sample, matching an independent ps read"
-        r"|discovers the child in the reported window after the (?:baseline|second) scan loses its listing)",
-        expected=3,
+        SAMPLER,
+        "discovers a real child under its real parent in the full sample, matching an independent ps read",
+    ),
+    Case(
+        "child-discovery",
+        "packages/dev-tools",
+        "tests/resource/index.test.ts",
+        SAMPLER,
+        "discovers the child in the reported window after the baseline scan loses its listing",
+    ),
+    Case(
+        "child-discovery",
+        "packages/dev-tools",
+        "tests/resource/index.test.ts",
+        SAMPLER,
+        "discovers the child in the reported window after the second scan loses its listing",
     ),
     Case(
         "wake",
@@ -136,13 +167,20 @@ CASES = (
         "still resolves a package installed under a symlinked path",
     ),
     Case(
-        "scheduling",
+        "simulated-launchagent-scheduling",
         "packages/session-kit",
         "tests/stats/schedule.test.ts",
-        "installSchedule and transportWarning",
-        r"(?:installs macOS LaunchAgent and preserves roots and harnesses on reinstall"
-        r"|migrates with a stateful launchd manager and recovers disabled jobs)",
-        expected=2,
+        SCHEDULE,
+        "installs macOS LaunchAgent and preserves roots and harnesses on reinstall",
+        simulated=True,
+    ),
+    Case(
+        "simulated-launchagent-scheduling",
+        "packages/session-kit",
+        "tests/stats/schedule.test.ts",
+        SCHEDULE,
+        "migrates with a stateful launchd manager and recovers disabled jobs",
+        simulated=True,
     ),
 )
 SUBSET_WORKSPACES = tuple(dict.fromkeys(case.workspace for case in CASES))
@@ -209,7 +247,7 @@ def pattern_for(cases: Sequence[Case]) -> str:
     Returns:
         str: An alternation of titles anchored at the end.
     """
-    return "(?:" + "|".join(f"(?:{case.name})$" for case in cases) + ")"
+    return "(?:" + "|".join(f"(?:{literal(case.name)})$" for case in cases) + ")"
 
 
 def evaluate(report: object, cases: Sequence[Case]) -> list[dict[str, object]]:
@@ -221,8 +259,8 @@ def evaluate(report: object, cases: Sequence[Case]) -> list[dict[str, object]]:
 
     Returns:
         list[dict[str, object]]: One entry per case with its behavior, file, expression, matched assertions
-            as `{name, status}` and the verdict `ok`. A case is ok only with exactly `expected` matches, all
-            `passed`; a skipped, pending, todo or missing assertion is never ok.
+            as `{name, status}` and the verdict `ok`. A case is ok only with exactly one match and that
+            match `passed`; a skipped, pending, todo, missing or repeated assertion is never ok.
     """
     results = report.get("testResults", []) if isinstance(report, dict) else []
     found: list[dict[str, object]] = []
@@ -234,10 +272,11 @@ def evaluate(report: object, cases: Sequence[Case]) -> list[dict[str, object]]:
             for item in result.get("assertionResults", [])
             if re.fullmatch(case.full_name, str(item.get("fullName")))
         ]
-        ok = len(matched) == case.expected and all(entry["status"] == "passed" for entry in matched)
+        ok = len(matched) == 1 and matched[0]["status"] == "passed"
         found.append(
             {
                 "behavior": case.behavior,
+                "simulated": case.simulated,
                 "file": case.file,
                 "name": case.full_name,
                 "matched": matched,
@@ -264,7 +303,8 @@ def run_workspace(
     """
     cases = [case for case in CASES if case.workspace == workspace]
     stem = f"{shard}-{workspace_name(workspace)}-{engine}"
-    raw = out / f"{stem}.vitest.json"
+    # A fresh report path per invocation: an older passing report can never be stamped into a new receipt.
+    raw = out / f"{stem}.{uuid.uuid4().hex}.vitest.json"
     argv = [
         "node",
         str(REPO_ROOT / "scripts" / "run-vitest.ts"),
@@ -403,7 +443,7 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
     version = VERSION_PATTERN.fullmatch(str(receipt.get("engine_version")))
     if version is None:
         problems.append("engine version missing")
-    elif receipt.get("engine") == "node" and int(version[1]) < MIN_NODE_MAJOR:
+    elif receipt.get("engine") == "node" and (int(version[1]), int(version[2])) < MIN_NODE:
         problems.append(f"node '{receipt.get('engine_version')}' predates native Darwin sampling")
     workspace = str(receipt.get("workspace"))
     engine = receipt.get("engine")
@@ -419,23 +459,21 @@ def check_receipt(receipt: object, sha: str, run_id: str) -> list[str]:
         names = [m.get("name") for m in matched] if isinstance(matched, list) else []
         if (
             not isinstance(matched, list)
-            or len(matched) != case.expected
+            or len(matched) != 1
             or any(m.get("status") != "passed" for m in matched)
             or any(re.fullmatch(case.full_name, str(name)) is None for name in names)
             or any(labelled_other_engine(str(name), str(engine)) for name in names)
         ):
-            problems.append(
-                f"case did not pass exactly {case.expected} time(s): {case.file} {case.full_name}"
-            )
+            problems.append(f"case did not pass exactly once: {case.file} {case.full_name}")
     return problems
 
 
 def verify(directory: Path, cell: object, sha: str, run_id: str, attempt: str) -> tuple[list[str], list[str]]:
     """Compare every downloaded receipt with the independently planned set.
 
-    A rerun repeats only failed shards, so a carried-over shard keeps its earlier attempt's receipt. Per
-    planned key the highest attempt up to the current one decides; a later attempt supersedes an earlier
-    failure, and the fan-in separately requires every shard job of this attempt to have succeeded.
+    Every receipt must come from the current run attempt, so a set can never mix producer attempts. A rerun of
+    only some shards would need job metadata proving the others were carried over, which the fan-in has no
+    token to read; it fails closed and the whole workflow is rerun instead.
 
     Parameters:
         directory (Path): Root of the downloaded shard artifacts, searched recursively.
@@ -445,12 +483,12 @@ def verify(directory: Path, cell: object, sha: str, run_id: str, attempt: str) -
         attempt (str): Current run attempt.
 
     Returns:
-        tuple[list[str], list[str]]: Problems (missing, duplicate, unexpected, future-attempt or failing
+        tuple[list[str], list[str]]: Problems (missing, duplicate, unexpected, other-attempt or failing
             receipts), and the workspaces reported NOT RUN.
     """
     required, omitted = planned(cell)
     problems: list[str] = [] if required else ["the plan requires no darwin subset receipts"]
-    newest: dict[tuple[str, str, str], list[tuple[int, str, object]]] = {}
+    found: dict[tuple[str, str, str], list[tuple[str, object]]] = {}
     for path in sorted(directory.rglob("*.receipt.json")):
         try:
             receipt = json.loads(path.read_text(encoding="utf-8"))
@@ -461,27 +499,27 @@ def verify(directory: Path, cell: object, sha: str, run_id: str, attempt: str) -
             problems.append(f"{path.name}: not an object")
             continue
         key = (str(receipt.get("shard")), str(receipt.get("workspace")), str(receipt.get("engine")))
-        got = str(receipt.get("run_attempt"))
         if key not in required:
             problems.append(f"{path.name}: receipt for {key} was not planned")
-        elif not got.isdecimal() or not 1 <= int(got) <= int(attempt):
-            problems.append(f"{path.name}: run attempt {got!r} is not within 1..{attempt}")
+        elif str(receipt.get("run_attempt")) != attempt:
+            problems.append(
+                f"{path.name}: run attempt '{receipt.get('run_attempt')}' is not current '{attempt}'"
+            )
         else:
-            newest.setdefault(key, []).append((int(got), path.name, receipt))
+            found.setdefault(key, []).append((path.name, receipt))
     for key in required:
-        entries = newest.get(key, [])
-        top = [entry for entry in entries if entry[0] == max((e[0] for e in entries), default=0)]
-        if not top:
+        entries = found.get(key, [])
+        if not entries:
             problems.append(f"missing receipt {key}")
             continue
-        if len(top) > 1:
+        if len(entries) > 1:
             problems.append(f"duplicate receipt {key}")
-        for _, name, receipt in top:
+        for name, receipt in entries:
             try:
-                found = check_receipt(receipt, sha, run_id)
+                reasons = check_receipt(receipt, sha, run_id)
             except (AttributeError, TypeError):
-                found = ["malformed receipt"]
-            problems.extend(f"{name}: {problem}" for problem in found)
+                reasons = ["malformed receipt"]
+            problems.extend(f"{name}: {reason}" for reason in reasons)
     return problems, omitted
 
 
@@ -498,7 +536,8 @@ def summary(cell: object, omitted: Sequence[str], sha: str, *, verified: bool) -
         str: Markdown naming what ran and what did not.
     """
     required, _ = planned(cell)
-    behaviors = ", ".join(sorted({case.behavior for case in CASES}))
+    native = ", ".join(sorted({case.behavior for case in CASES if not case.simulated}))
+    simulated = ", ".join(sorted({case.behavior for case in CASES if case.simulated}))
     skipped = ", ".join(f"`{workspace}`" for workspace in omitted) or "none"
     outcome = (
         f"{len(required)} Darwin subset receipts verified"
@@ -507,11 +546,12 @@ def summary(cell: object, omitted: Sequence[str], sha: str, *, verified: bool) -
     )
     return (
         "### macOS TypeScript: PARTIAL (ordinary main push)\n\n"
-        f"Commit `{sha}`: {outcome} (Node and Bun; {behaviors}).\n\n"
+        f"Commit `{sha}`: {outcome} (Node and Bun; native: {native}; "
+        f"SIMULATED, not native: {simulated}, which injects the platform and a launchd command runner).\n\n"
         f"NOT RUN on macOS: the full TypeScript suites and their coverage, including workspaces {skipped}. "
         "This is not full Darwin evidence and never a baseline or ratchet input; frozen candidates and "
-        "dispatches run the full `check-ts`. A previous push whose macOS run was cancelled or failed is not "
-        "re-measured by this partial run.\n"
+        "dispatches run the full `check-ts`. This partial run was planned only because every change since "
+        "the last validated full macOS run is reviewed platform-independent code.\n"
     )
 
 

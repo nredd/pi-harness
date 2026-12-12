@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import ci_paths
+import darwin_checkpoint
 
 
 def classify() -> int:
@@ -39,7 +40,15 @@ def classify() -> int:
         # Only an ordinary push to `main` may take the partial Darwin TypeScript path; a push to any other ref
         # (and every PR and dispatch) keeps the full plan.
         if event == "push" and env.get("GITHUB_REF") == "refs/heads/main":
-            args.append("--darwin-partial")
+            repository = env.get("GITHUB_REPOSITORY", "")
+            checkpoint = darwin_checkpoint.find_checkpoint(ci_paths.REPO_ROOT, base, repository)
+            if checkpoint:
+                args += ["--darwin-partial", "--darwin-base", checkpoint]
+                sys.stdout.write(f"::notice title=macOS checkpoint::Full macOS validated at {checkpoint}\n")
+            else:
+                sys.stdout.write(
+                    "::notice title=macOS checkpoint::No validated full macOS run, planning full\n"
+                )
         return ci_paths.main(
             [
                 *args,
