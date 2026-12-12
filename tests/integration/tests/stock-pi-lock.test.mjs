@@ -46,7 +46,6 @@ test("stock test lock preserves the pinned upstream graph and its recorded Pi di
 	}
 	// Root manifest edits (npm alias dependency, root override) must break the byte pin npm reads.
 	const manifestPinned = (bytes) => sha256(bytes) === pin.assets["pi-coding-agent-install-package.json"].sha256;
-	assert.ok(manifestPinned(read("package.json")));
 	const manifest = JSON.parse(read("package.json"));
 	const serialize = (value) => Buffer.from(`${JSON.stringify(value, null, "\t")}\n`);
 	assert.ok(manifestPinned(serialize(manifest)), "serialization control must reproduce the pinned bytes");

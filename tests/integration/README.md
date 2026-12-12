@@ -15,8 +15,9 @@ credential-free runner, never from a developer account; it refuses to run unless
 `PI_STOCK_CONTRACT_RUNNER=1` is set, which asserts that boundary but does not provide it. It packs and
 installs `@nredd/pi-todo`. The extension's non-Pi runtime dependencies (e.g. `@juicesharp/rpiv-config`,
 `@juicesharp/rpiv-i18n`) are resolved live from the registry within their declared ranges, with no
-lock or integrity check, so two runs of the same commit can load different third-party code. The Pi
-packages are the only pinned part of the graph (eight lock integrities, one tied to a reviewed pin).
+lock or integrity check, so two runs of the same commit can load different third-party code. The
+stock graph itself is pinned by the byte-pinned upstream lock, whose non-Pi packages carry integrities;
+of the eight Pi integrities the test lock adds, only `pi-coding-agent`'s is tied to a reviewed pin.
 A separate Node probe resolves four Pi package names from the installed extension directory and
 checks each against its canonical package slot. Stock Pi RPC separately checks that `todos` is
 absent with empty package settings and registered by an extension when settings name the packed
