@@ -15,7 +15,13 @@ from urllib.parse import urlsplit
 from pi_release import install
 from pi_release.promotion import load_promoted_snapshot
 from pi_release.release import release_asset_url, release_package_urls
-from pi_release.runtime_lock import DependencyGraph, NpmGraph, selected_graphs
+from pi_release.runtime_lock import (
+    DependencyGraph,
+    NpmGraph,
+    archive_keys,
+    is_bundled,
+    selected_graphs,
+)
 from pi_release.stack import source_string
 
 if TYPE_CHECKING:
@@ -91,9 +97,7 @@ def stage_predecessor(
     graph = DependencyGraph.model_validate_json(checked.graph)
     graphs = selected_graphs(graph.runtime)
     if set(archives) != {"core", "agent"} or any(
-        set(archives[kind])
-        != {key for key, entry in item.lock["packages"].items() if key and entry.get("inBundle") is not True}
-        for kind, item in graphs.items()
+        set(archives[kind]) != archive_keys(item.lock["packages"]) for kind, item in graphs.items()
     ):
         raise ValueError("Predecessor archive inventory differs from selected graphs")
     retained = verify_snapshot_pinned_assets(snapshot.stack, graphs, archives)
@@ -136,7 +140,7 @@ def verify_snapshot_pinned_assets(
     pinned: list[tuple[str, str, str]] = []
     for kind, graph in graphs.items():
         for key, entry in graph.lock["packages"].items():
-            if not key or entry.get("inBundle") is True:
+            if not key or is_bundled(key, entry):
                 continue
             url = entry["resolved"]
             if urlsplit(url).hostname == "registry.npmjs.org":

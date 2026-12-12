@@ -227,6 +227,40 @@ class DependencyGraph(BaseModel):
     runtime: RuntimeLocks = Field(description="Source-selected complete runtime locks")
 
 
+def is_bundled(key: str, entry: Mapping[str, Any]) -> bool:
+    """Read a lock entry's `inBundle` flag, rejecting any present non-boolean value.
+
+    Parameters:
+        key (str): lock entry key, for diagnostics.
+        entry (Mapping[str, Any]): the lock entry.
+
+    Returns:
+        bool: whether the package ships inside its parent's archive.
+
+    Raises:
+        RuntimeLockError: `inBundle` is present but not a JSON boolean.
+    """
+    value = entry.get("inBundle", False)
+    if not isinstance(value, bool):
+        raise RuntimeLockError(f"Runtime lock entry '{key}' has a non-boolean `inBundle`")
+    return value
+
+
+def archive_keys(packages: Mapping[str, Any]) -> set[str]:
+    """Return the lock keys that need their own verified archive.
+
+    Parameters:
+        packages (Mapping[str, Any]): locked package entries.
+
+    Returns:
+        set[str]: every non-root, non-bundled key.
+
+    Raises:
+        RuntimeLockError: an entry has a non-boolean `inBundle`.
+    """
+    return {key for key, entry in packages.items() if key and not is_bundled(key, entry)}
+
+
 def validate_entry(key: str, entry: Any, entries: dict[str, Any]) -> None:
     """Validate native lock package identity, source and standard SRI metadata.
 
@@ -247,7 +281,7 @@ def validate_entry(key: str, entry: Any, entries: dict[str, Any]) -> None:
         raise RuntimeLockError(f"Runtime lock entry '{key}' has no exact version")
     if "libc" in entry:
         raise RuntimeLockError(f"Runtime lock entry '{key}' is libc-specific; graphs must be distro neutral")
-    if entry.get("inBundle") is True:
+    if is_bundled(key, entry):
         parent = key.rsplit("/node_modules/", 1)[0]
         if parent == key or parent not in entries:
             raise RuntimeLockError(f"Bundled runtime entry '{key}' has no authenticated parent")
@@ -450,7 +484,7 @@ def acquire(graph: NpmGraph, scratch: Path, core_checksums: dict[str, str] | Non
     archives: dict[str, Path] = {}
     by_integrity: dict[str, Path] = {}
     for key, entry in graph.lock["packages"].items():
-        if not key or entry.get("inBundle"):
+        if not key or is_bundled(key, entry):
             continue
         integrity = entry["integrity"]
         archive = by_integrity.get(integrity)
@@ -688,7 +722,7 @@ def audit_install(graph: NpmGraph, root: Path, archives: dict[str, Path]) -> Non
         OSError: an installed entry cannot be read.
         RuntimeLockError: any required archive, installed byte or inventory entry differs.
     """
-    required = {key for key, entry in graph.lock["packages"].items() if key and not entry.get("inBundle")}
+    required = archive_keys(graph.lock["packages"])
     if set(archives) != required:
         raise RuntimeLockError("Authenticated archive inventory differs from the complete lock graph")
     expected: set[Path] = set()
@@ -753,12 +787,9 @@ def install_graph(
     if root.exists() and any(root.iterdir()):
         raise RuntimeLockError("Runtime install root must be empty")
     # Recheck immediately before importing local archives into npm's private cache.
-    if strict_paths:
-        complete = {
-            key for key, entry in graph.lock["packages"].items() if key and entry.get("inBundle") is not True
-        }
-        if set(archives) != complete:
-            raise RuntimeLockError("Strict replay requires the complete locked archive inventory")
+    complete = archive_keys(graph.lock["packages"])
+    if strict_paths and set(archives) != complete:
+        raise RuntimeLockError("Strict replay requires the complete locked archive inventory")
     bind_alias_records(aliases or {}, graph.lock["packages"], archives)
     with replay_phase("archive-verification"):
         for key, archive in archives.items():

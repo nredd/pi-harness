@@ -271,6 +271,35 @@ def test_strict_replay_needs_the_complete_inventory_before_npm(
     assert not (tmp_path / "scratch").exists()
 
 
+@pytest.mark.parametrize("flag", ["true", "false", 1, 0, None, []])
+def test_non_boolean_in_bundle_is_refused_with_complete_valid_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, flag: object
+) -> None:
+    """Fail closed on a non-boolean flag even when every archive, SRI and identity is valid."""
+    data = fixture(tmp_path, monkeypatch)
+    write_aliased_core(data)
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: pytest.fail("attested"))
+    data.lock["packages"][SIBLING]["inBundle"] = flag
+    reviewed = alias_pin(data, {})
+    sibling = ReviewedNpm(
+        subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+        sha512=sha512(data.archives[SIBLING].read_bytes()).hexdigest(),
+        signer_workflow=reviewed.npm.signer_workflow,
+    )
+    with pytest.raises(RuntimeLockError, match="non-boolean `inBundle`"):
+        verify_aliased(data, reviewed)
+    with pytest.raises(RuntimeLockError, match="non-boolean `inBundle`"):
+        verify_reviewed_sibling(
+            data.package,
+            data.lock_path,
+            SIBLING,
+            archive=data.archives[SIBLING],
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=reviewed.model_copy(update={"siblings": {SIBLING: sibling}}),
+        )
+
+
 @pytest.mark.parametrize("case", ["integrity", "extra-key"])
 def test_handbuilt_inventory_records_are_rebound_before_npm(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str

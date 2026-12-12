@@ -189,6 +189,17 @@ def test_snapshot_pinned_nonroot_archive_is_not_replaced_by_graph_sri(
         verify_snapshot_pinned_assets(stack, graphs, archives)
 
 
+@pytest.mark.parametrize("flag", ["true", 1, None])
+def test_predecessor_graph_rejects_non_boolean_in_bundle(tmp_path: Path, flag: object) -> None:
+    """Refuse a retained graph whose otherwise valid entry carries a non-boolean flag."""
+    predecessor, _ = predecessor_fixture(tmp_path / "old", "1.0.0")
+    graph = json.loads(predecessor.graph)
+    for graphs in graph["runtime"]["platforms"].values():
+        graphs["agent"]["lock"]["packages"]["node_modules/@nredd/pi-preset"]["inBundle"] = flag
+    with pytest.raises(ValueError, match="non-boolean `inBundle`"):
+        capture_predecessor(predecessor.pin, predecessor.snapshot, json.dumps(graph).encode())
+
+
 @pytest.mark.parametrize("failure", ["core-bytes", "agent-bytes", "missing-archive", "missing-core-pin"])
 def test_invalid_predecessor_never_switches(tmp_path: Path, failure: str) -> None:
     """Fail before switch when predecessor artifacts are missing, mixed or altered."""

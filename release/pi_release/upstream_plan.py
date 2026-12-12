@@ -16,8 +16,10 @@ from pi_release.runtime_lock import (
     NODE_KEY,
     NpmGraph,
     RuntimeLockError,
+    archive_keys,
     bind_alias_records,
     install_graph,
+    is_bundled,
     stream_digest,
     validate_archive,
 )
@@ -83,7 +85,7 @@ def verify_reviewed_sibling(
         or npm.subject != subject
         or npm.signer_workflow != pin.npm.signer_workflow
         or entry.get("resolved") != expected_url
-        or entry.get("inBundle") is True
+        or is_bundled(key, entry)
     ):
         raise RuntimeLockError("Invalid reviewed sibling identity")
     integrity = "sha512-" + base64.b64encode(bytes.fromhex(npm.sha512)).decode("ascii")
@@ -207,11 +209,7 @@ def verify_core_inventory(
         raise RuntimeLockError("Coding-agent lock integrity differs from reviewed npm subject")
     root["integrity"] = integrity
     sibling_bundles = sibling_bundles or {}
-    missing = {
-        key
-        for key, entry in entries.items()
-        if key and entry.get("inBundle") is not True and "integrity" not in entry
-    }
+    missing = {key for key in archive_keys(entries) if "integrity" not in entries[key]}
     if set(sibling_bundles) != missing or set(pin.siblings) != missing:
         raise RuntimeLockError("Reviewed sibling identities differ from missing lock integrity")
     for key, sibling_bundle in sibling_bundles.items():
@@ -229,12 +227,12 @@ def verify_core_inventory(
     graph = NpmGraph(manifest=projected, lock=native_lock)
     for key, entry in entries.items():
         name = key.rsplit("node_modules/", 1)[-1]
-        if name.startswith("@earendil-works/") and entry.get("inBundle") is not True:
+        if name.startswith("@earendil-works/") and not is_bundled(key, entry):
             short = name.split("/", 1)[1]
             expected = f"https://registry.npmjs.org/{name}/-/{short}-{entry['version']}.tgz"
             if entry.get("resolved") != expected:
                 raise RuntimeLockError(f"Upstream package has incompatible origin: '{key}'")
-    needed = {key for key, entry in entries.items() if key and entry.get("inBundle") is not True} - {ROOT_KEY}
+    needed = archive_keys(entries) - {ROOT_KEY}
     if set(archives) != needed:
         raise RuntimeLockError("Local archive inventory differs from pinned lock")
     inventory = {}
