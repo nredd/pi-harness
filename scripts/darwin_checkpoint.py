@@ -19,9 +19,11 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
+from http.client import HTTPException
 from pathlib import Path
 
 import ci_paths
@@ -31,6 +33,7 @@ WORKFLOW_FILE = "ci.yml"
 MAX_ANCESTORS = 25
 MAX_BYTES = 4_000_000
 TIMEOUT_SECONDS = 20
+LOOKUP_SECONDS = 90
 JOBS_PER_PAGE = 100
 OWNED_SHARD = "owned shard (macos-14, {shard})"
 FAN_IN = "owned (macos-14)"
@@ -123,6 +126,25 @@ def completed_main_pushes(listing: object, repository: str) -> dict[str, dict[st
     return runs
 
 
+def is_ancestor(repo: Path, ancestor: str, descendant: str) -> bool:
+    """Return whether Git proves one commit is an ancestor of another.
+
+    Parameters:
+        repo (Path): Git working tree with history.
+        ancestor (str): Candidate ancestor.
+        descendant (str): Commit being tested.
+
+    Returns:
+        bool: True only for an exit status of 0; an unknown object or any error is False.
+    """
+    done = subprocess.run(
+        [ci_paths.GIT, "-C", str(repo), "merge-base", "--is-ancestor", ancestor, descendant],
+        check=False,
+        capture_output=True,
+    )
+    return done.returncode == 0
+
+
 def step_succeeded(job: dict[str, object], gate: str) -> bool:
     """Return whether a job ran and passed one `Owned gate <gate>` step.
 
@@ -143,11 +165,34 @@ def step_succeeded(job: dict[str, object], gate: str) -> bool:
     return len(named) == 1 and named[0].get("conclusion") == "success"
 
 
-def full_macos_succeeded(jobs: object) -> bool:
+def bound_to(job: dict[str, object], sha: str, run_id: int, attempt: int) -> bool:
+    """Return whether a job row identifies the exact commit, run and attempt being certified.
+
+    Parameters:
+        job (dict[str, object]): A decoded job.
+        sha (str): Commit of the run.
+        run_id (int): Workflow run ID.
+        attempt (int): Run attempt.
+
+    Returns:
+        bool: Whether the job is a completed job of that run attempt for that commit.
+    """
+    return (
+        job.get("head_sha") == sha
+        and job.get("run_id") == run_id
+        and job.get("run_attempt") == attempt
+        and job.get("status") == "completed"
+    )
+
+
+def full_macos_succeeded(jobs: object, sha: str, run_id: int, attempt: int) -> bool:
     """Return whether a run's jobs prove every planned full macOS gate passed.
 
     Parameters:
         jobs (object): Decoded job listing for one run attempt.
+        sha (str): Commit of the run the jobs must belong to.
+        run_id (int): Workflow run ID the jobs must belong to.
+        attempt (int): Run attempt the jobs must belong to.
 
     Returns:
         bool: True only when every macOS owned shard job succeeded and passed each gate `OWNED_SHARDS` lists
@@ -164,20 +209,37 @@ def full_macos_succeeded(jobs: object) -> bool:
         found = by_name.get(OWNED_SHARD.format(shard=shard.name), [])
         if len(found) != 1 or found[0].get("conclusion") != "success":
             return False
+        if not bound_to(found[0], sha, run_id, attempt):
+            return False
         if not all(step_succeeded(found[0], gate) for gate in shard.gates):
             return False
     fan_in = by_name.get(FAN_IN, [])
-    return len(fan_in) == 1 and fan_in[0].get("conclusion") == "success"
+    return (
+        len(fan_in) == 1
+        and fan_in[0].get("conclusion") == "success"
+        and bound_to(fan_in[0], sha, run_id, attempt)
+    )
 
 
-def find_checkpoint(repo: Path, before: str, repository: str, fetch: Fetch = fetch_json) -> str | None:
+def find_checkpoint(
+    repo: Path,
+    before: str,
+    head: str,
+    repository: str,
+    *,
+    fetch: Fetch = fetch_json,
+    clock: Callable[[], float] = time.monotonic,
+) -> str | None:
     """Return the newest first-parent ancestor with a validated full macOS run, or None.
 
     Parameters:
         repo (Path): Git working tree with history.
         before (str): The previous tip of `main` (`github.event.before`).
+        head (str): The commit under test; the checkpoint must be its ancestor, which a non-fast-forward
+            update does not guarantee.
         repository (str): `owner/name` of this repository.
         fetch (Fetch): Anonymous JSON reader, replaceable in tests.
+        clock (Callable[[], float]): Monotonic clock bounding the whole lookup.
 
     Returns:
         str | None: The checkpoint commit, or None when any evidence is missing or untrusted so the caller
@@ -188,23 +250,25 @@ def find_checkpoint(repo: Path, before: str, repository: str, fetch: Fetch = fet
     shas = first_parents(repo, before)
     if not shas:
         return None
+    deadline = clock() + LOOKUP_SECONDS
     query = urllib.parse.urlencode(
         {"branch": "main", "event": "push", "status": "completed", "per_page": 100}
     )
     try:
-        runs = completed_main_pushes(
-            fetch(f"{API}/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs?{query}"), repository
-        )
+        listing = fetch(f"{API}/repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs?{query}")
+        runs = completed_main_pushes(listing, repository)
         for sha in shas:
             run = runs.get(sha)
             if run is None:
                 continue
+            if clock() > deadline:
+                return None
             jobs = fetch(
                 f"{API}/repos/{repository}/actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
                 f"?per_page={JOBS_PER_PAGE}"
             )
-            if full_macos_succeeded(jobs):
-                return sha
-    except (OSError, ValueError):
+            if full_macos_succeeded(jobs, sha, int(str(run["id"])), int(str(run["run_attempt"]))):
+                return sha if is_ancestor(repo, sha, head) else None
+    except (OSError, ValueError, HTTPException):
         return None
     return None

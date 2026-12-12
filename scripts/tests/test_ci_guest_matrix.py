@@ -2085,3 +2085,49 @@ def test_workflows_do_not_use_wsl2() -> None:
     for path in WORKFLOW.parent.glob("*.yml"):
         workflow = yaml.safe_load(path.read_text())
         assert "wsl2" not in yaml.safe_dump(workflow["jobs"]).lower(), path.name
+
+
+def test_partial_macos_shards_use_their_own_group_and_never_cancel() -> None:
+    """A partial run can neither cancel nor displace a running or pending full run, in any arrival order."""
+    job = jobs()["owned-shards-macos"]
+    plan = {"owned (macos-14)": {"run": True, "partial": True, "shards": []}}
+    full = {"owned (macos-14)": {"run": True, "partial": False, "shards": []}}
+    context = {
+        "github.workflow": "CI",
+        "matrix.os": "macos-14",
+        "matrix.shard": "ts",
+        "github.ref": "refs/heads/main",
+        "github.event_name": "push",
+        "needs.classify.result": "success",
+    }
+    groups = {}
+    for name, cell in (("partial", plan), ("full", full)):
+        ctx = context | {"needs.classify.outputs.plan": json.dumps(cell)}
+        groups[name] = (
+            render(job["concurrency"]["group"], ctx),
+            evaluate(job["concurrency"]["cancel-in-progress"], ctx),
+        )
+    assert groups["partial"][0] != groups["full"][0]
+    assert "partial" in groups["partial"][0]
+    assert groups["partial"][1] is False
+    assert groups["full"][1] is True
+
+
+def test_receipt_download_matches_only_the_current_attempt() -> None:
+    """The fan-in must not download earlier attempts' receipts, which the verifier correctly rejects."""
+    step = next(
+        step
+        for step in jobs()["owned-macos"]["steps"]
+        if step.get("name") == "Download Darwin subset receipts"
+    )
+    pattern = step["with"]["pattern"]
+    upload = next(
+        step
+        for step in jobs()["owned-shards-macos"]["steps"]
+        if step.get("name") == "Preserve Darwin subset receipts"
+    )["with"]["name"]
+    for attempt, current in (("2", True), ("1", False), ("12", False)):
+        context = {"matrix.os": "macos-14", "github.run_attempt": "2"}
+        glob = render(pattern, context)
+        name = render(upload, context | {"matrix.shard": "ts", "github.run_attempt": attempt})
+        assert fnmatch.fnmatchcase(name, glob) is current

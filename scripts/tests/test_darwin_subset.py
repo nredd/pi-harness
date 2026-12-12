@@ -54,7 +54,8 @@ def names(case: ds.Case, engine: str) -> list[str]:
     label = "node v26.12.0" if engine == "node" else "bun 1.4.4"
     suite = case.suite.replace("\\(", "(").replace("\\)", ")")
     suite = suite.replace("(?:node|bun) v?[0-9.]+", label)
-    return [f"{suite} {case.name}" if suite else case.name]
+    title = f"{case.name} {label}" if case.labelled else case.name
+    return [f"{suite} {title}" if suite else title]
 
 
 def vitest_report(workspace: str, engine: str, status: str = "passed") -> dict[str, Any]:
@@ -93,7 +94,7 @@ def receipt_for(shard: str, workspace: str, engine: str, **overrides: Any) -> di
         dict[str, Any]: A decoded receipt.
     """
     cases = [case for case in ds.CASES if case.workspace == workspace]
-    receipt = {
+    receipt: dict[str, Any] = {
         "schema": ds.SCHEMA,
         "kind": ds.RECEIPT_KIND,
         "partial": True,
@@ -109,7 +110,16 @@ def receipt_for(shard: str, workspace: str, engine: str, **overrides: Any) -> di
         "exit": 0,
         "cases": ds.evaluate(vitest_report(workspace, engine), cases),
     }
-    return receipt | overrides
+    receipt |= overrides
+    if "engine_version" in overrides:
+        # The probe test names the runtime it really ran on, so a different recorded version needs its label.
+        old = "node v26.12.0" if engine == "node" else "bun 1.4.4"
+        version = str(overrides["engine_version"])
+        new = f"node v{version.removeprefix('v')}" if engine == "node" else f"bun {version}"
+        for entry in receipt["cases"]:
+            for matched in entry["matched"]:
+                matched["name"] = matched["name"].replace(old, new)
+    return receipt
 
 
 def write_all(directory: Path, attempt: str = "1", skip: tuple[str, str, str] | None = None) -> None:
@@ -147,6 +157,7 @@ def verified(directory: Path, attempt: str = "1", cell: object = CELL) -> list[s
 def test_every_reviewed_case_has_a_concrete_name_and_the_subset_covers_each_native_behavior() -> None:
     """Keep the manifest, its fixtures and the five behaviors the issue names in step."""
     assert {case.behavior for case in ds.CASES} == {
+        "engine-identity",
         "sampling",
         "child-discovery",
         "wake",
@@ -192,7 +203,7 @@ def test_evaluate_requires_exactly_the_expected_passing_assertions() -> None:
     report = vitest_report("packages/subagents", "node")
     removed = copy.deepcopy(report)
     removed["testResults"].pop(0)
-    assert [entry["ok"] for entry in ds.evaluate(removed, cases)] == [False, True, True, True]
+    assert [entry["ok"] for entry in ds.evaluate(removed, cases)] == [False, *[True] * (len(cases) - 1)]
     doubled = copy.deepcopy(report)
     doubled["testResults"][0]["assertionResults"] *= 2
     assert next(iter(ds.evaluate(doubled, cases)))["ok"] is False
@@ -722,11 +733,12 @@ def test_repeated_titles_cannot_stand_in_for_distinct_reviewed_assertions(tmp_pa
     assert [entry["ok"] for entry in found] == [False, False, False]
     write_all(tmp_path, skip=("ts", "packages/dev-tools", "node"))
     receipt = receipt_for("ts", "packages/dev-tools", "node")
-    for entry in receipt["cases"]:
+    rows = [entry for entry in receipt["cases"] if entry["behavior"] == "child-discovery"]
+    for entry in rows:
         entry["matched"] = [{"name": first, "status": "passed"}]
     (tmp_path / "dup.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     assert sum("did not pass exactly once" in p for p in verified(tmp_path)) == 2
-    for entry in receipt["cases"]:
+    for entry in rows:
         entry["matched"] = entry["matched"] * 3
     (tmp_path / "dup.receipt.json").write_text(json.dumps(receipt), encoding="utf-8")
     assert sum("did not pass exactly once" in p for p in verified(tmp_path)) == 3
@@ -780,7 +792,32 @@ def test_simulated_cases_are_labelled_in_receipts_and_the_summary() -> None:
     """The LaunchAgent cases inject the platform and a command runner, so say so everywhere."""
     simulated = [case for case in ds.CASES if case.simulated]
     assert {case.behavior for case in simulated} == {"simulated-launchagent-scheduling"}
-    assert all(entry["simulated"] for entry in receipt_for("ts", "packages/session-kit", "node")["cases"])
+    rows = receipt_for("ts", "packages/session-kit", "node")["cases"]
+    assert [entry["simulated"] for entry in rows if entry["behavior"].startswith("simulated")] == [True, True]
+    assert not any(entry["simulated"] for entry in rows if not entry["behavior"].startswith("simulated"))
     text = ds.summary(CELL, [], SHA, verified=True)
     assert "SIMULATED, not native: simulated-launchagent-scheduling" in text
-    assert "native: child-discovery, path-alias, sampling, wake;" in text
+    assert "native: child-discovery, engine-identity, path-alias, sampling, wake;" in text
+
+
+def test_every_workspace_receipt_ties_its_engine_and_version_to_a_probe_the_process_reported(
+    tmp_path: Path,
+) -> None:
+    """A Node receipt relabelled Bun, or with a different version, fails for any workspace.
+
+    Parameters:
+        tmp_path (Path): Receipt directory.
+    """
+    write_all(tmp_path, skip=("ts", "packages/dev-tools", "bun"))
+    relabelled = receipt_for("ts", "packages/dev-tools", "node") | {
+        "engine": "bun",
+        "engine_version": "1.4.4",
+    }
+    (tmp_path / "relabelled.receipt.json").write_text(json.dumps(relabelled), encoding="utf-8")
+    assert any("darwin subset engine" in problem for problem in verified(tmp_path))
+    (tmp_path / "relabelled.receipt.json").unlink()
+    skewed = receipt_for("ts", "packages/dev-tools", "bun") | {"engine_version": "1.9.9"}
+    (tmp_path / "skewed.receipt.json").write_text(json.dumps(skewed), encoding="utf-8")
+    assert any("darwin subset engine" in problem for problem in verified(tmp_path))
+    probes = [case for case in ds.CASES if case.behavior == "engine-identity"]
+    assert {case.workspace for case in probes} == set(ds.SUBSET_WORKSPACES)

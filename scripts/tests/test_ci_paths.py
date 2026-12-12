@@ -1920,3 +1920,61 @@ def test_partial_darwin_only_trusts_typescript_text_and_fails_closed_on_binary(r
     git(repo, "add", ".")
     commit(repo, "binary")
     assert not ci_paths.classify(repo, base, "HEAD").partial_darwin_ok
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        'import { statSync } from /* c */ "node:fs";\nexport const a = statSync;\n',
+        'import {\n  statSync\n} from // c\n  "node:fs";\nexport const a = statSync;\n',
+        'import /* c */ "node:fs";\n',
+        'export * from /* c */ "node:path";\n',
+        'export { x } from\n"left-pad";\n',
+        'import("vitest").then(() => 1);\n',
+        'const m = require("vitest");\nexport const a = m;\n',
+        'import x = require("vitest");\nexport const a = x;\n',
+        'import type { T } from "left-pad";\nexport type A = T;\n',
+        'const m = await import /* c */ ("vitest");\nexport const a = m;\n',
+    ],
+)
+def test_partial_darwin_sees_imports_through_comments_and_refuses_every_dynamic_form(
+    repo: Path, text: str
+) -> None:
+    """A comment between a keyword and its module never hides an edge; literal dynamic loading is banned.
+
+    Parameters:
+        repo (Path): Disposable repository.
+        text (str): Source with an unclassified or dynamic import.
+    """
+    assert not classify_change(repo, {"packages/todo/src/trivia.ts": text}).partial_darwin_ok
+
+
+def test_partial_darwin_accepts_a_reviewed_import_written_with_comments_and_newlines(repo: Path) -> None:
+    """Reviewed packages stay admitted however the import is laid out.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    text = 'import {\n  describe,\n} from /* reviewed */ "vitest"; // ok\nexport const a = describe;\n'
+    assert classify_change(repo, {"packages/todo/src/laid-out.ts": text}).partial_darwin_ok
+    big = "// " + "x" * ci_paths.PARTIAL_MAX_BYTES + "\nexport const b = 1;\n"
+    assert not classify_change(repo, {"packages/todo/src/big.ts": big}).partial_darwin_ok
+
+
+def test_partial_darwin_refuses_documentation_that_became_a_symlink(repo: Path) -> None:
+    """A regular document is safe; the same path as a symlink, before or after, plans the full run.
+
+    Parameters:
+        repo (Path): Disposable repository.
+    """
+    assert classify_change(repo, {"docs/guide.md": "words\n"}).partial_darwin_ok
+    base = git(repo, "rev-parse", "HEAD")
+    (repo / "docs/guide.md").unlink()
+    (repo / "docs/guide.md").symlink_to("../tracked.txt")
+    git(repo, "add", ".")
+    commit(repo, "doc becomes symlink")
+    assert not ci_paths.classify(repo, base, "HEAD").partial_darwin_ok
+    head = git(repo, "rev-parse", "HEAD")
+    assert not ci_paths.is_regular_documentation(repo, base, head, "docs/guide.md")
+    assert ci_paths.is_regular_documentation(repo, head, head, "docs/never-existed.md")
+    assert not ci_paths.is_regular_documentation(repo, head, head, "packages/todo/src/a.ts")

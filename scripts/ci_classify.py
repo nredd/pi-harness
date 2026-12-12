@@ -41,7 +41,7 @@ def classify() -> int:
         # (and every PR and dispatch) keeps the full plan.
         if event == "push" and env.get("GITHUB_REF") == "refs/heads/main":
             repository = env.get("GITHUB_REPOSITORY", "")
-            checkpoint = darwin_checkpoint.find_checkpoint(ci_paths.REPO_ROOT, base, repository)
+            checkpoint = darwin_checkpoint.find_checkpoint(ci_paths.REPO_ROOT, base, head, repository)
             if checkpoint:
                 args += ["--darwin-partial", "--darwin-base", checkpoint]
                 sys.stdout.write(f"::notice title=macOS checkpoint::Full macOS validated at {checkpoint}\n")
