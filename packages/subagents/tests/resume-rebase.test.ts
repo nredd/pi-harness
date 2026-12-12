@@ -1,9 +1,9 @@
-/** Rebase boundary: resumes share the spawn's bounded, tool-free report observer. */
+/** Resumes share the spawn's turn-cap and model activity observer. */
 import type { AgentSession, AgentSessionEvent } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getGraceTurns, resumeAgent, setGraceTurns } from "../src/agent-runner.ts";
 
-/** A controllable session boundary; the observer and report implementation are real. */
+/** A controllable session boundary; the observer and result settlement are real. */
 function controlledSession() {
 	const listeners = new Set<(event: AgentSessionEvent) => void>();
 	let tools = ["read"];
@@ -17,7 +17,6 @@ function controlledSession() {
 		prompt: vi.fn(async (_prompt: string) => {}),
 		steer: vi.fn(async (_message: string) => {}),
 		abort: vi.fn(async () => {}),
-		waitForIdle: vi.fn(async () => {}),
 		getActiveToolNames: () => tools,
 		setActiveToolsByName: (names: string[]) => {
 			tools = [...names];
@@ -36,7 +35,7 @@ function controlledSession() {
 	};
 }
 
-describe("resumed final report after the ca93a52 rebase", () => {
+describe("resumed turn-cap settlement", () => {
 	let previousGrace: number;
 	beforeEach(() => {
 		previousGrace = getGraceTurns();
@@ -44,7 +43,7 @@ describe("resumed final report after the ca93a52 rebase", () => {
 	});
 	afterEach(() => setGraceTurns(previousGrace));
 
-	it("pins tools empty despite deferred promotion, restores scope and emits physical usage/activity", async () => {
+	it("does not prompt again or change tool scope, and reports physical usage and activity", async () => {
 		const run = controlledSession();
 		const priorHook = vi.fn();
 		run.fake.agent.beforeToolCall = priorHook;
@@ -53,23 +52,13 @@ describe("resumed final report after the ca93a52 rebase", () => {
 		const onTextDelta = vi.fn();
 		const onAssistantUsage = vi.fn();
 		const usage = { input: 2, output: 3, cacheWrite: 0, cacheRead: 4, cost: { total: 0.01 } };
-		run.fake.prompt.mockImplementation(async (prompt) => {
-			if (prompt === "continue") {
-				run.message("teaser", "toolUse");
-				run.emit({ type: "turn_end" });
-				run.emit({ type: "turn_end" });
-				return;
-			}
-			run.fake.setActiveToolsByName(["read", "search_tools"]);
-			expect(run.fake.getActiveToolNames()).toEqual([]);
-			expect(
-				await run.fake.agent.beforeToolCall?.({ toolCall: { name: "read" } } as never, undefined as never),
-			).toMatchObject({ block: true, terminate: true });
+		run.fake.prompt.mockImplementation(async () => {
+			run.emit({ type: "turn_end" });
 			run.emit({ type: "message_start", message: { role: "assistant" } });
 			run.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "report" } });
 			run.emit({ type: "message_end", message: { role: "assistant", provider: "physical", model: "model-b", usage } });
-			run.message("report");
-			run.emit({ type: "turn_end", toolResults: [] });
+			run.message("report", "toolUse");
+			run.emit({ type: "turn_end" });
 		});
 
 		const result = await resumeAgent(run.session, "continue", {
@@ -81,8 +70,10 @@ describe("resumed final report after the ca93a52 rebase", () => {
 			onAssistantUsage,
 		});
 
-		expect(result).toMatchObject({ text: "report", steered: true, aborted: false });
-		expect(onTurnEnd.mock.calls.map(([count]) => count)).toEqual([1, 2, 3]);
+		expect(result).toMatchObject({ text: "report", steered: true, aborted: true });
+		expect(result.failure).toContain("without a complete report");
+		expect(run.fake.prompt).toHaveBeenCalledExactlyOnceWith("continue");
+		expect(onTurnEnd.mock.calls.map(([count]) => count)).toEqual([1, 2]);
 		expect(onModelCall.mock.calls.map(([event]) => event.type)).toEqual(["start", "delta", "end"]);
 		expect(onTextDelta).toHaveBeenCalledWith("report", "report");
 		expect(onAssistantUsage).toHaveBeenCalledExactlyOnceWith(
@@ -92,29 +83,6 @@ describe("resumed final report after the ca93a52 rebase", () => {
 		expect(run.fake.abort).toHaveBeenCalledTimes(1);
 		expect(run.fake.agent.beforeToolCall).toBe(priorHook);
 		expect(run.fake.getActiveToolNames()).toEqual(["read"]);
-		expect(run.listeners.size).toBe(0);
-	});
-
-	it.each(["tool", "second turn"])("hard-bounds a resumed report that attempts a %s", async (attempt) => {
-		const run = controlledSession();
-		run.fake.prompt.mockImplementation(async (prompt) => {
-			if (prompt === "continue") {
-				run.message("teaser", "toolUse");
-				run.emit({ type: "turn_end" });
-				run.emit({ type: "turn_end" });
-				return;
-			}
-			if (attempt === "tool") run.emit({ type: "turn_end", toolResults: [{}] });
-			else {
-				run.emit({ type: "turn_end", toolResults: [] });
-				expect(run.fake.abort).toHaveBeenCalledTimes(1);
-				run.emit({ type: "turn_end", toolResults: [] });
-			}
-		});
-		const result = await resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1 });
-		expect(result.aborted).toBe(true);
-		expect(run.fake.abort).toHaveBeenCalledTimes(2);
-		expect(run.fake.prompt).toHaveBeenCalledTimes(2);
 		expect(run.listeners.size).toBe(0);
 	});
 
@@ -131,29 +99,23 @@ describe("resumed final report after the ca93a52 rebase", () => {
 			steered: true,
 			aborted: true,
 		});
-		expect(run.fake.prompt).toHaveBeenCalledTimes(2);
+		expect(run.fake.prompt).toHaveBeenCalledExactlyOnceWith("continue");
 	});
 
-	it("forwards abort during the report and restores hooks even when that prompt rejects", async () => {
+	it("forwards caller abort during resume and cleans up when the prompt rejects", async () => {
 		const run = controlledSession();
 		const controller = new AbortController();
 		const remove = vi.spyOn(controller.signal, "removeEventListener");
 		const priorHook = vi.fn();
 		run.fake.agent.beforeToolCall = priorHook;
-		run.fake.prompt.mockImplementation(async (prompt) => {
-			if (prompt === "continue") {
-				run.message("teaser", "toolUse");
-				run.emit({ type: "turn_end" });
-				run.emit({ type: "turn_end" });
-				return;
-			}
+		run.fake.prompt.mockImplementation(async () => {
 			controller.abort();
-			throw new Error("cancelled report");
+			throw new Error("cancelled resume");
 		});
-		expect(
-			await resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1, signal: controller.signal }),
-		).toMatchObject({ text: "teaser", aborted: true });
-		expect(run.fake.abort).toHaveBeenCalledTimes(2);
+		await expect(
+			resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1, signal: controller.signal }),
+		).rejects.toThrow("cancelled resume");
+		expect(run.fake.abort).toHaveBeenCalledTimes(1);
 		expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
 		expect(run.listeners.size).toBe(0);
 		expect(run.fake.agent.beforeToolCall).toBe(priorHook);
@@ -161,16 +123,14 @@ describe("resumed final report after the ca93a52 rebase", () => {
 		expect(run.fake.getActiveToolNames()).toEqual(["bash"]);
 	});
 
-	it("does not launch the report if stopped while the aborted batch drains", async () => {
+	it("does not prompt again after a caller stop during resume", async () => {
 		const run = controlledSession();
 		const controller = new AbortController();
-		run.fake.waitForIdle.mockImplementation(async () => {
-			controller.abort();
-		});
 		run.fake.prompt.mockImplementation(async () => {
 			run.message("teaser", "toolUse");
 			run.emit({ type: "turn_end" });
 			run.emit({ type: "turn_end" });
+			controller.abort();
 		});
 		expect(
 			await resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1, signal: controller.signal }),

@@ -181,7 +181,7 @@ describe("drainBackgroundWakes", () => {
 	it("prompts every wake in turn and returns once nothing is outstanding", async () => {
 		const { session, prompts } = fakeSession();
 		const wake = queuedWake("first", "second");
-		await drainBackgroundWakes(session, wake, { steered: false, aborted: false }, 0, undefined);
+		await drainBackgroundWakes(session, wake, { steered: false, hardAborted: false }, 0, undefined);
 		expect(prompts).toEqual(["first", "second"]);
 		expect(wake.next).toHaveBeenCalledTimes(3);
 	});
@@ -190,7 +190,7 @@ describe("drainBackgroundWakes", () => {
 		const { session, prompts } = fakeSession();
 		session.messages.push(fauxAssistantMessage([], { stopReason: "error" }));
 		const wake = queuedWake("never");
-		await drainBackgroundWakes(session, wake, { steered: false, aborted: false }, 0, undefined);
+		await drainBackgroundWakes(session, wake, { steered: false, hardAborted: false }, 0, undefined);
 		expect(prompts).toEqual([]);
 		expect(wake.next).not.toHaveBeenCalled();
 	});
@@ -204,21 +204,21 @@ describe("drainBackgroundWakes", () => {
 				return "stale wake";
 			}),
 		};
-		await drainBackgroundWakes(session, wake, { steered: false, aborted: false }, 0, controller.signal);
+		await drainBackgroundWakes(session, wake, { steered: false, hardAborted: false }, 0, controller.signal);
 		expect(wake.next).toHaveBeenCalledOnce();
 		expect(prompts).toEqual([]);
 	});
 
 	it("does nothing without a wake", async () => {
 		const { session, prompts } = fakeSession();
-		await drainBackgroundWakes(session, undefined, { steered: false, aborted: false }, 0, undefined);
+		await drainBackgroundWakes(session, undefined, { steered: false, hardAborted: false }, 0, undefined);
 		expect(prompts).toEqual([]);
 	});
 
 	it.each([
-		["the turn cap steered the run", { steered: true, aborted: false }, undefined],
-		["the run was hard-aborted", { steered: false, aborted: true }, undefined],
-		["the parent was stopped", { steered: false, aborted: false }, AbortSignal.abort()],
+		["the turn cap steered the run", { steered: true, hardAborted: false }, undefined],
+		["the run was hard-aborted", { steered: false, hardAborted: true }, undefined],
+		["the parent was stopped", { steered: false, hardAborted: false }, AbortSignal.abort()],
 	])("stops waking once %s, leaving outstanding children to the settle", async (_label, run, signal) => {
 		const { session, prompts } = fakeSession();
 		const wake = queuedWake("never");

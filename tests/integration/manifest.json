@@ -18,7 +18,7 @@
 	"../inprocess/fleet-plan.test.ts": "Real running child fleet survives raw Plan start/exit on VirtualTerminal with one injected subagents clock",
 	"../inprocess/workflow-trigger.test.ts": "Workflow mentions do not arm keyword-disabled orchestration",
 	"../inprocess/nesting.test.ts": "Real child pipeline denies nested workflow/background Agent calls",
-	"../inprocess/turn-cap.test.ts": "Turn-capped child produces bounded tool-free final report",
+	"../inprocess/turn-cap.test.ts": "Turn-capped child settles as incomplete without an extra report request",
 	"../inprocess/todo-widget-session.test.ts": "Single-fork B:rpiv-todo heading clicks and wheel reach all 28 batch-created todos with exact completion counts",
 	"../inprocess/todo-history-session.test.ts": "Single-fork B:rpiv-todo historical renderer arguments and viewport survive real resource-loader reload and resize",
 	"../inprocess/todo-host-disclosure.test.ts": "Single-fork B:rpiv-todo settled four-create batch stays flat under raw click and Ctrl+O"

@@ -80,12 +80,15 @@ export async function agentStack(
 		factories?: ExtensionFactory[];
 		packages?: string[];
 		subagents?: Record<string, unknown>;
+		/** Extra agent-dir settings, e.g. compaction thresholds for children. */
+		settings?: Record<string, unknown>;
 		fauxProvider?: Parameters<typeof startStack>[0]["fauxProvider"];
 	} = {},
 ): Promise<Harness> {
 	const agentDir = join(root, "agent");
 	jsonFile(join(agentDir, "settings.json"), {
 		packages: [join(ROOT, "packages/preset"), join(ROOT, "packages/dev-tools"), ...(options.packages ?? [])],
+		...options.settings,
 	});
 	jsonFile(join(agentDir, "subagents.json"), {
 		rememberAgents: false,
@@ -106,6 +109,7 @@ export async function ask(
 	type: string,
 	steps: Step[],
 	extra: Record<string, unknown> = {},
+	outcome: "completed" | "incomplete" = "completed",
 ): Promise<string> {
 	const before = h.eventsOfType("tool_execution_end").length;
 	h.setResponses([
@@ -130,6 +134,10 @@ export async function ask(
 	const text = getMessageText(end.result);
 	expect(end.isError, text).toBe(false);
 	expect(h.getPendingResponseCount(), text).toBe(0);
+	if (outcome === "incomplete") {
+		expect(text).toMatch(/aborted at the turn limit.*the task is unfinished/u);
+		return text;
+	}
 	// Skip any model-disclosure lead-in plus the "Agent completed in ..." status line.
 	const status = /(?:^|\n\n)Agent completed[^\n]*\n\n/.exec(text);
 	assert.ok(status, text);

@@ -512,16 +512,6 @@ export function setGraceTurns(n: number): void {
 	graceTurns = Math.max(1, n);
 }
 
-/**
- * Sent as a tool-less turn when a turn cap or its grace wrap-up fired, so the
- * result is a report rather than whatever the agent last narrated before it
- * was cut off ("Now let me check the tests...").
- */
-const FINAL_REPORT_PROMPT =
-	"You are out of turns and have no tools left. Do NOT call any tool or say what you would do next. " +
-	"Write your complete final report now: everything you found, concrete file paths and line numbers, " +
-	"what you changed or concluded, and anything unfinished or unverified.";
-
 /** Info about a tool event in the subagent. */
 export interface ToolActivity {
 	type: "start" | "end";
@@ -674,9 +664,9 @@ export interface RunOptions {
 export interface RunResult {
 	responseText: string;
 	session: AgentSession;
-	/** True if the agent was hard-aborted (max_turns + grace exceeded). */
+	/** True if the run was hard-aborted or ended incomplete after steering. */
 	aborted: boolean;
-	/** True if the agent was steered to wrap up (hit soft turn limit) but finished in time. */
+	/** True if the agent was steered to wrap up at the soft turn limit. */
 	steered: boolean;
 	/**
 	 * A failure message for the run's FINAL assistant turn, when that turn failed:
@@ -778,60 +768,23 @@ export function forwardModelCall(event: AgentSessionEvent, emit: (event: ModelCa
 	}
 }
 
-/**
- * Whether THIS invocation's last assistant message is a finished answer: text,
- * no tool call pending, and a stop that was not an abort, a tool-use handoff or
- * a token-limit cut. Anything else is a teaser or a cut-off report.
- */
-function endedWithReport(session: AgentSession, startIndex: number): boolean {
+/** One assistant message from a session transcript. */
+type AssistantTurn = Extract<AgentSession["messages"][number], { role: "assistant" }>;
+
+/** The newest assistant message at or after `startIndex`. Positional: unreliable once compaction rewrites history. */
+function lastAssistantSince(session: AgentSession, startIndex: number): AssistantTurn | undefined {
 	for (let i = session.messages.length - 1; i >= startIndex; i--) {
 		const msg = session.messages[i]!;
-		if (msg.role !== "assistant") continue;
-		const hasToolCall = msg.content.some((c) => c.type === "toolCall");
-		const cutOff = msg.stopReason === "aborted" || msg.stopReason === "toolUse" || msg.stopReason === "length";
-		return !hasToolCall && !cutOff && extractText(msg.content).trim() !== "";
+		if (msg.role === "assistant") return msg;
 	}
-	return false;
+	return undefined;
 }
 
-/** The reason a tool call gets during the forced report turn. */
-const FINAL_REPORT_TOOL_BLOCKED = "No tools are available for the final report. Write the report as text now.";
-
-/**
- * Prompt the session once more with its tools switched off and ask for the full
- * report. Returns whether that produced assistant text. Never throws: the run
- * keeps whatever it had if the extra turn fails.
- *
- * Clearing the active set alone is not enough: `prompt()` fires
- * `before_agent_start`, and an extension may re-activate its tools there
- * (pi-deferred-context-engine re-pins its always-active spine), after which the
- * turn's tools are snapshotted. So for this turn the loadout is pinned empty by
- * shadowing `setActiveToolsByName` (the path `pi.setActiveTools` takes), and any
- * call that still gets through (a tool activated by a registry refresh) is
- * blocked with `terminate`, which ends the loop after that batch. The caller's
- * turn hook is the hard stop behind both.
- */
-async function forceFinalReport(session: AgentSession, startIndex: number, signal?: AbortSignal): Promise<boolean> {
-	const previousTools = session.getActiveToolNames();
-	const setActiveTools = session.setActiveToolsByName;
-	const priorBeforeToolCall = session.agent.beforeToolCall;
-	try {
-		await session.waitForIdle?.();
-		// A stop can arrive while an aborted tool batch drains. Never start a new
-		// prompt after that stop just because the report was already scheduled.
-		if (signal?.aborted) return false;
-		setActiveTools.call(session, []);
-		session.setActiveToolsByName = () => setActiveTools.call(session, []);
-		session.agent.beforeToolCall = async () => ({ block: true, terminate: true, reason: FINAL_REPORT_TOOL_BLOCKED });
-		await session.prompt(FINAL_REPORT_PROMPT);
-	} catch {
-		return false;
-	} finally {
-		session.setActiveToolsByName = setActiveTools;
-		session.agent.beforeToolCall = priorBeforeToolCall;
-		session.setActiveToolsByName(previousTools);
-	}
-	return endedWithReport(session, startIndex);
+/** Whether this assistant turn is a finished answer. */
+function turnIsReport(msg: AssistantTurn): boolean {
+	const hasToolCall = msg.content.some((c) => c.type === "toolCall");
+	const cutOff = msg.stopReason === "aborted" || msg.stopReason === "toolUse" || msg.stopReason === "length";
+	return !hasToolCall && !cutOff && extractText(msg.content).trim() !== "";
 }
 
 /**
@@ -849,23 +802,47 @@ async function forceFinalReport(session: AgentSession, startIndex: number, signa
  * assistant message of its own never inherits a PRIOR turn's stop reason.
  */
 function finalTurnError(session: AgentSession, startIndex: number): string | undefined {
-	for (let i = session.messages.length - 1; i >= startIndex; i--) {
-		const msg = session.messages[i]!;
-		if (msg.role !== "assistant") continue;
-		if (msg.stopReason === "error") {
-			return (msg as { errorMessage?: string }).errorMessage?.trim() || "provider error with no output";
-		}
-		if (msg.stopReason === "length" && !extractText(msg.content).trim()) {
-			return "run hit the output token limit before producing any text";
-		}
-		return undefined;
+	const last = lastAssistantSince(session, startIndex);
+	return last === undefined ? undefined : turnError(last);
+}
+
+/** The failure carried by one assistant turn, if any. */
+function turnError(msg: AssistantTurn): string | undefined {
+	if (msg.stopReason === "error") {
+		return (msg as { errorMessage?: string }).errorMessage?.trim() || "provider error with no output";
+	}
+	if (msg.stopReason === "length" && !extractText(msg.content).trim()) {
+		return "run hit the output token limit before producing any text";
 	}
 	return undefined;
 }
 
+/** Live turn-cap state shared by the observer, wake gating and settlement. */
+interface TurnCapState {
+	steered: boolean;
+	hardAborted: boolean;
+	/** Provider error on the turn that reached the hard limit; core may drop that message before a retry. */
+	limitError?: string;
+	/** Newest assistant turn this invocation observed; unlike transcript positions it survives compaction. */
+	finalTurn?: AssistantTurn;
+}
+
 /**
- * Whether a follow-up prompt (the structured-output retry, the forced final
- * report) may still be sent. Not once the run was stopped, and not while the
+ * Settle after the last prompt. A failed final turn wins over an incomplete soft-cap result, not a
+ * hard abort. A captured structured payload is itself the complete report, so it is never incomplete.
+ */
+function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState, delivered = false) {
+	const last = run.finalTurn ?? lastAssistantSince(session, startIndex);
+	const failed = run.limitError ?? (last === undefined ? undefined : turnError(last));
+	const incomplete = !delivered && run.steered && !(last !== undefined && turnIsReport(last));
+	return {
+		aborted: (run.hardAborted && !delivered && run.limitError === undefined) || (failed === undefined && incomplete),
+		failure: failed ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
+	};
+}
+
+/**
+ * Whether a follow-up prompt may still be sent. Not once the run was stopped, and not while the
  * final step is still a stale ctx: the runtime is dead, so the prompt would
  * fail the same way and mask the real outcome behind a doomed turn.
  */
@@ -882,19 +859,19 @@ function mayFollowUp(session: AgentSession, startIndex: number, signal: AbortSig
 export async function drainBackgroundWakes(
 	session: AgentSession,
 	wake: BackgroundWake | undefined,
-	run: { steered: boolean; aborted: boolean },
+	run: TurnCapState,
 	startIndex: number,
 	signal: AbortSignal | undefined,
 ): Promise<void> {
 	if (wake === undefined) return;
 	while (
 		!run.steered &&
-		!run.aborted &&
+		!run.hardAborted &&
 		mayFollowUp(session, startIndex, signal) &&
 		finalTurnError(session, startIndex) === undefined
 	) {
 		const prompt = await wake.next(signal);
-		if (prompt === undefined || run.aborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
+		if (prompt === undefined || run.hardAborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
 		await session.prompt(prompt);
 	}
 }
@@ -959,38 +936,52 @@ type RunObserverOptions = Pick<
 /**
  * Observe one prompt of a session — a spawn's or a resume's — and enforce its
  * turn limit: steer once at `maxTurns`, hard-abort after the grace turns.
- * `steered` / `aborted` are live fields, read while the prompt is still in
- * flight (the structured-output retry) and after it settles (the result).
+ * `steered` / `hardAborted` are live fields for prompt admission and final settlement.
  * Shared by `runAgent` and `resumeAgent` so a resumed run is bounded exactly
  * like the first one (#368).
  */
 function observeRun(session: AgentSession, options: RunObserverOptions) {
 	let turnCount = 0;
 	let currentMessageText = "";
-	let finalizingTurns = 0;
-	const run = {
+	const run: TurnCapState = {
 		steered: false,
-		aborted: false,
-		finalizing: false,
+		hardAborted: false,
 	};
+	// Set when the hard-limit turn looked terminal; core may still start another one.
+	let limitReachedOnTerminalTurn = false;
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+		if (event.type === "turn_start" && limitReachedOnTerminalTurn) {
+			run.hardAborted = true;
+			session.abort();
+		}
 		if (event.type === "turn_end") {
+			if (event.message?.role === "assistant") run.finalTurn = event.message;
 			turnCount++;
 			options.onTurnEnd?.(turnCount);
-			if (run.finalizing) {
-				// The report gets one tool-free turn, even if an extension promotes tools.
-				finalizingTurns++;
-				if (finalizingTurns > 1 || (event.toolResults?.length ?? 0) > 0) {
-					run.aborted = true;
-					session.abort();
-				}
-			} else if (options.maxTurns != null) {
+			if (options.maxTurns != null) {
 				if (!run.steered && turnCount >= options.maxTurns) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
-				} else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
-					run.aborted = true;
-					session.abort();
+				} else if (run.steered && !run.hardAborted && turnCount >= options.maxTurns + graceTurns) {
+					// A tool-use handoff continues for certain. Any other turn (answer, provider error) usually
+					// ended the run: defer the abort to the next `turn_start` so settlement can classify it,
+					// while a loop core keeps running (pending steering, truncated tool calls) is still bounded.
+					// A provider error is kept and aborted now: core may drop it from the transcript and retry.
+					const msg = event.message;
+					if (msg?.role === "assistant" && msg.stopReason === "error") {
+						run.limitError = msg.errorMessage?.trim() || "provider error with no output";
+						run.hardAborted = true;
+						session.abort();
+					} else if (msg?.role === "assistant" && msg.stopReason === "length") {
+						// Core treats a short length stop as recoverable: it would compact, then retry. Stop that
+						// without latching a cap abort; settlement still classifies the tracked turn.
+						session.abort();
+					} else if (msg?.role !== "assistant" || msg.stopReason === "toolUse") {
+						run.hardAborted = true;
+						session.abort();
+					} else {
+						limitReachedOnTerminalTurn = true;
+					}
 				}
 			}
 		}
@@ -1687,18 +1678,6 @@ async function runClaimedAgent(
 		if (options.signal?.aborted !== true) await session.prompt(effectivePrompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 
-		// A cap fired. The wrap-up steer is only a request: a model deep in a tool
-		// loop keeps calling tools through the grace turns and is then aborted
-		// mid-turn, leaving its last narration as the "result". Demand the report
-		// in a turn that cannot call tools.
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			const reported = await forceFinalReport(session, startLen, options.signal);
-			// A delivered report is a wrap-up, not a failure: the agent did hand back
-			// its findings, just later than it would have chosen.
-			if (reported) run.aborted = false;
-		}
-
 		// One more prompt when a schema was asked for and nothing usable came back
 		// — the model answered in prose, or only ever called the tool invalidly.
 		// Inside this `try`, so the turn tracking, the text collector and above all
@@ -1707,7 +1686,7 @@ async function runClaimedAgent(
 		if (
 			structuredCapture !== undefined &&
 			structuredCapture.json === undefined &&
-			!run.aborted &&
+			!run.steered &&
 			mayFollowUp(session, startLen, options.signal)
 		) {
 			structuredRetried = true;
@@ -1733,7 +1712,8 @@ async function runClaimedAgent(
 				? `The agent's StructuredOutput call did not match the required schema: ${structuredCapture.lastError}`
 				: "The agent did not report its answer through StructuredOutput."
 			: undefined;
-	const failure = stale?.failure ?? finalTurnError(session, startLen) ?? structuredFailure;
+	const outcome = settleTurnCap(session, startLen, run, structuredCapture?.json !== undefined);
+	const failure = stale?.failure ?? outcome.failure ?? structuredFailure;
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
 		responseText: failure
@@ -1747,7 +1727,7 @@ async function runClaimedAgent(
 				)
 			: text,
 		session,
-		aborted: run.aborted,
+		aborted: outcome.aborted,
 		steered: run.steered,
 		failure,
 		...(structuredCapture?.json !== undefined ? { structuredJson: structuredCapture.json } : {}),
@@ -1831,10 +1811,6 @@ async function resumeClaimedAgent(
 		// Already aborted: not prompted, as in `runAgent`.
 		if (options.signal?.aborted !== true) await session.prompt(prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
-		if (run.steered && mayFollowUp(session, startLen, options.signal) && !endedWithReport(session, startLen)) {
-			run.finalizing = true;
-			if (await forceFinalReport(session, startLen, options.signal)) run.aborted = false;
-		}
 	} finally {
 		collector.unsubscribe();
 		run.unsubscribe();
@@ -1842,7 +1818,8 @@ async function resumeClaimedAgent(
 	}
 
 	const stale = staleCtxOutcome(session, startLen);
-	const failure = stale?.failure ?? finalTurnError(session, startLen);
+	const outcome = settleTurnCap(session, startLen, run);
+	const failure = stale?.failure ?? outcome.failure;
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
 	const streamed = collector.getText().trim() || collector.getPreviousText().trim();
 	return {
@@ -1857,7 +1834,7 @@ async function resumeClaimedAgent(
 				)
 			: text,
 		failure,
-		aborted: run.aborted,
+		aborted: outcome.aborted,
 		steered: run.steered,
 	};
 }
