@@ -183,9 +183,14 @@ test("serve plants live sentinels the probe reaches", { skip: !linux && "Linux-o
 	const server = spawn(process.execPath, [sentinel, "serve", base, out, marker], { stdio: "ignore" });
 	t.after(() => server.kill("SIGKILL"));
 	for (let i = 0; i < 100 && !existsSync(out); i++) await delay(50);
-	const { status, stdout } = await runCli(["probe", out, "reachable"]);
-	for (const check of ["tcp4", "tcp6", "unix", "abstract", "process", "signal", "cgroup"]) {
-		assert.match(stdout, new RegExp(`^ok reachable ${check}$`, "m"));
+	// Probe twice: the workflow repeats its positive control after the isolated probe.
+	for (let round = 0; round < 2; round++) {
+		const { status, stdout } = await runCli(["probe", out, "reachable"]);
+		for (const check of ["tcp4", "tcp6", "unix", "abstract", "process", "signal", "cgroup"]) {
+			assert.match(stdout, new RegExp(`^ok reachable ${check}$`, "m"), `round ${round}`);
+		}
+		assert.equal(status, 1, "the base fixture still lacks secrets, env and sysv");
 	}
-	assert.equal(status, 1, "the base fixture still lacks secrets, env and sysv");
+	assert.equal(server.exitCode, null, "probes must not stop the sentinel");
+	assert.equal(server.signalCode, null);
 });

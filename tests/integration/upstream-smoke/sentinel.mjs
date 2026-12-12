@@ -149,7 +149,11 @@ async function serve(basePath, outPath, marker) {
 		server.once("error", reject);
 		server.listen(...args, () => resolve(server.address()));
 	});
-	const server = () => createServer(socket => socket.end("sentinel\n"));
+	// Probes reset connections at once; a client error must never stop the sentinel.
+	const server = () => createServer(socket => {
+		socket.on("error", () => {});
+		socket.end("sentinel\n");
+	});
 	fixture.tcp4 = (await listen(server(), 0, "127.0.0.1")).port;
 	fixture.tcp6 = (await listen(server(), 0, "::1")).port;
 	await listen(server(), fixture.unixPath);

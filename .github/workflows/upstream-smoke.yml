@@ -69,22 +69,6 @@ jobs:
           sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$SMOKE_USER"
           id "$SMOKE_USER"
 
-      - name: TEMP cgroup diagnostics
-        working-directory: src
-        run: |
-          d=$(mktemp -d)
-          jq -n --arg d "$d" '{secretFiles: [$d + "/x"], secretDirs: [$d + "/y"], envName: "NOPE", externalHost: "127.0.0.1",
-            externalPort: 1, unixPath: ($d + "/s.sock"), abstractName: "diag-marker", workerPattern: "Runner.Worker",
-            shmId: 999999, hostUid: 0, tcp4: 1, tcp6: 1, pid: 1, marker: "x"}' >"$d/base.json"
-          "$SMOKE_ROOT/node/bin/node" tests/integration/upstream-smoke/sentinel.mjs serve "$d/base.json" "$d/f.json" diag-marker &
-          spid=$!
-          sleep 2
-          jq -c . "$d/f.json"
-          echo "spid=$spid"; cat "/proc/$spid/cgroup"; tr '\0' ' ' <"/proc/$spid/cmdline"; echo
-          grep -rlx "$spid" /sys/fs/cgroup --include=cgroup.procs || echo "grep: not found"
-          "$SMOKE_ROOT/node/bin/node" tests/integration/upstream-smoke/sentinel.mjs probe "$d/f.json" reachable || true
-          kill "$spid"
-
       - name: Run the fake-only boundary tests
         working-directory: src
         run: |
