@@ -87,7 +87,8 @@ monitor pidfiles and orphan sweeps. Optional `clock` (`now`, cancellable `setTim
 and `spawnMonitor` seams control scheduling and child lifetime in SDK tests; the real manager,
 ring, coalescer, regex worker and host follow-up queue still run. The regex worker's startup,
 per-line and drain deadlines use the same `clock`. Controlled stdout callbacks resolve
-after matching/ingestion; native pipe events need not await them. Omitted options keep the CLI defaults. The extension installs no daemon or
+after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
+`SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
@@ -175,12 +176,22 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   and later recovery after SIGKILL. Sweeps reauthenticate the leader after enumerating members;
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
-  Spawn failures after child creation kill the child; matcher initialization failures also remove
-  its pidfile. Concurrent disposal calls, including calls from termination callbacks, share one
-  cleanup promise for registered monitors. A spawn completing after disposal is killed without
-  registration; disposal does not wait for the pending spawn. Root commands still launch directly.
-  The pidfile is written after spawn, so this does not guarantee cleanup if the owner exits before
-  recording the child. Files live at
+  Start parameters are read once, before admission; a non-string `match` is rejected. A start then
+  creates its recovery directory, so failing to create it denies the start before anything runs; a
+  directory that exists but cannot be written fails later, at the pidfile write below.
+  Commands launch directly: Node and Bun return from spawn only after the target exec'd, and an exec
+  failure (e.g. `ENOENT`) is a start error with nothing recorded. Ownership and the pidfile are
+  recorded in that same synchronous turn, before control returns to the event loop, so the exit
+  backstop and disposal already cover a start still in flight. This is no pre-exec gate: the target
+  may run before its pidfile exists, an uncatchable owner death (SIGKILL, native crash) between exec
+  and that record can leak its group, and a pidfile write failure kills a target that already ran
+  (`started pid N but cannot record monitor pidfile, so killed it`) at once, not a denial. Anything
+  after exec, including exit `125`-`127`, is the target's own exit. A failure while setting up the
+  matcher, batching or timeout also kills the child; its pidfile goes once its exit is processed.
+  Disposal kills and waits for starts in flight, and a start that finishes after disposal began, or
+  whose widget refresh began it, is never published. Concurrent disposal
+  calls, including calls from termination callbacks, share one cleanup promise. Child sessions get no
+  monitors. Files live at
   `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own
   directory even when two managers share a session and process, so disposal leaves other managers
   alone. Startup sweeps validate dead-owner records before signalling, including records in legacy

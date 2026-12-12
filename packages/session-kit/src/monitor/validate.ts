@@ -42,6 +42,8 @@ export function validateStart(input: StartParams, liveNames: ReadonlySet<string>
 	if (liveNames.has(name)) return fail(`a running monitor is already named "${name}"`);
 	if (liveCount >= MAX_MONITORS) return fail(`at most ${MAX_MONITORS} monitors can run at once; stop one first`);
 
+	// Only a primitive string: anything else could run caller code through coercion.
+	if (input.match !== undefined && typeof input.match !== "string") return fail("match must be a string");
 	let regex: RegExp | undefined;
 	if (input.match !== undefined && input.match !== "") {
 		if (input.match.length > MAX_MATCH_LENGTH) return fail(`match must be at most ${MAX_MATCH_LENGTH} characters`);

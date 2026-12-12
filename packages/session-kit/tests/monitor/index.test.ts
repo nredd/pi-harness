@@ -48,6 +48,10 @@ function createMonitorHost(sessionName?: string) {
 		shortcuts: recording.shortcuts as Map<string, Any>,
 		sendMessage: vi.mocked(recording.pi.sendMessage),
 		emit,
+		/** Invoke every handler of `event` in this synchronous turn, as a reentrant host callback would. */
+		emitNow: (e: string, ctx: Any, event: Any = { type: e }) => {
+			for (const handler of recording.handlers.get(e) ?? []) void handler(event, ctx);
+		},
 		emitted,
 		entries,
 		active: () => recording.activeTools,
@@ -404,6 +408,19 @@ describe("monitor extension with controlled children", () => {
 				.getArgumentCompletions("")
 				.map((c: Any) => c.value),
 		).toEqual(["list", "stop all"]);
+	});
+
+	it("publishes no started event when the widget refresh shuts the session down", async () => {
+		const { f, ctx, children, start } = await boot();
+		ctx.ui.setWidget.mockImplementationOnce(() => {
+			f.emitNow("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
+		});
+		const result = await start({ argv: ["fixture"], name: "refresh" });
+		await f.emit("session_shutdown", ctx, { type: "session_shutdown", reason: "quit" });
+		expect(result).toMatchObject({ isError: true, content: [{ text: "this session is shutting down" }] });
+		expect(children.last.alive).toBe(false);
+		expect(f.emitted.filter(([channel]) => channel === MONITOR_STARTED_EVENT)).toEqual([]);
+		expect(f.emitted.filter(([channel]) => channel === MONITOR_STOPPED_EVENT)).toEqual([]);
 	});
 
 	it("describes exit codes, unknown codes and match triggers in /monitor list", async () => {
