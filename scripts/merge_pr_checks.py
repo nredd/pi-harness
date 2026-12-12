@@ -157,8 +157,9 @@ class GitHub:
     def command(self, *args: str) -> JsonValue:
         """Decode JSON CLI stdout while preserving the pending-check exit code.
 
-        The stream contract is in `README.md` (Review and merge evidence). Success
-        stderr stays at debug level because `GH_DEBUG` traces can carry response bodies.
+        The stream contract is in `README.md` (Review and merge evidence). Children run
+        with `GH_DEBUG=0`, which also overrides the legacy `DEBUG`, so an inherited
+        debug setting cannot put authenticated HTTP traces into the reported stderr.
 
         Parameters:
             *args (str): Read-only CLI arguments.
@@ -172,7 +173,7 @@ class GitHub:
         cmd = [self.binary, *args]
         label = f"`gh {shlex.join(args)}`"
         try:
-            done = subprocess.run(cmd, capture_output=True, check=False)
+            done = subprocess.run(cmd, capture_output=True, check=False, env={**os.environ, "GH_DEBUG": "0"})
         except OSError as e:
             raise CheckError(f"Cannot execute `gh`: {e}") from e
         stderr = done.stderr.decode(errors="replace").strip()
@@ -180,7 +181,9 @@ class GitHub:
             stdout = done.stdout.decode(errors="replace").strip()
             detail = "\n".join(s for s in (stderr, stdout) if s)
             raise CheckError(f"{label} failed (exit {done.returncode}): '{detail}'")
-        if stderr:
+        if done.returncode:
+            LOGGER.warning(f"{label} reported pending checks (exit {done.returncode}): '{stderr}'")
+        elif stderr:
             LOGGER.debug(f"{label} stderr: '{stderr}'")
         try:
             return JSON.validate_python(json.loads(done.stdout.decode(), parse_constant=reject_json_constant))

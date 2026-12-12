@@ -43,6 +43,10 @@ TEMPLATE_MODES: dict[str, tuple[bool, bool]] = {
 GH_HINT = (
     b"hint: if you need to wait for this pull request, use this instead of polling:\n    gh event listen\n"
 )
+# Synthetic stand-in for the authenticated response body a `GH_DEBUG=api` trace writes to stderr.
+DEBUG_TRACE = b'< HTTP/2.0 200 OK\n{"token": "SYNTHETIC-RESPONSE-BODY"}\n'
+# Fake `gh` (stdout, stderr, exit code or negated signal) per refusal case.
+Process = tuple[bytes, bytes, int]
 
 
 class Replay(checks.GitHub):
@@ -865,13 +869,16 @@ def test_subprocess_pending_and_failure(monkeypatch: pytest.MonkeyPatch, code: i
     """
     gh = Replay()
 
-    def output(cmd: list[str], *, capture_output: bool, check: bool) -> subprocess.CompletedProcess[bytes]:
+    def output(
+        cmd: list[str], *, capture_output: bool, check: bool, env: dict[str, str]
+    ) -> subprocess.CompletedProcess[bytes]:
         """Check the prescribed subprocess contract and return fixture output.
 
         Parameters:
             cmd (list[str]): Absolute executable and CLI argument vector.
             capture_output (bool): Whether stdout and stderr are captured separately.
             check (bool): Whether `subprocess.run` raises on nonzero exit, required off.
+            env (dict[str, str]): Child environment, required to disable `gh` debug traces.
 
         Returns:
             subprocess.CompletedProcess[bytes]: The selected exit code, with pending check JSON as
@@ -879,6 +886,7 @@ def test_subprocess_pending_and_failure(monkeypatch: pytest.MonkeyPatch, code: i
         """
         assert capture_output is True
         assert check is False
+        assert env["GH_DEBUG"] == "0"
         stdout = b'[{"state":"PENDING"}]' if code else b'[{"state":"SUCCESS"}]'
         return subprocess.CompletedProcess(cmd, code, stdout=stdout, stderr=b"")
 
@@ -895,6 +903,9 @@ def test_subprocess_pending_and_failure(monkeypatch: pytest.MonkeyPatch, code: i
 
 def fake_gh(tmp_path: Path, stdout: bytes, stderr: bytes, code: int) -> checks.GitHub:
     """Write a real executable that emits separate stdout and stderr streams like `gh`.
+
+    Like `gh`, it adds an HTTP trace with a response body to stderr when `GH_DEBUG`, or the legacy
+    `DEBUG` with `GH_DEBUG` unset, enables debugging.
 
     Parameters:
         tmp_path (Path): Parent directory; each call gets its own subdirectory.
@@ -914,6 +925,8 @@ def fake_gh(tmp_path: Path, stdout: bytes, stderr: bytes, code: int) -> checks.G
             import sys
             sys.stdout.buffer.write({stdout!r})
             sys.stdout.flush()
+            if os.environ.get("GH_DEBUG", os.environ.get("DEBUG", "")) not in ("", "0", "false", "no"):
+                sys.stderr.buffer.write({DEBUG_TRACE!r})
             sys.stderr.buffer.write({stderr!r})
             sys.stderr.flush()
             if {code} < 0:
@@ -925,12 +938,29 @@ def fake_gh(tmp_path: Path, stdout: bytes, stderr: bytes, code: int) -> checks.G
     return checks.GitHub(script)
 
 
-def test_success_stderr_does_not_contaminate_json(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
-    """Advisory stderr on a successful or pending read is debug-logged, never parsed as part of the JSON body.
+@pytest.fixture
+def gh_debug(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inherit every `gh` debug switch, as an operator shell with `GH_DEBUG=api` would.
+
+    Parameters:
+        monkeypatch (pytest.MonkeyPatch): Sets the debug variables for this test only.
+
+    Returns:
+        None: Leaves both variables set until teardown.
+    """
+    monkeypatch.setenv("GH_DEBUG", "api")
+    monkeypatch.setenv("DEBUG", "api")
+
+
+@pytest.mark.usefixtures("gh_debug")
+def test_success_and_pending_stderr_stay_out_of_json(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Success advisories are debug-only; pending keeps its status and stderr; no debug trace leaks.
 
     Parameters:
         tmp_path (Path): Holds the fake `gh` executables.
-        caplog (pytest.LogCaptureFixture): Captures the debug-level advisory.
+        caplog (pytest.LogCaptureFixture): Captures both log levels.
 
     Returns:
         None: Completes after strict JSON decoding of stdout alone.
@@ -939,48 +969,88 @@ def test_success_stderr_does_not_contaminate_json(tmp_path: Path, caplog: pytest
         assert fake_gh(tmp_path, b'{"number": 1733}\n', GH_HINT, 0).api("repos/x/y/pulls/1733") == {
             "number": 1733
         }
-    assert not caplog.text
-    with caplog.at_level("DEBUG"):
+        assert not caplog.text
         assert fake_gh(tmp_path, b'[{"state":"PENDING"}]\n', GH_HINT + b"\xff", 8).command(
             "pr", "checks", "1"
         ) == [{"state": "PENDING"}]
-    assert "`gh pr checks 1` stderr: 'hint:" in caplog.text
+    assert "`gh pr checks 1` reported pending checks (exit 8): 'hint:" in caplog.text
+    caplog.clear()
+    with caplog.at_level("DEBUG"):
+        fake_gh(tmp_path, b"{}", GH_HINT, 0).api("repos/x/y/pulls/1733")
+    assert "`gh api repos/x/y/pulls/1733` stderr: 'hint:" in caplog.text
+    assert b"SYNTHETIC" not in caplog.text.encode()
 
 
-def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -> None:
+@pytest.mark.usefixtures("gh_debug")
+@pytest.mark.parametrize(
+    ("process", "args", "pattern"),
+    [
+        pytest.param(
+            (b"{}\n", b"HTTP 404\xff\n", 1),
+            ("api", "repos/a b"),
+            r"`gh api 'repos/a b'` failed \(exit 1\): 'HTTP 404\ufffd\n\{\}'",
+            id="http-failure",
+        ),
+        pytest.param(
+            (b'[{"state":"SUCCESS"}]', b"", -signal.SIGTERM),
+            ("pr", "checks", "1"),
+            rf"exit -{signal.SIGTERM.value}\): '\[",
+            id="signal",
+        ),
+        pytest.param((b"{}", b"", 8), ("api", "x"), r"failed \(exit 8\)", id="exit-8-outside-pr-checks"),
+        pytest.param(
+            (b'{"number": 1}\nnot json\n', b"", 0),
+            ("api", "x"),
+            r"invalid JSON \(exit 0\): 'Extra data",
+            id="trailing",
+        ),
+        pytest.param(
+            (b'{"number": "\xff"}', b"", 0),
+            ("api", "x"),
+            r"invalid JSON \(exit 0\): ''utf-8' codec can't decode byte 0xff",
+            id="invalid-utf-8",
+        ),
+        pytest.param(('{"number": 1}'.encode("utf-16"), b"", 0), ("api", "x"), "'utf-8' codec", id="utf-16"),
+        *(
+            pytest.param(
+                (b'{"number": 1, "extra": ' + literal.encode() + b"}", b"", 0),
+                ("api", "x"),
+                f"Invalid JSON constant '{literal}'",
+                id=f"constant-{literal}",
+            )
+            for literal in ("NaN", "Infinity", "-Infinity")
+        ),
+        pytest.param(
+            (b"", b"rate limited\n", 8),
+            ("pr", "checks", "1"),
+            r"invalid JSON \(exit 8\): 'Expecting value.*'; stderr: 'rate limited'",
+            id="pending-empty",
+        ),
+        pytest.param(
+            (b"[" * 100_000, b"rate limited\n", 8),
+            ("pr", "checks", "1"),
+            r"invalid JSON \(exit 8\): .*; stderr: 'rate limited'",
+            id="pending-nested",
+        ),
+    ],
+)
+def test_cli_refusal_keeps_status_and_stderr_without_debug_trace(
+    tmp_path: Path, process: Process, args: tuple[str, ...], pattern: str
+) -> None:
     """A failed or killed CLI, or invalid stdout on exit 0 or pending exit 8, refuses with status and stderr.
 
     Parameters:
-        tmp_path (Path): Holds the fake `gh` executables.
+        tmp_path (Path): Holds the fake `gh` executable.
+        process (Process): Fake CLI stdout, stderr excluding any debug trace, and exit code.
+        args (tuple[str, ...]): CLI arguments passed to `GitHub.command`.
+        pattern (str): Expected refusal message pattern.
 
     Returns:
-        None: Completes after every refusal.
+        None: Completes after the refusal.
     """
-    with pytest.raises(
-        checks.CheckError, match=r"`gh api 'repos/a b'` failed \(exit 1\): 'HTTP 404\ufffd\n\{\}'"
-    ):
-        fake_gh(tmp_path, b"{}\n", b"HTTP 404\xff\n", 1).api("repos/a b")
-    with pytest.raises(checks.CheckError, match=rf"exit -{signal.SIGTERM.value}\): '\["):
-        fake_gh(tmp_path, b'[{"state":"SUCCESS"}]', b"", -signal.SIGTERM).command("pr", "checks", "1")
-    with pytest.raises(checks.CheckError, match=r"invalid JSON \(exit 0\): 'Extra data"):
-        fake_gh(tmp_path, b'{"number": 1}\nnot json\n', b"", 0).api("repos/example")
-    with pytest.raises(
-        checks.CheckError, match=r"invalid JSON \(exit 0\): ''utf-8' codec can't decode byte 0xff"
-    ):
-        fake_gh(tmp_path, b'{"number": "\xff"}', b"", 0).api("repos/example")
-    with pytest.raises(checks.CheckError, match="'utf-8' codec"):
-        fake_gh(tmp_path, '{"number": 1}'.encode("utf-16"), b"", 0).api("repos/example")
-    for literal in ("NaN", "Infinity", "-Infinity"):
-        with pytest.raises(checks.CheckError, match=f"Invalid JSON constant '{literal}'"):
-            fake_gh(tmp_path, b'{"number": 1, "extra": ' + literal.encode() + b"}", b"", 0).api(
-                "repos/example"
-            )
-    with pytest.raises(
-        checks.CheckError, match=r"invalid JSON \(exit 8\): 'Expecting value.*'; stderr: 'rate limited'"
-    ):
-        fake_gh(tmp_path, b"", b"rate limited\n", 8).command("pr", "checks", "1")
-    with pytest.raises(checks.CheckError, match=r"invalid JSON \(exit 8\): .*; stderr: 'rate limited'"):
-        fake_gh(tmp_path, b"[" * 100_000, b"rate limited\n", 8).command("pr", "checks", "1")
+    with pytest.raises(checks.CheckError, match=pattern) as refusal:
+        fake_gh(tmp_path, *process).command(*args)
+    assert "SYNTHETIC" not in str(refusal.value)
 
 
 @pytest.mark.parametrize("binary", ["gh", "/nonexistent/gh"])
