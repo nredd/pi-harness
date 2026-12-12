@@ -3573,6 +3573,63 @@ describe("agent-runner turn limits", () => {
 			expect(result).toMatchObject({ aborted: false, failure: expected });
 		});
 
+		it.each([
+			[
+				"a clean grace answer",
+				{ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "done" }] },
+				false,
+				undefined,
+			],
+			[
+				"a provider error",
+				{ role: "assistant", stopReason: "error", errorMessage: "529 overloaded", content: [] },
+				false,
+				"529 overloaded",
+			],
+		])(
+			"settles %s from the invocation's final turn when compaction shortens a resumed transcript",
+			async (_label, final, aborted, failure) => {
+				setGraceTurns(3);
+				const { session, listeners } = createSession("unused");
+				for (let i = 0; i < 4; i++)
+					session.messages.push({ role: "user", content: [{ type: "text", text: `old ${i}` }] });
+				session.prompt.mockImplementation(async () => {
+					// Compaction replaces the older history with one summary, so the pre-prompt length is stale.
+					session.messages.splice(0, session.messages.length, {
+						role: "user",
+						content: [{ type: "text", text: "summary" }],
+					});
+					for (const listener of listeners) listener({ type: "turn_end" });
+					session.messages.push(final);
+					for (const listener of listeners) listener({ type: "turn_end", message: final });
+				});
+				const result = await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "go", {
+					type: "Explore",
+					maxTurns: 1,
+				});
+				expect(result).toMatchObject({ aborted, steered: true });
+				expect(result.failure).toBe(failure);
+			},
+		);
+
+		it("stops a recoverable length stop on the hard-limit turn without a cap abort", async () => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			const length = { role: "assistant", stopReason: "length", content: [{ type: "text", text: "cut off" }] };
+			session.prompt.mockImplementation(async () => {
+				for (const listener of listeners) listener({ type: "turn_end" });
+				session.messages.push(length);
+				for (const listener of listeners) listener({ type: "turn_end", message: length });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result).toMatchObject({
+				aborted: true,
+				failure: "The agent reached its turn limit without a complete report.",
+			});
+		});
+
 		it("aborts when core continues past a non-tool turn at the hard limit", async () => {
 			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");

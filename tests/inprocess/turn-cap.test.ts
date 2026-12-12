@@ -18,6 +18,8 @@ beforeAll(async () => {
 	});
 	h = await agentStack(home.root, {
 		subagents: { defaultMaxTurns: 9 },
+		// Tiny retention makes even a short child history compactable, so recovery would send a summary request.
+		settings: { compaction: { enabled: true, keepRecentTokens: 1, reserveTokens: 1 } },
 		factories: [await loadThirdParty("deferred")],
 		packages: [fileURLToPath(new URL("./", import.meta.resolve("pi-deferred-context-engine")))],
 	});
@@ -53,13 +55,9 @@ it.each([
 	},
 );
 
-it.each([
-	{ mode: "spawn", graceTurn: 1 },
-	{ mode: "resume", graceTurn: 1 },
-	{ mode: "spawn", graceTurn: 5 },
-	{ mode: "resume", graceTurn: 5 },
-])("surfaces the provider error on grace turn $graceTurn of $mode", async ({ mode, graceTurn }) => {
-	const args = {
+/** The capped foreground `Agent` call every provider-error case exercises. */
+function cappedAgentArgs() {
+	return {
 		subagent_type: "Explore",
 		description: "bounded search",
 		prompt: "work",
@@ -67,18 +65,33 @@ it.each([
 		max_turns: 1,
 		run_in_background: false,
 	};
-	const lastResult = () =>
-		h
-			.eventsOfType("tool_execution_end")
-			.filter((event) => event.toolName === "Agent")
-			.at(-1);
-	let resume: string | undefined;
-	if (mode === "resume") {
-		await ask(h, "Explore", [fauxAssistantMessage("first answer")], { max_turns: 1 });
-		const details = lastResult()?.result.details as { agentId?: string } | undefined;
-		resume = details?.agentId;
-		expect(resume).toBeTruthy();
-	}
+}
+
+/** The newest completed `Agent` tool event. */
+function lastAgentResult() {
+	return h
+		.eventsOfType("tool_execution_end")
+		.filter((event) => event.toolName === "Agent")
+		.at(-1);
+}
+
+/** Run one finished child and return its id, so a later call can resume it. */
+async function seedResumableAgent(): Promise<string> {
+	await ask(h, "Explore", [fauxAssistantMessage("first answer")], { max_turns: 1 });
+	const id = (lastAgentResult()?.result.details as { agentId?: string } | undefined)?.agentId;
+	if (!id) throw new Error("Missing resumable agent id");
+	return id;
+}
+
+it.each([
+	{ mode: "spawn", graceTurn: 1 },
+	{ mode: "resume", graceTurn: 1 },
+	{ mode: "spawn", graceTurn: 5 },
+	{ mode: "resume", graceTurn: 5 },
+])("surfaces the provider error on grace turn $graceTurn of $mode", async ({ mode, graceTurn }) => {
+	const args = cappedAgentArgs();
+	const lastResult = lastAgentResult;
+	const resume = mode === "resume" ? await seedResumableAgent() : undefined;
 	const diagnostic = "Fixture provider disconnected";
 	h.setResponses([
 		toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
@@ -104,25 +117,9 @@ it.each([
 it.each(["spawn", "resume"] as const)(
 	"keeps a retryable provider error on the last grace turn of %s and sends no extra request",
 	async (mode) => {
-		const args = {
-			subagent_type: "Explore",
-			description: "bounded search",
-			prompt: "work",
-			model: `${h.getModel().provider}/${h.getModel().id}`,
-			max_turns: 1,
-			run_in_background: false,
-		};
-		const lastResult = () =>
-			h
-				.eventsOfType("tool_execution_end")
-				.filter((event) => event.toolName === "Agent")
-				.at(-1);
-		let resume: string | undefined;
-		if (mode === "resume") {
-			await ask(h, "Explore", [fauxAssistantMessage("first answer")], { max_turns: 1 });
-			resume = (lastResult()?.result.details as { agentId?: string } | undefined)?.agentId;
-			expect(resume).toBeTruthy();
-		}
+		const args = cappedAgentArgs();
+		const lastResult = lastAgentResult;
+		const resume = mode === "resume" ? await seedResumableAgent() : undefined;
 		let extraRequests = 0;
 		h.setResponses([
 			toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
@@ -144,6 +141,35 @@ it.each(["spawn", "resume"] as const)(
 		expect(result.details).toMatchObject({ status: "error" });
 		expect(getMessageText(result)).toContain("529 overloaded");
 		expect(extraRequests).toBe(0);
+	},
+);
+
+it.each(["spawn", "resume"] as const)(
+	"sends no recovery request after a recoverable length stop on the hard-limit turn of %s",
+	async (mode) => {
+		const args = cappedAgentArgs();
+		const lastResult = lastAgentResult;
+		const resume = mode === "resume" ? await seedResumableAgent() : undefined;
+		let childRequestsAfterLimit = 0;
+		h.setResponses([
+			toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
+			...Array.from({ length: 5 }, () =>
+				fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+			),
+			// Output 0 is below the model's output limit, so core treats this length stop as recoverable.
+			fauxAssistantMessage("", { stopReason: "length" }),
+			...Array.from({ length: 3 }, () => (ctx: { messages: Parameters<typeof getCurrentTools>[0] }) => {
+				const parent = getCurrentTools(ctx.messages).some((tool) => tool.name === "Agent");
+				if (!parent) childRequestsAfterLimit++;
+				return fauxAssistantMessage(parent ? "PARENT DONE" : "RECOVERY");
+			}),
+		]);
+		await h.session.prompt(`check length ${mode}`);
+		const result = lastResult()?.result;
+		if (!result) throw new Error("Missing Agent completion");
+		expect(result.details).toMatchObject({ status: "error" });
+		expect(getMessageText(result)).toContain("output token limit");
+		expect(childRequestsAfterLimit).toBe(0);
 	},
 );
 

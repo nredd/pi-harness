@@ -768,20 +768,23 @@ export function forwardModelCall(event: AgentSessionEvent, emit: (event: ModelCa
 	}
 }
 
-/**
- * Whether THIS invocation's last assistant message is a finished answer: text,
- * no tool call pending, and a stop that was not an abort, a tool-use handoff or
- * a token-limit cut. Anything else is a teaser or a cut-off report.
- */
-function endedWithReport(session: AgentSession, startIndex: number): boolean {
+/** One assistant message from a session transcript. */
+type AssistantTurn = Extract<AgentSession["messages"][number], { role: "assistant" }>;
+
+/** The newest assistant message at or after `startIndex`. Positional: unreliable once compaction rewrites history. */
+function lastAssistantSince(session: AgentSession, startIndex: number): AssistantTurn | undefined {
 	for (let i = session.messages.length - 1; i >= startIndex; i--) {
 		const msg = session.messages[i]!;
-		if (msg.role !== "assistant") continue;
-		const hasToolCall = msg.content.some((c) => c.type === "toolCall");
-		const cutOff = msg.stopReason === "aborted" || msg.stopReason === "toolUse" || msg.stopReason === "length";
-		return !hasToolCall && !cutOff && extractText(msg.content).trim() !== "";
+		if (msg.role === "assistant") return msg;
 	}
-	return false;
+	return undefined;
+}
+
+/** Whether this assistant turn is a finished answer. */
+function turnIsReport(msg: AssistantTurn): boolean {
+	const hasToolCall = msg.content.some((c) => c.type === "toolCall");
+	const cutOff = msg.stopReason === "aborted" || msg.stopReason === "toolUse" || msg.stopReason === "length";
+	return !hasToolCall && !cutOff && extractText(msg.content).trim() !== "";
 }
 
 /**
@@ -799,16 +802,17 @@ function endedWithReport(session: AgentSession, startIndex: number): boolean {
  * assistant message of its own never inherits a PRIOR turn's stop reason.
  */
 function finalTurnError(session: AgentSession, startIndex: number): string | undefined {
-	for (let i = session.messages.length - 1; i >= startIndex; i--) {
-		const msg = session.messages[i]!;
-		if (msg.role !== "assistant") continue;
-		if (msg.stopReason === "error") {
-			return (msg as { errorMessage?: string }).errorMessage?.trim() || "provider error with no output";
-		}
-		if (msg.stopReason === "length" && !extractText(msg.content).trim()) {
-			return "run hit the output token limit before producing any text";
-		}
-		return undefined;
+	const last = lastAssistantSince(session, startIndex);
+	return last === undefined ? undefined : turnError(last);
+}
+
+/** The failure carried by one assistant turn, if any. */
+function turnError(msg: AssistantTurn): string | undefined {
+	if (msg.stopReason === "error") {
+		return (msg as { errorMessage?: string }).errorMessage?.trim() || "provider error with no output";
+	}
+	if (msg.stopReason === "length" && !extractText(msg.content).trim()) {
+		return "run hit the output token limit before producing any text";
 	}
 	return undefined;
 }
@@ -819,6 +823,8 @@ interface TurnCapState {
 	hardAborted: boolean;
 	/** Provider error on the turn that reached the hard limit; core may drop that message before a retry. */
 	limitError?: string;
+	/** Newest assistant turn this invocation observed; unlike transcript positions it survives compaction. */
+	finalTurn?: AssistantTurn;
 }
 
 /**
@@ -826,11 +832,12 @@ interface TurnCapState {
  * hard abort. A captured structured payload is itself the complete report, so it is never incomplete.
  */
 function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState, delivered = false) {
-	const turnError = run.limitError ?? finalTurnError(session, startIndex);
-	const incomplete = !delivered && run.steered && !endedWithReport(session, startIndex);
+	const last = run.finalTurn ?? lastAssistantSince(session, startIndex);
+	const failed = run.limitError ?? (last === undefined ? undefined : turnError(last));
+	const incomplete = !delivered && run.steered && !(last !== undefined && turnIsReport(last));
 	return {
-		aborted: (run.hardAborted && !delivered && run.limitError === undefined) || (turnError === undefined && incomplete),
-		failure: turnError ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
+		aborted: (run.hardAborted && !delivered && run.limitError === undefined) || (failed === undefined && incomplete),
+		failure: failed ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
 	};
 }
 
@@ -948,6 +955,7 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 			session.abort();
 		}
 		if (event.type === "turn_end") {
+			if (event.message?.role === "assistant") run.finalTurn = event.message;
 			turnCount++;
 			options.onTurnEnd?.(turnCount);
 			if (options.maxTurns != null) {
@@ -963,6 +971,10 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 					if (msg?.role === "assistant" && msg.stopReason === "error") {
 						run.limitError = msg.errorMessage?.trim() || "provider error with no output";
 						run.hardAborted = true;
+						session.abort();
+					} else if (msg?.role === "assistant" && msg.stopReason === "length") {
+						// Core treats a short length stop as recoverable: it would compact, then retry. Stop that
+						// without latching a cap abort; settlement still classifies the tracked turn.
 						session.abort();
 					} else if (msg?.role !== "assistant" || msg.stopReason === "toolUse") {
 						run.hardAborted = true;

@@ -80,12 +80,15 @@ export async function agentStack(
 		factories?: ExtensionFactory[];
 		packages?: string[];
 		subagents?: Record<string, unknown>;
+		/** Extra agent-dir settings, e.g. compaction thresholds for children. */
+		settings?: Record<string, unknown>;
 		fauxProvider?: Parameters<typeof startStack>[0]["fauxProvider"];
 	} = {},
 ): Promise<Harness> {
 	const agentDir = join(root, "agent");
 	jsonFile(join(agentDir, "settings.json"), {
 		packages: [join(ROOT, "packages/preset"), join(ROOT, "packages/dev-tools"), ...(options.packages ?? [])],
+		...options.settings,
 	});
 	jsonFile(join(agentDir, "subagents.json"), {
 		rememberAgents: false,
