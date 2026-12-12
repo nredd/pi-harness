@@ -1015,6 +1015,27 @@ def test_untrusted_pending_journal_metadata_is_refused(
     assert tree(harness.home) == before
 
 
+def test_stock_journal_path_is_strictly_scoped(tmp_path: Path) -> None:
+    """Only full-mode exact stock identities are allowed as journal core targets."""
+    layout = install.Layout.from_env({}, tmp_path, None)
+    core = layout.root / "core"
+    name = "stock-" + "a" * 64
+    assert install.journaled_path(layout, core / name) == (
+        f"core-{name}",
+        frozenset({"directory", "symlink"}),
+    )
+    for path in (core / "stock-short", core / ("stock-" + "A" * 64), layout.root / name):
+        with pytest.raises(ValueError, match="not a path"):
+            install.journaled_path(layout, path)
+    unsupported = install.Layout(layout.root, layout.agent_dir, layout.bin_dir, unsupported_platform=True)
+    with pytest.raises(ValueError, match="not a path"):
+        install.journaled_path(unsupported, core / name)
+    core.parent.mkdir(parents=True)
+    core.symlink_to(tmp_path, target_is_directory=True)
+    with pytest.raises(ValueError, match="not a real directory"):
+        install.journaled_path(layout, core / name)
+
+
 def test_missing_expected_backup_keeps_journal_and_live_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
