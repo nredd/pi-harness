@@ -101,6 +101,52 @@ it.each([
 	expect(h.session.getLastAssistantText()).toBe("PARENT DONE");
 });
 
+it.each(["spawn", "resume"] as const)(
+	"keeps a retryable provider error on the last grace turn of %s and sends no extra request",
+	async (mode) => {
+		const args = {
+			subagent_type: "Explore",
+			description: "bounded search",
+			prompt: "work",
+			model: `${h.getModel().provider}/${h.getModel().id}`,
+			max_turns: 1,
+			run_in_background: false,
+		};
+		const lastResult = () =>
+			h
+				.eventsOfType("tool_execution_end")
+				.filter((event) => event.toolName === "Agent")
+				.at(-1);
+		let resume: string | undefined;
+		if (mode === "resume") {
+			await ask(h, "Explore", [fauxAssistantMessage("first answer")], { max_turns: 1 });
+			resume = (lastResult()?.result.details as { agentId?: string } | undefined)?.agentId;
+			expect(resume).toBeTruthy();
+		}
+		let extraRequests = 0;
+		h.setResponses([
+			toolCall("Agent", { ...args, ...(resume ? { resume } : {}) }),
+			...Array.from({ length: 5 }, () =>
+				fauxAssistantMessage([fauxToolCall("ls", { path: home.root })], { stopReason: "toolUse" }),
+			),
+			fauxAssistantMessage("", { stopReason: "error", errorMessage: "529 overloaded" }),
+			(ctx) => {
+				// Only the child lacks the `Agent` tool; the parent's own turn follows the tool result.
+				const parent = getCurrentTools(ctx.messages).some((tool) => tool.name === "Agent");
+				if (!parent) extraRequests++;
+				return fauxAssistantMessage(parent ? "PARENT DONE" : "RETRY ANSWER");
+			},
+			fauxAssistantMessage("PARENT DONE"),
+		]);
+		await h.session.prompt(`check retryable ${mode}`);
+		const result = lastResult()?.result;
+		if (!result) throw new Error("Missing Agent completion");
+		expect(result.details).toMatchObject({ status: "error" });
+		expect(getMessageText(result)).toContain("529 overloaded");
+		expect(extraRequests).toBe(0);
+	},
+);
+
 it("settles a clean answer on the last grace turn without a hard abort", async () => {
 	const status = "steered";
 	const text = "LAST GRACE ANSWER";

@@ -3551,6 +3551,28 @@ describe("agent-runner turn limits", () => {
 			},
 		);
 
+		it.each([
+			["529 overloaded", "529 overloaded"],
+			[undefined, "provider error with no output"],
+		])("keeps a provider error on the hard-limit turn and aborts retry (%s)", async (errorMessage, expected) => {
+			setGraceTurns(1);
+			const { session, listeners } = createSession("unused");
+			createAgentSession.mockResolvedValue({ session });
+			session.prompt.mockImplementation(async () => {
+				for (const listener of listeners) listener({ type: "turn_end" });
+				// Core omits the failed message from the transcript before retrying it.
+				for (const listener of listeners) {
+					listener({
+						type: "turn_end",
+						message: { role: "assistant", stopReason: "error", errorMessage, content: [] },
+					});
+				}
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1 });
+			expect(session.abort).toHaveBeenCalledOnce();
+			expect(result).toMatchObject({ aborted: false, failure: expected });
+		});
+
 		it("aborts when core continues past a non-tool turn at the hard limit", async () => {
 			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");

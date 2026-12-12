@@ -817,6 +817,8 @@ function finalTurnError(session: AgentSession, startIndex: number): string | und
 interface TurnCapState {
 	steered: boolean;
 	hardAborted: boolean;
+	/** Provider error on the turn that reached the hard limit; core may drop that message before a retry. */
+	limitError?: string;
 }
 
 /**
@@ -824,10 +826,10 @@ interface TurnCapState {
  * hard abort. A captured structured payload is itself the complete report, so it is never incomplete.
  */
 function settleTurnCap(session: AgentSession, startIndex: number, run: TurnCapState, delivered = false) {
-	const turnError = finalTurnError(session, startIndex);
+	const turnError = run.limitError ?? finalTurnError(session, startIndex);
 	const incomplete = !delivered && run.steered && !endedWithReport(session, startIndex);
 	return {
-		aborted: (run.hardAborted && !delivered) || (turnError === undefined && incomplete),
+		aborted: (run.hardAborted && !delivered && run.limitError === undefined) || (turnError === undefined && incomplete),
 		failure: turnError ?? (incomplete ? "The agent reached its turn limit without a complete report." : undefined),
 	};
 }
@@ -934,7 +936,7 @@ type RunObserverOptions = Pick<
 function observeRun(session: AgentSession, options: RunObserverOptions) {
 	let turnCount = 0;
 	let currentMessageText = "";
-	const run = {
+	const run: TurnCapState = {
 		steered: false,
 		hardAborted: false,
 	};
@@ -952,12 +954,17 @@ function observeRun(session: AgentSession, options: RunObserverOptions) {
 				if (!run.steered && turnCount >= options.maxTurns) {
 					run.steered = true;
 					session.steer("You have reached your turn limit. Wrap up immediately — provide your final answer now.");
-				} else if (run.steered && turnCount >= options.maxTurns + graceTurns) {
+				} else if (run.steered && !run.hardAborted && turnCount >= options.maxTurns + graceTurns) {
 					// A tool-use handoff continues for certain. Any other turn (answer, provider error) usually
 					// ended the run: defer the abort to the next `turn_start` so settlement can classify it,
 					// while a loop core keeps running (pending steering, truncated tool calls) is still bounded.
+					// A provider error is kept and aborted now: core may drop it from the transcript and retry.
 					const msg = event.message;
-					if (msg?.role !== "assistant" || msg.stopReason === "toolUse") {
+					if (msg?.role === "assistant" && msg.stopReason === "error") {
+						run.limitError = msg.errorMessage?.trim() || "provider error with no output";
+						run.hardAborted = true;
+						session.abort();
+					} else if (msg?.role !== "assistant" || msg.stopReason === "toolUse") {
 						run.hardAborted = true;
 						session.abort();
 					} else {
