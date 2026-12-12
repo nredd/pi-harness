@@ -126,10 +126,12 @@ describe("monitor manager spawn failure outcomes", () => {
 		if (!options) throw new Error("spawn did not provide callbacks");
 		const child = new ControlledProcess(900_002, clock.now(), options);
 		options.onSpawn?.(child);
+		// Killed when reported, not only once the spawner returns it.
+		expect(child.kills).toBe(1);
+		expect(child.alive).toBe(false);
 		expect(pidfiles()).toEqual([]);
 		gate.resolve(child);
 		await Promise.all([rejected, disposal]);
-		expect(child.kills).toBe(1);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
 		expect(pidfiles()).toEqual([]);
@@ -286,6 +288,102 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(mgr.list()).toEqual([]);
 		expect(readdirSync(tmp.dir)).toEqual([]);
 		expect(sent).toEqual([]);
+	});
+
+	it("never spawns when reading the start parameters reenters disposal", async () => {
+		const mgr = manager();
+		const params = {
+			argv: ["fixture"],
+			name: "getter",
+			get match(): string | undefined {
+				void mgr.dispose();
+				return undefined;
+			},
+		};
+		await expect(mgr.start(params, tmp.dir)).rejects.toThrow("this session is shutting down");
+		await mgr.dispose();
+		expect(processes.calls).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("rejects a start whose widget refresh reenters disposal, and disposal reaps it", async () => {
+		const mgr = manager({
+			onChange: () => {
+				void mgr.dispose();
+			},
+		});
+		await expect(mgr.start({ argv: ["fixture"], name: "refresh" }, tmp.dir)).rejects.toThrow(
+			"this session is shutting down",
+		);
+		await mgr.dispose();
+		expect(processes.last.alive).toBe(false);
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+		expect(sent).toEqual([]);
+	});
+
+	it("keeps the leader recorded until exit when timer registration reenters disposal", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_010, clock.now(), options);
+				// Signalled but not yet reaped: exit stays unconfirmed until the test releases it.
+				child.killNow = () => {
+					if (child) child.kills++;
+				};
+				options.onSpawn?.(child);
+				return child;
+			},
+		});
+		let disposal: Promise<void> | undefined;
+		const register = clock.setTimeout.bind(clock);
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce((cb, ms) => {
+			disposal = mgr.dispose();
+			return register(cb, ms);
+		});
+		const outcome = Promise.allSettled([mgr.start({ argv: ["fixture"], name: "held" }, tmp.dir)]);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		let disposed = false;
+		void disposal?.then(() => {
+			disposed = true;
+		});
+		await Promise.resolve();
+		expect(child?.kills).toBeGreaterThan(0);
+		expect(disposed).toBe(false);
+		expect(pidfiles()).toHaveLength(1);
+		expect(mgr.list()).toEqual([]);
+		child?.exit(null, "SIGKILL");
+		const [result] = await outcome;
+		expect(result).toMatchObject({ status: "rejected", reason: { message: "this session is shutting down" } });
+		await disposal;
+		expect(clock.pending).toBe(0);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("counts a registered start once toward the cap before its continuation runs", async () => {
+		const mgr = manager();
+		for (const name of ["a", "b", "c"]) await mgr.start({ argv: ["fixture"], name }, tmp.dir);
+		let fifth: Promise<unknown> | undefined;
+		const register = clock.setTimeout.bind(clock);
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce((cb, ms) => {
+			// Runs after the fourth registers, before its start continuation releases the reservation.
+			queueMicrotask(() => {
+				fifth = mgr.start({ argv: ["fixture"], name: "e" }, tmp.dir);
+			});
+			return register(cb, ms);
+		});
+		await mgr.start({ argv: ["fixture"], name: "d" }, tmp.dir);
+		await expect(fifth).resolves.toMatchObject({ name: "e", status: "running" });
+		expect(mgr.running()).toHaveLength(5);
+	});
+
+	it("reports a non-Error spawner rejection without losing it", async () => {
+		const mgr = manager({
+			spawnMonitor: () => Promise.reject(undefined),
+		});
+		const failed = mgr.start({ argv: ["fixture"], name: "odd" }, tmp.dir);
+		await expect(failed).rejects.toThrow('cannot start "fixture": undefined');
+		await expect(failed).rejects.toHaveProperty("cause", undefined);
 	});
 
 	it("does not publish a registered start after disposal begins in a microtask", async () => {
