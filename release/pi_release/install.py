@@ -131,6 +131,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NODE_ENGINE = re.compile(r"^>=\s*(\d+\.\d+\.\d+)$")
+STOCK_CORE = re.compile(r"stock-[0-9a-f]{64}")
 # Only platforms an installer run was recorded on. Others are refused, not guessed.
 SUPPORTED_PLATFORMS = {("Darwin", "arm64"): "macOS on Apple silicon", ("Linux", "x86_64"): "Linux x86-64"}
 REQUIRED_TOOLS = {
@@ -2201,7 +2202,7 @@ def journaled_path(layout: Layout, target: Path) -> tuple[str, frozenset[str]]:
     known = journaled_paths(layout).get(target)
     if known is not None:
         return known
-    stock_core = not layout.unsupported_platform and re.fullmatch(r"stock-[0-9a-f]{64}", target.name)
+    stock_core = not layout.unsupported_platform and STOCK_CORE.fullmatch(target.name)
     if target.parent == layout.root / "core" and (CORE_TAG.fullmatch(target.name) or stock_core):
         if entry_kind(target.parent) not in {None, "directory"}:
             raise ValueError(f"Core parent '{target.parent}' is not a real directory")
@@ -3205,7 +3206,21 @@ def _switch_placement(
     staged_core: Path | None,
     after_switch_step: Callable[[str], None] | None,
 ) -> None:
-    """Place a selected core, packages and state with the existing journal."""
+    """Place a selected core, packages and state with the existing journal.
+
+    Parameters:
+        layout (Layout): installer paths.
+        plan (Plan): desired settings, links and retirements.
+        staged_agent (Path | None): staged agent tree.
+        journal (Journal): journal with an open backup directory.
+        core_name (str): validated core directory name.
+        state (dict[str, str]): exact installation state to write last.
+        staged_core (Path | None): staged core tree.
+        after_switch_step (Callable[[str], None] | None): optional interruption checkpoint.
+
+    Raises:
+        OSError | ValueError: a path or journal operation fails.
+    """
     journal.anchors.directory(layout.agent_dir, create=True)
     if staged_core is not None:
         prefix = layout.core(core_name)
