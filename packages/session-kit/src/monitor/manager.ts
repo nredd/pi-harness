@@ -45,9 +45,29 @@ export class MonitorError extends Error {}
 
 const SHUTTING_DOWN = "this session is shutting down";
 
-/** A thrown value's message; custom spawners may reject with anything. */
+/** A thrown value's message; custom spawners may reject with anything, even values that throw on conversion. */
 function messageOf(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
+	try {
+		return error instanceof Error ? String(error.message) : String(error);
+	} catch {
+		return "unprintable thrown value";
+	}
+}
+
+/**
+ * Read caller-owned input once into plain data. Getters, proxies and iterators run here, before the
+ * disposal check, admission and reservation, so no caller code can run between those steps.
+ */
+function snapshotParams(params: StartParams): StartParams {
+	const { argv, name, match, wake, timeout_s, todo } = params;
+	return {
+		argv: Array.isArray(argv) ? Array.from(argv) : argv,
+		name,
+		match,
+		wake,
+		timeout_s,
+		todo: Array.isArray(todo) ? Array.from(todo) : todo,
+	};
 }
 
 /**
@@ -140,7 +160,10 @@ export class MonitorManager {
 		return { ...m.ring.read(since), info: toInfo(m), lastLine };
 	}
 
-	async start(params: StartParams, cwd: string): Promise<MonitorInfo> {
+	async start(input: StartParams, cwd: string): Promise<MonitorInfo> {
+		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
+		const params = snapshotParams(input);
+		// From here to the reservation only plain data is read: admission cannot be reentered.
 		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		const live = this.running();
 		const pendingNames = [...this.starting.values()].map((p) => p.name);
@@ -223,13 +246,12 @@ export class MonitorManager {
 			try {
 				writePidfile(this.sessionDir, id, entry);
 			} catch (error) {
-				// Killed by the continuation below; until then the exit backstop already owns it.
+				// Unrecordable: kill now rather than whenever the spawner returns. Cleanup still awaits exit.
 				recordError = error;
 				recordFailed = true;
+				started.killNow();
 			}
 		};
-		// Validation and setup above are synchronous but may still reenter disposal: zero spawns after shutdown.
-		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		let proc: MonitorProcess;
 		try {
 			proc = await (this.opts.spawnMonitor ?? spawnMonitor)(argv, {
@@ -260,26 +282,31 @@ export class MonitorManager {
 			);
 		}
 
+		// Setup runs injected code (matcher worker, coalescer, clock) that may throw or reenter disposal.
+		// Every exit from here to registration goes through one cleanup that awaits the leader's exit.
 		let matcher: BoundedMatcher | undefined;
+		let coalescer: Coalescer<TaggedLine> | undefined;
+		let timeoutTimer: TimerHandle | undefined;
 		try {
-			matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
+			try {
+				matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
+			} catch (error) {
+				throw new MonitorError(`cannot start match worker: ${messageOf(error)}`, { cause: error });
+			}
+			coalescer = new Coalescer<TaggedLine>(
+				this.opts.coalesceMs,
+				(batch) => this.emitBatch(monitor as Monitor, batch),
+				{ sizeOf: (line) => Buffer.byteLength(line.text), matched: (line) => line.matched },
+				this.clock,
+			);
+			timeoutTimer = this.clock.setTimeout(() => this.finishRequested(monitor as Monitor, "timeout"), timeoutMs);
+			// Register nothing a disposal that began during setup has already snapshotted.
+			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		} catch (error) {
-			await this.abandon(id, proc);
-			throw new MonitorError(`cannot start match worker: ${messageOf(error)}`, { cause: error });
-		}
-		const coalescer = new Coalescer<TaggedLine>(
-			this.opts.coalesceMs,
-			(batch) => this.emitBatch(monitor as Monitor, batch),
-			{ sizeOf: (line) => Buffer.byteLength(line.text), matched: (line) => line.matched },
-			this.clock,
-		);
-		const timeoutTimer = this.clock.setTimeout(() => this.finishRequested(monitor as Monitor, "timeout"), timeoutMs);
-		// The matcher, coalescer and clock may reenter disposal; register nothing it has already snapshotted.
-		if (this.disposed) {
-			timeoutTimer.cancel();
-			coalescer.cancel();
+			timeoutTimer?.cancel();
+			coalescer?.cancel();
 			await Promise.all([this.abandon(id, proc), matcher?.close()]);
-			throw new MonitorError(SHUTTING_DOWN);
+			throw error;
 		}
 		monitor = {
 			id,

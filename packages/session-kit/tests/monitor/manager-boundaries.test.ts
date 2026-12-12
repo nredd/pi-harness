@@ -125,12 +125,16 @@ describe("monitor manager spawn failure outcomes", () => {
 		expect(disposed).toBe(false);
 		if (!options) throw new Error("spawn did not provide callbacks");
 		const child = new ControlledProcess(900_002, clock.now(), options);
-		options.onSpawn?.(child);
-		// Killed when reported, not only once the spawner returns it.
-		expect(child.kills).toBe(1);
-		expect(child.alive).toBe(false);
-		expect(pidfiles()).toEqual([]);
-		gate.resolve(child);
+		try {
+			options.onSpawn?.(child);
+			// Killed when reported, not only once the spawner returns it.
+			expect(child.kills).toBe(1);
+			expect(child.alive).toBe(false);
+			expect(pidfiles()).toEqual([]);
+		} finally {
+			// A failed assertion must not also leave teardown waiting on the closed gate.
+			gate.resolve(child);
+		}
 		await Promise.all([rejected, disposal]);
 		expect(child.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
@@ -168,7 +172,7 @@ describe("monitor manager spawn failure outcomes", () => {
 			"started pid 900000 but cannot record monitor pidfile, so killed it: disk full",
 		);
 		await expect(failed).rejects.toMatchObject({ cause: { message: "disk full" } });
-		expect(processes.last.kills).toBe(1);
+		expect(processes.last.kills).toBeGreaterThan(0);
 		expect(processes.last.alive).toBe(false);
 		expect(mgr.list()).toEqual([]);
 		expect(readdirSync(tmp.dir)).toEqual([]);
@@ -384,6 +388,151 @@ describe("monitor manager spawn failure outcomes", () => {
 		const failed = mgr.start({ argv: ["fixture"], name: "odd" }, tmp.dir);
 		await expect(failed).rejects.toThrow('cannot start "fixture": undefined');
 		await expect(failed).rejects.toHaveProperty("cause", undefined);
+	});
+
+	it("reports a spawner rejection that cannot even be stringified", async () => {
+		const odd = Object.create(null) as object;
+		const mgr = manager({ spawnMonitor: () => Promise.reject(odd) });
+		const failed = mgr.start({ argv: ["fixture"], name: "opaque" }, tmp.dir);
+		await expect(failed).rejects.toThrow('cannot start "fixture": unprintable thrown value');
+		await expect(failed).rejects.toHaveProperty("cause", odd);
+	});
+
+	it("kills a started child as soon as its pidfile write fails, before the spawner returns", async () => {
+		const release = deferred<void>();
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_011, clock.now(), options);
+				options.onSpawn?.(child);
+				await release.promise;
+				return child;
+			},
+		});
+		pidfileFault.fail = true;
+		const failed = mgr.start({ argv: ["fixture"], name: "unrecorded" }, tmp.dir);
+		const rejected = expect(failed).rejects.toThrow("started pid 900011 but cannot record monitor pidfile");
+		try {
+			expect(child?.alive).toBe(false);
+		} finally {
+			release.resolve();
+		}
+		await rejected;
+		expect(mgr.list()).toEqual([]);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it("reaps the child and keeps its record until exit when timer setup throws, then permits retry", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_012, clock.now(), options);
+				child.killNow = () => {
+					if (child) child.kills++;
+				};
+				options.onSpawn?.(child);
+				return child;
+			},
+		});
+		const failure = new Error("clock unavailable");
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce(() => {
+			throw failure;
+		});
+		let settled = false;
+		const failed = mgr.start({ argv: ["fixture"], name: "clockless" }, tmp.dir).finally(() => {
+			settled = true;
+		});
+		const rejected = expect(failed).rejects.toBe(failure);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		try {
+			expect(child?.kills).toBe(1);
+			expect(settled).toBe(false);
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			child?.exit(null, "SIGKILL");
+		}
+		await rejected;
+		expect(pidfiles()).toEqual([]);
+		expect(mgr.list()).toEqual([]);
+		expect(clock.pending).toBe(0);
+		const retried = await mgr.start({ argv: ["fixture"], name: "clockless" }, tmp.dir);
+		expect(retried.status).toBe("running");
+	});
+
+	it("waits for the child's exit when timer setup reenters disposal and then throws", async () => {
+		let child: ControlledProcess | undefined;
+		const mgr = manager({
+			spawnMonitor: async (_argv, options) => {
+				child = new ControlledProcess(900_013, clock.now(), options);
+				child.killNow = () => {
+					if (child) child.kills++;
+				};
+				options.onSpawn?.(child);
+				return child;
+			},
+		});
+		let disposal: Promise<void> | undefined;
+		vi.spyOn(clock, "setTimeout").mockImplementationOnce(() => {
+			disposal = mgr.dispose();
+			throw new Error("clock unavailable");
+		});
+		const outcome = Promise.allSettled([mgr.start({ argv: ["fixture"], name: "reentrant", match: "x" }, tmp.dir)]);
+		await new Promise<void>((resolve) => setImmediate(resolve));
+		let disposed = false;
+		void disposal?.then(() => {
+			disposed = true;
+		});
+		await Promise.resolve();
+		try {
+			expect(child?.kills).toBeGreaterThan(0);
+			expect(disposed).toBe(false);
+			expect(pidfiles()).toHaveLength(1);
+		} finally {
+			child?.exit(null, "SIGKILL");
+		}
+		expect((await outcome)[0]?.status).toBe("rejected");
+		await disposal;
+		expect(clock.pending).toBe(0);
+		expect(readdirSync(tmp.dir)).toEqual([]);
+	});
+
+	it.each([
+		["a different name at the cap", "fifth", "at most 5 monitors can run at once"],
+		["the same name", "outer", 'a running monitor is already named "outer"'],
+	])("rejects a start whose match getter reenters with %s", async (_label, nestedName, error) => {
+		const mgr = manager();
+		for (const name of ["a", "b", "c", "d"]) await mgr.start({ argv: ["fixture"], name }, tmp.dir);
+		let nested: Promise<unknown> | undefined;
+		const params = {
+			argv: ["fixture"],
+			name: "outer",
+			get match(): string | undefined {
+				nested ??= mgr.start({ argv: ["fixture"], name: nestedName }, tmp.dir);
+				return undefined;
+			},
+		};
+		await expect(mgr.start(params, tmp.dir)).rejects.toThrow(error);
+		await expect(nested).resolves.toMatchObject({ name: nestedName, status: "running" });
+		expect(processes.calls).toHaveLength(5);
+		expect(mgr.running()).toHaveLength(5);
+	});
+
+	it("rejects a non-array argv through the snapshot without spawning", async () => {
+		const mgr = manager();
+		await expect(mgr.start({ argv: "fixture" as unknown as string[], name: "scalar" }, tmp.dir)).rejects.toThrow(
+			"argv must be a non-empty array",
+		);
+		expect(processes.calls).toEqual([]);
+	});
+
+	it("rejects a non-string match before it can run caller code", async () => {
+		const mgr = manager();
+		const coerce = vi.fn(() => "x");
+		await expect(
+			mgr.start({ argv: ["fixture"], name: "coerced", match: { toString: coerce } as unknown as string }, tmp.dir),
+		).rejects.toThrow("match must be a string");
+		expect(coerce).not.toHaveBeenCalled();
+		expect(processes.calls).toEqual([]);
 	});
 
 	it("does not publish a registered start after disposal begins in a microtask", async () => {
