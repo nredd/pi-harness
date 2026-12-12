@@ -84,6 +84,18 @@ concurrent writes. Strict admission compares POSIX paths, not case-folded ones, 
 volume collision is not rejected before npm; the installed-byte audit is the only backstop. Real stock
 replay is validated only on a disposable hosted runner; nothing here executes stock npm locally.
 
+The private `_transact_stock` binds an independently trusted `StackPin` to the exact source,
+installer, reviewed-pin, ordered declarations and all-platform graph bytes. It audits a current
+installation before replay; a write requires consent before staging, rechecks protected inputs and
+replacement targets, then journals core, packages, settings, link and stock state using a
+`stock-<snapshot SHA-256>` core path. Agent archives use strict admission without core alias
+exceptions. The caller must authenticate inputs, hold the installer lock, protect files and staging
+from concurrent writes, and provide an isolated post-check; directory anchors alone do not protect
+file contents. This is not connected to a public installer or promotion. The repeat audit does not
+yet prove the launcher is executable or supplied by the selected coding agent, and the core archive's
+installed manifest name and version are not independently checked. Synthetic recovery tests do not
+qualify real stock platform execution.
+
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
 both selected graphs offline into private core and agent trees for the existing journaled switch;

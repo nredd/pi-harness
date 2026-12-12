@@ -131,6 +131,7 @@ if TYPE_CHECKING:
 LOGGER = logging.getLogger(__name__)
 SEMVER = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 NODE_ENGINE = re.compile(r"^>=\s*(\d+\.\d+\.\d+)$")
+STOCK_CORE = re.compile(r"stock-[0-9a-f]{64}")
 # Only platforms an installer run was recorded on. Others are refused, not guessed.
 SUPPORTED_PLATFORMS = {("Darwin", "arm64"): "macOS on Apple silicon", ("Linux", "x86_64"): "Linux x86-64"}
 REQUIRED_TOOLS = {
@@ -2201,7 +2202,8 @@ def journaled_path(layout: Layout, target: Path) -> tuple[str, frozenset[str]]:
     known = journaled_paths(layout).get(target)
     if known is not None:
         return known
-    if target.parent == layout.root / "core" and CORE_TAG.fullmatch(target.name):
+    stock_core = not layout.unsupported_platform and STOCK_CORE.fullmatch(target.name)
+    if target.parent == layout.root / "core" and (CORE_TAG.fullmatch(target.name) or stock_core):
         if entry_kind(target.parent) not in {None, "directory"}:
             raise ValueError(f"Core parent '{target.parent}' is not a real directory")
         return f"core-{target.name}", frozenset({"directory", "symlink"})
@@ -3171,10 +3173,58 @@ def switch_anchored(
         staged_core (Path | None): staged core prefix.
         after_switch_step (Callable[[str], None] | None): optional post-placement checkpoint.
     """
+    state: dict[str, str] = {
+        "source_sha": verified.snapshot.source_sha,
+        "stack_sha256": verified.snapshot.stack_sha256,
+        "agent_dir": str(layout.agent_dir),
+        "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
+    }
+    if plan.packages_only:
+        state["mode"] = install_mode(True, dev=verified.dev)
+    else:
+        state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
+    _switch_placement(
+        layout,
+        plan,
+        staged_agent,
+        journal,
+        core_name=verified.stack.core.tag,
+        state=state,
+        staged_core=staged_core,
+        after_switch_step=after_switch_step,
+    )
+
+
+def _switch_placement(
+    layout: Layout,
+    plan: Plan,
+    staged_agent: Path | None,
+    journal: Journal,
+    *,
+    core_name: str,
+    state: dict[str, str],
+    staged_core: Path | None,
+    after_switch_step: Callable[[str], None] | None,
+) -> None:
+    """Place a selected core, packages and state with the existing journal.
+
+    Parameters:
+        layout (Layout): installer paths.
+        plan (Plan): desired settings, links and retirements.
+        staged_agent (Path | None): staged agent tree.
+        journal (Journal): journal with an open backup directory.
+        core_name (str): validated core directory name.
+        state (dict[str, str]): exact installation state to write last.
+        staged_core (Path | None): staged core tree.
+        after_switch_step (Callable[[str], None] | None): optional interruption checkpoint.
+
+    Raises:
+        OSError | ValueError: a path or journal operation fails.
+    """
     journal.anchors.directory(layout.agent_dir, create=True)
     if staged_core is not None:
-        prefix = layout.core(verified.stack.core.tag)
-        backup = journal.record(prefix, f"core-{verified.stack.core.tag}")
+        prefix = layout.core(core_name)
+        backup = journal.record(prefix, f"core-{core_name}")
         if backup is not None:
             journal.save(prefix, backup)
         journal.anchors.directory(prefix.parent, create=True)
@@ -3211,16 +3261,6 @@ def switch_anchored(
             journal.place(temporary, layout.link)
         finally:
             remove(temporary, anchors=journal.anchors)
-    state: dict[str, str] = {
-        "source_sha": verified.snapshot.source_sha,
-        "stack_sha256": verified.snapshot.stack_sha256,
-        "agent_dir": str(layout.agent_dir),
-        "installed_at": datetime.now(UTC).isoformat(timespec="seconds"),
-    }
-    if plan.packages_only:
-        state["mode"] = install_mode(True, dev=verified.dev)
-    else:
-        state |= {"core": str(layout.core(verified.stack.core.tag)), "link": str(layout.link)}
     replace_file(journal, layout.state, STATE_FILE, json.dumps(state, indent=2) + "\n")
     if after_switch_step is not None:
         after_switch_step("state")
