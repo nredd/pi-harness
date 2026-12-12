@@ -84,20 +84,17 @@ concurrent writes. Strict admission compares POSIX paths, not case-folded ones, 
 volume collision is not rejected before npm; the installed-byte audit is the only backstop. Real stock
 replay is validated only on a disposable hosted runner; nothing here executes stock npm locally.
 
-The private `_select_stock_snapshot` checks exact snapshot bytes against an independently trusted
-`StackPin`, source and installer identities, reviewed-pin bytes, all-platform graph digests, ordered
-npm declarations and selected local archive SRIs. It does not authenticate its caller-supplied pin
-or inventory, execute packages, or protect inputs from concurrent writes. `_stage_stock_selection`
-re-verifies the core inventory and selected
-archive bytes, validates agent archive envelopes before npm, then stages both graphs offline under
-caller-held directory anchors. `_switch_stock` revalidates that selection and both staged trees,
-derives a `stock-<snapshot SHA-256>` core path, and uses the existing journal to switch core,
-packages, settings, link and stock state. Its caller supplies consent and an isolated post-check;
-a repeat skips switching only after state, settings, link and installed-byte audits agree. It is not
-connected to a public installer or promotion. The caller must authenticate the input identities,
-hold the installer lock, and protect files and staging from concurrent writes; directory anchors
-alone do not protect file contents. Agent archives currently use strict admission without core alias
-exceptions. Synthetic crash tests exercise journal recovery, not real stock platform qualification.
+The private `_transact_stock` binds an independently trusted `StackPin` to the exact source,
+installer, reviewed-pin, ordered declarations and all-platform graph bytes. It audits a current
+installation before replay; a write requires consent before staging, rechecks protected inputs and
+replacement targets, then journals core, packages, settings, link and stock state using a
+`stock-<snapshot SHA-256>` core path. Agent archives use strict admission without core alias
+exceptions. The caller must authenticate inputs, hold the installer lock, protect files and staging
+from concurrent writes, and provide an isolated post-check; directory anchors alone do not protect
+file contents. This is not connected to a public installer or promotion. The repeat audit does not
+yet prove the launcher is executable or supplied by the selected coding agent, and the core archive's
+installed manifest name and version are not independently checked. Synthetic recovery tests do not
+qualify real stock platform execution.
 
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays

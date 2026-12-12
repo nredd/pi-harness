@@ -15,7 +15,7 @@ from hashlib import sha256, sha512
 from pathlib import Path
 from textwrap import dedent
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from pi_release import install, runtime_lock, upstream_plan
@@ -27,7 +27,10 @@ from pi_release.upstream_plan import stage_core_inventory, verify_core_inventory
 from pi_release.upstream_predecessor import stage_predecessor
 from pydantic import ValidationError
 
-from tests.test_upstream_transaction import predecessor_fixture
+from tests.test_upstream_transaction import predecessor_fixture, recover_in_fresh_process
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 
 def write_inert_stock_archives(data: InventoryFixture) -> None:
@@ -54,7 +57,7 @@ def vary_stock_staging_inputs(
     graphs: dict[str, dict[str, bytes]],
     *,
     tmp_path: Path,
-    data: InventoryFixture,
+    coding_archive: Path,
 ) -> tuple[bytes, StackPin, dict[str, Path]]:
     """Change one selected input, including a correctly pinned malformed agent archive."""
     if case == "snapshot":
@@ -79,7 +82,7 @@ def vary_stock_staging_inputs(
     else:
         agent_archives = inventory.archives
     if case == "core-archive":
-        data.root.write_bytes(b"modified")
+        coding_archive.write_bytes(b"modified")
     return snapshot, pin, agent_archives
 
 
@@ -97,40 +100,19 @@ def vary_stock_paths(case: str, kwargs: dict[str, Any], staging: Path, tmp_path:
         (staging / "existing").touch()
 
 
-def exercise_first_stock_switch(
-    staged: upstream_plan._StagedStock,
-    layout: Layout,
-    anchors: Any,
-    snapshot: bytes,
-    pin: StackPin,
-    *,
-    kwargs: dict[str, Any],
-    inventory: upstream_plan.CoreInventory,
-) -> None:
-    """Switch audited synthetic trees, then audit an identical repeat."""
-    assert staged.selection.snapshot_sha256 == pin.snapshot_sha256
-    assert staged.selection.core == inventory.graph
-    assert staged.selection.agent == inventory.graph
-    assert (staged.core / "bin/pi").readlink() == Path("../node_modules/.bin/pi")
-    assert (staged.core / ROOT / "index.js").read_bytes() == b"// inert\n"
-    assert (staged.agent / "npm" / ROOT / "index.js").read_bytes() == b"// inert\n"
-    journal = install.Journal(layout, layout.backups / "first", anchors=anchors)
-    assert upstream_plan._switch_stock(
-        staged, layout, journal, consent=lambda plan: None, post_check=lambda path: None
-    )
-    prefix = layout.core(f"stock-{pin.snapshot_sha256}")
-    assert layout.link.readlink() == prefix / "bin/pi"
-    assert (prefix / ROOT / "index.js").read_bytes() == b"// inert\n"
-    assert json.loads(layout.state.read_text())["snapshot_sha256"] == pin.snapshot_sha256
-    again = layout.root / "staging" / "again"
-    again.mkdir()
-    kwargs["staging"] = again
-    staged_again = upstream_plan._stage_stock_selection(snapshot, pin, **kwargs)
-    journal = install.Journal(layout, layout.backups / "again", anchors=anchors)
-    assert not upstream_plan._switch_stock(
-        staged_again, layout, journal, consent=lambda plan: None, post_check=lambda path: None
-    )
-    assert not layout.journal.exists()
+def configure_staging_swap(staging: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Swap the private staging directory while core archive verification runs."""
+    original_validate = upstream_plan.validate_archive
+    displaced = staging.with_name("displaced")
+
+    def replace_staging(path: Path, **extra: Any) -> None:
+        original_validate(path, **extra)
+        if not displaced.exists():
+            staging.rename(displaced)
+            staging.mkdir()
+
+    monkeypatch.setattr(upstream_plan, "validate_archive", replace_staging)
+    return displaced
 
 
 @pytest.mark.parametrize(
@@ -154,52 +136,27 @@ def test_stage_stock_selection_uses_verified_graphs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Replay inert archives offline, rejecting changed selection bytes before npm."""
-    check_output = subprocess.check_output
-    data = fixture(tmp_path, monkeypatch)
-    monkeypatch.setattr(subprocess, "check_output", check_output)
-    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
-    write_inert_stock_archives(data)
-    data.lock["packages"][ROOT]["bin"] = {"pi": "index.js"}
-    data.lock["packages"][SIBLING]["integrity"] = sri(data.archives[SIBLING].read_bytes())
-    reviewed = repin_lock(data.lock_path, data.pin, data.lock)
-    reviewed = reviewed.model_copy(
-        update={"npm": reviewed.npm.model_copy(update={"sha512": sha512(data.root.read_bytes()).hexdigest()})}
-    )
+    document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
+    snapshot, pin = stock_bytes(document, "a")
+    reviewed = ReviewedPin.model_validate_json(kwargs["reviewed_pin_bytes"])
     inventory = verify_core_inventory(
-        data.package,
-        data.lock_path,
-        coding_archive=data.root,
-        bundle=data.bundle,
-        gh=data.gh,
+        kwargs["package"],
+        kwargs["lock"],
+        coding_archive=kwargs["coding_archive"],
+        bundle=kwargs["bundle"],
+        gh=kwargs["gh"],
         pin=reviewed,
-        archives=data.archives,
+        archives=kwargs["core_archives"],
     )
-    graph = inventory.graph.model_dump_json().encode()
-    graphs = {key: {"core": graph, "agent": graph} for key in runtime_lock.PLATFORMS}
-    reviewed_bytes = reviewed.model_dump_json().encode()
-    snapshot = json.dumps(
-        {
-            "source_sha": "a" * 40,
-            "installer_sha": "b" * 40,
-            "reviewed_pin_sha256": sha256(reviewed_bytes).hexdigest(),
-            "declarations": ["npm:@earendil-works/pi-coding-agent@1.0.0"],
-            "graph_sha256": {
-                key: {"core": sha256(graph).hexdigest(), "agent": sha256(graph).hexdigest()}
-                for key in runtime_lock.PLATFORMS
-            },
-        }
-    ).encode()
-    pin = StackPin(schema_version=1, source_sha="a" * 40, snapshot_sha256=sha256(snapshot).hexdigest())
+    graphs = kwargs["graphs"]
     monkeypatch.setattr(upstream_plan.platform, "system", lambda: "Linux")
     monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "x86_64")
-    npm = shutil.which("npm")
-    assert npm is not None
-    layout = Layout.from_env({}, tmp_path, None)
     staging = layout.root / "staging" / "test"
     staging.mkdir(parents=True)
     snapshot, pin, agent_archives = vary_stock_staging_inputs(
-        case, snapshot, pin, inventory, graphs, tmp_path=tmp_path, data=data
+        case, snapshot, pin, inventory, graphs, tmp_path=tmp_path, coding_archive=kwargs["coding_archive"]
     )
+    kwargs |= {"staging": staging, "agent_archives": agent_archives}
     if case != "valid":
         monkeypatch.setattr(
             upstream_plan, "stage_core_inventory", lambda *args, **kwargs: pytest.fail("npm ran")
@@ -209,50 +166,66 @@ def test_stage_stock_selection_uses_verified_graphs(
             upstream_plan, "verify_core_inventory", lambda *args, **kwargs: pytest.fail("verification ran")
         )
     if case == "anchor-swap":
-        original_validate = upstream_plan.validate_archive
-        displaced = staging.with_name("displaced")
-
-        def replace_staging(path: Path, **kwargs: Any) -> None:
-            original_validate(path, **kwargs)
-            if not displaced.exists():
-                staging.rename(displaced)
-                staging.mkdir()
-
-        monkeypatch.setattr(upstream_plan, "validate_archive", replace_staging)
+        displaced = configure_staging_swap(staging, monkeypatch)
     with install.locked(layout) as anchors:
-        kwargs: dict[str, Any] = {
-            "installer_sha": "b" * 40,
-            "reviewed_pin_bytes": reviewed_bytes,
-            "graphs": graphs,
-            "package": data.package,
-            "lock": data.lock_path,
-            "coding_archive": data.root,
-            "bundle": data.bundle,
-            "gh": data.gh,
-            "core_archives": data.archives,
-            "agent_archives": agent_archives,
-            "sibling_bundles": {},
-            "layout": layout,
-            "staging": staging,
-            "npm": npm,
-            "anchors": anchors,
-        }
+        journal = install.Journal(layout, layout.backups / "first", anchors=anchors)
         vary_stock_paths(case, kwargs, staging, tmp_path)
         if case != "valid":
             with pytest.raises(
                 (ValueError, OSError, tarfile.TarError),
                 match=r"snapshot|reviewed pin|graph|archive|tarball|gzip|changed|paths|empty",
             ):
-                upstream_plan._stage_stock_selection(snapshot, pin, **kwargs)
+                upstream_plan._transact_stock(
+                    snapshot,
+                    pin,
+                    journal=journal,
+                    consent=lambda plan: None,
+                    post_check=lambda path: None,
+                    **kwargs,
+                )
             assert len(list(staging.iterdir())) == (1 if case == "occupied" else 0)
             if case == "anchor-swap":
                 staging.rmdir()
                 displaced.rename(staging)
             return
-        staged = upstream_plan._stage_stock_selection(snapshot, pin, **kwargs)
-        exercise_first_stock_switch(
-            staged, layout, anchors, snapshot, pin, kwargs=kwargs, inventory=inventory
+        approved: list[bool] = []
+
+        def consent(plan: install.Plan) -> None:
+            assert plan.install_core
+            assert not (staging / "core").exists()
+            assert not (staging / "agent").exists()
+            approved.append(True)
+
+        assert upstream_plan._transact_stock(
+            snapshot,
+            pin,
+            journal=journal,
+            consent=consent,
+            post_check=lambda path: None,
+            **kwargs,
         )
+        assert approved == [True]
+        prefix = layout.core(f"stock-{pin.snapshot_sha256}")
+        assert layout.link.readlink() == prefix / "bin/pi"
+        assert (prefix / ROOT / "index.js").read_bytes() == b"// inert\n"
+        assert (layout.agent_dir / "npm" / ROOT / "index.js").read_bytes() == b"// inert\n"
+        assert json.loads(layout.state.read_text())["snapshot_sha256"] == pin.snapshot_sha256
+        again = layout.root / "staging" / "again"
+        kwargs["staging"] = again
+        monkeypatch.setattr(
+            upstream_plan, "stage_core_inventory", lambda *args, **extra: pytest.fail("replayed")
+        )
+        journal = install.Journal(layout, layout.backups / "again", anchors=anchors)
+        assert not upstream_plan._transact_stock(
+            snapshot,
+            pin,
+            journal=journal,
+            consent=lambda plan: pytest.fail("consent on repeat"),
+            post_check=lambda path: None,
+            **kwargs,
+        )
+        assert not again.exists()
+        assert not layout.journal.exists()
 
 
 def reject_stock_selection_mismatches(
@@ -350,11 +323,13 @@ def test_stock_snapshot_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
         pin = StackPin(
             schema_version=1, source_sha=source, snapshot_sha256=digest or sha256(snapshot).hexdigest()
         )
+        parsed = upstream_plan._parse_stock_snapshot(
+            snapshot, pin, installer_sha=installer, reviewed_pin_bytes=pin_bytes
+        )
         return upstream_plan._select_stock_snapshot(
-            snapshot,
+            parsed,
             pin,
-            installer_sha=installer,
-            reviewed_pin_bytes=pin_bytes,
+            reviewed=ReviewedPin.model_validate_json(pin_bytes),
             graphs=graphs if selected is None else selected,
             inventory=inv,
             agent_archives=inventory.archives if archives is None else archives,
@@ -1385,11 +1360,15 @@ def stage_and_switch_stock(
     """Run one isolated synthetic stock switch under the real lock and journal."""
     with install.locked(layout) as held:
         staging = layout.root / "staging" / name
-        staging.mkdir(parents=True)
-        staged = upstream_plan._stage_stock_selection(snapshot, pin, staging=staging, anchors=held, **kwargs)
         journal = install.Journal(layout, layout.backups / name, anchors=held)
-        return upstream_plan._switch_stock(
-            staged, layout, journal, consent=lambda plan: None, post_check=post_check
+        return upstream_plan._transact_stock(
+            snapshot,
+            pin,
+            staging=staging,
+            journal=journal,
+            consent=lambda plan: None,
+            post_check=post_check,
+            **kwargs,
         )
 
 
@@ -1426,13 +1405,20 @@ def test_stock_upgrade_crash_and_retained_predecessor(
     """Recover an interrupted stock switch in a fresh process and replay retained predecessor."""
     document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
     first, first_pin = stock_bytes(document, "a")
-    upgrade, upgrade_pin = stock_bytes(document, "b")
-    interrupted_document, interrupted_kwargs = alternate_stock_inputs(document, kwargs, tmp_path)
-    interrupted, interrupted_pin = stock_bytes(interrupted_document, "c")
+    upgrade_document, upgrade_kwargs = alternate_stock_inputs(document, kwargs, tmp_path)
+    upgrade, upgrade_pin = stock_bytes(upgrade_document, "b")
+    interrupted, interrupted_pin = stock_bytes(document, "c")
     assert stage_and_switch_stock(layout, first, first_pin, kwargs, "first")
     assert not stage_and_switch_stock(layout, first, first_pin, kwargs, "repeat")
     exercise_stock_repeat_repairs(layout, first_pin, kwargs, first, tmp_path)
-    assert stage_and_switch_stock(layout, upgrade, upgrade_pin, kwargs, "upgrade")
+    assert stage_and_switch_stock(layout, upgrade, upgrade_pin, upgrade_kwargs, "upgrade")
+    assert (
+        layout.agent_dir / "npm/node_modules/alternate-fixture/index.js"
+    ).read_bytes() == b"// alternate\n"
+    assert not (layout.agent_dir / "npm" / ROOT).exists()
+    assert json.loads((layout.agent_dir / "settings.json").read_text())["packages"] == [
+        "npm:alternate-fixture@2.0.0"
+    ]
     prior_state = layout.state.read_bytes()
     prior_settings = (layout.agent_dir / "settings.json").read_bytes()
     prior_link = layout.link.readlink()
@@ -1442,12 +1428,12 @@ def test_stock_upgrade_crash_and_retained_predecessor(
 
     with pytest.raises(ValueError, match="post-check failure"):
         stage_and_switch_stock(
-            layout, interrupted, interrupted_pin, interrupted_kwargs, "failed", post_check=fail_post_check
+            layout, interrupted, interrupted_pin, kwargs, "failed", post_check=fail_post_check
         )
     assert layout.state.read_bytes() == prior_state
     assert layout.link.readlink() == prior_link
     assert not layout.journal.exists()
-    payload = pickle.dumps((layout, interrupted, interrupted_pin, interrupted_kwargs, stop))
+    payload = pickle.dumps((layout, interrupted, interrupted_pin, kwargs, stop))
     script = dedent("""\
         import os, pickle, sys
         from pi_release import install, upstream_plan
@@ -1455,12 +1441,9 @@ def test_stock_upgrade_crash_and_retained_predecessor(
         upstream_plan.verify_npm_attestation = lambda *args: None
         with install.locked(layout) as held:
             staging = layout.root / 'staging' / 'crash'
-            staging.mkdir(parents=True)
-            staged = upstream_plan._stage_stock_selection(
-                snapshot, pin, staging=staging, anchors=held, **kwargs)
             journal = install.Journal(layout, layout.backups / 'crash', anchors=held)
-            upstream_plan._switch_stock(staged, layout, journal, consent=lambda plan: None,
-                post_check=lambda path: None,
+            upstream_plan._transact_stock(snapshot, pin, staging=staging, journal=journal,
+                consent=lambda plan: None, post_check=lambda path: None, **kwargs,
                 after_switch_step=lambda step: os._exit(77) if step == stop else None)
         os._exit(78)
     """)
@@ -1469,17 +1452,104 @@ def test_stock_upgrade_crash_and_retained_predecessor(
     )
     assert result.returncode == 77, result.stderr.decode()
     assert layout.journal.exists()
-    with install.locked(layout) as held:
-        install.rollback(layout, anchors=held)
+    recover_in_fresh_process(tmp_path)
     assert layout.state.read_bytes() == prior_state
     assert (layout.agent_dir / "settings.json").read_bytes() == prior_settings
     assert layout.link.readlink() == prior_link
     assert not layout.core(f"stock-{interrupted_pin.snapshot_sha256}").exists()
-    assert (layout.agent_dir / "npm" / ROOT / "index.js").read_bytes() == b"// inert\n"
-    assert not (layout.agent_dir / "npm/node_modules/alternate-fixture").exists()
+    assert (
+        layout.agent_dir / "npm/node_modules/alternate-fixture/index.js"
+    ).read_bytes() == b"// alternate\n"
+    assert not (layout.agent_dir / "npm" / ROOT).exists()
     assert stage_and_switch_stock(layout, first, first_pin, kwargs, "restore")
     assert json.loads(layout.state.read_text())["snapshot_sha256"] == first_pin.snapshot_sha256
     assert layout.link.readlink() == layout.core(f"stock-{first_pin.snapshot_sha256}") / "bin/pi"
+
+
+def configure_launcher_mutation(
+    case: str,
+    staging: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    graphs: dict[str, Any],
+    layout: Layout,
+) -> None:
+    """Alter a staged fixture launcher after offline package replay."""
+    original_install = upstream_plan.install_graph
+
+    def alter_launcher(*args: Any, **extra: Any) -> None:
+        original_install(*args, **extra)
+        if args[1] != staging / "agent" / "npm":
+            return
+        if case == "selection-after-replay":
+            graphs["linux-arm64"]["agent"] += b" "
+            return
+        if case == "target-after-replay":
+            layout.agent_dir.mkdir(parents=True, exist_ok=True)
+            (layout.agent_dir / "settings.json").write_text("{}")
+            return
+        bin_dir = staging / "core" / "bin"
+        if case == "launcher":
+            launcher = bin_dir / "pi"
+            launcher.unlink()
+            launcher.symlink_to("elsewhere")
+        else:
+            bin_dir.rename(staging / "core" / "bin-old")
+            redirected = tmp_path / "redirected"
+            redirected.mkdir()
+            (redirected / "pi").symlink_to("../node_modules/.bin/pi")
+            bin_dir.symlink_to(redirected, target_is_directory=True)
+
+    monkeypatch.setattr(upstream_plan, "install_graph", alter_launcher)
+
+
+def configure_target_change(layout: Layout, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Change settings after their original content was captured."""
+    original_targets = upstream_plan._stock_originals
+
+    def alter_before_consent(targets: tuple[Path, ...]) -> Any:
+        captured = original_targets(targets)
+        layout.agent_dir.mkdir(parents=True, exist_ok=True)
+        (layout.agent_dir / "settings.json").write_text('{"external": true}')
+        return captured
+
+    monkeypatch.setattr(upstream_plan, "_stock_originals", alter_before_consent)
+
+
+def stock_test_consent(
+    case: str, kwargs: dict[str, Any], layout: Layout, staging: Path
+) -> Callable[[install.Plan], None]:
+    """Create the selected consent callback for synthetic change tests."""
+
+    def consent(plan: install.Plan) -> None:
+        if case == "consent-refuse":
+            raise ValueError("Consent refused")
+        if case == "staging-after-consent":
+            staging.mkdir(parents=True)
+            (staging / "foreign").touch()
+        if case == "selection":
+            kwargs["graphs"]["linux-x64"]["agent"] += b" "
+        if case == "archive-after-consent":
+            kwargs["agent_archives"][ROOT].write_bytes(b"changed after consent")
+        if case == "target-after-consent":
+            layout.agent_dir.mkdir(parents=True, exist_ok=True)
+            (layout.agent_dir / "settings.json").write_text("{}")
+
+    return consent
+
+
+def configure_selection_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Return a different selection after the initial identity was admitted."""
+    original_select = upstream_plan._select_stock_snapshot
+    selections: list[upstream_plan._StockSelection] = []
+
+    def changed_selection(*args: Any, **extra: Any) -> upstream_plan._StockSelection:
+        selected = original_select(*args, **extra)
+        selections.append(selected)
+        return replace(selected, platform="wrong") if len(selections) == 2 else selected
+
+    monkeypatch.setattr(upstream_plan, "_select_stock_snapshot", changed_selection)
 
 
 @pytest.mark.parametrize(
@@ -1488,6 +1558,14 @@ def test_stock_upgrade_crash_and_retained_predecessor(
         "journal",
         "journal-symlink",
         "selection",
+        "selection-object",
+        "consent-refuse",
+        "staging-after-consent",
+        "archive-after-consent",
+        "target-after-consent",
+        "target-before-consent",
+        "selection-after-replay",
+        "target-after-replay",
         "launcher",
         "bin-symlink",
         "staging",
@@ -1499,64 +1577,79 @@ def test_stock_upgrade_crash_and_retained_predecessor(
 def test_stock_switch_rejects_or_rolls_back_invalid_inputs(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
-    """Refuse invalid selection and restore a transaction whose post-switch audit fails."""
+    """Refuse changed inputs and restore a transaction whose post-switch audit fails."""
     document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
     if case == "filtered":
         document["declarations"] = [{"source": "npm:@earendil-works/pi-coding-agent@1.0.0", "skills": []}]
     snapshot, pin = stock_bytes(document, "a")
     with install.locked(layout) as anchors:
         staging = layout.root / "staging" / "case"
-        staging.mkdir(parents=True)
-        staged = upstream_plan._stage_stock_selection(
-            snapshot, pin, staging=staging, anchors=anchors, **kwargs
-        )
         journal = install.Journal(layout, layout.backups / "case", anchors=anchors)
         if case == "journal":
             journal.steps.append({})
         if case == "journal-symlink":
             layout.journal.symlink_to(layout.root / "missing-journal")
-        if case == "selection":
-            staged = replace(staged, selection=replace(staged.selection, platform="wrong"))
         if case == "staging":
-            staged = replace(staged, agent=tmp_path)
-        if case == "launcher":
-            launcher = staged.core / "bin/pi"
-            launcher.unlink()
-            launcher.symlink_to("elsewhere")
-        if case == "bin-symlink":
-            bin_dir = staged.core / "bin"
-            bin_dir.rename(staged.core / "bin-old")
-            redirected = tmp_path / "redirected"
-            redirected.mkdir()
-            (redirected / "pi").symlink_to("../node_modules/.bin/pi")
-            bin_dir.symlink_to(redirected, target_is_directory=True)
+            staging = tmp_path / "outside"
         if case == "audit":
-            monkeypatch.setattr(upstream_plan, "_stock_is_ready", lambda *args: False)
+            monkeypatch.setattr(upstream_plan, "_stock_is_ready", lambda *args, **extra: False)
+        if case == "target-before-consent":
+            configure_target_change(layout, monkeypatch)
+        if case == "selection-object":
+            configure_selection_change(monkeypatch)
         if case == "early-failure":
 
-            def fail_placement(*args: Any, **kwargs: Any) -> None:
+            def fail_placement(*args: Any, **extra: Any) -> None:
                 raise ValueError("Synthetic pre-journal failure")
 
             monkeypatch.setattr(install, "_switch_placement", fail_placement)
+        if case in {"launcher", "bin-symlink", "selection-after-replay", "target-after-replay"}:
+            configure_launcher_mutation(
+                case, staging, tmp_path, monkeypatch, graphs=kwargs["graphs"], layout=layout
+            )
+
+        consent = stock_test_consent(case, kwargs, layout, staging)
         if case == "filtered":
-            assert upstream_plan._switch_stock(
-                staged, layout, journal, consent=lambda plan: None, post_check=lambda path: None
+            assert upstream_plan._transact_stock(
+                snapshot,
+                pin,
+                staging=staging,
+                journal=journal,
+                consent=consent,
+                post_check=lambda path: None,
+                **kwargs,
             )
             assert json.loads((layout.agent_dir / "subagents.json").read_text())["packageAgents"] is False
         else:
             with pytest.raises(
                 (ValueError, OSError),
-                match=r"journal|selection changed|launcher|private layout|post-switch|changed during",
+                match=r"journal|graph|archive|launcher|paths|post-switch|changed|Consent refused|empty",
             ):
-                upstream_plan._switch_stock(
-                    staged, layout, journal, consent=lambda plan: None, post_check=lambda path: None
+                upstream_plan._transact_stock(
+                    snapshot,
+                    pin,
+                    staging=staging,
+                    journal=journal,
+                    consent=consent,
+                    post_check=lambda path: None,
+                    **kwargs,
                 )
             assert not layout.journal.exists()
+            if case in {
+                "selection",
+                "selection-object",
+                "consent-refuse",
+                "archive-after-consent",
+                "target-after-consent",
+                "target-before-consent",
+            }:
+                assert not staging.exists()
             if case == "journal-symlink":
                 assert layout.journal.is_symlink()
             if case == "bin-symlink":
+                bin_dir = staging / "core" / "bin"
                 bin_dir.unlink()
-                (staged.core / "bin-old").rename(bin_dir)
+                (staging / "core" / "bin-old").rename(bin_dir)
             assert not layout.state.exists()
 
 
