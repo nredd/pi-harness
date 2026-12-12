@@ -176,17 +176,20 @@ the checkpoint tool. Deferred-tool configurations must keep `orchestrator_checkp
   and later recovery after SIGKILL. Sweeps reauthenticate the leader after enumerating members;
   uncertain identities or guards never authorize signaling. Reap checks are bounded to 20 polls
   after escalation; a timeout keeps authenticated recovery on disk rather than claiming cleanup.
-  A start creates its recovery directory first, so an unusable root denies it before anything runs.
+  Start parameters are read once, before admission; a non-string `match` is rejected. A start then
+  creates its recovery directory, so failing to create it denies the start before anything runs; a
+  directory that exists but cannot be written fails later, at the pidfile write below.
   Commands launch directly: Node and Bun return from spawn only after the target exec'd, and an exec
   failure (e.g. `ENOENT`) is a start error with nothing recorded. Ownership and the pidfile are
   recorded in that same synchronous turn, before control returns to the event loop, so the exit
   backstop and disposal already cover a start still in flight. This is no pre-exec gate: the target
   may run before its pidfile exists, an uncatchable owner death (SIGKILL, native crash) between exec
   and that record can leak its group, and a pidfile write failure kills a target that already ran
-  (`started pid N but cannot record monitor pidfile, so killed it`), not a denial. Anything after
-  exec, including exit `125`-`127`, is the target's own exit. Matcher initialization failures also
-  kill the child; its pidfile goes once its exit is processed. Disposal kills and waits for starts in
-  flight, and a start that finishes after disposal began is never published. Concurrent disposal
+  (`started pid N but cannot record monitor pidfile, so killed it`) at once, not a denial. Anything
+  after exec, including exit `125`-`127`, is the target's own exit. A failure while setting up the
+  matcher, batching or timeout also kills the child; its pidfile goes once its exit is processed.
+  Disposal kills and waits for starts in flight, and a start that finishes after disposal began, or
+  whose widget refresh began it, is never published. Concurrent disposal
   calls, including calls from termination callbacks, share one cleanup promise. Child sessions get no
   monitors. Files live at
   `$TMPDIR/pi-monitors-<uid>/<ownerPid>.<generation>/<monitorId>.json`. Each manager gets its own

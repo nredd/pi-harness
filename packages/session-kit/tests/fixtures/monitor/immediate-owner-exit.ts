@@ -18,5 +18,13 @@ void mgr.start(
 	process.cwd(),
 );
 const wait = new Int32Array(new SharedArrayBuffer(4));
-while (!existsSync("leader")) Atomics.wait(wait, 0, 0, 5);
+// Bounded on its own, so a dead or stuck caller never leaves this fixture polling forever.
+const deadline = Date.now() + 10_000;
+while (!existsSync("leader")) {
+	if (Date.now() > deadline) {
+		process.stderr.write("monitor leader never became ready\n");
+		process.exit(2);
+	}
+	Atomics.wait(wait, 0, 0, 5);
+}
 process.exit(0);

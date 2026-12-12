@@ -142,8 +142,10 @@ export function register(
 					{ triggerTurn: true, deliverAs: "followUp" },
 				);
 			},
+			// The manager calls this only while live, but the refresh itself may start teardown: then publish nothing.
 			onChange: () => {
 				w.refresh();
+				if (manager !== m) return;
 				announce(m.running());
 			},
 		});
