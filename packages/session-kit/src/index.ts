@@ -31,7 +31,7 @@ export interface SessionKitOptions {
 	clock?: Clock;
 	/**
 	 * Child boundary only; validation, matching, ring buffering and message delivery stay in the manager.
-	 * Must call `options.onSpawn` synchronously with the process it returns, or the start is refused and that process killed.
+	 * Must honor the `SpawnOptions.onSpawn` contract.
 	 */
 	spawnMonitor?: (argv: readonly string[], options: SpawnOptions) => Promise<MonitorProcess>;
 }

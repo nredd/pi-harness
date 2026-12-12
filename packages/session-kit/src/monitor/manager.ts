@@ -45,6 +45,11 @@ export class MonitorError extends Error {}
 
 const SHUTTING_DOWN = "this session is shutting down";
 
+/** A thrown value's message; custom spawners may reject with anything. */
+function messageOf(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
+}
+
 /**
  * A start in flight. Reserves its name before spawn, owns the leader from the synchronous `onSpawn`
  * on (so the exit backstop and disposal see it), and releases once the start registered or cleaned up.
@@ -157,6 +162,8 @@ export class MonitorManager {
 			// never publish a start that shutdown already announced as gone.
 			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 			this.opts.onChange?.();
+			// The refresh itself may have started disposal.
+			if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 			return toInfo(m);
 		} catch (error) {
 			// Pidfile writes recreate it, so dropping an empty directory never races a concurrent start.
@@ -180,7 +187,7 @@ export class MonitorManager {
 		try {
 			mkdirSync(this.sessionDir, { recursive: true, mode: 0o700 });
 		} catch (error) {
-			throw new MonitorError(`cannot record monitor pidfile: ${(error as Error).message}`, { cause: error });
+			throw new MonitorError(`cannot record monitor pidfile: ${messageOf(error)}`, { cause: error });
 		}
 		const ring = new RingBuffer();
 		let monitor: Monitor | undefined;
@@ -195,11 +202,16 @@ export class MonitorManager {
 		};
 		const out = new LineSplitter();
 		const err = new LineSplitter();
-		let recordError: Error | undefined;
+		let recordError: unknown;
+		let recordFailed = false;
 		// Runs in the spawn's own synchronous turn: from here the exit backstop and disposal own the leader.
 		const record = (started: MonitorProcess): void => {
 			pending.proc = started;
-			if (this.disposed) return;
+			if (this.disposed) {
+				// Reported after disposal snapshotted the pending starts: nobody else will kill it now.
+				started.killNow();
+				return;
+			}
 			const entry: PidRecord = {
 				ownerPid: this.opts.ownerPid,
 				childPid: started.pid,
@@ -212,9 +224,12 @@ export class MonitorManager {
 				writePidfile(this.sessionDir, id, entry);
 			} catch (error) {
 				// Killed by the continuation below; until then the exit backstop already owns it.
-				recordError = error as Error;
+				recordError = error;
+				recordFailed = true;
 			}
 		};
+		// Validation and setup above are synchronous but may still reenter disposal: zero spawns after shutdown.
+		if (this.disposed) throw new MonitorError(SHUTTING_DOWN);
 		let proc: MonitorProcess;
 		try {
 			proc = await (this.opts.spawnMonitor ?? spawnMonitor)(argv, {
@@ -225,7 +240,7 @@ export class MonitorManager {
 			});
 		} catch (error) {
 			if (pending.proc) await this.abandon(id, pending.proc);
-			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${(error as Error).message}`, { cause: error });
+			throw new MonitorError(`cannot start ${JSON.stringify(argv[0])}: ${messageOf(error)}`, { cause: error });
 		}
 		if (pending.proc !== proc) {
 			// A spawner that never reported ownership left no recovery record: fail closed.
@@ -237,10 +252,10 @@ export class MonitorManager {
 			await this.abandon(id, proc);
 			throw new MonitorError(SHUTTING_DOWN);
 		}
-		if (recordError) {
+		if (recordFailed) {
 			await this.abandon(id, proc);
 			throw new MonitorError(
-				`started pid ${proc.pid} but cannot record monitor pidfile, so killed it: ${recordError.message}`,
+				`started pid ${proc.pid} but cannot record monitor pidfile, so killed it: ${messageOf(recordError)}`,
 				{ cause: recordError },
 			);
 		}
@@ -250,7 +265,7 @@ export class MonitorManager {
 			matcher = regex ? new BoundedMatcher(regex.source, this.clock) : undefined;
 		} catch (error) {
 			await this.abandon(id, proc);
-			throw new MonitorError(`cannot start match worker: ${(error as Error).message}`, { cause: error });
+			throw new MonitorError(`cannot start match worker: ${messageOf(error)}`, { cause: error });
 		}
 		const coalescer = new Coalescer<TaggedLine>(
 			this.opts.coalesceMs,
@@ -259,6 +274,13 @@ export class MonitorManager {
 			this.clock,
 		);
 		const timeoutTimer = this.clock.setTimeout(() => this.finishRequested(monitor as Monitor, "timeout"), timeoutMs);
+		// The matcher, coalescer and clock may reenter disposal; register nothing it has already snapshotted.
+		if (this.disposed) {
+			timeoutTimer.cancel();
+			coalescer.cancel();
+			await Promise.all([this.abandon(id, proc), matcher?.close()]);
+			throw new MonitorError(SHUTTING_DOWN);
+		}
 		monitor = {
 			id,
 			name,
@@ -290,6 +312,8 @@ export class MonitorManager {
 			this.onExited(m, exit);
 		});
 		this.monitors.set(id, m);
+		// Registered: count it once toward the caps; the backstop and disposal now reach it as a monitor.
+		this.starting.delete(id);
 		for (const text of early) this.ingest(m, text);
 		this.prune();
 		return m;

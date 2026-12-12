@@ -96,6 +96,7 @@ it("reports the exec'd target, not the runtime, to onSpawn in the caller's synch
 		opts({
 			onSpawn: (started) => {
 				proc = started;
+				leaders.push(started.pid);
 				comm = execFileSync("/bin/ps", ["-o", "comm=", "-p", String(started.pid)], { encoding: "utf8" }).trim();
 			},
 		}),
@@ -154,9 +155,12 @@ it.each([
 	const fixture = fileURLToPath(new URL("../fixtures/monitor/immediate-owner-exit.ts", import.meta.url));
 	execFileSync(runtime, [...flags, fixture], { cwd: tmp.dir, timeout: 10_000 });
 	const pid = Number(readFileSync(join(tmp.dir, "leader"), "utf8"));
+	const descendant = Number(readFileSync(join(tmp.dir, "descendant"), "utf8"));
 	expect(pid).toBeGreaterThan(1);
+	expect(descendant).toBeGreaterThan(1);
 	leaders.push(pid);
-	await waitFor(async () => !(await running(pid)), 2_000);
+	// The whole group goes, not just the leader: a same-group descendant must die too.
+	await waitFor(async () => !(await running(pid)) && !(await running(descendant)), 2_000);
 	// The owner died with the record on disk: recovery, not this process, removes it later.
 	expect(globSync("*/m1.json", { cwd: tmp.dir })).toHaveLength(1);
 });

@@ -87,8 +87,8 @@ monitor pidfiles and orphan sweeps. Optional `clock` (`now`, cancellable `setTim
 and `spawnMonitor` seams control scheduling and child lifetime in SDK tests; the real manager,
 ring, coalescer, regex worker and host follow-up queue still run. The regex worker's startup,
 per-line and drain deadlines use the same `clock`. Controlled stdout callbacks resolve
-after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must call
-`options.onSpawn` synchronously with the process it returns, or the start is refused and that process killed. Omitted options keep the CLI defaults. The extension installs no daemon or
+after matching/ingestion; native pipe events need not await them. A custom `spawnMonitor` must honor the
+`SpawnOptions.onSpawn` contract in `src/monitor/process.ts`. Omitted options keep the CLI defaults. The extension installs no daemon or
 persistent cron; only `schedule install` does. Deferred-tool configurations need `goal_update` in `neverDefer`
 (without forcing it active). `monitor_*` need no pin and can stay deferred behind `search_tools` (#291);
 Plan mode freezes its tool selection at `/plan`, so it reaches `monitor_read` only when that tool was active before `/plan`.
