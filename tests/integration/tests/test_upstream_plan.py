@@ -632,6 +632,41 @@ def test_independent_sibling_authentication_rejects_mixed_identity(
         )
 
 
+@pytest.mark.parametrize("key", [ROOT, SIBLING])
+def test_alias_requires_original_lock_integrity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    """Do not bind an alias to an SRI filled from a separately reviewed identity."""
+    data = fixture(tmp_path, monkeypatch)
+    record = write_aliased_core(data)
+    archive = data.root if key == ROOT else data.archives[SIBLING]
+    record = record.model_copy(update={"integrity": sri(archive.read_bytes())})
+    data.lock["packages"][ROOT]["integrity"] = sri(data.root.read_bytes())
+    del data.lock["packages"][key]["integrity"]
+    pin = alias_pin(data, {key: record})
+    siblings = {}
+    if key == SIBLING:
+        npm = ReviewedNpm(
+            subject="pkg:npm/%40earendil-works/pi-ai@1.0.0",
+            sha512=sha512(archive.read_bytes()).hexdigest(),
+            signer_workflow=pin.npm.signer_workflow,
+        )
+        pin = pin.model_copy(update={"siblings": {SIBLING: npm}})
+        siblings = {SIBLING: data.bundle}
+    monkeypatch.setattr(upstream_plan, "verify_npm_attestation", lambda *args: None)
+    with pytest.raises(RuntimeLockError, match="alias differs from the locked archive identity"):
+        verify_core_inventory(
+            data.package,
+            data.lock_path,
+            coding_archive=data.root,
+            bundle=data.bundle,
+            gh=data.gh,
+            pin=pin,
+            archives=data.archives,
+            sibling_bundles=siblings,
+        )
+
+
 def test_missing_sibling_integrity_requires_attested_reviewed_identity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

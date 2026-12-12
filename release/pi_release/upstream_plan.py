@@ -199,6 +199,7 @@ def verify_core_inventory(
         if key in manifest
     }
     entries = native_lock["packages"]
+    bind_alias_records(pin.aliases, entries, set(archives) | {ROOT_KEY})
     root = entries[ROOT_KEY]
     version = root["version"]
     subject = f"pkg:npm/{quote(CODING_AGENT, safe='/')}@{version}"
@@ -241,7 +242,6 @@ def verify_core_inventory(
         if not resolved.is_file():
             raise FileNotFoundError(f"Expected regular archive: '{resolved}'")
         inventory[key] = resolved
-    bind_alias_records(pin.aliases, entries, inventory)
     for key, path in inventory.items():
         with path.open("rb") as source:
             actual = "sha512-" + base64.b64encode(stream_digest(source)).decode("ascii")

@@ -96,6 +96,31 @@ def test_reviewed_identical_alias_is_admitted_only_with_its_record(
     validate_archive(path)  # shipping non-strict mode keeps its raw-name behavior
 
 
+def test_reviewed_alias_counts_as_two_physical_members(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reject an alias pair that takes the physical member count over the limit."""
+    path = write(tmp_path / "a.tar", PAIR)
+    monkeypatch.setattr(runtime_lock, "MAX_ARCHIVE_MEMBERS", 2)
+    with pytest.raises(RuntimeLockError, match="exceeds extraction limits"):
+        validate_archive(path, strict_paths=True, alias=alias_record())
+
+
+@pytest.mark.parametrize("limit", [len(CONTENT) - 1, len(CONTENT) + 2])
+def test_alias_expansion_budget_is_checked_before_hashing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, limit: int
+) -> None:
+    """Do not hash an alias member when its own or cumulative size exceeds the budget."""
+    path = write(tmp_path / "a.tar", PAIR)
+    monkeypatch.setattr(runtime_lock, "MAX_ARCHIVE_SIZE", limit)
+    hashed: list[int] = []
+    original = runtime_lock.stream_digest
+    monkeypatch.setattr(runtime_lock, "stream_digest", lambda stream: hashed.append(1) or original(stream))
+    with pytest.raises(RuntimeLockError, match="exceeds extraction limits"):
+        validate_archive(path, strict_paths=True, alias=alias_record())
+    assert len(hashed) == (0 if limit < len(CONTENT) else 1)
+
+
 def test_alias_member_without_extractable_content_is_rejected(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -68,6 +68,8 @@ PLATFORMS = frozenset(PLATFORM_KEYS.values())
 HISTORICAL_PLATFORMS = frozenset({"darwin-arm64", "linux-x64"})
 STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
 TIMEOUT = 600
+MAX_ARCHIVE_MEMBERS = 100_000
+MAX_ARCHIVE_SIZE = 512 * 1024**2
 
 
 class RuntimeLockError(ValueError):
@@ -530,10 +532,13 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
     top: str | None = None
     try:
         with tarfile.open(archive) as package:
-            for member in package:
+            for count, member in enumerate(package, start=1):
                 parts = PurePosixPath(member.name).parts
                 if not parts or ".." in parts or member.name.startswith("/"):
                     raise RuntimeLockError("Runtime tarball has an unsafe member path")
+                total += member.size
+                if count > MAX_ARCHIVE_MEMBERS or total > MAX_ARCHIVE_SIZE:
+                    raise RuntimeLockError("Runtime tarball exceeds extraction limits")
                 if alias is not None and member.name in alias.names:
                     check_alias_member(package, member, alias)
                     matched.append(member.name)
@@ -552,9 +557,6 @@ def validate_archive(archive: Path, *, strict_paths: bool = False, alias: Archiv
                     raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
                 first_raw_name.setdefault(identity, member.name)
                 top = parts[0]
-                total += member.size
-                if len(first_raw_name) > 100_000 or total > 512 * 1024**2:
-                    raise RuntimeLockError("Runtime tarball exceeds extraction limits")
                 if not (member.isfile() or member.isdir() or member.issym()):
                     raise RuntimeLockError("Runtime tarball has an unsupported member kind")
                 if member.issym():
