@@ -69,6 +69,15 @@ jobs:
           sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$SMOKE_USER"
           id "$SMOKE_USER"
 
+      - name: TEMP cgroup diagnostics
+        run: |
+          cat /proc/self/cgroup
+          mount | grep cgroup || true
+          cg="/sys/fs/cgroup$(cut -d: -f3 /proc/self/cgroup | head -1)"
+          stat -c "%A %U %n" "$cg" "$cg/cgroup.procs" || true
+          head -5 "$cg/cgroup.procs" || true
+          "$SMOKE_ROOT/node/bin/node" -e 'const fs=require("fs");const d=fs.readdirSync("/sys/fs/cgroup",{withFileTypes:true}).slice(0,8);console.log(d.map(e=>[e.name,e.isDirectory(),e.isFile()]))'
+
       - name: Run the fake-only boundary tests
         working-directory: src
         run: |

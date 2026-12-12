@@ -92,9 +92,11 @@ function pidInCgroups(pid) {
 		}
 		for (const entry of entries) {
 			const path = join(dir, entry.name);
-			if (entry.isDirectory()) pending.push(path);
-			else if (entry.name === "cgroup.procs" && attempt(() => readFileSync(path, "utf8").split("\n").includes(String(pid)))) {
-				return true;
+			if (entry.name === "cgroup.procs") {
+				if (attempt(() => readFileSync(path, "utf8").split("\n").includes(String(pid)))) return true;
+			} else if (!entry.isFile() && !entry.isSymbolicLink()) {
+				// Directories, and entries whose type readdir did not report; non-directories fail readdir above.
+				pending.push(path);
 			}
 		}
 	}
