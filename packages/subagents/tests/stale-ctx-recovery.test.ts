@@ -7,7 +7,7 @@
  * Other stale-ctx route failures terminate without re-prompting the same runtime (#779).
  */
 import { join } from "node:path";
-import { type AgentSession, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
+import { type AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { text, toolCalls } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
@@ -26,20 +26,18 @@ afterEach(async () => {
 const routeBroken = { on: false };
 
 /** A real virtual model whose route reads the requesting session's ctx; injected stale failures exercise terminal reporting. */
-function routedModel(getModel: () => unknown): ExtensionFactory {
-	return (pi) => {
-		pi.registerVirtualModel({
-			provider: "vroute",
-			id: "default",
-			name: "vroute default",
-			route: async (_request, ctx) => {
-				void ctx.session?.sessionManager;
-				if (routeBroken.on)
-					throw new Error("This extension ctx is stale after session replacement or reload. Do not use a captured pi.");
-				return { thinkingLevel: "off", model: getModel() as never };
-			},
-		});
-	};
+function routedModel(getModel: () => unknown) {
+	return {
+		provider: "vroute",
+		id: "default",
+		name: "vroute default",
+		route: async (_request, ctx) => {
+			void ctx.session?.sessionManager;
+			if (routeBroken.on)
+				throw new Error("This extension ctx is stale after session replacement or reload. Do not use a captured pi.");
+			return { thinkingLevel: "off", model: getModel() as never };
+		},
+	} satisfies Parameters<ScenarioSession["virtual"]>[0];
 }
 
 /** Spawn a background child that runs one held tool, so its next model step happens after we act. */
@@ -61,7 +59,8 @@ async function startHeldChild(responses: ReturnType<typeof answer>[], virtual = 
 	const physical = fixture.physical("fauxphys", "physical", [first, ...responses]);
 	// A persisted session: only then does a reload detach (not abort) running children.
 	const sessionManager = SessionManager.create(fixture.cwd, join(fixture.root, "sessions"));
-	const h = await fixture.start({ factories: [routedModel(() => physical.getModel())], harness: { sessionManager } });
+	const h = await fixture.start({ harness: { sessionManager } });
+	if (virtual) fixture.virtual(routedModel(() => physical.getModel()));
 	h.setResponses([
 		toolCalls(spawn("probe child", { model: virtual ? "vroute/default" : "fauxphys/physical" })),
 		answer("SPAWNED"),

@@ -18,10 +18,11 @@ import { inChildSessionContext } from "../src/child-context.ts";
 
 // Hoisted: vi.mock's factory is lifted above the imports, so it cannot close
 // over ordinary top-level consts.
-const { createAgentSession, inMemory, loaders } = vi.hoisted(() => ({
+const { createAgentSession, inMemory, loaders, runtime } = vi.hoisted(() => ({
 	createAgentSession: vi.fn(),
 	inMemory: vi.fn(),
 	loaders: [] as any[],
+	runtime: { getModel: vi.fn(), getAuth: vi.fn() },
 }));
 
 vi.mock("@earendil-works/pi-coding-agent", async () => {
@@ -29,6 +30,7 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 	return {
 		...actual,
 		createAgentSession,
+		ModelRuntime: { create: vi.fn(async () => runtime) },
 		// Records its options; a real one would read the user's agent dir.
 		DefaultResourceLoader: class {
 			// `runMentionClone` rebinds `reload`, so keep the underlying spy reachable.
@@ -59,13 +61,15 @@ beforeEach(() => {
 	inMemory.mockReset();
 	inMemory.mockReturnValue({ kind: "in-memory-session-manager" } as any);
 	loaders.length = 0;
+	runtime.getModel.mockReset().mockReturnValue({ provider: "fixture", id: "main-model" });
+	runtime.getAuth.mockReset().mockResolvedValue({ auth: {} });
 });
 
 /** The main session's context — the one the spawn must be attributed to. */
 function mainCtx(overrides: Record<string, unknown> = {}) {
 	return {
 		cwd: "/repo",
-		model: { id: "main-model" },
+		model: { provider: "fixture", id: "main-model" },
 		thinkingLevel: "high",
 		modelRegistry: { runtime: { kind: "runtime" } },
 		getSystemPrompt: vi.fn(() => "the live system prompt"),
@@ -142,6 +146,17 @@ const opts = (over: Record<string, unknown> = {}) =>
 	}) as any;
 
 describe("cloning the conversation", () => {
+	it.each(["missing model", "missing auth"])("refuses an unavailable child model: %s", async (condition) => {
+		if (condition === "missing model") runtime.getModel.mockReturnValue(undefined);
+		else runtime.getAuth.mockResolvedValue(undefined);
+		const tool = agentTool();
+		const result = await runMentionClone(opts({ agentTool: tool }));
+		expect(result.spawned).toBe(false);
+		expect(result.error).toContain("is unavailable");
+		expect(createAgentSession).not.toHaveBeenCalled();
+		expect(tool.execute).not.toHaveBeenCalled();
+	});
+
 	it("carries the conversation's own entries, not a rendering of them", async () => {
 		// The whole point: the copy reasons over what the main model can see. Pi
 		// builds every request from the session manager, so that is where they go.
@@ -254,9 +269,10 @@ describe("cloning the conversation", () => {
 		await runMentionClone(opts());
 
 		const built = createAgentSession.mock.calls[0]![0];
-		expect(built.model).toEqual({ id: "main-model" });
+		expect(built.model).toEqual({ provider: "fixture", id: "main-model" });
 		expect(built.thinkingLevel).toBe("high");
-		expect(built.modelRuntime).toEqual({ kind: "runtime" });
+		expect(built.modelRuntime).toBe(runtime);
+		expect(built).not.toHaveProperty("modelRegistry");
 	});
 
 	it("gives the clone the Agent tool and nothing else", async () => {

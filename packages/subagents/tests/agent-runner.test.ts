@@ -16,6 +16,8 @@ const {
 	createAgentSession,
 	defaultResourceLoaderCtor,
 	loaderExtensionsRef,
+	admissionRef,
+	loadAdmission,
 	getAgentDir,
 	sessionManagerInMemory,
 	sessionManagerCreate,
@@ -32,6 +34,10 @@ const {
 			runtime: Record<string, unknown>;
 		},
 	},
+	admissionRef: {
+		current: undefined as undefined | ((event: any, ctx: any) => { block: boolean; reason: string } | undefined),
+	},
+	loadAdmission: vi.fn(() => true),
 	getAgentDir: vi.fn(() => "/mock/agent-dir"),
 	sessionManagerInMemory: vi.fn(() => ({ kind: "memory-session-manager" })),
 	sessionManagerCreate: vi.fn(() => ({ kind: "persistent-session-manager" })),
@@ -66,6 +72,12 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 		}
 
 		async reload() {
+			const admission = this.opts.extensionFactories.find((factory: any) => factory.name === "pi-subagents-scope");
+			admission.factory({
+				on: (_event: string, handler: typeof admissionRef.current) => {
+					admissionRef.current = handler;
+				},
+			});
 			// Mirror the real loader: `noExtensions: true` zeros out the discovered set
 			// entirely. Otherwise tests pre-register the extensions a path should
 			// resolve to; an unregistered path simply yields no extension (a failed load).
@@ -79,10 +91,22 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 		}
 
 		getExtensions() {
-			return loaderExtensionsRef.current;
+			return {
+				...loaderExtensionsRef.current,
+				extensions: [
+					...loaderExtensionsRef.current.extensions,
+					...(loadAdmission() ? [{ path: "<inline:pi-subagents-scope>", tools: new Map() }] : []),
+				],
+			};
 		}
 	},
 	getAgentDir,
+	ModelRuntime: {
+		create: vi.fn(async () => ({
+			getModel: (provider: string, id: string) => ({ provider, id }),
+			getAuth: async () => ({ auth: {} }),
+		})),
+	},
 	SessionManager: { inMemory: sessionManagerInMemory, create: sessionManagerCreate, open: sessionManagerOpen },
 	SettingsManager: { create: settingsManagerCreate },
 }));
@@ -152,6 +176,7 @@ import {
 	parseExtSelectors,
 	resolveEffectiveMaxTurns,
 	resumeAgent,
+	runAgent as runAdmittedAgent,
 	SUBAGENT_TOOL_NAMES,
 	setDefaultMaxTurns,
 	setGraceTurns,
@@ -176,7 +201,10 @@ async function runAgent(...[context, type, prompt, options]: Parameters<typeof r
 			cwd: options.configCwd ?? options.cwd ?? context.cwd,
 		});
 	if (typeof selection === "string") throw new Error(selection);
-	return runSelectedAgent(context, type, prompt, { ...options, modelSelection: selection });
+	return runSelectedAgent(context, type, prompt, {
+		...options,
+		modelSelection: { ...selection, model: selection.model ?? ({ provider: "fixture", id: "model" } as never) },
+	});
 }
 
 /** The most recent session built by `createSession` — read by `lastToolsPassed()`. */
@@ -219,7 +247,10 @@ function createSession(finalText: string) {
 		agent: { beforeToolCall: undefined } as {
 			beforeToolCall?: (context: any, signal?: any) => Promise<any>;
 		},
+		admit: async (name: string, input: unknown = {}) =>
+			admissionRef.current?.({ toolName: name, input }, { cwd: "/tmp" }),
 		setSessionName: vi.fn(),
+		setModel: vi.fn(async () => {}),
 		bindExtensions: vi.fn(async () => {}),
 	};
 	lastSession = session;
@@ -257,6 +288,28 @@ beforeEach(() => {
 	vi.mocked(hasNestableTypes).mockClear();
 	loaderExtensionsRef.current = { extensions: [], errors: [], runtime: {} };
 	lastSession = undefined;
+});
+
+describe("agent-runner startup admission", () => {
+	it("refuses to construct a child when the loader omits its admission extension", async () => {
+		loadAdmission.mockReturnValueOnce(false);
+		await expect(runAgent(ctx, "Explore", "go", { pi })).rejects.toThrow("Child tool admission extension did not load");
+		expect(createAgentSession).not.toHaveBeenCalled();
+	});
+
+	it("disposes the child without prompting when no model was selected", async () => {
+		const { session } = createSession("must not run");
+		const dispose = vi.fn();
+		createAgentSession.mockResolvedValue({ session: { ...session, dispose } });
+		await expect(
+			runAdmittedAgent(ctx, "Explore", "go", {
+				pi,
+				modelSelection: { model: undefined, outcome: "inherited", source: "parent" },
+			}),
+		).rejects.toThrow("Child model 'unknown/unknown' is unavailable");
+		expect(dispose).toHaveBeenCalledOnce();
+		expect(session.prompt).not.toHaveBeenCalled();
+	});
 });
 
 describe("agent-runner final output capture", () => {
@@ -430,8 +483,8 @@ describe("agent-runner final output capture", () => {
 			builtin?: boolean;
 			replaceable?: boolean;
 		}>;
-		expect(factories.map((f) => f.name)).toEqual(["codemode", "tool-search", "mcp"]);
-		for (const f of factories) {
+		expect(factories.map((f) => f.name)).toEqual(["codemode", "tool-search", "mcp", "pi-subagents-scope"]);
+		for (const f of factories.slice(0, 3)) {
 			expect(f).toMatchObject({ builtin: true, replaceable: true });
 			expect(typeof f.factory).toBe("function");
 		}
@@ -471,7 +524,7 @@ describe("agent-runner final output capture", () => {
 		expect(vi.mocked(buildAgentPrompt).mock.lastCall![4]).not.toHaveProperty("workflowChild");
 	});
 
-	it("passes the parent model runtime while retaining the legacy model registry", async () => {
+	it("uses a child-owned runtime instead of the parent registry runtime", async () => {
 		const { session } = createSession("AUTHENTICATED");
 		createAgentSession.mockResolvedValue({ session });
 		const modelRuntime = { getAuth: vi.fn(), hasConfiguredAuth: vi.fn() };
@@ -482,21 +535,18 @@ describe("agent-runner final output capture", () => {
 
 		await runAgent(context, "Explore", "Say AUTHENTICATED", { pi });
 
-		expect(createAgentSession).toHaveBeenCalledWith(
-			expect.objectContaining({
-				modelRegistry: context.modelRegistry,
-				modelRuntime,
-			}),
-		);
+		const childOptions = createAgentSession.mock.calls[0]![0];
+		expect(childOptions.modelRuntime).not.toBe(modelRuntime);
+		expect(childOptions).not.toHaveProperty("modelRegistry");
 	});
 
-	it("omits modelRuntime when the legacy registry does not expose one", async () => {
+	it("creates a child runtime when the parent registry exposes none", async () => {
 		const { session } = createSession("LEGACY");
 		createAgentSession.mockResolvedValue({ session });
 
 		await runAgent(ctx, "Explore", "Say LEGACY", { pi });
 
-		expect(createAgentSession.mock.calls[0]![0]).not.toHaveProperty("modelRuntime");
+		expect(createAgentSession.mock.calls[0]![0]).toHaveProperty("modelRuntime");
 	});
 
 	it("suppresses AGENTS.md/CLAUDE.md/APPEND_SYSTEM.md for subagents", async () => {
@@ -580,7 +630,7 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 	it("flags the failure even when an EARLIER turn produced text (no masking)", async () => {
 		const session = sessionEnding(
 			{ role: "assistant", content: [{ type: "text", text: "partial progress" }] },
-			{ role: "toolResult", content: [] },
+			{ role: "toolResult", toolName: "read", isError: true, content: [] },
 			errorFinal,
 		);
 		createAgentSession.mockResolvedValue({ session });
@@ -589,7 +639,7 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 
 		expect(result.failure).toBe("retries exhausted: 529 overloaded");
 		// The earlier text stays available as context — status honesty, not data loss.
-		expect(result.responseText).toBe("Earlier progress:\npartial progress\n\nLatest activity: other tool (completed).");
+		expect(result.responseText).toBe("Earlier progress:\npartial progress\n\nLatest activity: read (failed).");
 	});
 
 	it("flags a provider error that left partial text in the SAME final message", async () => {
@@ -1611,13 +1661,11 @@ describe("agent-runner master tool allowlist", () => {
 				nestedRuntime: { manager: {} as any, parentAgentId: "parent", depth: 1 },
 			});
 
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "Agent" } })).resolves.toMatchObject({
+			await expect(session.admit("Agent")).resolves.toMatchObject({
 				block: true,
 			});
 			// ...while a nested tool that was NOT denied still passes the same gate.
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "steer_subagent" } })).resolves.not.toMatchObject(
-				{ block: true },
-			);
+			await expect(session.admit("steer_subagent")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it.each([false, true])(
@@ -1638,9 +1686,10 @@ describe("agent-runner master tool allowlist", () => {
 				expect(customToolNames()).toContain("list_agents");
 				expect(lastToolsPassed()).toContain("list_agents");
 				expect(lastToolsPassed()).not.toContain("Agent");
-				await expect(
-					session.agent.beforeToolCall?.({ toolCall: { name: "list_agents" }, args: {} }),
-				).resolves.toMatchObject({ block: true, reason: "Discovery denied by Plan" });
+				await expect(session.admit("list_agents")).resolves.toMatchObject({
+					block: true,
+					reason: "Discovery denied by Plan",
+				});
 			},
 		);
 
@@ -1659,9 +1708,7 @@ describe("agent-runner master tool allowlist", () => {
 			await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED });
 
 			expect(customToolNames()).toContain("StructuredOutput");
-			await expect(
-				session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } }),
-			).resolves.not.toMatchObject({ block: true });
+			await expect(session.admit("StructuredOutput")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it("keeps StructuredOutput in the static allowlist when extensions are off", async () => {
@@ -1695,9 +1742,7 @@ describe("agent-runner master tool allowlist", () => {
 
 			await runAgent(ctx, "Explore", "go", { pi, structuredOutput: STRUCTURED });
 
-			await expect(
-				session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } }),
-			).resolves.not.toMatchObject({ block: true });
+			await expect(session.admit("StructuredOutput")).resolves.not.toMatchObject({ block: true });
 		});
 
 		it("injects nothing when no schema was asked for", async () => {
@@ -1711,7 +1756,7 @@ describe("agent-runner master tool allowlist", () => {
 			await runAgent(ctx, "Explore", "go", { pi });
 
 			expect(customToolNames()).not.toContain("StructuredOutput");
-			await expect(session.agent.beforeToolCall?.({ toolCall: { name: "StructuredOutput" } })).resolves.toMatchObject({
+			await expect(session.admit("StructuredOutput")).resolves.toMatchObject({
 				block: true,
 			});
 		});
@@ -1991,16 +2036,16 @@ describe("agent-runner master tool allowlist", () => {
 
 		it("refuses a workflow without pointing at an Agent tool it does not have", async () => {
 			const session = await runCapped(1);
-			const blocked = await session.agent.beforeToolCall?.({ toolCall: { name: "workflow" } });
+			const blocked = await session.admit("workflow");
 			expect(blocked).toMatchObject({ block: true, reason: expect.stringContaining("Nesting is disabled") });
-			expect(blocked.reason).not.toContain("Call Agent");
+			expect(blocked?.reason).not.toContain("Call Agent");
 			await expect(customTool("SubagentWorkflow").execute("id", {})).rejects.toThrow("Nesting is disabled");
 		});
 
 		it("still points at Agent when it was injected", async () => {
 			const session = await runCapped(3);
-			const blocked = await session.agent.beforeToolCall?.({ toolCall: { name: "workflow" } });
-			expect(blocked.reason).toContain("Call Agent in the foreground");
+			const blocked = await session.admit("workflow");
+			expect(blocked?.reason).toContain("Call Agent in the foreground");
 		});
 	});
 
@@ -2173,10 +2218,10 @@ describe("agent-runner async extension tool registration", () => {
 
 		await runAgent(ctx, "Explore", "go", { pi });
 
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "bar_tool" } })).resolves.toMatchObject({
+		await expect(session.admit("bar_tool")).resolves.toMatchObject({
 			block: true,
 		});
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "foo_tool" } })).resolves.toBeUndefined();
+		await expect(session.admit("foo_tool")).resolves.toBeUndefined();
 	});
 
 	it("beforeToolCall explains why workflow tools are unavailable inside a subagent", async () => {
@@ -2191,11 +2236,11 @@ describe("agent-runner async extension tool registration", () => {
 		await runAgent(ctx, "Explore", "go", { pi });
 
 		for (const name of ["workflow", "Workflow", "SubagentWorkflow"]) {
-			const verdict = await session.agent.beforeToolCall?.({ toolCall: { name } });
+			const verdict = await session.admit(name);
 			expect(verdict).toMatchObject({ block: true });
-			expect(verdict.reason).toContain("Workflows are not available inside a subagent");
+			expect(verdict?.reason).toContain("Workflows are not available inside a subagent");
 		}
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "ok_tool" } })).resolves.toBeUndefined();
+		await expect(session.admit("ok_tool")).resolves.toBeUndefined();
 	});
 
 	it("gives the child a refusing SubagentWorkflow, so a call gets the reason instead of 'not found'", async () => {
@@ -2214,8 +2259,8 @@ describe("agent-runner async extension tool registration", () => {
 		expect(stub).toBeDefined();
 		expect(opts.excludeTools).not.toContain("SubagentWorkflow");
 		expect(session.getActiveToolNames()).toContain("SubagentWorkflow");
-		const verdict = await session.agent.beforeToolCall?.({ toolCall: { name: "SubagentWorkflow" } });
-		expect(verdict.reason).toContain("Workflows are not available inside a subagent");
+		const verdict = await session.admit("SubagentWorkflow");
+		expect(verdict?.reason).toContain("Workflows are not available inside a subagent");
 		// Without the hook the stub still refuses, by throwing (a returned isError is discarded).
 		await expect(stub.execute("tc", {}, undefined, undefined, undefined)).rejects.toThrow(
 			"Workflows are not available inside a subagent",
@@ -2250,9 +2295,10 @@ describe("agent-runner async extension tool registration", () => {
 		createAgentSession.mockResolvedValue({ session });
 
 		await runAgent(ctx, "Explore", "go", { pi });
-		await session.agent.beforeToolCall?.({ toolCall: { name: "foo_tool" } });
+		await session.admit("foo_tool");
 
-		expect(prior).toHaveBeenCalledTimes(1);
+		expect(session.agent.beforeToolCall).toBe(prior);
+		expect(prior).not.toHaveBeenCalled();
 	});
 
 	it("scope outlives runAgent so resumed turns stay narrowed", async () => {
@@ -2272,7 +2318,7 @@ describe("agent-runner async extension tool registration", () => {
 
 		expect(session.getActiveToolNames()).toContain("foo_late");
 		expect(session.getActiveToolNames()).not.toContain("bar_late");
-		await expect(session.agent.beforeToolCall?.({ toolCall: { name: "bar_late" } })).resolves.toMatchObject({
+		await expect(session.admit("bar_late")).resolves.toMatchObject({
 			block: true,
 		});
 	});
@@ -3502,215 +3548,45 @@ describe("agent-runner turn limits", () => {
 		expect(session.steer).not.toHaveBeenCalled();
 	});
 
-	describe("final report after a cap", () => {
-		const TEASER = "Now let me check the remaining modules...";
-		const REPORT = "FINAL REPORT: modules a, b, c reviewed; see src/a.ts:10.";
-
-		/**
-		 * An agent deep in a tool loop: every turn narrates and calls a tool, and it
-		 * never heeds the wrap-up steer. The first prompt ends on the teaser (as an
-		 * abort mid-turn leaves it); a second, tool-less prompt can only answer.
-		 */
-		async function runRunaway(opts: {
-			maxTurns: number;
-			turns: number;
-			signal?: AbortSignal;
-			trailingToolResult?: boolean;
-		}) {
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
+	describe("incomplete result after a cap", () => {
+		it("does not count a newly appended tool result as an assistant report on resume", async () => {
+			setGraceTurns(1);
 			const { session, listeners } = createSession("unused");
-			const toolsDuringPrompt: string[][] = [];
+			session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: "previous" }] });
 			session.prompt.mockImplementation(async () => {
-				toolsDuringPrompt.push([...session.getActiveToolNames()]);
-				if (toolsDuringPrompt.length === 1) {
-					for (let i = 0; i < opts.turns; i++) {
-						session.messages.push({
-							role: "assistant",
-							stopReason: "toolUse",
-							content: [
-								{ type: "text", text: TEASER },
-								{ type: "toolCall", name: "read" },
-							],
-						});
-						for (const l of [...listeners]) l({ type: "turn_end" });
-					}
-					// A tool result after the teaser carries text of its own, which is not an answer.
-					if (opts.trailingToolResult)
-						session.messages.push({ role: "toolResult", content: [{ type: "text", text: "file contents" }] });
-					return;
-				}
-				// The report turn counts turns too; it must not trip the cap again.
-				for (const l of [...listeners]) l({ type: "turn_end" });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
+				session.messages.push({ role: "toolResult", toolName: "read", content: [] });
+				for (const listener of listeners) listener({ type: "turn_end" });
 			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: opts.maxTurns, signal: opts.signal });
-			return { session, result, toolsDuringPrompt };
-		}
-
-		it("forces a tool-less report turn when the grace window ends in a hard abort", async () => {
-			setGraceTurns(2);
-			const { session, result, toolsDuringPrompt } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(session.prompt.mock.calls[1]![0]).toContain("final report");
-			expect(toolsDuringPrompt[1]).toEqual([]);
-			expect(result.responseText).toBe(REPORT);
-			expect(result.responseText).not.toBe(TEASER);
-			// Delivered, so a wrap-up rather than a failure.
-			expect(result.aborted).toBe(false);
-			expect(result.steered).toBe(true);
-		});
-
-		it("looks past a trailing tool result to judge whether the run ended with a report", async () => {
-			setGraceTurns(2);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7, trailingToolResult: true });
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("restores the tool set after the report turn", async () => {
-			setGraceTurns(2);
-			const { session } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-		});
-
-		it("forces the report when the steer was ignored but the grace window was not exhausted", async () => {
-			setGraceTurns(10);
-			const { session, result } = await runRunaway({ maxTurns: 5, turns: 7 });
-			expect(session.abort).not.toHaveBeenCalled();
-			expect(session.prompt).toHaveBeenCalledTimes(2);
-			expect(result.responseText).toBe(REPORT);
-		});
-
-		it("does not re-abort or re-steer during the report turn", async () => {
-			setGraceTurns(1);
-			const { session } = await runRunaway({ maxTurns: 2, turns: 3 });
-			expect(session.steer).toHaveBeenCalledTimes(1);
-			expect(session.abort).toHaveBeenCalledTimes(1);
-		});
-
-		it("leaves a run alone that wrapped up on its own after the steer", async () => {
-			setGraceTurns(5);
-			const { session, result } = await runWithTurns(5, { maxTurns: 5 });
+			const result = await resumeAgent(session as unknown as Parameters<typeof resumeAgent>[0], "continue", {
+				type: "Explore",
+				maxTurns: 1,
+			});
 			expect(session.prompt).toHaveBeenCalledTimes(1);
-			expect(result.responseText).toBe("OK");
-			expect(result.steered).toBe(true);
+			expect(result.failure).toContain("without a complete report");
 		});
 
-		it("does not force a report on a user stop", async () => {
-			setGraceTurns(1);
-			const controller = new AbortController();
-			controller.abort();
-			const { session } = await runRunaway({ maxTurns: 2, turns: 4, signal: controller.signal });
-			expect(session.prompt).not.toHaveBeenCalled();
-		});
-
-		/** A run that hits the cap, then plays `reportTurn` as the forced report prompt. */
-		async function runWithReportTurn(reportTurn: (session: any, listeners: any[]) => void) {
+		it("does not prompt again when an extension could reactivate tools", async () => {
 			setGraceTurns(1);
 			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
 			const { session, listeners } = createSession("unused");
-			let calls = 0;
 			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) return reportTurn(session, listeners);
-				// Three turns: steer at 2, one grace-window abort at 3.
 				for (let i = 0; i < 3; i++) {
 					session.messages.push({
 						role: "assistant",
 						stopReason: "toolUse",
 						content: [
-							{ type: "text", text: TEASER },
+							{ type: "text", text: "Partial" },
 							{ type: "toolCall", name: "read" },
 						],
 					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
+					for (const listener of [...listeners]) listener({ type: "turn_end" });
 				}
 			});
 			createAgentSession.mockResolvedValue({ session });
 			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			return { session, result, calls: () => calls };
-		}
-
-		it("keeps the report turn tool-free when another extension re-activates tools inside prompt()", async () => {
-			// pi-deferred-context-engine re-pins its spine from before_agent_start,
-			// which fires inside prompt() after our clear and before the snapshot.
-			let offered: string[] = [];
-			let verdict: any;
-			const { session, result } = await runWithReportTurn(async (session, listeners) => {
-				session.setActiveToolsByName(["search_tools", "read", "bash"]);
-				offered = [...session.getActiveToolNames()];
-				verdict = await session.agent.beforeToolCall?.({ toolCall: { name: "search_tools" } });
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				session.messages.push({ role: "assistant", stopReason: "stop", content: [{ type: "text", text: REPORT }] });
-			});
-			expect(offered).toEqual([]);
-			// A call that slips through anyway is refused and ends the loop.
-			expect(verdict).toMatchObject({ block: true, terminate: true });
-			expect(result.responseText).toBe(REPORT);
-			expect(result.aborted).toBe(false);
-			// Both shadows are undone: the loadout and the scope hook come back.
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
-			session.setActiveToolsByName(["read"]);
-			expect(session.getActiveToolNames()).toEqual(["read"]);
-			expect(session.agent.beforeToolCall).toBeUndefined();
-		});
-
-		it("hard-stops a report turn that still calls a tool", async () => {
-			// The cap is off during the report turn, so without its own stop a model
-			// offered tools anyway (the 66-call loop) would never end.
-			const { session, result } = await runWithReportTurn((session, listeners) => {
-				session.messages.push({
-					role: "assistant",
-					stopReason: "toolUse",
-					content: [
-						{ type: "text", text: TEASER },
-						{ type: "toolCall", name: "bash" },
-					],
-				});
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [{ role: "toolResult" }] });
-			});
-			// Once for the grace window, once for the report turn.
-			expect(session.abort).toHaveBeenCalledTimes(2);
+			expect(session.prompt).toHaveBeenCalledTimes(1);
 			expect(result.aborted).toBe(true);
-		});
-
-		it("hard-stops a report turn that runs past one turn", async () => {
-			let abortsAfterFirst = -1;
-			const { session } = await runWithReportTurn((session, listeners) => {
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-				abortsAfterFirst = session.abort.mock.calls.length;
-				for (const l of [...listeners]) l({ type: "turn_end", toolResults: [] });
-			});
-			// A clean first report turn is left alone; the second is stopped.
-			expect(abortsAfterFirst).toBe(1);
-			expect(session.abort).toHaveBeenCalledTimes(2);
-		});
-
-		it("keeps the hard abort when the report turn itself fails", async () => {
-			setGraceTurns(1);
-			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig());
-			const { session, listeners } = createSession("unused");
-			let calls = 0;
-			session.prompt.mockImplementation(async () => {
-				if (++calls === 2) throw new Error("provider down");
-				for (let i = 0; i < 4; i++) {
-					session.messages.push({
-						role: "assistant",
-						stopReason: "toolUse",
-						content: [
-							{ type: "text", text: TEASER },
-							{ type: "toolCall", name: "read" },
-						],
-					});
-					for (const l of [...listeners]) l({ type: "turn_end" });
-				}
-			});
-			createAgentSession.mockResolvedValue({ session });
-			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 2 });
-			expect(result.aborted).toBe(true);
-			expect(result.responseText).toBe(TEASER);
-			expect(session.getActiveToolNames()).toEqual(["read", "bash", "edit", "write"]);
+			expect(result.failure).toContain("without a complete report");
 		});
 	});
 

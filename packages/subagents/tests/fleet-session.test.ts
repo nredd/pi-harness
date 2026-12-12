@@ -501,7 +501,7 @@ async function thinkTags(
 	const stream = fixture.holdStream(physical);
 	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	fixture.virtual({
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",
@@ -514,7 +514,23 @@ async function thinkTags(
 		answer("SPAWNED"),
 	]);
 	await h.session.prompt("go");
-	await stream.entered;
+	const receipt = h.session.messages
+		.filter((message) => message.role === "toolResult" && message.toolName === "Agent")
+		.map(text)
+		.join("\n");
+	const id = receipt.match(/Agent ID: (\S+)/)?.[1];
+	if (!id) throw new Error(`No child: ${receipt}`);
+	await vi.waitFor(() => {
+		const record = fixture.record(id);
+		if (record.status === "error") throw new Error(`Child failed: ${record.error}`);
+		expect(record.status).toBe("running");
+	});
+	await Promise.race([
+		stream.entered,
+		fixture.record(id).promise?.then(() => {
+			throw new Error(`Child stopped: ${fixture.record(id).error}`);
+		}),
+	]);
 	const ran = stream.seen.options?.reasoning;
 	const host = fixture.host;
 	if (!host) throw new Error("No terminal host");
@@ -597,38 +613,42 @@ it.each<ThinkingCase>([
 async function twoTurnTags(
 	turns: readonly [boolean, boolean],
 ): Promise<{ first: string; second: string; usage: UsagePayload[] }> {
-	fixture = new ScenarioSession();
-	const usage: UsagePayload[] = [];
-	const hold = fixture.heldTool();
-	const one = fixture.physical("fauxone", "one", [toolCalls({ name: "hold", args: {} })], turns[0]);
-	const two = fixture.physical("fauxtwo", "two", [answer("CHILD DONE")], turns[1]);
-	const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
-	const models = [one.getModel(), two.getModel()];
-	let routed = 0;
-	h.session.modelRuntime.registerVirtualModel({
-		provider: "vroute",
-		id: "default",
-		name: "vroute default",
-		thinkingLevels: ["off", "low", "high"],
-		route: async (request) => ({ model: models[Math.min(routed++, 1)]!, thinkingLevel: request.thinkingLevel }),
-	});
-	h.setResponses([toolCalls(spawn("probe child", { model: "vroute/default", thinking: "high" })), answer("SPAWNED")]);
-	await h.session.prompt("go");
-	await hold.entered;
-	const host = fixture.host;
-	if (!host) throw new Error("No terminal host");
-	fixture.clock.advance(200);
-	await host.settle();
-	host.input(TOGGLE);
-	await host.settle();
-	const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
-	const first = row();
-	hold.release();
-	await h.session.agent.waitForIdle();
-	await vi.waitFor(() => expect(usage).toHaveLength(2)); // the child runs in the background; wait for its second message
-	fixture.clock.advance(200);
-	await host.settle();
-	return { first, second: row(), usage };
+	const fixture = new ScenarioSession();
+	try {
+		const usage: UsagePayload[] = [];
+		const hold = fixture.heldTool();
+		const one = fixture.physical("fauxone", "one", [toolCalls({ name: "hold", args: {} })], turns[0]);
+		const two = fixture.physical("fauxtwo", "two", [answer("CHILD DONE")], turns[1]);
+		const h = await fixture.start({ terminal: true, factories: [collectUsage(usage)] });
+		const models = [one.getModel(), two.getModel()];
+		let routed = 0;
+		fixture.virtual({
+			provider: "vroute",
+			id: "default",
+			name: "vroute default",
+			thinkingLevels: ["off", "low", "high"],
+			route: async (request) => ({ model: models[Math.min(routed++, 1)]!, thinkingLevel: request.thinkingLevel }),
+		});
+		h.setResponses([toolCalls(spawn("probe child", { model: "vroute/default", thinking: "high" })), answer("SPAWNED")]);
+		await h.session.prompt("go");
+		await hold.entered;
+		const host = fixture.host;
+		if (!host) throw new Error("No terminal host");
+		fixture.clock.advance(200);
+		await host.settle();
+		host.input(TOGGLE);
+		await host.settle();
+		const row = () => host.viewport().find((line) => /^\s+[●○] Agent\s+probe child/.test(line)) ?? "";
+		const first = row();
+		hold.release();
+		await h.session.agent.waitForIdle();
+		await vi.waitFor(() => expect(usage).toHaveLength(2)); // the child runs in the background; wait for its second message
+		fixture.clock.advance(200);
+		await host.settle();
+		return { first, second: row(), usage };
+	} finally {
+		await fixture.dispose();
+	}
 }
 
 it("virtual child row follows the latest response across turns", async () => {

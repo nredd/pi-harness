@@ -61,13 +61,30 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 
 	beforeEach(({ onTestFinished }) => {
 		cwd = makeTestTempDir("subagents-e2e-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", makeTestTempDir("subagents-e2e-agent-", onTestFinished));
 		// Only used as a valid Model object for createAgentSession; we never rely
 		// on it actually streaming (we assert on the pre-prompt gated tool set).
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		writeFixtureModel();
 	});
 	afterEach(() => {
 		faux.unregister();
+		vi.unstubAllEnvs();
 	});
+
+	function writeFixtureModel() {
+		const agentDir = process.env.PI_CODING_AGENT_DIR;
+		if (!agentDir) throw new Error("Missing isolated fixture agent directory");
+		const model = faux.getModel();
+		writeFileSync(
+			join(agentDir, "models.json"),
+			JSON.stringify({
+				providers: {
+					[model.provider]: { baseUrl: model.baseUrl, api: faux.api, apiKey: "faux", models: faux.models },
+				},
+			}),
+		);
+	}
 
 	/**
 	 * Register `cfg` as agent type "e2e", run it through the REAL runAgent, and
@@ -83,6 +100,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		projectTrusted = true,
 		runOpts: { cwd?: string; configCwd?: string; homeDir?: string } = {},
 	): Promise<string[]> {
+		writeFixtureModel();
 		registerAgents(
 			new Map([
 				[

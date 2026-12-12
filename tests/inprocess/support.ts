@@ -6,7 +6,12 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionFactory, ExtensionUIContext } from "@earendil-works/pi-coding-agent";
-import { createHarness, type Harness, type HarnessOptions } from "@nredd/pi-test-lib/harness";
+import {
+	createHarness,
+	type FauxProviderRegistration,
+	type Harness,
+	type HarnessOptions,
+} from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 
 const ROOT = new URL("../../", import.meta.url);
@@ -112,6 +117,9 @@ export function holdWake(platform: NodeJS.Platform = process.platform): WakeHelp
 		: undefined;
 }
 
+// Only a directory created by this fixture may receive the synthetic child catalog.
+const stackAgentDirs = new Set<string>();
+
 /**
  * Isolate Pi and peers before imports. HOME stays in the launcher's sandbox because
  * Bun caches homedir(); per-fixture Pi and XDG directories remain independent.
@@ -130,7 +138,9 @@ export async function isolateStackHome(
 	});
 	let wake: WakeHelper | undefined;
 	const previous = new Map<string, string | undefined>();
+	const agentDir = join(root, "agent");
 	async function cleanup() {
+		stackAgentDirs.delete(agentDir);
 		try {
 			for (const [key, value] of previous) {
 				if (value === undefined) delete process.env[key];
@@ -152,7 +162,7 @@ export async function isolateStackHome(
 		// Subagent task dirs live under XDG_STATE_HOME (os.tmpdir() as fallback); keep both inside this root so cleanup removes them (#678, #900).
 		mkdirSync(join(root, "tmp"));
 		for (const [key, value] of Object.entries({
-			PI_CODING_AGENT_DIR: join(root, "agent"),
+			PI_CODING_AGENT_DIR: agentDir,
 			XDG_CONFIG_HOME: join(root, ".config"),
 			TMPDIR: join(root, "tmp"),
 			XDG_STATE_HOME: join(root, "state"),
@@ -160,6 +170,7 @@ export async function isolateStackHome(
 			previous.set(key, process.env[key]);
 			process.env[key] = value;
 		}
+		stackAgentDirs.add(agentDir);
 		return { root, cleanup };
 	} catch (error) {
 		try {
@@ -307,6 +318,8 @@ export async function loadThirdParty(name: "workflow" | "deferred" | "web" | "me
 export interface StackOptions {
 	cwd?: string;
 	fauxProvider?: HarnessOptions["fauxProvider"];
+	/** Additional synthetic physical transports for child-owned model selection. */
+	childProviders?: readonly FauxProviderRegistration[];
 	factories: ExtensionFactory[];
 	settings?: HarnessOptions["settings"];
 	useModelRuntimeStream?: boolean;
@@ -317,9 +330,34 @@ export interface StackOptions {
 }
 
 /** Create and bind one real session; clean up even when startup fails. */
-export async function startStack({ factories, mode = "print", ui, ...options }: StackOptions): Promise<Harness> {
+export async function startStack({
+	factories,
+	mode = "print",
+	ui,
+	childProviders = [],
+	...options
+}: StackOptions): Promise<Harness> {
 	const harness = await createHarness({ ...options, extensionFactories: factories });
 	try {
+		const agentDir = process.env.PI_CODING_AGENT_DIR;
+		if (agentDir && stackAgentDirs.has(agentDir)) {
+			const providers = [...(options.withConfiguredAuth === false ? [] : [harness.faux]), ...childProviders];
+			mkdirSync(agentDir, { recursive: true });
+			writeFileSync(
+				join(agentDir, "models.json"),
+				JSON.stringify({
+					providers: Object.fromEntries(
+						providers.map((provider) => {
+							const model = provider.getModel();
+							return [
+								model.provider,
+								{ api: provider.api, apiKey: "faux-key", baseUrl: model.baseUrl, models: provider.models },
+							];
+						}),
+					),
+				}),
+			);
+		}
 		await harness.session.bindExtensions({ mode, uiContext: ui });
 		return harness;
 	} catch (error) {

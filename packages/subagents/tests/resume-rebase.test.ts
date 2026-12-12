@@ -58,18 +58,11 @@ describe("resumed final report after the ca93a52 rebase", () => {
 				run.message("teaser", "toolUse");
 				run.emit({ type: "turn_end" });
 				run.emit({ type: "turn_end" });
-				return;
 			}
-			run.fake.setActiveToolsByName(["read", "search_tools"]);
-			expect(run.fake.getActiveToolNames()).toEqual([]);
-			expect(
-				await run.fake.agent.beforeToolCall?.({ toolCall: { name: "read" } } as never, undefined as never),
-			).toMatchObject({ block: true, terminate: true });
 			run.emit({ type: "message_start", message: { role: "assistant" } });
 			run.emit({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "report" } });
 			run.emit({ type: "message_end", message: { role: "assistant", provider: "physical", model: "model-b", usage } });
-			run.message("report");
-			run.emit({ type: "turn_end", toolResults: [] });
+			run.message("report", "toolUse");
 		});
 
 		const result = await resumeAgent(run.session, "continue", {
@@ -81,8 +74,10 @@ describe("resumed final report after the ca93a52 rebase", () => {
 			onAssistantUsage,
 		});
 
-		expect(result).toMatchObject({ text: "report", steered: true, aborted: false });
-		expect(onTurnEnd.mock.calls.map(([count]) => count)).toEqual([1, 2, 3]);
+		expect(result).toMatchObject({ text: "report", steered: true, aborted: true });
+		expect(result.failure).toContain("without a complete report");
+		expect(run.fake.prompt).toHaveBeenCalledTimes(1);
+		expect(onTurnEnd.mock.calls.map(([count]) => count)).toEqual([1, 2]);
 		expect(onModelCall.mock.calls.map(([event]) => event.type)).toEqual(["start", "delta", "end"]);
 		expect(onTextDelta).toHaveBeenCalledWith("report", "report");
 		expect(onAssistantUsage).toHaveBeenCalledExactlyOnceWith(
@@ -113,8 +108,8 @@ describe("resumed final report after the ca93a52 rebase", () => {
 		});
 		const result = await resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1 });
 		expect(result.aborted).toBe(true);
-		expect(run.fake.abort).toHaveBeenCalledTimes(2);
-		expect(run.fake.prompt).toHaveBeenCalledTimes(2);
+		expect(run.fake.abort).toHaveBeenCalledTimes(1);
+		expect(run.fake.prompt).toHaveBeenCalledTimes(1);
 		expect(run.listeners.size).toBe(0);
 	});
 
@@ -131,7 +126,7 @@ describe("resumed final report after the ca93a52 rebase", () => {
 			steered: true,
 			aborted: true,
 		});
-		expect(run.fake.prompt).toHaveBeenCalledTimes(2);
+		expect(run.fake.prompt).toHaveBeenCalledTimes(1);
 	});
 
 	it("forwards abort during the report and restores hooks even when that prompt rejects", async () => {
@@ -153,7 +148,7 @@ describe("resumed final report after the ca93a52 rebase", () => {
 		expect(
 			await resumeAgent(run.session, "continue", { type: "general-purpose", maxTurns: 1, signal: controller.signal }),
 		).toMatchObject({ text: "teaser", aborted: true });
-		expect(run.fake.abort).toHaveBeenCalledTimes(2);
+		expect(run.fake.abort).toHaveBeenCalledTimes(1);
 		expect(remove).toHaveBeenCalledWith("abort", expect.any(Function));
 		expect(run.listeners.size).toBe(0);
 		expect(run.fake.agent.beforeToolCall).toBe(priorHook);

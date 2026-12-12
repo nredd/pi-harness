@@ -26,6 +26,7 @@
  * No network/LLM: a faux provider satisfies session construction, and the
  * assertion is on the constructed tool set rather than on a model turn.
  */
+import { join } from "node:path";
 import {
 	type Context,
 	fauxAssistantMessage,
@@ -59,8 +60,7 @@ vi.mock("@earendil-works/pi-coding-agent", async () => {
 });
 
 import { runMentionClone } from "../../src/mention-clone.ts";
-import { fauxModelBackend } from "../fixtures/faux-model-backend.ts";
-import { registerFauxProvider } from "../fixtures/pi-ai.ts";
+import { registerFauxProvider, writeChildFauxModel } from "../fixtures/pi-ai.ts";
 
 describe("mention clone tool reachability against real pi-mono", () => {
 	let cwd: string;
@@ -70,21 +70,20 @@ describe("mention clone tool reachability against real pi-mono", () => {
 		sessions.length = 0;
 		cwd = makeTestTempDir("subagents-mention-clone-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+		writeChildFauxModel(join(cwd, "agent"), faux);
 	});
 	afterEach(() => {
 		faux.unregister();
+		vi.unstubAllEnvs();
 	});
 
 	it("the clone's Agent tool is live on the real session, and it is the only one", async () => {
 		const model = faux.getModel();
-		const backend = fauxModelBackend(model);
 		const ctx: any = {
 			cwd,
 			model,
 			getSystemPrompt: () => "PARENT",
-			// mention-clone reads the runtime off the registry facade, the same shim
-			// agent-runner carries for Pi >= 0.80.8.
-			modelRegistry: { ...backend.modelRegistry, runtime: backend.modelRuntime },
 			sessionManager: { getBranch: () => [] },
 		};
 
@@ -107,7 +106,6 @@ describe("mention clone tool reachability against real pi-mono", () => {
 		// source of every request's context. A clone seeded by mutating agent state
 		// throws on the prompt assignment and never reaches its turn.
 		const model = faux.getModel();
-		const backend = fauxModelBackend(model);
 		const parent = SessionManager.inMemory(cwd);
 		// What a real parent transcript opens with: its prompt and its full tool set.
 		parent.appendMessage({
@@ -123,7 +121,6 @@ describe("mention clone tool reachability against real pi-mono", () => {
 			cwd,
 			model,
 			getSystemPrompt: () => "PARENT-PROMPT",
-			modelRegistry: { ...backend.modelRegistry, runtime: backend.modelRuntime },
 			sessionManager: parent,
 		};
 

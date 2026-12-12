@@ -24,7 +24,7 @@ it("resumed workflow child shows the level it ran at while running, not only at 
 	);
 	const h = await fixture.start({ terminal: true });
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	fixture.virtual({
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",

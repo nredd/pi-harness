@@ -4,6 +4,7 @@ import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { seedChildModelRuntime } from "@nredd/pi-test-lib/child-model-fixture";
 import { outcomes } from "@nredd/pi-test-lib/faux";
 import {
 	createHarness,
@@ -324,6 +325,12 @@ it.each([
 async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }> {
 	const home = await isolateStackHome();
 	const provider = registerFauxProvider({ api: "ledger-faux", models: [{ id: "ledger" }] });
+	const restoreChildRuntime = seedChildModelRuntime(
+		join(home.root, "agent", "models.json"),
+		[provider],
+		[],
+		"faux-key",
+	);
 	let session: AgentSession | undefined;
 	let cleanup: (() => void) | undefined;
 	const observed: { current: Categories } = { current: {} };
@@ -410,6 +417,7 @@ async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }
 			await session?.extensionRunner.emit({ type: "session_shutdown", reason: "quit" });
 		} finally {
 			cleanup?.();
+			restoreChildRuntime();
 			provider.unregister();
 			await home.cleanup();
 		}

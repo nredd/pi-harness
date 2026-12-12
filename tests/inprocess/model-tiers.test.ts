@@ -2,6 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getCurrentTools } from "@earendil-works/pi-ai/utils/transcript";
 import { type ExtensionAPI, type ExtensionFactory, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { createTestUiContext, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, describe, expect, it } from "vitest";
@@ -151,6 +152,20 @@ describe("model-tier/router stack", () => {
 					{ mode: 0o600 },
 				);
 			const physical = stack.registerPhysical(CHAIN);
+			if (kind === "routed") {
+				// Explore suppresses disk extensions. Its synthetic route must resolve
+				// against the requesting child's registry, not the real parent router.
+				stack.registerChildRoute(() => ({
+					provider: "router",
+					id: "cheap",
+					name: "Fixture cheap",
+					route(_request, ctx) {
+						const target = ctx.modelRegistry.find(CHAIN[0].provider, CHAIN[0].id);
+						if (!target) throw new Error("Missing child-local Explore target");
+						return { model: target, thinkingLevel: "off" };
+					},
+				}));
+			}
 			const h = await stack.start([await stack.subagents(), ...(kind === "unavailable" ? [] : [router()])], {
 				useModelRuntimeStream: true,
 			});
@@ -167,7 +182,13 @@ describe("model-tier/router stack", () => {
 				expect(explanation.selected).toBe(kind === "routed" ? "router/cheap" : ref(0));
 			expect(explanation.text).toContain("Answering model: unknown");
 			expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
-			physical[0]?.setResponses([fauxAssistantMessage("EXPLORE CHEAP ANSWER")]);
+			const requests: { key: unknown; tools: string[] }[] = [];
+			physical[0]?.setResponses([
+				(context, options) => {
+					requests.push({ key: options?.apiKey, tools: getCurrentTools(context.messages).map((tool) => tool.name) });
+					return fauxAssistantMessage("EXPLORE CHEAP ANSWER");
+				},
+			]);
 			h.setResponses([
 				tool("Agent", {
 					subagent_type: "Explore",
@@ -189,6 +210,9 @@ describe("model-tier/router stack", () => {
 				expect(result?.text).toContain(kind === "routed" ? "via router/cheap" : "(static");
 				expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
 				expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
+				expect(requests.map(({ key, tools }) => ({ key, tools: tools.sort() }))).toEqual([
+					{ key: "child-faux-key", tools: ["find", "grep", "ls", "read"] },
+				]);
 			}
 		},
 	);

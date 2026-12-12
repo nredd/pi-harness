@@ -399,13 +399,12 @@ it("dispatch applies all five model precedence levels", async () => {
 	h.setResponses([
 		toolCalls(spawn("file", { model: undefined, subagent_type: "pinned", run_in_background: false })),
 		toolCalls(spawn("parent", { model: undefined, run_in_background: false })),
-		answer("ANSWERED BY faux"),
 		answer("PARENT DONE"),
 	]);
 	await h.session.prompt("unmapped");
 	expect(outcomes(h, "Agent")).toHaveLength(5);
 	expect(outcomes(h, "Agent")[3]?.text).toContain("ANSWERED BY pfile");
-	expect(outcomes(h, "Agent")[4]?.text).toContain("ANSWERED BY faux");
+	expect(outcomes(h, "Agent")[4]?.text).toContain("Child model 'faux/faux-1' is unavailable.");
 });
 
 it("child workflow stand-in refuses with reason", async () => {

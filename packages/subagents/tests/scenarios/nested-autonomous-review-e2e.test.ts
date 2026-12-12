@@ -107,7 +107,7 @@ it.each([false, true])(
 		const acceptedBundles = new Map<string, string>();
 		const accepted = new Map<string, string[]>();
 		let anchor: string | undefined;
-		const respond = (ctx: Context): FauxReply => {
+		const respond = async (ctx: Context): Promise<FauxReply> => {
 			const first = text(ctx.messages.find((m) => m.role === "user")!);
 			if (first.startsWith("Review fixture\n")) {
 				const binding =
@@ -213,7 +213,11 @@ it.each([false, true])(
 					),
 				])
 				.filter((m) => m[2] === head);
-			if (handles.length < axes.length) return "Waiting for the remaining review wakes.";
+			if (handles.length < axes.length) {
+				const failed = wakes.find((wake) => /^Status: (?!completed$).+$/m.test(wake));
+				if (failed) throw new Error(`Reviewer did not complete: ${failed}`);
+				return "Waiting for the remaining review wakes.";
+			}
 			const receipts = prior.flatMap((s) => {
 				try {
 					const r = JSON.parse(s);

@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { registerAgents } from "../src/agent-types.ts";
 import type { PlanGate } from "../src/plan-mode-children.ts";
 import type { AgentConfig } from "../src/types.ts";
+import { installChildFauxRuntime } from "./fixtures/child-faux-runtime.ts";
 import { registerFauxProvider } from "./fixtures/pi-ai.ts";
 import { runAgent } from "./fixtures/run-selected-agent.ts";
 
@@ -34,6 +35,7 @@ describe("the child's Plan gate (#437)", () => {
 	it("vetoes model calls and nested executeTool calls, reads the gate per call, and briefs the child", async () => {
 		cwd = makeTestTempDir("plan-gate-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		onTestFinished(installChildFauxRuntime(faux));
 		registerAgents(
 			new Map([
 				[
@@ -112,6 +114,7 @@ describe("the child's Plan gate (#437)", () => {
 	it("refuses a spawn whose required tool the Plan gate blocks, before the first prompt (#1535)", async () => {
 		cwd = makeTestTempDir("plan-gate-required-", onTestFinished);
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		onTestFinished(installChildFauxRuntime(faux));
 		registerAgents(
 			new Map([
 				[
