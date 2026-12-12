@@ -11,11 +11,13 @@ import os
 import subprocess
 from hashlib import file_digest
 from os import fstat
-from typing import TYPE_CHECKING, Any, TypedDict
+from pathlib import PurePosixPath
+from typing import TYPE_CHECKING, Any, Self, TypedDict
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pi_release.release import child_environment
+from pi_release.runtime_lock import SRI
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -39,6 +41,36 @@ class ReviewedNpm(BaseModel):
     signer_workflow: str = Field(min_length=1, description="Expected producer workflow.")
 
 
+class ArchiveAlias(BaseModel):
+    """Reviewed identical-alias record bound to one locked archive's original SRI.
+
+    Exactly two raw member names may normalize to one path, and only when both are plain regular
+    files with this content digest. The original SRI fixes every other header and payload byte, so
+    header and metadata equality is review-time evidence for the reviewed archive only, not a
+    runtime proof. Anything else stays a rejected duplicate.
+    """
+
+    model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
+    integrity: str = Field(pattern=SRI.pattern, description="Original archive SRI this record is bound to.")
+    names: tuple[str, str] = Field(description="The two exact raw member names that alias one path.")
+    sha512: str = Field(pattern=r"^[0-9a-f]{128}$", description="Shared SHA-512 of both members' content.")
+
+    @model_validator(mode="after")
+    def validate_names(self) -> Self:
+        """Require two distinct raw names that share one normalized path.
+
+        Returns:
+            Self: the validated record.
+
+        Raises:
+            ValueError: the names are equal, unsafe, or do not alias one path.
+        """
+        first, second = (PurePosixPath(name).parts for name in self.names)
+        if self.names[0] == self.names[1] or first != second or not first or ".." in first:
+            raise ValueError("`names` must be two distinct raw names of one safe normalized path")
+        return self
+
+
 class ReviewedPin(BaseModel):
     """Validated reviewed release inputs, not producer authentication."""
 
@@ -48,6 +80,12 @@ class ReviewedPin(BaseModel):
     tag: str = Field(min_length=1, description="Reviewed release tag.")
     release_id: int = Field(gt=0, description="Reviewed GitHub release ID.")
     npm: ReviewedNpm = Field(description="Reviewed npm artifact and producer.")
+    siblings: dict[str, ReviewedNpm] = Field(
+        default_factory=dict, description="Reviewed sibling npm identities by lock key."
+    )
+    aliases: dict[str, ArchiveAlias] = Field(
+        default_factory=dict, description="Reviewed identical-alias records by lock key."
+    )
     assets: dict[str, ReviewedAsset] = Field(min_length=1, description="Reviewed release assets by name.")
 
 

@@ -44,7 +44,9 @@ from pi_release.release import (
 from pi_release.stack import Stack, canonical_stack_bytes, source_string
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Mapping
+    from collections.abc import Callable, Collection, Iterator, Mapping
+
+    from pi_release.upstream_inputs import ArchiveAlias
 
 LOGGER = logging.getLogger(__name__)
 ASSET = "dependency-graph.json"
@@ -66,6 +68,8 @@ PLATFORMS = frozenset(PLATFORM_KEYS.values())
 HISTORICAL_PLATFORMS = frozenset({"darwin-arm64", "linux-x64"})
 STRICT = ConfigDict(extra="forbid", strict=True, frozen=True)
 TIMEOUT = 600
+MAX_ARCHIVE_MEMBERS = 100_000
+MAX_ARCHIVE_SIZE = 512 * 1024**2
 
 
 class RuntimeLockError(ValueError):
@@ -225,6 +229,40 @@ class DependencyGraph(BaseModel):
     runtime: RuntimeLocks = Field(description="Source-selected complete runtime locks")
 
 
+def is_bundled(key: str, entry: Mapping[str, Any]) -> bool:
+    """Read a lock entry's `inBundle` flag, rejecting any present non-boolean value.
+
+    Parameters:
+        key (str): lock entry key, for diagnostics.
+        entry (Mapping[str, Any]): the lock entry.
+
+    Returns:
+        bool: whether the package ships inside its parent's archive.
+
+    Raises:
+        RuntimeLockError: `inBundle` is present but not a JSON boolean.
+    """
+    value = entry.get("inBundle", False)
+    if not isinstance(value, bool):
+        raise RuntimeLockError(f"Runtime lock entry '{key}' has a non-boolean `inBundle`")
+    return value
+
+
+def archive_keys(packages: Mapping[str, Any]) -> set[str]:
+    """Return the lock keys that need their own verified archive.
+
+    Parameters:
+        packages (Mapping[str, Any]): locked package entries.
+
+    Returns:
+        set[str]: every non-root, non-bundled key.
+
+    Raises:
+        RuntimeLockError: an entry has a non-boolean `inBundle`.
+    """
+    return {key for key, entry in packages.items() if key and not is_bundled(key, entry)}
+
+
 def validate_entry(key: str, entry: Any, entries: dict[str, Any]) -> None:
     """Validate native lock package identity, source and standard SRI metadata.
 
@@ -245,7 +283,7 @@ def validate_entry(key: str, entry: Any, entries: dict[str, Any]) -> None:
         raise RuntimeLockError(f"Runtime lock entry '{key}' has no exact version")
     if "libc" in entry:
         raise RuntimeLockError(f"Runtime lock entry '{key}' is libc-specific; graphs must be distro neutral")
-    if entry.get("inBundle") is True:
+    if is_bundled(key, entry):
         parent = key.rsplit("/node_modules/", 1)[0]
         if parent == key or parent not in entries:
             raise RuntimeLockError(f"Bundled runtime entry '{key}' has no authenticated parent")
@@ -448,7 +486,7 @@ def acquire(graph: NpmGraph, scratch: Path, core_checksums: dict[str, str] | Non
     archives: dict[str, Path] = {}
     by_integrity: dict[str, Path] = {}
     for key, entry in graph.lock["packages"].items():
-        if not key or entry.get("inBundle"):
+        if not key or is_bundled(key, entry):
             continue
         integrity = entry["integrity"]
         archive = by_integrity.get(integrity)
@@ -467,37 +505,58 @@ def acquire(graph: NpmGraph, scratch: Path, core_checksums: dict[str, str] | Non
     return archives
 
 
-def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
+def validate_archive(archive: Path, *, strict_paths: bool = False, alias: ArchiveAlias | None = None) -> None:
     """Bound and validate npm's strip-one extraction envelope before native cache/extraction.
 
     Parameters:
         archive (Path): SRI-verified tarball.
         strict_paths (bool): reject duplicate normalized member identities when true.
+        alias (ArchiveAlias | None): reviewed record, bound by the caller to this archive's SRI, that
+            admits exactly one pair of identical aliases. Requires `strict_paths`; an unused or
+            mismatched record is rejected.
 
     Returns:
         None: member names, kinds, links and expansion fit the supported envelope.
 
     Raises:
         OSError: the archive cannot be read.
-        RuntimeLockError: parsing, layout or extraction bounds fail.
+        RuntimeLockError: parsing, layout, extraction bounds or the alias record fail.
+        ValueError: `alias` is supplied without `strict_paths`.
     """
+    if alias is not None and not strict_paths:
+        raise ValueError("`alias` requires `strict_paths`")
     total = 0
-    names: set[str | tuple[str, ...]] = set()
+    first_raw_name: dict[str | tuple[str, ...], str] = {}
+    aliased: set[tuple[str, ...]] = set()
+    matched: list[str] = []
     top: str | None = None
     try:
         with tarfile.open(archive) as package:
-            for member in package:
+            for count, member in enumerate(package, start=1):
                 parts = PurePosixPath(member.name).parts
                 if not parts or ".." in parts or member.name.startswith("/"):
                     raise RuntimeLockError("Runtime tarball has an unsafe member path")
-                identity = parts if strict_paths else member.name
-                if identity in names or (top is not None and parts[0] != top):
-                    raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
-                names.add(identity)
-                top = parts[0]
                 total += member.size
-                if len(names) > 100_000 or total > 512 * 1024**2:
+                if count > MAX_ARCHIVE_MEMBERS or total > MAX_ARCHIVE_SIZE:
                     raise RuntimeLockError("Runtime tarball exceeds extraction limits")
+                if alias is not None and member.name in alias.names:
+                    check_alias_member(package, member, alias)
+                    matched.append(member.name)
+                identity = parts if strict_paths else member.name
+                previous = first_raw_name.get(identity)
+                if previous is not None and not (
+                    alias is not None
+                    and identity not in aliased
+                    and previous != member.name
+                    and {previous, member.name} == set(alias.names)
+                ):
+                    raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
+                if previous is not None:
+                    aliased.add(parts)
+                if top is not None and parts[0] != top:
+                    raise RuntimeLockError("Runtime tarball has ambiguous extraction paths")
+                first_raw_name.setdefault(identity, member.name)
+                top = parts[0]
                 if not (member.isfile() or member.isdir() or member.issym()):
                     raise RuntimeLockError("Runtime tarball has an unsupported member kind")
                 if member.issym():
@@ -506,6 +565,50 @@ def validate_archive(archive: Path, *, strict_paths: bool = False) -> None:
                         raise RuntimeLockError("Runtime tarball has an escaping symbolic link")
     except tarfile.TarError as error:
         raise RuntimeLockError(f"Runtime tarball is not a readable npm archive: {error}") from error
+    if alias is not None and (len(aliased) != 1 or sorted(matched) != sorted(alias.names)):
+        raise RuntimeLockError("Reviewed archive alias is stale or unmatched")
+
+
+def bind_alias_records(
+    aliases: Mapping[str, ArchiveAlias], packages: Mapping[str, Any], archives: Collection[str]
+) -> None:
+    """Require every reviewed alias record to name a locked archive with the recorded SRI.
+
+    Parameters:
+        aliases (Mapping[str, ArchiveAlias]): reviewed records by lock key.
+        packages (Mapping[str, Any]): locked package entries, integrity included.
+        archives (Collection[str]): lock keys with a local archive.
+
+    Raises:
+        RuntimeLockError: a record names an absent archive or a different SRI.
+    """
+    for key, record in aliases.items():
+        entry = packages.get(key)
+        if key not in archives or entry is None or entry.get("integrity") != record.integrity:
+            raise RuntimeLockError("Reviewed archive alias differs from the locked archive identity")
+
+
+def check_alias_member(package: tarfile.TarFile, member: tarfile.TarInfo, alias: ArchiveAlias) -> None:
+    """Require one aliased member to be a plain regular file with the reviewed content.
+
+    Parameters:
+        package (tarfile.TarFile): archive positioned at `member`.
+        member (tarfile.TarInfo): member whose raw name is in the record.
+        alias (ArchiveAlias): reviewed record.
+
+    Raises:
+        RuntimeLockError: the member is not a plain regular file or its content differs.
+    """
+    # Sparse members are never `REGTYPE` without PAX records, so these three checks cover them too.
+    if member.type != tarfile.REGTYPE or member.pax_headers or member.linkname:
+        raise RuntimeLockError("Reviewed archive alias member is not a plain regular file")
+    source = package.extractfile(member)
+    if source is None:
+        raise RuntimeLockError("Reviewed archive alias member is not a plain regular file")
+    with source:
+        digest = stream_digest(source).hex()
+    if digest != alias.sha512:
+        raise RuntimeLockError("Reviewed archive alias member differs from its record")
 
 
 def stream_digest(stream: IO[bytes]) -> bytes:
@@ -620,7 +723,7 @@ def audit_install(graph: NpmGraph, root: Path, archives: dict[str, Path]) -> Non
         OSError: an installed entry cannot be read.
         RuntimeLockError: any required archive, installed byte or inventory entry differs.
     """
-    required = {key for key, entry in graph.lock["packages"].items() if key and not entry.get("inBundle")}
+    required = archive_keys(graph.lock["packages"])
     if set(archives) != required:
         raise RuntimeLockError("Authenticated archive inventory differs from the complete lock graph")
     expected: set[Path] = set()
@@ -657,6 +760,8 @@ def install_graph(
     archives: dict[str, Path],
     *,
     checkpoint: Callable[[], None] = lambda: None,
+    strict_paths: bool = False,
+    aliases: Mapping[str, ArchiveAlias] | None = None,
 ) -> None:
     """Replay one authenticated graph offline with scripts disabled, then audit all bytes.
 
@@ -668,21 +773,29 @@ def install_graph(
         archives (dict[str, Path]): previously verified complete tarball inventory.
         checkpoint (Callable[[], None]): caller's identity check, run after replay and right
             before the pathname audit reads the prefix.
+        strict_paths (bool): apply the same strict duplicate rule admission used and require
+            the complete non-bundled archive inventory before any npm state exists.
+        aliases (Mapping[str, ArchiveAlias] | None): the reviewed records admission accepted.
 
     Returns:
         None: native offline replay and installed-byte audit both passed.
 
     Raises:
         OSError: staged files cannot be created/read.
-        RuntimeLockError: root, archive bytes, cache, offline replay or installed bytes fail.
+        RuntimeLockError: root, archive bytes, cache, offline replay or installed bytes fail, or a
+            strict inventory is incomplete.
     """
     if root.exists() and any(root.iterdir()):
         raise RuntimeLockError("Runtime install root must be empty")
     # Recheck immediately before importing local archives into npm's private cache.
+    complete = archive_keys(graph.lock["packages"])
+    if strict_paths and set(archives) != complete:
+        raise RuntimeLockError("Strict replay requires the complete locked archive inventory")
+    bind_alias_records(aliases or {}, graph.lock["packages"], archives)
     with replay_phase("archive-verification"):
         for key, archive in archives.items():
             check_sri(archive.read_bytes(), graph.lock["packages"][key]["integrity"])
-            validate_archive(archive)
+            validate_archive(archive, strict_paths=strict_paths, alias=(aliases or {}).get(key))
     env = npm_env(scratch) | {"npm_config_offline": "true"}
     root.mkdir(parents=True, exist_ok=True)
     (root / "package.json").write_text(json.dumps(graph.manifest))

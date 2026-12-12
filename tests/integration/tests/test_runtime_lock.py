@@ -1102,3 +1102,31 @@ def test_module_entrypoint_requires_a_mode(
         runpy.run_module("pi_release.runtime_lock", run_name="__main__")
     assert exit_info.value.code == 2
     assert "one of the arguments --output --replay is required" in capsys.readouterr().err
+
+
+NON_BOOLEAN_FLAGS = ["true", "false", 1, 0, None, [], ""]
+
+
+@pytest.mark.parametrize("flag", NON_BOOLEAN_FLAGS)
+def test_non_boolean_in_bundle_is_refused_at_parse_and_before_replay(flag: object, tmp_path: Path) -> None:
+    """Reject a present non-boolean flag in an otherwise valid lock, and again if it mutates later."""
+    document = source_locks()
+    graph = document["platforms"]["linux-x64"]["agent"]
+    key = next(key for key, entry in graph["lock"]["packages"].items() if key and "resolved" in entry)
+    graph["lock"]["packages"][key]["inBundle"] = flag
+    with pytest.raises(ValueError, match="non-boolean `inBundle`"):
+        RuntimeLocks.model_validate(document)
+    document = source_locks()
+    parsed = RuntimeLocks.model_validate(document).platforms["linux-x64"]["agent"]
+    parsed.lock["packages"][key]["inBundle"] = flag
+    for strict_paths in (False, True):
+        with pytest.raises(RuntimeLockError, match="non-boolean `inBundle`"):
+            install_graph(
+                parsed,
+                tmp_path / "prefix",
+                tmp_path / "scratch",
+                "/unused/npm",
+                {},
+                strict_paths=strict_paths,
+            )
+    assert not (tmp_path / "prefix").exists()
