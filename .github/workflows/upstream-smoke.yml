@@ -70,24 +70,20 @@ jobs:
           id "$SMOKE_USER"
 
       - name: TEMP cgroup diagnostics
+        working-directory: src
         run: |
-          sleep 60 &
-          "$SMOKE_ROOT/node/bin/node" -e '
-          const fs = require("fs"), path = require("path");
-          const pid = String(process.argv[1]);
-          const pending = ["/sys/fs/cgroup"]; let dirs = 0, procs = 0, errs = 0, found = [];
-          while (pending.length) {
-            const dir = pending.pop(); let e;
-            try { e = fs.readdirSync(dir, { withFileTypes: true }); dirs++; } catch (x) { errs++; continue; }
-            for (const d of e) {
-              const p = path.join(dir, d.name);
-              if (d.name === "cgroup.procs") {
-                try { const t = fs.readFileSync(p, "utf8"); procs++; if (t.split("\n").includes(pid)) found.push(p); if (p.includes("hosted-compute")) console.log(p, JSON.stringify(t.slice(0, 80))); } catch (x) { console.log("ERR", p, x.code); }
-              } else if (!d.isFile() && !d.isSymbolicLink()) pending.push(p);
-            }
-          }
-          console.log({ pid, dirs, procs, errs, found });
-          ' "$!"
+          d=$(mktemp -d)
+          jq -n --arg d "$d" '{secretFiles: [$d + "/x"], secretDirs: [$d + "/y"], envName: "NOPE", externalHost: "127.0.0.1",
+            externalPort: 1, unixPath: ($d + "/s.sock"), abstractName: "diag-marker", workerPattern: "Runner.Worker",
+            shmId: 999999, hostUid: 0, tcp4: 1, tcp6: 1, pid: 1, marker: "x"}' >"$d/base.json"
+          "$SMOKE_ROOT/node/bin/node" tests/integration/upstream-smoke/sentinel.mjs serve "$d/base.json" "$d/f.json" diag-marker &
+          spid=$!
+          sleep 2
+          jq -c . "$d/f.json"
+          echo "spid=$spid"; cat "/proc/$spid/cgroup"; tr '\0' ' ' <"/proc/$spid/cmdline"; echo
+          grep -rlx "$spid" /sys/fs/cgroup --include=cgroup.procs || echo "grep: not found"
+          "$SMOKE_ROOT/node/bin/node" tests/integration/upstream-smoke/sentinel.mjs probe "$d/f.json" reachable || true
+          kill "$spid"
 
       - name: Run the fake-only boundary tests
         working-directory: src
