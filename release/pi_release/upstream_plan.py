@@ -574,6 +574,128 @@ def _plan_stock(
     return plan, originals
 
 
+def _stock_packages_guard(layout: Layout) -> object:
+    """Refuse unknown ownership or a managed core before packages-only placement."""
+    state = install.read_marker(layout.state)
+    if (state is None and layout.state.exists(follow_symlinks=False)) or (
+        state is not None
+        and (
+            not isinstance(state, dict)
+            or state.get("mode") != "stock-packages-only"
+            or "core" in state
+            or "link" in state
+        )
+    ):
+        raise ValueError("Stock packages-only refuses previous managed core state")
+    core_dir = layout.root / "core"
+    if (
+        core_dir.is_symlink()
+        or (core_dir.exists() and (not core_dir.is_dir() or any(core_dir.iterdir())))
+        or (layout.link.is_symlink() and layout.link.resolve().is_relative_to(core_dir))
+    ):
+        raise ValueError("Stock packages-only refuses existing managed core directory or link")
+    return state
+
+
+def _transact_stock_packages(
+    selection: _StockSelection,
+    layout: Layout,
+    staging: Path,
+    journal: install.Journal,
+    *,
+    agent_archives: dict[str, Path],
+    npm: str,
+    revalidate: Callable[[], None],
+    consent: Callable[[install.Plan], None],
+    after_switch_step: Callable[[str], None] | None,
+) -> bool:
+    """Journal only packages for a clean or previously packages-only stock layout.
+
+    Existing managed core ownership is deliberately refused: this transaction cannot
+    retire it safely in the unsupported-platform journal namespace.
+    """
+    if journal.unmanaged != {layout.root / "core", layout.bin_dir}:
+        raise ValueError("Stock packages-only requires a packages-only journal")
+    state = _stock_packages_guard(layout)
+    expected = {
+        "mode": "stock-packages-only",
+        "source_sha": selection.snapshot.source_sha,
+        "snapshot_sha256": selection.snapshot_sha256,
+        "platform": selection.platform,
+        "agent_dir": str(layout.agent_dir),
+    }
+    anchors = journal.anchors
+    if isinstance(state, dict) and all(state.get(key) == value for key, value in expected.items()):
+        try:
+            if any(
+                (layout.agent_dir / tree).exists(follow_symlinks=False)
+                for tree in install.PACKAGE_TREES
+                if tree != "npm"
+            ):
+                raise ValueError("Unexpected package tree")
+            anchors.check()
+            audit_install(selection.agent, layout.agent_dir / "npm", agent_archives)
+            _check_stock_agents(selection, layout.agent_dir)
+            anchors.check()
+            return False
+        except (OSError, ValueError):
+            pass
+    targets = (layout.state, *(layout.agent_dir / tree for tree in install.PACKAGE_TREES))
+    for target in targets:
+        install.require_restorable_kind(layout, target)
+    originals = _stock_originals(targets)
+    install.require_backup_store(layout)
+    plan = install.Plan(install_packages=True, packages_only=True)
+    for target in targets:
+        (plan.overwrites if target.exists(follow_symlinks=False) else plan.creates).append(str(target))
+    consent(plan)
+    anchors.check()
+    if _stock_originals(targets) != originals:
+        raise ValueError("Stock packages-only targets changed after consent")
+    revalidate()
+    anchors.directory(staging, create=True)
+    if any(staging.iterdir()):
+        raise ValueError("Stock staging directory must be empty")
+    agent = staging / "agent"
+    anchors.directory(agent / "npm", create=True)
+    install_graph(
+        selection.agent,
+        agent / "npm",
+        staging / "agent-npm",
+        npm,
+        agent_archives,
+        checkpoint=anchors.check,
+        strict_paths=True,
+    )
+    revalidate()
+    audit_install(selection.agent, agent / "npm", agent_archives)
+    _check_stock_agents(selection, agent)
+    if _stock_originals(targets) != originals:
+        raise ValueError("Stock packages-only targets changed during staging")
+    _stock_packages_guard(layout)
+    try:
+        with journal.open_backups():
+            install._switch_placement(
+                layout,
+                plan,
+                agent,
+                journal,
+                core_name=f"stock-{selection.snapshot_sha256}",
+                state=expected | {"installed_at": datetime.now(UTC).isoformat(timespec="seconds")},
+                staged_core=None,
+                after_switch_step=after_switch_step,
+            )
+            audit_install(selection.agent, layout.agent_dir / "npm", agent_archives)
+            _check_stock_agents(selection, layout.agent_dir)
+            anchors.check()
+        journal.commit()
+    except BaseException:
+        if journal.path.exists():
+            install.rollback(layout, anchors=anchors)
+        raise
+    return True
+
+
 def _transact_stock(
     snapshot_bytes: bytes,
     pin: StackPin,
@@ -596,6 +718,7 @@ def _transact_stock(
     consent: Callable[[install.Plan], None],
     post_check: Callable[[Path], None],
     after_switch_step: Callable[[str], None] | None = None,
+    packages_only: bool = False,
 ) -> bool:
     """Verify, audit or stage and journal one private stock transaction.
 
@@ -625,6 +748,8 @@ def _transact_stock(
         consent (Callable[[install.Plan], None]): caller's explicit plan approval.
         post_check (Callable[[Path], None]): isolated launcher check.
         after_switch_step (Callable[[str], None] | None): optional interruption checkpoint.
+        packages_only (bool): stage only agent packages using a packages-only journal; refuse
+            existing managed core ownership rather than retire it.
 
     Returns:
         bool: whether a switch occurred instead of an audited repeat.
@@ -633,7 +758,7 @@ def _transact_stock(
         OSError | ValueError: invalid inputs, failed replay, placement or verification.
     """
     if (
-        layout.unsupported_platform
+        (layout.unsupported_platform and not packages_only)
         or journal.layout != layout
         or journal.backups.parent != layout.backups
         or journal.steps
@@ -690,6 +815,28 @@ def _transact_stock(
     for path in retained_agent.values():
         validate_archive(path, strict_paths=True)
     anchors.check()
+    if packages_only:
+        install.require_one_filesystem(layout, packages_only=True)
+        return _transact_stock_packages(
+            selection,
+            layout,
+            staging,
+            journal,
+            agent_archives=retained_agent,
+            npm=npm,
+            revalidate=lambda: _revalidate_stock(
+                selection,
+                snapshot_bytes,
+                pin,
+                installer_sha=installer_sha,
+                reviewed_pin_bytes=reviewed_pin_bytes,
+                graphs=graphs,
+                inventory=inventory,
+                agent_archives=retained_agent,
+            ),
+            consent=consent,
+            after_switch_step=after_switch_step,
+        )
     install.require_one_filesystem(layout)
     settings, subagents = _stock_settings(selection, layout)
     if _stock_is_ready(

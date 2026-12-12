@@ -94,7 +94,13 @@ from concurrent writes, and provide an isolated post-check; directory anchors al
 file contents. This is not connected to a public installer or promotion. The repeat audit does not
 yet prove the launcher is executable or supplied by the selected coding agent, and the core archive's
 installed manifest name and version are not independently checked. Synthetic recovery tests do not
-qualify real stock platform execution.
+qualify real stock platform execution. Its private `packages_only` mode stages and audits only the
+agent graph with the packages-only journal, leaves settings and caller-owned links untouched, and
+refuses existing managed core state, directories or links rather than orphaning them. Linux ARM full
+install remains refused. This mode is not connected to the installer CLI or release eligibility.
+`test_upstream_candidate_qualification.py` exercises a
+synthetic independently pinned candidate, selection rejection and interrupted upgrade recovery.
+Its attestation is stubbed: it is not authentication, a hosted platform receipt, or release evidence.
 
 `capture_predecessor` preserves the existing consumer pin, exact snapshot bytes, all-platform graph
 bytes and their graph digest, rejecting mixed source or stack identities. `stage_predecessor` replays
