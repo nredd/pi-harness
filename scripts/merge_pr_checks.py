@@ -5,6 +5,7 @@ References:
     https://docs.github.com/en/rest/actions/workflow-jobs
     https://docs.github.com/en/rest/checks/runs
     https://cli.github.com/manual/gh_pr_checks
+    https://www.rfc-editor.org/rfc/rfc8259
 """
 
 from __future__ import annotations
@@ -183,7 +184,7 @@ class GitHub:
             LOGGER.debug(f"{label} stderr: '{stderr}'")
         try:
             return JSON.validate_python(json.loads(done.stdout.decode(), parse_constant=reject_json_constant))
-        except ValueError as e:
+        except (ValueError, RecursionError) as e:
             raise CheckError(
                 f"{label} returned invalid JSON (exit {done.returncode}): '{e}'; stderr: '{stderr}'"
             ) from e

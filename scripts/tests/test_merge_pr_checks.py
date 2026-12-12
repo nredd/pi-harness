@@ -979,6 +979,8 @@ def test_failed_cli_refuses_with_exit_status_and_strict_stdout(tmp_path: Path) -
         checks.CheckError, match=r"invalid JSON \(exit 8\): 'Expecting value.*'; stderr: 'rate limited'"
     ):
         fake_gh(tmp_path, b"", b"rate limited\n", 8).command("pr", "checks", "1")
+    with pytest.raises(checks.CheckError, match=r"invalid JSON \(exit 8\): .*; stderr: 'rate limited'"):
+        fake_gh(tmp_path, b"[" * 100_000, b"rate limited\n", 8).command("pr", "checks", "1")
 
 
 @pytest.mark.parametrize("binary", ["gh", "/nonexistent/gh"])
