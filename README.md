@@ -77,17 +77,17 @@ node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi
 ```
 
 The runner verifies the reported version, loads the fixture, invokes its command offline and
-checks the `upstream-smoke\n` fixture marker. It deletes its scratch directory on normal exit and
-failure. Each invocation gets a dedicated POSIX process group. The group leader sends `SIGTERM`
-on command completion, a 30-second timeout, loss of runner IPC, or more than 1 MiB on either
-output stream. Completion means the command exited *and* both output streams closed, so a helper
-that holds either stream open runs into the timeout and fails the smoke. After a 250 ms grace
-period, the supervisor outside the group sends `SIGKILL` and only then reports the command result.
-The group leader falls back to killing its own group if it loses IPC or gets no signal within another second. If the leader dies without that
-acknowledgement, the supervisor kills the leftover group before failing. This is not containment for helpers
-that start a new session or leave the group. The runner replaces the
-child environment and directs state to scratch from the first invocation, including the version
-check. This is not a security sandbox: the executable has the caller's filesystem and network
+checks the `upstream-smoke\n` fixture marker. It attempts to delete its scratch directory on
+normal exit or handled failure. Each invocation gets a dedicated POSIX process group. The leader
+sends `SIGTERM` on command completion, IPC loss, or more than 1 MiB on either output stream.
+Completion requires both command exit and output stream closure. The supervisor outside the group
+sends `SIGKILL` after a 250 ms grace period or directly at its 30-second deadline, even if the
+leader is stopped. The leader falls back to killing its own group if IPC fails or the supervisor
+does not respond. Cleanup is best effort: if the leader is reaped without confirmed cleanup,
+the supervisor reports failure without signaling that group ID again. Helpers may survive,
+including ones that leave the group. Dispose of the isolated environment after use. The runner
+replaces the child environment and directs state to scratch from the first invocation, including
+the version check. This is not a security sandbox: the executable has the caller's filesystem and network
 permissions, so the external isolation above is required even for `--version`. The fake-only
 boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs`.
 

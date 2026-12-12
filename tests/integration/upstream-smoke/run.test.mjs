@@ -102,7 +102,11 @@ function isRunning(pid) {
 }
 
 for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "external kill", "leader kill"]) {
-	test(`supervisor stops a TERM-resistant descendant after ${trigger}`, { timeout: 7500 }, async () => {
+	const name =
+		trigger === "leader kill"
+			? "supervisor reports unconfirmed cleanup after leader death"
+			: `supervisor stops a TERM-resistant descendant after ${trigger}`;
+	test(name, { timeout: 7500 }, async () => {
 		const owned = makeOwnedTempDir("pi-smoke-group-test-");
 		const lease = join(owned.dir, "lease");
 		const ready = join(owned.dir, "descendant");
@@ -142,7 +146,10 @@ for (const trigger of ["disconnect", "stdout", "stderr", "success", "failure", "
 			const [status, signal] = await closed;
 			const pid = Number(readFileSync(ready, "utf8"));
 			assert.ok(Number.isSafeInteger(pid) && pid > 1);
-			await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
+			// After leader death cleanup is unconfirmed; the fixture lease is removed in finally.
+			if (trigger !== "leader kill") {
+				await waitFor(() => !isRunning(pid), `${trigger} left the fixture descendant alive`, 1000);
+			}
 			assert.equal(expired, false, "Supervisor exceeded independent deadline");
 			assert.equal(status, trigger === "external kill" ? null : trigger === "leader kill" ? 1 : 0);
 			assert.equal(signal, trigger === "external kill" ? "SIGKILL" : null);
@@ -182,7 +189,23 @@ if (JSON.stringify(Object.keys(process.env).filter(k => k !== '__CF_USER_TEXT_EN
 const root = path.dirname(process.env.HOME);
 for (const [key, dir] of Object.entries({HOME:'home',PI_CODING_AGENT_DIR:'agent',PI_SESSION_DIR:'sessions',TMPDIR:'tmp',XDG_CACHE_HOME:'cache',XDG_CONFIG_HOME:'config',XDG_DATA_HOME:'data'})) if (process.env[key] !== path.join(root, dir)) process.exit(92);
 if (process.cwd() !== path.join(root, 'work', process.argv[2] === '--version' ? '' : 'invocation') || process.env.PI_OFFLINE !== '1' || process.env.PATH !== '/usr/bin:/bin') process.exit(93);
-if (process.argv[2] === '--version') { if (fs.existsSync(${JSON.stringify(join(root, "hang"))})) { require('node:child_process').spawn(process.execPath, ['-e', \`const fs = require('node:fs'); process.on('SIGTERM', () => {}); fs.writeFileSync(process.argv[1], String(process.pid)); setInterval(() => { if (!fs.existsSync(process.argv[2])) process.exit(0); }, 25); setTimeout(() => process.exit(0), 45000);\`, path.join(__dirname, 'helper-pid'), path.join(__dirname, 'hang')], {stdio:'ignore'}); } else { fs.writeFileSync('invoked', 'upstream-smoke\\n'); console.log(fs.readFileSync(${JSON.stringify(join(root, "version"))}, 'utf8')); process.exit(0); } }
+if (process.argv[2] === '--version') {
+if (fs.existsSync(path.join(__dirname, 'hang'))) {
+  // Suspend our own leader; resume it as a bounded fallback if the supervisor misses the deadline.
+  const leader = process.ppid;
+  fs.writeFileSync(path.join(__dirname, 'stopped-child-pid'), String(process.pid));
+  process.kill(leader, 'SIGSTOP');
+  setTimeout(() => {
+    fs.writeFileSync(path.join(__dirname, 'resumed'), '');
+    if (process.ppid === leader) process.kill(leader, 'SIGCONT');
+    process.exit(7);
+  }, 35000);
+} else {
+  fs.writeFileSync('invoked', 'upstream-smoke\\n');
+  console.log(fs.readFileSync(path.join(__dirname, 'version'), 'utf8'));
+  process.exit(0);
+}
+}
 else {
 if (fs.existsSync(${JSON.stringify(join(root, "fail"))})) process.exit(7);
 if (fs.existsSync(${JSON.stringify(join(root, "no-marker"))})) process.exit(0);
@@ -232,10 +255,11 @@ default: throw Error('Unknown marker mode');
 		writeFileSync(join(root, "hang"), "");
 		const hung = await run(fake, 40000);
 		assert.equal(hung.status, 1);
+		assert.equal(existsSync(join(root, "resumed")), false, "Deadline missed while the leader was stopped");
 		assert.match(hung.stderr, /ETIMEDOUT/);
-		const helper = Number(readFileSync(join(root, "helper-pid"), "utf8"));
-		assert.ok(Number.isSafeInteger(helper) && helper > 1);
-		await waitFor(() => !isRunning(helper), "Timeout left the fixture descendant alive");
+		const pid = Number(readFileSync(join(root, "stopped-child-pid"), "utf8"));
+		assert.ok(Number.isSafeInteger(pid) && pid > 1);
+		await waitFor(() => !isRunning(pid), "Timeout left the fixture executable alive");
 		assert.equal(readdirSync(root).some((name) => name.startsWith("pi-upstream-smoke-")), false);
 	} finally {
 		owned.remove();

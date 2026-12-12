@@ -19,12 +19,15 @@ function supervise(invocation) {
 	}
 	process.once("disconnect", abandon);
 	leader.on("error", abandon);
-	leader.once("message", result => {
-		if (!process.connected) return;
-		// This is our own detached child, not a PID from IPC. On POSIX Node/libuv
-		// reaps this child and updates its exit/signal code on this same event loop.
-		// With no async gap, the PID is still reserved even if the child just died.
-		if (!leader.pid || leader.exitCode !== null || leader.signalCode !== null) return;
+	// Enforce the deadline outside the group: a stopped leader cannot run timers.
+	const deadline = setTimeout(() => killOwnedGroup({ error: "ETIMEDOUT" }), 30000).unref();
+	leader.once("message", (result) => {
+		if (process.connected) killOwnedGroup(result);
+	});
+	function killOwnedGroup(result) {
+		// Only this supervisor reaps its detached child. Node/libuv updates the
+		// exit/signal code on this event loop, so do not yield between check and kill.
+		if (cleanedResult || !leader.pid || leader.exitCode !== null || leader.signalCode !== null) return;
 		try {
 			process.kill(-leader.pid, "SIGKILL");
 			cleanedResult = result;
@@ -32,15 +35,13 @@ function supervise(invocation) {
 			// No acknowledgement on a failed signal. The leader has its own fallback.
 			abandon();
 		}
-	});
+	}
 	leader.once("close", (status, signal) => {
+		clearTimeout(deadline);
 		process.removeListener("disconnect", abandon);
 		if (!process.connected) return;
 		if (!cleanedResult || signal !== "SIGKILL") {
-			// The leader died without our kill (e.g. an external SIGKILL). While any member
-			// lives the kernel keeps this PGID reserved, so the group is still ours to reap;
-			// an empty group yields ESRCH. Residual: a reused PID that became a group leader.
-			try { process.kill(-leader.pid, "SIGKILL"); } catch { /* ESRCH: empty group; the failure below is reported either way */ }
+			// The leader has been reaped; its numeric group ID may now belong to someone else.
 			process.exitCode = 1;
 			cleanedResult = { error: `group cleanup not acknowledged (exit ${signal ?? status})` };
 		}
@@ -61,7 +62,6 @@ function runInGroup({ executable, args }) {
 		if (awaitingKill) killGroup();
 		else terminateGroup();
 	});
-	const deadline = setTimeout(() => terminateGroup({ error: "ETIMEDOUT" }), 30000);
 
 	function killGroup() {
 		process.kill(-process.pid, "SIGKILL");
@@ -69,7 +69,6 @@ function runInGroup({ executable, args }) {
 
 	function terminateGroup(result) {
 		if (escalation) return;
-		clearTimeout(deadline);
 		escalation = setTimeout(() => {
 			if (!process.connected || !result) return killGroup();
 			awaitingKill = true;
