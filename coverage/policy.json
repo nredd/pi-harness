@@ -234,6 +234,8 @@
     { "path": "tests/integration/upstream-smoke/run.mjs", "reason": "Non-shipped opt-in verification harness for an explicitly provisioned upstream runtime." },
     { "path": "tests/integration/upstream-smoke/supervise.mjs", "reason": "Non-shipped process-group supervisor for the opt-in upstream smoke." },
     { "path": "tests/integration/upstream-smoke/run.test.mjs", "reason": "Non-shipped Node test suite for the isolated upstream verification harness." },
+    { "path": "tests/integration/upstream-smoke/sentinel.mjs", "reason": "Non-shipped capability sentinel run only by the hosted upstream smoke workflow and its tests." },
+    { "path": "tests/integration/upstream-smoke/sentinel.test.mjs", "reason": "Non-shipped Node test suite for the hosted upstream smoke sentinel." },
     { "path": "scripts/router_contract.test.mjs", "reason": "Non-shipped Vitest suite runs the packed-router contract fixture in process against virtual mocks of its placeholder imports; verification only, not a runtime entrypoint." },
     { "path": "tests/inprocess/verification/core-pins.ts", "reason": "Resolves the lockfile pin and release record to a cached tarball for `settlement-identity.test.ts` and `core-artifacts.test.ts`; it only reads the lockfile, `release/manifests/` and the account home directory (`userInfo`) from disk; pin selection (`selectReleaseDigest`), cache search order (`npmCacheDirs`) and the digest checks are measured, with negative tests, in `core-artifacts.ts`. Never shipped." },
     { "path": "tests/lib/src/home-setup.ts", "reason": "Vitest setup entry that only calls the measured `installHomeGuard` in `home-guard.ts`; Vitest hard-excludes a config's own `setupFiles` from coverage, so no producer can measure it. Never shipped." }

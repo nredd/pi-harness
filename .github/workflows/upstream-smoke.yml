@@ -1,0 +1,113 @@
+# Opt-in stock upstream Pi extension smoke on a disposable GitHub-hosted runner. No step
+# authenticates to GitHub: the job token has no permissions, and no step uses it or any
+# action. The stock runtime runs only after the sentinel step has shown the isolation
+# boundary denies every planted capability. See "Isolated upstream extension smoke" in README.md.
+name: Upstream smoke
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/upstream-smoke.yml
+      - scripts/upstream_smoke_isolate.sh
+      - tests/integration/upstream-smoke/**
+      - tests/lib/src/temp-dir.ts
+
+permissions: {}
+
+jobs:
+  stock:
+    name: upstream smoke (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+    defaults:
+      run:
+        shell: bash
+    env:
+      NODE_VERSION: 26.12.0
+      NODE_SHA256: fd47865ecd6391ebb431fc815e01b9135bf83ded5cf373247e9331e196b7aded
+      PI_VERSION: 1.9.0
+      PI_SHA256: fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842
+      SMOKE_ROOT: /opt/upstream-smoke
+      SMOKE_USER: pi-smoke
+    steps:
+      - name: Fetch the tested commit anonymously
+        env:
+          REPOSITORY: ${{ github.repository }}
+          REF: ${{ github.ref }}
+          SHA: ${{ github.sha }}
+        run: |
+          git init -q src
+          git -C src fetch -q --depth 1 --no-tags "https://github.com/$REPOSITORY" "$REF"
+          git -C src checkout -q --detach FETCH_HEAD
+          test "$(git -C src rev-parse HEAD)" = "$SHA"
+
+      - name: Acquire and verify Node and the stock runtime
+        run: |
+          dl=$(mktemp -d)
+          node_tar="node-v$NODE_VERSION-linux-x64.tar.xz"
+          pi_tar=pi-linux-x64.tar.gz
+          curl --fail --silent --show-error --location --proto '=https' --output "$dl/$node_tar" \
+            "https://nodejs.org/dist/v$NODE_VERSION/$node_tar"
+          curl --fail --silent --show-error --location --proto '=https' --output "$dl/$pi_tar" \
+            "https://github.com/earendil-works/pi/releases/download/v$PI_VERSION/$pi_tar"
+          printf '%s  %s\n' "$NODE_SHA256" "$dl/$node_tar" "$PI_SHA256" "$dl/$pi_tar" | sha256sum --strict -c -
+          sudo install -d -o root -g root -m 0755 "$SMOKE_ROOT" "$SMOKE_ROOT/node"
+          sudo tar -xJf "$dl/$node_tar" -C "$SMOKE_ROOT/node" --strip-components=1 --no-same-owner
+          sudo tar -xzf "$dl/$pi_tar" -C "$SMOKE_ROOT" --no-same-owner
+          rm -rf "$dl"
+
+      - name: Stage the smoke files and the unprivileged user
+        working-directory: src
+        run: |
+          dest="$SMOKE_ROOT/src/tests/integration/upstream-smoke"
+          sudo install -D -m 0644 -t "$dest" tests/integration/upstream-smoke/{run,supervise,fixture,sentinel}.mjs
+          sudo install -D -m 0644 tests/lib/src/temp-dir.ts "$SMOKE_ROOT/src/tests/lib/src/temp-dir.ts"
+          echo '{"type":"module"}' | sudo tee "$SMOKE_ROOT/src/package.json" >/dev/null
+          sudo install -m 0755 scripts/upstream_smoke_isolate.sh "$SMOKE_ROOT/isolate.sh"
+          sudo useradd --system --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin "$SMOKE_USER"
+          id "$SMOKE_USER"
+
+      - name: Run the fake-only boundary tests
+        working-directory: src
+        run: |
+          "$SMOKE_ROOT/node/bin/node" --test tests/integration/upstream-smoke/run.test.mjs \
+            tests/integration/upstream-smoke/sentinel.test.mjs
+
+      - name: Prove the sentinel boundary
+        env:
+          UPSTREAM_SMOKE_SECRET: synthetic-sentinel-not-a-credential
+        run: |
+          node="$SMOKE_ROOT/node/bin/node"
+          sentinel="$SMOKE_ROOT/src/tests/integration/upstream-smoke/sentinel.mjs"
+          marker="upstream-smoke-sentinel-$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')"
+          plant=$(mktemp -d)
+          secrets=("$HOME/.upstream-smoke-secret" "$RUNNER_TEMP/upstream-smoke-secret" /tmp/upstream-smoke-secret /dev/shm/upstream-smoke-secret)
+          for path in "${secrets[@]}"; do printf '%s\n' "$UPSTREAM_SMOKE_SECRET" >"$path"; done
+          chmod 0600 "${secrets[0]}"
+          printf '%s\n' "$UPSTREAM_SMOKE_SECRET" | sudo install -m 0644 /dev/stdin /run/upstream-smoke-secret
+          secrets+=(/run/upstream-smoke-secret)
+          shm_id=$(ipcmk -M 4096 -p 0666 | awk '{print $NF}')
+          jq -n --arg marker "$marker" --argjson shm "$shm_id" --argjson uid "$(id -u)" \
+            --arg home "$HOME" --arg temp "$RUNNER_TEMP" --args \
+            '{secretFiles: $ARGS.positional, secretDirs: [$home, $temp], envName: "UPSTREAM_SMOKE_SECRET",
+              externalHost: "api.github.com", externalPort: 443, unixPath: "/tmp/upstream-smoke.sock",
+              abstractName: $marker, workerPattern: "Runner.Worker", shmId: $shm, hostUid: $uid}' \
+            "${secrets[@]}" >"$plant/base.json"
+          "$node" "$sentinel" serve "$plant/base.json" "$plant/fixture.json" "$marker" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for _ in $(seq 100); do [[ -s $plant/fixture.json ]] && break; sleep 0.1; done
+          sudo install -m 0644 "$plant/fixture.json" "$SMOKE_ROOT/fixture.json"
+          echo "Positive control, runner user without isolation:"
+          "$node" "$sentinel" probe "$SMOKE_ROOT/fixture.json" reachable
+          echo "Isolated as $SMOKE_USER:"
+          sudo "$SMOKE_ROOT/isolate.sh" "$SMOKE_USER" "$node" "$sentinel" probe "$SMOKE_ROOT/fixture.json" denied </dev/null
+          echo "Positive control again, sentinels still live:"
+          "$node" "$sentinel" probe "$SMOKE_ROOT/fixture.json" reachable
+
+      - name: Run the digest-verified stock runtime in the proven boundary
+        run: |
+          sudo "$SMOKE_ROOT/isolate.sh" "$SMOKE_USER" "$SMOKE_ROOT/node/bin/node" \
+            "$SMOKE_ROOT/src/tests/integration/upstream-smoke/run.mjs" "$SMOKE_ROOT/pi/pi" </dev/null

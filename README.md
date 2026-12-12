@@ -55,9 +55,41 @@ put the why in the commit.
 
 ## Isolated upstream extension smoke
 
-This opt-in check does not change the supported runtime. For macOS arm64, acquire the published
-release archive in an empty staging directory. Verify the pinned release asset SHA-256 before
-extraction; this checks the digest, not an independent provenance attestation.
+This opt-in check does not change the supported runtime. The stock run happens in
+[`upstream-smoke.yml`](.github/workflows/upstream-smoke.yml), one job on a disposable GitHub-hosted
+`ubuntu-24.04` runner. It runs on `workflow_dispatch` and on PRs that touch its own inputs (the
+workflow, `scripts/upstream_smoke_isolate.sh`, `tests/integration/upstream-smoke/` and
+`tests/lib/src/temp-dir.ts`); it is not a required check. In order, the job:
+
+- Holds no credentials: workflow and job `permissions: {}`, no secrets, no actions, and no step
+  reads or uses the job token. It fetches the tested commit anonymously and checks it is `github.sha`
+- Downloads Node `.node-version` and `pi-linux-x64.tar.gz` v1.9.0, and checks both against pinned
+  SHA-256 values (`fd0226bf0c1d11de33d7915d61fabc06f06c0549e9a5f2d4d936636a0293e842` for the
+  runtime) before extracting them into root-owned `/opt/upstream-smoke`. This checks the digest,
+  not an independent provenance attestation
+- Runs the fake-only boundary tests on Linux
+- Plants synthetic sentinels as the runner user: secret files in `$HOME`, `$RUNNER_TEMP`, `/tmp`,
+  `/dev/shm` and `/run`, an environment variable, IPv4/IPv6 loopback listeners, a world-writable
+  Unix socket, an abstract Unix socket, a SysV shared memory segment and a marked process, looked
+  up through procfs, cgroupfs and `kill -0`. As the runner user, `sentinel.mjs probe reachable`
+  must reach every one of them, plus `api.github.com:443`, the `Runner.Worker` process, `sudo -n`
+  and privilege gain. That positive control runs again after the isolated probe
+- Runs `sentinel.mjs probe denied` through `scripts/upstream_smoke_isolate.sh`, which must deny
+  every one of those
+- Only then runs `run.mjs` against the verified `pi/pi` through the same wrapper
+
+`scripts/upstream_smoke_isolate.sh` (root only) runs a command as a dedicated system user with no sudo rights, no
+supplementary groups, `no_new_privs` and no capabilities, from `/`, with an empty environment
+except `PATH`, `HOME` and `TMPDIR`. It uses fresh mount, network, PID and IPC namespaces: empty
+tmpfs over `/home`, `/root`, `/run`, `/mnt`, `/sys/fs/cgroup`, `/tmp`, `/var/tmp` and `/dev/shm`;
+loopback only; its own procfs; and every process left in the namespace dies when the command
+exits. The runner's token-bearing processes run as a different user in other namespaces. Not
+isolated: the shared kernel, world-readable files outside the hidden directories (`/etc`, `/opt`,
+`/usr`, the rest of `/sys`), and CPU, memory and disk. The job token has no permissions even if it leaked. This relies on the
+runner VM being disposable; it uses no containers, VMs or self-hosted runners.
+
+For macOS arm64, acquire the published release archive the same way in an empty staging
+directory:
 
 ```sh
 set -e
@@ -67,10 +99,11 @@ printf '%s  %s\n' 44f7e12c56ab2e444014dfc1ac5356be074f035d581da2b308514216aa2d38
 tar -xzf "$asset"
 ```
 
-Do not execute the runtime in the acquisition environment. Transfer the extracted `pi/` directory
-without credentials into a separately verified disposable environment with network access blocked,
-no access to live configuration or credential services, and Node available. Set `TMPDIR` to an
-exclusive disposable directory. From the checkout there, pass the absolute path to `pi/pi`:
+Do not execute the runtime in the acquisition environment. No macOS boundary is verified: a
+`sandbox-exec` deny-default profile still let a same-user probe see other processes. Run it only
+in a separately verified disposable environment with network access blocked, no access to live
+configuration or credential services, and Node available. Set `TMPDIR` to an exclusive disposable
+directory. From the checkout there, pass the absolute path to `pi/pi`:
 
 ```sh
 node tests/integration/upstream-smoke/run.mjs /absolute/path/to/upstream/pi
@@ -88,7 +121,9 @@ that start a new session or leave the group. The runner replaces the
 child environment and directs state to scratch from the first invocation, including the version
 check. This is not a security sandbox: the executable has the caller's filesystem and network
 permissions, so the external isolation above is required even for `--version`. The fake-only
-boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs`.
+boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs
+tests/integration/upstream-smoke/sentinel.test.mjs`; `scripts/tests/test_upstream_smoke_workflow.py`
+pins the workflow's credential-free, sentinel-first order.
 
 ## Development
 
