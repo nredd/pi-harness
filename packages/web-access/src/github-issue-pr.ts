@@ -219,7 +219,7 @@ export function parseGitHubIssuePrUrl(url: string): GitHubIssuePrUrlInfo | null 
 	return { owner, repo, kind: route === "pull" ? "pull" : "issue", number, ...(anchor ? { anchor } : {}) };
 }
 
-function runGh(args: string[], timeoutMs = GH_TIMEOUT_MS, signal?: AbortSignal): Promise<GhResult> {
+function runGh(args: string[], timeoutMs: number, signal?: AbortSignal): Promise<GhResult> {
 	return new Promise((resolve) => {
 		execFile(
 			"gh",
@@ -249,7 +249,7 @@ function remainingGhTimeout(deadlineMs: number): number {
 }
 
 function unknownJsonField(result: GhResult): boolean {
-	return /unknown (?:json )?field|UnknownField|Unknown JSON field/i.test(`${result.stderr}\n${result.error ?? ""}`);
+	return /unknown (?:json )?field|UnknownField|Unknown JSON field/i.test(`${result.stderr}\n${result.error}`);
 }
 
 async function ghView(
@@ -426,7 +426,7 @@ async function restJson(
 	url: string,
 	options?: ExtractOptions,
 	signal?: AbortSignal,
-): Promise<{ value: unknown; response: Response } | null> {
+): Promise<{ value: unknown; response: Response }> {
 	const ssrf = loadSsrfConfig();
 	const domainPolicy = loadFetchContentDomainPolicy();
 	const response = await fetchRemoteUrl(
@@ -453,7 +453,6 @@ async function restFallback(
 		const base = `https://api.github.com/repos/${info.owner}/${info.repo}`;
 		const mainPath = info.kind === "pull" ? `${base}/pulls/${info.number}` : `${base}/issues/${info.number}`;
 		const main = await restJson(mainPath, options, signal);
-		if (!main) return null;
 		if (isRateLimited(main.response)) return rateLimitResult(url, info, main.response);
 		if (!main.response.ok) return null;
 		const view = mapRestView(info, main.value);
@@ -686,8 +685,7 @@ function commentId(comment: Record<string, unknown>): string {
 	return String(comment.id ?? comment.databaseId ?? "");
 }
 
-function anchorMatches(anchor: string | undefined, comment: Record<string, unknown>): boolean {
-	if (!anchor) return false;
+function anchorMatches(anchor: string, comment: Record<string, unknown>): boolean {
 	const id = commentId(comment);
 	return anchor === `issuecomment-${id}` || anchor === `discussion_r${id}`;
 }
