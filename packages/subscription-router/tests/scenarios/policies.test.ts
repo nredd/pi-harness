@@ -82,31 +82,29 @@ it("raw remaining diverges from reset-aware legacy, applies family caps and uses
 	expect(usage.reads).toEqual([]);
 });
 
-it("confirmed empty-output retry switches within the requested profile", async () => {
-	const usage = new CachedUsage(new Clock());
-	for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
-	usage.onRefresh = (provider) => usage.set(provider, 100);
-	scenario = await startRouter(usage, remaining);
-	scenario.providers[0].setResponses([
-		fauxAssistantMessage([], { stopReason: "error", errorMessage: "429", timestamp: usage.clock.now() }),
-	]);
-	scenario.providers[1].setResponses([fauxAssistantMessage("B answered")]);
-	expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a", "spike-b"]);
-	expect(usage.reads.map((read) => read.provider)).toEqual(["spike-a"]);
-});
-
-it("an empty-output terminal error is not confirmed or switched (#1720)", async () => {
-	const usage = new CachedUsage(new Clock());
-	for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
-	usage.onRefresh = (provider) => usage.set(provider, 100);
-	scenario = await startRouter(usage, remaining);
-	scenario.providers[0].setResponses([
-		fauxAssistantMessage([], { stopReason: "error", errorMessage: "insufficient_quota", timestamp: usage.clock.now() }),
-	]);
-	expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a"]);
-	expect(usage.reads).toEqual([]);
-	expect(scenario.providers.map((provider) => provider.state.callCount).slice(1)).toEqual([0, 0]);
-});
+it.each([
+	// A retry is confirmed by the retry route and switches within the requested profile; a terminal error is not confirmed or switched (cut R1).
+	{ failure: "retry", errorMessage: "429", providers: ["spike-a", "spike-b"], reads: ["spike-a"] },
+	{ failure: "terminal", errorMessage: "insufficient_quota", providers: ["spike-a"], reads: [] },
+])(
+	"empty-output $failure error: dispatches $providers and reads $reads",
+	async ({ errorMessage, providers, reads }) => {
+		const usage = new CachedUsage(new Clock());
+		for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
+		usage.onRefresh = (provider) => usage.set(provider, 100);
+		scenario = await startRouter(usage, remaining);
+		scenario.providers[0].setResponses([
+			fauxAssistantMessage([], { stopReason: "error", errorMessage, timestamp: usage.clock.now() }),
+		]);
+		scenario.providers[1].setResponses([fauxAssistantMessage("B answered")]);
+		expect((await prompt(scenario)).map((m) => m.provider)).toEqual(providers);
+		expect(usage.reads.map((read) => read.provider)).toEqual(reads);
+		expect(scenario.providers.map((provider) => provider.state.callCount).slice(1)).toEqual([
+			providers.includes("spike-b") ? 1 : 0,
+			0,
+		]);
+	},
+);
 
 it("new policy trace records unconfirmed retry affinity and fallback scores without raw errors", async () => {
 	const usage = new CachedUsage(new Clock());

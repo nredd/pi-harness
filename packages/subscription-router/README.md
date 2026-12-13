@@ -68,7 +68,7 @@ Test-coverage consequences of R1 (terminal failover is gone, so its assertions b
   `tests/inprocess/{router-failover,router-ownership,model-tiers}.test.ts` and its fixture `fixtures/router-ownership.ts`. Their agent
   directories now set a zero-delay retry, and ownership compares context edits before and after instead of expecting a settle edit.
 - The packed-router contract (`scripts/package_contracts.py`, `scripts/tests/test_stock_scenarios.py`): its `recovery` mode now asserts a
-  terminal error stays on the first provider (one attempt, final `stopReason` `error`); the packed run no longer exercises failover, and stock's
+  terminal error stays on the first provider (one attempt, final `stopReason` `error`, the original synthetic quota error kept, and a different error rejected); the packed run no longer exercises failover, and stock's
   exit status for that failed run is unmeasured (it accepts 0 or 1).
 - The retry route's own read, mark and replay-refusal assertions are unchanged, including the retry row of `scenarios/recovery.test.ts`.
 All of these are unexecuted.

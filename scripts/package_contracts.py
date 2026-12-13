@@ -5245,6 +5245,10 @@ def scenario_router(ctx: Context) -> RouterEvidence:
     }
 
 
+TERMINAL_QUOTA_ERROR = "synthetic exhausted subscription"
+"""Text of the synthetic terminal quota error the packed router must leave in place (cut R1, #1720)."""
+
+
 def exercise_packed_router(
     ctx: Context, project: Path, mode: Literal["balanced", "fallback", "recovery"]
 ) -> list[str]:
@@ -5270,7 +5274,7 @@ def exercise_packed_router(
         .replace("CONTRACT_MODE", mode)
     )
     first: Step = (
-        ErrorStep("insufficient_quota: synthetic exhausted subscription")
+        ErrorStep(f"insufficient_quota: {TERMINAL_QUOTA_ERROR}")
         if mode == "recovery"
         else TextStep("a")
     )
@@ -5306,6 +5310,12 @@ def exercise_packed_router(
         f"packed router {mode}: unexpected provider request count",
     )
     require_tools(result, ctx.artifact.contract, ctx.siblings, [*a.requests, *b.requests, *c.requests])
+    if mode == "recovery":
+        error = result.assistant_messages()[-1].get("errorMessage")
+        require(
+            isinstance(error, str) and TERMINAL_QUOTA_ERROR in error,
+            f"packed router replaced the original quota error: {error!r}",
+        )
     final, unsettled = (
         ("error", "packed router recovered past a terminal error")
         if mode == "recovery"

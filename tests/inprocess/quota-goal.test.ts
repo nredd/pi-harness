@@ -156,6 +156,7 @@ describe("router quota and goal settlement", () => {
 		expect(a.state.callCount).toBe(2);
 		expect(b.state.callCount).toBe(0);
 		expect(spoken(h)).not.toContain("SHOULD NOT RUN");
-		expect(stack.usage.reads).toMatchObject([{ provider: "spike-a", options: { fresh: true } }]);
+		// A terminal error is not confirmed at settle (cut R1, #1720): no read, and the loop and goal still spin no further.
+		expect(stack.usage.reads).toEqual([]);
 	});
 });

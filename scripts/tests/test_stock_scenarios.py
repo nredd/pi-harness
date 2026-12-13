@@ -53,18 +53,23 @@ def tool_event(
     return {"type": "tool_execution_end", "toolName": name, "isError": is_error, "result": result}
 
 
-def assistant_event(provider: str, model: str, stop: str = "stop") -> dict[str, Any]:
+def assistant_event(
+    provider: str, model: str, stop: str = "stop", error: str | None = None
+) -> dict[str, Any]:
     """Build a finished assistant `message_end` event.
 
     Parameters:
         provider (str): Serving provider.
         model (str): Serving model.
         stop (str): `stopReason`.
+        error (str | None): `errorMessage` of a failed message.
 
     Returns:
         dict[str, Any]: The event.
     """
     message = {"role": "assistant", "provider": provider, "model": model, "stopReason": stop}
+    if error is not None:
+        message["errorMessage"] = error
     return {"type": "message_end", "message": message}
 
 
@@ -873,6 +878,7 @@ def drive_packed_router(
     requested: Sequence[tuple[str, str]] | None = None,
     tools: Sequence[str] = ("subscription_usage",),
     stop: str | None = None,
+    error: str | None = None,
 ) -> list[str]:
     """Run `exercise_packed_router` against three recording providers and a Pi double that "dispatches".
 
@@ -884,6 +890,7 @@ def drive_packed_router(
         requested (Sequence[tuple[str, str]] | None): Providers that saw a request; defaults to `dispatch`.
         tools (Sequence[str]): Tools each recorded request declared.
         stop (str | None): Final `stopReason`; `error` for the inert terminal scenario, else `stop`.
+        error (str | None): Terminal scenario `errorMessage`; defaults to the synthetic quota error.
 
     Returns:
         list[str]: The physical attempts.
@@ -907,6 +914,10 @@ def drive_packed_router(
             RecordingProvider.created[PROVIDER_INDEX[name]].requests.append(request)
         events = [assistant_event(name, model) for name, model in answers]
         events[-1]["message"]["stopReason"] = stop or ("error" if mode == "recovery" else "stop")
+        if mode == "recovery":
+            events[-1]["message"]["errorMessage"] = (
+                error if error is not None else f"insufficient_quota: {pc.TERMINAL_QUOTA_ERROR}"
+            )
         return pi_run(*events)
 
     monkeypatch.setattr(pc, "run_pi", dispatching)
@@ -981,3 +992,5 @@ def test_packed_router_rejects_recovery_past_a_terminal_error(
         )
     with pytest.raises(pc.ContractError, match="recovered past a terminal error"):
         drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")
+    with pytest.raises(pc.ContractError, match="replaced the original quota error"):
+        drive_packed_router(tmp_path, monkeypatch, "recovery", error="some other failure")

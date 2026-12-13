@@ -92,8 +92,15 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 	const siblingSession = sibling.session;
 	if (!pinSession || !siblingSession) throw new Error("Missing live child session");
 	// Core omits a retryable failure itself before it asks for the retry route; the router must add no edit of its own.
+	// Compare the edit entries themselves, not just their number: the same count with different targets is a change too.
 	const edits = (session: typeof pinSession) =>
-		session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit").length;
+		session.sessionManager
+			.getBranch()
+			.flatMap((entry) =>
+				entry.type === "context_edit"
+					? [{ id: entry.id, targetId: entry.targetId, replacement: entry.replacement }]
+					: [],
+			);
 	const [pinnedBefore, siblingBefore] = [edits(pinSession), edits(siblingSession)];
 	try {
 		const cancellation = change === "abort" ? pinSession.abort() : pinSession.setModel(b.getModel());
@@ -105,8 +112,8 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 		expect(sibling.session).toBe(siblingSession);
 		expect(["error", "stopped"]).toContain(pinned.status);
 		expect(sibling).toMatchObject({ status: "completed", result: "SIBLING RECOVERED" });
-		expect(edits(pinSession)).toBe(pinnedBefore);
-		expect(edits(siblingSession)).toBe(siblingBefore);
+		expect(edits(pinSession)).toEqual(pinnedBefore);
+		expect(edits(siblingSession)).toEqual(siblingBefore);
 		expect(tracker.active()).toMatchObject([{ provider: "concurrent-a" }]);
 	} finally {
 		release.resolve();
