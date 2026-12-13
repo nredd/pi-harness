@@ -4,7 +4,8 @@
   "enforce_target": true,
   "unmeasured_trees": [],
   "reclassifications": [
-    { "package": "probes-compaction", "signal": "owned", "path": "tests/integration/probes/compaction-children.test.ts", "reason": "Delete the child-compaction probe and its pytest scenario; owner approved the test-only cut (#1715)." },
+    { "package": "subagents", "signal": "owned", "path": "packages/subagents/src/startup-error.ts", "reason": "Delete the fork-only startup-error feature (ExtensionStartupError, strictAgentFiles) that stock Pi 1.9.0 lacks; owner approved the cut (#1715)." },
+    { "package": "subagents", "signal": "bun", "path": "packages/subagents/src/startup-error.ts", "reason": "Delete the fork-only startup-error feature (ExtensionStartupError, strictAgentFiles) that stock Pi 1.9.0 lacks; owner approved the cut (#1715)." },
     { "package": "python-harness", "signal": "owned", "path": "tests/integration/harness/standalone_diagnostics.py", "reason": "Delete diagnostics for the retired fork standalone build (#1715)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_fork_check.py", "reason": "Delete the retired fork check automation (#1715)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_standalone.py", "reason": "Delete the retired fork standalone build automation (#1715)." },
