@@ -21,7 +21,6 @@ import { showCodexResets } from "./codex-reset-command.ts";
 import { CodexResets } from "./codex-resets.ts";
 import { collectedProviders, collectorFor } from "./collectors.ts";
 import {
-	type ChainEntry,
 	type ConfigResult,
 	loadConfig,
 	type Profile,
@@ -29,14 +28,14 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
-import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import { type Confirmation, failureHistory, routeEnv, SHARED_KEY, selectedModelChangeId } from "./route-env.ts";
+import { type Admission, formatDecision, type RouteDecision, Router } from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -50,25 +49,8 @@ export {
 	registerCollector,
 } from "./collectors.ts";
 
-const SHARED_KEY: unique symbol = Symbol.for("pi-subscription-router.shared");
 const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decisions");
 const SELECTIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.selections");
-const FAILURES_KEY: unique symbol = Symbol.for("pi-subscription-router.failures");
-
-/**
- * Failure counts belong to the marks they can create: every router sharing a tracker, including
- * disk-loaded copies in in-process children, counts one model's failures together.
- */
-function failureHistory(tracker: ExhaustionTracker): FailureHistory {
-	const host = globalThis as typeof globalThis & { [FAILURES_KEY]?: WeakMap<ExhaustionTracker, FailureHistory> };
-	host[FAILURES_KEY] ??= new WeakMap();
-	let history = host[FAILURES_KEY].get(tracker);
-	if (!history) {
-		history = new FailureHistory();
-		host[FAILURES_KEY].set(tracker, history);
-	}
-	return history;
-}
 
 /** Selection epochs belong to the requester, even when a sibling registered its route. */
 function selectionEpoch(manager: object | undefined): { generation: number } {
@@ -91,11 +73,7 @@ function captureSelection(ctx: ExtensionContext, signal: AbortSignal | undefined
 	const generation = epoch.generation;
 	// A runtime may serve a requester that never loaded this extension. Its durable
 	// model-change identity still detects manual pins and ABA without an event listener.
-	const selectionId = () =>
-		manager
-			?.getBranch?.()
-			.filter((entry) => entry.type === "model_change")
-			.at(-1)?.id;
+	const selectionId = () => selectedModelChangeId(manager);
 	const selected = selectionId();
 	return () => {
 		if (signal?.aborted || epoch.generation !== generation) return false;
@@ -180,39 +158,6 @@ function shared(): Shared {
 		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage, tracker) };
 	}
 	return host[SHARED_KEY];
-}
-
-/** How a failure is confirmed: the shared usage cache and failure counts, per provider declaration. */
-interface Confirmation {
-	declarations: Readonly<Record<string, ProviderConfig>>;
-	history: FailureHistory;
-}
-
-/** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
-function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
-	const read: UsageRead = {
-		get: (provider, options) => usage.get(ctx, provider, options),
-		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
-	};
-	return {
-		resolve: (entry: ChainEntry) => {
-			const model = ctx.modelRegistry.find(entry.provider, entry.id);
-			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
-		},
-		refresh: (model, signal, notBefore, failed) => {
-			const declared = Object.hasOwn(declarations, model.provider) ? declarations[model.provider] : undefined;
-			return confirmEvidence(
-				read,
-				history,
-				declared,
-			)({
-				model,
-				failedAt: notBefore,
-				signal,
-				message: failed,
-			});
-		},
-	};
 }
 
 /** Keep only providers a usage collector exists for; the rest have nothing to read or warm. */

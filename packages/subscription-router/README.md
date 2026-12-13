@@ -54,6 +54,30 @@ re-enabling needs a host measurement of abort, requester-ownership and late-conf
 The real-child in-process proofs (`tests/inprocess/router-*.test.ts`) were written for the retired contract and
 are not yet reconciled (#1720).
 
+### Route-only definition (#1720)
+
+`src/route-only.ts` exports `createRouteOnly({ profile, agentDir | config, host, sessionManager, expected? })` for a
+host that registers the virtual model itself through the public `ModelRuntime.registerVirtualModel` with no router
+extension loaded (`extensions: false`). It returns the `VirtualModelDefinition` and the exact ordered physical
+`targets`; the host validates every target and its auth before registering. Import it by path
+(`@nredd/pi-subscription-router/src/route-only.ts`): the module and everything it imports have no runtime import from
+the Pi host. It registers no tools, commands or handlers and writes no session entry.
+
+- `host.resolve(provider, id)` names the session's own authorized physical model; if any target resolves to
+  nothing, `route()` throws (no substitution). `host.apiKey` is asked only for providers of the targets.
+- Route state is the stock branch state: the last 5 decisions travel in `request.state` and the returned `state`,
+  so a rebuilt definition continues them after reload or resume. No cache is keyed by a session.
+- A retry captures the durable `model_change` identity of the caller's `sessionManager` and its signal, so a pin, another
+  profile, away-and-back, a stale manager or an abort refuses it. A provider denial on retry latches the provider
+  and throws, so there is no second dispatch.
+- `expected` (the chain the host saw when it first built the definition) makes a reload refuse a changed or reordered
+  chain. It needs this process's shared quota and denial evidence, which only the full extension creates; without it
+  construction throws. Only that evidence is shared.
+- The definition's name carries a ` (route-only)` suffix, so a host can notice a later registration that replaced it.
+  Stock replaces a duplicate virtual definition silently and has no getter, so a deliberate imitation is NOT detectable here.
+
+The behavior the tests assume of stock (route call order, `request.failed`, branch state persistence) is not measured.
+
 ### Legacy routing receipts
 
 **Archived fork baseline.** `tests/policy-compatibility-edges.test.ts` and its snapshot pinned the fork-era
