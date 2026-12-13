@@ -83,6 +83,7 @@ it.each([
 	}
 	// Positive control: an overlong line written to the emulator must set the wrap flag the checks rely on.
 	host.terminal.write("x".repeat(columns + 5));
+	await host.drain();
 	expect(host.wrappedRows().length).toBeGreaterThan(0);
 });
 it("stock transcript composes real built-ins, errors, todo and held children", async () => {

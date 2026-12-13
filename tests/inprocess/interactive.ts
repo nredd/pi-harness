@@ -127,6 +127,10 @@ export async function startInteractive({
 			(i) => buffer.getLine(buffer.viewportY + i)?.isWrapped,
 		);
 	}
+	/** Wait for xterm to parse everything written so far, without requesting a repaint. */
+	function drain() {
+		return new Promise<void>((resolve) => emulator.write("", resolve));
+	}
 	async function settle() {
 		if (!tui) throw new Error("Interactive session did not bind its UI");
 		// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
@@ -160,6 +164,7 @@ export async function startInteractive({
 			input,
 			viewport,
 			wrappedRows,
+			drain,
 			settle,
 			dispose,
 			/** Deliver a raw SGR click. An expected row waits for native repaint instead of forcing a frame. */
