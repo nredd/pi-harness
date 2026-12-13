@@ -2,7 +2,7 @@
 // modules, which resolve only inside the upstream runtime, so no plain-Node test imports this file.
 // It registers `/router-probe`, which drives real stock `AgentSession`s through a synthetic
 // provider (no network, no credentials) and writes the raw observations to `router-probe.json` in
-// the cwd. `report.mjs` turns them into verdicts. Everything here MEASURES; nothing asserts.
+// the cwd. `../probes/stock-router-report.mjs` turns them into verdicts. Everything here MEASURES; nothing asserts.
 
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -15,81 +15,25 @@ import {
 	SettingsManager,
 	VERSION,
 } from "@earendil-works/pi-coding-agent";
+import {
+	attempt,
+	bounded,
+	countOf,
+	deferred,
+	runScenarios,
+	stateEntries,
+	summarizeBranch,
+	textOf,
+} from "../probes/stock-router-support.mjs";
 
 const ROUTER = { provider: "router", id: "auto" };
-const STATE_ENTRY = "pi.virtual-model-state";
-const STEP_TIMEOUT_MS = 6000;
 const RETRY = { retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } };
 const NO_RETRY = { retry: { enabled: false } };
+/** Time for a late write to land after the settle handler returns on a torn-down session. */
+const LATE_SETTLE_MS = 300;
 const DENIED = /denied|forbidden|403/i;
 
-/** Per-session event type log, filled by `openSession`. */
-const eventLog = new WeakMap();
-
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function deferred() {
-	let resolve = () => {};
-	const promise = new Promise((done) => {
-		resolve = done;
-	});
-	return { promise, resolve };
-}
-
-/** Reject after `ms` so one stuck scenario cannot hang the whole run. */
-function bounded(promise, label, ms = STEP_TIMEOUT_MS) {
-	let timer;
-	const timeout = new Promise((_, reject) => {
-		timer = setTimeout(() => reject(new Error(`timed out: ${label}`)), ms);
-	});
-	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-/** Read a value that may throw (a disposed session's context getters throw), keeping the error. */
-function attempt(read) {
-	try {
-		return { value: read() };
-	} catch (error) {
-		return { threw: String(error?.message ?? error).slice(0, 200) };
-	}
-}
-
-function textOf(content) {
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
-	return content
-		.filter((part) => part?.type === "text")
-		.map((part) => part.text)
-		.join("\n");
-}
-
-/** Compact, stable view of a branch: one row per entry, `targetIndex` instead of raw ids. */
-function summarizeBranch(session) {
-	const branch = session.sessionManager.getBranch();
-	const index = new Map(branch.map((entry, position) => [entry.id, position]));
-	return branch.map((entry) => {
-		const row = { type: entry.type };
-		if (entry.type === "message") {
-			row.role = entry.message.role;
-			row.text = textOf(entry.message.content).slice(0, 80);
-			if (entry.message.role === "assistant") {
-				row.stopReason = entry.message.stopReason;
-				row.errorMessage = entry.message.errorMessage;
-				row.dispatched = `${entry.message.provider}/${entry.message.model}`;
-			}
-		} else if (entry.type === "custom") {
-			row.customType = entry.customType;
-			row.data = entry.data;
-		} else if (entry.type === "context_edit") {
-			row.targetIndex = index.get(entry.targetId);
-			row.replacement = entry.replacement;
-		}
-		return row;
-	});
-}
-
-const countOf = (rows, predicate) => rows.filter(predicate).length;
-const stateEntries = (rows) => rows.filter((row) => row.type === "custom" && row.customType === STATE_ENTRY);
 
 /** One scripted provider response that records what the provider was sent, and for which model. */
 function step(calls, label, message) {
@@ -203,9 +147,6 @@ async function openSession(world, { tag, policy = "failover", settings = NO_RETR
 	for (let attempts = 0; attempts < 40 && !world.runtime.getModel(ROUTER.provider, ROUTER.id); attempts++)
 		await sleep(50);
 	await session.setModel(world.runtime.getModel(ROUTER.provider, ROUTER.id));
-	const seen = [];
-	eventLog.set(session, seen);
-	session.subscribe((event) => seen.push(event.type));
 	world.sessions.push(session);
 	return session;
 }
@@ -220,18 +161,11 @@ async function prompt(session, text) {
 	}
 }
 
-const eventCounts = (session) => {
-	const counts = {};
-	for (const type of eventLog.get(session) ?? []) counts[type] = (counts[type] ?? 0) + 1;
-	return counts;
-};
-
 const finish = (world, session, extra = {}) => ({
 	providerCalls: world.calls,
 	dispatchCount: world.faux.state.callCount,
 	routes: world.routes,
 	branch: summarizeBranch(session),
-	events: eventCounts(session),
 	...extra,
 });
 
@@ -280,18 +214,17 @@ async function ownership(root) {
 /** Settle handler: waits for `gate`, then (optionally ignoring cancellation) writes recovery drafts. */
 function settleHandlers({ gate, entered, honorSignal, observe, onAbortCall }) {
 	return (pi) => {
-		pi.on("agent_start", (_event, ctx) => {
-			observe.streamingSignal = ctx.signal;
-		});
 		pi.on("agent_before_settle", async (event, ctx) => {
 			observe.settleCalls++;
 			if (observe.settleCalls > 1) return undefined;
 			entered?.resolve();
 			await gate?.promise;
 			onAbortCall?.();
-			observe.settleSignalAborted = ctx.signal?.aborted;
-			observe.streamingSignalAborted = observe.streamingSignal?.aborted;
-			if (honorSignal && ctx.signal?.aborted) return undefined;
+			// A context from a torn-down session throws on read; that is data, not a crash.
+			const signal = attempt(() => ctx.signal?.aborted);
+			observe.settleSignalAborted = signal.value;
+			observe.settleCtxThrew = signal.threw;
+			if (honorSignal && signal.value) return undefined;
 			const failed = event.context.contextEntries.at(-1);
 			return {
 				entries: [
@@ -355,7 +288,6 @@ async function settleVariant(root, name, { abortMode, honorSignal }) {
 		observe: {
 			settleCalls: observe.settleCalls,
 			settleSignalAborted: observe.settleSignalAborted,
-			streamingSignalAborted: observe.streamingSignalAborted,
 		},
 		afterRun,
 		followUp,
@@ -374,6 +306,48 @@ const settleVariants = {
 	"settle-abort-sync-in-handler": { abortMode: "sync-in-handler", honorSignal: false },
 	"settle-abort-on-context-edit": { abortMode: "on-context-edit-appended", honorSignal: false },
 };
+/**
+ * Session switch with a late confirmation: the requester is torn down and replaced by a sibling that
+ * registers on the shared runtime while its settle handler is still pending; the handler then
+ * returns its drafts. Disposal plus a fresh registration stands in for `AgentSessionRuntime` session
+ * replacement, which this fixture does not exercise.
+ */
+async function sessionSwitchLateConfirmation(root) {
+	const world = await createWorld(root, "session-switch-late-confirmation", settleResponses());
+	const observe = { settleCalls: 0 };
+	const entered = deferred();
+	const gate = deferred();
+	const requester = await openSession(world, {
+		tag: "requester",
+		handlers: settleHandlers({ gate, entered, honorSignal: false, observe }),
+	});
+	const run = prompt(requester, "one prompt");
+	await bounded(entered.promise, "settle entered");
+	const disposed = attempt(() => requester.dispose());
+	const sibling = await openSession(world, { tag: "sibling" });
+	gate.resolve();
+	const outcome = await run;
+	await sleep(LATE_SETTLE_MS);
+	const writesOf = (session) => {
+		const read = attempt(() => summarizeBranch(session));
+		return {
+			branch: read.value,
+			threw: read.threw,
+			settleWrites: read.value && countOf(read.value, (row) => row.customType === "probe.settle-write"),
+		};
+	};
+	return {
+		outcome,
+		disposeThrew: disposed.threw,
+		observe,
+		requester: writesOf(requester),
+		sibling: writesOf(sibling),
+		providerCalls: world.calls,
+		dispatchCount: world.faux.state.callCount,
+		routes: world.routes,
+	};
+}
+
 const settleScenarios = Object.fromEntries(
 	Object.entries(settleVariants).map(([name, variant]) => [name, (root) => settleVariant(root, name, variant)]),
 );
@@ -384,6 +358,9 @@ async function failed429(root, name, { settings, responses }) {
 	const outcome = await prompt(session, "please answer");
 	return finish(world, session, { outcome });
 }
+
+/** A failed response that already streamed part of an answer. */
+const partial = (errorMessage) => fauxAssistantMessage("half an answer", { stopReason: "error", errorMessage });
 
 const throttled = "429 Too Many Requests: rate limit exceeded, retry later";
 const denied = "403 Forbidden: access denied for this provider, service overloaded";
@@ -408,14 +385,24 @@ async function denial(root, name, { policy, handlers }) {
 	return finish(world, session, { outcome });
 }
 
+// The settle cancellation cases run first, then ownership, then the failure paths.
 const scenarios = {
-	ownership,
 	...settleScenarios,
+	"session-switch-late-confirmation": sessionSwitchLateConfirmation,
+	ownership,
 	"failed-429-retry": (root) =>
 		failed429(root, "failed-429-retry", {
 			settings: RETRY,
 			responses: [
 				["throttled", failure(throttled)],
+				["served", ok("served")],
+			],
+		}),
+	"partial-output-429-retry": (root) =>
+		failed429(root, "partial-output-429-retry", {
+			settings: RETRY,
+			responses: [
+				["partial-throttled", partial(throttled)],
 				["served", ok("served")],
 			],
 		}),
@@ -435,20 +422,6 @@ const scenarios = {
 		denial(root, "denial-route-throws", { policy: "throwOnDenied", handlers: undefined }),
 };
 
-/** Run every scenario independently; a failing one records its error and the rest still run. */
-export async function runAll(root, onProgress = () => {}) {
-	const results = {};
-	for (const [id, run] of Object.entries(scenarios)) {
-		try {
-			results[id] = { ok: true, data: await bounded(run(root), id, 2 * STEP_TIMEOUT_MS) };
-		} catch (error) {
-			results[id] = { ok: false, error: String(error?.stack ?? error).slice(0, 600) };
-		}
-		await onProgress(results);
-	}
-	return results;
-}
-
 /** Extension entry point: register `/router-probe`, which writes `router-probe.json` in the cwd. */
 export default function (pi) {
 	pi.registerCommand("router-probe", {
@@ -463,7 +436,7 @@ export default function (pi) {
 					join(process.cwd(), "router-probe.json"),
 					JSON.stringify({ stockVersion: VERSION, scenarios: results }, null, 1),
 				);
-			await runAll(root, save);
+			await runScenarios(scenarios, root, save);
 		},
 	});
 }

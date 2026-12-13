@@ -6,7 +6,7 @@ import { test, vi } from "vitest";
 
 // The module is plain JS shared with `run.mjs`; a URL import keeps its observations untyped.
 const MODULE = new URL("./stock-router-report.mjs", import.meta.url).href;
-const { counts, evaluate, HYPOTHESES, print, readReport, render } = await import(MODULE);
+const { evaluate, HYPOTHESES, print, readReport, render } = await import(MODULE);
 
 const row = (role: string, extra: object = {}) => ({ type: "message", role, ...extra });
 const assistant = (stopReason: string, errorMessage?: string) => row("assistant", { stopReason, errorMessage });
@@ -64,9 +64,43 @@ function build() {
 			},
 			"settle-control": settle(1, 1, 2, {}, false),
 			"settle-abort-ignoring-signal": settle(1, 1, 1, { settleSignalAborted: true }),
-			"settle-abort-honoring-signal": settle(0, 0, 1, { settleSignalAborted: true }),
+			"settle-abort-honoring-signal": {
+				ok: true,
+				data: {
+					...settle(0, 0, 1, { settleSignalAborted: true }).data,
+					afterRun: {
+						dispatchCount: 1,
+						branch: [{ ...assistant("error", "insufficient_quota: quota exhausted"), text: "" }],
+					},
+					followUp: {},
+					dispatchCount: 2,
+					branch: [
+						assistant("error", "insufficient_quota: quota exhausted"),
+						{ ...assistant("stop"), text: "recovered" },
+					],
+				},
+			},
 			"settle-abort-sync-in-handler": settle(1, 1, 1),
 			"settle-abort-on-context-edit": settle(1, 1, 1),
+			"session-switch-late-confirmation": {
+				ok: true,
+				data: {
+					outcome: {},
+					dispatchCount: 1,
+					observe: { settleCtxThrew: "stale extension ctx" },
+					requester: { settleWrites: 0 },
+					sibling: { settleWrites: 0 },
+				},
+			},
+			"partial-output-429-retry": {
+				ok: true,
+				data: {
+					providerCalls: [
+						{ model: "a", transcript: ["user:please answer"] },
+						{ model: "b", transcript: ["user:please answer"] },
+					],
+				},
+			},
 			"failed-429-retry": {
 				ok: true,
 				data: {
@@ -162,6 +196,15 @@ test("each hypothesis is refuted by contrary observations", () => {
 		"H14-route-throw-on-denial-blocks-fallback": (r: Report) => {
 			r.scenarios["denial-route-throws"].data.dispatchCount = 2;
 		},
+		"H15-aborted-settle-retains-error-and-needs-fresh-request": (r: Report) => {
+			r.scenarios["settle-abort-honoring-signal"].data.afterRun.branch[0].stopReason = "stop";
+		},
+		"H16-late-settle-confirmation-never-reaches-sibling": (r: Report) => {
+			r.scenarios["session-switch-late-confirmation"].data.sibling.settleWrites = 1;
+		},
+		"H17-partial-output-not-replayed-on-failover": (r: Report) => {
+			r.scenarios["partial-output-429-retry"].data.providerCalls[1].transcript.push("assistant:half an answer");
+		},
 	};
 	assert.deepEqual(Object.keys(mutations).sort(), HYPOTHESES.map((h: { id: string }) => h.id).sort());
 	for (const [id, mutate] of Object.entries(mutations)) {
@@ -171,7 +214,7 @@ test("each hypothesis is refuted by contrary observations", () => {
 		assert.equal(result[id], "refuted", id);
 		for (const [other, status] of Object.entries(result)) {
 			// The abort verdicts depend on the control run, so refuting it makes them inconclusive.
-			const dependent = id.startsWith("H9") && /^H[5-8]-/.test(other);
+			const dependent = id.startsWith("H9") && /^H(?:[5-8]|15)-/.test(other);
 			if (other !== id) assert.equal(status, dependent ? "inconclusive" : "confirmed", `${id} leaked into ${other}`);
 		}
 	}
@@ -227,19 +270,14 @@ test("a non-report is rejected", () => {
 	assert.throws(() => evaluate({}), /Not a router probe report/);
 });
 
-test("render and counts summarize without hiding refutations", () => {
+test("render summarizes without hiding refutations", () => {
 	const report = holding();
 	report.scenarios["settle-control"].data.afterRun.dispatchCount = 1;
 	const text = render(report);
 	assert.match(text, /^stock version: 1\.9\.0/);
 	assert.match(text, /REFUTED\s+H9-control-settle-recovers-once/);
 	assert.match(text, /CONFIRMED\s+H1-route-ctx-is-registrant/);
-	assert.match(render({ scenarios: {} }, []), /stock version: unknown/);
-	const summary = counts(report);
-	assert.deepEqual(summary["failed-429-retry"], { dispatches: 2, routeReasons: ["user", "retry"] });
-	assert.deepEqual(summary.ownership.dispatches, 3);
-	report.scenarios["settle-control"] = { ok: false, error: "boom" };
-	assert.deepEqual(counts(report)["settle-control"], { error: "boom" });
+	assert.match(render({ scenarios: {} }), /stock version: unknown/);
 });
 
 test("readReport returns the record, and undefined for a missing or truncated file", ({ onTestFinished }) => {
@@ -253,12 +291,12 @@ test("readReport returns the record, and undefined for a missing or truncated fi
 	assert.equal(readReport(join(dir, "absent.json")), undefined);
 });
 
-test("print emits verdicts, counts and the raw record, to the console by default", () => {
-	const lines: string[] = [];
-	print(holding(), (line: string) => lines.push(line));
-	assert.equal(lines.length, 3);
-	assert.match(lines[1] ?? "", /^counts \{/);
-	assert.match(lines[2] ?? "", /^raw \{"stockVersion":"1\.9\.0"/);
+test("readReport propagates read errors that are not a missing or truncated file", ({ onTestFinished }) => {
+	const dir = makeTestTempDir("router-report-", onTestFinished);
+	assert.throws(() => readReport(dir), { code: "EISDIR" });
+});
+
+test("print emits the verdicts and then the raw record", () => {
 	const logged: string[] = [];
 	const spy = vi.spyOn(console, "log").mockImplementation((line: string) => {
 		logged.push(line);
@@ -268,30 +306,35 @@ test("print emits verdicts, counts and the raw record, to the console by default
 	} finally {
 		spy.mockRestore();
 	}
-	assert.equal(logged.length, 3);
+	assert.equal(logged.length, 2);
+	assert.match(logged[0] ?? "", /^stock version: 1\.9\.0/);
+	assert.match(logged[1] ?? "", /^raw \{"stockVersion":"1\.9\.0"/);
 });
 
-test("a judge that fails for a reason other than missing data is not swallowed", () => {
-	HYPOTHESES.push({
-		id: "HX",
-		scenario: "ownership",
-		statement: "x",
-		judge() {
+test("a judge that fails for a reason other than missing data is reported, not hidden", () => {
+	const broken = (judge: () => never) => [{ id: "HX", scenario: "ownership", statement: "x", judge }];
+	const [typed] = evaluate(
+		holding(),
+		broken(() => (null as unknown as { x: number }).x as never),
+	);
+	assert.equal(typed.status, "inconclusive");
+	assert.match(typed.evidence, /judge error: TypeError/);
+	const [ranged] = evaluate(
+		holding(),
+		broken(() => {
 			throw new RangeError("boom");
-		},
-	});
-	try {
-		assert.throws(() => evaluate(holding()), RangeError);
-	} finally {
-		HYPOTHESES.pop();
-	}
+		}),
+	);
+	assert.match(ranged.evidence, /judge error: RangeError: boom \(a probe bug/);
 });
 
 test("rows without error text refute the text-matching hypotheses", () => {
 	const report = holding();
 	delete report.scenarios["failed-429-retry"].data.routes[1].failedError;
 	delete report.scenarios["denial-route-throws"].data.branch[0].errorMessage;
+	delete report.scenarios["settle-abort-honoring-signal"].data.afterRun.branch[0].errorMessage;
 	const result = statuses(report);
 	assert.equal(result["H10-429-retry-reaches-route-with-failed"], "refuted");
 	assert.equal(result["H14-route-throw-on-denial-blocks-fallback"], "refuted");
+	assert.equal(result["H15-aborted-settle-retains-error-and-needs-fresh-request"], "refuted");
 });

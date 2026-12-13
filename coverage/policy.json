@@ -237,8 +237,8 @@
     { "path": "tests/integration/upstream-smoke/run.mjs", "reason": "Non-shipped opt-in verification harness for an explicitly provisioned upstream runtime." },
     { "path": "tests/integration/upstream-smoke/supervise.mjs", "reason": "Non-shipped process-group supervisor for the opt-in upstream smoke." },
     { "path": "tests/integration/upstream-smoke/run.test.mjs", "reason": "Non-shipped Node test suite for the isolated upstream verification harness." },
-    { "path": "tests/integration/stock-router-probe/fixture.mjs", "reason": "Non-shipped stock-only extension fixture; imports Pi modules that resolve only inside the upstream runtime, so no plain-Node coverage producer can load it; its verdict logic lives in the measured `probes` package (#1720)." },
-    { "path": "tests/integration/stock-router-probe/run.mjs", "reason": "Non-shipped opt-in runner for an explicitly provisioned upstream runtime inside the disposable boundary; it needs a real upstream executable, and everything else it calls is measured in `probes` (#1720)." },
+    { "path": "tests/integration/stock-router-probe/fixture.mjs", "reason": "Non-shipped stock-only extension fixture; imports Pi modules that resolve only inside the upstream runtime, so no plain-Node coverage producer can load it. Its stock-independent helpers and scenario loop live in the measured `probes` package (#1720)." },
+    { "path": "tests/integration/stock-router-probe/run.mjs", "reason": "Non-shipped opt-in runner for an explicitly provisioned upstream runtime inside the disposable boundary; a thin wrapper over the shared `invokeUpstream`. `stock-router-run.test.ts` runs it against synthetic executables, but its process runs as a child, so no coverage producer measures it (#1720)." },
     { "path": "scripts/router_contract.test.mjs", "reason": "Non-shipped Vitest suite runs the packed-router contract fixture in process against virtual mocks of its placeholder imports; verification only, not a runtime entrypoint." },
     { "path": "tests/inprocess/verification/core-pins.ts", "reason": "Resolves the lockfile pin and release record to a cached tarball for `settlement-identity.test.ts` and `core-artifacts.test.ts`; it only reads the lockfile, `release/manifests/` and the account home directory (`userInfo`) from disk; pin selection (`selectReleaseDigest`), cache search order (`npmCacheDirs`) and the digest checks are measured, with negative tests, in `core-artifacts.ts`. Never shipped." },
     { "path": "tests/lib/src/home-setup.ts", "reason": "Vitest setup entry that only calls the measured `installHomeGuard` in `home-guard.ts`; Vitest hard-excludes a config's own `setupFiles` from coverage, so no producer can measure it. Never shipped." }
@@ -701,7 +701,7 @@
     },
     "probes": {
       "root": "tests/integration/probes",
-      "owned": ["anthropic-block-types.mjs", "latency.ts", "render.ts", "request-ledger.ts", "session-kit-child-scope.ts", "stack-resources.ts", "stock-router-report.mjs", "transcript-types.ts"],
+      "owned": ["anthropic-block-types.mjs", "latency.ts", "render.ts", "request-ledger.ts", "session-kit-child-scope.ts", "stack-resources.ts", "stock-router-report.mjs", "stock-router-support.mjs", "transcript-types.ts"],
       "exclusions": [],
       "status": "measured",
       "note": "Every executable probe runs in process under `check-probes` on Node and Bun: the `pi -e` extensions against recording ExtensionAPI fakes, `anthropic-block-types.mjs` against the installed pi-ai build and a misclassifying fake. Both independent reports retain the complete owned inventory at zero L/F/B/S. compaction-children.test.ts is a test, not owned probe source: the ordinary pytest candidate-core scenario type-checks it against the Gitlink source before running its Node assertions in Forks CI; check-probes supplies directory lint but no released-host or Bun compaction evidence.",

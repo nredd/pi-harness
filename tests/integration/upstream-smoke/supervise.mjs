@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 
 const maxOutputBytes = 1024 * 1024; // Per stream, matching execFile's default cap.
 const groupMode = "--group-leader";
+const defaultDeadlineMs = 30000;
 
 // The result reporter must be outside the group it kills. A result sent *before*
 // a self-kill cannot distinguish completed cleanup from an unrelated SIGKILL.
@@ -20,7 +21,7 @@ function supervise(invocation) {
 	process.once("disconnect", abandon);
 	leader.on("error", abandon);
 	// Enforce the deadline outside the group: a stopped leader cannot run timers.
-	const deadline = setTimeout(() => killOwnedGroup({ error: "ETIMEDOUT" }), 30000).unref();
+	const deadline = setTimeout(() => killOwnedGroup({ error: "ETIMEDOUT" }), invocation.deadlineMs ?? defaultDeadlineMs).unref();
 	leader.once("message", (result) => {
 		if (process.connected) killOwnedGroup(result);
 	});

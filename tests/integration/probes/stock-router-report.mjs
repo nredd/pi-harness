@@ -37,10 +37,7 @@ export const HYPOTHESES = [
 		scenario: "ownership",
 		statement: "route() receives the context of the LAST registrant, not of the session that made the request",
 		judge(data) {
-			const step = need(
-				data.steps.find((entry) => entry.name === "A-requests-after-B-registered"),
-				"step",
-			);
+			const step = stepNamed(data, "A-requests-after-B-registered");
 			const seen = need(
 				data.routes.find((route) => route.lastUser === "from-A-1"),
 				"route for from-A-1",
@@ -66,14 +63,8 @@ export const HYPOTHESES = [
 		scenario: "ownership",
 		statement: "the returned route `state` is stored on the REQUESTER's branch by core, never on the registrant's",
 		judge(data) {
-			const step = need(
-				data.steps.find((entry) => entry.name === "A-requests-after-B-registered"),
-				"step",
-			);
-			const before = need(
-				data.steps.find((entry) => entry.name === "A-alone"),
-				"prior step",
-			);
+			const step = stepNamed(data, "A-requests-after-B-registered");
+			const before = stepNamed(data, "A-alone");
 			// A session that is not open yet has no state; an open one must have reported its states.
 			const count = (snapshot, label, opened) => {
 				const entry = snapshot.sessions.find((candidate) => candidate.label === label);
@@ -256,14 +247,70 @@ export const HYPOTHESES = [
 			};
 		},
 	},
+	{
+		id: "H15-aborted-settle-retains-error-and-needs-fresh-request",
+		scenario: "settle-abort-honoring-signal",
+		statement:
+			"when an aborted settle leaves no recovery, the original error row is retained with no dispatch, and only a fresh user request dispatches again",
+		judge(data, report) {
+			requireControl(report);
+			const kept = need(
+				data.afterRun.branch.filter((row) => row.role === "assistant").at(-1),
+				"assistant row after the aborted run",
+			);
+			const fresh = lastAssistant(data);
+			return {
+				holds:
+					kept.stopReason === "error" &&
+					/quota/.test(kept.errorMessage ?? "") &&
+					data.afterRun.dispatchCount === 1 &&
+					data.followUp.rejected === undefined &&
+					data.dispatchCount === 2 &&
+					fresh.stopReason !== "error" &&
+					fresh.text === "recovered",
+				evidence: `keptStop=${kept.stopReason} keptError=${kept.errorMessage} dispatch ${data.afterRun.dispatchCount}->${data.dispatchCount} freshText=${fresh.text}`,
+			};
+		},
+	},
+	{
+		id: "H16-late-settle-confirmation-never-reaches-sibling",
+		scenario: "session-switch-late-confirmation",
+		statement:
+			"after the requester is torn down and a sibling registered, drafts its settle handler returns late are never written to the sibling and dispatch nothing",
+		judge(data) {
+			const siblingWrites = need(data.sibling.settleWrites, "sibling writes");
+			return {
+				holds: siblingWrites === 0 && data.dispatchCount === 1,
+				evidence: `siblingWrites=${siblingWrites} requesterWrites=${data.requester.settleWrites} dispatch=${data.dispatchCount} outcome=${data.outcome.rejected} ctxThrew=${data.observe.settleCtxThrew}`,
+			};
+		},
+	},
+	{
+		id: "H17-partial-output-not-replayed-on-failover",
+		scenario: "partial-output-429-retry",
+		statement:
+			"a failed response that streamed partial output is retried on the fail-over model without that partial text in the request transcript",
+		judge(data) {
+			const retried = need(data.providerCalls[1], "retry provider call");
+			return {
+				holds:
+					data.providerCalls.map((call) => call.model).join() === "a,b" &&
+					!retried.transcript.some((entry) => entry.startsWith("assistant:")),
+				evidence: `dispatched=${data.providerCalls.map((call) => call.model)} retryTranscript=${retried.transcript.join("|")}`,
+			};
+		},
+	},
 ];
 
-/** One verdict per hypothesis: `confirmed`, `refuted` or `inconclusive` (with the reason). */
-export function evaluate(report) {
+/**
+ * One verdict per hypothesis: `confirmed`, `refuted` or `inconclusive` (with the reason). A judge
+ * that fails for any reason other than missing data is reported as a `judge error`, never hidden.
+ */
+export function evaluate(report, hypotheses = HYPOTHESES) {
 	if (!report || typeof report !== "object" || typeof report.scenarios !== "object") {
 		throw new Error("Not a router probe report: missing `scenarios`");
 	}
-	return HYPOTHESES.map(({ id, scenario, statement, judge }) => {
+	return hypotheses.map(({ id, scenario, statement, judge }) => {
 		const result = report.scenarios[scenario];
 		if (!result) return { id, statement, status: "inconclusive", evidence: `scenario ${scenario} absent` };
 		if (!result.ok)
@@ -272,16 +319,19 @@ export function evaluate(report) {
 			const { holds, evidence } = judge(result.data, report);
 			return { id, statement, status: holds ? "confirmed" : "refuted", evidence };
 		} catch (error) {
-			if (!(error instanceof Missing) && !(error instanceof TypeError)) throw error;
-			return { id, statement, status: "inconclusive", evidence: `missing data: ${error.message}` };
+			const evidence =
+				error instanceof Missing
+					? `missing data: ${error.message}`
+					: `judge error: ${error} (a probe bug, not a measurement)`;
+			return { id, statement, status: "inconclusive", evidence };
 		}
 	});
 }
 
 /** Plain-text verdict table; the raw JSON stays the record of what was measured. */
-export function render(report, verdicts = evaluate(report)) {
+export function render(report) {
 	const lines = [`stock version: ${report.stockVersion ?? "unknown"}`];
-	for (const verdict of verdicts) {
+	for (const verdict of evaluate(report)) {
 		lines.push(
 			`${verdict.status.toUpperCase().padEnd(12)} ${verdict.id}`,
 			`  hypothesis: ${verdict.statement}`,
@@ -291,33 +341,21 @@ export function render(report, verdicts = evaluate(report)) {
 	return lines.join("\n");
 }
 
-/** Read the counts a reader needs without trusting a verdict: scenario id -> dispatch and route reasons. */
-export function counts(report) {
-	return Object.fromEntries(
-		Object.entries(report.scenarios).map(([id, result]) => [
-			id,
-			result.ok
-				? {
-						dispatches: result.data.dispatchCount ?? result.data.steps?.at(-1)?.dispatchCount,
-						routeReasons: (result.data.routes ?? []).map((route) => route.reason),
-					}
-				: { error: result.error },
-		]),
-	);
-}
-
-/** Parse the probe's report, or return undefined when it is absent or truncated. */
+/**
+ * Parse the probe's report. A missing or truncated file (a killed run) gives `undefined`; any other
+ * read error is a real failure and propagates.
+ */
 export function readReport(path) {
 	try {
 		return JSON.parse(readFileSync(path, "utf8"));
-	} catch {
-		return undefined;
+	} catch (error) {
+		if (error instanceof SyntaxError || error?.code === "ENOENT") return undefined;
+		throw error;
 	}
 }
 
-/** Print verdicts, counts and the raw record, the only evidence that leaves a disposable host. */
-export function print(report, log = console.log) {
-	log(render(report));
-	log(`counts ${JSON.stringify(counts(report))}`);
-	log(`raw ${JSON.stringify(report)}`);
+/** Print the verdicts and then the raw record, the only evidence that leaves a disposable host. */
+export function print(report) {
+	console.log(render(report));
+	console.log(`raw ${JSON.stringify(report)}`);
 }

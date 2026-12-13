@@ -25,6 +25,8 @@
     "stack-resources.test.ts",
     "stack-resources.ts",
     "stock-router-report.test.ts",
+    "stock-router-run.test.ts",
+    "stock-router-support.test.ts",
     "transcript-types.ts",
     "transcript-types.test.ts",
     "vitest.config.ts"
