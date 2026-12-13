@@ -71,7 +71,7 @@ it("configured unavailable title model does not stream through a registered defa
 		},
 	]);
 	const settled = nextEvent(host.harness, "agent_settled");
-	await terminal.submit("Inspect the title fallback");
+	await host.submit("Inspect the title fallback");
 	await settled;
 	await host.settle();
 	expect(requested).toEqual(["main"]);
@@ -111,7 +111,7 @@ it("streams through a configured virtual title model", async () => {
 		},
 	]);
 	const settled = nextEvent(host.harness, "agent_settled");
-	await terminal.submit("Inspect the virtual title model");
+	await host.submit("Inspect the virtual title model");
 	await settled;
 	await host.settle();
 	expect(requested).toEqual(["main", "title"]);
@@ -160,7 +160,7 @@ it.each([undefined, "My Manual Review Name"])(
 			expect(host.viewport().join("\n")).toContain(manual);
 		}
 		const first = nextEvent(host.harness, "agent_settled");
-		await terminal.submit("Inspect the code-reviewer capabilities");
+		await host.submit("Inspect the code-reviewer capabilities");
 		await first;
 		await host.settle();
 		const expected = manual ?? "Inspect Reviewer Capabilities";
@@ -170,7 +170,7 @@ it.each([undefined, "My Manual Review Name"])(
 		await terminal.key("\r");
 		expect(host.viewport().join("\n")).toContain(expected);
 		const second = nextEvent(host.harness, "agent_settled");
-		await terminal.submit("Continue reviewing");
+		await host.submit("Continue reviewing");
 		await second;
 		await host.settle();
 		expect(host.viewport().join("\n")).toContain("SECOND TURN FINISHED");

@@ -1508,7 +1508,7 @@ monitor wakes/cursors/caps/timeouts, diffs, stats and resource views without ope
 Cross-extension Plan/subagent/todo behavior remains in the root integration tier.
 
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
-`tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/fixtures/session-terminal.ts).
+`tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/lib/src/interactive.ts).
 The historical 38-case headless scope on Node and Bun: `tests/fixture-boundary.test.ts`,
 `tests/monitor/extension-boundaries.test.ts`, and `tests/scenarios/{goal,goal-restore,loop,monitor,
 child-identity,isolation,rules,command-callbacks}.test.ts`. These cover goal continuation,
