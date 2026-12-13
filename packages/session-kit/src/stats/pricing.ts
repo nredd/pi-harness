@@ -1,12 +1,11 @@
-/** Offline valuation of immutable usage records through the host's shared pricing engine. */
-// Stock extension loaders bridge root host peers, not every package subpath.
-import * as modelApi from "@earendil-works/pi-ai";
+/** Offline valuation of immutable usage records through the package-local estimator. */
 import { sanitize } from "../diff/view.ts";
 import { tokensOf } from "./aggregate.ts";
+import { estimateTokenCost } from "./estimate.ts";
 import { money } from "./format.ts";
 import type { Call } from "./load.ts";
 
-/** Structural boundary keeps older hosts honest: absent pricing support means unknown, not zero. */
+/** Structural boundary: a model without verified pricing metadata is unknown, not zero. */
 export interface PricingModel {
 	provider: string;
 	id: string;
@@ -21,13 +20,12 @@ export type ValueCall = (call: Call) => { cost: number | null; reason?: string; 
 
 /**
  * Capture only already-loaded models. This function never refreshes catalogs or resolves authentication.
- * The `estimateTokenCost` cast hides a missing export so an older host degrades to unknown, not a crash;
- * the plain test in `tests/stats/pricing-core.test.ts` is the loud guard that the peer provides it.
+ * The default estimator is package-local (`./estimate.ts`): stock pi-ai exports none, and its models carry
+ * no pricing `assessment`, so only models whose `cost.assessment` is verified are priced.
  */
 export function createValuer(
 	models: readonly PricingModel[],
-	estimate: Estimate | null | undefined = (modelApi as typeof modelApi & { estimateTokenCost?: Estimate })
-		.estimateTokenCost,
+	estimate: Estimate | null | undefined = estimateTokenCost,
 ): ValueCall {
 	const byId = new Map(models.map((model) => [JSON.stringify([model.provider, model.id]), model]));
 	return (call) => {
