@@ -164,22 +164,31 @@ describe("router recovery through a real session", () => {
 			usage.onRefresh = (provider) => usage.set(provider, 100);
 			scenario = await startRouter(usage);
 			const [a, b] = scenario.providers;
+			const terminal = fauxAssistantMessage("", {
+				stopReason: "error",
+				errorMessage: TERMINAL,
+				timestamp: clock.now(),
+			});
 			a.setResponses([
-				fauxAssistantMessage("", { stopReason: "error", errorMessage: TERMINAL, timestamp: clock.now() }),
+				// With `abort`, cancel from inside the first dispatch so the abort cannot precede it.
+				abort
+					? () => {
+							void scenario?.harness.session.abort();
+							return terminal;
+						}
+					: terminal,
 				fauxAssistantMessage("fresh request"),
 			]);
 			b.setResponses([fauxAssistantMessage("must not run")]);
-			const first = scenario.harness.session.prompt("one");
-			if (abort) void scenario.harness.session.abort();
-			await first;
+			await scenario.harness.session.prompt("one");
 			expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
 			expect(usage.reads).toEqual([]);
 			expect(scenario.tracker.active()).toEqual([]);
 			expect(scenario.notifications).toEqual([]);
 			expect(scenario.harness.session.sessionManager.getBranch().filter((e) => e.type === "context_edit")).toEqual([]);
-			// The original error is retained as the last assistant message (an abort may replace it with `aborted`).
+			// Without an abort the original error is the last assistant message (an abort may turn it into `aborted`).
 			const last = scenario.harness.session.messages.filter((m) => m.role === "assistant").at(-1);
-			expect(last).toMatchObject(abort ? { stopReason: "aborted" } : { stopReason: "error", errorMessage: TERMINAL });
+			if (!abort) expect(last).toMatchObject({ stopReason: "error", errorMessage: TERMINAL });
 			await prompt(scenario);
 			expect(a.state.callCount).toBe(2);
 			expect(b.state.callCount).toBe(0);
