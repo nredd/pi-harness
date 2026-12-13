@@ -2,7 +2,6 @@
 	{
 		"provider": "antigravity",
 		"display": { "full": "Gemini" },
-		"marks": [],
 		"snapshot": {
 			"status": "available",
 			"retrievedAt": 1800000000000,
@@ -13,7 +12,6 @@
 	{
 		"provider": "anthropic",
 		"display": { "full": "Anthropic" },
-		"marks": [],
 		"snapshot": {
 			"status": "available",
 			"retrievedAt": 1800000000000,
@@ -24,7 +22,6 @@
 	{
 		"provider": "openai-codex",
 		"display": { "full": "OpenAI" },
-		"marks": [],
 		"snapshot": {
 			"status": "available",
 			"retrievedAt": 1800000000000,
@@ -35,7 +32,6 @@
 	{
 		"provider": "alias",
 		"display": { "full": "Producing collector" },
-		"marks": [{ "window": "daily", "until": 1800000060000, "evidence": "observed" }],
 		"snapshot": {
 			"status": "stale",
 			"retrievedAt": 1800000000000,
