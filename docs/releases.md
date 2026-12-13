@@ -537,5 +537,5 @@ Test-only coverage cuts (tests of deleted code):
 - `tests/integration/tests/test_stack.py`: the committed-Gitlink assertion in `test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline`
 - `scripts/tests/test_ci_paths.py`: the `gitlink` case of `test_input_flags_fail_closed` and of the cell-plan test, plus the `forks/pi`, `forks/pi/README.md` and `.gitmodules` path entries
 - `scripts/tests/test_coverage_policy_pins.py`: the `forks.yml` pin and the `unmeasured_trees == [forks]` assertion (now `[]`)
-- `tests/integration/tests/fixtures/fork-check-a40a2ced6d919edb46b7b640ddc21f095efb6ef9.txt`: orphaned fixture of the deleted fork check script (no remaining reader)
+- `tests/integration/tests/test_stack.py::test_archived_fork_check_script_digest` and its deleted `fork-check-a40a2ced6d919edb46b7b640ddc21f095efb6ef9.txt` fixture: digest verification for the retired fork check script
 - Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`

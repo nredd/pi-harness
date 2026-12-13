@@ -290,16 +290,6 @@ def _fork_baseline() -> dict[str, Any]:
     return json.loads(baseline)
 
 
-def test_archived_fork_check_script_digest() -> None:
-    """Check the archived package.json scripts.check bytes for the frozen fork commit."""
-    (fork,) = _fork_baseline()["forks"]
-    script = Path(__file__).resolve().parent / "fixtures" / f"fork-check-{fork['commit']}.txt"
-    assert script.is_file(), script
-    assert hashlib.sha256(script.read_bytes()).hexdigest() == (
-        "e5a6b847c47bcce786f73f9ee0268872e57c5ddeab30884cbc960b91c6b6c0cd"
-    )
-
-
 def test_published_fork_checksums_match_baseline() -> None:
     """Keep the published release check separate from offline stack validation."""
     manifest = _fork_baseline()
