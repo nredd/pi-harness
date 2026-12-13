@@ -121,8 +121,9 @@ export function installWorkflowProgress(
 	let microtaskQueued = false;
 	let disposed = false;
 
+	// Never runs after disposal: dispose clears every queue and cancels the timer, which also ends any
+	// iteration already in progress.
 	const publish = (runId: string) => {
-		if (disposed) return;
 		dirty.delete(runId);
 		try {
 			if (deleted.delete(runId)) {

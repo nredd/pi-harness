@@ -4,8 +4,7 @@ import assert from "node:assert/strict";
 import { cpSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterEach, describe, it, onTestFinished, vi } from "vitest";
-import { measureWorkflowContextSurfaces, WORKFLOW_AUTHORING_PROFILES } from "../src/workflow-context-measurement.js";
+import { beforeAll, describe, it, onTestFinished, vi } from "vitest";
 
 const PACKAGE = join(import.meta.dirname, "..");
 
@@ -17,27 +16,38 @@ function copyRoot(): string {
 	return root;
 }
 
-afterEach(() => {
-	vi.doUnmock("../src/workflow-tool.js");
+const tool = vi.hoisted(() => ({ withoutGuidelines: false }));
+
+let measureWorkflowContextSurfaces: typeof import("../src/workflow-context-measurement.js").measureWorkflowContextSurfaces;
+let WORKFLOW_AUTHORING_PROFILES: typeof import("../src/workflow-context-measurement.js").WORKFLOW_AUTHORING_PROFILES;
+
+// The suite setup already loaded the real tool module, so mock it and load one fresh instance that every
+// test in this file shares (a second instance would replace the first one's coverage).
+beforeAll(async () => {
 	vi.resetModules();
+	vi.doMock("../src/workflow-tool.js", async (importOriginal) => {
+		const actual = await importOriginal<typeof import("../src/workflow-tool.js")>();
+		return {
+			...actual,
+			createWorkflowTool: (...args: Parameters<typeof actual.createWorkflowTool>) => ({
+				...actual.createWorkflowTool(...args),
+				...(tool.withoutGuidelines ? { promptGuidelines: undefined } : {}),
+			}),
+		};
+	});
+	({ measureWorkflowContextSurfaces, WORKFLOW_AUTHORING_PROFILES } = await import(
+		"../src/workflow-context-measurement.js"
+	));
 });
 
 describe("measureWorkflowContextSurfaces", () => {
-	it("measures a tool that declares no prompt guidelines", async () => {
-		vi.resetModules();
-		vi.doMock("../src/workflow-tool.js", async (importOriginal) => {
-			const actual = await importOriginal<typeof import("../src/workflow-tool.js")>();
-			return {
-				...actual,
-				createWorkflowTool: (...args: Parameters<typeof actual.createWorkflowTool>) => ({
-					...actual.createWorkflowTool(...args),
-					promptGuidelines: undefined,
-				}),
-			};
-		});
-		const { measureWorkflowContextSurfaces: measure } = await import("../src/workflow-context-measurement.js");
-		const prompt = measure().surfaces.permanentWorkflowPrompt;
-		assert.ok(prompt.bytes > 0);
+	it("measures a tool that declares no prompt guidelines", () => {
+		tool.withoutGuidelines = true;
+		try {
+			assert.ok(measureWorkflowContextSurfaces().surfaces.permanentWorkflowPrompt.bytes > 0);
+		} finally {
+			tool.withoutGuidelines = false;
+		}
 	});
 
 	it("ignores entries in the skill corpus that are neither files nor directories", () => {
