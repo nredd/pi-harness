@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { getApiProvider, getApiProviders } from "@earendil-works/pi-ai/compat";
+import { getApiProvider, getApiProviders, resetApiProviders } from "@earendil-works/pi-ai/compat";
 import { createReadTool, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, test, vi } from "vitest";
@@ -160,6 +160,23 @@ test("a caller-owned faux provider survives cleanup and is shared across harness
 	}
 });
 
+test("unregister revokes restoration for existing and future borrowers", async ({ onTestFinished }) => {
+	const faux = registerFauxProvider();
+	onTestFinished(() => faux.unregister());
+	const h = await start({ fauxProvider: faux });
+	await h.session.reload();
+	expect(getApiProvider(faux.api)).toBeDefined();
+	faux.unregister();
+	await h.session.reload();
+	expect(getApiProvider(faux.api)).toBeUndefined();
+	h.setResponses([fauxAssistantMessage([fauxText("revoked")])]);
+	await h.session.prompt("hi");
+	expect(h.getPendingResponseCount()).toBe(1);
+	expect(getApiProvider(faux.api)).toBeUndefined();
+	h.cleanup();
+	await expect(createHarness({ fauxProvider: faux })).rejects.toThrow("Faux transport missing");
+});
+
 test("a faux provider whose transport is gone is refused", async () => {
 	const faux = registerFauxProvider();
 	faux.unregister();
@@ -289,8 +306,15 @@ test("an unregister that throws never replaces the construction error or skips r
 	expect(warn.mock.calls[0]?.[0]).toMatchObject({ errors: [unregisterError] });
 });
 
-test("reload restores a transport the registry reset dropped", async () => {
-	const h = await start({ extensionFactories: [echo] });
+test("reload restores a transport the registry reset dropped", async ({ onTestFinished }) => {
+	const faux = registerFauxProvider();
+	onTestFinished(() => faux.unregister());
+	const checkTransport: ExtensionFactory = () => {
+		expect(getApiProvider(faux.api)).toBeDefined();
+	};
+	const h = await start({ fauxProvider: faux, extensionFactories: [checkTransport, echo] });
+	resetApiProviders();
+	expect(getApiProvider(faux.api)).toBeUndefined();
 	await h.session.reload();
 	h.setResponses([fauxAssistantMessage([fauxText("after reload")])]);
 	await h.session.prompt("hi");
@@ -387,6 +411,9 @@ test("without configured auth no credential is stored and no key is supplied", a
 	expect(h.session.agent.getApiKey?.("faux")).toBeUndefined();
 	h.setResponses([fauxAssistantMessage([fauxText("keyless")])]);
 	await expect(h.session.prompt("hi")).rejects.toThrow("No API key found");
+	await expect(h.session.summarizeForBugReport({ signal: new AbortController().signal })).rejects.toThrow(
+		"No API key found",
+	);
 });
 
 test("useModelRuntimeStream routes through a shared runtime", async () => {
@@ -444,16 +471,21 @@ test("payload and response hooks pass through when no extension handles them", a
 	await h.session.agent.onResponse?.({ status: 200, headers: {} }, h.getModel());
 });
 
-test("a supplied resource loader keeps the faux transport usable after session reload", async () => {
-	const resourceLoader = createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([echo]) });
-	const h = await start({ resourceLoader });
-	await h.session.bindExtensions({ mode: "print" });
-	await h.session.reload();
-	h.setResponses([fauxAssistantMessage([fauxText("custom loader")])]);
-	await h.session.prompt("hi");
-	expect(getAssistantTexts(h)).toEqual(["custom loader"]);
-	expect(h.session.getAllTools().map((tool) => tool.name)).toContain("echo");
-});
+test.each([false, true])(
+	"custom loader recovers a cleared transport with useModelRuntimeStream=%s",
+	async (useModelRuntimeStream) => {
+		const resourceLoader = createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([echo]) });
+		const h = await start({ resourceLoader, useModelRuntimeStream });
+		await h.session.bindExtensions({ mode: "print" });
+		await h.session.reload();
+		h.setResponses([fauxAssistantMessage([fauxText("custom loader")])]);
+		resetApiProviders();
+		expect(getApiProvider(h.faux.api)).toBeUndefined();
+		await h.session.prompt("hi");
+		expect(getAssistantTexts(h)).toEqual(["custom loader"]);
+		expect(h.session.getAllTools().map((tool) => tool.name)).toContain("echo");
+	},
+);
 
 test("extension loading removes its scratch agent dir, even on a failing factory", async ({ onTestFinished }) => {
 	const scratch = makeTestTempDir("pi-test-lib-", onTestFinished);

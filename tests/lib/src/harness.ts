@@ -275,12 +275,16 @@ function restorerFor(fauxProvider: FauxProviderRegistration): () => void {
 	if (!provider) throw new Error(`Faux transport missing: ${fauxProvider.api}`);
 	const sourceId = `harness-faux-${randomUUID()}`;
 	const restore = () => {
-		if (!getApiProvider(fauxProvider.api)) registerApiProvider(provider, sourceId);
+		if (fauxRegistrations.get(fauxProvider) === restore && !getApiProvider(fauxProvider.api)) {
+			registerApiProvider(provider, sourceId);
+		}
 	};
 	// pi-ai does not expose the original source ID. Extend the owner's unregister callback
 	// to remove restored registrations too; borrowed harnesses never invoke it on cleanup.
 	const unregister = fauxProvider.unregister;
 	fauxProvider.unregister = () => {
+		// Revoke every borrower before removing the transport. A later reset must not revive it.
+		fauxRegistrations.delete(fauxProvider);
 		unregisterApiProviders(sourceId);
 		unregister();
 	};
@@ -390,14 +394,15 @@ async function buildHarness(
 
 	const modelRuntime = options.modelRuntime ?? createdRuntime;
 	const agent = new Agent({
-		getApiKey: () => (withConfiguredAuth ? "faux-key" : undefined),
-		streamFn: (requestModel, context, requestOptions) => {
-			// Stock reload clears the process-wide registry, even for sessions with a caller's loader.
+		// Both agent dispatch paths resolve the key before streaming. Stock identifies the direct
+		// stream by reference when enforcing required auth for summaries, so don't wrap it.
+		getApiKey: () => {
 			restoreFauxProvider();
-			return options.useModelRuntimeStream
-				? modelRuntime.streamSimple(requestModel, context, requestOptions)
-				: streamSimple(requestModel, context, requestOptions);
+			return withConfiguredAuth ? "faux-key" : undefined;
 		},
+		streamFn: options.useModelRuntimeStream
+			? (requestModel, context, requestOptions) => modelRuntime.streamSimple(requestModel, context, requestOptions)
+			: streamSimple,
 		initialState: { model, systemPrompt: "", tools: [] },
 		convertToLlm,
 		prepareRequest: options.prepareRequest,
@@ -422,7 +427,10 @@ async function buildHarness(
 		options.resourceLoader ??
 		createTestResourceLoader({
 			extensionsResult,
-			reloadExtensions: () => createTestExtensionsResult(options.extensionFactories ?? [], cwd),
+			reloadExtensions: () => {
+				restoreFauxProvider();
+				return createTestExtensionsResult(options.extensionFactories ?? [], cwd);
+			},
 		});
 
 	const session = new AgentSession({
