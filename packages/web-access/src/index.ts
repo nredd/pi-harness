@@ -142,12 +142,11 @@ import { isYouAvailable } from "./you.ts";
 import { isZaiAvailable } from "./zai.ts";
 
 // Match pi-ai's StringEnum without loading its compat barrel during registration.
-function StringEnum<T extends string[]>(values: T, options?: { description?: string; default?: T[number] }) {
+function StringEnum<T extends string[]>(values: T, options?: { description?: string }) {
 	return Type.Unsafe<T[number]>({
 		type: "string",
 		enum: values,
 		...(options?.description && { description: options.description }),
-		...(options?.default && { default: options.default }),
 	});
 }
 
@@ -470,8 +469,8 @@ function firstAvailableProvider(
 function resolveProvider(
 	provider: SearchProviderSelection,
 	available: ProviderAvailability,
-	options?: Pick<PendingCurate, "numResults" | "recencyFilter">,
-	preferOpenAICodexDefault = false,
+	options: Pick<PendingCurate, "numResults" | "recencyFilter"> | undefined,
+	preferOpenAICodexDefault: boolean,
 	ctx?: Pick<ExtensionContext, "model">,
 ): SearchProvider {
 	if (Array.isArray(provider)) return "all";
@@ -1228,22 +1227,16 @@ export default function (pi: ExtensionAPI) {
 		return { results, urls };
 	}
 
-	async function openCuratorBrowser(
-		callId: string,
-		pc: PendingCurate,
-		ctx: ExtensionContext,
-		searchesComplete = true,
-	): Promise<void> {
+	async function openCuratorBrowser(callId: string, pc: PendingCurate, ctx: ExtensionContext): Promise<void> {
 		if (pendingCurates.get(callId) !== pc) return;
 		let handle: CuratorServerHandle | null = null;
-		const sendCuratorFallbackUpdate = (message: string) => {
-			if (!handle) return;
+		const sendCuratorFallbackUpdate = (message: string, curatorUrl: string) => {
 			pc.onUpdate?.({
-				content: [{ type: "text", text: `${message}\nOpen manually: ${handle.url}` }],
+				content: [{ type: "text", text: `${message}\nOpen manually: ${curatorUrl}` }],
 				details: {
 					phase: "curator-fallback",
-					progress: searchesComplete ? 1 : 0.5,
-					curatorUrl: handle.url,
+					progress: 0.5,
+					curatorUrl,
 					timeoutSeconds: pc.timeoutSeconds,
 					shortcut: curateKey,
 					browserOpenError: pc.browserOpenError,
@@ -1443,18 +1436,16 @@ export default function (pi: ExtensionAPI) {
 					});
 				}
 			}
-			if (searchesComplete) handle.searchesDone();
-
 			pc.onUpdate?.({
 				content: [
 					{
 						type: "text",
-						text: searchesComplete ? "Waiting for summary approval in browser..." : "Searches streaming to browser...",
+						text: "Searches streaming to browser...",
 					},
 				],
 				details: {
 					phase: "curating",
-					progress: searchesComplete ? 1 : 0.5,
+					progress: 0.5,
 					curatorUrl: handle.url,
 					timeoutSeconds: pc.timeoutSeconds,
 					shortcut: curateKey,
@@ -1462,7 +1453,7 @@ export default function (pi: ExtensionAPI) {
 			});
 
 			if (!shouldAutoOpenCuratorBrowser(loadConfig())) {
-				sendCuratorFallbackUpdate("Search curator is running. Open the curator URL manually.");
+				sendCuratorFallbackUpdate("Search curator is running. Open the curator URL manually.", handle.url);
 				return;
 			}
 
@@ -1490,7 +1481,7 @@ export default function (pi: ExtensionAPI) {
 			console.error(`Failed to open curator UI: ${message}`);
 			if (handle && activeCurators.get(callId) === handle && pendingCurates.get(callId) === pc) {
 				pc.browserOpenError = message;
-				sendCuratorFallbackUpdate("Search curator is running, but the browser did not open automatically.");
+				sendCuratorFallbackUpdate("Search curator is running, but the browser did not open automatically.", handle.url);
 			} else if (pendingCurates.get(callId) === pc || (handle && activeCurators.get(callId) === handle)) {
 				closeCurator(callId);
 			}
@@ -1499,17 +1490,9 @@ export default function (pi: ExtensionAPI) {
 
 	pi.registerShortcut(curateKey, {
 		description: "Review search results",
-		handler: async (ctx) => {
-			const entries = [...pendingCurates.entries()];
-			if (entries.length === 0) return;
-			const [callId, pc] = entries[entries.length - 1];
-
-			if (pc.phase === "searching") {
-				pc.browserPromise = openCuratorBrowser(callId, pc, ctx, false);
-				ctx.ui.notify("Opening curator — remaining searches will stream in", "info");
-				return;
-			}
-		},
+		// Every pending curate opens its browser as soon as it is registered, so there is never a
+		// "searching" curate left for this shortcut to open; it stays registered for compatibility.
+		handler: async () => {},
 	});
 
 	pi.registerShortcut(activityKey, {
@@ -1701,15 +1684,12 @@ export default function (pi: ExtensionAPI) {
 								proxy: typeof params.proxy === "string" ? params.proxy : undefined,
 								onUpdate: onUpdate as PendingCurate["onUpdate"],
 								signal,
-								abortSearches: () => {
-									if (!searchAbort.signal.aborted) searchAbort.abort();
-								},
+								abortSearches: () => searchAbort.abort(),
 								finish: () => {},
 								cancel: () => {},
 							};
 
 							const finish = (value: AgentToolResult<Record<string, unknown>>) => {
-								if (cancelled) return;
 								cancelled = true;
 								pc.abortSearches();
 								signal?.removeEventListener("abort", onAbort);
@@ -1738,7 +1718,7 @@ export default function (pi: ExtensionAPI) {
 							const onAbort = () => closeCurator(callId);
 							pendingCurates.set(callId, pc);
 							signal?.addEventListener("abort", onAbort, { once: true });
-							pc.browserPromise = openCuratorBrowser(callId, pc, ctx, false);
+							pc.browserPromise = openCuratorBrowser(callId, pc, ctx);
 
 							let completedSearches = 0;
 							await runSearchQueries(queryList, async (query, qi) => {
@@ -2018,9 +1998,9 @@ export default function (pi: ExtensionAPI) {
 				if (details?.error) {
 					// Expandable Ctrl+O diagnostics: which queries completed, per-query errors,
 					// browser connection state, cancel reason. See render-search-error.ts.
-					const plan = buildSearchErrorPlan(details as SearchErrorDetails);
-					if (plan) return renderSearchErrorPlan(plan, expanded, theme);
-					return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+					// Non-null: the plan is only null for details with neither an error nor a cancel.
+					const plan = buildSearchErrorPlan(details as SearchErrorDetails) as SearchErrorPlan;
+					return renderSearchErrorPlan(plan, expanded, theme);
 				}
 
 				let statusLine: string;
@@ -2132,7 +2112,7 @@ export default function (pi: ExtensionAPI) {
 					} else if (details?.curatedQueries?.length) {
 						for (const cq of details.curatedQueries.slice(0, 3)) {
 							const dq = cq.query.length > 55 ? `${cq.query.slice(0, 52)}...` : cq.query;
-							const srcCount = cq.sources?.length ?? 0;
+							const srcCount = cq.sources.length;
 							const suffix = cq.error ? theme.fg("error", " (error)") : theme.fg("dim", ` · ${srcCount} sources`);
 							box.addChild(new Text(theme.fg("accent", `  "${dq}"`) + suffix, 0, 0));
 							collapsedLines++;
@@ -2384,9 +2364,8 @@ export default function (pi: ExtensionAPI) {
 						for (const u of fd.urls.slice(0, 8)) extras.push(`  \u25b8 ${u}`);
 						if (fd.urls.length > 8) extras.push(`  ... and ${fd.urls.length - 8} more`);
 					}
-					const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras });
-					if (plan) return renderSearchErrorPlan(plan, expanded, theme);
-					return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+					const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras }) as SearchErrorPlan;
+					return renderSearchErrorPlan(plan, expanded, theme);
 				}
 
 				if (details?.urlCount === 1) {
@@ -2539,9 +2518,8 @@ export default function (pi: ExtensionAPI) {
 					if (details.query) extras.push(`query: ${details.query}`);
 					if (details.url) extras.push(`url: ${details.url}`);
 					else if (details.title) extras.push(`resource: ${details.title}`);
-					const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras });
-					if (plan) return renderSearchErrorPlan(plan, expanded, theme);
-					return new Text(theme.fg("error", `Error: ${details.error}`), 0, 0);
+					const plan = buildSearchErrorPlan({ error: details.error, extraLines: extras }) as SearchErrorPlan;
+					return renderSearchErrorPlan(plan, expanded, theme);
 				}
 
 				let statusLine: string;

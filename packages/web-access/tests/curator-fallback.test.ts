@@ -18,8 +18,8 @@ test("web_search curator auto-open failures keep the curator alive with a manual
 });
 
 test("curator add-search receives the active extension context", () => {
-	assert.match(indexSrc, /openCuratorBrowser\(\s*callId: string,\s*pc: PendingCurate,\s*ctx: ExtensionContext,/);
-	assert.match(indexSrc, /openCuratorBrowser\(callId, pc, ctx, false\)/);
+	assert.match(indexSrc, /openCuratorBrowser\(\s*callId: string,\s*pc: PendingCurate,\s*ctx: ExtensionContext[,)]/);
+	assert.match(indexSrc, /openCuratorBrowser\(callId, pc, ctx\)/);
 	assert.match(indexSrc, /extensionContext: ctx,/);
 });
 
@@ -28,7 +28,7 @@ test("curator fallback helper is visible to the browser-open catch block", () =>
 	const declarationIndex = indexSrc.indexOf("const sendCuratorFallbackUpdate", functionIndex);
 	const tryIndex = indexSrc.indexOf('\n\t\ttry {\n\t\t\tpc.phase = "curating";', functionIndex);
 	const catchCallIndex = indexSrc.indexOf(
-		'sendCuratorFallbackUpdate("Search curator is running, but the browser did not open automatically.")',
+		'"Search curator is running, but the browser did not open automatically."',
 		tryIndex,
 	);
 
@@ -36,7 +36,7 @@ test("curator fallback helper is visible to the browser-open catch block", () =>
 	assert.ok(declarationIndex > functionIndex);
 	assert.ok(tryIndex > declarationIndex, "fallback helper must be declared before the try block so catch can call it");
 	assert.ok(catchCallIndex > tryIndex);
-	assert.match(indexSrc.slice(declarationIndex, tryIndex), /if \(!handle\) return;/);
+	assert.match(indexSrc.slice(declarationIndex, tryIndex), /\(message: string, curatorUrl: string\) =>/);
 });
 
 test("cancel diagnostics include curator URL and browser-open error", () => {
@@ -61,9 +61,7 @@ test("remote curator mode prints the manual URL unless auto-open is explicit", (
 		indexSrc,
 		/if \(resolveCuratorNetworkConfig\(\)\.enabled && config\.autoOpenBrowser !== true\) return false;/,
 	);
-	assert.ok(
-		indexSrc.includes('sendCuratorFallbackUpdate("Search curator is running. Open the curator URL manually.")'),
-	);
+	assert.ok(indexSrc.includes('"Search curator is running. Open the curator URL manually."'));
 	assert.ok(indexSrc.includes('ctx.ui.notify(`Search curator is running. Open manually: ${handle.url}`, "info")'));
 });
 
