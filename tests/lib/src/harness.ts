@@ -1,8 +1,7 @@
 /**
  * In-process harness: a real `AgentSession` around a scripted faux provider, built from the public
  * `@earendil-works/pi-coding-agent` root export plus the public `pi-ai` / `pi-agent-core` packages.
- * Runs against the fork release and upstream releases alike. The interactive host stays on the
- * fork's `/testing/interactive`.
+ * The stock interactive host shares one scratch directory across session replacements.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -229,6 +228,8 @@ export interface HarnessOptions {
 	sessionStartEvent?: SessionStartEvent;
 	/** Working directory of the session and its extensions, owned by the caller. Default: `tempDir`. */
 	cwd?: string;
+	/** Caller-owned scratch directory shared across interactive /new sessions. */
+	scratchDir?: string;
 	/** Outer request preparation that the session composes with its own. */
 	prepareRequest?: ConstructorParameters<typeof Agent>[0]["prepareRequest"];
 }
@@ -250,7 +251,7 @@ export interface Harness {
 	eventsOfType<T extends AgentSessionEvent["type"]>(type: T): Extract<AgentSessionEvent, { type: T }>[];
 	/** The session's working directory: `options.cwd`, else `tempDir`. */
 	cwd: string;
-	/** Scratch directory the harness creates and `cleanup` removes. */
+	/** Scratch directory. Only allocated and removed here when not supplied. */
 	tempDir: string;
 	cleanup: () => void;
 }
@@ -274,8 +275,9 @@ function createTempDir(): string {
  *   release step that itself throws is reported as a process warning and the next step still runs.
  */
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
-	const tempDir = createTempDir();
-	const releases = [() => rmSync(tempDir, { recursive: true, force: true })];
+	const tempDir = options.scratchDir ?? createTempDir();
+	const releases: Array<() => void> =
+		options.scratchDir === undefined ? [() => rmSync(tempDir, { recursive: true, force: true })] : [];
 	// Everything after the allocation runs inside the protected region, provider setup included.
 	try {
 		const owned = options.fauxProvider === undefined;
@@ -446,7 +448,7 @@ async function buildHarness(
 		cleanup() {
 			session.dispose();
 			if (owned) unregister();
-			rmSync(tempDir, { recursive: true, force: true });
+			if (options.scratchDir === undefined) rmSync(tempDir, { recursive: true, force: true });
 		},
 	};
 }
