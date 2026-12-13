@@ -55,22 +55,28 @@ not prove cancellation safety. The legacy golden test and snapshot are archived 
 of the commit that made this change, not in an issue comment.) Re-enabling needs a host measurement of abort, requester-ownership and
 late-confirmation behavior.
 
-**Temporary conservative decision, NOT an owner-approved permanent removal: retries without a requester.** Stock passes `route()`
-the registering session's context and no requester, and the router cannot tell a private runtime from one shared by several sessions,
-so it never treats the registrant as the requester. A retry there keeps the physical model that just failed (ordinary transient
-retries are unchanged), reads no usage evidence, commits no mark and switches to no other model. Provider denial still latches the
-provider and throws, so there is no second dispatch. A partial failure is replayed on the same model by the host's ordinary retry;
-the partial-output refusal needs a confirmed block, so it does not fire here. What stock therefore loses until it supplies the
-requester or a host measurement proves otherwise:
+**Retries without a requester (stock).** Stock passes `route()` the registering session's context and no requester, and the router cannot
+tell a private runtime from one shared by several sessions, so it never treats the registrant as the requester. The owner approved two
+cuts here: no failure-inferred quota blocks, and no switching of the physical model during such a retry. So a retry keeps the model
+that just failed (ordinary transient retries are unchanged), and provider denial still latches the provider and throws, so there
+is no second dispatch. A fresh authoritative usage read is kept: after the route is chosen, a quota error from a model of the
+profile triggers one read-only confirmation (`src/read-confirm.ts`), and a read that shows the model exhausted records a shared
+read-confirmed mark, so later requests route around it and `/router status`, the admit RPC and `subscription_usage` show it. It
+never records failure-inferred marks, never changes failure counts and never switches the current retry. Limits:
 
-- no read-confirmed or failure-inferred quota block is ever recorded, and failure counts do not grow, so a provider without a usage
-  collector is never avoided;
-- no failover through the retry route and no settle recovery;
-- no persisted `router:decision` session entries (see below for the replacement).
+- Marks and the usage cache are process-wide and keyed by provider and quota family, not by credential, and the read uses the
+  credentials of the session that loaded the router. That is the one credential domain per provider the router has always
+  assumed (the owner-approved single process home); it cannot tell which credential a given request used, so with several
+  accounts for one provider a mark can over-block (never mis-switch). `/router reset` clears marks.
+- A provider with no usage collector (API-key credentials, most `google` entries) abstains, so it is never marked and never
+  avoided.
+- A confirmed-exhausted model is still retried by the host until its retry limit, since nothing switches.
+- Whether the retry runs the read before the host's backoff is unmeasured. Failure-inferred blocks and settle recovery stay off
+  until stock supplies the requester or a host measurement proves otherwise.
 
 Requester-carrying contexts (the retired fork host) keep the full retry behavior and its selection guard; the scenario files under
 `tests/scenarios/` run on that host and therefore exercise that path, not stock's. Stock's path is covered only by synthetic unit
-cases in `tests/usage-rpc.test.ts` until a stock-host scenario exists.
+cases (`tests/usage-rpc.test.ts`, `tests/read-confirm.test.ts`) until a stock-host scenario exists.
 
 **Decision history.** A route returns `state: { v: 1, decisions }` (a profile's first decision and each change of chosen model, last 5).
 Per the declarations stock stores it on the requesting branch and hands it back as `request.state`, so it should survive reload and
@@ -469,7 +475,7 @@ partial-output mark were retired by #1720). A read-confirmed mark is shared prov
 display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
 Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
 provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
-and failure counts. Inferred marks live in memory only for now (#1402). Without a requester (stock) no mark of either kind is recorded; see "Cancellation ownership".
+and failure counts. Inferred marks live in memory only for now (#1402). Without a requester (stock) only read-confirmed marks are recorded, never failure-inferred ones; see "Cancellation ownership".
 
 Terminal quota errors (`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) are not
 retried upstream and end the run. Since #1720 the router does nothing at `agent_before_settle`: no confirmation,

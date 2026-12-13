@@ -678,14 +678,13 @@ describe("router usage RPC", () => {
 		expect(notify).not.toHaveBeenCalled();
 	});
 
-	it("a retry without a requester keeps the failed model, reads no evidence, marks nothing and never switches (#1720)", async () => {
+	it("a retry without a requester keeps the failed model, never switches, and only a fresh read can mark it (#1720)", async () => {
 		const { h, ctx } = await routed();
 		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
 		const failed = (errorMessage: string, content: unknown[] = []) => ({
 			model: { provider: "anthropic", id: "sonnet", api: "test" },
 			message: { role: "assistant", content, stopReason: "error", errorMessage, timestamp: T0 },
 		});
-		const before = h.fetch.mock.calls.length;
 		for (const errorMessage of ["insufficient_quota", "429 Too Many Requests", "overloaded_error"]) {
 			const route = await registration?.route(
 				{ reason: "retry", thinkingLevel: "off", failed: failed(errorMessage) } as never,
@@ -703,9 +702,22 @@ describe("router usage RPC", () => {
 			ctx as never,
 		);
 		expect(partial?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
-		expect(h.fetch.mock.calls.length).toBe(before);
+		// The default usage shows quota left, so none of those reads confirmed a block.
 		expect(h.tracker.active()).toEqual([]);
 		expect(h.tracker.isDenied("anthropic")).toBe(false);
+		// A fresh read that shows the failed model exhausted records a shared read-confirmed mark; the route is unchanged.
+		h.fetch.mockResolvedValue(
+			new Response(
+				JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(EXHAUSTED_RESET).toISOString() } }),
+			),
+		);
+		const exhausted = await registration?.route(
+			{ reason: "retry", thinkingLevel: "off", failed: failed("insufficient_quota") } as never,
+			ctx as never,
+		);
+		expect(exhausted?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
+		expect(h.tracker.active()).toMatchObject([{ provider: "anthropic" }]);
+		expect(h.tracker.active()[0]).not.toHaveProperty("evidence");
 		// Provider denial still throws: no route, so no second dispatch, and the latch is shared.
 		const denial = '{"error":{"code":403,"message":"Access to the service has been denied for your credential."}}';
 		await expect(
