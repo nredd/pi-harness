@@ -17,9 +17,9 @@ const state = (data) => ({ type: "custom", customType: "pi.virtual-model-state",
 
 /** Observations shaped like the ones the fixture records when every hypothesis holds. */
 function holding() {
-	const settle = (writes, edits, dispatch, observe = {}) => ({
+	const settle = (writes, edits, dispatch, observe = {}, abortFired = true) => ({
 		ok: true,
-		data: { settleWrites: writes, contextEdits: edits, afterRun: { dispatchCount: dispatch }, observe },
+		data: { settleWrites: writes, contextEdits: edits, afterRun: { dispatchCount: dispatch }, observe, abortFired },
 	});
 	const snapshot = (name, aStates, bStates, dispatchCount, routes) => ({
 		name,
@@ -38,17 +38,20 @@ function holding() {
 				ok: true,
 				data: {
 					ids: { A: "id-A", B: "id-B" },
-					routes: [route({ registrant: "B", ctxSessionId: "id-B", lastUser: "from-A-1" })],
+					routes: [
+						route({ registrant: "B", ctxSessionId: "id-B", lastUser: "from-A-1" }),
+						route({ registrant: "B", ctxThrew: "stale ctx", lastUser: "from-A-2" }),
+					],
 					steps: [
 						snapshot("A-alone", [{}], undefined, 1, 1),
 						snapshot("A-requests-after-B-registered", [{}, {}], [], 2, 2),
 						snapshot("B-requests", [{}, {}], [{}], 3, 3),
 						snapshot("A-requests-after-registrant-disposed", [{}, {}], [], 3, 3),
 					],
-					branchA: [assistant("stop"), assistant("error", "Virtual model router/auto is not registered.")],
+					branchA: [assistant("stop"), assistant("error", "stale extension ctx")],
 				},
 			},
-			"settle-control": settle(1, 1, 2),
+			"settle-control": settle(1, 1, 2, {}, false),
 			"settle-abort-ignoring-signal": settle(1, 1, 1, { settleSignalAborted: true }),
 			"settle-abort-honoring-signal": settle(0, 0, 1, { settleSignalAborted: true }),
 			"settle-abort-sync-in-handler": settle(1, 1, 1),
@@ -82,7 +85,7 @@ function holding() {
 				data: {
 					dispatchCount: 1,
 					routes: [route(), route({ reason: "retry" })],
-					branch: [assistant("error", "route refused")],
+					branch: [assistant("error", "route refused: provider denial, no fallback")],
 				},
 			},
 		},
@@ -108,7 +111,7 @@ test("each hypothesis is refuted by contrary observations", () => {
 		"H3-core-writes-state-to-requester-branch": (r) => {
 			r.scenarios.ownership.data.steps[1].sessions[1].states.push(state({}));
 		},
-		"H4-disposed-registrant-fails-closed": (r) => {
+		"H4-disposed-registrant-stale-ctx-fails-closed": (r) => {
 			r.scenarios.ownership.data.steps[3].dispatchCount = 4;
 		},
 		"H5-ignoring-handler-commits-after-abort": (r) => {
@@ -148,9 +151,41 @@ test("each hypothesis is refuted by contrary observations", () => {
 		mutate(report);
 		const result = statuses(report);
 		assert.equal(result[id], "refuted", id);
-		for (const [other, status] of Object.entries(result))
-			if (other !== id) assert.equal(status, "confirmed", `${id} leaked into ${other}`);
+		for (const [other, status] of Object.entries(result)) {
+			// The abort verdicts depend on the control run, so refuting it makes them inconclusive.
+			const dependent = id.startsWith("H9") && /^H[5-8]-/.test(other);
+			if (other !== id) assert.equal(status, dependent ? "inconclusive" : "confirmed", `${id} leaked into ${other}`);
+		}
 	}
+});
+
+test("abort verdicts need the control run's continuation and a fired abort", () => {
+	const noControl = holding();
+	noControl.scenarios["settle-control"].data.afterRun.dispatchCount = 1;
+	const result = statuses(noControl);
+	assert.equal(result["H9-control-settle-recovers-once"], "refuted");
+	for (const id of [
+		"H5-ignoring-handler-commits-after-abort",
+		"H6-honoring-handler-writes-nothing-after-abort",
+		"H7-sync-abort-in-handler-still-commits",
+		"H8-abort-while-context-edit-commits-suppresses-continuation",
+	])
+		assert.equal(result[id], "inconclusive", id);
+	const unfired = holding();
+	unfired.scenarios["settle-abort-on-context-edit"].data.abortFired = false;
+	assert.equal(statuses(unfired)["H8-abort-while-context-edit-commits-suppresses-continuation"], "refuted");
+});
+
+test("a denial that never reached a retry route does not confirm the throw hypothesis", () => {
+	const report = holding();
+	report.scenarios["denial-route-throws"].data.routes = [route()];
+	assert.equal(statuses(report)["H14-route-throw-on-denial-blocks-fallback"], "refuted");
+});
+
+test("a route that was never called after dispose does not confirm H4", () => {
+	const report = holding();
+	report.scenarios.ownership.data.routes.pop();
+	assert.equal(statuses(report)["H4-disposed-registrant-stale-ctx-fails-closed"], "inconclusive");
 });
 
 test("errored, absent and malformed scenarios are inconclusive, never confirmed", () => {

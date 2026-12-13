@@ -14,6 +14,18 @@ const need = (value, what) => {
 	return value;
 };
 
+const stepNamed = (data, name) =>
+	need(
+		data.steps.find((entry) => entry.name === name),
+		`step ${name}`,
+	);
+const lastAssistant = (data) => need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+/** Abort verdicts compare against the no-abort run: without a continuation there, "suppressed" proves nothing. */
+const requireControl = (report) => {
+	const control = report.scenarios["settle-control"];
+	if (!control?.ok || control.data.afterRun?.dispatchCount !== 2)
+		throw new Missing("settle-control did not dispatch one continuation");
+};
 const reasons = (data) => data.routes.map((route) => route.reason);
 
 /** Hypotheses, each with the scenarios it needs and a judge returning `{ holds, evidence }`. */
@@ -71,23 +83,22 @@ export const HYPOTHESES = [
 		},
 	},
 	{
-		id: "H4-disposed-registrant-fails-closed",
+		id: "H4-disposed-registrant-stale-ctx-fails-closed",
 		scenario: "ownership",
 		statement:
-			"once the last registrant is disposed, a surviving sibling's request errors before any provider dispatch",
+			"after the last registrant is disposed core still calls its route, whose ctx is stale; reading it throws, so the sibling's request errors before any provider dispatch",
 		judge(data) {
-			const step = need(
-				data.steps.find((entry) => entry.name === "A-requests-after-registrant-disposed"),
-				"step",
-			);
-			const previous = need(
-				data.steps.find((entry) => entry.name === "B-requests"),
-				"prior step",
+			const step = stepNamed(data, "A-requests-after-registrant-disposed");
+			const previous = stepNamed(data, "B-requests");
+			const seen = need(
+				data.routes.find((route) => route.lastUser === "from-A-2"),
+				"route call for from-A-2",
 			);
 			const last = need(data.branchA.filter((row) => row.role === "assistant").at(-1), "assistant row");
 			return {
-				holds: step.dispatchCount === previous.dispatchCount && last.stopReason === "error",
-				evidence: `dispatch ${previous.dispatchCount}->${step.dispatchCount} lastStop=${last.stopReason} error=${last.errorMessage} routeCalls=${previous.routes}->${step.routes}`,
+				holds:
+					seen.ctxThrew !== undefined && step.dispatchCount === previous.dispatchCount && last.stopReason === "error",
+				evidence: `routeCalled=true ctxThrew=${seen.ctxThrew} dispatch ${previous.dispatchCount}->${step.dispatchCount} lastStop=${last.stopReason} error=${last.errorMessage}`,
 			};
 		},
 	},
@@ -96,10 +107,11 @@ export const HYPOTHESES = [
 		scenario: "settle-abort-ignoring-signal",
 		statement:
 			"abort during agent_before_settle: drafts from a handler that ignores ctx.signal are still committed, with no further dispatch",
-		judge(data) {
+		judge(data, report) {
+			requireControl(report);
 			const writes = need(data.settleWrites, "writes");
 			return {
-				holds: writes === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 1,
+				holds: data.abortFired === true && writes === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 1,
 				evidence: `settleWrites=${writes} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount} signalAborted=${data.observe.settleSignalAborted}`,
 			};
 		},
@@ -109,9 +121,11 @@ export const HYPOTHESES = [
 		scenario: "settle-abort-honoring-signal",
 		statement:
 			"abort during agent_before_settle: a handler that checks ctx.signal writes nothing and nothing dispatches",
-		judge(data) {
+		judge(data, report) {
+			requireControl(report);
 			return {
 				holds:
+					data.abortFired === true &&
 					need(data.settleWrites, "writes") === 0 &&
 					data.contextEdits === 0 &&
 					data.afterRun.dispatchCount === 1 &&
@@ -125,9 +139,14 @@ export const HYPOTHESES = [
 		scenario: "settle-abort-sync-in-handler",
 		statement:
 			"abort() called inside the settle handler itself does not stop the returned drafts committing, but suppresses continuation",
-		judge(data) {
+		judge(data, report) {
+			requireControl(report);
 			return {
-				holds: need(data.settleWrites, "writes") === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 1,
+				holds:
+					data.abortFired === true &&
+					need(data.settleWrites, "writes") === 1 &&
+					data.contextEdits === 1 &&
+					data.afterRun.dispatchCount === 1,
 				evidence: `settleWrites=${data.settleWrites} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount}`,
 			};
 		},
@@ -137,9 +156,10 @@ export const HYPOTHESES = [
 		scenario: "settle-abort-on-context-edit",
 		statement:
 			"abort at the context_edit entry_appended event leaves the edit committed and suppresses the continuation request",
-		judge(data) {
+		judge(data, report) {
+			requireControl(report);
 			return {
-				holds: need(data.contextEdits, "edits") === 1 && data.afterRun.dispatchCount === 1,
+				holds: data.abortFired === true && need(data.contextEdits, "edits") === 1 && data.afterRun.dispatchCount === 1,
 				evidence: `contextEdits=${data.contextEdits} settleWrites=${data.settleWrites} dispatchAfterRun=${data.afterRun.dispatchCount}`,
 			};
 		},
@@ -182,7 +202,7 @@ export const HYPOTHESES = [
 		statement:
 			"with auto-retry disabled a 429 never reaches route() again; one dispatch, an error row, and recovery would need agent_before_settle",
 		judge(data) {
-			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			const last = lastAssistant(data);
 			return {
 				holds: data.dispatchCount === 1 && reasons(data).join() === "user" && last.stopReason === "error",
 				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} lastStop=${last.stopReason}`,
@@ -195,7 +215,7 @@ export const HYPOTHESES = [
 		statement:
 			"replacing a denial's errorMessage in message_end stops core retrying it: one dispatch, one route call, no fallback",
 		judge(data) {
-			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			const last = lastAssistant(data);
 			return {
 				holds:
 					data.dispatchCount === 1 &&
@@ -223,9 +243,13 @@ export const HYPOTHESES = [
 		statement:
 			"route() throwing on a retry after denial ends the request with an error row and no second provider dispatch",
 		judge(data) {
-			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			const last = lastAssistant(data);
 			return {
-				holds: data.dispatchCount === 1 && last.stopReason === "error",
+				holds:
+					data.dispatchCount === 1 &&
+					reasons(data).includes("retry") &&
+					last.stopReason === "error" &&
+					/route refused/.test(last.errorMessage ?? ""),
 				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} lastStop=${last.stopReason} error=${last.errorMessage}`,
 			};
 		},
@@ -243,7 +267,7 @@ export function evaluate(report) {
 		if (!result.ok)
 			return { id, statement, status: "inconclusive", evidence: `scenario ${scenario} errored: ${result.error}` };
 		try {
-			const { holds, evidence } = judge(result.data);
+			const { holds, evidence } = judge(result.data, report);
 			return { id, statement, status: holds ? "confirmed" : "refuted", evidence };
 		} catch (error) {
 			if (!(error instanceof Missing) && !(error instanceof TypeError)) throw error;
