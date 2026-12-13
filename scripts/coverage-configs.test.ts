@@ -67,6 +67,13 @@ const PRODUCERS: Producer[] = [
 		load: () => import("../packages/dev-tools/vitest.config.ts"),
 	},
 	{
+		config: "packages/memory/vitest.config.ts",
+		policy: "memory",
+		provider: "istanbul",
+		reportsDirectory: "coverage/primary",
+		load: () => import("../packages/memory/vitest.config.ts"),
+	},
+	{
 		config: "packages/plan-mode/vitest.config.ts",
 		policy: "plan-mode",
 		provider: "istanbul",
@@ -345,6 +352,12 @@ const RESOLVED: Record<string, unknown> = {
 	},
 	"packages/subscription-router/vitest.config.ts": {
 		test: { maxWorkers: 2, setupFiles: ["tests/lib/src/home-setup.ts"] },
+	},
+	"packages/memory/vitest.config.ts": {
+		test: {
+			include: ["tests/**/*.test.ts"],
+			setupFiles: ["tests/lib/src/home-setup.ts", "packages/memory/tests/fixtures/setup.ts"],
+		},
 	},
 	"packages/todo/vitest.config.ts": {
 		test: {

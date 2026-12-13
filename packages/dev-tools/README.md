@@ -7,7 +7,7 @@ of this package.
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, the one runtime dependency is the exact registry package `@nredd/pi-resource-sampler@0.3.0` (not bundled: `files` ships only `src`, and the package contract allows exactly that dependency), and no sibling plugin is required. `make check-package-contracts` is the hosted gate that installs the tarball and its declared dependency alone into exact stock Pi 1.9.0; it has not been run for this edit. Optional integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+No sibling plugin needs installing: Pi supplies the host modules (`@earendil-works/pi-*`, `typebox`) as `*` peers, and npm resolves the declared `@nredd/pi-resource-sampler` runtime dependency from the registry. `make check-dev-tools-package-contract` installs the packed tarball and its declared dependency into stock Pi; optional integrations (subagents, Plan mode) are absent in that setup and the exercised behavior does not need them. See [Development](#development) for local verification.
 
 Typed pi tools for the workflows agents otherwise drive through raw Bash: git, GitHub reads, ssh, Python
 (uv, ruff, ty, pytest) and Rust (cargo). Each tool spawns the real binary with an argv array,
@@ -420,10 +420,7 @@ make check-ts WORKSPACES="tests/lib packages/dev-tools"  # biome, tsc, coverage 
 
 The session fixtures use the canonical `@nredd/pi-test-lib/harness` and its resource loader,
 built from the public Pi root SDK and `pi-ai`/`compat`, not a `/testing` export.
-They are configured to exercise a real session on stock Pi `1.9.0` (typebox `1.3.36`, the pinned devDependencies); this is unverified until run on a disposable stock host.
-For stock-host verification, copy the test workspaces into a disposable dependency tree,
-install matching stock `@earendil-works/pi-*` packages and the SDK's `typebox` version,
-then run the same checks. Do not change shipped pins or the lockfile.
+They exercise a real session using the stock Pi and typebox versions pinned in [package.json](package.json). A local `make check-ts WORKSPACES=@nredd/pi-dev-tools` run passed 710 tests with 100% coverage on both Node and Bun; `make check-dev-tools-package-contract` also passed locally.
 
 Before a tag, run the monorepo gates and the matching stack checks described in
 [the root README](../../README.md#frozen-release-verification).

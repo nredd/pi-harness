@@ -2,13 +2,13 @@ import { chmodSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } fr
 import { join } from "node:path";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { expect, it } from "vitest";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 
 it("shares an empty durable marker with a new tracker until the owner resets it", ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-denial-", onTestFinished);
 	const dir = join(root, "markers");
-	const source = new ExhaustionTracker(dir);
-	const reopened = new ExhaustionTracker(dir);
+	const source = new ProviderDenialLatch(dir);
+	const reopened = new ProviderDenialLatch(dir);
 	expect(reopened.isDenied("example")).toBe(false);
 	expect(source.deny("example")).toBe(true);
 	expect(reopened.deny("example")).toBe(false);
@@ -29,7 +29,7 @@ it("retains the denial when marker creation is not permitted", ({ onTestFinished
 	mkdirSync(dir);
 	chmodSync(dir, 0o500);
 	try {
-		const tracker = new ExhaustionTracker(dir);
+		const tracker = new ProviderDenialLatch(dir);
 		expect(tracker.deny("example")).toBe(true);
 		expect(tracker.isDenied("example")).toBe(true);
 	} finally {
@@ -41,7 +41,7 @@ it("retains the denial if a file occupies the marker directory", ({ onTestFinish
 	const root = makeTestTempDir("router-denial-", onTestFinished);
 	const dir = join(root, "markers");
 	writeFileSync(dir, "obstruction");
-	const tracker = new ExhaustionTracker(dir);
+	const tracker = new ProviderDenialLatch(dir);
 	tracker.deny("example");
 	rmSync(dir);
 	expect(tracker.isDenied("example")).toBe(true);
@@ -49,7 +49,7 @@ it("retains the denial if a file occupies the marker directory", ({ onTestFinish
 
 it("retains a local latch when a marker cannot be written", ({ onTestFinished }) => {
 	const root = makeTestTempDir("router-denial-", onTestFinished);
-	const tracker = new ExhaustionTracker(join(root, "x".repeat(1024)));
+	const tracker = new ProviderDenialLatch(join(root, "x".repeat(1024)));
 	expect(tracker.deny("example")).toBe(true);
 	expect(tracker.deny("example")).toBe(false);
 	expect(tracker.isDenied("example")).toBe(true);

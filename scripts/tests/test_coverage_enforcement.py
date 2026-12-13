@@ -444,9 +444,11 @@ def test_cli_downgrade_against_real_base_requires_entry(tmp_path: Path) -> None:
 
 ENFORCED_BUN_PACKAGES = {
     "computer-use-vitest",
+    "deferred-context-engine",
     "dev-tools",
     "import-audit",
     "inprocess",
+    "memory",
     "plan-mode",
     "preset",
     "probes",

@@ -200,6 +200,7 @@ it("isolates standalone agents from workflow runs and refreshes workflow sibling
 	agent("worker");
 	fixture.physical("solo", "model", [toolCall("list_agents", {}), answer("viewer done")]);
 	fixture.physical("peer", "model", [answer("other run done"), answer("same run sibling done")]);
+	const workflow = fixture.physical("workflow", "model");
 	let context: ExtensionContext | undefined;
 	const h = await fixture.start({
 		factories: [
@@ -250,7 +251,7 @@ it("isolates standalone agents from workflow runs and refreshes workflow sibling
 		return required(id);
 	};
 	let sibling: string | undefined;
-	fixture.physical("workflow", "model", [
+	workflow.setResponses([
 		toolCall("list_agents", {}),
 		async () => {
 			sibling = await worker(first, 1, "late sibling", "peer/model");
@@ -367,14 +368,15 @@ it("runs an explicit inherited Plan allow/deny decision for discovery, never an 
 	});
 	const inspect = await observeCommands(h);
 	for (const shouldDeny of [false, true]) {
+		const before = checked.length;
 		deny = shouldDeny;
 		h.setResponses([
 			toolCalls(spawn("policy", { subagent_type: "viewer", model: "policy/model", run_in_background: false })),
 			answer("done"),
 		]);
 		await h.session.prompt("discovery policy");
+		expect(checked.slice(before)).toContain("list_agents");
 	}
-	expect(checked.filter((name) => name === "list_agents")).toHaveLength(2);
 	const children = records(h);
 	expect(rosterResult(required(children[0])).agents).toHaveLength(2);
 	expect(text(required(required(children[1]).session).messages.find((m) => m.role === "toolResult"))).toContain(

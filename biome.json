@@ -69,6 +69,14 @@
       }
     },
     {
+      "includes": ["packages/deferred-context-engine/tests/**/*.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "off", "noImplicitAnyLet": "off" }
+        }
+      }
+    },
+    {
       "includes": ["packages/web-access/src/**/*.ts", "packages/web-access/tests/**/*.ts"],
       "linter": {
         "rules": {

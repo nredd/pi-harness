@@ -1,14 +1,14 @@
 /**
  * Extended receipts generated against immutable pre-calculus base 1e93038c, not the new compiler. The third receipt
- * (settle recovery) asserted the `SettleRecovery` class that cut R1 (#1720) removed; it stays archived at `3a0df3a9`
- * and its entry stays in the byte-identical snapshot as an obsolete entry. Do not update the snapshot.
+ * (settle recovery) asserted the `SettleRecovery` class that cut R1 (#1720) removed. The original snapshot is archived
+ * at `3a0df3a9`; the current snapshot differs because approved cuts removed obsolete entries. Do not regenerate it.
  */
 import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { ExtensionCommandContext, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { formatDecision, type RouteDecision, Router } from "../src/router.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -53,7 +53,7 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 			if (!profile) throw new Error("fixture profile missing");
 			const clock = new Clock();
 			const usage = new CachedUsage(clock);
-			const tracker = new ExhaustionTracker();
+			const tracker = new ProviderDenialLatch();
 			usage.set("a", 50);
 			usage.set("b", 40);
 			const a = usage.peek("a");

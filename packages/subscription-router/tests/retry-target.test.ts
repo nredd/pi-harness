@@ -1,7 +1,7 @@
 /** Requesterless retry target (#1720): plain modules and plain objects only, no Pi host, fork or stock runtime. */
 import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
-import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
+import { PROVIDER_DENIED, ProviderDenialLatch } from "../src/exhaustion.ts";
 import { PROVIDER_BLOCKED } from "../src/failure.ts";
 import { PARTIAL_REPLAY_REFUSED, Router } from "../src/router.ts";
 
@@ -29,7 +29,7 @@ function setup() {
 			},
 		},
 	);
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const onDecision = vi.fn();
 	return { router: new Router(untouched as never, tracker, () => T0, onDecision), tracker, onDecision };
 }
@@ -40,6 +40,18 @@ const failedOn = (provider: string, id: string, errorMessage = "insufficient_quo
 const PARTIAL = [{ type: "text", text: "already visible" }];
 const retain = (router: Router, failed: unknown, extra: object = {}) =>
 	router.retain(profile, failed as never, { thinkingLevel: "low", ...extra } as never);
+
+describe("Router.route retry", () => {
+	it("retains the failed model and refuses an unidentified retry without selecting", async () => {
+		const { router, onDecision } = setup();
+		const request = { reason: "retry", thinkingLevel: "low", failed: failedOn("anthropic", "sonnet") } as never;
+		expect((await router.route(profile, request, {} as never)).model.id).toBe("sonnet");
+		await expect(
+			router.route(profile, { reason: "retry", thinkingLevel: "low" } as never, {} as never),
+		).rejects.toThrow("no identified failed model");
+		expect(onDecision).not.toHaveBeenCalled();
+	});
+});
 
 describe("Router.retain", () => {
 	it("keeps the failed model of the profile, with its own thinking level, and touches no usage or decision hook", () => {

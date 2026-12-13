@@ -1122,6 +1122,82 @@ TODO_CONTRACT = PackageContract(
 )
 
 
+DEFERRED_CONTEXT_CONTRACT = PackageContract(
+    name="@nredd/pi-deferred-context-engine",
+    directory="deferred-context-engine",
+    packed_files=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/catalog.ts",
+        "src/commands.ts",
+        "src/compact.ts",
+        "src/config-parse.ts",
+        "src/config-paths.ts",
+        "src/config-store.ts",
+        "src/config.default.json",
+        "src/config.example.json",
+        "src/config.ts",
+        "src/context.ts",
+        "src/decode.ts",
+        "src/engine.ts",
+        "src/fs-flags.ts",
+        "src/index.ts",
+        "src/params.ts",
+        "src/render.ts",
+        "src/routing.ts",
+        "src/tools.ts",
+        "src/transitions.ts",
+        "src/types.ts",
+    ),
+    required=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/config.default.json",
+        "src/index.ts",
+    ),
+    allowed=(
+        re.compile(r"^(CHANGELOG\.md|LICENSE|README\.md|package\.json)$"),
+        re.compile(r"^src/.+\.(ts|json)$"),
+    ),
+    exposes_tools=frozenset({"search_tools", "promote_tools", "demote_tools", "list_capabilities"}),
+    own_license=True,
+)
+
+
+MEMORY_CONTRACT = PackageContract(
+    name="@nredd/pi-memory",
+    directory="memory",
+    packed_files=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/index.ts",
+    ),
+    required=("CHANGELOG.md", "LICENSE", "README.md", "package.json", "src/index.ts"),
+    allowed=(
+        re.compile(r"^(CHANGELOG\.md|LICENSE|README\.md|package\.json)$"),
+        re.compile(r"^src/.+\.ts$"),
+    ),
+    exposes_tools=frozenset(
+        {
+            "memory_forget",
+            "memory_read",
+            "memory_restore",
+            "memory_search",
+            "memory_status",
+            "memory_write",
+            "scratchpad",
+        }
+    ),
+    own_license=True,
+)
+
+
 WEB_ACCESS_CONTRACT = PackageContract(
     name="@nredd/pi-web-access",
     directory="web-access",
@@ -1263,6 +1339,8 @@ ALL_CONTRACTS = (
     PLAN_MODE_CONTRACT,
     TODO_CONTRACT,
     WEB_ACCESS_CONTRACT,
+    DEFERRED_CONTEXT_CONTRACT,
+    MEMORY_CONTRACT,
 )
 
 
@@ -1771,6 +1849,25 @@ class TodoEvidence(TypedDict):
     subject: str
 
 
+class DeferredContextEvidence(TypedDict):
+    """Return shape of `scenario_deferred_context`."""
+
+    tools: list[str]
+    pinned: str
+    promoted: list[str]
+    blocked: str
+    blocked_refusal: str
+    invalid_params_error: str
+
+
+class MemoryEvidence(TypedDict):
+    """Return shape of `scenario_memory`."""
+
+    tools: list[str]
+    marker: str
+    failure_path: str
+
+
 class WebAccessEvidence(TypedDict):
     """Return shape of `scenario_web_access`.
 
@@ -1793,6 +1890,8 @@ ScenarioEvidence = (
     | PlanModeEvidence
     | TodoEvidence
     | WebAccessEvidence
+    | MemoryEvidence
+    | DeferredContextEvidence
     | ComputerUseEvidence
 )
 
@@ -1891,6 +1990,33 @@ class TodoEvidenceModel(BaseModel):
     subject: NonEmptyText = Field(description="Subject persisted by the exercised todo call")
 
 
+class DeferredContextEvidenceModel(BaseModel):
+    model_config = STRICT_MODEL
+    tools: list[NonEmptyText] = Field(
+        min_length=1, description="Deferred-context tools declared to the model"
+    )
+    pinned: NonEmptyText = Field(description="Tool pinned always-active and declared on the first request")
+    promoted: list[NonEmptyText] = Field(
+        min_length=1, description="Tools `search_tools` discovered and activated"
+    )
+    blocked: NonEmptyText = Field(description="Tool on the deny list, never declared or promoted")
+    blocked_refusal: NonEmptyText = Field(
+        description="Result text of the refused promotion of the blocked tool"
+    )
+    invalid_params_error: NonEmptyText = Field(description="Error text of the call with invalid parameters")
+
+
+class MemoryEvidenceModel(BaseModel):
+    model_config = STRICT_MODEL
+    tools: list[NonEmptyText] = Field(
+        min_length=7, description="Memory tools offered by the packed extension"
+    )
+    marker: NonEmptyText = Field(
+        description="Text written with `memory_write` and read back with `memory_read`"
+    )
+    failure_path: NonEmptyText = Field(description="Error text of the rejected `memory_forget` call")
+
+
 class WebAccessEvidenceModel(BaseModel):
     model_config = STRICT_MODEL
     tools: list[NonEmptyText] = Field(min_length=1, description="Web tools offered by the packed extension")
@@ -1907,6 +2033,8 @@ EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-plan-mode": PlanModeEvidenceModel,
     "@nredd/pi-todo": TodoEvidenceModel,
     "@nredd/pi-web-access": WebAccessEvidenceModel,
+    "@nredd/pi-deferred-context-engine": DeferredContextEvidenceModel,
+    "@nredd/pi-memory": MemoryEvidenceModel,
 }
 
 
@@ -1948,6 +2076,8 @@ class PackageReport(BaseModel):
         | PlanModeEvidenceModel
         | TodoEvidenceModel
         | WebAccessEvidenceModel
+        | DeferredContextEvidenceModel
+        | MemoryEvidenceModel
         | ComputerUseEvidenceModel
     ) = Field(description="Scenario evidence for this package")
 
@@ -5724,6 +5854,162 @@ def scenario_todo(ctx: Context) -> TodoEvidence:
         f"todo result details.tasks[0] did not persist '{subject}': {record.get('result')}",
     )
     return {"tools": ["todo"], "subject": subject}
+
+
+DEFERRED_PINNED = "read"
+DEFERRED_PROMOTED = "write"
+DEFERRED_BLOCKED = "bash"
+
+
+def tool_details(record: dict[str, Any]) -> dict[str, Any]:
+    """Read a tool result's `details` object.
+
+    Parameters:
+        record (dict[str, Any]): A `tool_execution_end` event.
+
+    Returns:
+        dict[str, Any]: `result.details`, or an empty dict when absent or mistyped.
+    """
+    result = record.get("result")
+    details = result.get("details") if isinstance(result, dict) else None
+    return details if isinstance(details, dict) else {}
+
+
+def scenario_deferred_context(ctx: Context) -> DeferredContextEvidence:
+    """Exercise deferral, pinning, discovery, the deny list and a failure path through stock Pi.
+
+    The user config pins `read` and `promote_tools` always-active and blocks `bash`. One run then has the
+    model discover `write` with `search_tools`, try to promote the blocked `bash`, and call `promote_tools`
+    with invalid parameters.
+
+    Parameters:
+        ctx (Context): Scenario context.
+
+    Returns:
+        DeferredContextEvidence: Declared tools, the promoted tool, the refusal and the error text.
+
+    Raises:
+        ContractError: If a tool is declared that policy defers or blocks, discovery does not promote the
+            deferred tool, the blocked tool is promotable, or the invalid call is not an error.
+    """
+    project = ctx.work / "project"
+    project.mkdir(exist_ok=True)
+    (ctx.sandbox.agent_dir / "deferred-tools.json").write_text(
+        json.dumps({"alwaysActive": [DEFERRED_PINNED, "promote_tools"], "blockedTools": [DEFERRED_BLOCKED]})
+    )
+    script = [
+        ToolStep("search_tools", {"query": "write file contents", "kind": "tool", "limit": 1}),
+        ToolStep("promote_tools", {"names": [DEFERRED_BLOCKED]}),
+        ToolStep("promote_tools", {"names": []}),
+        TextStep("done"),
+    ]
+    with ctx.provider_session(script) as provider:
+        result = run_pi(
+            ctx.pi_bin,
+            ctx.sandbox,
+            ctx.installed,
+            project,
+            ["--model", f"{PROVIDER}/{PHYSICAL_MODEL}", "--mode", "json", "go"],
+        )
+    require_clean_run(result, "deferred-context run")
+    require_tools(result, ctx.artifact.contract, ctx.siblings, provider.requests)
+    first = set(provider.requests[0].tools)
+    require(
+        {DEFERRED_PINNED, "search_tools", "promote_tools"} <= first,
+        f"pinned tools missing from the first request: {sorted(first)}",
+    )
+    require(
+        not {DEFERRED_PROMOTED, DEFERRED_BLOCKED} & first,
+        f"deferred or blocked tools declared up front: {sorted(first)}",
+    )
+    search = result.single_tool_result("search_tools")
+    require(not tool_is_error(search), f"search_tools failed: {tool_text(search)}")
+    promoted = tool_details(search).get("added")
+    require(promoted == [DEFERRED_PROMOTED], f"search_tools promoted {promoted!r}: {tool_text(search)}")
+    require(
+        len(provider.requests) > 1 and DEFERRED_PROMOTED in provider.requests[1].tools,
+        "the promoted tool was not declared on the next request",
+    )
+    require(
+        all(DEFERRED_BLOCKED not in request.tools for request in provider.requests),
+        "the blocked tool was declared to the model",
+    )
+    promotes = result.tool_results("promote_tools")
+    require(len(promotes) == 2, f"Expected two `promote_tools` results, got {len(promotes)}")
+    refused, invalid = promotes
+    details = tool_details(refused)
+    require(
+        details.get("blocked") == [DEFERRED_BLOCKED] and details.get("added") == [],
+        f"the blocked tool was not refused: {tool_text(refused)}",
+    )
+    require(tool_is_error(invalid), f"invalid parameters must be an error result: {tool_text(invalid)}")
+    return {
+        "tools": sorted(first & ctx.artifact.contract.exposes_tools),
+        "pinned": DEFERRED_PINNED,
+        "promoted": [DEFERRED_PROMOTED],
+        "blocked": DEFERRED_BLOCKED,
+        "blocked_refusal": tool_text(refused)[:200],
+        "invalid_params_error": tool_text(invalid)[:200],
+    }
+
+
+def scenario_memory(ctx: Context) -> MemoryEvidence:
+    """Write, read back and reject a memory call through stock Pi, against the sandbox home.
+
+    One run calls `memory_write` (long term), `memory_read` and `memory_forget` with a blank match. The
+    write must land in the sandbox's own `MEMORY.md` and come back through `memory_read`; the blank
+    `memory_forget` must be an error result; the marker is still on disk after it, since the file is read
+    only once the whole run is over.
+
+    Parameters:
+        ctx (Context): Scenario context.
+
+    Returns:
+        MemoryEvidence: Registered tools, the marker round-tripped through the file, and the error text.
+
+    Raises:
+        ContractError: If a tool is absent, the write is not persisted and read back, or the blank
+            `memory_forget` is not an error.
+    """
+    marker = "stock contract memory marker"
+    project = ctx.work / "project"
+    project.mkdir(exist_ok=True)
+    memory_file = ctx.sandbox.root / "home" / ".pi" / "agent" / "memory" / "MEMORY.md"
+    script = [
+        ToolStep("memory_write", {"target": "long_term", "content": marker, "mode": "append"}),
+        ToolStep("memory_read", {"target": "long_term"}),
+        ToolStep("memory_forget", {"match": "   "}),
+        TextStep("done"),
+    ]
+    with ctx.provider_session(script) as provider:
+        result = run_pi(
+            ctx.pi_bin,
+            ctx.sandbox,
+            ctx.installed,
+            project,
+            ["--model", f"{PROVIDER}/{PHYSICAL_MODEL}", "--mode", "json", "go"],
+        )
+    require_clean_run(result, "memory write, read and rejected forget")
+    require_tools(result, ctx.artifact.contract, ctx.siblings, provider.requests, all_tools=True)
+    written = result.single_tool_result("memory_write")
+    require(not tool_is_error(written), f"memory_write failed: {tool_text(written)}")
+    require(
+        memory_file.is_file() and marker in memory_file.read_text(),
+        f"memory_write did not persist '{marker}' in the sandbox home: {written.get('result')}",
+    )
+    read = result.single_tool_result("memory_read")
+    require(not tool_is_error(read), f"memory_read failed: {tool_text(read)}")
+    require(marker in tool_text(read), f"memory_read omitted '{marker}': {read.get('result')}")
+    failed = result.single_tool_result("memory_forget")
+    require(
+        tool_is_error(failed),
+        f"memory_forget with a blank match must be an error result: {failed.get('result')}",
+    )
+    return {
+        "tools": sorted(ctx.artifact.contract.exposes_tools),
+        "marker": marker,
+        "failure_path": tool_text(failed)[:200],
+    }
 
 
 WEB_ACCESS_PAGE = (

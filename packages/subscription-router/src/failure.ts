@@ -14,9 +14,6 @@ const SERVICE_DENIAL =
 	/^(?:forbidden:\s*)?(?:(?:(?:the )?service(?: access)?|access to (?:the )?service) (?:is |has been )?(?:disabled|denied) for (?:this |the |your |the supplied )?(?:api (?:key|credentials?)|credentials?)|(?:this |the |your )(?:api (?:key|credentials?)|credentials?) (?:is |has been )?(?:disabled|denied access to (?:the )?service))(?:[.!](?=\s|$)|$)/i;
 const TEMPORARY_DENIAL =
 	/\b(?:temporar(?:y|ily)|transient|try again|retry|resum(?:es?|ing)|restor(?:ed|es?)|re-enabled|restriction lifts|wait|cool-?down|until|later|shortly|soon|expires?|(?:seconds?|minutes?|hours?|days?))\b/i;
-const JSON_TOKEN =
-	/\s*(?:"(?:[^"\\\r\n]|\\.)*"|[{}[\],:]|true|false|null|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w.+-]))/y;
-const CUT_MESSAGE = /^\s*,?\s*"message"\s*:\s*"(?:[^"\\\r\n]|\\.)*$/;
 function record(value: unknown): Record<string, unknown> {
 	return value !== null && typeof value === "object" ? (value as Record<string, unknown>) : {};
 }
@@ -37,37 +34,11 @@ function parseJson(text: string): Record<string, unknown> | undefined {
 	}
 }
 
-// Complete the longest token prefix we can close. JSON.parse checks the recovered
-// structure; RPC fields still have to pass the same path and type checks as full JSON.
-function recoverBody(text: string): Record<string, unknown> {
-	const closers: string[] = [];
-	let end = 0;
-	let suffix = "";
-	let pending = "";
-	JSON_TOKEN.lastIndex = 0;
-	for (let match = JSON_TOKEN.exec(text); match; match = JSON_TOKEN.exec(text)) {
-		const token = match[0].trimStart();
-		if (token === "{" || token === "[") closers.unshift(token === "{" ? "}" : "]");
-		if ((token === "}" || token === "]") && closers.shift() !== token) break;
-		if (token !== "," && token !== ":" && !(token.startsWith('"') && closers[0] === "}" && pending !== ":")) {
-			end = JSON_TOKEN.lastIndex;
-			suffix = closers.join("");
-		}
-		if (!closers.length) break;
-		pending = token;
-	}
-	// Only top-level/error message prose may be partial. Quote completion here
-	// cannot manufacture a quotaId, retryDelay or type from a cut string.
-	// By construction both candidates below are valid JSON: a token prefix plus its closers, or a cut message completed in place.
-	const json = CUT_MESSAGE.test(text.slice(end)) ? `${text}"${suffix}` : `${text.slice(0, end)}${suffix}`;
-	return parseJson(json) as Record<string, unknown>;
-}
-
 function parseBody(text: string): Record<string, unknown> {
 	const start = text.indexOf("{");
 	if (start < 0) return {};
 	const body = text.slice(start);
-	return parseJson(body) ?? recoverBody(body);
+	return parseJson(body) ?? {};
 }
 
 function rpcSignals(body: Record<string, unknown>) {

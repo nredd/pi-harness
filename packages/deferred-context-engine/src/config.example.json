@@ -1,0 +1,25 @@
+{
+	"enabled": true,
+	"deferByDefault": true,
+	"deferSkills": true,
+	"deduplicateContext": true,
+	"promotionLifetime": "run",
+	"maxSearchResults": 3,
+	"maxSkillBytes": 65536,
+	"replaceAlwaysActive": true,
+	"replaceNeverDefer": true,
+	"replaceBlockedTools": true,
+	"alwaysActive": ["search_tools", "my_tool"],
+	"neverDefer": ["search_tools", "my_tool"],
+	"deferredNames": [],
+	"deferredPrefixes": ["mcp_", "experimental_"],
+	"blockedTools": [],
+	"blockedPrefixes": [],
+	"activeSkills": [],
+	"toolPriority": ["search_tools", "my_tool"],
+	"compactSchemas": {
+		"enabled": true,
+		"maxParamDescriptionChars": 160,
+		"keepFull": []
+	}
+}

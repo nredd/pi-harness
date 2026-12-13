@@ -57,7 +57,7 @@ exporter deployment are separate from this release preparation.
 
 `0.12.0` added current-rate estimates. They now use a package-local estimator (no host
 `estimateTokenCost` export needed, so stock `@earendil-works/pi-ai` works); models without a
-verified pricing `assessment` retain recorded costs and show unknown estimates.
+verified pricing `assessment` retain recorded costs and show unknown estimates. Malformed host pricing metadata is refused with the offending field named, never treated as a verified price.
 
 Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
 
@@ -306,7 +306,7 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   A quota read error the router reports is a row, `quota read error`. The view file itself fails
   open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
   router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
-  locally and never included in portable stats snapshots.
+  locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
 - The chart is an asciichart-style line plot (`╭╮╰╯`), one line per provider under All (one per
   harness when several have data and none is picked), else the top three models. Where lines overlap they merge into junctions (`┴┬├┤┼`) so every line stays
