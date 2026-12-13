@@ -135,6 +135,14 @@ export interface SubscriptionRouterOptions {
 	tracker?: ExhaustionTracker;
 	now?: () => number;
 	codexResets?: Pick<CodexResets, "inspect" | "redeem">;
+	/**
+	 * Host contract (#1720). `legacy` (default) is the historical fork behavior pinned by the golden
+	 * receipts: a requesterless route logs through the registrant and settle recovery runs. `requester-owned`
+	 * is for hosts where requester ownership and cancellation safety are not proven: only a route that
+	 * carries its requester writes session entries, and `agent_before_settle` never recovers, so the
+	 * original error stands and only a fresh user request retries.
+	 */
+	ownership?: "legacy" | "requester-owned";
 }
 
 interface Shared {
@@ -338,7 +346,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		 */
 		const log = (
 			stateOf: () => SessionDecisions,
-			append: (type: string, data: RouteDecision) => void,
+			append: ((type: string, data: RouteDecision) => void) | undefined,
 			decision: RouteDecision,
 		): void => {
 			// Logging must never fail a route, including a stale requester whose state lookup throws.
@@ -348,14 +356,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (state.recent.length > RECENT_DECISIONS) state.recent.shift();
 				if (state.persisted.get(decision.profile) === decision.chosen) return;
 				state.persisted.set(decision.profile, decision.chosen);
-				append(DECISION_ENTRY, decision);
+				append?.(DECISION_ENTRY, decision);
 			} catch {}
 		};
 		/** Older cores and raw runtime calls: the registrant logs, as before. */
+		const requesterOwned = options?.ownership === "requester-owned";
 		const record = (decision: RouteDecision): void =>
 			log(
 				() => registrantState,
-				(type, data) => pi.appendEntry(type, data),
+				// Requester-owned hosts: a requesterless route has no provable owner, so keep it in memory only.
+				requesterOwned ? undefined : (type, data) => pi.appendEntry(type, data),
 				decision,
 			);
 		/** Cores with request-owned routing log to the requester, never to a possibly disposed registrant. */
@@ -458,6 +468,8 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		});
 
 		pi.on("agent_before_settle", async (event, ctx) => {
+			// Fail closed: no confirmation, drafts, notice or continuation without proven cancellation safety.
+			if (requesterOwned) return undefined;
 			const profile = selectedProfile(ctx);
 			if (!profile) return undefined;
 			const signal = ctx.signal;
