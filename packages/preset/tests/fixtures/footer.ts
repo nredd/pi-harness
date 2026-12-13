@@ -17,6 +17,7 @@ import { createExpandedFooter } from "../../src/index.ts";
 import { UsageBus } from "./usage.ts";
 
 export { snapshot, UsageBus } from "./usage.ts";
+/** Interactive host used by footer scenario fixtures. */
 export type { InteractiveHarness };
 
 export interface Turn {
@@ -134,7 +135,7 @@ export class FooterFixture {
 	}
 
 	/** Advance extension time and fence the terminal writes WITHOUT forcing a frame: only the footer's own timers may repaint. */
-	async tick(ms: number): Promise<void> {
+	async advanceWithoutFrame(ms: number): Promise<void> {
 		this.clock.advance(ms);
 		await this.requireHost().drain();
 	}
