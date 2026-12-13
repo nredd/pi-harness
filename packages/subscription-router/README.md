@@ -19,15 +19,15 @@ formatting, linting and assists there. Snapshot provenance and oracle rules are 
 
 Headless session scenarios use `@nredd/pi-test-lib/harness`. The graph tests follow the router
 suite through its shared helpers and reject the real fork-only `tests/inprocess/footer-router.test.ts`
-graph. The fixed 494-case Node/Bun scope for the pinned fork and stock Pi `1.5.2` is the router
-suite minus these four `tests/scenarios/` files, which still run in the full fork suite:
+graph. The Node/Bun scope for the pinned fork and stock Pi `1.5.2` was the router suite minus these four
+`tests/scenarios/` files, which still run in the full fork suite. Its 494-case count predates cut R1 (see
+"Cancellation ownership") and has not been recounted:
 
-- `core-settle-cancellation.test.ts` needs an active-run `ctx.signal` in `agent_before_settle`
-  that aborts while the handler is awaiting confirmation.
-- `ownership.test.ts` needs settlement cancellation and requester-owned selection state so a pin,
-  profile switch (including away-and-back), shutdown or abort invalidates in-flight recovery.
-- `recovery.test.ts` needs settlement cancellation to prevent recovery edits and a second
-  physical dispatch when a terminal failure is being confirmed.
+- `core-settle-cancellation.test.ts` is a core-only contract check with no router: an active-run `ctx.signal`
+  in `agent_before_settle` that aborts while a handler awaits. The router no longer registers that handler.
+- `ownership.test.ts` needs requester-owned selection state so a pin, profile switch (including
+  away-and-back), shutdown or abort invalidates an in-flight retry confirmation.
+- `recovery.test.ts` runs the retry-recovery cases and pins that a terminal error stays inert.
 - `shared-runtime.test.ts` needs retry routing to carry the requesting session and its durable
   model changes, even if only a sibling session loaded the router extension.
 
@@ -43,11 +43,24 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 
 ### Cancellation ownership
 
-Recovery relies on core's active-run `ctx.signal` (core `v1.3.0-nredd.12` or later; `.11` and
-older hosts lack it and can commit a stale recovery after an abort). The real-child proofs live in
-the in-process stack suite, `tests/inprocess/router-{failover,ownership}.test.ts`.
-Core's ordinary retry omission happens *before* retry routing; invalidating that retry prevents
-new recovery edits, not rollback of an earlier committed edit.
+**Approved cut R1 (production feature, owner-approved, #1720): no settle-time recovery.** The owner approved this in the #1720 working
+session (no issue comment records it, so it is named here). The router registers no `agent_before_settle` handler: a terminal quota error
+(`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) is never confirmed, omitted with a `context_edit`, continued,
+marked or announced at the settle boundary, so the original error stands and only a fresh user request retries. Settle-time partial-output
+marking and the per-turn recovery caps went with it. The removal does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
+
+Unchanged by R1: the retry route (upstream auto-retries, `reason: "retry"`) still confirms, marks and fails over exactly as before, with its
+selection guard; a route without a requester still writes through the registrant as before; the usage cache, in-flight read coalescing and the
+provider denial latch are process-wide and keyed by provider, never by credential. **Credential isolation is NOT resolved by this change** and
+stays an open owner decision; nothing here claims it.
+
+Test-coverage consequences of R1: `src/recovery.ts` and `tests/recovery.test.ts` are deleted and the third receipt of
+`tests/policy-compatibility-edges.test.ts` (the `SettleRecovery` receipts) is archived; both are at immutable commit
+`3a0df3a9e71f987bf27d410bd514933a44078e9f`. The other two receipts of that file stay live and its snapshot is byte-identical (sha256 below),
+leaving the third entry as an obsolete record. The terminal-error scenarios now assert inertness (original error retained, no read, mark, edit,
+notice or second dispatch, and a fresh request dispatches again) instead of failover; the old terminal-recovers-to-B, S9/K3 switch, C9
+evidence-wait cancellation, C10 terminal-partial mark and terminal ownership variants are gone. The scenario files run on the fork host; nothing
+here has run on stock, and the existing settle-cancellation case has not been run first.
 
 ### Legacy routing receipts
 
@@ -422,25 +435,20 @@ even when both precede the first confirmation. Late or weaker evidence never sho
 inferred mark: an older 95 s hint confirmed after a newer daily 429 counts, but the daily deadline
 stays. The deadline check and the write share one clock sample. Cancellation during the evidence
 wait writes nothing, and an inferred mark is committed only while the requester's selection is
-still current, checked right before the write on every path (retry, settle recovery and the
-partial-output mark). A read-confirmed mark is shared provider state and is written regardless. Inferred marks carry `evidence: "inferred"` plus `expiry` (`hinted`, `window-reset` or
+still current, checked right before the write on the retry path (the settle path was removed by cut R1). A read-confirmed mark is shared provider state and is written regardless. Inferred marks carry `evidence: "inferred"` plus `expiry` (`hinted`, `window-reset` or
 `backoff`) and `cause` (`quota` or `billing`); their window names start with `inferred:`, so the
 display surfaces (`/router status`, `subscription_usage` and `ChainExhaustedError`) say so.
 Admission only honors the mark: it reports eligibility, the mark's reset and wait advice, not its
 provenance. Read-confirmed marks carry none of these fields. A fresh read never clears an inferred mark. `/router reset` clears marks
 and failure counts. Inferred marks live in memory only for now (#1402).
 
-Mid-run recovery: upstream doesn't retry terminal quota errors (`insufficient_quota`, billing,
-`subscription_sharing_usage_limit_exceeded`), so they end the run. At `agent_before_settle` the
-router confirms the block, omits the failed assistant message with a `context_edit` (pi won't
-continue a context ending in an assistant message), and continues once on the next chain model.
-Each chain model gets at most one recovery per user prompt. Router quota failover refuses failed
-messages containing nonempty text/thinking or any tool call: emitted output cannot be retracted
-safely, so retry explicitly instead of switching models. Core's same-model transient retries and
-recoverable length/overflow retries are unchanged, including partial attempts core already omitted.
-A partial quota error, retryable or terminal, is confirmed and marked before refusing failover, so
-the next prompt skips the exhausted scope; the partial message is never omitted or continued. Prior successful tool turns remain in context and
-are not re-executed by router recovery.
+Terminal quota errors (`insufficient_quota`, billing, `subscription_sharing_usage_limit_exceeded`) are not retried upstream and end the
+run. Since cut R1 (#1720) the router does nothing at `agent_before_settle`: the original error stays in the transcript and the next user request
+routes afresh. On the retry route (upstream auto-retries such as a 429) a confirmed block still reselects, and a failed message containing
+nonempty text/thinking or any tool call is not replayed on another model: emitted output cannot be retracted safely, so retry explicitly.
+A partial quota error on the retry route is confirmed and marked before refusing failover, so the next prompt skips the exhausted scope.
+Core's same-model transient retries and recoverable length/overflow retries are unchanged, including partial attempts core already omitted.
+Prior successful tool turns remain in context and are not re-executed by router recovery.
 
 Continuous failover requires a routed binding, e.g. a subagent tier `deep: ["router/deep"]`.
 A static list of physical tier members selects once at admission; neither that list nor a manual
@@ -456,21 +464,16 @@ model and transport errors never mark; a billing failure infers a provider-wide 
 the `failure` adapter, after any authoritative read. There is no predictive switch, new recovery engine,
 cross-tier or paid API fallback.
 
-Recovery captures the requesting session's selection generation, durable model-change identity
+Retry recovery captures the requesting session's selection generation, durable model-change identity
 and cancellation signal before awaiting confirmation. The durable identity also guards requesters
 using a shared route without loading their own router extension. Manual pins, another profile, away-and-back selection, session replacement
-or cancellation invalidate its permission to omit context, continue, record a routing decision,
-announce a switch or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
+or cancellation invalidate its permission to record a routing decision
+or commit an inferred mark. A stale retry route ends explicitly with a selection-changed error rather than
 dispatching under the new selection. Physical response metadata updates do not invalidate selection. Valid shared
-quota observations remain shared; a cancelled collector still cannot confirm a block. Recovery
-budgets and edits remain session-owned, including when siblings share one runtime. An exhausted
+quota observations remain shared; a cancelled collector still cannot confirm a block. Retry
+recovery budgets remain session-owned, including when siblings share one runtime. An exhausted
 running child settles with error rather than becoming scheduled work; pre-dispatch wait/fail,
 parking, reset expiry and manual-resume semantics are unchanged.
-
-Terminal recovery announces the confirmed source and forecast
-destination once. It never hides partial text, thinking or tool calls. Confirmation must still
-precede the context edit and continuation; manual changes or aborts while it waits suppress both
-the edit and notice. Hosts older than core `v1.3.0-nredd.12` lack the cancellation signal this depends on.
 
 Built-in usage collectors: Anthropic OAuth (`/api/oauth/usage`), ChatGPT Codex (`wham/usage`) and
 Antigravity (`antigravity`, described [here](#antigravity-collector)). API-key
@@ -839,8 +842,8 @@ scoring grace expires. Adding model references never creates provider capacity.
 Legacy `ordered` and `balanced` compile to legacy affinity and reset-headroom primitives. They retain
 historical numeric operations, 20% margin, direct/continuation affinity, serialized decisions and timing
 of safety checks. `ordered` is NOT strict priority. All policies retain unconfirmed transport retries on
-the failed member, confirmed-quota-only failover, partial-output replay refusal and per-turn terminal
-recovery caps. `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
+the failed member, confirmed-quota-only failover and partial-output replay refusal (the per-turn terminal
+recovery caps went with cut R1). `wait|fail`, first blocker/minimum wake hints and tier isolation are unchanged. A wake is
 only a recheck hint; dispatch may park again. No policy borrows a different router profile.
 
 `/router explain <profile> [--json]` is a cached-only fresh-dispatch forecast with no incumbent, refresh,

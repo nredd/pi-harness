@@ -1,4 +1,4 @@
-/** Physical destination limits stay core-owned when terminal recovery changes provider. */
+/** Physical destination limits stay core-owned when retry recovery changes provider. */
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
 import { CachedUsage, Clock, type RouterScenario, startRouter } from "../fixtures/router.ts";
@@ -37,7 +37,7 @@ it("retains complete input and fails explicitly when destination overflow cannot
 	a.setResponses([
 		fauxAssistantMessage("", {
 			stopReason: "error",
-			errorMessage: "insufficient_quota",
+			errorMessage: "429 Too Many Requests: rate_limit_error",
 			timestamp: clock.now(),
 		}),
 	]);

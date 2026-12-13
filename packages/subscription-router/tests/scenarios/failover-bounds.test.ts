@@ -61,7 +61,7 @@ for (const errorMessage of ["insufficient_quota", "429 Too Many Requests: rate_l
 	});
 }
 
-it("an already-running exhausted profile settles with error, not a parked or scheduled replacement", async () => {
+it("a terminal quota error settles with the original error: no confirmation, edit, notice or second dispatch", async () => {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 0);
@@ -71,40 +71,43 @@ it("an already-running exhausted profile settles with error, not a parked or sch
 	for (const provider of scenario.providers.slice(0, 2))
 		provider.setResponses([
 			fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota", timestamp: clock.now() }),
+			fauxAssistantMessage("fresh request"),
 		]);
 	const session = scenario.harness.session;
 	const messages = await prompt(scenario);
 	expect(scenario.harness.session).toBe(session);
-	expect(messages.at(-1)).toMatchObject({ stopReason: "error" });
-	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 1, 0]);
-	expect(scenario.notifications.at(-1)).toContain("exhausted");
+	expect(messages.at(-1)).toMatchObject({
+		provider: "spike-a",
+		stopReason: "error",
+		errorMessage: "insufficient_quota",
+	});
+	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
+	expect(usage.reads).toEqual([]);
+	expect(scenario.notifications).toEqual([]);
+	expect(scenario.tracker.active()).toEqual([]);
 	expect(session.isStreaming).toBe(false);
-	expect(session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toHaveLength(1);
+	expect(session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
+	// Only a fresh user request dispatches again, and it routes from the unchanged quota evidence.
+	await prompt(scenario);
+	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([2, 0, 0]);
 });
 
-it("changing quota evidence and physical destinations never resets terminal recovery budgets", async () => {
+it("repeated terminal errors never read quota, mark a scope or move destinations on their own", async () => {
 	const clock = new Clock();
 	const usage = new CachedUsage(clock);
 	usage.set("spike-a", 0);
 	usage.set("spike-b", 0);
 	scenario = await startRouter(usage);
-	const tracker = scenario.tracker;
-	usage.onRefresh = (provider) => {
-		tracker.clear();
-		usage.set("spike-a", 0);
-		usage.set("spike-b", 0);
-		usage.set(provider, 100);
-	};
+	usage.onRefresh = (provider) => usage.set(provider, 100);
 	for (const provider of scenario.providers.slice(0, 2))
 		provider.setResponses(
 			Array.from({ length: 8 }, () =>
 				fauxAssistantMessage("", { stopReason: "error", errorMessage: "insufficient_quota", timestamp: clock.now() }),
 			),
 		);
-	const messages = await prompt(scenario);
-	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([2, 1, 0]);
-	expect(messages.at(-1)).toMatchObject({ provider: "spike-a", stopReason: "error" });
-	expect(usage.reads).toHaveLength(2);
-	expect(scenario.notifications).toHaveLength(2);
+	for (let request = 0; request < 3; request++) await prompt(scenario);
+	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([3, 0, 0]);
+	expect(usage.reads).toEqual([]);
+	expect(scenario.notifications).toEqual([]);
 	expect(scenario.harness.eventsOfType("auto_retry_start")).toEqual([]);
 });
