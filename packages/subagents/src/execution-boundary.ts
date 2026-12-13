@@ -188,6 +188,34 @@ export function isOwnedBuiltinWinner(
 	);
 }
 
+/** The live session surface the ownership predicate reads. */
+type OwnershipSession = {
+	getAllTools(): ReadonlyArray<{ name: string; sourceInfo?: { source?: string } }>;
+	getToolDefinition(name: string): unknown;
+};
+
+/**
+ * The runner's ownership predicate: whether `name` currently resolves, in the live session
+ * and loader, to the exact guarded definition of the runner-owned built-in. Resolved per call.
+ */
+export function ownedBuiltinProbe(
+	session: OwnershipSession,
+	extensions: () => ReadonlyArray<{ tools: Map<string, { definition: unknown }> }>,
+): (name: string) => boolean {
+	return (name) =>
+		isOwnedBuiltinWinner(
+			extensions(),
+			name,
+			session.getToolDefinition(name),
+			session.getAllTools().find((tool) => tool.name === name)?.sourceInfo?.source,
+		);
+}
+
+/** Narrow `owned` to the executing identity, so a shadow cannot borrow the winner's provenance. */
+export function ownedByIdentity(identity: ToolIdentity, owned: (name: string) => boolean): (name: string) => boolean {
+	return (name) => identity.source === "builtin" && identity.sourcePath === `builtin:${name}` && owned(name);
+}
+
 /**
  * The `extensionsOverride` step: `first` extensions (the early veto) go first, owned
  * built-ins last, and every tool of every extension is guarded. Safe to re-run on a
