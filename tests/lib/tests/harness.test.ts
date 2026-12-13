@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
-import { getApiProvider, getApiProviders } from "@earendil-works/pi-ai/compat";
+import { getApiProvider, getApiProviders, resetApiProviders } from "@earendil-works/pi-ai/compat";
 import { createReadTool, type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, expect, test, vi } from "vitest";
@@ -160,6 +160,16 @@ test("a caller-owned faux provider survives cleanup and is shared across harness
 	}
 });
 
+test("reload never restores a borrowed transport or replaces its unregister callback", async () => {
+	const faux = registerFauxProvider();
+	const unregister = faux.unregister;
+	const h = await start({ fauxProvider: faux });
+	expect(faux.unregister).toBe(unregister);
+	unregister();
+	await h.session.reload();
+	expect(getApiProvider(faux.api)).toBeUndefined();
+});
+
 test("a faux provider whose transport is gone is refused", async () => {
 	const faux = registerFauxProvider();
 	faux.unregister();
@@ -289,14 +299,26 @@ test("an unregister that throws never replaces the construction error or skips r
 	expect(warn.mock.calls[0]?.[0]).toMatchObject({ errors: [unregisterError] });
 });
 
-test("reload restores a transport the registry reset dropped", async () => {
-	const h = await start({ extensionFactories: [echo] });
+test("reload restores an owned transport before running factories unless explicitly unregistered", async () => {
+	let api = "";
+	let available = false;
+	const recordTransport: ExtensionFactory = () => {
+		available = getApiProvider(api) !== undefined;
+	};
+	const h = await start({ extensionFactories: [recordTransport, echo] });
+	api = h.faux.api;
+	resetApiProviders();
+	expect(getApiProvider(api)).toBeUndefined();
 	await h.session.reload();
-	// The loader's own reload does not reset the registry, so the transport is already present.
+	expect(available).toBe(true);
 	await h.session.resourceLoader.reload();
 	h.setResponses([fauxAssistantMessage([fauxText("after reload")])]);
 	await h.session.prompt("hi");
 	expect(getAssistantTexts(h)).toEqual(["after reload"]);
+	h.faux.unregister();
+	expect(getApiProvider(api)).toBeUndefined();
+	await h.session.reload();
+	expect(getApiProvider(api)).toBeUndefined();
 	// Without factories the reload still yields an empty extension set.
 	const bare = await start();
 	await bare.session.reload();
@@ -389,6 +411,9 @@ test("without configured auth no credential is stored and no key is supplied", a
 	expect(h.session.agent.getApiKey?.("faux")).toBeUndefined();
 	h.setResponses([fauxAssistantMessage([fauxText("keyless")])]);
 	await expect(h.session.prompt("hi")).rejects.toThrow("No API key found");
+	await expect(h.session.summarizeForBugReport({ signal: new AbortController().signal })).rejects.toThrow(
+		"No API key found",
+	);
 });
 
 test("useModelRuntimeStream routes through a shared runtime", async () => {
