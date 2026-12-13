@@ -41,7 +41,7 @@ interface BrightDataOrganicResult {
 }
 
 interface BrightDataSerpResponse {
-	organic?: BrightDataOrganicResult[];
+	organic: BrightDataOrganicResult[];
 }
 
 interface BrightDataSearchOptions extends SearchOptions {
@@ -127,11 +127,8 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 // `web_search` down for Brave and OpenAI too, over one mistyped Bright Data
 // setting. The loud, actionable error belongs on the request path, in
 // `requireSerpZone()`, where only this provider is affected.
-function normalizeZone(value: unknown): string | null {
-	if (typeof value !== "string") return null;
-	const trimmed = value.trim();
-	if (!trimmed) return null;
-	return ZONE_PATTERN.test(trimmed) ? trimmed : null;
+function normalizeZone(value: string): string | null {
+	return ZONE_PATTERN.test(value) ? value : null;
 }
 
 interface ZoneSetting {
@@ -399,11 +396,10 @@ function parseSerpResponse(value: unknown, zone: string, apiKey: string | null):
 }
 
 function mapResults(
-	organic: BrightDataOrganicResult[] | undefined,
+	organic: BrightDataOrganicResult[],
 	numResults: number,
 	filters: DomainFilters,
 ): SearchResponse["results"] {
-	if (!Array.isArray(organic)) return [];
 	const mapped: SearchResponse["results"] = [];
 	for (const item of organic) {
 		const url = typeof item.link === "string" ? item.link.trim() : "";

@@ -235,8 +235,8 @@ export async function resolveCredential(options: CredentialOptions): Promise<str
 		throw new CredentialResolutionError(options.provider, "invalid-source");
 	}
 	if (source?.startsWith("$")) {
-		const name = explicitEnvironmentName(source);
-		if (!name) throw new CredentialResolutionError(options.provider, "invalid-source");
+		// A `$` source that is neither escaped nor a valid name was already rejected above.
+		const name = explicitEnvironmentName(source) as string;
 		const value = normalize((options.environment ?? process.env)[name]);
 		if (!value) throw new CredentialResolutionError(options.provider, "environment-empty");
 		return value;
