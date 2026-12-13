@@ -72,6 +72,7 @@ from pydantic import (
 from faux_provider import (
     ErrorStep,
     FauxProvider,
+    PollStep,
     RecordedRequest,
     Route,
     Step,
@@ -1591,6 +1592,8 @@ class RouterEvidence(TypedDict):
     balanced: list[str]
     fallback: list[str]
     recovery: list[str]
+    retry_kept: list[str]
+    retry_refused: list[str]
 
 
 class SubagentsEvidence(TypedDict):
@@ -1685,6 +1688,19 @@ class RouterEvidenceModel(BaseModel):
         min_length=1,
         max_length=1,
         description="Terminal quota error stays inert (cut R1, #1720): one attempt, no failover",
+    )
+    retry_kept: list[Literal["anthropic/m-a"]] = Field(
+        min_length=2,
+        max_length=2,
+        description="Retry after a quota-shaped failure keeps the failed model (cuts R2-R4)",
+    )
+    retry_refused: list[Literal["router/default"]] = Field(
+        min_length=2,
+        max_length=2,
+        description=(
+            "Retry with no identified failed model is refused (cut R6): the failed routing attempt and "
+            "the refused retry both name the virtual model, and no physical model ran"
+        ),
     )
 
 
@@ -4910,6 +4926,13 @@ def scenario_computer_use(ctx: Context) -> ComputerUseEvidence:
     }
 
 
+MONITOR_POLL_INTERVAL_S = 0.1
+"""Wait between scripted `monitor_read` calls while the monitored child has not produced its line."""
+
+MONITOR_MAX_POLLS = 200
+"""Most `monitor_read` calls before the scenario reports the line missing (20s at the interval)."""
+
+
 def scenario_session_kit(ctx: Context) -> SessionKitEvidence:
     """Real monitor tools, then the standalone stats artifact over the resulting real session.
 
@@ -4928,7 +4951,15 @@ def scenario_session_kit(ctx: Context) -> SessionKitEvidence:
             "monitor_start",
             {"name": "contract", "argv": [str(ctx.sandbox.tools.node), "-e", f"console.log('{marker}')"]},
         ),
-        ToolStep("monitor_read", {"id": "contract"}),
+        # The child's line reaches the ring after `monitor_start` returns, at the child's own pace. The
+        # scripted provider re-issues the read, waiting between calls, until the result shows it (bounded).
+        PollStep(
+            "monitor_read",
+            {"id": "contract"},
+            until=f"1: {marker}",
+            interval_s=MONITOR_POLL_INTERVAL_S,
+            max_polls=MONITOR_MAX_POLLS,
+        ),
         TextStep("done"),
     ]
     project = ctx.work / "project"
@@ -4950,8 +4981,12 @@ def scenario_session_kit(ctx: Context) -> SessionKitEvidence:
         not tool_is_error(started) and "started m1" in tool_text(started),
         f"monitor_start: {tool_text(started)}",
     )
-    read = result.single_tool_result("monitor_read")
-    require(marker in tool_text(read), f"monitor_read missed '{marker}': {tool_text(read)}")
+    reads = result.tool_results("monitor_read")
+    require(bool(reads), "monitor_read never ran")
+    require(
+        f"1: {marker}" in tool_text(reads[-1]),
+        f"monitor_read missed '{marker}' after {len(reads)} read(s): {tool_text(reads[-1])}",
+    )
 
     # The exact packed bytes must run with only `node`, alone in an unrelated directory (no sibling
     # `src/`, package or `node_modules`), over that real session.
@@ -5244,6 +5279,8 @@ def scenario_router(ctx: Context) -> RouterEvidence:
         "balanced": exercise_packed_router(ctx, project, "balanced"),
         "fallback": exercise_packed_router(ctx, project, "fallback"),
         "recovery": exercise_packed_router(ctx, project, "recovery"),
+        "retry_kept": exercise_packed_router_retry(ctx, project, "retry-keep"),
+        "retry_refused": exercise_packed_router_retry(ctx, project, "retry-unknown"),
     }
 
 
@@ -5274,6 +5311,31 @@ TERMINAL_QUOTA_ERROR = "insufficient_quota: synthetic exhausted subscription"
 """Full text of the synthetic terminal quota error the packed router must leave in place (cut R1, #1720)."""
 
 
+def write_router_wrapper(ctx: Context, mode: str) -> tuple[Path, Path]:
+    """Render the packed-router fixture for one scenario into the scratch directory.
+
+    Parameters:
+        ctx (Context): Isolated installed artifact and stock host.
+        mode (str): Scenario name the fixture runs.
+
+    Returns:
+        tuple[Path, Path]: The wrapper extension and the file the run records usage read counts in.
+    """
+    source = (REPO_ROOT / "scripts" / "router_contract.mjs").read_text()
+    wrapper = ctx.work / f"router-{mode}.mjs"
+    reads_file = ctx.work / f"router-{mode}-reads.json"
+    wrapper.write_text(
+        render_router_wrapper(
+            source,
+            index=ctx.installed / "src/index.ts",
+            usage=ctx.installed / "src/usage.ts",
+            mode=mode,
+            reads_file=reads_file,
+        )
+    )
+    return wrapper, reads_file
+
+
 def exercise_packed_router(
     ctx: Context, project: Path, mode: Literal["balanced", "fallback", "recovery"]
 ) -> list[str]:
@@ -5291,18 +5353,7 @@ def exercise_packed_router(
     Raises:
         ContractError: If provider dispatch, tool isolation or recovery differs from the contract.
     """
-    source = (REPO_ROOT / "scripts" / "router_contract.mjs").read_text()
-    wrapper = ctx.work / f"router-{mode}.mjs"
-    reads_file = ctx.work / f"router-{mode}-reads.json"
-    wrapper.write_text(
-        render_router_wrapper(
-            source,
-            index=ctx.installed / "src/index.ts",
-            usage=ctx.installed / "src/usage.ts",
-            mode=mode,
-            reads_file=reads_file,
-        )
-    )
+    wrapper, reads_file = write_router_wrapper(ctx, mode)
     first: Step = ErrorStep(TERMINAL_QUOTA_ERROR) if mode == "recovery" else TextStep("a")
     with FauxProvider([first]) as a, FauxProvider([TextStep("b")]) as b, FauxProvider([TextStep("c")]) as c:
         providers = {}
@@ -5370,6 +5421,94 @@ def exercise_packed_router(
         else ("stop", "packed router did not settle successfully")
     )
     require(result.assistant_messages()[-1].get("stopReason") == final, unsettled)
+    return physical
+
+
+QUOTA_RETRY_ERROR = "429 Too Many Requests: synthetic usage limit reached"
+"""Quota-shaped provider error that stock Pi retries (a terminal `insufficient_quota` is never retried)."""
+
+RETRY_UNKNOWN_REFUSAL = "refusing a retry with no identified failed model"
+"""Start of the router's `RETRY_TARGET_UNKNOWN` message (cut R6, #1715)."""
+
+RETRY_SETTINGS = {"retry": {"enabled": True, "maxRetries": 2, "baseDelayMs": 10}}
+"""Stock Pi auto-retry with a short backoff, so the retry route runs without waiting seconds."""
+
+
+def exercise_packed_router_retry(
+    ctx: Context, project: Path, mode: Literal["retry-keep", "retry-unknown"]
+) -> list[str]:
+    """Exercise the installed router's retry route through stock Pi's real auto-retry.
+
+    `retry-keep`: the first physical request fails with a quota-shaped, retryable error and the retry must
+    go to the same model, never to another provider, with no usage read (cuts R2-R4). `retry-unknown`: the
+    first routing attempt fails before any physical model ran, so stock reports no failed model on the retry
+    and the router must refuse it (cut R6) instead of substituting a model.
+
+    Parameters:
+        ctx (Context): Isolated installed artifact and stock host.
+        project (Path): Disposable working directory.
+        mode (Literal["retry-keep", "retry-unknown"]): Scenario to execute.
+
+    Returns:
+        list[str]: `provider/model` of each assistant attempt, in order.
+
+    Raises:
+        ContractError: If a retry switched models, read usage, or was not refused as the contract says.
+    """
+    wrapper, reads_file = write_router_wrapper(ctx, mode)
+    (ctx.sandbox.agent_dir / "settings.json").write_text(json.dumps(RETRY_SETTINGS))
+    script_a: list[Step] = [TextStep("a")]
+    if mode == "retry-keep":
+        script_a.insert(0, ErrorStep(QUOTA_RETRY_ERROR, code="rate_limit_exceeded", failures=1))
+    with FauxProvider(script_a) as a, FauxProvider([TextStep("b")]) as b, FauxProvider([TextStep("c")]) as c:
+        providers = {}
+        for server, name, model in [(a, "anthropic", "m-a"), (b, "openai-codex", "m-b"), (c, "local", "m-c")]:
+            providers |= json.loads(models_json(server.base_url, name, [model]))["providers"]
+        (ctx.sandbox.agent_dir / "models.json").write_text(json.dumps({"providers": providers}))
+        result = run_pi(
+            ctx.pi_bin, ctx.sandbox, wrapper, project, ["--model", "router/default", "--mode", "json", "go"]
+        )
+    messages = result.assistant_messages()
+    physical = [
+        f"{envelope.provider}/{envelope.model}"
+        for envelope in (MessageEnvelope.model_validate(message) for message in messages)
+    ]
+    counts = [len(a.requests), len(b.requests), len(c.requests)]
+    reads = json.loads(reads_file.read_text()) if reads_file.exists() else {}
+    require(
+        reads == {"anthropic": 1, "openai-codex": 1},
+        f"packed router {mode}: recorded usage reads {reads}; a retry must read nothing beyond the prewarm",
+    )
+    if mode == "retry-keep":
+        require_clean_run(result, f"packed router {mode}")
+        require(
+            physical == ["anthropic/m-a", "anthropic/m-a"],
+            f"packed router {mode}: the retry must keep the failed model, got {physical}",
+        )
+        require(counts == [2, 0, 0], f"packed router {mode}: provider requests {counts}, expected [2, 0, 0]")
+        require(
+            messages[0].get("stopReason") == "error" and messages[-1].get("stopReason") == "stop",
+            f"packed router {mode}: expected one failed attempt then a settled retry",
+        )
+        error = messages[0].get("errorMessage")
+        require(
+            isinstance(error, str) and "usage limit reached" in error,
+            f"packed router {mode}: the first attempt did not fail with the quota error: {error!r}",
+        )
+        require_tools(result, ctx.artifact.contract, ctx.siblings, a.requests)
+    else:
+        # The run ends on the refusal, so Pi may exit 1; stock's exit status for a failed final turn is
+        # unmeasured.
+        require(result.returncode in (0, 1), f"packed router {mode}: pi exited {result.returncode}")
+        require(counts == [0, 0, 0], f"packed router {mode}: a model was substituted, requests {counts}")
+        require(bool(messages), f"packed router {mode}: no assistant message")
+        error = messages[-1].get("errorMessage")
+        require(
+            messages[-1].get("stopReason") == "error"
+            and isinstance(error, str)
+            and RETRY_UNKNOWN_REFUSAL in error,
+            f"packed router {mode}: expected the RETRY_TARGET_UNKNOWN refusal, got {error!r}",
+        )
     return physical
 
 

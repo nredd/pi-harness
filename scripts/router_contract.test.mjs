@@ -43,7 +43,12 @@ vi.mock("PACKED_ROUTER_INDEX", () => ({
 	},
 }));
 
-const { default: routerContract, syntheticUsedPercent } = await import("./router_contract.mjs");
+const {
+	default: routerContract,
+	configure,
+	syntheticUsedPercent,
+	withRoutingOutage,
+} = await import("./router_contract.mjs");
 
 test("each scenario's synthetic utilization steers the router the way the contract expects", () => {
 	assert.deepEqual(
@@ -61,6 +66,14 @@ test("each scenario's synthetic utilization steers the router the way the contra
 			syntheticUsedPercent("recovery", "openai-codex", 2),
 		],
 		[0, 100, 0],
+	);
+	assert.deepEqual(
+		[
+			syntheticUsedPercent("retry-keep", "anthropic", 1),
+			syntheticUsedPercent("retry-unknown", "openai-codex", 1),
+			syntheticUsedPercent("retry-keep", "anthropic", 2),
+		],
+		[0, 0, 0],
 	);
 });
 
@@ -110,4 +123,44 @@ test("the fixture prewarms both providers' usage, then registers the packed thre
 	} finally {
 		recorded.absolute = false;
 	}
+});
+
+test("a routing outage fails only the first route call, then delegates with the original receiver", async () => {
+	const calls = [];
+	const registered = [];
+	const pi = {
+		marker: "plain value",
+		registerVirtualModel(model) {
+			registered.push([this, model]);
+		},
+		note(text) {
+			calls.push([this, text]);
+		},
+	};
+	const faulty = withRoutingOutage(pi);
+	assert.equal(faulty.marker, "plain value");
+	faulty.note("hello");
+	assert.deepEqual(calls, [[pi, "hello"]]);
+
+	const model = { id: "default", route: async (...args) => ["routed", ...args] };
+	faulty.registerVirtualModel(model);
+	const [[receiver, wrapped]] = registered;
+	assert.equal(receiver, pi);
+	assert.equal(wrapped.id, "default");
+	await assert.rejects(wrapped.route("a"), /^Error: 503 synthetic routing outage$/);
+	assert.deepEqual(await wrapped.route("b", "c"), ["routed", "b", "c"]);
+});
+
+test("only the retry-unknown scenario registers the router through the outage wrapper", async () => {
+	recorded.registered.length = 0;
+	const plain = { name: "plain" };
+	await configure(plain, "retry-keep");
+	assert.deepEqual(recorded.registered, [plain]);
+
+	recorded.registered.length = 0;
+	const outage = { name: "outage" };
+	await configure(outage, "retry-unknown");
+	const [wrapped] = recorded.registered;
+	assert.notEqual(wrapped, outage);
+	assert.equal(wrapped.name, "outage");
 });

@@ -1742,7 +1742,7 @@ def test_require_tools_flags_missing_and_sibling() -> None:
         pc.require_tools(result, DEV_TOOLS, siblings, [])
 
 
-def post(url: str, body: dict[str, object], path: str = "/chat/completions") -> str:
+def post(url: str, body: Mapping[str, object], path: str = "/chat/completions") -> str:
     """POST JSON to the provider and return the SSE body.
 
     Parameters:
@@ -1796,6 +1796,121 @@ def test_faux_provider_streams_a_scripted_error_step() -> None:
     assert json.loads(frames[0]) == {
         "error": {"message": "quota exhausted", "type": "insufficient_quota", "code": "insufficient_quota"}
     }
+
+
+def test_faux_provider_error_step_carries_its_code() -> None:
+    """The error frame's `type` and `code` come from the step, so a retryable error can be scripted."""
+    with fp.FauxProvider([fp.ErrorStep("429 slow down", code="rate_limit_exceeded")]) as provider:
+        body = post(provider.base_url, {"model": "m", "messages": [{"role": "user"}]})
+    error = json.loads(body.split("\n\n")[0].removeprefix("data: "))["error"]
+    assert error == {"message": "429 slow down", "type": "rate_limit_exceeded", "code": "rate_limit_exceeded"}
+
+
+def test_faux_provider_bounded_error_step_fails_then_hands_over() -> None:
+    """`failures=2` fails the first two requests answered by the step, then answers the next step.
+
+    Pi omits a failed attempt from the retry's history, so the retries carry no assistant message and
+    only a served-count can tell them from the first request.
+    """
+    request = {"model": "m", "messages": [{"role": "user"}]}
+    with fp.FauxProvider([fp.ErrorStep("e", failures=2), fp.TextStep("ok")]) as provider:
+        bodies = [post(provider.base_url, request) for _ in range(4)]
+    assert ['"error"' in body for body in bodies] == [True, True, False, False]
+    assert '"content": "ok"' in bodies[2]
+
+
+def test_faux_provider_counts_bounded_failures_per_route() -> None:
+    """Two routes with the same step index keep separate failure budgets."""
+    routes = [fp.Route("MARK", [fp.ErrorStep("e", failures=1), fp.TextStep("routed")])]
+    with fp.FauxProvider([fp.ErrorStep("d", failures=1), fp.TextStep("default")], routes) as provider:
+        plain = {"model": "m", "messages": [{"role": "user", "content": "x"}]}
+        marked = {"model": "m", "messages": [{"role": "user", "content": "MARK"}]}
+        bodies = [post(provider.base_url, body) for body in (plain, marked, plain, marked)]
+    assert ['"error"' in body for body in bodies] == [True, True, False, False]
+
+
+def poll_request(*results: str) -> dict[str, object]:
+    """Build a conversation in which each assistant call was answered by the next tool result.
+
+    Parameters:
+        *results (str): Tool result text per prior assistant turn.
+
+    Returns:
+        dict[str, object]: Chat-completions request body.
+    """
+    messages: list[dict[str, str]] = [{"role": "user", "content": "go"}]
+    for index, result in enumerate(results):
+        messages += [{"role": "assistant", "content": f"call {index}"}, {"role": "tool", "content": result}]
+    return {"model": "m", "messages": messages}
+
+
+def test_faux_provider_poll_step_repeats_until_the_result_shows_its_text() -> None:
+    """A `PollStep` is re-issued while its result lacks `until`, then the script moves on."""
+    poll = fp.PollStep("read", {"id": "x"}, until="ready", interval_s=0.0, max_polls=5)
+    with fp.FauxProvider([fp.ToolStep("start"), poll, fp.TextStep("done")]) as provider:
+        answers = [
+            post(provider.base_url, poll_request(*results))
+            for results in [
+                (),
+                ("started",),
+                ("started", "empty"),
+                ("started", "empty", "empty"),
+                ("started", "empty", "line ready"),
+            ]
+        ]
+    names = ['"name": "start"', '"name": "read"', '"name": "read"', '"name": "read"', '"content": "done"']
+    assert [name in answer for name, answer in zip(names, answers, strict=True)] == [True] * 5
+    ids = [re.search(r'"id": "(call_\d+)"', answer) for answer in answers[:4]]
+    assert [m.group(1) for m in ids if m] == ["call_0", "call_1", "call_2", "call_3"]
+
+
+def test_faux_provider_poll_step_gives_up_after_its_bound() -> None:
+    """After `max_polls` unsatisfied calls the next step answers, so a caller's check fails, not hangs."""
+    poll = fp.PollStep("read", until="never", interval_s=0.0, max_polls=2)
+    with fp.FauxProvider([poll, fp.TextStep("gave up")]) as provider:
+        again = post(provider.base_url, poll_request("empty"))
+        over = post(provider.base_url, poll_request("empty", "empty"))
+    assert '"name": "read"' in again
+    assert '"content": "gave up"' in over
+
+
+def test_faux_provider_poll_step_waits_between_repeats_not_before_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only a repeated call sleeps, for the step's interval."""
+    slept: list[float] = []
+    monkeypatch.setattr(fp.time, "sleep", slept.append)
+    poll = fp.PollStep("read", until="ready", interval_s=0.25)
+    with fp.FauxProvider([poll, fp.TextStep("done")]) as provider:
+        post(provider.base_url, poll_request())
+        assert slept == []
+        post(provider.base_url, poll_request("empty"))
+    assert slept == [0.25]
+
+
+@pytest.mark.parametrize(
+    ("build", "message"),
+    [
+        (lambda: fp.PollStep("read", until=""), "`until` must not be empty"),
+        (lambda: fp.PollStep("read", until="x", interval_s=-1), "`interval_s` must be >= 0"),
+        (lambda: fp.PollStep("read", until="x", max_polls=0), "`max_polls` >= 1"),
+        (lambda: fp.ErrorStep("e", failures=0), "`failures` must be at least 1"),
+        (lambda: fp.FauxProvider([fp.PollStep("read", until="x")]), "must not end with a `PollStep`"),
+        (
+            lambda: fp.FauxProvider([fp.ErrorStep("e", failures=1)]),
+            "`failures` must be the second-to-last step",
+        ),
+        (
+            lambda: fp.Route("M", [fp.ErrorStep("e", failures=1), fp.TextStep("a"), fp.TextStep("b")]),
+            "`failures` must be the second-to-last step",
+        ),
+    ],
+    ids=["no-until", "negative-interval", "no-polls", "no-failures", "final-poll", "final-bounded", "route"],
+)
+def test_faux_provider_rejects_unfollowable_steps(build: Callable[[], object], message: str) -> None:
+    """Steps whose hand-over the turn indexing could not follow are caller bugs."""
+    with pytest.raises(ValueError, match=message):
+        build()
 
 
 def test_faux_provider_rejects_empty_script_and_unknown_path() -> None:
@@ -1928,6 +2043,8 @@ def test_validate_report_accepts_every_scenario_evidence() -> None:
                 "balanced": ["openai-codex/m-b"],
                 "fallback": ["local/m-c"],
                 "recovery": ["anthropic/m-a"],
+                "retry_kept": ["anthropic/m-a", "anthropic/m-a"],
+                "retry_refused": ["router/default", "router/default"],
             },
         },
     }
