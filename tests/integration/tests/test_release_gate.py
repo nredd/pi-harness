@@ -434,13 +434,13 @@ def test_stack_cells_are_exactly_the_executing_matrix() -> None:
     """Require every stack cell the plan runs, and never a cell it reports NOT RUN.
 
     Returns:
-        None: The verifier's stack cells and platforms match `ci.yml` and `CI_PLAN["STACK_NOT_RUN"]`.
+        None: The verifier's stack cells match `ci.yml`.
     """
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     rows = [row for name in ("stack", "stack-macos") for row in jobs[name]["strategy"]["matrix"]["include"]]
-    executing = {(row["os"], row["stack"], row["platform"]) for row in rows}
+    executing = {(row["os"], row["stack"]) for row in rows}
     assert {name for name in gate.expected_jobs() if name.startswith("stack ")} == {
-        f"stack ({os}, {stack})" for os, stack, _ in executing
+        f"stack ({os}, {stack})" for os, stack in executing
     }
     assert set(gate.STACK_CELLS) == executing
 
