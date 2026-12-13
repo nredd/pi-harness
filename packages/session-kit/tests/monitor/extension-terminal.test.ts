@@ -55,7 +55,10 @@ it("surfaces an unexpected widget adapter error, retains owned children for clea
 			};
 		});
 	};
-	const host = await terminal.startTerminal(configFor(), { extensionFactories: [monitor, observe] });
+	const host = await terminal.startTerminal(configFor(), {
+		extensionFactories: [monitor, observe],
+		allowedToolNames: ["monitor_start"],
+	});
 	host.harness.setResponses([
 		toolCall("monitor_start", { argv: ["fixture"], name: "first" }),
 		fauxAssistantMessage("error surfaced"),

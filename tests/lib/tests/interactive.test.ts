@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { getKeybindings, TUI } from "@earendil-works/pi-tui";
+import { getKeybindings, type TUI } from "@earendil-works/pi-tui";
 import xterm from "@xterm/headless";
 import chalk from "chalk";
 import { expect, test, vi } from "vitest";
@@ -64,11 +64,13 @@ test.each(["render", "drain"])("closing during %s rejects the in-flight frame", 
 	const host = await createInteractiveHarness({});
 	const childrenDone = deferred();
 	// Forward both real operations. Hold resource teardown until the interrupted frame has unwound.
-	const render = TUI.prototype.requestRender;
+	// Stock hands out a proxy that forwards reads but not defineProperty, so spy on the real renderer's prototype.
+	const screen = Object.getPrototypeOf(host.tui) as { requestRender(this: TUI, force?: boolean): void };
+	const render = screen.requestRender;
 	const write = xterm.Terminal.prototype.write;
 	let forced = false;
 	let drained = false;
-	const renderSpy = vi.spyOn(TUI.prototype, "requestRender").mockImplementation(function (this: TUI, force) {
+	const renderSpy = vi.spyOn(screen, "requestRender").mockImplementation(function (this: TUI, force) {
 		render.call(this, force);
 		if (force) {
 			forced = true;
@@ -125,7 +127,8 @@ test("successful editor turns paint styled cells and survive a resize", async ()
 });
 
 test("mouse input reaches the widget and the painted click waits for its new label", async () => {
-	const host = await createInteractiveHarness({});
+	// Stock fullscreen mode consumes SGR mouse for its own viewport, so raw listeners only see it in regular mode.
+	const host = await createInteractiveHarness({ settings: { tuiMode: "regular" } });
 	try {
 		const ui = host.harness.session.extensionRunner.getUIContext();
 		const seen: string[] = [];
