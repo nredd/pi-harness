@@ -88,7 +88,7 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: Exha
 			display: { full: reading ? displayName(usage, reading) : provider },
 			marks: marks
 				.filter((mark) => mark.provider === provider)
-				.map(({ window, families, until, evidence }) => ({ window, families, until, evidence })),
+				.map(({ window, families, until }) => ({ window, families, until })),
 		};
 		let row = JSON.stringify(reading ? { ...base, ...snapshotFields(reading) } : base);
 		let cost = fitsBudget(row, bytes, rows.length > 0);

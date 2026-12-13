@@ -35,7 +35,6 @@ export interface PolicyContext {
 	previous?: string;
 	caller?: "interactive" | "subagent" | "background" | "unknown";
 	/** A transport retry is not a fresh allocation; confirmation is outside evaluation. */
-	retryUnconfirmed?: string;
 }
 export interface CompiledPolicy {
 	version: 1;
@@ -288,11 +287,6 @@ export function evaluatePolicy(
 	) {
 		selected = incumbent;
 		override = "hysteresis";
-	}
-	if (context.retryUnconfirmed) {
-		// Transport retries preserve the failed chain member even if a concurrent cache read blocks it.
-		selected = rows.find((row) => row.model === context.retryUnconfirmed);
-		override = "unconfirmed-retry";
 	}
 	const rechecks = rows.flatMap((row) =>
 		row.filters.flatMap(({ result }) =>

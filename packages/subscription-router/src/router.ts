@@ -3,16 +3,13 @@
  *
  * Eligibility never touches the network: a chain entry is skipped when a
  * confirmed exhaustion mark covers it, or when cached usage already shows its
- * window exhausted. Stale or missing usage fails open. The only network read
- * is `confirm`, after a quota-looking failure: the host's evidence chain (a
- * fresh usage read, then the failure itself, see `evidence.ts`) decides whether
- * anything is marked.
+ * window exhausted. Stale or missing usage fails open. Retries never confirm
+ * evidence (cuts R2-R4, D3): the extension keeps the failed model via `retain`.
  */
 
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
-import type { EvidenceDecision } from "./evidence.ts";
 import { type ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
@@ -26,7 +23,7 @@ import {
 	type SafetyFilter,
 } from "./policy.ts";
 import { formatScore, type QuotaScore } from "./selection.ts";
-import { COLLECTOR_EVIDENCE, isFreshReading, type UsageDecision, type UsageSnapshot } from "./usage.ts";
+import { isFreshReading, type UsageDecision, type UsageSnapshot } from "./usage.ts";
 
 /**
  * Failure text worth confirming: rate limits and 429s (which upstream retries)
@@ -42,16 +39,6 @@ export function isQuotaError(message: Pick<AssistantMessage, "stopReason" | "err
 	return message.stopReason === "error" && QUOTA_ERROR_PATTERN.test(message.errorMessage ?? "");
 }
 
-/** Whether `env`'s requester still owns its selection. Hosts without a guard are always current. */
-function isCurrent(env: RouteEnv): boolean {
-	try {
-		env.assertCurrent?.();
-		return true;
-	} catch {
-		return false;
-	}
-}
-
 /** A failed stream with output cannot be transparently replayed without duplicating visible output. */
 export function hasPartialOutput(message: Pick<AssistantMessage, "content">): boolean {
 	return message.content.some(
@@ -61,24 +48,8 @@ export function hasPartialOutput(message: Pick<AssistantMessage, "content">): bo
 
 /** What the router needs from the host. `ExtensionContext` provides it in production. */
 export interface RouteEnv {
-	/**
-	 * Reject a stale requester after shared asynchronous confirmation, before any route decision
-	 * and before an inferred mark is committed.
-	 */
-	assertCurrent?(): void;
 	/** The physical model for a chain entry, or undefined when unknown or without credentials. */
 	resolve(entry: ChainEntry): Model<Api> | undefined;
-	/**
-	 * Confirming evidence for the failure at `notBefore`: a block decision, or undefined when
-	 * nothing confirms it. `failed` is the failed message, for failure-inferred evidence.
-	 * Must not reject. Absent when the host never confirms (stock retries keep the failed model), which confirms nothing.
-	 */
-	refresh?(
-		model: ModelRef,
-		signal: AbortSignal | undefined,
-		notBefore: number,
-		failed?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">,
-	): Promise<EvidenceDecision | undefined>;
 }
 
 /** The slice of `UsageService` routing depends on. */
@@ -389,35 +360,6 @@ export class Router {
 		};
 	}
 
-	/**
-	 * Evidence for the failure of `model` at `failedAt` (the failure's timestamp);
-	 * marks and returns true only when it shows `model` blocked. A failed, stale,
-	 * or cancelled read confirms nothing, and nothing is marked after cancellation.
-	 */
-	async confirm(
-		model: Model<Api>,
-		env: RouteEnv,
-		signal: AbortSignal | undefined,
-		failedAt: number,
-		failed?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">,
-	): Promise<boolean> {
-		if (this.tracker.isDenied(model.provider)) return false;
-		const decision = await env.refresh?.(model, signal, failedAt, failed);
-		if (
-			!decision?.block ||
-			signal?.aborted ||
-			decision[COLLECTOR_EVIDENCE]?.aborted ||
-			this.tracker.isDenied(model.provider)
-		)
-			return false;
-		// C9 applies to inferred marks only: an inferred mark comes from this requester's failure, so
-		// it is committed only while the requester's selection is still current, checked right before
-		// the write. A read-confirmed mark is shared provider state and is written regardless of selection
-		// currency; an aborted signal writes neither kind (the guard above).
-		if (decision.evidence !== undefined && !isCurrent(env)) return false;
-		return this.tracker.record(model, decision) !== undefined;
-	}
-
 	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */
 	private refuseDenied(failed: NonNullable<ModelRouteRequest["failed"]>): void {
 		const { provider } = failed.model;
@@ -460,7 +402,7 @@ export class Router {
 	 * - ordered `user`, `direct`: first eligible entry
 	 * - balanced `user`: score eligible entries with incumbent hysteresis
 	 * - `continuation`, balanced `direct`: keep eligible `previous`, otherwise select
-	 * - `retry`: confirmed quota reselects an eligible entry; anything else retries the failed model
+	 * - `retry`: handled by `retain` in the extension, never here; a retry that reaches this method picks like `user`
 	 */
 	async route(
 		profile: Profile,
@@ -469,31 +411,7 @@ export class Router {
 		onDecision = this.onDecision,
 	): Promise<ModelRoute> {
 		request.signal?.throwIfAborted();
-		env.assertCurrent?.();
-		const { reason, previous, failed } = request;
-		if (reason === "retry" && failed) {
-			const { provider } = failed.model;
-			this.refuseDenied(failed);
-			const entry = profile.chain.find((item) => sameModel(item, failed.model));
-			if (entry) {
-				const confirmed =
-					isQuotaError(failed.message) &&
-					(await this.confirm(failed.model, env, request.signal, failed.message.timestamp, failed.message));
-				request.signal?.throwIfAborted();
-				env.assertCurrent?.();
-				if (this.tracker.isDenied(provider)) throw new Error(PROVIDER_BLOCKED);
-				if (!confirmed) {
-					if (profile.policy) {
-						const picked = this.pick(profile, env, undefined, { reason, retryUnconfirmed: refKey(entry) });
-						this.recordPolicy(profile.id, profile.policy.kind, reason, picked.evaluation, onDecision);
-					}
-					return this.toRoute(entry, failed.model, request.thinkingLevel);
-				}
-				if (hasPartialOutput(failed.message)) {
-					throw new Error(PARTIAL_REPLAY_REFUSED);
-				}
-			}
-		}
+		const { reason, previous } = request;
 		if (
 			!profile.policy &&
 			(reason === "continuation" || (reason === "direct" && profile.strategy === "balanced")) &&

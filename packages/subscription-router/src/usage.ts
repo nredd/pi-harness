@@ -115,8 +115,7 @@ export interface CreditPool {
 
 /**
  * Snapshot-side symbol: the elapsed freshness budget of a service reading. It rides on the snapshot, so
- * another loaded copy of this module observes the same budget. Contrast `COLLECTOR_FRESHNESS`, which a
- * block decision carries.
+ * another loaded copy of this module observes the same budget.
  */
 export const READING_FRESHNESS = Symbol.for("pi-subscription-router.reading-freshness");
 
@@ -148,9 +147,6 @@ export interface UsageTransport {
 	getAccessToken(ctx: RegistryContext, provider: string): Promise<string | undefined>;
 }
 
-/** Lifetime of the collector registration that produced a decision. */
-export const COLLECTOR_EVIDENCE = Symbol.for("pi-subscription-router.collector-evidence");
-
 /**
  * The wall-time adapter for standalone, timestamp-only snapshots: available and not past `expiresAt`.
  * Wall steps move it, so it is the fallback of `isFreshReading`, never a second verdict.
@@ -175,13 +171,9 @@ export const COLLECTOR_RESET = Symbol.for("pi-subscription-router.collector-rese
  * Decision-side symbol: the `READING_FRESHNESS` budget of the snapshot a no-reset block came from, so the
  * block can be rechecked at commit, independent of the backoff it would start.
  */
-export const COLLECTOR_FRESHNESS = Symbol.for("pi-subscription-router.collector-freshness");
-
 /** Whether a model must not be dispatched on included quota right now, and why. */
 export interface UsageDecision {
-	[COLLECTOR_EVIDENCE]?: AbortSignal;
 	[COLLECTOR_RESET]?: ResetDeadline;
-	[COLLECTOR_FRESHNESS]?: ResetDeadline;
 	block: boolean;
 	message?: string;
 	window?: string;
@@ -533,10 +525,7 @@ export class UsageService {
 				families: window.families,
 				message: `${refKey(model)}: ${window.name} is exhausted and resets ${reset}.`,
 			};
-			if (registration) Object.defineProperty(decision, COLLECTOR_EVIDENCE, { value: registration.signal });
 			if (deadline) Object.defineProperty(decision, COLLECTOR_RESET, { value: deadline });
-			if (resetAt === undefined && snapshot[READING_FRESHNESS])
-				Object.defineProperty(decision, COLLECTOR_FRESHNESS, { value: snapshot[READING_FRESHNESS] });
 			return decision;
 		}
 		return { block: false };
