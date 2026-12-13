@@ -28,6 +28,7 @@ PACKAGES = (
     "packages/preset",
     "packages/subscription-router",
     "packages/computer-use",
+    "packages/deferred-context-engine",
     "packages/memory",
 )
 CATEGORIES = ("added", "changed", "fixed", "refactored", "removed", "deprecated", "security")

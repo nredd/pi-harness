@@ -160,6 +160,17 @@ DESCRIPTORS = (
         stock_gate=pc.scenario_todo,
     ),
     ReleaseDescriptor(
+        name="@nredd/pi-deferred-context-engine",
+        workspace=PurePosixPath("packages/deferred-context-engine"),
+        verify_commands=(
+            ("npm", "ci", "--ignore-scripts"),
+            ("npm", "run", "check", "--workspace", "@nredd/pi-deferred-context-engine"),
+        ),
+        contract=pc.DEFERRED_CONTEXT_CONTRACT,
+        contract_gates=("stock",),
+        stock_gate=pc.scenario_deferred_context,
+    ),
+    ReleaseDescriptor(
         name="@nredd/pi-memory",
         workspace=PurePosixPath("packages/memory"),
         verify_commands=(
