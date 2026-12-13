@@ -469,7 +469,7 @@ test("a provider config error before HTTP ran surfaces without an HTTP result, a
 	}
 });
 
-const PROFILE = { name: "p", hosts: ["93.184.216.34"], redirects: "same-origin", cache: "session" } as const;
+const PROFILE = { name: "p", hosts: ["93.184.216.34"], redirects: "same-origin" as const, cache: "session" as const };
 
 test("authenticated fetches attach browser cookies and follow redirects safely", async () => {
 	const cookies = {

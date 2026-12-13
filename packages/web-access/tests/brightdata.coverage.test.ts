@@ -52,12 +52,12 @@ test("a malformed config file reports the parse position but never the quoted te
 	parse.mockImplementationOnce(() => {
 		throw new SyntaxError(`Unexpected token 'b', "${KEY}" at position 7 (line 1 column 8)`);
 	});
-	const positioned = await searchWithBrightData("q").catch((err: Error) => err.message);
+	const positioned = String(await searchWithBrightData("q").catch((err: Error) => err.message));
 	assert.match(positioned, /not valid JSON, at position 7 \(line 1 column 8\)/);
 	assert.ok(!positioned.includes(KEY));
 	parse.mockImplementationOnce(() => {
 		throw new SyntaxError(`quoted ${KEY}`);
 	});
-	const plain = await searchWithBrightData("q").catch((err: Error) => err.message);
+	const plain = String(await searchWithBrightData("q").catch((err: Error) => err.message));
 	assert.match(plain, /not valid JSON$/);
 });

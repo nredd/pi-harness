@@ -3,9 +3,8 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { freshImport, withConfig } from "./fixtures/harness.ts";
 
 type Mod = typeof import("../src/web-tool-core.ts");
-type Any = (...args: any[]) => any;
 
-const world: Record<string, Any> = {};
+const world: Record<string, any> = {};
 const longText = (n: number) => `line of text ${"x".repeat(30)}\n`.repeat(n);
 
 beforeEach(() => {
@@ -473,7 +472,7 @@ test("fetch_content answers pages, rejects image payloads and survives host fail
 	const ask = (params: object = {}) =>
 		core.fetchContent({ url: "https://a.example/", mode: "answer", prompt: "q", ...params } as never);
 	assert.match(text(await ask({ answerModel: "gpt" })), /the answer/);
-	expect(answer.mock.calls.at(-1)?.[0]).toMatchObject({ model: "gpt", question: "q" });
+	expect((answer.mock.calls as unknown[][]).at(-1)?.[0]).toMatchObject({ model: "gpt", question: "q" });
 	world.fetchAll = async (urls: string[]) => [
 		{ url: urls[0], title: "", content: "", error: "page failed" },
 		{ url: "img", title: "", content: "", error: null, mimeType: "image/png" },
@@ -670,11 +669,9 @@ test("get_search_content retrieves stored search results", async () => {
 	await expect(get({ queryIndex: 0, findMode: "bogus" })).rejects.toThrow(/findMode must be/);
 	assert.match(text(await get({ queryIndex: 0, findText: "snip", findMode: "exact" })), /Text matches \(exact\)/);
 	assert.match(
-		text(
-			await core
-				.getSearchContent({ responseId: search, queryIndex: 0, findText: "  " } as never)
-				.catch((err) => String(err)),
-		),
+		await core
+			.getSearchContent({ responseId: search, queryIndex: 0, findText: "  " } as never)
+			.then(text, (err) => String(err)),
 		/at least one non-empty|Unable to find/,
 	);
 	assert.match(text(await get({ findMode: "exact" })), /findMode "exact" requires findText/);
@@ -719,7 +716,7 @@ test("get_search_content retrieves research artifacts", async () => {
 	const id = (checked.details as { responseId: string }).responseId;
 	const get = async (params: object) => core.getSearchContent({ responseId: id, ...params } as never);
 	assert.match(text(await get({ findText: "snippet" })), /Text matches/);
-	assert.match(text(await get({ findText: "   " }).catch((err) => `threw ${err}`)), /at least one|threw/);
+	assert.match(String(await get({ findText: "   " }).then(text, (err) => `threw ${err}`)), /at least one|threw/);
 	assert.match(text(await get({ offset: -2 })), /Invalid offset/);
 	assert.match(text(await get({ limit: 999999 })), /Invalid limit/);
 	assert.match(text(await get({ offset: 9999999 })), /out of range/);
@@ -750,7 +747,7 @@ test("the standalone core adds MCP-specific rejections and error flags", async (
 		.catch((err) => err);
 	assert.ok(invalid instanceof Error || invalid.isError === true || /Unknown|provider/i.test(text(invalid)));
 	assert.match(
-		text(await standalone.fetchContent({ url: "https://a.example/", mode: "answer", prompt: "q" })),
+		text(await standalone.fetchContent({ url: "https://a.example/", mode: "answer", prompt: "q" } as never)),
 		/not supported over MCP/,
 	);
 	const ok = await standalone.fetchContent({ url: "https://a.example/" });
