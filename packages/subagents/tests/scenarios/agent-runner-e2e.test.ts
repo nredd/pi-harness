@@ -35,6 +35,7 @@ import { registerAgents } from "../../src/agent-types.ts";
 import { DEFAULT_AGENTS } from "../../src/default-agents.ts";
 import type { AgentConfig } from "../../src/types.ts";
 import { bootPi, hermeticDir } from "../fixtures/boot-extension.ts";
+import { writeFauxModels } from "../fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -104,12 +105,16 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 				],
 			]),
 		);
+		writeFauxModels([faux]); // the child resolves the model from the agent dir the test is running under
 		const model = faux.getModel();
 		const modelRegistry: any = {
 			find: () => model,
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
@@ -500,6 +505,9 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 				getAll: () => [parent],
 				getAvailable: () => [parent],
 				hasConfiguredAuth: () => true,
+				getRegisteredProviderConfig: () => undefined,
+				getRegisteredNativeProvider: () => undefined,
+				getProviderAuthStatus: () => ({ source: "stored" }),
 				isUsingOAuth: () => false,
 				getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 				registerProvider: () => {},

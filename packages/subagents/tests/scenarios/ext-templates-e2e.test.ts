@@ -32,6 +32,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getAgentConfig, registerAgents } from "../../src/agent-types.ts";
 import { loadCustomAgents } from "../../src/custom-agents.ts";
 import { resolveAgentInvocationConfig } from "../../src/invocation-config.ts";
+import { writeFauxModels } from "../fixtures/faux-models-json.ts";
 import { registerFauxProvider } from "../fixtures/pi-ai.ts";
 import { runAgent } from "../fixtures/run-selected-agent.ts";
 
@@ -83,6 +84,7 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 		process.env.PI_CODING_AGENT_DIR = hermeticDir;
 
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
+		writeFauxModels([faux]);
 
 		// Load the templates through the REAL loader (project agents come from
 		// <cwd>/.pi/agents → FIXTURES_DIR/.pi/agents) and install them in the
@@ -104,6 +106,9 @@ describe("ext: / tools: scoping — template-driven e2e (real pi-mono, headless)
 			getAll: () => [model],
 			getAvailable: () => [model],
 			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+			getProviderAuthStatus: () => ({ source: "stored" }),
 			isUsingOAuth: () => false,
 			getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 			registerProvider: () => {},
