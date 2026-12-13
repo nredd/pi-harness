@@ -61,11 +61,21 @@ context and no requester, and the router cannot tell whether that session is the
   outside the profile is refused rather than replaced. Nothing is picked, so nothing is silently substituted.
 - R3: no read-confirmed mark and no usage read, because the credential domain cannot be established; no cross-credential quota data is used.
 - R4: no policy trace (`router:decision`) is recorded; the retained model is still visible in the returned route.
-- Kept: a provider denial is latched and refused, a latched provider is refused, an aborted request is refused, and a quota failure that
-  already emitted output is refused (it cannot be confirmed here, and visible output is not replayed). A non-quota failure with output
-  replays on the same model as before. This partial-output rule is a conservative stand-in for the confirmed-quota refusal; the owner
-  has not separately reviewed its exact trigger (any quota-shaped failure, `isQuotaError`).
+- Kept: a provider denial is latched and refused, a latched provider is refused, and an aborted request is refused. These are the same
+  checks the requester route runs (`refuseDenied`); nothing new is introduced.
+- Known ambiguity, unresolved: the denial latch is keyed by provider, never by credential. A denial seen on a requesterless retry latches
+  the provider for every credential in the process, so one credential's denial can refuse another's requests until `/router reset`. This
+  is existing behavior, shared with the requester route and `message_end`; it is not changed or fixed here, and credential isolation
+  remains an open owner decision.
 - Unchanged: a retry with a requester, and a requesterless route that is not a retry with a failed model, route and write as before.
+
+**Approved cut R5 (production feature, owner-approved, #1720): refuse requesterless partial replay on any quota-shaped error.** A
+requesterless retry whose failed message is quota-shaped (`isQuotaError`) and already emitted output (nonempty text/thinking or a tool call)
+is refused with `PARTIAL_REPLAY_REFUSED`, without any exhaustion confirmation, because none can run there. Possible false positives: a
+transient per-minute throttle, a plain `429`, or any text matching the quota pattern is refused although the quota was never exhausted,
+where the requester route would confirm first and replay on the same model if unconfirmed. The user must retry explicitly. A non-quota
+failure with output still replays on the same model. R5 is separate from R2-R4.
+
 Coverage: `tests/retry-target.test.ts` (router level) and `tests/extension-retry.test.ts` (through the extension) are new; no existing
 assertion was removed or weakened. Both are unexecuted.
 
