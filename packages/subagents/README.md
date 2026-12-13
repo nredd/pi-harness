@@ -2554,7 +2554,9 @@ only the test's control case and `scenario-session-headless.test.ts` check it.
 
 Still open under #916: `tests/integration/probes/compaction-children.test.ts` and
 `packages/todo/tests/fixtures/settled-row.ts` still import fork testing exports in this branch.
-Terminal and workflow rendering remain unverified on stock.
+Terminal and workflow rendering remain unverified on stock. Fleet and viewer terminal scenarios
+share their owned settings sandbox with Pi and opt into `Agent` and `get_subagent_result`.
+They retain real child lifecycle, raw editor reload, mouse and disk resume checks.
 
 The terminal graph control follows the adapter into `@nredd/pi-test-lib/harness`. It does
 not verify runtime rendering, child discovery or reload behavior.

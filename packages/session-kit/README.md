@@ -1510,8 +1510,12 @@ Cross-extension Plan/subagent/todo behavior remains in the root integration tier
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
 `tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/lib/src/interactive.ts).
 The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
-Only one host may run at a time. Concurrent disposal calls share the same cleanup result. Dispose it to restore the agent directory, keybindings and color level.
-The historical 38-case headless scope on Node and Bun: `tests/fixture-boundary.test.ts`,
+Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
+and enables no tools unless the scenario opts in. Only one host may run at a time. Disposal blocks
+input and reload immediately, then restores the global theme aliases, keybindings and color level.
+Concurrent disposal calls share the same cleanup result.
+
+The historical 38-case headless scope on Node and Bun covered these files: `tests/fixture-boundary.test.ts`,
 `tests/monitor/extension-boundaries.test.ts`, and `tests/scenarios/{goal,goal-restore,loop,monitor,
 child-identity,isolation,rules,command-callbacks}.test.ts`. These cover goal continuation,
 evidence/restore, loop scheduling/isolation, monitor lifecycle/failure/cleanup, child rename/reload,
@@ -1520,6 +1524,10 @@ command completions and rules. Pass those ten files to `node ../../scripts/run-v
 The graph controls follow shared helpers and reject fork testing exports in both fixtures.
 The terminal fixture targets stock Pi 1.9 `InteractiveMode` with an injected xterm terminal.
 The headless scope does not exercise terminal rendering or virtual title routing.
+The stock port keeps the title fallback, virtual provider routing and manual /name assertions in
+`titles.test.ts`, monitor rendering in `extension-terminal.test.ts` and styled-cell checks in
+`stats-view.test.ts`. The stock editor replaces fork input dispatch, not those assertions.
+Static graph checks do not replace the full suite or establish runtime parity.
 
 Native process tests require macOS or Linux. From `packages/session-kit`:
 
