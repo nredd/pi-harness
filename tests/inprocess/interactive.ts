@@ -35,7 +35,7 @@ export async function startInteractive({
 			...extensionFactories,
 			(pi) => {
 				pi.on("session_start", (_, ctx) => {
-					// Stock supplies a stable TUI proxy across reloads. Remove the widget before layout.
+					// Reuse the first repaint handle across reloads. Remove the temporary widget before layout.
 					if (tui) return;
 					ctx.ui.setWidget("test-frame", (screen) => {
 						tui = screen;
@@ -64,7 +64,7 @@ export async function startInteractive({
 	const emulator = new xterm.Terminal({ cols: columns, rows, allowProposedApi: true });
 	let receive: ((data: string) => void) | undefined;
 	let resized: (() => void) | undefined;
-	// Return xterm's device-attribute replies so stock color negotiation can finish without a timer.
+	// Forward xterm replies to the same input handler as keystrokes.
 	emulator.onData((data) => receive?.(data));
 	let onPaint: (() => void) | undefined;
 	const terminal: Terminal = {

@@ -41,9 +41,16 @@ it("batch result with no extra detail stays flat in core", async () => {
 		assertFlat();
 		expect(expansions.has(true)).toBe(true);
 		expansions.clear();
+		await host.click(2, rowOf(host, /^\s*✓\s*$/));
+		assertFlat();
+		expect(expansions.has(false)).toBe(true);
+
+		expansions.clear();
 		host.input("\x0f");
 		await host.settle();
 		assertFlat();
+		expect(expansions.has(true)).toBe(true);
+		expansions.clear();
 		host.input("\x0f");
 		await host.settle();
 		assertFlat();
