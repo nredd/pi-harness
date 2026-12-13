@@ -23,6 +23,9 @@ const RETRY = { retry: { enabled: true, maxRetries: 2, baseDelayMs: 1 } };
 const NO_RETRY = { retry: { enabled: false } };
 const DENIED = /denied|forbidden|403/i;
 
+/** Per-session event type log, filled by `openSession`. */
+const eventLog = new WeakMap();
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function deferred() {
@@ -217,7 +220,6 @@ async function prompt(session, text) {
 	}
 }
 
-const eventLog = new WeakMap();
 const eventCounts = (session) => {
 	const counts = {};
 	for (const type of eventLog.get(session) ?? []) counts[type] = (counts[type] ?? 0) + 1;
@@ -348,6 +350,7 @@ async function settleVariant(root, name, { abortMode, honorSignal }) {
 	return finish(world, session, {
 		abortMode,
 		honorSignal,
+		abortFired: cancellation !== undefined,
 		outcome,
 		observe: {
 			settleCalls: observe.settleCalls,
@@ -364,17 +367,16 @@ async function settleVariant(root, name, { abortMode, honorSignal }) {
 	});
 }
 
-const settleScenarios = {
-	"settle-control": (root) => settleVariant(root, "settle-control", { abortMode: "none", honorSignal: false }),
-	"settle-abort-ignoring-signal": (root) =>
-		settleVariant(root, "settle-abort-ignoring-signal", { abortMode: "while-awaiting", honorSignal: false }),
-	"settle-abort-honoring-signal": (root) =>
-		settleVariant(root, "settle-abort-honoring-signal", { abortMode: "while-awaiting", honorSignal: true }),
-	"settle-abort-sync-in-handler": (root) =>
-		settleVariant(root, "settle-abort-sync-in-handler", { abortMode: "sync-in-handler", honorSignal: false }),
-	"settle-abort-on-context-edit": (root) =>
-		settleVariant(root, "settle-abort-on-context-edit", { abortMode: "on-context-edit-appended", honorSignal: false }),
+const settleVariants = {
+	"settle-control": { abortMode: "none", honorSignal: false },
+	"settle-abort-ignoring-signal": { abortMode: "while-awaiting", honorSignal: false },
+	"settle-abort-honoring-signal": { abortMode: "while-awaiting", honorSignal: true },
+	"settle-abort-sync-in-handler": { abortMode: "sync-in-handler", honorSignal: false },
+	"settle-abort-on-context-edit": { abortMode: "on-context-edit-appended", honorSignal: false },
 };
+const settleScenarios = Object.fromEntries(
+	Object.entries(settleVariants).map(([name, variant]) => [name, (root) => settleVariant(root, name, variant)]),
+);
 
 async function failed429(root, name, { settings, responses }) {
 	const world = await createWorld(root, name, responses);
@@ -447,6 +449,7 @@ export async function runAll(root, onProgress = () => {}) {
 	return results;
 }
 
+/** Extension entry point: register `/router-probe`, which writes `router-probe.json` in the cwd. */
 export default function (pi) {
 	pi.registerCommand("router-probe", {
 		description: "Measure stock virtual-model routing, settle and failure behavior with synthetic responses",
@@ -455,10 +458,10 @@ export default function (pi) {
 			const root = join(process.cwd(), "worlds");
 			await mkdir(root);
 			// Rewritten after every scenario so a supervisor kill still leaves a partial record.
-			const save = (scenarios) =>
+			const save = (results) =>
 				writeFile(
 					join(process.cwd(), "router-probe.json"),
-					JSON.stringify({ stockVersion: VERSION, scenarios }, null, 1),
+					JSON.stringify({ stockVersion: VERSION, scenarios: results }, null, 1),
 				);
 			await runAll(root, save);
 		},
