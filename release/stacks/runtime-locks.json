@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "stack_sha256": "c1acb346ac44d71b50f67fa223cb3cb4a26d107ceedeea5508c98d714cd9e524",
+  "stack_sha256": "fe436486fbed49b9c7d21d09f1efd4b556f2c7108908041ad52d6eece43cf058",
   "platforms": {
     "darwin-arm64": {
       "core": {
@@ -1541,7 +1541,6 @@
           "private": true,
           "dependencies": {
             "@nredd/pi-preset": "0.7.0",
-            "@gotgenes/pi-anthropic-auth": "3.4.3",
             "pi-web-access": "0.43.0",
             "@nredd/pi-todo": "2.16.0",
             "@nredd/pi-subagents": "0.22.0-nredd.12",
@@ -1571,7 +1570,6 @@
               "name": "pi-stack-agent-runtime",
               "version": "1.0.0",
               "dependencies": {
-                "@gotgenes/pi-anthropic-auth": "3.4.3",
                 "@nredd/pi-computer-use": "0.8.0",
                 "@nredd/pi-dev-tools": "0.10.0",
                 "@nredd/pi-plan-mode": "0.59.3-nredd.6",
@@ -2187,19 +2185,6 @@
                 "@modelcontextprotocol/sdk": {
                   "optional": true
                 }
-              }
-            },
-            "node_modules/@gotgenes/pi-anthropic-auth": {
-              "version": "3.4.3",
-              "resolved": "https://registry.npmjs.org/@gotgenes/pi-anthropic-auth/-/pi-anthropic-auth-3.4.3.tgz",
-              "integrity": "sha512-w2WwBxUKY4pLOHYvVdkR39lDrFgRrETIs3Oh5iCK461nL5MhKjW18iBjBD9DkTJlcavKZkrRvRvQnLz9o8DVMg==",
-              "license": "MIT",
-              "engines": {
-                "node": ">=22"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-ai": ">=0.86.0",
-                "@earendil-works/pi-coding-agent": ">=0.86.0"
               }
             },
             "node_modules/@hono/node-server": {
@@ -7999,7 +7984,6 @@
           "private": true,
           "dependencies": {
             "@nredd/pi-preset": "0.7.0",
-            "@gotgenes/pi-anthropic-auth": "3.4.3",
             "pi-web-access": "0.43.0",
             "@nredd/pi-todo": "2.16.0",
             "@nredd/pi-subagents": "0.22.0-nredd.12",
@@ -8029,7 +8013,6 @@
               "name": "pi-stack-agent-runtime",
               "version": "1.0.0",
               "dependencies": {
-                "@gotgenes/pi-anthropic-auth": "3.4.3",
                 "@nredd/pi-computer-use": "0.8.0",
                 "@nredd/pi-dev-tools": "0.10.0",
                 "@nredd/pi-plan-mode": "0.59.3-nredd.6",
@@ -8645,19 +8628,6 @@
                 "@modelcontextprotocol/sdk": {
                   "optional": true
                 }
-              }
-            },
-            "node_modules/@gotgenes/pi-anthropic-auth": {
-              "version": "3.4.3",
-              "resolved": "https://registry.npmjs.org/@gotgenes/pi-anthropic-auth/-/pi-anthropic-auth-3.4.3.tgz",
-              "integrity": "sha512-w2WwBxUKY4pLOHYvVdkR39lDrFgRrETIs3Oh5iCK461nL5MhKjW18iBjBD9DkTJlcavKZkrRvRvQnLz9o8DVMg==",
-              "license": "MIT",
-              "engines": {
-                "node": ">=22"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-ai": ">=0.86.0",
-                "@earendil-works/pi-coding-agent": ">=0.86.0"
               }
             },
             "node_modules/@hono/node-server": {
@@ -14457,7 +14427,6 @@
           "private": true,
           "dependencies": {
             "@nredd/pi-preset": "0.7.0",
-            "@gotgenes/pi-anthropic-auth": "3.4.3",
             "pi-web-access": "0.43.0",
             "@nredd/pi-todo": "2.16.0",
             "@nredd/pi-subagents": "0.22.0-nredd.12",
@@ -14487,7 +14456,6 @@
               "name": "pi-stack-agent-runtime",
               "version": "1.0.0",
               "dependencies": {
-                "@gotgenes/pi-anthropic-auth": "3.4.3",
                 "@nredd/pi-computer-use": "0.8.0",
                 "@nredd/pi-dev-tools": "0.10.0",
                 "@nredd/pi-plan-mode": "0.59.3-nredd.6",
@@ -15103,19 +15071,6 @@
                 "@modelcontextprotocol/sdk": {
                   "optional": true
                 }
-              }
-            },
-            "node_modules/@gotgenes/pi-anthropic-auth": {
-              "version": "3.4.3",
-              "resolved": "https://registry.npmjs.org/@gotgenes/pi-anthropic-auth/-/pi-anthropic-auth-3.4.3.tgz",
-              "integrity": "sha512-w2WwBxUKY4pLOHYvVdkR39lDrFgRrETIs3Oh5iCK461nL5MhKjW18iBjBD9DkTJlcavKZkrRvRvQnLz9o8DVMg==",
-              "license": "MIT",
-              "engines": {
-                "node": ">=22"
-              },
-              "peerDependencies": {
-                "@earendil-works/pi-ai": ">=0.86.0",
-                "@earendil-works/pi-coding-agent": ">=0.86.0"
               }
             },
             "node_modules/@hono/node-server": {

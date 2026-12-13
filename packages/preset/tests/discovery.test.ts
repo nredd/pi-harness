@@ -6,23 +6,13 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import {
-	DefaultPackageManager,
-	DefaultResourceLoader,
-	parseFrontmatter,
-	type ResolvedResource,
-	SettingsManager,
-	VERSION,
+import type {
+	ResolvedResource,
+	DefaultResourceLoader as ResourceLoader,
+	SettingsManager as Settings,
 } from "@earendil-works/pi-coding-agent";
-import { loadCustomAgents } from "@nredd/pi-subagents/src/custom-agents.ts";
-import {
-	packageAgentDirs,
-	resetPackageState,
-	setPackageAgentsGate,
-} from "@nredd/pi-subagents/src/package-resources.ts";
-import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { onTestFinished, test } from "vitest";
-import { manifest, pkgRoot } from "./fixtures/package.ts";
+import { makeOwnedTempDir, makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, onTestFinished, test } from "vitest";
 
 const PROMPTS = ["orchestrator"];
 const SKILLS = [
@@ -46,11 +36,8 @@ const THEMES = ["belafonte-day", "tokyonight-storm"];
  * network-capable path. The agent dir is also passed explicitly to every Pi API used below, so
  * the env redirection is a second layer, not the only one.
  *
- * Limit: this runs in the test process, after `@earendil-works/pi-coding-agent` was imported, so a
- * constant computed at import time would not see the redirection. Pi 1.3.0 computed none of the
- * paths used here at import time (historical observation in `dist/config.js` and
- * `dist/core/package-manager.js`; not re-verified on 1.9.0).
- * A different Pi version would need a subprocess with a clean env instead.
+ * Pi and its dependent fixtures are dynamically imported only after a disposable import environment
+ * is established. Each test then supplies its own sandbox and explicit agent directory.
  */
 const ISOLATED_ENV = [
 	"HOME",
@@ -67,12 +54,39 @@ const ISOLATED_ENV = [
 	"XDG_STATE_HOME",
 ] as const;
 
+const importDir = makeOwnedTempDir("pi-preset-import-");
+const importRoot = realpathSync(importDir.dir);
+const savedImportEnv = new Map(ISOLATED_ENV.map((key) => [key, process.env[key]]));
+for (const key of ISOLATED_ENV) process.env[key] = key === "PI_OFFLINE" ? "1" : importRoot;
+// Let Pi locate its installed package rather than an inherited package override.
+delete process.env.PI_PACKAGE_DIR;
+let pi: typeof import("@earendil-works/pi-coding-agent");
+let agents: typeof import("@nredd/pi-subagents/src/custom-agents.ts");
+let resources: typeof import("@nredd/pi-subagents/src/package-resources.ts");
+let pkg: typeof import("./fixtures/package.ts");
+try {
+	pi = await import("@earendil-works/pi-coding-agent");
+	agents = await import("@nredd/pi-subagents/src/custom-agents.ts");
+	resources = await import("@nredd/pi-subagents/src/package-resources.ts");
+	pkg = await import("./fixtures/package.ts");
+} finally {
+	for (const [key, value] of savedImportEnv) {
+		if (value === undefined) delete process.env[key];
+		else process.env[key] = value;
+	}
+}
+afterAll(() => importDir.remove());
+const { DefaultPackageManager, DefaultResourceLoader, parseFrontmatter, SettingsManager, VERSION } = pi;
+const { loadCustomAgents } = agents;
+const { packageAgentDirs, resetPackageState, setPackageAgentsGate } = resources;
+const { manifest, pkgRoot } = pkg;
+
 interface Sandbox {
 	root: string;
 	home: string;
 	agentDir: string;
 	cwd: string;
-	settingsManager: SettingsManager;
+	settingsManager: Settings;
 }
 
 /**
@@ -115,7 +129,7 @@ async function withSandbox<T>(fn: (box: Sandbox) => Promise<T>): Promise<T> {
 	}
 }
 
-async function load({ agentDir, cwd, settingsManager }: Sandbox): Promise<DefaultResourceLoader> {
+async function load({ agentDir, cwd, settingsManager }: Sandbox): Promise<ResourceLoader> {
 	const loader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noContextFiles: true });
 	await loader.reload();
 	return loader;
