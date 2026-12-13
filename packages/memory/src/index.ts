@@ -27,7 +27,7 @@ import { type ExecFileOptions, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Message, StringEnum, Type } from "@earendil-works/pi-ai";
+import { type Message, StringEnum } from "@earendil-works/pi-ai";
 import { complete } from "@earendil-works/pi-ai/compat";
 import {
 	convertToLlm,
@@ -36,6 +36,7 @@ import {
 	type SessionEntry,
 	serializeConversation,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 
 // ---------------------------------------------------------------------------
 // Paths (mutable for testing via _setBaseDir / _resetBaseDir)
@@ -1581,7 +1582,9 @@ export default function (pi: ExtensionAPI) {
 
 		if (mode === "per-turn") {
 			const skipSearch = process.env.PI_MEMORY_NO_SEARCH === "1";
-			const searchResults = skipSearch ? "" : await searchRelevantMemories(event.prompt ?? "");
+			const content = event.messageType === "user" ? event.prompt : event.message.content;
+			const prompt = typeof content === "string" ? content : content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+			const searchResults = skipSearch ? "" : await searchRelevantMemories(prompt);
 			memoryContext = buildMemoryContext(searchResults);
 		} else {
 			// "stable" means stable: once taken, the block is emitted byte-for-byte

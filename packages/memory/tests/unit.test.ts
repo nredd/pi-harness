@@ -6,7 +6,8 @@
  * Uses temp directories for all file I/O — does not touch real memory files.
  */
 
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, vi, test } from "vitest";
+const mock = vi.fn;
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -55,7 +56,7 @@ import {
 	shortSessionId,
 	todayStr,
 	yesterdayStr,
-} from "../index.js";
+} from "../src/index.ts";
 
 // ---------------------------------------------------------------------------
 // Test helpers
@@ -207,7 +208,7 @@ describe("GitHub Actions workflows", () => {
 });
 
 // We need to import the default export to register tools
-import registerExtension from "../index.js";
+import registerExtension from "../src/index.ts";
 
 // ==========================================================================
 // 1. Utility functions
@@ -408,7 +409,7 @@ describe("dailyPath", () => {
 
 	test("returns path with .md extension", () => {
 		const result = dailyPath("2026-02-15");
-		expect(result).toEndWith("2026-02-15.md");
+		expect(result.endsWith("2026-02-15.md")).toBe(true);
 	});
 
 	test("uses daily subdirectory", () => {
@@ -611,7 +612,7 @@ describe("buildMemoryContext", () => {
 		fs.writeFileSync(path.join(tmpDir, "daily", `${today}.md`), "Daily content", "utf-8");
 
 		const ctx = buildMemoryContext();
-		expect(ctx).toStartWith("# Memory");
+		expect(ctx.startsWith("# Memory")).toBe(true);
 		expect(ctx).toContain("---");
 		expect(ctx).toContain("Memory content");
 		expect(ctx).toContain("Task");
