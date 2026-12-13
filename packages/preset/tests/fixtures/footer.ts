@@ -2,16 +2,12 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { SessionManager } from "@earendil-works/pi-coding-agent";
-import {
-	createInteractiveHarness,
-	type InteractiveHarness,
-	type InteractiveHarnessOptions,
-} from "@earendil-works/pi-coding-agent/testing/interactive";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { onTestFinished } from "vitest";
 import { createExpandedFooter } from "../../src/index.ts";
+import { createInteractiveHarness, type InteractiveHarness, type InteractiveHarnessOptions } from "./footer-host.ts";
 
 import { UsageBus } from "./usage.ts";
 
