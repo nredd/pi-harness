@@ -556,7 +556,6 @@ test("scans owned tracked and untracked test sources only", async () => {
 		"packages/x/test/helper.mjs": bad,
 		"scripts/tool.test.ts": bad,
 		"packages/x/src/runtime.ts": bad,
-		"forks/pi/tests/fork.test.ts": bad,
 		"tests/notes.txt": bad,
 	});
 	const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8" });

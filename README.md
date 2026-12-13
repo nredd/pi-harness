@@ -112,6 +112,8 @@ Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)
 make check                   # owned-code gate: check-commits check-ts check-scripts check-integration
 make check-package-contracts # packed tarballs through stock Pi 1.9.0 (npm SHA-512 pinned); not part of `make check`
+make check-session-kit-package-contract         # packed monitor and stats contract in isolation
+make check-subscription-router-package-contract # packed router contract in isolation
 make help                    # every target
 ```
 
@@ -258,7 +260,9 @@ make help                    # every target
   CI never sets `VITEST_MAX_WORKERS`; locally the `heavy` wrapper sets 2, so these packages now run serially and `computer-use` takes about twice as long locally; CI timings are unchanged.
   A suite that shares state beyond serial files (HOME, ports, global tools) isolates it per file; it does not lean on serialization
 - Packages build and test against the core fork's release tarballs pinned in root `overrides`.
-  Stock Pi compatibility is `make check-package-contracts`' job.
+  Stock Pi compatibility is `make check-package-contracts`' job. Its preset audit installs the packed
+  preset and loads its footer and skills with the stock resource loader, so a separate preset target
+  would duplicate that check. Agent behavior is covered by the in-process suite.
   `scripts/package_contracts.py` is the sole tarball-membership authority: every package has exact
   `packed_files` (and counted patterns for hashed chunks). `make check-scripts` runs its
   `--packed-files-only` path without stock Pi, including production-source completeness and test/fixture

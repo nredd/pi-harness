@@ -1,9 +1,10 @@
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { DefaultPackageManager, type ResolvedResource, SettingsManager } from "@earendil-works/pi-coding-agent";
+import { homedir } from "node:os";
+import { join, sep } from "node:path";
+import { DefaultPackageManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
-import { isAmbientUserAgentsSkill, preloadSkills } from "../src/skill-loader.ts";
+import { preloadSkills } from "../src/skill-loader.ts";
 
 // A directory whose listing fails: Bun's `realpathSync` already rejects a mode-000 directory, so a
 // real chmod never reaches the failed listing there and the failure is injected on both engines.
@@ -34,9 +35,17 @@ function createSandbox(projectTrusted: boolean): Sandbox {
 	const cwd = join(root, "project");
 	const agentDir = join(root, "agent");
 	mkdirSync(cwd, { recursive: true });
-	const homeDir = join(root, "home");
 	mkdirSync(agentDir, { recursive: true });
-	mkdirSync(homeDir, { recursive: true });
+	// Stock Pi resolves its home from `process.env.HOME`: use the launcher's disposable process home,
+	// wiping what a test wrote under it (refusing to touch anything that is not that disposable home).
+	const homeDir = homedir();
+	if (!homeDir.includes(`${sep}pi-vt-`))
+		throw new Error(`Refusing to write fixtures under non-disposable home ${homeDir}`);
+	const wipe = () => {
+		for (const dir of [".agents", ".pi"]) rmSync(join(homeDir, dir), { recursive: true, force: true });
+	};
+	wipe();
+	onTestFinished(wipe);
 	return { root, cwd, agentDir, homeDir, settingsManager: SettingsManager.create(cwd, agentDir, { projectTrusted }) };
 }
 
@@ -591,23 +600,6 @@ describe("preloadSkills", () => {
 			install.mockRestore();
 			vi.unstubAllEnvs();
 		}
-	});
-
-	it("treats only the runtime home's auto-discovered user .agents skills as ambient", () => {
-		const skill = (path: string, scope: "user" | "project", source: string): ResolvedResource => ({
-			path,
-			enabled: true,
-			metadata: { source, scope, origin: "top-level" },
-		});
-		const ambientPath = "/runtime/.agents/skills/review/SKILL.md";
-		expect(isAmbientUserAgentsSkill(skill(ambientPath, "user", "auto"), "/injected", "/runtime")).toBe(true);
-		expect(isAmbientUserAgentsSkill(skill(ambientPath, "user", "auto"), undefined, "/runtime")).toBe(false);
-		expect(isAmbientUserAgentsSkill(skill(ambientPath, "user", "auto"), "/runtime", "/runtime")).toBe(false);
-		expect(isAmbientUserAgentsSkill(skill(ambientPath, "user", "npm:pkg"), "/injected", "/runtime")).toBe(false);
-		expect(isAmbientUserAgentsSkill(skill(ambientPath, "project", "auto"), "/injected", "/runtime")).toBe(false);
-		expect(
-			isAmbientUserAgentsSkill(skill("/injected/.agents/skills/a/SKILL.md", "user", "auto"), "/injected", "/runtime"),
-		).toBe(false);
 	});
 
 	it("skips package discovery when no skills are named", async () => {

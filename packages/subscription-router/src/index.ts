@@ -2,8 +2,7 @@
  * pi-subscription-router: `router/<profile>` virtual models that route across
  * included subscription quota.
  *
- * Wiring only; the logic lives in `router.ts` (chain routing), `evidence.ts` (what confirms a block),
- * `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
+ * Wiring only; the logic lives in `router.ts` (chain routing), `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
  * every session in the process, including in-process subagent children that
  * load their own copy of this module, sees the same confirmed blocks.
  */
@@ -29,14 +28,20 @@ import {
 	ROUTER_PROVIDER,
 	THINKING_LEVELS,
 } from "./config.ts";
-import { confirmEvidence, FailureHistory, type UsageRead } from "./evidence.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
-import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
+import {
+	type Admission,
+	formatDecision,
+	RETRY_TARGET_UNKNOWN,
+	type RouteDecision,
+	type RouteEnv,
+	Router,
+} from "./router.ts";
 import { formatScore } from "./selection.ts";
 import { collectorIdFor, type RegistryContext, UsageService } from "./usage.ts";
 import { bindViewStore, type ViewStore } from "./view-store.ts";
@@ -52,61 +57,7 @@ export {
 
 const SHARED_KEY: unique symbol = Symbol.for("pi-subscription-router.shared");
 const DECISIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.decisions");
-const SELECTIONS_KEY: unique symbol = Symbol.for("pi-subscription-router.selections");
-const FAILURES_KEY: unique symbol = Symbol.for("pi-subscription-router.failures");
 
-/**
- * Failure counts belong to the marks they can create: every router sharing a tracker, including
- * disk-loaded copies in in-process children, counts one model's failures together.
- */
-function failureHistory(tracker: ExhaustionTracker): FailureHistory {
-	const host = globalThis as typeof globalThis & { [FAILURES_KEY]?: WeakMap<ExhaustionTracker, FailureHistory> };
-	host[FAILURES_KEY] ??= new WeakMap();
-	let history = host[FAILURES_KEY].get(tracker);
-	if (!history) {
-		history = new FailureHistory();
-		host[FAILURES_KEY].set(tracker, history);
-	}
-	return history;
-}
-
-/** Selection epochs belong to the requester, even when a sibling registered its route. */
-function selectionEpoch(manager: object | undefined): { generation: number } {
-	// Partial legacy hosts have no session identity, just like sessionDecisions below.
-	if (!manager) return { generation: 0 };
-	const host = globalThis as typeof globalThis & { [SELECTIONS_KEY]?: WeakMap<object, { generation: number }> };
-	host[SELECTIONS_KEY] ??= new WeakMap();
-	let epoch = host[SELECTIONS_KEY].get(manager);
-	if (!epoch) {
-		epoch = { generation: 0 };
-		host[SELECTIONS_KEY].set(manager, epoch);
-	}
-	return epoch;
-}
-
-/** Capture before awaiting evidence. Physical response metadata never changes this epoch. */
-function captureSelection(ctx: ExtensionContext, signal: AbortSignal | undefined): () => boolean {
-	const manager = ctx.sessionManager;
-	const epoch = selectionEpoch(manager);
-	const generation = epoch.generation;
-	// A runtime may serve a requester that never loaded this extension. Its durable
-	// model-change identity still detects manual pins and ABA without an event listener.
-	const selectionId = () =>
-		manager
-			?.getBranch?.()
-			.filter((entry) => entry.type === "model_change")
-			.at(-1)?.id;
-	const selected = selectionId();
-	return () => {
-		if (signal?.aborted || epoch.generation !== generation) return false;
-		try {
-			return selectionId() === selected;
-		} catch {
-			// A retained manager view can become stale during session replacement.
-			return false;
-		}
-	};
-}
 const RPC_ADMIT = "router:rpc:admit";
 const RPC_USAGE = "router:rpc:usage";
 const PROMPT_SECTION = "subscription_usage";
@@ -182,35 +133,12 @@ function shared(): Shared {
 	return host[SHARED_KEY];
 }
 
-/** How a failure is confirmed: the shared usage cache and failure counts, per provider declaration. */
-interface Confirmation {
-	declarations: Readonly<Record<string, ProviderConfig>>;
-	history: FailureHistory;
-}
-
-/** `RouteEnv` backed by the model registry, the shared usage cache and each provider's evidence chain. */
-function routeEnv(ctx: RegistryContext, usage: RouterUsage, { declarations, history }: Confirmation): RouteEnv {
-	const read: UsageRead = {
-		get: (provider, options) => usage.get(ctx, provider, options),
-		decisionFor: (model, snapshot) => usage.decisionFor(model, snapshot),
-	};
+/** `RouteEnv` backed by the model registry. Retries never confirm evidence here (cuts R2-R4), so it has no `refresh`. */
+function routeEnv(ctx: RegistryContext): RouteEnv {
 	return {
 		resolve: (entry: ChainEntry) => {
 			const model = ctx.modelRegistry.find(entry.provider, entry.id);
 			return model && ctx.modelRegistry.hasConfiguredAuth(model) ? model : undefined;
-		},
-		refresh: (model, signal, notBefore, failed) => {
-			const declared = Object.hasOwn(declarations, model.provider) ? declarations[model.provider] : undefined;
-			return confirmEvidence(
-				read,
-				history,
-				declared,
-			)({
-				model,
-				failedAt: notBefore,
-				signal,
-				message: failed,
-			});
 		},
 	};
 }
@@ -364,8 +292,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		const profiles = config.ok ? config.profiles : [];
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
 		usage.configureCollectors?.(declarations);
-		const history = failureHistory(tracker);
-		const confirmation: Confirmation = { declarations, history };
 		const profileById = new Map(profiles.map((profile) => [profile.id, profile]));
 		/**
 		 * Child sessions share their parent's model runtime and each re-registers `router/*` into it,
@@ -382,30 +308,24 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				name: profile.name,
 				thinkingLevels: THINKING_LEVELS,
 				route: async (request, ctx) => {
-					const { session, appendEntry } = ctx as RequesterContext;
-					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
-					if (!session || !appendEntry || !("sessionManager" in session)) {
-						// Registrant context: `ctx` only serves the gap before session_start, when this session cannot have been disposed.
-						return router.route(profile, request, routeEnv(registry ?? ctx, usage, confirmation));
+					// Stock builds `ctx` for the session that REGISTERED the route, which may not be the asker (cuts R2-R4, #1720), so a
+					// retry never confirms, marks or switches: it keeps its failed model (`Router.retain`), for requester and registrant alike.
+					if (request.reason === "retry") {
+						// No identified failed model means nothing to keep, and picking one would be a silent substitution: refuse.
+						if (!request.failed) throw new Error(RETRY_TARGET_UNKNOWN);
+						return router.retain(profile, request.failed, request);
 					}
+					const { session, appendEntry } = ctx as RequesterContext;
+					const env = routeEnv(registry ?? ctx);
+					// `in`, not a read: a stale session's `sessionManager` getter throws. A partial host without one has no owner to key on.
+					if (!session || !appendEntry || !("sessionManager" in session)) return router.route(profile, request, env);
 					const requester = { session, appendEntry };
-					const current = request.reason === "retry" ? captureSelection(session, request.signal) : () => true;
-					const assertCurrent = (): void => {
-						if (!current()) throw new Error("subscription-router: request selection changed or was cancelled");
-					};
-					// Shared confirmation may finish, but only its original requester can commit a route.
-					return router.route(
-						profile,
-						request,
-						{ ...routeEnv(registry ?? ctx, usage, confirmation), assertCurrent },
-						(decision) => recordFor(requester, decision),
-					);
+					return router.route(profile, request, env, (decision) => recordFor(requester, decision));
 				},
 			});
 		}
 
 		pi.on("session_start", (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
 			registry = { modelRegistry: ctx.modelRegistry };
 			// A new or resumed session has no durable decision yet; its first pick must persist.
 			registrantState.persisted.clear();
@@ -437,15 +357,9 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
 				return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
 			}
-			// A success between two ambiguous quota failures means they were not one exhaustion.
-			history.succeeded({ provider: message.provider, id: message.model }, message.timestamp);
 		});
 
-		pi.on("model_select", (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
-		});
-		pi.on("session_shutdown", async (_event, ctx) => {
-			selectionEpoch(ctx.sessionManager).generation++;
+		pi.on("session_shutdown", async () => {
 			await state.view?.flush();
 		});
 
@@ -496,7 +410,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 						ctx.ui.notify(`subscription-router: unknown profile '${id}'`, "error");
 						return;
 					}
-					const evaluation = router.explain(profile, routeEnv(ctx, usage, confirmation));
+					const evaluation = router.explain(profile, routeEnv(ctx));
 					const json = JSON.stringify(evaluation, null, 2);
 					ctx.ui.notify(
 						flags.length
@@ -553,7 +467,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action === "reset") {
 					tracker.clear();
-					history.clear();
 					ctx.ui.notify(
 						"subscription-router: cleared LOCAL blocks and provider denials; provider state unchanged",
 						"info",
@@ -575,7 +488,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 								const snapshot = usage.peek(provider);
 								return snapshot ? [snapshot] : [];
 							});
-				const env = routeEnv(ctx, usage, confirmation);
+				const env = routeEnv(ctx);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
 				for (const profile of profiles) {
 					const picked = router.pick(profile, env);
@@ -608,7 +521,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			if (params.refresh === true) {
 				await Promise.all(admitProviders(ref, profileById, declarations).map((provider) => usage.get(ctx, provider)));
 			}
-			const admission = router.admit(ref, profileById, routeEnv(ctx, usage, confirmation));
+			const admission = router.admit(ref, profileById, routeEnv(ctx));
 			if (admission.ok || admission.resetAt === undefined) return admission;
 			return { ...admission, waitMs: Math.max(0, admission.resetAt - now()) };
 		});

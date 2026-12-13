@@ -118,6 +118,10 @@ tiebreak in `packages/dev-tools/src/resource/index.ts`, and `stop_hostile_child(
 `scripts/package_contracts.py` (whether the marker's exit status was collected before cleanup). Fixture
 tests now pin all three. Caps are references, not waivers: they never rise, and `target.branches` is 0.
 
+Pending entries may inventory an explicitly named test file; test globs still exclude tests, and measured
+entries cannot claim tests as owned source. The compaction probe's Vitest configuration is measured by
+`import-audit`, while the probe itself remains a pending test, not a coverage producer.
+
 `coverage/policy.json` is the reviewed inventory and the only threshold policy. Its target is
 zero uncovered lines, functions, branches and statements. Schema version 2 keys each signal's `max_uncovered`
 integer budgets (or report-only reference numbers) by runner OS: `darwin` (`macos-14`),
@@ -615,7 +619,7 @@ A suffix in neither `SOURCE_SUFFIXES` nor the known-inert `NON_SOURCE_SUFFIXES` 
 also fails, so a new language is classified deliberately (#694). Declaration files (`.d.ts`, `.d.mts`) pass
 only through a reasoned exclusion that matches an existing file under its package root: `type-only` for hand-written
 declarations, `generated` for tool output such as `docs/next-env.d.ts`. A dead glob fails the audit. Whole directories stay out only via `unmeasured_trees` in
-`coverage/policy.json`, each with a tracking issue and reason (today: `forks/`, #693). An entry must be a normalised, existing directory or gitlink, unique, and may not equal, sit inside or contain a package root or any owned file. Every gitlink (submodule, e.g. `forks/pi`) must be covered by an entry or the audit fails, so dropping the `forks` entry is caught. The audit does not check that the tracking issue is still open (the gate has no network). Shell
+`coverage/policy.json`, each with a tracking issue and reason (today: none; the `forks/` entry, #693, was removed with the fork). An entry must be a normalised, existing directory or gitlink, unique, and may not equal, sit inside or contain a package root or any owned file. Every gitlink (submodule) must be covered by an entry or the audit fails. The audit does not check that the tracking issue is still open (the gate has no network). Shell
 scripts under `scripts/` are the `shell-scripts` package, `pending` with no coverage claim (#695).
 No shell producer, inventory or budget changes are implied; PowerShell and WSL execution are no longer CI targets.
 `computer-use` owns `native/macos/*.swift`, so new Swift files join its inventory.

@@ -1,4 +1,4 @@
-.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-resource-sampler-contract release-manifest clean
+.PHONY: help build verify-root-overrides install install-owned check check-commits check-ts check-scripts check-coverage check-integration check-probes check-providers check-import-audit check-package-contracts check-plan-mode-package-contract check-computer-use-package-contract check-subagents-package-contract check-todo-package-contract check-dev-tools-package-contract check-session-kit-package-contract check-subscription-router-package-contract check-resource-sampler-contract release-manifest clean
 
 # One Python gate: ruff, ty, then pytest across cores (`--dist loadfile` keeps each test file on one worker)
 # with branch-measured LCOV written under `<dir>/coverage/python/` for `scripts/coverage_accounting.py`.
@@ -16,9 +16,9 @@ help:  ## List targets
 verify-root-overrides:  ## Verify root core overrides: stock versions offline against the reviewed upstream pin, fork URLs against the lockfile, SHA256SUMS/legacy pins and provenance
 	PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides --root .
 
-install: install-owned  ## Install everything `make check` needs. Never touches forks/
+install: install-owned  ## Install everything `make check` needs
 
-install-owned: verify-root-overrides  ## Verify root core overrides, install owned dependencies (npm ci --ignore-scripts, uv sync --locked), then `make build`. Never touches forks/
+install-owned: verify-root-overrides  ## Verify root core overrides, install owned dependencies (npm ci --ignore-scripts, uv sync --locked), then `make build`
 	env -u GH_TOKEN npm ci --ignore-scripts
 	$(MAKE) build
 	cd release && env -u GH_TOKEN uv sync --locked
@@ -35,7 +35,7 @@ check-native-lint:  ## Statically lint tracked shell/workflow/PowerShell sources
 build:  ## Build every generated `dist/` (gitignored; `pi.extensions`, the `local` stack and inprocess tests load it). Needs `npm ci` first
 	env -u GH_TOKEN npm run build
 
-check: check-commits check-ts check-scripts check-integration  ## Owned-code gates only (NOT forks, NOT the full stack)
+check: check-commits check-ts check-scripts check-integration  ## Owned-code gates only (NOT the full stack)
 	$(MAKE) check-coverage
 
 check-commits:  ## Validate the complete PR/push commit range, or the latest local commit (COMMIT_RANGE overrides)
@@ -83,7 +83,7 @@ report-script-coverage:
 check-coverage:  ## Account for existing reports without running any tests; compare budgets to BASE, else HEAD's merge base with origin/main; COVERAGE_OS=darwin|linux names the reports' OS, COVERAGE_HOST the CI host class, COVERAGE_SKIPPED_GATES the gates the CI plan skipped
 	uv run --locked --project tests/integration python scripts/coverage_accounting.py $(if $(filter undefined,$(origin BASE)),--compare-ref origin/main,--base "$(BASE)")$(if $(COVERAGE_OS), --os "$(COVERAGE_OS)")$(if $(COVERAGE_HOST), --host "$(COVERAGE_HOST)")$(if $(COVERAGE_SKIPPED_GATES), --skipped-gates "$(COVERAGE_SKIPPED_GATES)")
 
-check-integration:  ## Integration and release units; requires initialized `forks/pi` Gitlink (no real pi or scenarios)
+check-integration:  ## Integration and release units; no real pi or scenarios
 	$(call PY_GATE,release,,-c pyproject.toml ../tests/integration/tests,pi_release)
 	$(call PY_GATE,tests/integration,,tests,harness)
 	$(MAKE) check-probes
@@ -136,6 +136,15 @@ check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoi
 check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.9.0
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-todo $(if $(REPORT),--report $(REPORT))
 
+check-dev-tools-package-contract:  ## Packed @nredd/pi-dev-tools through exact stock Pi 1.9.0, incl. real git_status/resource_snapshot calls
+	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-dev-tools $(if $(REPORT),--report $(REPORT))
+
+check-session-kit-package-contract:  ## Packed @nredd/pi-session-kit through exact stock Pi 1.9.0, incl. monitor and stats
+	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-session-kit $(if $(REPORT),--report $(REPORT))
+
+check-subscription-router-package-contract:  ## Packed @nredd/pi-subscription-router through exact stock Pi 1.9.0, incl. routing
+	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-subscription-router $(if $(REPORT),--report $(REPORT))
+
 .PHONY: check-changelog-fragments fold-changelog
 check-changelog-fragments:  ## Validate enrolled fragment names, issue attribution, bullets and fold inputs without writing
 	uv run --locked --project tests/integration python scripts/changelog_fragments.py
@@ -146,6 +155,6 @@ fold-changelog: check-changelog-fragments  ## Explicitly fold enrolled fragments
 release-manifest:  ## Generate release/manifests/<release-id>.json from Gitlinks and package manifests
 	cd scripts && uv run --locked --project ../tests/integration python release_manifest.py $(ARGS)
 
-clean:  ## Remove caches and build output (never touches forks/)
+clean:  ## Remove caches and build output
 	rm -rf node_modules tests/integration/.venv
 	find packages tests release scripts -type d \( -name __pycache__ -o -name .pytest_cache -o -name .ruff_cache -o -name .ty_cache \) -prune -exec rm -rf {} +

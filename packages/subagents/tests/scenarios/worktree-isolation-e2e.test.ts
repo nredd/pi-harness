@@ -1,10 +1,11 @@
 /** Real git worktrees and real child tools, hosted by core's exported in-process session harness. */
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, join } from "node:path";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { nextEvent, outcomes, text, toolCalls } from "@nredd/pi-test-lib/faux";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { NOTIFICATION_HOLD_MS } from "../../src/completion-outbox.ts";
 import { setWorktreeIsolationEnabled } from "../../src/worktree.ts";
 import { answer, notices, ScenarioSession, spawn } from "../fixtures/scenario-session.ts";
@@ -26,9 +27,17 @@ function git(cwd: string, ...args: string[]): string {
 	}).trim();
 }
 
+/** This test's unique directory under the launcher's disposable process home. */
+function homeScratch(): string {
+	const dir = join(homedir(), basename(fixture.root));
+	if (!existsSync(dir)) onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+	return dir;
+}
+
 /** A committed pkg subtree, so isolation has a HEAD and subdirectory scoping to preserve. */
 function repo(): string {
-	const path = join(fixture.root, "code", "target");
+	// Stock Pi's `~` is the process home: use a unique directory under it, removed with the test.
+	const path = join(homeScratch(), "code", "target");
 	mkdirSync(join(path, "pkg"), { recursive: true });
 	git(path, "init", "-q");
 	git(path, "config", "user.name", "h");
@@ -101,7 +110,9 @@ describe("worktree isolation e2e (real git, real pi-mono, faux model)", () => {
 			fixture = new ScenarioSession();
 			const target = repo();
 			expect(() => git(fixture.cwd, "rev-parse", "--is-inside-work-tree")).toThrow();
-			const { h, result } = await run({ cwd: kind === "home" ? "~/code/target/pkg" : join(target, "pkg") });
+			const { h, result } = await run({
+				cwd: kind === "home" ? `~/${basename(fixture.root)}/code/target/pkg` : join(target, "pkg"),
+			});
 			expect(result.isError, result.text).toBe(false);
 			expect(result.text).toContain(CHILD_MARKER);
 			expect(result.text).toContain(`in \`${realpathSync(target)}\``);

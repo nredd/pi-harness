@@ -41,7 +41,7 @@ Or load directly for development:
 pi -e ./src/index.ts
 ```
 
-Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses `message_recorded` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run (as on the pinned fork), preserving successful retries after omitted failed turns. Otherwise, including on stock Pi without that event or when a run settles before mode selection, it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
+Requires pi **1.1.0 or newer**: pi 0.86 and 0.87 moved the system prompt and conversation history into the session transcript, and the `@handle` conversation clone and the agent transcript files are built on that model. The `peerDependencies` range declares it, so npm flags an older pi at install time. Transcript streaming uses stock Pi's `message_end` when it arrives before the first `turn_end` (or a `compaction_start` with unflushed messages) in a run, preserving successful retries after omitted failed turns. When a run settles before mode selection it uses the legacy cursor writer for that run and can omit successful retry turns; set `PI_SUBAGENTS_DEBUG=1` to emit a diagnostic for this fallback. Recorded mode omits extension custom messages; the legacy cursor can include post-prompt custom payloads under a `toolResult` label even though they are not tool results.
 
 ### In-process factory, clock and home
 
@@ -61,7 +61,10 @@ const extension = createSubagentsExtension({ clock });
 
 `SubagentsExtensionOptions` accepts `clock?: Clock` and `homeDir?: string`. An explicit home binds
 user-scoped discovery, settings and child-session paths without mutating `HOME`; omitted homes keep
-call-time host defaults. Explicit agent/session directory overrides still win.
+call-time host defaults. Explicit agent/session directory overrides still win. Stock Pi resolves its own
+home (e.g. the automatic `<home>/.agents/skills` root) from `process.env.HOME` and has no per-child home, so
+a child, mention clone or skill preload for a `homeDir` that is not the process home is refused with
+`does not support a distinct child home`; there is no per-child home isolation.
 
 The exported clock contract matches session-kit's scheduling boundary:
 

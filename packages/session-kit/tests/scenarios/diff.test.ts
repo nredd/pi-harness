@@ -82,7 +82,7 @@ function footer(): void {
 		rows.some((row) => TITLE.test(row) || POSITION.test(row)),
 		shown,
 	).toBe(false);
-	const stats = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+ \(auto\)/.test(row) ? [i] : []));
+	const stats = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+(?: \(auto\))?/.test(row) ? [i] : []));
 	expect(stats, shown).toHaveLength(1);
 	const at = stats[0] ?? -1;
 	expect(rows.slice(at + 1).join("\n"), shown).toContain(STATUS);

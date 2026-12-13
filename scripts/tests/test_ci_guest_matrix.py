@@ -41,13 +41,8 @@ STACK_PLATFORMS = PLATFORMS
 RUNNER_OS = {"ubuntu-24.04": "Linux", "xcode-27": "macOS", "windows-2025": "Windows"}
 PLAN_ONLY = {"Check out the local actions", "Report execution plan"}
 REPORT_PLAN = ROOT / ".github/actions/report-plan/action.yml"
-PERSONAL_STEPS = {
-    "Replay source-selected installer runtime locks without lifecycle scripts",
-    "Strict standalone startup with failure-only diagnostics",
-    "Standalone D and E (personal)",
-}
-LOCAL_STEPS = {"Standalone D and E (local)"}
-BUILD_AND_NODE = {"Assembled D and E boundaries (explicit stack, no machine config)", "Build standalone"}
+PERSONAL_STEPS = {"Replay source-selected installer runtime locks without lifecycle scripts"}
+BUILD_AND_NODE = {"Assembled D and E boundaries (explicit stack, no machine config)"}
 # Each `owned (<os>)` check is its own fan-in job over its own shard job (#350).
 OWNED_FAN_IN = {"ubuntu-24.04": "owned-ubuntu", "macos-14": "owned-macos"}
 OWNED_SHARD_JOBS = {"ubuntu-24.04": "owned-shards-ubuntu", "macos-14": "owned-shards-macos"}
@@ -481,10 +476,9 @@ def test_personal_cell_keeps_setup_but_skips_personal_work_without_stack_inputs(
     assert f"::notice title={check} scenarios NOT RUN::" in stdout
     assert "NOT RUN" in summary
     steps = executed_steps("stack", check, tmp_path, trigger)
-    assert "Fetch exact Gitlinked core release, formula-equivalent install" in steps
-    assert not steps & (PERSONAL_STEPS | LOCAL_STEPS)
+    assert "Report stock Pi binary identity" in steps
+    assert not steps & PERSONAL_STEPS
     assert "Assembled D and E boundaries (explicit stack, no machine config)" not in steps
-    assert "Build standalone" not in steps
 
 
 @pytest.mark.parametrize("event", ["pull_request", "push"])
@@ -498,24 +492,6 @@ def test_personal_cell_runs_only_personal_steps_when_it_runs(tmp_path: Path, eve
     trigger = Trigger(event=event, stack_inputs="false" if event == "push" else "true")
     steps = executed_steps("stack", "stack (ubuntu-24.04, personal)", tmp_path, trigger)
     assert steps >= PERSONAL_STEPS | BUILD_AND_NODE
-    assert not steps & LOCAL_STEPS
-
-
-@pytest.mark.parametrize("os_name", ["ubuntu-24.04", "macos-14"])
-@pytest.mark.parametrize("stack_inputs", ["true", "false"])
-def test_local_cells_own_standalone_local(tmp_path: Path, os_name: str, stack_inputs: str) -> None:
-    """Keep standalone macOS evidence in `local`, whatever `stack_inputs` says.
-
-    Parameters:
-        tmp_path (Path): Disposable output directory.
-        os_name (str): Running local cell.
-        stack_inputs (str): `classify` output; `packages/` feeds `local` regardless.
-    """
-    check = f"stack ({os_name}, local)"
-    event = "push" if os_name == "macos-14" else "pull_request"
-    steps = executed_steps("stack", check, tmp_path, Trigger(event=event, stack_inputs=stack_inputs))
-    assert steps >= LOCAL_STEPS | BUILD_AND_NODE
-    assert not steps & PERSONAL_STEPS
 
 
 def test_macos_jobs_expand_only_outside_pull_requests() -> None:
@@ -553,20 +529,6 @@ def test_native_helper_path_filters_exclude_pool_routing() -> None:
     }
     assert set(triggers["pull_request"]["paths"]) == expected
     assert set(triggers["push"]["paths"]) == expected
-
-
-def test_standalone_uploads_cannot_collide_between_stack_cells() -> None:
-    """Both Ubuntu cells now build, so the artifact name must include the stack."""
-    steps = jobs()["stack"]["steps"]
-    upload = next(step for step in steps if step.get("with", {}).get("name", "").startswith("standalone-${{"))
-    running = list(expand("stack", "push").values())
-    names = {
-        upload["with"]["name"]
-        .replace("${{ matrix.platform }}", cell["platform"])
-        .replace("${{ matrix.stack }}", cell["stack"])
-        for cell in running
-    }
-    assert len(names) == len(running) == 3
 
 
 def test_workflow_cancellation_is_pr_only() -> None:
@@ -734,45 +696,6 @@ def test_macos_fan_in_skips_only_superseded_push_shards(
     assert evaluate(cfg["owned-macos"]["if"], context) is reports
     assert evaluate(cfg["owned-macos"]["if"], context | {"cancelled": "true"}) is False
     assert evaluate(cfg["owned-ubuntu"]["if"], context) is True
-
-
-def test_dispatched_core_gates_never_cancel_each_other() -> None:
-    """Keep each frozen candidate's `release-core`, a reusable call that inherits CI's context."""
-    concurrency = yaml.safe_load((ROOT / ".github/workflows/forks.yml").read_text())["concurrency"]
-
-    def outcome(event: str, ref: str, sha: str) -> tuple[str, Any]:
-        """Return the group and cancellation one caller context selects.
-
-        Parameters:
-            event (str): Caller's triggering event.
-            ref (str): Caller's ref.
-            sha (str): Caller's commit.
-
-        Returns:
-            tuple[str, Any]: Rendered group and `cancel-in-progress` value.
-        """
-        context = {"github.workflow": "CI", "github.event_name": event, "github.ref": ref, "github.sha": sha}
-        cancel = concurrency["cancel-in-progress"]
-        return render(concurrency["group"], context), cancel if isinstance(cancel, bool) else evaluate(
-            cancel, context
-        )
-
-    first = outcome("workflow_dispatch", "refs/heads/main", "a" * 40)
-    second = outcome("workflow_dispatch", "refs/heads/main", "b" * 40)
-    frozen = outcome("workflow_dispatch", f"refs/heads/release-verification/{'c' * 40}", "c" * 40)
-    assert len({first[0], second[0], frozen[0]}) == 3
-    assert first[1] is second[1] is frozen[1] is False
-    pr = outcome("pull_request", "refs/pull/1/merge", "d" * 40)
-    assert pr == (outcome("pull_request", "refs/pull/1/merge", "e" * 40)[0], True)
-
-
-def test_forks_callee_contract() -> None:
-    """Pin the input-free `workflow_call` that `ci.yml` `release-core` relies on."""
-    forks = yaml.safe_load((ROOT / ".github/workflows/forks.yml").read_text())
-    assert forks[True]["workflow_call"] is None
-    assert forks["permissions"] == {"contents": "read"}
-    assert set(forks["jobs"]) == {"core"}
-    assert forks["jobs"]["core"]["name"] == "core (forks/pi)"
 
 
 def test_classify_base_and_head_follow_the_trigger() -> None:
@@ -1388,13 +1311,11 @@ def test_toolchain_pins_and_token_lifetime_follow_shared_steps() -> None:
         if name in OWNED_FAN_IN.values():
             assert not token_steps
         elif name == "stack":
-            assert [step["name"] for step in token_steps] == [
-                "Verify root core overrides before install",
-                "Fetch exact Gitlinked core release, formula-equivalent install",
-            ]
+            assert [step["name"] for step in token_steps] == ["Verify root core overrides before install"]
             commands = "\n".join(step.get("run", "") for step in steps)
             assert commands.index("--verify-root-overrides") < commands.index("npm ci --ignore-scripts")
-            assert commands.index("--gitlink ../../forks/pi") < commands.index("pytest scenarios/")
+            assert "PI_BIN=$GITHUB_WORKSPACE/node_modules/.bin/pi" in commands
+            assert "forks/pi" not in commands
         elif name == "computer-use-windows":
             assert [step["name"] for step in token_steps] == [
                 "Verify root core overrides before installing dependencies"
@@ -1720,12 +1641,6 @@ def test_all_original_cases_and_new_applicable_gates_share_the_boundary() -> Non
         "computer-use-windows",
         *SPLIT_MATRICES["contracts"].values(),
         *SPLIT_MATRICES["stack"].values(),
-        "release-core",
-    }
-    assert cfg["release-core"] == {
-        "if": "github.event_name == 'workflow_dispatch'",
-        "needs": "classify",
-        "uses": "./.github/workflows/forks.yml",
     }
     owned = cfg["owned-shards-ubuntu"]["steps"]
     arm = next(step for step in owned if step.get("name") == "Add the aarch64 Linux compile target")
@@ -1736,51 +1651,22 @@ def test_all_original_cases_and_new_applicable_gates_share_the_boundary() -> Non
         "check-plan-mode-package-contract",
         "check-subagents-package-contract",
         "check-todo-package-contract",
+        "check-dev-tools-package-contract",
         "check-computer-use-package-contract",
     ):
         assert any(command.startswith(f"make {target} REPORT=") for command in contracts)
     stack = cfg["stack"]
     assert {cell["stack"] for cell in expand("stack").values()} == {"personal", "local"}
     runs = [step for step in stack["steps"] if "pytest scenarios/" in step.get("run", "")]
-    assert len(runs) == 3
-    # The candidate `--bun-auth-adapter` lane is gone (#14): auth cases run inside standalone D/E.
-    assert not any("--bun-auth-adapter" in step["run"] for step in stack["steps"] if "run" in step)
-    for step in runs:
-        assert "pytest scenarios/test_*.py" in step["run"]
-        assert "-m stack -n 2 --dist loadfile" in step["run"]
-        assert "matrix.os" not in step["if"]  # No WSL-only elision.
+    assert len(runs) == 1
+    assert "--bun-auth-adapter" not in runs[0]["run"]
+    assert "pytest scenarios/test_*.py" in runs[0]["run"]
+    assert "-m stack -n 2 --dist loadfile" in runs[0]["run"]
+    assert "matrix.os" not in runs[0]["if"]  # No WSL-only elision.
     assert '--stack "../../release/stacks/${{ matrix.stack }}.json"' in runs[0]["run"]
-    assert "stacks/personal.json --runtime bun-standalone" in runs[1]["run"]
-    assert "stacks/local.json --runtime bun-standalone" in runs[2]["run"]
+    assert "bun-standalone" not in "\n".join(step.get("run", "") for step in stack["steps"])
     uploads = [step for step in stack["steps"] if "upload-artifact@" in step.get("uses", "")]
-    startup = next(
-        step for step in uploads if step.get("name") == "Upload scanned standalone startup failure evidence"
-    )
-    assert startup["if"] == (
-        "${{ !cancelled() && steps.startup.outcome == 'failure' "
-        "&& steps.startup.outputs.artifact_ready == 'true' }}"
-    )
-    build_failure = next(
-        step for step in uploads if step["with"]["name"].startswith("standalone-build-failure-")
-    )
-    assert build_failure["if"] == (
-        "${{ !cancelled() && steps.build.outcome == 'failure' "
-        "&& steps.build_failure.outputs.artifact_ready == 'true' }}"
-    )
-    assert (
-        build_failure["with"]["name"] == "standalone-build-failure-${{ matrix.platform }}-${{ matrix.stack }}"
-    )
-    assert build_failure["with"]["path"] == "${{ runner.temp }}/standalone-build-failure/"
-    assert build_failure["with"]["if-no-files-found"] == "warn"
-    assert build_failure["with"]["retention-days"] == 7
-    assert any(step.get("id") == "build_failure" for step in stack["steps"])
-    assert all(
-        "always()" in step["if"] for step in uploads if step is not startup and step is not build_failure
-    )
-    assert startup["with"]["name"] == "standalone-startup-linux-x64"
-    standalone = next(step for step in uploads if step["with"]["name"].startswith("standalone-${{"))
-    assert standalone["with"]["name"] == "standalone-${{ matrix.platform }}-${{ matrix.stack }}"
-    assert standalone["with"]["path"] == "tests/integration/artifacts/"
+    assert all("always()" in step["if"] for step in uploads)
     assert not (WORKFLOW.parent / "wsl2.yml").exists()
     for path in WORKFLOW.parent.glob("*.yml"):
         if path != WORKFLOW:
@@ -1931,12 +1817,25 @@ def test_setup_node_caches_only_the_lockfile_its_job_installs(workflow: Path) ->
     """A setup-node npm cache is keyed on a lockfile its own job's `npm ci` installs, or is off.
 
     A job with no `npm ci` would save an empty cache (`installer.yml`), and one keyed on another lockfile
-    would save its dependencies under a key a root install restores (`forks.yml`) (#531).
+    would save its dependencies under a key a root install restores (#531).
 
     Parameters:
         workflow (Path): One workflow file.
     """
-    for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
+    check_setup_node_caches(workflow.name, yaml.safe_load(workflow.read_text())["jobs"])
+
+
+def check_setup_node_caches(label: str, jobs: dict[str, Any]) -> None:
+    """Assert every cached `setup-node` step is keyed on a lockfile its job installs.
+
+    Parameters:
+        label (str): Workflow name for failure messages.
+        jobs (dict[str, Any]): The workflow's `jobs` mapping.
+
+    Raises:
+        AssertionError: A cache is keyed on a lockfile the same job never installs.
+    """
+    for name, job in jobs.items():
         for step in job.get("steps", []):
             if "actions/setup-node@" not in step.get("uses", ""):
                 continue
@@ -1944,7 +1843,23 @@ def test_setup_node_caches_only_the_lockfile_its_job_installs(workflow: Path) ->
             if "cache" not in options and options.get("package-manager-cache") is False:
                 continue
             lockfile = lexical_path(Path(options.get("cache-dependency-path", "package-lock.json")))
-            assert lockfile in installed_lockfiles(job), f"{workflow.name}:{name}"
+            assert lockfile in installed_lockfiles(job), f"{label}:{name}"
+
+
+def test_setup_node_cache_check_follows_the_job_working_directory() -> None:
+    """Pin the check itself on synthetic jobs, since no shipped workflow caches `setup-node` now."""
+    cached = {
+        "uses": "actions/setup-node@v1",
+        "with": {"cache": "npm", "cache-dependency-path": "sub/package-lock.json"},
+    }
+    install = {"run": "npm ci"}
+    check_setup_node_caches(
+        "ok", {"j": {"defaults": {"run": {"working-directory": "sub"}}, "steps": [cached, install]}}
+    )
+    off = {"uses": "actions/setup-node@v1", "with": {"package-manager-cache": False}}
+    check_setup_node_caches("off", {"j": {"steps": [off]}})
+    with pytest.raises(AssertionError, match="bad:j"):
+        check_setup_node_caches("bad", {"j": {"steps": [cached, install]}})
 
 
 def test_release_verify_restores_the_ci_npm_cache_without_saving() -> None:

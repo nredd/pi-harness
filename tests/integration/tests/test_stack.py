@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import runpy
 import subprocess
@@ -291,16 +290,6 @@ def _fork_baseline() -> dict[str, Any]:
     return json.loads(baseline)
 
 
-def test_archived_fork_check_script_digest() -> None:
-    """Check the archived package.json scripts.check bytes for the frozen fork commit."""
-    (fork,) = _fork_baseline()["forks"]
-    script = Path(__file__).resolve().parent / "fixtures" / f"fork-check-{fork['commit']}.txt"
-    assert script.is_file(), script
-    assert hashlib.sha256(script.read_bytes()).hexdigest() == (
-        "e5a6b847c47bcce786f73f9ee0268872e57c5ddeab30884cbc960b91c6b6c0cd"
-    )
-
-
 def test_published_fork_checksums_match_baseline() -> None:
     """Keep the published release check separate from offline stack validation."""
     manifest = _fork_baseline()
@@ -348,7 +337,7 @@ def test_shipped_stack_setting_keys_are_in_schema(name: str, source: str, digest
     assert checked.status == "pass", f"{name} ({source}): {checked.reason}"
 
 
-def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> None:
+def test_shipped_stack_is_semantically_valid_and_matches_the_core_baseline() -> None:
     """Validate exact pins, exclusions, core identity and the generated local selection."""
     root = Path(__file__).resolve().parents[1]
     personal_path = root.parents[1] / "release/stacks/personal.json"
@@ -356,16 +345,8 @@ def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> N
     local = load_stack(root.parents[1] / "release/stacks/local.json")
 
     validate_shipped_stack(personal)
-    # Read the committed gitlink, not the potentially absent or unrelated submodule checkout.
-    entry = subprocess.check_output(
-        ["/usr/bin/git", "--no-replace-objects", "-C", str(root.parents[1]), "ls-tree", "HEAD", "forks/pi"],
-        env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
-        stderr=subprocess.STDOUT,
-        text=True,
-    )
     manifest = _fork_baseline()
     (fork,) = manifest["forks"]
-    assert entry == f"160000 commit {fork['commit']}\tforks/pi\n"
     checksums = {item["url"]: item["sha256"] for item in manifest["artifacts"]}
     assert len(checksums) == 4
     validate_release_identity(personal, fork["tag"], checksums)

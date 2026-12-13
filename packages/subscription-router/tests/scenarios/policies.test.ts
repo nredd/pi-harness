@@ -83,8 +83,7 @@ it("raw remaining diverges from reset-aware legacy, applies family caps and uses
 });
 
 it.each([
-	// A retry is confirmed by the retry route and switches within the requested profile; a terminal error is not confirmed or switched (cut R1).
-	{ failure: "retry", errorMessage: "429", providers: ["spike-a", "spike-b"], reads: ["spike-a"] },
+	// A terminal error is not confirmed or switched (cut R1). The requesterless retry row was cut (T2, README).
 	{ failure: "terminal", errorMessage: "insufficient_quota", providers: ["spike-a"], reads: [] },
 ])(
 	"empty-output $failure error: dispatches $providers and reads $reads",
@@ -105,19 +104,6 @@ it.each([
 		]);
 	},
 );
-
-it("new policy trace records unconfirmed retry affinity and fallback scores without raw errors", async () => {
-	const usage = new CachedUsage(new Clock());
-	for (const provider of ["spike-a", "spike-b", "spike-c"]) usage.set(provider, 0);
-	scenario = await startRouter(usage, { version: 1, kind: "strict-priority" });
-	scenario.providers[0].setResponses([
-		fauxAssistantMessage([], { stopReason: "error", errorMessage: "429", timestamp: usage.clock.now() }),
-		fauxAssistantMessage("same model"),
-	]);
-	expect((await prompt(scenario)).map((m) => m.provider)).toEqual(["spike-a", "spike-a"]);
-	await scenario.harness.session.prompt("/router status");
-	expect(scenario.notifications.at(-1)).toContain("retry -> spike-a/sonnet-a (strict-priority)");
-});
 
 it.each(["retry", "terminal"] as const)("partial-output %s still refuses cross-provider replay", async (failure) => {
 	const usage = new CachedUsage(new Clock());

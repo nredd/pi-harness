@@ -25,14 +25,23 @@ function model(ctx: Pick<ExtensionContext, "modelRegistry">, provider: string, i
 	return found;
 }
 
-/** Rehydrate only what the owned harness omits, without recording a new model_change. */
+/**
+ * Rehydrate only what the owned harness omits, without recording a new model_change.
+ *
+ * Stock `buildSessionContext().model` lets a later assistant message (the PHYSICAL route's provider/model)
+ * override an earlier `model_change`, so a resumed session reports the physical model. The virtual
+ * selection survives only as the last persisted `model_change`; read it from there.
+ */
 function restoreProfile(host: InteractiveHarness, id: string) {
 	const { session, sessionManager } = host.harness;
 	const saved = sessionManager.buildSessionContext();
-	expect(saved.model).toEqual({ provider: "router", modelId: id });
-	if (!saved.model || saved.thinkingLevel !== "medium")
-		throw new Error("Missing saved router selection or thinking level");
-	const selected = session.modelRuntime.getModel(saved.model.provider, saved.model.modelId);
+	const change = sessionManager
+		.getEntries()
+		.reverse()
+		.find((entry) => entry.type === "model_change");
+	expect(change && { provider: change.provider, modelId: change.modelId }).toEqual({ provider: "router", modelId: id });
+	if (!change || saved.thinkingLevel !== "medium") throw new Error("Missing saved router selection or thinking level");
+	const selected = session.modelRuntime.getModel(change.provider, change.modelId);
 	if (!selected) throw new Error("Missing restored profile");
 	session.state.model = selected;
 	session.state.thinkingLevel = saved.thinkingLevel;

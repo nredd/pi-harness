@@ -52,7 +52,6 @@ test("rejects new allocations even in untracked test files and reports stale bas
 	write("src/runtime.ts", `fs.${api}()`);
 	write("tests/template.txt", `fs.${api}()`);
 	write("tests/lib/src/temp-dir.ts", `fs.${api}Sync()`);
-	write("forks/pi/tests/fork.test.ts", `fs.${api}()`);
 	expect(checkTestTempdirs(cwd, base)).toEqual([
 		`feature.spec.ts: 1 new raw ${api}/${api}Sync reference(s); use makeTestTempDir`,
 		`test/alias.mjs: 1 new raw ${api}/${api}Sync reference(s); use makeTestTempDir`,

@@ -1,5 +1,5 @@
 /** Side-effecting capture preserves safety while explanation/traces remain sanitized and cached. */
-import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
+import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import type { Profile } from "../src/config.ts";
@@ -61,7 +61,7 @@ it("explain empty sets and registry failures without refreshing, tracing or leak
 	).toMatchObject({ chosen: null, recheckAt: null });
 });
 
-it("new traces cover no-data candidates, unknown registry members, and unconfirmed transport exceptions", async () => {
+it("new traces cover no-data candidates, unknown registry members, and a silent router", async () => {
 	const clock = new Clock();
 	const profile: Profile = {
 		id: "test",
@@ -97,17 +97,4 @@ it("new traces cover no-data candidates, unknown registry members, and unconfirm
 		clock.now,
 	);
 	await silent.route(profile, request, env);
-	await router.route(
-		profile,
-		{
-			...request,
-			reason: "retry",
-			failed: {
-				model,
-				message: fauxAssistantMessage([], { stopReason: "error", errorMessage: "overloaded", timestamp: clock.now() }),
-			},
-		},
-		env,
-	);
-	expect(decisions.at(-1)?.evaluation?.override).toBe("unconfirmed-retry");
 });

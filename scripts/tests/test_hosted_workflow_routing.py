@@ -34,14 +34,7 @@ def check_workflow_runners(root: Path) -> None:
         for job_id, job in workflow["jobs"].items():
             runner = job.get("runs-on")
             if "uses" in job:
-                assert (path.name, job_id, job["uses"]) == (
-                    "ci.yml",
-                    "release-core",
-                    "./.github/workflows/forks.yml",
-                ), (path, "unreviewed reusable workflow")
-                assert runner is None, path
-                assert (workflows / "forks.yml").is_file(), path
-                continue
+                raise AssertionError((path, job_id, job["uses"], "unreviewed reusable workflow"))
             assert runner is not None, (path, "missing runner")
             assert isinstance(runner, str), path
             assert runner in HOSTED or runner in expressions, (path, runner)
@@ -57,7 +50,7 @@ def test_every_workflow_runner_is_hosted() -> None:
 
 
 @pytest.mark.parametrize(
-    "callee", ["example/repo/.github/workflows/build.yml@main", "./.github/workflows/forks.yml"]
+    "callee", ["example/repo/.github/workflows/build.yml@main", "./.github/workflows/other.yml"]
 )
 def test_reusable_workflow_cannot_bypass_runner_check(tmp_path: Path, callee: str) -> None:
     """Reject delegated jobs even when another job uses an allowed hosted runner."""

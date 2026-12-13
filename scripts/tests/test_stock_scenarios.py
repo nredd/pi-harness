@@ -89,6 +89,11 @@ def pi_run(*events: dict[str, Any], returncode: int = 0, stdout: str = "", stder
     return pc.PiRun(returncode, events, stdout, stderr)
 
 
+def test_assistant_event_includes_optional_error() -> None:
+    """Preserve the error message in a scripted failed assistant event."""
+    assert assistant_event("provider", "model", "error", "failed")["message"]["errorMessage"] == "failed"
+
+
 class ScriptedPi:
     """`run_pi` double that returns canned results in order and records each call."""
 
@@ -711,7 +716,7 @@ def test_session_kit_scenario_rejects(
 
 def router_runs(
     *,
-    listed: str = "router/default",
+    listed: str = "router  default  128k",
     answers: Sequence[dict[str, Any]] | None = None,
     rejected: pc.PiRun | None = None,
 ) -> list[pc.PiRun]:
@@ -803,8 +808,16 @@ class OtherModelProvider(StubProvider):
         (router_runs(answers=[]), None, "expected one assistant message, got 0"),
         (router_runs(answers=[assistant_event("other", "m")]), None, "dispatched to other/m"),
         (router_runs(rejected=pi_run(returncode=1)), None, "must not crash Pi"),
-        (router_runs(rejected=pi_run(stdout="router/default")), None, "rejected config registered models"),
-        (router_runs(rejected=pi_run(stdout="Bad Id")), None, "rejected config registered models"),
+        (
+            router_runs(rejected=pi_run(stdout="router  default  128k")),
+            None,
+            "rejected config registered models",
+        ),
+        (
+            router_runs(rejected=pi_run(stdout="router  bad-id  128k")),
+            None,
+            "rejected config registered models",
+        ),
     ],
     ids=["unlisted", "other-model", "no-answer", "wrong-dispatch", "crash", "kept-default", "registered-bad"],
 )
@@ -996,21 +1009,25 @@ def test_packed_router_rejects_recovery_past_a_terminal_error(
         tmp_path (Path): Scratch root.
         monkeypatch (pytest.MonkeyPatch): Substitutions.
     """
+    for name in ("attempt", "stop", "error", "reads", "edited"):
+        (tmp_path / name).mkdir()
     with pytest.raises(pc.ContractError, match=r"expected \['anthropic/m-a'\]"):
         drive_packed_router(
-            tmp_path,
+            tmp_path / "attempt",
             monkeypatch,
             "recovery",
             dispatch=[("anthropic", "m-a"), ("openai-codex", "m-b")],
         )
     with pytest.raises(pc.ContractError, match="recovered past a terminal error"):
-        drive_packed_router(tmp_path, monkeypatch, "recovery", stop="stop")
+        drive_packed_router(tmp_path / "stop", monkeypatch, "recovery", stop="stop")
     with pytest.raises(pc.ContractError, match="replaced the original quota error"):
-        drive_packed_router(tmp_path, monkeypatch, "recovery", error="some other failure")
+        drive_packed_router(tmp_path / "error", monkeypatch, "recovery", error="some other failure")
     with pytest.raises(pc.ContractError, match="recorded usage reads"):
-        drive_packed_router(tmp_path, monkeypatch, "recovery", reads={"anthropic": 2, "openai-codex": 1})
+        drive_packed_router(
+            tmp_path / "reads", monkeypatch, "recovery", reads={"anthropic": 2, "openai-codex": 1}
+        )
     with pytest.raises(pc.ContractError, match="context_edit entry event after a terminal error"):
-        drive_packed_router(tmp_path, monkeypatch, "recovery", edited=True)
+        drive_packed_router(tmp_path / "edited", monkeypatch, "recovery", edited=True)
 
 
 @pytest.mark.parametrize(

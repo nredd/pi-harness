@@ -1,5 +1,7 @@
 /** Real parent/child sessions with explicit homes, provider barriers and one extension clock. */
+
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import {
@@ -194,7 +196,7 @@ export class ScenarioSession {
 				fullscreenScrollbar: "hidden",
 			},
 			extensionFactories: [
-				createSubagentsExtension({ clock: this.clock, homeDir: this.root }),
+				createSubagentsExtension({ clock: this.clock, homeDir: homedir() }),
 				observer,
 				...(options.factories ?? []),
 			],

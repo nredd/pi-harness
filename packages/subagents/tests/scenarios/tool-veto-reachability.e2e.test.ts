@@ -111,7 +111,7 @@ describe("tool veto reachability against real pi-mono", () => {
 		let session: any;
 		try {
 			await runAgent(ctx, "veto", "go", {
-				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false } }).pi,
+				pi: bootPi({}, { execResult: { code: 1, stdout: "", stderr: "", killed: false, truncated: false } }).pi,
 				model,
 				onSessionCreated: (s: any) => {
 					session = s;

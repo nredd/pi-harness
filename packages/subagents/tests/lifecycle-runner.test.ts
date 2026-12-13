@@ -1,4 +1,5 @@
 /** Real child construction with a scripted faux provider and explicit private roots. */
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai/providers/faux";
@@ -85,7 +86,7 @@ describe("real child lifecycle boundaries", () => {
 		faux.setResponses([fauxAssistantMessage("fallback completed")]);
 		const result = await runAgent(context(), "missing-direct-runner-type", "work", {
 			pi,
-			homeDir: root,
+			homeDir: homedir(),
 			onSessionCreated: (child) => {
 				session = child;
 			},
@@ -126,7 +127,7 @@ describe("real child lifecycle boundaries", () => {
 		const onToolActivity = vi.fn();
 		const result = await runAgent(context(), config.name, "new task", {
 			pi,
-			homeDir: root,
+			homeDir: homedir(),
 			inheritContext: true,
 			thinkingLevel: "low",
 			onToolActivity,
@@ -147,7 +148,7 @@ describe("real child lifecycle boundaries", () => {
 		faux.setResponses([fauxAssistantMessage("control completed")]);
 		const control = await runAgent(context(), config.name, "control task", {
 			pi,
-			homeDir: root,
+			homeDir: homedir(),
 			onSessionCreated: (child) => {
 				session = child;
 			},

@@ -42,7 +42,7 @@ it.each([false, true])(
 						route: async (_request, ctx) => {
 							routes++;
 							// The request context is alive. The extension's captured owner is not.
-							expect(ctx.session?.sessionManager).toBeDefined();
+							expect(ctx.sessionManager).toBeDefined();
 							captured.getSystemPrompt();
 							return { thinkingLevel: "off", model: physical.getModel() };
 						},

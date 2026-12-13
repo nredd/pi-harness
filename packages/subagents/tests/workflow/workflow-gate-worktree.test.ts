@@ -54,6 +54,7 @@ interface ExecResult {
 	stderr: string;
 	code: number;
 	killed: boolean;
+	truncated: boolean;
 }
 
 /**
@@ -72,9 +73,15 @@ function createGateHost(gate: (command: string) => ExecResult | Promise<ExecResu
 					encoding: "utf-8",
 					stdio: ["pipe", "pipe", "pipe"],
 				});
-				return { stdout, stderr: "", code: 0, killed: false };
+				return { stdout, stderr: "", code: 0, killed: false, truncated: false };
 			} catch (err: any) {
-				return { stdout: err.stdout ?? "", stderr: err.stderr ?? "", code: err.status ?? 1, killed: false };
+				return {
+					stdout: err.stdout ?? "",
+					stderr: err.stderr ?? "",
+					code: err.status ?? 1,
+					killed: false,
+					truncated: false,
+				};
 			}
 		}
 		const cwd = options?.cwd ?? "";
@@ -89,8 +96,8 @@ function createGateHost(gate: (command: string) => ExecResult | Promise<ExecResu
 	return { pi: bootPi({}, { overrides: { exec } }).pi, gateRuns, exec };
 }
 
-const execOk = (stdout = ""): ExecResult => ({ stdout, stderr: "", code: 0, killed: false });
-const execFail = (stderr: string): ExecResult => ({ stdout: "", stderr, code: 1, killed: false });
+const execOk = (stdout = ""): ExecResult => ({ stdout, stderr: "", code: 0, killed: false, truncated: false });
+const execFail = (stderr: string): ExecResult => ({ stdout: "", stderr, code: 1, killed: false, truncated: false });
 
 /** A git repo with one commit, so `git worktree add` has a HEAD to copy. */
 function initRepo(): string {
@@ -197,7 +204,7 @@ describe("gate on an isolated child", () => {
 	});
 
 	it("names the command when a failing gate in a worktree says nothing", async () => {
-		const { pi } = createGateHost(() => ({ stdout: "  ", stderr: "", code: 1, killed: false }));
+		const { pi } = createGateHost(() => ({ stdout: "  ", stderr: "", code: 1, killed: false, truncated: false }));
 		const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
 		const result = await runWorkflow({
@@ -209,7 +216,7 @@ describe("gate on an isolated child", () => {
 	});
 
 	it("counts a killed gate as failed even though pi.exec reports exit code 0", async () => {
-		const { pi } = createGateHost(() => ({ stdout: "", stderr: "", code: 0, killed: true }));
+		const { pi } = createGateHost(() => ({ stdout: "", stderr: "", code: 0, killed: true, truncated: false }));
 		const host = createWorkflowHost({ pi, ctx: ctx({ cwd: repo }), manager });
 
 		const result = await host.spawnAgent(spawnRequest({ isolation: "worktree", gate: "sleep 999" }));

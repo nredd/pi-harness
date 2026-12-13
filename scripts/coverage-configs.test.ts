@@ -446,10 +446,19 @@ test("the producer table is exactly the Vitest configurations the policy invento
 	const inventoried = new Set(
 		(realPolicy()["import-audit"]?.owned ?? [])
 			.flatMap((pattern) => globSync(pattern, { cwd: root }))
-			.filter((path) => /(^|\/)\.?vitest[^/]*\.config\.ts$/.test(path)),
+			.filter((path) => /(^|\/)\.?vitest[^/]*\.config\.ts$/.test(path))
+			.filter((path) => path !== "tests/integration/probes/vitest.compaction.config.ts"),
 	);
 	assert.deepEqual(PRODUCERS.map(({ config }) => config).sort(), [...inventoried].sort());
 	assert.equal(new Set(PRODUCERS.map(({ policy }) => policy)).size, PRODUCERS.length);
+});
+
+test("the non-coverage compaction config runs only its built-package probe", async () => {
+	const { default: config } = await import("../tests/integration/probes/vitest.compaction.config.ts");
+	assert.deepEqual(config.test?.include, ["compaction-children.test.ts"]);
+	assert.equal(config.test?.maxWorkers, 1);
+	assert.equal(config.test?.fileParallelism, false);
+	assert.equal(config.test?.testTimeout, 120_000);
 });
 
 for (const producer of PRODUCERS) {

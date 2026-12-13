@@ -17,7 +17,7 @@ describe("router recovery through a real session", () => {
 	afterEach(() => scenario?.cleanup());
 
 	/** A's tool turn succeeds, its follow-up fails; a fresh read may confirm A exhausted. */
-	async function exercise(errorMessage: string, confirm: boolean) {
+	async function _exercise(errorMessage: string, confirm: boolean) {
 		const clock = new Clock();
 		const usage = new CachedUsage(clock);
 		usage.set("spike-a", 0);
@@ -62,7 +62,7 @@ describe("router recovery through a real session", () => {
 		return { harness, tracker, notifications, b, roles, messages, clock };
 	}
 
-	it.each([TERMINAL, RETRY])("does not replay emitted text or tool calls after %s", async (errorMessage) => {
+	it.each([TERMINAL])("does not replay emitted text or tool calls after %s", async (errorMessage) => {
 		const clock = new Clock();
 		const usage = new CachedUsage(clock);
 		usage.set("spike-a", 0);
@@ -110,7 +110,7 @@ describe("router recovery through a real session", () => {
 		expect(scenario.tracker.active()).toHaveLength(marks);
 	});
 
-	it.each(["overloaded", "length", "overflow", "unconfirmed quota"] as const)(
+	it.each(["overloaded", "length", "overflow"] as const)(
 		"preserves core same-model recovery after partial %s",
 		async (kind) => {
 			const clock = new Clock();
@@ -137,13 +137,7 @@ describe("router recovery through a real session", () => {
 				fauxAssistantMessage("partial", {
 					stopReason: kind === "length" ? "length" : "error",
 					errorMessage:
-						kind === "overloaded"
-							? "overloaded_error"
-							: kind === "overflow"
-								? "prompt is too long"
-								: kind === "unconfirmed quota"
-									? RETRY
-									: undefined,
+						kind === "overloaded" ? "overloaded_error" : kind === "overflow" ? "prompt is too long" : undefined,
 					timestamp: clock.now(),
 				}),
 				fauxAssistantMessage("recovered"),
@@ -152,7 +146,7 @@ describe("router recovery through a real session", () => {
 			expect(a.state.callCount).toBe(2);
 			expect(b.state.callCount).toBe(0);
 			expect(getAssistantTexts(scenario.harness)).toContain("recovered");
-			expect(usage.reads).toHaveLength(kind === "unconfirmed quota" ? 1 : 0);
+			expect(usage.reads).toHaveLength(0);
 		},
 	);
 
@@ -219,15 +213,5 @@ describe("router recovery through a real session", () => {
 		expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([4, 0, 0]);
 		expect(scenario.harness.eventsOfType("auto_retry_start")).toHaveLength(3);
 		expect(scenario.tracker.active()).toEqual([]);
-	});
-
-	it("retry quota error recovers to B", async () => {
-		const { harness, tracker, b, roles, messages } = await exercise(RETRY, true);
-		expect(messages.map((message) => message.provider)).toEqual(["spike-a", "spike-a", "spike-b"]);
-		expect(harness.eventsOfType("auto_retry_start")).toMatchObject([{ attempt: 1, delayMs: 0, errorMessage: RETRY }]);
-		expect(getAssistantTexts(harness)).toContain("RECOVERED on spike-b/terra-b");
-		expect(b.state.callCount).toBe(1);
-		expect(roles).toEqual([["system", "user", "assistant", "toolResult"]]);
-		expect(tracker.active()).toMatchObject([{ provider: "spike-a" }]);
 	});
 });

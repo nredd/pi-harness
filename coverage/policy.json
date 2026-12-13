@@ -2,10 +2,17 @@
   "version": 2,
   "target": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 },
   "enforce_target": true,
-  "unmeasured_trees": [
-    { "path": "forks", "issue": 693, "reason": "Carried core fork patches have no coverage producer; diff coverage vs explicit exclusion is an open owner decision." }
-  ],
+  "unmeasured_trees": [],
   "reclassifications": [
+    { "package": "python-harness", "signal": "owned", "path": "tests/integration/harness/standalone_diagnostics.py", "reason": "Delete diagnostics for the retired fork standalone build (#1715)." },
+    { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_fork_check.py", "reason": "Delete the retired fork check automation (#1715)." },
+    { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_standalone.py", "reason": "Delete the retired fork standalone build automation (#1715)." },
+    { "package": "shell-scripts", "signal": "owned", "path": "scripts/forks_apt.sh", "reason": "Delete the retired fork check apt bootstrap (#1715)." },
+    { "package": "shell-scripts", "signal": "owned", "path": "scripts/ubuntu_apt.sh", "reason": "Delete the apt helper used only by the retired fork bootstrap (#1715)." },
+    { "package": "subscription-router", "signal": "owned", "path": "packages/subscription-router/src/evidence.ts", "reason": "Delete the evidence chain after approved settle and retry confirmation cuts removed its callers (D3, #1715)." },
+    { "package": "subscription-router", "signal": "bun", "path": "packages/subscription-router/src/evidence.ts", "reason": "Delete the evidence chain after approved settle and retry confirmation cuts removed its callers (D3, #1715)." },
+    { "package": "subscription-router", "signal": "owned", "path": "packages/subscription-router/src/recovery.ts", "reason": "Delete fork-only settle recovery under approved cut R1 (#1715)." },
+    { "package": "subscription-router", "signal": "bun", "path": "packages/subscription-router/src/recovery.ts", "reason": "Delete fork-only settle recovery under approved cut R1 (#1715)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_runner_smoke.py", "reason": "Delete the smoke probe when self-hosted runner workflows are removed (#1728)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_pools.py", "reason": "Delete pool admission and census because CI uses only hosted runners (#1728)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_rescue.py", "reason": "Delete rescue for retired self-hosted runner pools (#1728)." },
@@ -677,6 +684,7 @@
         "packages/*/vitest*.config.ts",
         "tests/inprocess/vitest.config.ts",
         "tests/integration/probes/vitest.config.ts",
+        "tests/integration/probes/vitest.compaction.config.ts",
         "tests/integration/providers/vitest.config.ts",
         "tests/lib/vitest.config.ts"
       ],

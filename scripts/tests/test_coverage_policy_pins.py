@@ -229,7 +229,7 @@ def test_root_script_helpers_are_measured_by_import_audit_at_zero() -> None:
         path.relative_to(ROOT).as_posix()
         for pattern in [
             "packages/*/vitest*.config.ts",
-            "tests/integration/*/vitest.config.ts",
+            "tests/integration/*/vitest*.config.ts",
             "tests/inprocess/vitest.config.ts",
             "scripts/vitest.config.ts",
             "tests/lib/vitest.config.ts",
@@ -247,7 +247,7 @@ def test_root_script_helpers_are_measured_by_import_audit_at_zero() -> None:
         "scripts/vitest-package.ts",
         *configs,
     }
-    assert len(configs) == 18, configs
+    assert len(configs) == 19, configs
     assert "coverage-configurations" not in cfg.packages
     assert audit.goal == "100-percent"
     primary = audit.signals["primary"]
@@ -633,7 +633,7 @@ def test_unaudited_languages_are_owned_pending_or_tracked_unmeasured() -> None:
     assert "scripts/merge-pr.sh" in covered
     assert cfg.packages["shell-scripts"].status == "pending"
     assert "#695" in cfg.packages["shell-scripts"].note
-    assert [(t.path, t.issue) for t in cfg.unmeasured_trees] == [("forks", 693)]
+    assert [(t.path, t.issue) for t in cfg.unmeasured_trees] == []
 
 
 INERT_BY_DECISION = {
@@ -641,7 +641,6 @@ INERT_BY_DECISION = {
     ".github/actions/setup-ci-tools/action.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/coverage-publish.yml",
-    ".github/workflows/forks.yml",
     ".github/workflows/installer.yml",
     ".github/workflows/native-helper.yml",
     ".github/workflows/promote-stack.yml",
@@ -666,8 +665,7 @@ def test_makefiles_and_yaml_are_inert_by_decision_until_695() -> None:
     found = {
         file
         for file in repository_files(ROOT)
-        if not file.startswith("forks/")
-        and (Path(file).name == "Makefile" or Path(file).suffix in {".yml", ".yaml"})
+        if Path(file).name == "Makefile" or Path(file).suffix in {".yml", ".yaml"}
     }
     assert found == INERT_BY_DECISION
     doc = (ROOT / "docs/coverage.md").read_text()

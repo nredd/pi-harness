@@ -2,6 +2,9 @@
 
 ## [Unreleased]
 
+### Changed
+- Price `/stats` estimates with a package-local port of the fork's `estimateTokenCost` instead of a host `@earendil-works/pi-ai` export that stock 1.9 omits. Tier, cache-lifetime and unknown semantics are unchanged; models without a verified `cost.assessment` (all stock catalog rows) stay unknown ([#1715](https://github.com/nredd/pi-harness/issues/1715)).
+
 ## [0.14.0] - 2026-12-07
 
 ### Changed

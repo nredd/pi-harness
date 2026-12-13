@@ -41,7 +41,6 @@ BOUNDARIES = (
     "node",
     "runtime-npm",
     "post-check",
-    "gitlink",
     "gh",
     "npm-core",
     "snapshot",
@@ -213,7 +212,6 @@ def prepare_boundary(
             runtime_lock.RuntimeLockError,
         ),
         "post-check": FailureBoundary(partial(install.post_check, harness.layout), install.InstallError),
-        "gitlink": FailureBoundary(partial(release.gitlink_tag, tmp_path), RuntimeError),
         "gh": FailureBoundary(
             partial(
                 release.verify_attestation, tmp_path / "asset", "repo", "workflow", "ref", gh_bin=str(tool)
@@ -503,7 +501,7 @@ def test_new_test_classes_fixtures_and_nested_helpers_have_contracts(module: str
             "fetch_failure_reason __init__ fetch_retry_delay fetch_once fetch_bytes redact_diagnostic "
             "normalize_percent_escape_case "
             "redact_url_userinfo replace_diagnostic_token connectivity_environment child_environment "
-            "gitlink_tag _error_tail verify_attestation verify_public_attestation fetch_release main",
+            "_error_tail verify_attestation verify_public_attestation fetch_release main",
         ),
         (
             install,

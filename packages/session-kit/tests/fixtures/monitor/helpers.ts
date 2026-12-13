@@ -115,3 +115,6 @@ export async function deadPid(): Promise<number> {
 	await waitFor(() => !alive(proc.pid));
 	return proc.pid;
 }
+
+/** The monitor tools the kit registers, for tests that restrict or assert the active tool set. */
+export const TOOL_NAMES = ["monitor_start", "monitor_read", "monitor_stop"] as const;

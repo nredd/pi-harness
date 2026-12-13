@@ -49,7 +49,7 @@ TESTED_DOCUMENTATION = frozenset(
 )
 # Tool pins and root manifests read by both the WSL bootstrap and the stack job.
 TOOLCHAIN_INPUTS = frozenset(
-    {"Makefile", "package.json", ".npmrc", ".gitmodules", ".node-version", ".bun-version", ".python-version"}
+    {"Makefile", "package.json", ".npmrc", ".node-version", ".bun-version", ".python-version"}
 )
 STACK_INPUT_FILES = TOOLCHAIN_INPUTS | {
     "package-lock.json",
@@ -62,7 +62,6 @@ STACK_INPUT_FILES = TOOLCHAIN_INPUTS | {
 # `packages/` is absent on purpose: `pi_release.stack` maps those paths into `local` only.
 STACK_INPUT_PREFIXES = (
     ".github/",
-    "forks/",
     "tests/integration/golden/",
     "tests/integration/harness/",
     "tests/integration/probes/",

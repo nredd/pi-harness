@@ -72,10 +72,10 @@ CONTRACT_STEPS = (
     "Packed pi-computer-use on exact stock Pi (native desktop not run)",
     "Packed pi-subagents with its registry dependencies on exact stock Pi",
     "Packed pi-todo with its registry dependencies on exact stock Pi",
+    "Packed pi-dev-tools on exact stock Pi",
 )
 STACK_STEP = "Assembled D and E boundaries (explicit stack, no machine config)"
-STARTUP_STEP = "Strict standalone startup with failure-only diagnostics"
-# Cells that run a stack, as (system, stack, standalone platform).
+# Cells that run a stack, as (system, stack, matrix platform).
 STACK_CELLS = (
     ("ubuntu-24.04", "personal", "linux-x64"),
     ("ubuntu-24.04", "local", "linux-x64"),
@@ -144,7 +144,7 @@ def expected_jobs() -> dict[str, set[str]]:
 
     Returns:
         dict[str, set[str]]: Every owned fan-in and its shards, the native Windows producer, every
-        contracts cell, each stack cell that runs one, and the Gitlinked core gate. Each shard names
+        contracts cell and each stack cell that runs one. Each shard names
         its planned gate steps, and the Ubuntu fan-in its Windows accounting. Stack cells the plan
         never runs are excluded.
     """
@@ -155,17 +155,8 @@ def expected_jobs() -> dict[str, set[str]]:
             expected[f"owned shard ({system}, {shard})"] = {OWNED_GATE_STEPS[gate] for gate in gates}
         expected[f"contracts ({system})"] = set(CONTRACT_STEPS)
     expected["owned (ubuntu-24.04)"] |= set(WINDOWS_FAN_IN_STEPS)
-    for system, stack, platform in STACK_CELLS:
-        steps = {STACK_STEP, f"Standalone D and E ({stack})"}
-        if platform == "linux-x64" and stack == "personal":
-            steps.add(STARTUP_STEP)
-        expected[f"stack ({system}, {stack})"] = steps
-    expected["release-core / core (forks/pi)"] = {
-        "Build",
-        "Check without rewriting",
-        "Build the pi-env daemon",
-        "Test (isolated HOME, no credentials)",
-    }
+    for system, stack, _ in STACK_CELLS:
+        expected[f"stack ({system}, {stack})"] = {STACK_STEP}
     return expected
 
 
@@ -173,7 +164,7 @@ def expected_artifacts() -> dict[str, str]:
     """Return the complete matrix's retained execution artifacts and the job that uploads each.
 
     Returns:
-        dict[str, str]: Coverage, native Windows coverage, packed contracts, Node and standalone stack
+        dict[str, str]: Coverage, native Windows coverage, packed contracts, Node stack
         evidence, each mapped to its producing job name. `WINDOWS_ARTIFACT` matches any attempt.
     """
     return {
@@ -181,10 +172,6 @@ def expected_artifacts() -> dict[str, str]:
         WINDOWS_ARTIFACT: WINDOWS_JOB,
         **{f"contract-reports-{system}": f"contracts ({system})" for system in SYSTEMS},
         **{f"stack-{system}-{stack}": f"stack ({system}, {stack})" for system, stack, _ in STACK_CELLS},
-        **{
-            f"standalone-{platform}-{stack}": f"stack ({system}, {stack})"
-            for system, stack, platform in STACK_CELLS
-        },
     }
 
 

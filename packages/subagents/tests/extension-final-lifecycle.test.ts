@@ -1,7 +1,9 @@
 /** Public index menu, workflow and lifecycle callbacks with real child sessions and private files. */
+
 import { execFileSync, spawnSync } from "node:child_process";
 import { EventEmitter } from "node:events";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
@@ -31,6 +33,7 @@ import {
 	hermeticDir,
 	startSession,
 } from "./fixtures/boot-extension.ts";
+import { provideHostStartupError } from "./fixtures/host-startup-error.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -127,7 +130,7 @@ async function bind(
 	bus.on("router:rpc:admit", ({ requestId }: { requestId: string }) =>
 		bus.emit(`router:rpc:admit:reply:${requestId}`, { success: true, data: { ok: true } }),
 	);
-	createSubagentsExtension({ clock, homeDir: env.dir })(boot.pi);
+	createSubagentsExtension({ clock, homeDir: homedir() })(boot.pi);
 	const context = ctx({
 		cwd: env.dir,
 		model: registry.find(provider.getModel().provider, "child"),
@@ -494,6 +497,7 @@ describe("index scheduler and file errors", () => {
 	});
 
 	it("fails the canonical strict bind on malformed project frontmatter without starting a child", async () => {
+		provideHostStartupError();
 		configure({ strictAgentFiles: true });
 		const dir = join(env.dir, ".pi", "agents");
 		mkdirSync(dir);

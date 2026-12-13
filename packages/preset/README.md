@@ -613,3 +613,15 @@ their original category, and 7 remain in `CHANGELOG.md`. The two `1025.changed` 
 issue/category and remain; the #1175 and four #1178 bullets lack the required issue link.
 The emptied `### Fixed` heading is dropped; a fold recreates it.
 Historical attribution and released sections are unchanged; no issue IDs are invented.
+
+## Cuts
+
+Owner-approved cuts for the stock Pi 1.9.0 migration ([#1715](https://github.com/nredd/pi-harness/issues/1715)).
+
+Production:
+
+- `settings/personal-defaults.json`: removed `enableInstallTelemetry`. Approved by the owner; reason: stock Pi 1.9.0 removed install telemetry and the setting, so the key is dead.
+
+Test-only: none. `tests/scenarios/footer-cache.test.ts` and `footer-model.test.ts` were adapted to stock host semantics with no assertion removed.
+
+Dead code: none removed. The telemetry key had no production code behind it; the only consumers were the settings file and its test.

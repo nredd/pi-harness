@@ -13,7 +13,7 @@ const rawAllocation = /\bmkdtemp(?:Sync)?\b/g;
 
 /**
  * List the owned JS/TS test sources present in the `cwd` checkout, tracked or untracked: files under a
- * test directory or named like a test, never Python or the `forks/pi` Gitlink.
+ * test directory or named like a test, never Python.
  */
 export function listOwnedTestSources(cwd) {
 	const files = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
@@ -22,7 +22,6 @@ export function listOwnedTestSources(cwd) {
 	}).split("\0");
 	return [...new Set(files)].filter(
 		(file) =>
-			!file.startsWith("forks/pi/") &&
 			scriptExtension.test(file) &&
 			(testDirectory.test(file) || testExtension.test(file)) &&
 			// A tracked file may have been deleted in the working tree.
@@ -30,7 +29,7 @@ export function listOwnedTestSources(cwd) {
 	);
 }
 
-/** Check literal temp directory references in owned JS/TS tests, not Python or the `forks/pi` Gitlink. */
+/** Check literal temp directory references in owned JS/TS tests, not Python. */
 export function checkTestTempdirs(cwd, compareRef) {
 	const git = (...args) => execFileSync("git", args, { cwd, encoding: "utf8" });
 	const baseline = JSON.parse(readFileSync(join(cwd, baselinePath), "utf8"));

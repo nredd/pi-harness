@@ -19,7 +19,7 @@ uvx --python 3.13 --exclude-newer 2026-10-23T00:00:00Z \
 - Add `--plan` to verify and print the plan without changing installed state (on a platform a full install refuses, `--packages-only --plan` still creates the installer root and its `lock` file when absent). Add `--yes` to agree to overwrites without a prompt.
 - Add `--packages-only` when something else owns core and `settings.json` (see [Packages-only mode](#packages-only-mode)).
 
-Nothing is piped into a shell. `uv` fetches the pinned Git commit, so Git's object hashes bind the installer source to the SHA you typed. `uv` also initializes that commit's `forks/pi` submodule (the core source, unused by the installer) and caches the checkout, so the first run downloads more than it needs. `--python` and `--exclude-newer` fix the interpreter and resolve the installer's Python dependencies (pydantic) as of a fixed instant instead of the newest release.
+Nothing is piped into a shell. `uv` fetches the pinned Git commit, so Git's object hashes bind the installer source to the SHA you typed. `uv` caches the checkout. `--python` and `--exclude-newer` fix the interpreter and resolve the installer's Python dependencies (pydantic) as of a fixed instant instead of the newest release.
 
 ## What it installs
 

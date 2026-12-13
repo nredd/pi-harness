@@ -22,7 +22,10 @@ it("workflow card relabels thinking after routing, while running and after settl
 		[toolCalls({ name: "hold", args: {} }), answer("CHILD DONE")],
 		false,
 	);
-	const h = await fixture.start({ terminal: true });
+	const h = await fixture.start({
+		terminal: true,
+		harness: { initialActiveToolNames: ["Agent", "get_subagent_result", "SubagentWorkflow"] },
+	});
 	const model = physical.getModel();
 	h.session.modelRuntime.registerVirtualModel({
 		provider: "vroute",

@@ -9,9 +9,16 @@ import { test, vi } from "vitest";
 const ANTHROPIC_USAGE = "https://api.anthropic.com/api/oauth/usage";
 const CODEX_USAGE = "https://chatgpt.com/backend-api/wham/usage";
 
-const recorded = vi.hoisted(() => ({ services: [], routers: [], registered: [], writes: [] }));
+const recorded = vi.hoisted(() => ({ services: [], routers: [], registered: [], writes: [], absolute: false }));
 
 vi.mock("node:fs", () => ({ writeFileSync: (...args) => recorded.writes.push(args) }));
+vi.mock("node:path", async (importOriginal) => {
+	const actual = await importOriginal();
+	return {
+		...actual,
+		isAbsolute: (path) => (path === "PACKED_ROUTER_READS" ? recorded.absolute : actual.isAbsolute(path)),
+	};
+});
 
 vi.mock("PACKED_ROUTER_USAGE", () => ({
 	UsageService: class {
@@ -96,4 +103,11 @@ test("the fixture prewarms both providers' usage, then registers the packed thre
 	assert.deepEqual(recorded.registered, [pi]);
 	// The unsubstituted reads-file placeholder records nothing; `package_contracts.py` substitutes a path per run.
 	assert.deepEqual(recorded.writes, []);
+	recorded.absolute = true;
+	try {
+		await service.options.fetch(ANTHROPIC_USAGE);
+		assert.deepEqual(recorded.writes, [["PACKED_ROUTER_READS", JSON.stringify({ anthropic: 2, "openai-codex": 1 })]]);
+	} finally {
+		recorded.absolute = false;
+	}
 });

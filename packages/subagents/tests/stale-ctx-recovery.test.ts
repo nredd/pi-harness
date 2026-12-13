@@ -33,7 +33,7 @@ function routedModel(getModel: () => unknown): ExtensionFactory {
 			id: "default",
 			name: "vroute default",
 			route: async (_request, ctx) => {
-				void ctx.session?.sessionManager;
+				void ctx.sessionManager;
 				if (routeBroken.on)
 					throw new Error("This extension ctx is stale after session replacement or reload. Do not use a captured pi.");
 				return { thinkingLevel: "off", model: getModel() as never };

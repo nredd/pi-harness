@@ -145,7 +145,6 @@ def test_classify_accepts_documentation_paths(repo: Path, path: str) -> None:
         "docs/coverage.md",
         "docs/install.md",
         "package-lock.json",
-        "forks/pi",
         "tests/integration/README.md",
         "scripts/ci_paths.py",
         "release/manifests/example.json",
@@ -334,11 +333,9 @@ def test_write_github_output_preserves_changed_file_list(tmp_path: Path) -> None
         "tests/integration/uv.lock",
         "Makefile",
         ".github/workflows/ci.yml",
-        "forks/pi/README.md",
         "package.json",
         "package-lock.json",
         ".npmrc",
-        ".gitmodules",
         ".node-version",
         ".bun-version",
         ".python-version",
@@ -397,7 +394,7 @@ def test_mixed_change_reports_each_input_family(repo: Path) -> None:
     assert not result.inputs["stack_inputs"]
 
 
-@pytest.mark.parametrize("case", ["invalid-base", "gitlink", "empty"])
+@pytest.mark.parametrize("case", ["invalid-base", "empty"])
 def test_input_flags_fail_closed(repo: Path, case: str) -> None:
     """Never bypass real work when the comparison cannot name what changed.
 
@@ -411,9 +408,6 @@ def test_input_flags_fail_closed(repo: Path, case: str) -> None:
     base = git(repo, "rev-parse", "HEAD")
     if case == "invalid-base":
         base = "not-a-revision"
-    elif case == "gitlink":
-        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},forks/pi")
-        commit(repo, "bump gitlink")
     result = ci_paths.classify(repo, base, "HEAD")
     assert result.inputs["stack_inputs"]
 
@@ -603,7 +597,7 @@ def test_non_pr_events_run_every_runnable_cell(repo: Path, event: str) -> None:
     assert all(not cell.skipped_gates for cell in plan.values())
 
 
-@pytest.mark.parametrize("case", ["invalid-base", "gitlink", "empty"])
+@pytest.mark.parametrize("case", ["invalid-base", "empty"])
 def test_plan_fails_closed_to_running_everything(repo: Path, case: str) -> None:
     """Never bypass work when the comparison cannot name what changed.
 
@@ -617,9 +611,6 @@ def test_plan_fails_closed_to_running_everything(repo: Path, case: str) -> None:
     base = git(repo, "rev-parse", "HEAD")
     if case == "invalid-base":
         base = "not-a-revision"
-    elif case == "gitlink":
-        git(repo, "update-index", "--add", "--cacheinfo", f"160000,{'1' * 40},forks/pi")
-        commit(repo, "bump gitlink")
     plan = ci_paths.plan_cells(ci_paths.classify(repo, base, "HEAD"), PULL_REQUEST)
     assert "owned (macos-14)" not in plan
     assert plan["stack (ubuntu-24.04, personal)"].scenarios
