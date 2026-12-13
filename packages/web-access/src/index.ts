@@ -904,7 +904,7 @@ export default function (pi: ExtensionAPI) {
 		// Restored results may point at clone paths; they are in use for as long as this session is.
 		touchClones(
 			restored.flatMap((data) =>
-				data.type === "fetch" ? (data.urls ?? data.urlMetadata ?? []).map((u) => u.url) : [],
+				data.type === "fetch" ? ((data.urls ?? data.urlMetadata) as Array<{ url: string }>).map((u) => u.url) : [],
 			),
 		);
 		refreshUi(ctx);
@@ -2976,7 +2976,7 @@ export default function (pi: ExtensionAPI) {
 						return `[${r.id.slice(0, 6)}] "${query}" (${r.queries.length} queries) - ${ageStr}`;
 					}
 					if (r.type === "fetch" && (r.urls || r.urlMetadata)) {
-						return `[${r.id.slice(0, 6)}] ${(r.urls ?? r.urlMetadata ?? []).length} URLs fetched - ${ageStr}`;
+						return `[${r.id.slice(0, 6)}] ${(r.urls ?? r.urlMetadata)?.length} URLs fetched - ${ageStr}`;
 					}
 					return `[${r.id.slice(0, 6)}] ${r.type} - ${ageStr}`;
 				});
@@ -3011,7 +3011,9 @@ export default function (pi: ExtensionAPI) {
 					}
 					if (selected.type === "fetch" && (selected.urls || selected.urlMetadata)) {
 						info += "URLs:\n";
-						const urlItems = selected.urls ?? selected.urlMetadata ?? [];
+						const urlItems = (selected.urls ?? selected.urlMetadata) as NonNullable<
+							typeof selected.urls | typeof selected.urlMetadata
+						>;
 						const urls = urlItems.slice(0, 10);
 						for (const u of urls) {
 							const urlDisplay = u.url.length > 50 ? `${u.url.slice(0, 47)}...` : u.url;

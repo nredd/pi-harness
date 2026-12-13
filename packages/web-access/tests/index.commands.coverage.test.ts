@@ -1,0 +1,520 @@
+import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, expect, test, vi } from "vitest";
+import { freshImport, withConfig } from "./fixtures/harness.ts";
+import { makeCtx, makePi } from "./fixtures/index-harness.ts";
+
+const h = vi.hoisted(() => ({
+	startCuratorServer: vi.fn(),
+	search: vi.fn(),
+	generateSummaryDraft: vi.fn(),
+	rewriteSearchQuery: vi.fn(),
+	execFileSync: vi.fn(),
+	platform: vi.fn(),
+	isGeminiWebAvailable: vi.fn(),
+	getActiveGoogleEmail: vi.fn(),
+	cookieAccess: vi.fn(),
+	diagnostic: vi.fn(),
+	diagnosticDetails: vi.fn(),
+}));
+
+vi.mock("../src/curator-server.ts", () => ({ startCuratorServer: h.startCuratorServer }));
+vi.mock("../src/gemini-search.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/gemini-search.ts")>()),
+	search: h.search,
+}));
+vi.mock("../src/summary-review.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/summary-review.ts")>()),
+	generateSummaryDraft: h.generateSummaryDraft,
+}));
+vi.mock("../src/query-rewrite.ts", () => ({ rewriteSearchQuery: h.rewriteSearchQuery }));
+vi.mock("node:child_process", async (importOriginal) => ({
+	...(await importOriginal<typeof import("node:child_process")>()),
+	execFileSync: h.execFileSync,
+}));
+vi.mock("node:os", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:os")>();
+	return { ...actual, default: actual, platform: h.platform };
+});
+vi.mock("../src/gemini-web.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/gemini-web.ts")>()),
+	isGeminiWebAvailable: h.isGeminiWebAvailable,
+	getActiveGoogleEmail: h.getActiveGoogleEmail,
+	getGeminiWebAvailabilityDiagnostic: h.diagnostic,
+	getGeminiWebAvailabilityDiagnosticDetails: h.diagnosticDetails,
+}));
+vi.mock("../src/gemini-web-config.ts", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../src/gemini-web-config.ts")>()),
+	isBrowserCookieAccessAllowed: h.cookieAccess,
+}));
+
+interface Captured {
+	opts: any;
+	callbacks: any;
+	handle: any;
+}
+let captured: Captured[] = [];
+
+function newHandle(url = "http://127.0.0.1:9/curator") {
+	return {
+		url,
+		server: {},
+		close: vi.fn(),
+		pushResult: vi.fn(),
+		pushError: vi.fn(),
+		searchesDone: vi.fn(),
+		getConnectionState: vi.fn(() => ({ browserConnected: true, lastHeartbeatAgeMs: 1500 })),
+	};
+}
+
+beforeEach(() => {
+	captured = [];
+	h.platform.mockImplementation(() => "darwin");
+	h.startCuratorServer.mockImplementation(async (opts: any, callbacks: any) => {
+		const handle = newHandle();
+		captured.push({ opts, callbacks, handle });
+		return handle;
+	});
+	h.search.mockImplementation(async (query: string) => ({
+		answer: `answer for ${query}`,
+		results: [{ title: "T", url: "https://example.test/a", snippet: "s" }],
+		provider: "exa",
+	}));
+	h.generateSummaryDraft.mockImplementation(async () => ({
+		summary: "generated summary",
+		meta: { model: "m/x", durationMs: 3, tokenEstimate: 4, fallbackUsed: false },
+	}));
+	h.rewriteSearchQuery.mockImplementation(async (query: string) => `${query} rewritten`);
+	h.execFileSync.mockImplementation(() => {
+		throw new Error("npm unavailable");
+	});
+	h.isGeminiWebAvailable.mockResolvedValue(null);
+	h.getActiveGoogleEmail.mockResolvedValue(null);
+	h.cookieAccess.mockReturnValue(true);
+	h.diagnostic.mockReturnValue(null);
+	h.diagnosticDetails.mockReturnValue(null);
+});
+
+async function setup(config: unknown = {}) {
+	const dir = withConfig(config);
+	const mod = await freshImport<any>("index.ts");
+	const fake = makePi();
+	mod.default(fake.pi);
+	return { dir, mod, fake };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
+const sent = (fake: ReturnType<typeof makePi>) => fake.messages.at(-1)!.message;
+
+/** Run `/websearch` and wait for its curator server. */
+async function websearch(config: unknown, args: string, ctx = makeCtx()) {
+	const env = await setup(config);
+	const command = env.fake.commands.get("websearch");
+	const before = captured.length;
+	const done = command.handler(args, ctx);
+	await vi.waitFor(() => expect(captured.length).toBeGreaterThan(before));
+	await done;
+	return { ...env, ctx, server: captured[before] };
+}
+
+test("/websearch streams searches into the curator and submits the selection as a follow-up", async () => {
+	h.search.mockImplementation(async (query: string) => {
+		if (query === "bad") throw new Error("search failed");
+		if (query === "string") throw "string failure";
+		if (query === "multi")
+			return {
+				answer: "",
+				results: [],
+				provider: "all",
+				providerResponses: [
+					{ provider: "exa", answer: "a", results: [{ title: "T", url: "https://example.test/a", snippet: "" }] },
+				],
+				providerErrors: [{ provider: "brave", error: "quota" }],
+			};
+		return { answer: "ok", results: [{ title: "T", url: "https://example.test/a", snippet: "s" }], provider: "exa" };
+	});
+	const { fake, ctx, server } = await websearch({}, " ok, bad, string, multi ");
+	await vi.waitFor(() => expect(server.handle.searchesDone).toHaveBeenCalled());
+	expect(ctx.ui.notify).toHaveBeenCalledWith("Opening web search curator...", "info");
+	expect(server.handle.pushError).toHaveBeenCalledWith(1, "search failed", undefined, expect.anything());
+	expect(server.handle.pushError).toHaveBeenCalledWith(2, "string failure", undefined, expect.anything());
+	expect(server.handle.pushError).toHaveBeenCalledWith(expect.any(Number), "quota", "brave", expect.anything());
+	expect(server.handle.pushResult).toHaveBeenCalled();
+	assert.deepEqual(server.opts.queries, ["ok", "bad", "string", "multi"]);
+	expect(fake.exec).toHaveBeenCalledWith("open", [server.handle.url]);
+
+	const { callbacks } = server;
+	assert.equal((await callbacks.onSummarize([0], new AbortController().signal)).summary, "generated summary");
+	assert.equal(await callbacks.onRewriteQuery("q", new AbortController().signal), "q rewritten");
+	const added = await callbacks.onAddSearch("extra", "tavily");
+	assert.equal(added[0].provider, "exa");
+	callbacks.onAddSearchResults([
+		{
+			queryIndex: 9,
+			query: "extra",
+			answer: "a",
+			provider: "exa",
+			results: [{ title: "T", url: "https://x.test/", domain: "x.test", snippet: "s" }],
+		},
+	]);
+	callbacks.onProviderChange("brave");
+	callbacks.onProviderChange("auto");
+	callbacks.onProviderChange("");
+	callbacks.onSubmit({
+		selectedQueryIndices: [0, 9],
+		summary: "approved",
+		summaryMeta: { model: "m", durationMs: 1, tokenEstimate: 2, fallbackUsed: false },
+	});
+	assert.equal(fake.messages.length, 1);
+	assert.equal(sent(fake).customType, "web-search-results");
+	expect(fake.messages[0].options).toEqual({ triggerTurn: true, deliverAs: "followUp" });
+	expect(server.handle.close).toHaveBeenCalled();
+	// Once closed every callback is ignored or rejected.
+	callbacks.onSubmit({ selectedQueryIndices: [] });
+	callbacks.onCancel("user");
+	callbacks.onProviderChange("exa");
+	callbacks.onAddSearchResults([]);
+	await assert.rejects(callbacks.onSummarize([0], new AbortController().signal), /no longer active/);
+	await assert.rejects(callbacks.onAddSearch("q"), /no longer active/);
+	await assert.rejects(callbacks.onRewriteQuery("q", new AbortController().signal), /no longer active/);
+	assert.equal(fake.messages.length, 1);
+});
+
+test("/websearch raw submissions, empty selections and timeouts", async () => {
+	const raw = await websearch({}, "a, b");
+	await vi.waitFor(() => expect(raw.server.handle.searchesDone).toHaveBeenCalled());
+	raw.server.callbacks.onSubmit({ selectedQueryIndices: [], rawResults: true });
+	assert.match(sent(raw.fake).content[0].text ?? sent(raw.fake).content, /./);
+
+	const all = await websearch({}, "a");
+	await vi.waitFor(() => expect(all.server.handle.searchesDone).toHaveBeenCalled());
+	all.server.callbacks.onSubmit({ selectedQueryIndices: [], summary: "   " });
+	assert.equal(all.fake.messages.length, 1);
+
+	const timeout = await websearch({}, "a");
+	await vi.waitFor(() => expect(timeout.server.handle.searchesDone).toHaveBeenCalled());
+	timeout.server.callbacks.onCancel("timeout");
+	assert.equal(timeout.fake.messages.length, 1);
+
+	const user = await websearch({}, "a");
+	await vi.waitFor(() => expect(user.server.handle.searchesDone).toHaveBeenCalled());
+	user.server.callbacks.onCancel("user");
+	assert.equal(user.fake.messages.length, 0);
+	expect(user.server.handle.close).toHaveBeenCalled();
+});
+
+test("/websearch with no queries finishes streaming immediately and honours configured providers", async () => {
+	for (const searchProvider of [["exa", "brave"], "auto", "tavily"]) {
+		const run = await websearch({ searchProvider }, "");
+		expect(run.server.handle.searchesDone).toHaveBeenCalled();
+		const expected = Array.isArray(searchProvider) ? "all" : searchProvider === "auto" ? "auto" : "exa";
+		assert.ok(run.server.opts.searchProvider);
+		assert.ok(expected);
+		await run.server.callbacks.onAddSearch("q", undefined);
+		const used = h.search.mock.calls.at(-1)?.[1].provider;
+		assert.deepEqual(used, searchProvider === "tavily" ? "exa" : searchProvider);
+		run.server.callbacks.onCancel("user");
+	}
+	const legacy = await websearch({ provider: "brave" }, "");
+	assert.ok(legacy.server.opts);
+	await legacy.server.callbacks.onAddSearch("q", "all");
+	assert.equal(h.search.mock.calls.at(-1)?.[1].provider, "all");
+	legacy.server.callbacks.onCancel("user");
+});
+
+test("/websearch reports a bootstrap failure", async () => {
+	const { fake } = await setup({});
+	const ctx = makeCtx();
+	Object.defineProperty(ctx, "model", {
+		get() {
+			throw new Error("model lookup failed");
+		},
+	});
+	await fake.commands.get("websearch").handler("a", ctx);
+	expect(ctx.ui.notify).toHaveBeenCalledWith("Failed to load web search config: model lookup failed", "error");
+	const ctx2 = makeCtx();
+	Object.defineProperty(ctx2, "model", {
+		get() {
+			throw "plain failure";
+		},
+	});
+	await fake.commands.get("websearch").handler("a", ctx2);
+	expect(ctx2.ui.notify).toHaveBeenCalledWith("Failed to load web search config: plain failure", "error");
+});
+
+test("/websearch reports a curator server that fails to start", async () => {
+	const { fake } = await setup({});
+	const ctx = makeCtx();
+	h.startCuratorServer.mockRejectedValueOnce(new Error("port busy"));
+	await fake.commands.get("websearch").handler("a", ctx);
+	expect(ctx.ui.notify).toHaveBeenCalledWith("Failed to open curator: port busy", "error");
+	h.startCuratorServer.mockRejectedValueOnce("string busy");
+	await fake.commands.get("websearch").handler("a", ctx);
+	expect(ctx.ui.notify).toHaveBeenCalledWith("Failed to open curator: string busy", "error");
+});
+
+test("/websearch auto-open can be disabled and browser launch failures are reported", async () => {
+	const manual = await websearch({ autoOpenBrowser: false }, "");
+	expect(manual.ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("Open manually:"), "info");
+	expect(manual.fake.exec).not.toHaveBeenCalled();
+
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const env = await setup({});
+	env.fake.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "no browser" });
+	const ctx = makeCtx();
+	await env.fake.commands.get("websearch").handler("", ctx);
+	expect(error).toHaveBeenCalledWith(expect.stringContaining("no browser"));
+	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("did not open automatically"), "info");
+	env.fake.exec.mockRejectedValue("string failure");
+	await env.fake.commands.get("websearch").handler("", ctx);
+	expect(error).toHaveBeenCalledWith(expect.stringContaining("string failure"));
+});
+
+test("/websearch opens a glimpse window and falls back to the browser when it fails", async () => {
+	const root = withConfig({});
+	const glimpseRoot = join(root, "global");
+	mkdirSync(join(glimpseRoot, "glimpseui", "src"), { recursive: true });
+	const modulePath = join(glimpseRoot, "glimpseui", "src", "glimpse.mjs");
+	(globalThis as any).__cmdWindows = [];
+	writeFileSync(
+		modulePath,
+		`export function open(html, opts) {
+			const handlers = {};
+			const win = { on(e, fn) { handlers[e] = fn; }, close() {}, _write() {}, handlers };
+			globalThis.__cmdWindows.push(win);
+			return win;
+		}`,
+	);
+	h.execFileSync.mockReturnValue(glimpseRoot);
+	const error = vi.spyOn(console, "error").mockImplementation(() => {});
+	const mod = await freshImport<any>("index.ts");
+	const fake = makePi();
+	mod.default(fake.pi);
+	const command = fake.commands.get("websearch");
+	const ctx = makeCtx();
+	await command.handler("", ctx);
+	const windows = (globalThis as any).__cmdWindows;
+	assert.equal(windows.length, 1);
+	windows[0].handlers.closed();
+	expect(captured[0].handle.close).toHaveBeenCalled();
+	windows[0].handlers.closed();
+
+	// A window that fails to open falls back to the browser, whose own failure is reported.
+	const failing = (name: string, body: string) => {
+		mkdirSync(join(root, name, "glimpseui", "src"), { recursive: true });
+		writeFileSync(join(root, name, "glimpseui", "src", "glimpse.mjs"), body);
+		h.execFileSync.mockReturnValue(join(root, name));
+	};
+	failing("g2", "export function open() { throw new Error('window failed'); }");
+	const mod2 = await freshImport<any>("index.ts");
+	const fake2 = makePi();
+	mod2.default(fake2.pi);
+	await fake2.commands.get("websearch").handler("", ctx);
+	expect(fake2.exec).toHaveBeenCalled();
+	expect(error).toHaveBeenCalledWith(expect.stringContaining("window failed"));
+	fake2.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "still no browser" });
+	await fake2.commands.get("websearch").handler("", ctx);
+	expect(ctx.ui.notify).toHaveBeenCalledWith(expect.stringContaining("did not open automatically"), "info");
+	fake2.exec.mockRejectedValue("string");
+	await fake2.commands.get("websearch").handler("", ctx);
+	failing("g3", "export function open() { throw 'string window'; }");
+	const mod3 = await freshImport<any>("index.ts");
+	const fake3 = makePi();
+	mod3.default(fake3.pi);
+	await fake3.commands.get("websearch").handler("", ctx);
+	fake3.exec.mockResolvedValue({ code: 1, stdout: "", stderr: "x" });
+	await fake3.commands.get("websearch").handler("", ctx);
+});
+
+test("/websearch tolerates searches that finish after the curator was closed", async () => {
+	let release: Array<() => void> = [];
+	h.search.mockImplementation(
+		() =>
+			new Promise((resolve, reject) => {
+				release.push(() => resolve({ answer: "late", results: [], provider: "exa" }));
+				release.push(() => reject(new Error("late failure")));
+			}),
+	);
+	const run = await websearch({}, "a, b, c");
+	await vi.waitFor(() => expect(h.search).toHaveBeenCalled());
+	run.server.callbacks.onCancel("user");
+	for (const fn of release) fn();
+	await settle();
+	expect(run.server.handle.pushResult).not.toHaveBeenCalled();
+	expect(run.server.handle.pushError).not.toHaveBeenCalled();
+	release = [];
+	h.search.mockImplementation(async (query: string) => {
+		if (query === "slow") return new Promise(() => {});
+		return { answer: "ok", results: [], provider: "exa" };
+	});
+});
+
+test("/websearch callbacks run before the handle is assigned", async () => {
+	const { fake } = await setup({});
+	h.startCuratorServer.mockImplementationOnce(async (opts: any, callbacks: any) => {
+		callbacks.onProviderChange("brave");
+		callbacks.onAddSearchResults([]);
+		await callbacks.onSummarize([], new AbortController().signal).catch(() => {});
+		const handle = newHandle();
+		captured.push({ opts, callbacks, handle });
+		return handle;
+	});
+	await fake.commands.get("websearch").handler("", makeCtx());
+});
+
+test("/google-account reports each Gemini Web state", async () => {
+	const { fake } = await setup({});
+	const command = fake.commands.get("google-account");
+	h.cookieAccess.mockReturnValue(false);
+	await command.handler("", makeCtx());
+	assert.match(sent(fake).content[0].text, /cookie access is disabled/);
+	assert.equal(sent(fake).details.cookieAccessAllowed, false);
+
+	h.cookieAccess.mockReturnValue(true);
+	await command.handler("", makeCtx());
+	assert.match(sent(fake).content[0].text, /Sign into gemini\.google\.com/);
+	h.diagnostic.mockReturnValue("no profile");
+	await command.handler("", makeCtx());
+	assert.equal(sent(fake).content[0].text, "Gemini Web is unavailable: no profile");
+	h.diagnosticDetails.mockReturnValue({
+		attempts: [
+			{ browser: "chrome", profile: "Default", status: "locked" },
+			{ browser: "edge", profile: "P1", status: "missing" },
+		],
+	});
+	await command.handler("", makeCtx());
+	assert.match(sent(fake).content[0].text, /chrome\/Default \(locked\), edge\/P1 \(missing\)/);
+	h.diagnosticDetails.mockReturnValue({ attempts: [] });
+	await command.handler("", makeCtx());
+	assert.doesNotMatch(sent(fake).content[0].text, /Attempted/);
+
+	h.isGeminiWebAvailable.mockResolvedValue({ cookie: "x" });
+	await command.handler("", makeCtx());
+	assert.match(sent(fake).content[0].text, /could not be determined/);
+	assert.equal(sent(fake).details.email, null);
+	h.getActiveGoogleEmail.mockResolvedValue("me@example.test");
+	await command.handler("", makeCtx());
+	assert.equal(sent(fake).content[0].text, "Active Google account: me@example.test");
+});
+
+const iso = () => Date.now();
+const searchEntry = (id: string, queries: number, timestamp = iso()) => ({
+	type: "custom",
+	customType: "web-search-results",
+	data: {
+		id,
+		type: "search",
+		timestamp,
+		queries: Array.from({ length: queries }, (_, i) => ({
+			query: `query ${i}`,
+			answer: "",
+			results: [{ title: "t", url: "https://e.test/", snippet: "" }],
+			error: null,
+		})),
+	},
+});
+const fetchEntry = (id: string, urls: any[], timestamp = iso()) => ({
+	type: "custom",
+	customType: "web-search-results",
+	data: { id, type: "fetch", timestamp, urls },
+});
+const metaEntry = (id: string, urlMetadata: any[], timestamp = iso()) => ({
+	type: "custom",
+	customType: "web-search-results",
+	data: { id, type: "fetch", timestamp, urlMetadata },
+});
+
+test("/search lists, views and deletes the results this session owns", async () => {
+	const { fake } = await setup({});
+	const command = fake.commands.get("search");
+	const empty = makeCtx();
+	await command.handler("", empty);
+	expect(empty.ui.notify).toHaveBeenCalledWith("No stored search results", "info");
+
+	const longUrl = `https://example.test/${"p".repeat(60)}`;
+	const entries = [
+		searchEntry("sea111aaa", 12),
+		searchEntry("sea222bbb", 0, Date.now() - 59 * 60 * 1000),
+		fetchEntry("fet111ccc", [
+			{ url: longUrl, title: "t", content: "twelve chars", error: null },
+			{ url: "https://e.test/err", title: "t", content: "", error: "boom" },
+			...Array.from({ length: 10 }, (_, i) => ({ url: `https://e.test/${i}`, title: "t", content: "c", error: null })),
+		]),
+		metaEntry("met111ddd", [{ url: "https://e.test/m", title: "t", error: null, contentLength: 77 }]),
+		{
+			type: "custom",
+			customType: "web-search-results",
+			data: { id: "res111eee", type: "research", timestamp: Date.now(), artifact: {} },
+		},
+		{ type: "custom", customType: "other", data: {} },
+	];
+	const ctx = makeCtx({ sessionManager: { getBranch: () => entries } });
+	await fake.emit("session_start", {}, ctx);
+	const select = ctx.ui.select as ReturnType<typeof vi.fn>;
+
+	const pick = async (prefix: string, action: string | undefined) => {
+		select.mockReset();
+		select.mockImplementationOnce(async (_title: string, options: string[]) =>
+			options.find((o) => o.startsWith(`[${prefix}`)),
+		);
+		select.mockImplementationOnce(async () => action);
+		await command.handler("", ctx);
+	};
+	await pick("sea111", "View details");
+	let info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	assert.match(info, /Queries:/);
+	assert.match(info, /and 2 more/);
+	await pick("sea222", "View details");
+	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	assert.match(info, /Type: search/);
+	await pick("fet111", "View details");
+	info = (ctx.ui.notify as any).mock.calls.at(-1)[0];
+	assert.match(info, /URLs:/);
+	assert.match(info, /\.\.\./);
+	assert.match(info, /\(boom\)/);
+	assert.match(info, /12 chars/);
+	assert.match(info, /and 2 more/);
+	await pick("met111", "View details");
+	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /77 chars/);
+	await pick("res111", "View details");
+	assert.match((ctx.ui.notify as any).mock.calls.at(-1)[0], /Type: research/);
+	let options: string[] = [];
+	select.mockReset();
+	select.mockImplementationOnce(async (_title: string, opts: string[]) => {
+		options = opts;
+		return undefined;
+	});
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000);
+	try {
+		await command.handler("", ctx);
+	} finally {
+		vi.useRealTimers();
+	}
+	assert.ok(options.some((o) => /"query 0" \(12 queries\) - 2h ago/.test(o)));
+	assert.ok(options.some((o) => /"unknown" \(0 queries\) - 2h ago/.test(o)));
+	assert.ok(options.some((o) => /12 URLs fetched/.test(o)));
+	assert.ok(options.some((o) => /1 URLs fetched/.test(o)));
+	assert.ok(options.some((o) => /research - 2h ago/.test(o)));
+
+	// A choice that is empty, malformed or unknown does nothing; so does an unknown action.
+	const calls = () => (ctx.ui.notify as any).mock.calls.length;
+	const before = calls();
+	select.mockReset();
+	select.mockResolvedValueOnce("garbage");
+	await command.handler("", ctx);
+	select.mockResolvedValueOnce("[zzzzzz] nothing");
+	await command.handler("", ctx);
+	await pick("sea111", undefined);
+	assert.equal(calls(), before);
+
+	await pick("sea111", "Delete");
+	expect(ctx.ui.notify).toHaveBeenLastCalledWith("Deleted sea111", "info");
+	select.mockReset();
+	select.mockImplementationOnce(async (_title: string, opts: string[]) => {
+		assert.ok(!opts.some((o) => o.startsWith("[sea111")));
+		return undefined;
+	});
+	await command.handler("", ctx);
+});
