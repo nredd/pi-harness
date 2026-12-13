@@ -40,7 +40,7 @@ export async function createInteractiveHarness({
 		throw new Error("Caller-owned scratchDir must be the fixture's active agent directory");
 	const scratch = options.scratchDir === undefined ? sandboxAgentDir() : undefined;
 	active = true;
-	let closing = false;
+	let closing: Promise<void> | undefined;
 	const cleanup: Array<() => void | Promise<void>> = [
 		() => {
 			active = false;
@@ -53,8 +53,11 @@ export async function createInteractiveHarness({
 			else process.env.PI_OFFLINE = offline;
 		},
 	];
-	async function dispose() {
-		closing = true;
+	function dispose() {
+		closing ??= Promise.resolve().then(releaseHost);
+		return closing;
+	}
+	async function releaseHost() {
 		const failures: unknown[] = [];
 		for (const release of cleanup.splice(0).reverse())
 			try {
@@ -278,7 +281,7 @@ export async function createInteractiveHarness({
 		await interactive.init();
 		const showError = interactive.showError.bind(interactive);
 		interactive.showError = (message) => {
-			if (message.startsWith("Reload failed:")) commandFailure = new Error(message);
+			if (message.startsWith("Reload failed:")) commandFailure ??= new Error(message);
 			showError(message);
 		};
 		await settle();
