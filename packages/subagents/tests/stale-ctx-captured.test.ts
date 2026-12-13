@@ -32,24 +32,20 @@ it.each([false, true])(
 			answer("UNREACHABLE"),
 		]);
 		let routes = 0;
-		const h = await fixture.start({
-			factories: [
-				(pi) => {
-					pi.registerVirtualModel({
-						provider: "captured",
-						id: "default",
-						name: "Captured owner route",
-						route: async (_request, ctx) => {
-							routes++;
-							// The request context is alive. The extension's captured owner is not.
-							expect(ctx.sessionManager).toBeDefined();
-							captured.getSystemPrompt();
-							return { thinkingLevel: "off", model: physical.getModel() };
-						},
-					});
-				},
-			],
-		});
+		const virtual = {
+			provider: "captured",
+			id: "default",
+			name: "Captured owner route",
+			route: async (_request: unknown, ctx: { sessionManager?: unknown }) => {
+				routes++;
+				// The request context is alive. The extension's captured owner is not.
+				expect(ctx.sessionManager).toBeDefined();
+				captured.getSystemPrompt();
+				return { thinkingLevel: "off" as const, model: physical.getModel() };
+			},
+		};
+		fixture.childVirtualModel(virtual);
+		const h = await fixture.start({ factories: [(pi) => pi.registerVirtualModel(virtual as never)] });
 		if (!midrun) {
 			owner.session.dispose();
 			expect(() => captured.getSystemPrompt()).toThrow(stale);

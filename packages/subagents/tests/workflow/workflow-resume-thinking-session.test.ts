@@ -1,3 +1,4 @@
+import type { ModelThinkingLevel } from "@earendil-works/pi-ai";
 /** Resumed workflow child thinking level after routing (#906), through the actual SubagentWorkflow tool and the run's agent pane. */
 import { outcomes, toolCalls } from "@nredd/pi-test-lib/faux";
 import { afterEach, expect, it, vi } from "vitest";
@@ -27,13 +28,15 @@ it("resumed workflow child shows the level it ran at while running, not only at 
 		harness: { initialActiveToolNames: ["Agent", "get_subagent_result", "SubagentWorkflow"] },
 	});
 	const model = physical.getModel();
-	h.session.modelRuntime.registerVirtualModel({
+	const virtual = {
 		provider: "vroute",
 		id: "default",
 		name: "vroute default",
-		thinkingLevels: ["off", "low", "high"],
-		route: async (request) => ({ model, thinkingLevel: request.thinkingLevel }),
-	});
+		thinkingLevels: ["off", "low", "high"] as ModelThinkingLevel[],
+		route: async (request: { thinkingLevel: ModelThinkingLevel }) => ({ model, thinkingLevel: request.thinkingLevel }),
+	};
+	h.session.modelRuntime.registerVirtualModel(virtual);
+	fixture.childVirtualModel(virtual);
 	h.setResponses([toolCalls({ name: "SubagentWorkflow", args: { script: SCRIPT } }), answer("STARTED")]);
 	await h.session.prompt("go");
 	expect(outcomes(h, "SubagentWorkflow")[0]?.text).toContain("Task ID:");

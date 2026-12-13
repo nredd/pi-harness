@@ -395,7 +395,7 @@ it("dispatch applies all five model precedence levels", async () => {
 	// Rebinding reloads the global-only mapping from disk, as a fresh activation does.
 	fixture.settings({});
 	await h.session.reload();
-	fixture.restoreProviders(h);
+	fixture.restoreProviders();
 	h.setResponses([
 		toolCalls(spawn("file", { model: undefined, subagent_type: "pinned", run_in_background: false })),
 		toolCalls(spawn("parent", { model: undefined, run_in_background: false })),
