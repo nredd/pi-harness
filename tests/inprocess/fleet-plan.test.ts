@@ -83,11 +83,13 @@ it("Plan round trip preserves running fleet", async () => {
 		]);
 		const settled = nextEvent(h, "agent_settled");
 		const submitted = host.submit("go");
-		await admission.promise;
+		// Surface a rejected submit immediately instead of as a later wait timeout.
+		const unlessSubmitFails = <T>(wait: Promise<T>) => Promise.race([wait, submitted.then(() => wait)]);
+		await unlessSubmitFails(admission.promise);
 		// No router is installed. Run the production fail-open callback on the ONE injected clock.
 		stack.clock.advance(100);
-		await entered.promise;
-		await settled;
+		await unlessSubmitFails(entered.promise);
+		await unlessSubmitFails(settled);
 		await submitted;
 		stack.clock.advance(200);
 		await host.settle();

@@ -191,14 +191,17 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	disclosure(false, true);
 	await host.click(6, rowOf(host, /foreground child/));
 	disclosure(false, false);
+	for (const row of host.viewport()) expect(visibleWidth(row)).toBeLessThanOrEqual(140);
+	// Global toggle must reach both entry kinds, and collapse must hide both again.
 	host.input("\x0f");
 	await host.settle();
-	expect(host.viewport().join("\n")).toContain("row-1");
+	disclosure(true, true);
 	host.input("\x0f");
 	await host.settle();
+	disclosure(false, false);
 	expect(host.viewport().join("\n")).toContain("earlier lines");
 });
-// Assumes instants live on messages; displayed labels are not asserted.
+// Stock v1.9.0 source has no timestamp-display setting (message instants only reach markdown transformers), so displayed labels are unported, not asserted.
 it.each([
 	[80, 24],
 	[120, 40],
