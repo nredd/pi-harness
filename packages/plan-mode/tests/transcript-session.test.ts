@@ -58,6 +58,8 @@ test("real host collapses Plan tools and proposed plan", async () => {
 		cwd: fixture.root,
 		columns: 140,
 		rows: 90,
+		// The stock host registers no tools unless named; the scenario drives both Plan tools.
+		allowedToolNames: ["plan_mode_question", "plan_mode_complete"],
 		settings: { retry: { enabled: false } },
 		extensionFactories: [planFactory, observe],
 	});

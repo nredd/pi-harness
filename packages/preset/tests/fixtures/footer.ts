@@ -133,6 +133,12 @@ export class FooterFixture {
 		await this.requireHost().settle();
 	}
 
+	/** Advance extension time and fence the terminal writes WITHOUT forcing a frame: only the footer's own timers may repaint. */
+	async tick(ms: number): Promise<void> {
+		this.clock.advance(ms);
+		await this.requireHost().drain();
+	}
+
 	/** Require a mounted host rather than silently omitting assertions. */
 	requireHost(): InteractiveHarness {
 		if (!this.host) throw new Error("Footer host not started");
