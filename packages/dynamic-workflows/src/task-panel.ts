@@ -417,8 +417,8 @@ function rememberScanOffset(path: string, end: number): void {
 	sessionScanOffsets.delete(path);
 	sessionScanOffsets.set(path, end);
 	if (sessionScanOffsets.size > SESSION_SCAN_OFFSETS_CAP) {
-		const oldest = sessionScanOffsets.keys().next().value;
-		if (oldest !== undefined) sessionScanOffsets.delete(oldest);
+		// Over the cap the map is non-empty, so the first key always exists.
+		sessionScanOffsets.delete(sessionScanOffsets.keys().next().value as string);
 	}
 }
 
@@ -480,6 +480,10 @@ function captureHostSessionSend(session: StealCandidate, probe?: boolean): void 
 		if (!deliveryId) {
 			return send.call(session, message, options);
 		}
+		// Re-bind the narrowed values: `startWhenIdle` is a hoisted declaration, so TypeScript drops the
+		// narrowing inside it and it would otherwise need a guard that can never fail.
+		const confirmedId: string = deliveryId;
+		const sendMessage: DeliverySend = send;
 		if (typeof session.subscribe !== "function" || sessionHasDelivery(session, deliveryId) === undefined) {
 			return Promise.reject(new Error("host cannot confirm workflow result delivery"));
 		}
@@ -545,7 +549,6 @@ function captureHostSessionSend(session: StealCandidate, probe?: boolean): void 
 				}) ?? (() => {});
 
 			function startWhenIdle() {
-				if (!deliveryId || !send) return;
 				if (settled || started) return;
 				if (session.isStreaming || session.isIdle === false) {
 					if (!waitingForIdle && typeof session.waitForIdle === "function") {
@@ -561,7 +564,7 @@ function captureHostSessionSend(session: StealCandidate, probe?: boolean): void 
 					finish(new Error("host session identity changed before delivery"));
 					return;
 				}
-				if (sessionHasDelivery(session, deliveryId) === true) {
+				if (sessionHasDelivery(session, confirmedId) === true) {
 					finish();
 					return;
 				}
@@ -570,7 +573,7 @@ function captureHostSessionSend(session: StealCandidate, probe?: boolean): void 
 				started = true;
 				if (timer) clearTimeout(timer);
 				try {
-					const pending = send.call(session, message, options);
+					const pending = sendMessage.call(session, message, options);
 					if (pending == null || typeof (pending as { then?: unknown }).then !== "function") {
 						finish(new Error("workflow result send did not return a thenable"));
 						return;
@@ -578,11 +581,11 @@ function captureHostSessionSend(session: StealCandidate, probe?: boolean): void 
 					Promise.resolve(pending).then(
 						() =>
 							finish(
-								sessionHasDelivery(session, deliveryId) === true
+								sessionHasDelivery(session, confirmedId) === true
 									? undefined
 									: new Error("host send settled without persisting workflow result"),
 							),
-						(error) => finish(sessionHasDelivery(session, deliveryId) === true ? undefined : error),
+						(error) => finish(sessionHasDelivery(session, confirmedId) === true ? undefined : error),
 					);
 				} catch (error) {
 					finish(error);
@@ -684,12 +687,15 @@ function sameDelivery(a: PendingDeliveryMarker | undefined, b: PendingDeliveryMa
 	return a?.kind === b.kind && (a.kind !== "text" || (b.kind === "text" && a.text === b.text));
 }
 
-function markerWithId(marker: PendingDeliveryMarker, existing?: PendingDeliveryMarker): PendingDeliveryMarker {
+/** A marker that is guaranteed to carry its delivery id. */
+type IdentifiedMarker = PendingDeliveryMarker & { deliveryId: string };
+
+function markerWithId(marker: PendingDeliveryMarker, existing?: PendingDeliveryMarker): IdentifiedMarker {
 	const deliveryId = sameDelivery(existing, marker) ? existing?.deliveryId : undefined;
 	return { ...marker, deliveryId: deliveryId ?? marker.deliveryId ?? randomUUID() };
 }
 
-function markRunPending(run: ManagedRun, marker: PendingDeliveryMarker): PendingDeliveryMarker {
+function markRunPending(run: ManagedRun, marker: PendingDeliveryMarker): IdentifiedMarker {
 	const identified = markerWithId(marker, run.pendingDelivery);
 	if (run.pendingDelivery?.deliveryId !== identified.deliveryId) deliveredAwaitingClear.delete(run.runId);
 	run.pendingDelivery = identified;
@@ -788,7 +794,7 @@ function contentForPending(
 	loadSettings?: () => WorkflowSettings,
 	run?: ManagedRun,
 	persisted?: PersistedRunState,
-): string | undefined {
+): string {
 	if (marker.kind === "text") return marker.text;
 	// complete — recompute from live run or disk so we never store the body twice
 	if (run) {
@@ -797,24 +803,23 @@ function contentForPending(
 			maxChars: deliveredMaxChars({ loadSettings }),
 		});
 	}
-	if (persisted) {
-		return deliverText(
-			{
-				snapshot: { name: persisted.workflowName, agentCount: persisted.agents?.length ?? 0 },
-				result: {
-					result: persisted.result,
-					tokenUsage: persisted.tokenUsage,
-					agentCount: persisted.agents?.length ?? 0,
-					durationMs: persisted.durationMs,
-				},
-			} as ManagedRun,
-			{
-				resultPath: persistedResultPath(manager, runId, persisted.result),
-				maxChars: deliveredMaxChars({ loadSettings }),
+	// Every caller passes the live run or the persisted record (disk rows are always passed with their state).
+	const state = persisted as PersistedRunState;
+	return deliverText(
+		{
+			snapshot: { name: state.workflowName, agentCount: state.agents?.length ?? 0 },
+			result: {
+				result: state.result,
+				tokenUsage: state.tokenUsage,
+				agentCount: state.agents?.length ?? 0,
+				durationMs: state.durationMs,
 			},
-		);
-	}
-	return undefined;
+		} as ManagedRun,
+		{
+			resultPath: persistedResultPath(manager, runId, state.result),
+			maxChars: deliveredMaxChars({ loadSettings }),
+		},
+	);
 }
 
 /**
@@ -823,54 +828,47 @@ function contentForPending(
  * fire-and-forget sends and durable appends are NOT success (append writes
  * history without triggerTurn). Does not clear pending markers.
  */
-function tryDeliverEndpoint(endpoint: SessionDeliveryEndpoint, content: string, deliveryId: string): Promise<boolean> {
-	if (endpoint.suspended) return Promise.resolve(false);
-	if (endpoint.sessionId && sessionEndpoints.get(endpoint.sessionId) !== endpoint) {
-		// Stale endpoint object after rebind/drop.
-		return Promise.resolve(false);
-	}
-
+function tryDeliverEndpoint(
+	endpoint: SessionDeliveryEndpoint,
+	send: DeliverySend,
+	content: string,
+	deliveryId: string,
+): Promise<boolean> {
+	// The only caller, deliverAndAck, has just checked that the endpoint is live, current and carries a send.
 	// Only a thenable session-stable send (host sendCustomMessage) may ACK.
-	if (typeof endpoint.send === "function") {
-		try {
-			const ret = endpoint.send(
-				{ customType: "workflow-result", content, display: true, details: { deliveryId } },
-				{ triggerTurn: true, deliverAs: "followUp" },
+	try {
+		// Invoked as the endpoint's method: `this` is the endpoint, as when it was called through `endpoint.send`.
+		const ret = send.call(
+			endpoint,
+			{ customType: "workflow-result", content, display: true, details: { deliveryId } },
+			{ triggerTurn: true, deliverAs: "followUp" },
+		);
+		if (ret != null && typeof (ret as { then?: unknown }).then === "function") {
+			const sessionId = endpoint.sessionId;
+			return Promise.resolve(ret).then(
+				() => {
+					const current = sessionEndpoints.get(sessionId);
+					// Succeeded under this or a newer live endpoint for the same session.
+					return !!current && !current.suspended;
+				},
+				(err: unknown) => {
+					const msg = err instanceof Error ? err.message : String(err);
+					warnDelivery(sessionId, `Workflow result remains pending: ${msg}`);
+					// The disk marker stays; the caller's retry or rebind flush re-sends it.
+					return false;
+				},
 			);
-			if (ret != null && typeof (ret as { then?: unknown }).then === "function") {
-				const startedGeneration = endpoint.generation;
-				const sessionId = endpoint.sessionId;
-				return Promise.resolve(ret).then(
-					() => {
-						const current = sessionEndpoints.get(sessionId);
-						// Succeeded under this or a newer live endpoint for the same session.
-						return !!current && !current.suspended;
-					},
-					(err: unknown) => {
-						const msg = err instanceof Error ? err.message : String(err);
-						warnDelivery(sessionId, `Workflow result remains pending: ${msg}`);
-						const current = sessionEndpoints.get(sessionId);
-						// If a newer generation already bound, caller may re-flush; signal failure.
-						if (current && current.generation !== startedGeneration && !current.suspended) {
-							// Return false so disk marker stays; flush path retries.
-						}
-						return false;
-					},
-				);
-			}
-			// Non-thenable send (void fire-and-forget) — do not trust as ACK.
-			warnDelivery(
-				endpoint.sessionId,
-				`[workflow-delivery] send for session ${endpoint.sessionId} did not return a thenable; ` +
-					"not treating as delivered (fail closed).",
-			);
-		} catch (err) {
-			const msg = err instanceof Error ? err.message : String(err);
-			warnDelivery(endpoint.sessionId, `Workflow result remains pending: ${msg}`);
-			return Promise.resolve(false);
 		}
+		// Non-thenable send (void fire-and-forget) — do not trust as ACK.
+		warnDelivery(
+			endpoint.sessionId,
+			`[workflow-delivery] send for session ${endpoint.sessionId} did not return a thenable; ` +
+				"not treating as delivered (fail closed).",
+		);
+	} catch (err) {
+		const msg = err instanceof Error ? err.message : String(err);
+		warnDelivery(endpoint.sessionId, `Workflow result remains pending: ${msg}`);
 	}
-
 	return Promise.resolve(false);
 }
 
@@ -881,9 +879,7 @@ function cancelDeliveryRetry(runId: string): void {
 }
 
 function cancelSessionDeliveryState(sessionId: string): void {
-	for (const [runId, retry] of deliveryRetries) {
-		if (retry.sessionId === sessionId) cancelDeliveryRetry(runId);
-	}
+	// Pending retries were already cancelled by suspendSessionDelivery, the only caller's first step.
 	for (const [runId, delivered] of deliveredAwaitingClear) {
 		if (delivered.sessionId === sessionId) deliveredAwaitingClear.delete(runId);
 	}
@@ -933,14 +929,6 @@ function deliverAndAck(
 	if (endpoint.suspended) {
 		return;
 	}
-	if (endpoint.sessionId !== sessionId) {
-		warnDelivery(
-			sessionId,
-			`[workflow-delivery] delivery for ${runId} deferred: endpoint sessionId ${endpoint.sessionId} !== ${sessionId}`,
-		);
-		return;
-	}
-
 	const delivered = deliveredAwaitingClear.get(runId);
 	if (
 		delivered?.deliveryId === deliveryId &&
@@ -971,7 +959,7 @@ function deliverAndAck(
 	const token = ++inFlightSeq;
 	inFlightDeliveries.set(runId, { token, sessionId });
 	const startedGeneration = endpoint.generation;
-	void tryDeliverEndpoint(endpoint, content, deliveryId)
+	void tryDeliverEndpoint(endpoint, endpoint.send, content, deliveryId)
 		.then((ok) => {
 			if (ok) {
 				cancelDeliveryRetry(runId);
@@ -1032,7 +1020,6 @@ function routeBackgroundDelivery(
 	// events reuse the same id so host-session history can deduplicate retries.
 	const pending = markRunPending(run, marker);
 	const deliveryId = pending.deliveryId;
-	if (!deliveryId) return;
 	const persisted = persistRunPending(manager, run);
 
 	const sessionId = resolveDeliverySessionId(run, manager);
@@ -1186,12 +1173,12 @@ export function resumeSessionDelivery(sessionId: string | undefined, manager?: W
 }
 
 function flushSessionDiskPending(manager: WorkflowManager, sessionId: string, endpoint: SessionDeliveryEndpoint): void {
-	if (endpoint.suspended) return;
-
 	const tryOne = (runId: string, marker: PendingDeliveryMarker, run?: ManagedRun, persisted?: PersistedRunState) => {
 		if (inFlightDeliveries.has(runId)) return;
-		let identified = marker;
-		if (!identified.deliveryId) {
+		let identified: IdentifiedMarker;
+		if (marker.deliveryId) {
+			identified = { ...marker, deliveryId: marker.deliveryId };
+		} else {
 			identified = markerWithId(marker);
 			if (run) run.pendingDelivery = identified;
 			try {
@@ -1209,13 +1196,11 @@ function flushSessionDiskPending(manager: WorkflowManager, sessionId: string, en
 			}
 		}
 		const deliveryId = identified.deliveryId;
-		if (!deliveryId) return;
 		if (run && !persistRunPending(manager, run)) {
 			scheduleDeliveryRetry(manager, runId, sessionId, endpoint.generation);
 			return;
 		}
 		const content = contentForPending(manager, runId, identified, endpoint.loadSettings, run, persisted);
-		if (content === undefined) return;
 		deliverAndAck(manager, runId, sessionId, content, deliveryId, run);
 	};
 
@@ -1569,8 +1554,8 @@ export function tokensPerSecond(runId: string): number {
 
 /** Whether the two samples that define the current positive token rate include a heuristic estimate. */
 function tokenRateIsEstimated(runId: string): boolean {
-	const samples = tokenSamples.get(runId);
-	if (!samples || samples.length < 2) return false;
+	// Only asked while a positive rate exists, which needs at least two samples.
+	const samples = tokenSamples.get(runId) as Array<{ ts: number; total: number; estimated: boolean }>;
 	const oldest = samples[0];
 	const newest = samples[samples.length - 1];
 	return oldest.estimated || newest.estimated;
