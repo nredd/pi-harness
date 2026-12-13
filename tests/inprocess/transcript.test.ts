@@ -191,6 +191,8 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	disclosure(false, true);
 	await host.click(6, rowOf(host, /foreground child/));
 	disclosure(false, false);
+	// No collapsed line soft-wrapped onto a continuation row anywhere in the viewport.
+	expect(host.wrappedRows()).toEqual([]);
 	for (const row of host.viewport()) expect(visibleWidth(row)).toBeLessThanOrEqual(140);
 	// Global toggle must reach both entry kinds, and collapse must hide both again.
 	host.input("\x0f");

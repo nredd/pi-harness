@@ -120,6 +120,13 @@ export async function startInteractive({
 			(_, i) => buffer.getLine(buffer.viewportY + i)?.translateToString(true) ?? "",
 		);
 	}
+	/** Viewport rows that xterm soft-wrapped from a too-long line, i.e. real spill. */
+	function wrappedRows() {
+		const buffer = emulator.buffer.active;
+		return Array.from({ length: terminal.rows }, (_, i) => i).filter(
+			(i) => buffer.getLine(buffer.viewportY + i)?.isWrapped,
+		);
+	}
 	async function settle() {
 		if (!tui) throw new Error("Interactive session did not bind its UI");
 		// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
@@ -152,6 +159,7 @@ export async function startInteractive({
 			terminal,
 			input,
 			viewport,
+			wrappedRows,
 			settle,
 			dispose,
 			/** Deliver a raw SGR click. An expected row waits for native repaint instead of forcing a frame. */
@@ -206,7 +214,13 @@ export async function startInteractive({
 			},
 		};
 	} catch (error) {
-		await dispose();
+		try {
+			await dispose();
+		} catch (cleanup) {
+			throw new AggregateError([error, cleanup], "Interactive startup failed and cleanup also failed", {
+				cause: error,
+			});
+		}
 		throw error;
 	} finally {
 		if (offline === undefined) delete process.env.PI_OFFLINE;
