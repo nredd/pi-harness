@@ -176,7 +176,7 @@ Limited `bash` uses a fail-closed Bash policy, including when an extension overr
 It accepts common inspection commands, read-only Git and npm queries, pipelines and command lists composed entirely of accepted commands, plus selected checks such as `npm test`, `npm run typecheck`, and `cargo test`.
 Case-insensitive `-i` is allowed for inspection commands such as `rg`, `grep`, and `git grep`. Commands where `-i` edits in place, including `sed`, stay blocked.
 It also accepts `hostname` without arguments and local Windows `tasklist` queries using reviewed display, filter, module, and service flags.
-Reviewed Git inspections may place `--no-pager` before the accepted subcommand.
+Reviewed Git inspections may place `--no-pager` or `--no-optional-locks` before the accepted subcommand.
 They may also place one or more complete `-C <path>` pairs before the accepted subcommand only when every path stays under the Pi working directory or a `trustedDirectories` entry (no `..`, no flags, no expansion beyond a leading `~`).
 Other targets are rejected so `git -C` cannot introduce executable configuration, hooks, filters, signing programs, or lazy-fetch remotes from an untrusted repository.
 `cd <dir>` follows the same rule and moves the effective directory for the following segments (`cd ~/code/pi && git status`).
@@ -689,7 +689,7 @@ Set it to a Pi key identifier, or omit it to disable the shortcut on the next lo
 Enabling, changing, or removing the shortcut requires `/reload` or restarting Pi, whether saved through Settings or edited in JSON.
 The current binding stays unchanged until then; Settings shows the configured value separately from the value loaded at startup.
 Pi snapshots shortcut registrations when binding the editor, so Plan mode registers once per extension runtime rather than attempting live rebinding.
-Other settings retain their existing watched reload behavior, and `/plan` commands are unchanged.
+Other settings retain their existing watched reload behavior; its debounce timer does not keep the process alive. `/plan` commands are unchanged.
 
 Avoid conflicts with Pi or other extension shortcuts; the startup value is a registration preference, not a guarantee that Pi accepts it or the terminal sends that key combination.
 Tree navigation and compaction do not apply pending shortcut changes.
