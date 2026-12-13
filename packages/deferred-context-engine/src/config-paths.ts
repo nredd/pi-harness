@@ -39,18 +39,23 @@ function binaryName(entry: unknown): string[] {
 		: [];
 }
 
+/** The Bun entrypoint's binary name, when running under Bun; a hostile or missing `Bun` global yields none. */
+export function bunEntrypoint(host: object = globalThis): string[] {
+	try {
+		const bun = (host as { Bun?: { main?: unknown } }).Bun;
+
+		return bun?.main ? binaryName(String(bun.main)) : [];
+	} catch {
+		return [];
+	}
+}
+
 export function detectAgentConfigKind(argv: unknown = process.argv, execPath = process.execPath): AgentKind {
 	// Only the executable and entrypoint identify the host. Later argv entries
 	// are user prompts/paths and must not redirect policy to another profile.
 	const names = [...(Array.isArray(argv) ? argv.slice(0, 2) : []), execPath].flatMap(binaryName);
 
-	try {
-		const bun = (globalThis as { Bun?: { main?: unknown } }).Bun;
-
-		if (bun?.main) names.push(...binaryName(String(bun.main)));
-	} catch {
-		/* optional host */
-	}
+	names.push(...bunEntrypoint());
 
 	if (["omp", "zmp"].some((name) => names.includes(name))) return "omp";
 

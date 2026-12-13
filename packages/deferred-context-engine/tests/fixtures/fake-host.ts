@@ -25,6 +25,8 @@ export interface FakeHost {
 	commands: Map<string, { handler: (args: unknown, ctx: Dict) => Promise<void> }>;
 	registered: Map<string, Dict>;
 	notices: Notice[];
+	/** Called on every `getActiveTools` read; lets a test change state mid-transition. */
+	onRead?: () => void;
 	/** Replace `setActiveTools`, e.g. to make the host reject or defer a write. */
 	setActiveTools: (names: string[]) => unknown;
 	ui: {
@@ -77,7 +79,10 @@ export async function createHost(
 
 	const pi = {
 		getAllTools: () => host.tools,
-		getActiveTools: () => [...host.active],
+		getActiveTools: () => {
+			host.onRead?.();
+			return [...host.active];
+		},
 		setActiveTools: (names: string[]) => host.setActiveTools(names),
 		registerTool: (tool: Dict) => {
 			host.tools.push(tool as ToolLike);

@@ -251,7 +251,7 @@ export default function piDeferredContextEngine(pi: ExtensionAPI): void {
 		await Promise.resolve(controller.synchronize());
 
 		if (!config.enabled || revision !== sessionRevision) return;
-		const pinned = new Set(config.alwaysActive || []);
+		const pinned = new Set(config.alwaysActive);
 		const stillBlocked = new Set(controller.configuredBlockedNames());
 
 		const candidates = controller

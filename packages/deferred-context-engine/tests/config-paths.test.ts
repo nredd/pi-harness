@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+	bunEntrypoint,
 	detectAgentConfigKind,
 	inferKindFromInstallPath,
 	readConfigText,
@@ -58,14 +59,16 @@ describe("detectAgentConfigKind", () => {
 	});
 
 	it("honours the Bun entrypoint and tolerates a hostile Bun global", () => {
-		vi.stubGlobal("Bun", { main: "/opt/omp" });
-		expect(detectAgentConfigKind(["x"], "/usr/bin/node")).toBe("omp");
-		vi.stubGlobal("Bun", {
-			get main(): string {
+		expect(bunEntrypoint({ Bun: { main: "/opt/omp" } })).toEqual(["omp"]);
+		expect(bunEntrypoint({ Bun: {} })).toEqual([]);
+		expect(bunEntrypoint({})).toEqual([]);
+		const hostile = {
+			get Bun(): never {
 				throw new Error("hostile");
 			},
-		});
-		expect(detectAgentConfigKind(["x"], "/usr/bin/pi")).toBe("pi");
+		};
+		expect(bunEntrypoint(hostile)).toEqual([]);
+		expect(Array.isArray(bunEntrypoint())).toBe(true);
 	});
 });
 
