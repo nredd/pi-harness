@@ -7,7 +7,7 @@ of this package.
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. `make check-package-contracts` installs the tarball alone and runs it in exact stock Pi 1.9.0. Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, the one runtime dependency is the exact registry package `@nredd/pi-resource-sampler@0.3.0` (not bundled: `files` ships only `src`, and the package contract allows exactly that dependency), and no sibling plugin is required. `make check-package-contracts` is the hosted gate that installs the tarball and its declared dependency alone into exact stock Pi 1.9.0; it has not been run for this edit. Optional integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
 
 Typed pi tools for the workflows agents otherwise drive through raw Bash: git, GitHub reads, ssh, Python
 (uv, ruff, ty, pytest) and Rust (cargo). Each tool spawns the real binary with an argv array,
@@ -48,7 +48,7 @@ Tool groups land one per PR. Current state is in the table below.
 - Exit codes become named states (`violations`, `no-tests`, `tool-error`, ...), never a bare
   "exit 1"
 - `annotations.readOnlyHint` means no direct edits by the tool, *not* no side effects. The
-  `pi-plan-mode` fork admits annotated read-only tools in Plan mode; everything else is denied
+  `@nredd/pi-plan-mode` extension admits annotated read-only tools in Plan mode; everything else is denied
   there. `cargo_check`, `cargo_test`, `cargo_doc`, `py_test` and `js_test` run repo code (`build.rs`,
   `conftest.py`, Vitest tests and configs), which may write build or cache outputs (`target/`, `.coverage`,
   `.pytest_cache`) or anything else that code chooses. Plan is not a sandbox
@@ -255,7 +255,7 @@ overridden and nothing can prompt.
 - No ControlMaster: measured steady-state gain was ~70ms per call, not worth stale sockets
 - No `stdin` parameter (the plan had one): the script already owns stdin, a heredoc in `command`
   covers the need, and Plan mode's gate refuses the key anyway
-- Plan mode: the `pi-plan-mode` fork explicitly admits `ssh_exec` and re-validates `{host, command}`
+- Plan mode: the `@nredd/pi-plan-mode` extension explicitly admits `ssh_exec` and re-validates `{host, command}`
   against `safeSubcommands.ssh` and the remote reviewed policy, so `rm`, `cd`, redirects and pipes
   to interpreters are blocked there. `ssh_exec` remains mutating metadata because outside Plan
   mode it runs whatever it is given, like `bash`; annotations and Plan policy are not an OS sandbox
