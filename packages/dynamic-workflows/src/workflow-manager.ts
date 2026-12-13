@@ -28,7 +28,6 @@ import {
 	type RunStatus,
 	sanitizeAutoResumeAttempts,
 	sanitizeResumeMode,
-	settleInterruptedPersistedAgents,
 	settleNonTerminalPersistedAgents,
 	terminalRunInterruptCause,
 	VALID_PERSISTED_AGENT_STATUSES,
@@ -44,6 +43,17 @@ import {
 	type WorkflowResumeMode,
 	type WorkflowRunResult,
 } from "./workflow.js";
+
+/** `<slug of the workflow name>-<unique suffix>`; meta validation guarantees a non-empty name. */
+function newRunId(name: string): string {
+	const slug =
+		name
+			.toLowerCase()
+			.replace(/[^a-z0-9]+/g, "-")
+			.replace(/^-+|-+$/g, "")
+			.slice(0, 40) || "workflow";
+	return `${slug}-${generateRunId()}`;
+}
 
 /** Per-execution identity for an abort initiated by pause()/stop(). */
 interface LifecycleControl {
@@ -73,14 +83,13 @@ async function waitForPausedExecutionSettlement(execution: Promise<unknown>): Pr
 		() => true,
 		() => true,
 	);
+	// The executor runs synchronously, so `timer` is always set before the race below.
 	const timeout = new Promise<boolean>((resolve) => {
 		timer = setTimeout(() => resolve(false), pausedExecutionSettleTimeoutMs);
 		timer.unref?.();
 	});
 	const didSettle = await Promise.race([settled, timeout]);
-	if (timer) {
-		clearTimeout(timer);
-	}
+	clearTimeout(timer);
 	return didSettle;
 }
 
@@ -515,7 +524,8 @@ export class WorkflowManager extends EventEmitter {
 
 	/** Executions by managed run, so pause/resume can wait for settlement before overlapping. */
 	private readonly executions = new WeakMap<ManagedRun, Promise<WorkflowRunResult>>();
-	private persistence: RunPersistence;
+	// The on-disk implementation always provides the optional lifecycle methods.
+	private persistence: Required<RunPersistence>;
 	private cwd: string;
 	private concurrency: number;
 	private loadSavedWorkflow?: (name: string) => string | undefined;
@@ -556,7 +566,7 @@ export class WorkflowManager extends EventEmitter {
 		this.persistAgentSessions = options.persistAgentSessions ?? false;
 		this.inheritMainModel = options.inheritMainModel ?? false;
 		this.maxTerminalRunsInMemory = options.maxTerminalRunsInMemory ?? DEFAULT_MAX_TERMINAL_RUNS_IN_MEMORY;
-		this.persistence = createRunPersistence(this.cwd);
+		this.persistence = createRunPersistence(this.cwd) as Required<RunPersistence>;
 		this.recoverStaleRuns();
 	}
 
@@ -627,9 +637,7 @@ export class WorkflowManager extends EventEmitter {
 				if (this.runs.has(state.runId)) continue;
 				if (state.sessionId === sessionId) continue;
 				if (prev == null || state.sessionId !== prev) continue;
-				if (this.persistence.updateMetadata) {
-					if (!this.persistence.updateMetadata(state.runId, { sessionId })) continue;
-				} else this.persistence.save({ ...state, sessionId });
+				if (!this.persistence.updateMetadata(state.runId, { sessionId })) continue;
 				adopted++;
 			}
 		} catch {
@@ -647,26 +655,13 @@ export class WorkflowManager extends EventEmitter {
 	private recoverStaleRuns(): void {
 		try {
 			for (const p of this.listAllRuns()) {
-				if (this.runs.has(p.runId)) continue;
 				const staleRunning = p.status === "running";
 				const pausedWithGhostAgents = p.status === "paused" && runSummary(p).active > 0;
 				if (!staleRunning && !pausedWithGhostAgents) continue;
 				const lease = this.persistence.acquireRunLease(p.runId);
 				if (!lease) continue;
 				try {
-					if (this.persistence.recoverInterrupted) {
-						this.persistence.recoverInterrupted(p.runId);
-						continue;
-					}
-					const fresh = this.persistence.load(p.runId);
-					if (!fresh || (fresh.status !== "running" && fresh.status !== "paused")) continue;
-					const endedAt = new Date().toISOString();
-					this.persistence.save({
-						...fresh,
-						status: "paused",
-						updatedAt: endedAt,
-						agents: settleInterruptedPersistedAgents(fresh.agents, INTERRUPTED_AGENT_CAUSE, endedAt),
-					});
+					this.persistence.recoverInterrupted(p.runId);
 				} finally {
 					this.persistence.releaseRunLease(lease);
 				}
@@ -723,14 +718,7 @@ export class WorkflowManager extends EventEmitter {
 		exec: ExecOptions = {},
 	): { runId: string; promise: Promise<WorkflowRunResult> } {
 		const parsed = parseWorkflowScript(script);
-		const slug = parsed.meta.name
-			? parsed.meta.name
-					.toLowerCase()
-					.replace(/[^a-z0-9]+/g, "-")
-					.replace(/^-+|-+$/g, "")
-					.slice(0, 40) || "workflow"
-			: "";
-		const runId = slug ? `${slug}-${generateRunId()}` : generateRunId();
+		const runId = newRunId(parsed.meta.name);
 		const controller = new AbortController();
 		const lease = this.persistence.acquireRunLease(runId);
 		if (!lease) throw new Error(`Could not acquire workflow run lease for ${runId}`);
@@ -869,14 +857,7 @@ export class WorkflowManager extends EventEmitter {
 	/** Build a fresh managed run with an empty snapshot. */
 	private createManaged(script: string, args?: unknown): ManagedRun {
 		const parsed = parseWorkflowScript(script);
-		const slug = parsed.meta.name
-			? parsed.meta.name
-					.toLowerCase()
-					.replace(/[^a-z0-9]+/g, "-")
-					.replace(/^-+|-+$/g, "")
-					.slice(0, 40) || "workflow"
-			: "";
-		const runId = slug ? `${slug}-${generateRunId()}` : generateRunId();
+		const runId = newRunId(parsed.meta.name);
 		return {
 			runId,
 			status: "running",
@@ -912,20 +893,15 @@ export class WorkflowManager extends EventEmitter {
 	private async executeRun(
 		managed: ManagedRun,
 		script: string,
-		args?: unknown,
-		exec: ExecOptions = {},
+		args: unknown,
+		exec: ExecOptions,
 	): Promise<WorkflowRunResult> {
 		const {
 			resumeJournal,
 			resumeCheckpoint,
 			resumeMode,
-			maxAgents,
-			agentTimeoutMs,
 			externalSignal,
 			onProgress,
-			tokenBudget,
-			concurrency,
-			agentRetries,
 			confirm,
 			tools,
 			initialTokenUsage,
@@ -935,30 +911,16 @@ export class WorkflowManager extends EventEmitter {
 		// Adopted baselines belong on the managed record even if no NEW phase
 		// declares in this execution — otherwise the next persist would drop them.
 		managed.phaseBudgets ??= initialPhaseBudgets;
-		// maxAgents/agentTimeoutMs/concurrency/agentRetries were resolved (per-run
-		// value, else the manager default at the time) and frozen on the managed
-		// run at start/resume (see ManagedRun doc comments) — read them from there
-		// first, exactly like resolvedTokenBudget below, so a resumed run keeps the
-		// values it started with instead of re-resolving against the manager's
-		// CURRENT defaults. The exec.* fallbacks are a safety net for direct
-		// executeRun callers that skipped the start paths (same rationale as
-		// resolvedTokenBudget's tokenBudget fallback).
-		const resolvedMaxAgents = managed.maxAgents !== undefined ? managed.maxAgents : maxAgents;
-		const resolvedAgentTimeoutMs =
-			managed.agentTimeoutMs !== undefined
-				? managed.agentTimeoutMs
-				: agentTimeoutMs !== undefined
-					? agentTimeoutMs
-					: this.defaultAgentTimeoutMs;
-		const resolvedConcurrency =
-			managed.concurrency !== undefined ? managed.concurrency : (concurrency ?? this.concurrency);
-		const resolvedAgentRetries =
-			managed.agentRetries !== undefined ? managed.agentRetries : (agentRetries ?? this.defaultAgentRetries);
-		// The budget was resolved (per-run value, else defaultTokenBudget) and frozen
-		// on the managed run at start/resume — read it from there so a resumed run
-		// keeps the budget it started with. exec.tokenBudget is a safety net for
-		// direct executeRun callers that skipped the start paths.
-		const resolvedTokenBudget = managed.tokenBudget !== undefined ? managed.tokenBudget : (tokenBudget ?? null);
+		// maxAgents/agentTimeoutMs/concurrency/agentRetries/tokenBudget were resolved
+		// (per-run value, else the manager default at the time) and frozen on the
+		// managed run by every entry point (startInBackground, runSync, resume), so a
+		// resumed run keeps the values it started with instead of re-resolving against
+		// the manager's CURRENT defaults.
+		const resolvedMaxAgents = managed.maxAgents;
+		const resolvedAgentTimeoutMs = managed.agentTimeoutMs as number | null;
+		const resolvedConcurrency = managed.concurrency as number;
+		const resolvedAgentRetries = managed.agentRetries as number;
+		const resolvedTokenBudget = managed.tokenBudget as number | null;
 		// Explicit tools win for this execution; else re-resolve the run's persisted
 		// toolset tag (how a resumed /deep-research keeps its web tools); else the
 		// agent layer's default coding tools.
@@ -1498,8 +1460,8 @@ export class WorkflowManager extends EventEmitter {
 	private recordTerminalRun(runId: string): void {
 		this.terminalRunQueue.push(runId);
 		while (this.terminalRunQueue.length > this.maxTerminalRunsInMemory) {
-			const oldest = this.terminalRunQueue.shift();
-			if (oldest === undefined) break;
+			// The loop condition guarantees an entry.
+			const oldest = this.terminalRunQueue.shift() as string;
 			const current = this.runs.get(oldest);
 			// Re-check the CURRENT entry for this id (not the ManagedRun object
 			// that was terminal when queued) — resume() may have since replaced
@@ -1608,7 +1570,6 @@ export class WorkflowManager extends EventEmitter {
 	}
 
 	private settleManagedAgentsForTerminalRun(managed: ManagedRun, endedAt: Date): void {
-		if (!IN_MEMORY_TERMINAL_STATUSES.has(managed.status)) return;
 		this.settleManagedInterruptedAgents(
 			managed,
 			terminalRunInterruptCause(managed.status, {
@@ -2416,7 +2377,7 @@ export class WorkflowManager extends EventEmitter {
 			if (deleted || managed) this.emit("deleted", { runId });
 			return deleted;
 		} finally {
-			if (heldLease) this.persistence.releaseRunLease(heldLease);
+			this.persistence.releaseRunLease(heldLease);
 		}
 	}
 
@@ -2458,12 +2419,10 @@ export class WorkflowManager extends EventEmitter {
 		const lease = this.persistence.acquireRunLease(runId);
 		if (!lease) return;
 		try {
-			const current = this.persistence.loadPreview ? this.persistence.loadPreview(runId) : this.persistence.load(runId);
+			const current = this.persistence.loadPreview(runId);
 			if (!current) return;
 			if ((current.autoResumeAttempts ?? 0) !== attempts) {
-				if (this.persistence.updateMetadata) {
-					if (!this.persistence.updateMetadata(runId, { autoResumeAttempts: attempts })) return;
-				} else this.persistence.save({ ...current, autoResumeAttempts: attempts });
+				if (!this.persistence.updateMetadata(runId, { autoResumeAttempts: attempts })) return;
 			}
 			// A local entry without a lease is only a cache. Once the lease-guarded
 			// merge succeeds, bring that cache up to date without making it an
