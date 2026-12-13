@@ -13,8 +13,7 @@ const EMAIL_PATTERN = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/i;
 // Kept local to the pack privacy gate; diagnostics additionally scan binary streams and auth formats.
 const TOKEN_PATTERN =
 	/\b(?:sk|pk)-[A-Za-z0-9_-]{16,}|npm_[A-Za-z0-9]{36,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}/;
-const HOST_RELEASE_TARBALL =
-	/^https:\/\/github\.com\/nredd\/pi\/releases\/download\/v1\.3\.0-nredd\.\d+\/earendil-works-pi-[a-z-]+-1\.3\.0\.tgz$/;
+const STOCK_HOST_VERSION = "1.9.0";
 
 test("metadata: public, versioned, correctly attributed", () => {
 	const pkg = manifest();
@@ -55,9 +54,9 @@ test("host packages are peers (*) and exact-pinned devDependencies; none are bun
 	for (const name of HOST_PEERS) assert.equal(pkg.peerDependencies[name], "*");
 	assert.ok(!pkg.dependencies && !pkg.bundledDependencies && !pkg.bundleDependencies, "no runtime dependencies");
 	for (const name of HOST_PACKAGES) assert.ok(!(name in (pkg.dependencies ?? {})), name);
-	// The host is the core fork's immutable release tarball of upstream 1.3.0; everything else is an exact version.
+	// The host is stock Pi, exact-pinned from the registry; everything else is an exact version.
 	for (const name of ["@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"])
-		assert.match(pkg.devDependencies[name] ?? "", HOST_RELEASE_TARBALL, name);
+		assert.equal(pkg.devDependencies[name], STOCK_HOST_VERSION, name);
 	for (const [name, range] of Object.entries(pkg.devDependencies))
 		if (!name.startsWith("@earendil-works/pi-")) assert.match(range, /^\d+\.\d+\.\d+(?:-nredd\.\d+)?$/, name);
 });
