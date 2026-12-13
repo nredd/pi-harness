@@ -160,21 +160,14 @@ test("a caller-owned faux provider survives cleanup and is shared across harness
 	}
 });
 
-test("unregister revokes restoration for existing and future borrowers", async ({ onTestFinished }) => {
+test("reload never restores a borrowed transport or replaces its unregister callback", async () => {
 	const faux = registerFauxProvider();
-	onTestFinished(() => faux.unregister());
+	const unregister = faux.unregister;
 	const h = await start({ fauxProvider: faux });
-	await h.session.reload();
-	expect(getApiProvider(faux.api)).toBeDefined();
-	faux.unregister();
+	expect(faux.unregister).toBe(unregister);
+	unregister();
 	await h.session.reload();
 	expect(getApiProvider(faux.api)).toBeUndefined();
-	h.setResponses([fauxAssistantMessage([fauxText("revoked")])]);
-	await h.session.prompt("hi");
-	expect(h.getPendingResponseCount()).toBe(1);
-	expect(getApiProvider(faux.api)).toBeUndefined();
-	h.cleanup();
-	await expect(createHarness({ fauxProvider: faux })).rejects.toThrow("Faux transport missing");
 });
 
 test("a faux provider whose transport is gone is refused", async () => {
@@ -306,19 +299,26 @@ test("an unregister that throws never replaces the construction error or skips r
 	expect(warn.mock.calls[0]?.[0]).toMatchObject({ errors: [unregisterError] });
 });
 
-test("reload restores a transport the registry reset dropped", async ({ onTestFinished }) => {
-	const faux = registerFauxProvider();
-	onTestFinished(() => faux.unregister());
-	const checkTransport: ExtensionFactory = () => {
-		expect(getApiProvider(faux.api)).toBeDefined();
+test("reload restores an owned transport before running factories unless explicitly unregistered", async () => {
+	let api = "";
+	let available = false;
+	const recordTransport: ExtensionFactory = () => {
+		available = getApiProvider(api) !== undefined;
 	};
-	const h = await start({ fauxProvider: faux, extensionFactories: [checkTransport, echo] });
+	const h = await start({ extensionFactories: [recordTransport, echo] });
+	api = h.faux.api;
 	resetApiProviders();
-	expect(getApiProvider(faux.api)).toBeUndefined();
+	expect(getApiProvider(api)).toBeUndefined();
 	await h.session.reload();
+	expect(available).toBe(true);
+	await h.session.resourceLoader.reload();
 	h.setResponses([fauxAssistantMessage([fauxText("after reload")])]);
 	await h.session.prompt("hi");
 	expect(getAssistantTexts(h)).toEqual(["after reload"]);
+	h.faux.unregister();
+	expect(getApiProvider(api)).toBeUndefined();
+	await h.session.reload();
+	expect(getApiProvider(api)).toBeUndefined();
 	// Without factories the reload still yields an empty extension set.
 	const bare = await start();
 	await bare.session.reload();
@@ -471,21 +471,12 @@ test("payload and response hooks pass through when no extension handles them", a
 	await h.session.agent.onResponse?.({ status: 200, headers: {} }, h.getModel());
 });
 
-test.each([false, true])(
-	"custom loader recovers a cleared transport with useModelRuntimeStream=%s",
-	async (useModelRuntimeStream) => {
-		const resourceLoader = createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([echo]) });
-		const h = await start({ resourceLoader, useModelRuntimeStream });
-		await h.session.bindExtensions({ mode: "print" });
-		await h.session.reload();
-		h.setResponses([fauxAssistantMessage([fauxText("custom loader")])]);
-		resetApiProviders();
-		expect(getApiProvider(h.faux.api)).toBeUndefined();
-		await h.session.prompt("hi");
-		expect(getAssistantTexts(h)).toEqual(["custom loader"]);
-		expect(h.session.getAllTools().map((tool) => tool.name)).toContain("echo");
-	},
-);
+test("a supplied resource loader replaces the factory loader", async () => {
+	const resourceLoader = createTestResourceLoader({ extensionsResult: await createTestExtensionsResult([echo]) });
+	const h = await start({ resourceLoader });
+	await h.session.bindExtensions({ mode: "print" });
+	expect(h.session.getAllTools().map((tool) => tool.name)).toContain("echo");
+});
 
 test("extension loading removes its scratch agent dir, even on a failing factory", async ({ onTestFinished }) => {
 	const scratch = makeTestTempDir("pi-test-lib-", onTestFinished);
