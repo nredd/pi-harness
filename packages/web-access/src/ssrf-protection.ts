@@ -50,8 +50,8 @@ function loadConfigRoot(): Record<string, unknown> | null {
 	try {
 		parsed = JSON.parse(raw);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		// JSON.parse only ever throws Error instances.
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 
 	const value =
@@ -355,19 +355,18 @@ function domainMatches(hostname: string, entry: string): boolean {
 }
 
 function getProxyForProtocol(protocol: string): string {
+	// Only http: and https: URLs reach this point: validateRemoteUrl rejects every other scheme first.
 	const candidates =
 		protocol === "http:"
 			? [process.env.HTTP_PROXY, process.env.http_proxy, process.env.ALL_PROXY, process.env.all_proxy]
-			: protocol === "https:"
-				? [
-						process.env.HTTPS_PROXY,
-						process.env.https_proxy,
-						process.env.HTTP_PROXY,
-						process.env.http_proxy,
-						process.env.ALL_PROXY,
-						process.env.all_proxy,
-					]
-				: [];
+			: [
+					process.env.HTTPS_PROXY,
+					process.env.https_proxy,
+					process.env.HTTP_PROXY,
+					process.env.http_proxy,
+					process.env.ALL_PROXY,
+					process.env.all_proxy,
+				];
 	for (const candidate of candidates) {
 		const value = candidate?.trim();
 		if (!value) continue;
@@ -459,9 +458,8 @@ function isFakeIpProxyAddress(address: string): boolean {
 }
 
 function isBlockedIPv4(address: string): boolean {
-	const parts = address.split(".").map((part) => Number(part));
-	if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255)) return true;
-	const [a, b] = parts;
+	// Callers pass addresses that net.isIP already accepted as IPv4, so there are always four valid octets.
+	const [a, b] = address.split(".").map((part) => Number(part));
 	return (
 		a === 0 ||
 		a === 10 ||
@@ -495,6 +493,8 @@ function isBlockedIPv6(address: string): boolean {
 }
 
 function parseIPv6(address: string): number[] | null {
+	// Callers pass strings that net.isIP already accepted as IPv6, which bounds the shapes handled here: at most one
+	// "::" and eight groups in total. Only a zone id ("fe80::1%eth0") can still make a group fail to parse.
 	if (address.includes(".")) {
 		const lastColon = address.lastIndexOf(":");
 		const ipv4 = address.slice(lastColon + 1);
@@ -504,19 +504,16 @@ function parseIPv6(address: string): number[] | null {
 	}
 
 	const pieces = address.split("::");
-	if (pieces.length > 2) return null;
 
 	const left = pieces[0] ? pieces[0].split(":") : [];
 	const right = pieces.length === 2 && pieces[1] ? pieces[1].split(":") : [];
 	const missing = 8 - left.length - right.length;
-	if (pieces.length === 1 && missing !== 0) return null;
-	if (pieces.length === 2 && missing < 0) return null;
 
 	const groups = [...left, ...Array(missing).fill("0"), ...right].map((part) => {
 		if (!/^[0-9a-f]{1,4}$/i.test(part)) return -1;
 		return parseInt(part, 16);
 	});
-	return groups.length === 8 && groups.every((group) => group >= 0 && group <= 0xffff) ? groups : null;
+	return groups.every((group) => group >= 0 && group <= 0xffff) ? groups : null;
 }
 
 /** Parse `allowRanges` config value into validated CIDR rules. Throws on malformed entries. */
@@ -552,7 +549,6 @@ function parseCidr(raw: string): ParsedCidr | null {
 
 	if (version === 4) {
 		const bytes = ipv4ToBytes(addrPart);
-		if (!bytes) return null;
 		const prefix = prefixPart === null ? 32 : Number(prefixPart);
 		if (!Number.isInteger(prefix) || prefix < 1 || prefix > 32) return null;
 		return { bytes, prefix };
@@ -567,16 +563,9 @@ function parseCidr(raw: string): ParsedCidr | null {
 	return null;
 }
 
-function ipv4ToBytes(address: string): Uint8Array | null {
-	const parts = address.split(".");
-	if (parts.length !== 4) return null;
-	const bytes = new Uint8Array(4);
-	for (let i = 0; i < 4; i++) {
-		const octet = Number(parts[i]);
-		if (!Number.isInteger(octet) || octet < 0 || octet > 255) return null;
-		bytes[i] = octet;
-	}
-	return bytes;
+/** `address` is a dotted quad that net.isIP already accepted, so every octet is valid. */
+function ipv4ToBytes(address: string): Uint8Array {
+	return Uint8Array.from(address.split("."), Number);
 }
 
 function ipv6GroupsToBytes(groups: number[]): Uint8Array {
@@ -590,11 +579,8 @@ function ipv6GroupsToBytes(groups: number[]): Uint8Array {
 
 function ipToBytes(address: string, version: number): Uint8Array | null {
 	if (version === 4) return ipv4ToBytes(address);
-	if (version === 6) {
-		const groups = parseIPv6(address);
-		return groups ? ipv6GroupsToBytes(groups) : null;
-	}
-	return null;
+	const groups = parseIPv6(address);
+	return groups ? ipv6GroupsToBytes(groups) : null;
 }
 
 /** True if `address` (already validated as `ipVersion`) falls within any allowed CIDR. */
