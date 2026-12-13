@@ -275,17 +275,42 @@ def test_stack_file_resolves_relative_to_document_not_cwd(tmp_path: Path) -> Non
         Stack.model_validate(stack_document(sources=["./missing"])).resolved_sources(path)
 
 
+def _fork_baseline() -> dict[str, Any]:
+    """Read the historical manifest only after checking its exact bytes.
+
+    Returns:
+        dict[str, Any]: Frozen fork release evidence.
+    """
+    root = Path(__file__).resolve().parents[3]
+    path = root / "release/manifests/2026-11-18-core-nredd.13.json"
+    assert path.is_file(), path
+    baseline = path.read_bytes()
+    assert hashlib.sha256(baseline).hexdigest() == (
+        "4677bbe17d069787f11b7cc22e99061bf9351e6d301d624caedd4a7df9a49f84"
+    )
+    return json.loads(baseline)
+
+
+def test_archived_fork_check_script_digest() -> None:
+    """Check the archived package.json scripts.check bytes for the frozen fork commit."""
+    (fork,) = _fork_baseline()["forks"]
+    script = Path(__file__).resolve().parent / "fixtures" / f"fork-check-{fork['commit']}.txt"
+    assert script.is_file(), script
+    assert hashlib.sha256(script.read_bytes()).hexdigest() == (
+        "e5a6b847c47bcce786f73f9ee0268872e57c5ddeab30884cbc960b91c6b6c0cd"
+    )
+
+
 def test_published_fork_checksums_match_baseline() -> None:
     """Keep the published release check separate from offline stack validation."""
-    root = Path(__file__).resolve().parents[3]
-    manifest = json.loads((root / "release/manifests/2026-11-18-core-nredd.13.json").read_bytes())
+    manifest = _fork_baseline()
     published = release_checksums(manifest["forks"][0]["tag"])
     for item in manifest["artifacts"]:
         assert published[item["url"]] == item["sha256"]
 
 
-def test_stock_root_matches_reviewed_settings_source() -> None:
-    """Bind the compatibility schema to the reviewed stock commit and locked root graph."""
+def test_stock_root_overrides_match_reviewed_pin() -> None:
+    """Check the reviewed stock commit and locked root graph."""
     root = Path(__file__).resolve().parents[3]
     pin = ReviewedPin.model_validate_json((root / "release/upstream/pi-1.9.0.json").read_bytes())
     assert (pin.repository, pin.commit, pin.tag) == (
@@ -306,7 +331,7 @@ def test_stock_root_matches_reviewed_settings_source() -> None:
         ("stock", "3a8e441d447b328b4e371873eb8646e4b41885f25444c8531f426930e0db4fec"),
     ],
 )
-def test_shipped_stack_settings_match_both_schemas(name: str, source: str, digest: str) -> None:
+def test_shipped_stack_setting_keys_are_in_schema(name: str, source: str, digest: str) -> None:
     """Check selected fork settings and stock compatibility with the doctor's settings check.
 
     Parameters:
@@ -316,7 +341,6 @@ def test_shipped_stack_settings_match_both_schemas(name: str, source: str, diges
     """
     root = Path(__file__).resolve().parents[3]
     stack = load_stack(root / "release/stacks" / f"{name}.json")
-    assert stack.core.tag == "v1.3.0-nredd.13"
     schema = Path(__file__).resolve().parent / "fixtures" / f"{source}-settings.schema.json"
     assert schema.is_file(), schema
     assert hashlib.sha256(schema.read_bytes()).hexdigest() == digest
@@ -339,16 +363,13 @@ def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> N
         stderr=subprocess.STDOUT,
         text=True,
     )
-    baseline = (root.parents[1] / "release/manifests/2026-11-18-core-nredd.13.json").read_bytes()
-    assert hashlib.sha256(baseline).hexdigest() == (
-        "4677bbe17d069787f11b7cc22e99061bf9351e6d301d624caedd4a7df9a49f84"
-    )
-    manifest = json.loads(baseline)
+    manifest = _fork_baseline()
     (fork,) = manifest["forks"]
     assert entry == f"160000 commit {fork['commit']}\tforks/pi\n"
     checksums = {item["url"]: item["sha256"] for item in manifest["artifacts"]}
     assert len(checksums) == 4
     validate_release_identity(personal, fork["tag"], checksums)
+    assert local.core.tag == fork["tag"]
     # Local is personal with each owned npm package and each nredd fork tag swapped for its
     # workspace path, in order, except the footer-only preset: local moves the full unfiltered
     # preset last.
