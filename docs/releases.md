@@ -553,5 +553,6 @@ Test-only coverage cuts (tests of deleted code):
 - `tests/integration/tests/test_host_verify.py`: `test_inputs_digest_requires_the_core_gitlink` and the nested-core cases of the source/candidate stage test
 - `tests/integration/tests/test_dev_bundle.py`: the `gitlink`, `mismatch` and `dirty` fail-closed cases (replaced by a `pin` case) and the Gitlink `core_sha` check
 - `scripts/tests/test_release_manifest.py`: `test_moved_submodule_records_the_indexed_gitlink`, `test_repository_without_gitmodules_has_no_forks`, `test_untagged_fork_commit_records_no_tag`, `test_malformed_gitmodules_are_refused`, `test_inconsistent_git_output_is_refused`
+- `scripts/tests/test_stock_scenarios.py::test_assistant_event_includes_optional_error`: fixture-builder string-copy assertion
 - `tests/integration/scenarios/test_startup.py`: the `fatal` parametrization (`ExtensionStartupError`, absent from stock Pi 1.9.0, with the fork-only strict startup-error feature); `test_fatal_startup_modes` is renamed `test_startup_failure_modes` and keeps the ordinary-error cases, which pass on stock. Owner approved the test-only cut
 - Fixture lines for the excluded `forks/pi/tests/fork.test.ts` in `scripts/tests/check-test-tempdirs.test.mjs` and `scripts/tests/check-test-matchers.test.ts`

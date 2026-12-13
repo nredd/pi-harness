@@ -89,11 +89,6 @@ def pi_run(*events: dict[str, Any], returncode: int = 0, stdout: str = "", stder
     return pc.PiRun(returncode, events, stdout, stderr)
 
 
-def test_assistant_event_includes_optional_error() -> None:
-    """Preserve the error message in a scripted failed assistant event."""
-    assert assistant_event("provider", "model", "error", "failed")["message"]["errorMessage"] == "failed"
-
-
 class ScriptedPi:
     """`run_pi` double that returns canned results in order and records each call."""
 
