@@ -382,9 +382,9 @@ core and agent graph digest. `stack_sha256` is the digest of the canonical order
 declarations and the package-agent policy derive from one bound source. `pi-stack show`, `sync`,
 `repin` and `record_pin` dispatch on an explicit integer schema 2 and otherwise use the unchanged
 promoted parser; a malformed schema 2 document never falls back, and the pin shape is unchanged.
-Stock summaries carry `"mode": "stock"` and no `core`. `load_stock_snapshot` proves only the
+Stock summaries carry `"mode": "stock"` and no `core`. The pinned digest is checked before any parsing, so hostile cached bytes are a digest mismatch (a cache miss `sync` repairs), never a parser error. The installer, reviewed-pin and graph identities are reported only under `declared`: they are claims of the pinned bytes, not authenticated values. `load_stock_snapshot` proves only the
 pinned bytes and source commit; `bind_stock_inputs` separately checks an independently
 authenticated installer commit and the reviewed pin bytes. Download reuses the existing snapshot
-attestation identity, which is not yet a stock producer: nothing publishes schema 2 documents. The
+attestation identity, which is not a stock producer identity: nothing publishes schema 2 documents, and `bind_stock_inputs` has no production caller yet. The
 doctor loads the cached snapshot through `load_cached_snapshot`, so stock pins are verified the same way and drive its `stack-shape` and `owned-integrity` checks. The private `_StockSnapshot` in
 `upstream_plan.py` is untouched (held with #1751) and still needs to adopt this schema.

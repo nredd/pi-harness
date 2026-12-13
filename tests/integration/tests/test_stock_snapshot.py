@@ -16,6 +16,7 @@ from pi_release.doctor import npm_root, run_doctor
 from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF
 from pi_release.stack import PackageSource
 from pi_release.stack_cli import (
+    CACHE_MISS_EXIT_CODE,
     CacheMissError,
     StackCliError,
     load_cached_snapshot,
@@ -164,6 +165,7 @@ def test_disabled_extension_and_duplicate_owned_evidence() -> None:
         (b'{"schema_version":true}', False),
         (b'{"schema_version":2.0}', False),
         (b"{}", False),
+        (b"[" * 200_000, False),
     ],
 )
 def test_schema_dispatch(contents: bytes, expected: bool) -> None:
@@ -199,7 +201,8 @@ def test_summary_has_no_core_identity_and_preserves_selection() -> None:
     assert summary["mode"] == "stock"
     assert summary["source_sha"] == SOURCE_SHA
     assert summary["snapshot_sha256"] == pin.snapshot_sha256
-    assert summary["installer_sha"] == INSTALLER_SHA
+    assert summary["declared"]["installer_sha"] == INSTALLER_SHA
+    assert "installer_sha" not in summary
     assert summary["declarations"] == [
         "npm:@nredd/pi-subagents@0.22.0-nredd.10",
         {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]},
@@ -209,7 +212,7 @@ def test_summary_has_no_core_identity_and_preserves_selection() -> None:
     assert summary["package_agents"] is False
     assert summary["pins"]["npm:@nredd/pi-todo"] == "npm:@nredd/pi-todo@1.0.0"
     assert summary["owned_packages"][0]["package"] == "@nredd/pi-subagents@0.22.0-nredd.10"
-    assert set(summary["graph_sha256"]) == {"darwin-arm64", "linux-x64", "linux-arm64"}
+    assert set(summary["declared"]["graph_sha256"]) == {"darwin-arm64", "linux-x64", "linux-arm64"}
 
 
 def test_unfiltered_stock_has_no_package_agents_policy() -> None:
@@ -237,7 +240,7 @@ def test_disabled_extension_declared_with_empty_extensions() -> None:
 def test_consumer_rejects_digest_pin_and_does_not_fall_back() -> None:
     """Digest and source pins bind stock bytes; schema 2 errors never reach the promoted parser."""
     raw, pin = make_stock_bytes()
-    with pytest.raises(StackCliError, match="Invalid stock snapshot"):
+    with pytest.raises(StackCliError, match="digest differs"):
         parse_cached_snapshot(raw, pin.model_copy(update={"snapshot_sha256": "0" * 64}))
     with pytest.raises(StackCliError, match="Invalid stock snapshot"):
         parse_cached_snapshot(raw, pin.model_copy(update={"source_sha": "f" * 40}))
@@ -311,7 +314,7 @@ def test_sync_attests_stock_bytes_with_the_snapshot_producer_identity(tmp_path: 
     with pytest.raises(StackCliError, match="attestation verification failed"):
         sync_stack(pin_path, env_other, fetch=lambda _url: raw, verify=reject)
     assert not other.exists()
-    with pytest.raises(StackCliError, match="Invalid stock snapshot"):
+    with pytest.raises(StackCliError, match="digest differs"):
         sync_stack(pin_path, env_other, fetch=lambda _url: raw + b" ", verify=verify)
 
 
@@ -379,3 +382,29 @@ def test_doctor_fails_closed_on_stock_mismatches(tmp_path: Path) -> None:
     rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}
     assert rows["stack-pin"] == "fail"
     assert rows["stack-shape"] == "skip"
+
+
+DEEP = b"[" * 200_000 + b"]" * 200_000
+
+
+@pytest.mark.parametrize("pinned", [make_stock_bytes, make_snapshot_bytes])
+def test_hostile_bytes_fail_on_digest_before_any_parse(pinned: Any) -> None:
+    """Deeply nested bytes that are not the pinned ones never reach a JSON parser."""
+    _raw, pin = pinned()
+    with pytest.raises(StackCliError, match="digest differs"):
+        parse_cached_snapshot(DEEP, pin)
+
+
+def test_tampered_deep_cache_is_a_cache_miss_and_sync_recovers(tmp_path: Path) -> None:
+    """A hostile cache entry is rejected as a miss, so `sync` refetches the same pinned identity."""
+    raw, pin = make_stock_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
+    cache_file = tmp_path / "cache" / f"{pin.snapshot_sha256}.json"
+    cache_file.parent.mkdir()
+    cache_file.write_bytes(DEEP)
+    with pytest.raises(CacheMissError, match="Cached stack rejected"):
+        load_cached_stack(pin_path, env)
+    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    assert sync_stack(pin_path, env, fetch=lambda _url: raw, verify=lambda *_args: None) == "fetched"
+    assert load_cached_stack(pin_path, env)["mode"] == "stock"

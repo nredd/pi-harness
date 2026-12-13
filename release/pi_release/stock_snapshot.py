@@ -1,15 +1,18 @@
-"""Authenticated stock snapshot contract: the stock-Pi sibling of the promoted `StackSnapshot`.
+"""Stock snapshot contract: the stock-Pi sibling of the promoted `StackSnapshot`.
 
-A stock snapshot carries no fork core identity. It binds one selection (ordered exact npm
+A stock snapshot carries no fork core identity. It DECLARES one selection (ordered exact npm
 sources with their resource filters, harness settings, disabled extensions and owned-package
-integrity) to the exact installer, reviewed upstream pin and per-platform graph bytes it was
-produced for. It is a distinct schema (`schema_version` 2): the promoted schema 1 parser is
+integrity) and the installer, reviewed upstream pin and per-platform graph digests it claims to
+be for. Those identities are claims until a consumer binds them (`bind_stock_inputs`) to
+independently authenticated values; no production consumer does yet, and no stock producer
+identity is established. It is a distinct schema (`schema_version` 2): the promoted schema 1 parser is
 unchanged and never falls back to this one.
 
 Trust boundary: `load_stock_snapshot` only proves the bytes are the ones the consumer pinned
-and that the pinned source commit is the one the snapshot names. The producer attestation (see
-`stack_cli._download_and_verify`) and the installer and reviewed-pin bindings
-(`bind_stock_inputs`) are separate, caller-driven steps.
+and that the pinned source commit is the one the snapshot names. The pinned digest is checked
+before any parsing. Attestation reuses the promoted snapshot signer identity, which is not a
+stock producer identity. The installer and reviewed-pin bindings (`bind_stock_inputs`) are
+separate, caller-driven and currently unused in production.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1715
@@ -170,7 +173,7 @@ def is_stock_snapshot(contents: bytes) -> bool:
     """
     try:
         document = json.loads(contents)
-    except ValueError:
+    except (ValueError, RecursionError):
         return False
     version = document.get("schema_version") if isinstance(document, dict) else None
     return isinstance(version, int) and not isinstance(version, bool) and version == STOCK_SCHEMA_VERSION

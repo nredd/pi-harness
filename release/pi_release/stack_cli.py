@@ -231,7 +231,9 @@ def _verified_snapshot(contents: bytes, pin: StackPin) -> StackSnapshot:
 def _verified_selection(contents: bytes, pin: StackPin) -> StackSnapshot | StockSnapshot:
     """Validate snapshot bytes against `pin`, dispatching on the declared schema.
 
-    Only an explicit schema 2 document takes the stock path. Everything else, including
+    The pinned digest is checked before any parsing, so tampered or hostile cached bytes
+    (e.g. deeply nested JSON) are rejected as a digest mismatch and never reach a parser. Only
+    an explicit schema 2 document then takes the stock path. Everything else, including
     malformed bytes, goes through the promoted parser and its errors; there is no fallback
     between the two.
 
@@ -245,6 +247,8 @@ def _verified_selection(contents: bytes, pin: StackPin) -> StackSnapshot | Stock
     Raises:
         StackCliError: the digest, schema, `source_sha`, or owned-package coverage fails.
     """
+    if hashlib.sha256(contents).hexdigest() != pin.snapshot_sha256:
+        raise StackCliError("Snapshot digest differs from the pinned digest")
     if not is_stock_snapshot(contents):
         return _verified_snapshot(contents, pin)
     try:
@@ -265,9 +269,13 @@ def _summarize(snapshot: StackSnapshot | StockSnapshot, snapshot_sha256: str) ->
                 snapshot_sha256,
                 [item.model_dump(mode="json") for item in snapshot.owned_packages],
             ),
-            "installer_sha": snapshot.installer_sha,
-            "reviewed_pin_sha256": snapshot.reviewed_pin_sha256,
-            "graph_sha256": snapshot.graph_sha256,
+            # Claims made by the pinned bytes. Nothing here authenticates them: no consumer
+            # binds them to an authenticated installer, reviewed pin or graph yet.
+            "declared": {
+                "installer_sha": snapshot.installer_sha,
+                "reviewed_pin_sha256": snapshot.reviewed_pin_sha256,
+                "graph_sha256": snapshot.graph_sha256,
+            },
         }
     return _summarize_stack(
         snapshot.stack,
