@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
 import { bindChildResourceLoader, inChildSessionContext } from "../src/child-context.ts";
-import { childModelFor } from "../src/child-model.ts";
+import { childModelFor, childSelection } from "../src/child-model.ts";
 import { type ChildCallGate, childBoundaryDecision, guardExtensionTools } from "../src/execution-boundary.ts";
 import { planGateReason } from "../src/plan-mode-children.ts";
 
@@ -20,6 +20,8 @@ it("keeps repeated loader reloads child-local", async () => {
 it("checks the exact runtime override before accepting a stored child credential", async () => {
 	const model = { provider: "fixture", id: "selected", api: "example" };
 	const parent = {
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
 		hasConfiguredAuth: () => true,
 		getProviderAuthStatus: () => ({ source: "runtime" }),
 		getApiKeyForProvider: vi.fn(async () => "synthetic"),
@@ -38,6 +40,50 @@ it("checks the exact runtime override before accepting a stored child credential
 	child.getModel = () => ({ ...model, id: "other" });
 	await expect(resolve()).rejects.toThrow("unavailable");
 });
+
+it.each(["selection", "catalog", "registration", "reload", "duplicate", "native", "configured"])(
+	"latches %s conflicts per child",
+	(kind) => {
+		const model = { provider: "fixture", id: "selected", api: "test", baseUrl: "fixture" };
+		const guard = childSelection(model as never);
+		const peer = childSelection(model as never);
+		const abort = vi.fn(async () => {});
+		const runtime = {
+			getModel: () => model,
+			hasConfiguredAuth: () => true,
+			getRegisteredNativeProvider: () => undefined,
+			getRegisteredProviderConfig: vi.fn<() => unknown>(),
+		};
+		const pending = {
+			pendingVirtualModelRegistrations: [{ definition: model }],
+			pendingNativeProviderRegistrations: [] as unknown[],
+			pendingProviderRegistrations: [] as unknown[],
+		};
+		guard.registrations(pending as never);
+		if (kind === "duplicate") {
+			pending.pendingVirtualModelRegistrations.push({ definition: model });
+			expect(() => guard.registrations(pending as never)).toThrow("changed");
+			return;
+		}
+		guard.bind({ model, modelRuntime: runtime, abort } as never);
+		guard.observe(model as never);
+		guard.check();
+		if (kind === "selection") {
+			guard.observe({ ...model, id: "other" } as never);
+			guard.observe(model as never);
+		}
+		if (kind === "catalog") runtime.getModel = () => ({ ...model, baseUrl: "other" });
+		if (kind === "registration") runtime.getRegisteredProviderConfig.mockReturnValue({});
+		if (kind === "native" || kind === "configured") pending.pendingVirtualModelRegistrations.length = 0;
+		if (kind === "native") pending.pendingNativeProviderRegistrations.push({ provider: { id: model.provider } });
+		if (kind === "configured") pending.pendingProviderRegistrations.push({ name: model.provider });
+		if (["reload", "native", "configured"].includes(kind))
+			expect(() => guard.registrations(pending as never)).toThrow("changed");
+		expect(guard.check).toThrow("changed");
+		expect(abort).toHaveBeenCalledTimes(1);
+		peer.check();
+	},
+);
 
 it.each(["direct", "nested", "deferred", "hidden", "late"])(
 	"runner gate: %s rejects before body, admits control",

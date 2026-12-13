@@ -36,7 +36,7 @@ import { LIST_AGENTS } from "./agent-roster.ts";
 import { BUILTIN_TOOL_NAMES, getAgentConfig, getConfig, getToolNamesForType } from "./agent-types.ts";
 import type { BackgroundWake } from "./background-wake.ts";
 import { bindChildResourceLoader, runInChildSessionContext } from "./child-context.ts";
-import { childModelFor } from "./child-model.ts";
+import { childModelFor, childSelection } from "./child-model.ts";
 import { shutdownChildSession } from "./child-shutdown.ts";
 import { buildParentContext, extractText } from "./context.ts";
 import { DEFAULT_AGENTS } from "./default-agents.ts";
@@ -515,11 +515,24 @@ function stockBuiltinDefinitions(cwd: string, settings: SettingsManager): ToolDe
 const SCOPE_GATE_NAME = "pi-subagents-scope";
 const SCOPE_GATE_PATH = `<inline:${SCOPE_GATE_NAME}>`;
 
-function scopeGateExtension(decide: BoundaryDecision, gate: ChildCallGate): InlineExtension {
+const selectionChecks = new WeakMap<AgentSession, () => void>();
+async function promptChild(session: AgentSession, prompt: string) {
+	const check = selectionChecks.get(session);
+	check?.();
+	await session.prompt(prompt);
+	check?.();
+}
+
+function scopeGateExtension(
+	decide: BoundaryDecision,
+	gate: ChildCallGate,
+	selection: ReturnType<typeof childSelection>,
+): InlineExtension {
 	return {
 		name: SCOPE_GATE_NAME,
 		hidden: true,
 		factory: (ext) => {
+			ext.on("model_select", (event) => selection.observe(event.model));
 			ext.on(
 				"tool_call",
 				earlyVetoHandler(decide, (name) => gate.identityOf?.(name)),
@@ -946,7 +959,7 @@ export async function drainBackgroundWakes(
 	) {
 		const prompt = await wake.next(signal);
 		if (prompt === undefined || run.aborted || run.steered || !mayFollowUp(session, startIndex, signal)) return;
-		await session.prompt(prompt);
+		await promptChild(session, prompt);
 	}
 }
 
@@ -1368,14 +1381,16 @@ async function runClaimedAgent(
 	// Every child tool crosses the owned boundary (#1719): the loader's result is guarded
 	// and carries our stock built-ins on every (re)load.
 	const nestedCallGate: ChildCallGate = {};
+	const selection = childSelection(options.modelSelection.model);
 	const boundaryDecide = childBoundaryDecision(nestedCallGate, effectiveCwd, BLOCKED_IN_SUBAGENT);
-	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult =>
-		applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
+	const extensionsOverride = (base: LoadExtensionsResult): LoadExtensionsResult => {
+		selection.registrations(base.runtime);
+		return applyChildBoundary(filterExtensions ? filterExtensions(base) : base, {
 			decide: boundaryDecide,
 			isFirst: (extension) => extension.path === SCOPE_GATE_PATH,
 			builtins: () => builtinToolExtensions(stockBuiltinDefinitions(effectiveCwd, sessionSettingsManager)),
 		});
-
+	};
 	const services = await runInChildSessionContext(() =>
 		createAgentSessionServices({
 			cwd: configCwd,
@@ -1391,7 +1406,7 @@ async function runClaimedAgent(
 					{ name: "codemode", factory: createCodemodeExtension(), builtin: true, replaceable: true },
 					{ name: "tool-search", factory: createToolSearchExtension(), builtin: true, replaceable: true },
 					{ name: "mcp", factory: createMcpExtension(), builtin: true, replaceable: true },
-					scopeGateExtension(boundaryDecide, nestedCallGate),
+					scopeGateExtension(boundaryDecide, nestedCallGate, selection),
 				],
 				// Mirrors pi's CLI: `--no-mcp` keeps MCP out of subagents too, and `--no-extensions`
 				// keeps all the built-ins out. Discovered extensions still follow `extensions:`.
@@ -1471,7 +1486,7 @@ async function runClaimedAgent(
 		}
 	}
 
-	const model = options.modelSelection.model;
+	const model = selection.expected;
 	const childModel = await childModelFor(ctx.modelRegistry, services.modelRuntime, model);
 	if (options.modelSelection.fallback) options.onModelFallback?.(options.modelSelection.fallback);
 
@@ -1676,15 +1691,23 @@ async function runClaimedAgent(
 	// at session construction via the `tools:` allowlist above — no separate
 	// post-bind filter is needed. All ExtensionBindings fields are optional.
 	// Leave command actions unbound: command-context reload must not rebuild a live child.
-	await session.bindExtensions({
-		onError: (err) => {
-			options.onToolActivity?.({
-				type: "end",
-				toolName: `extension-error:${err.extensionPath}`,
-			});
-		},
-	});
+	try {
+		selection.bind(session);
+		await session.bindExtensions({
+			onError: (err) => {
+				options.onToolActivity?.({
+					type: "end",
+					toolName: `extension-error:${err.extensionPath}`,
+				});
+			},
+		});
 
+		selection.check();
+		selectionChecks.set(session, selection.check);
+	} catch (error) {
+		await shutdownChildSession(session);
+		throw error;
+	}
 	// With `allowedToolNames` unset, the registry is scoped by `excludeTools` but
 	// the ACTIVE set still needs managing: pi activates only its four default
 	// built-ins at turn 1, and `ext:` narrowing has no registry-level expression
@@ -1790,7 +1813,7 @@ async function runClaimedAgent(
 		// A signal that fired before this point never calls the listener above, and
 		// pi's `session.abort()` is a no-op until a run is active — so a child whose
 		// parent is already gone is not prompted at all.
-		if (options.signal?.aborted !== true) await session.prompt(effectivePrompt);
+		if (options.signal?.aborted !== true) await promptChild(session, effectivePrompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 
 		// One more prompt when a schema was asked for and nothing usable came back
@@ -1805,7 +1828,7 @@ async function runClaimedAgent(
 			mayFollowUp(session, startLen, options.signal)
 		) {
 			structuredRetried = true;
-			await session.prompt(structuredRetryPrompt(structuredCapture));
+			await promptChild(session, structuredRetryPrompt(structuredCapture));
 			await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 		}
 	} finally {
@@ -1816,6 +1839,7 @@ async function runClaimedAgent(
 		if (activeClaim) recordSessionWatermark(session, activeClaim.file);
 	}
 
+	selection.check();
 	const stale = staleCtxOutcome(session, startLen);
 	const text = collector.getText().trim() || getLastAssistantText(session, startLen);
 	// A child asked for structured output that never gave any has failed, however
@@ -1924,13 +1948,14 @@ async function resumeClaimedAgent(
 
 	try {
 		// Already aborted: not prompted, as in `runAgent`.
-		if (options.signal?.aborted !== true) await session.prompt(prompt);
+		if (options.signal?.aborted !== true) await promptChild(session, prompt);
 		await drainBackgroundWakes(session, options.backgroundWake, run, startLen, options.signal);
 	} finally {
 		collector.unsubscribe();
 		run.unsubscribe();
 		cleanupAbort();
 	}
+	selectionChecks.get(session)?.();
 
 	const stale = staleCtxOutcome(session, startLen);
 	const outcome = settleTurnCap(session, startLen, run);

@@ -65,6 +65,11 @@ vi.mock("@earendil-works/pi-coding-agent", () => ({
 			...loaderExtensionsRef.current,
 			extensions: loaderExtensionsRef.current.extensions.filter(({ path }) => selected.has(path)),
 		};
+		Object.assign(loaderExtensionsRef.current.runtime, {
+			pendingVirtualModelRegistrations: [],
+			pendingNativeProviderRegistrations: [],
+			pendingProviderRegistrations: [],
+		});
 		if (opts.extensionsOverride) loaderExtensionsRef.current = opts.extensionsOverride(loaderExtensionsRef.current);
 		return {
 			resourceLoader: {
@@ -243,6 +248,13 @@ function createSession(finalText: string) {
 	// (agent-session.js `defaultActiveToolNames`).
 	let activeToolNames: string[] = ["read", "bash", "edit", "write"];
 	const session = {
+		model: { provider: "fixture", id: "model" },
+		modelRuntime: {
+			getModel: () => session.model,
+			hasConfiguredAuth: () => true,
+			getRegisteredProviderConfig: () => undefined,
+			getRegisteredNativeProvider: () => undefined,
+		},
 		messages: [] as any[],
 		subscribe: vi.fn((listener: (event: any) => void) => {
 			listeners.push(listener);
@@ -305,6 +317,8 @@ const ctx = {
 	cwd: "/tmp",
 	model: { provider: "fixture", id: "model" },
 	modelRegistry: {
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
 		hasConfiguredAuth: () => true,
 		getProviderAuthStatus: () => ({ source: "stored" }),
 		find: vi.fn(),
