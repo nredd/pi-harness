@@ -8,7 +8,7 @@ import { type Api, fauxAssistantMessage, type Model, type ModelThinkingLevel } f
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { type ModelRef, refKey } from "../src/model-ref.ts";
 import { formatDecision, type PickResult, type RouteDecision, type RouteEnv, Router } from "../src/router.ts";
 import { type QuotaScore, selectCandidate } from "../src/selection.ts";
@@ -161,7 +161,7 @@ function input(random: Generator): Input {
 /** Independent copies isolate mutable tracker/cache/abort state and record dependency call ordering. */
 function pair(state: Input) {
 	const now = () => NOW;
-	const currentTracker = new ExhaustionTracker();
+	const currentTracker = new ProviderDenialLatch();
 	const oracleTracker = new LegacyTracker(now);
 	const transport = {
 		now,

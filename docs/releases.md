@@ -513,6 +513,7 @@ Owner direction: Pi is no longer forked; `forks/pi`, `.gitmodules` and every for
 
 Production and automation cuts:
 
+- Drop the Anthropic request-shaping extension from the personal stack; stock Pi's Anthropic OAuth login remains
 - Delete `.github/workflows/forks.yml` and the `release-core` job in `ci.yml` (frozen-candidate core gate, `core (forks/pi)` check). Owner approved workflow edits for fork removal
 - Delete `scripts/ci_fork_check.py` and `scripts/forks_apt.sh` (+ `scripts/ubuntu_apt.sh`, only sourced by it): the fork's check list mirror and its apt bootstrap
 - Delete `scripts/ci_standalone.py` and `tests/integration/harness/standalone_diagnostics.py`: the Bun standalone build of the fork source, its reproducibility check and failure diagnostics
@@ -530,6 +531,10 @@ Production and automation cuts:
 
 Test-only coverage cuts (tests of deleted code):
 
+- `tests/integration/scenarios/test_auth_transport.py`: remove request shaping and native direct/routed OAuth, refresh, refusal and logout scenarios; stock OAuth transport is no longer covered by these scenarios
+- `tests/integration/tests/test_runtime_selection.py` and `tests/integration/manifest.json`: remove the deleted auth scenarios' collection check and receipts
+- `tests/integration/tests/test_auth_readiness.py`: remove extension billing-version helper tests; retain loopback readiness tests
+- `tests/integration/scenarios/test_extension_coverage.py` and `tests/integration/tests/test_stack.py`: remove the extension command and source expectations
 - `scripts/tests/test_ci_fork_check.py` (6 tests) and `scripts/tests/fixtures/fork-check.bash.txt`
 - `scripts/tests/test_forks_apt.py` (4 tests)
 - `scripts/tests/test_ci_standalone.py` (4 tests)

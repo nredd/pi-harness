@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import type { AgentSession, ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { outcomes } from "@nredd/pi-test-lib/faux";
 import {
@@ -16,6 +17,7 @@ import {
 import { type Static, Type } from "typebox";
 import { Check } from "typebox/value";
 import { expect, it } from "vitest";
+import { fauxModelsJson } from "../../packages/subagents/tests/fixtures/faux-models-json.ts";
 import { isolateStackHome, loadFork } from "./support.ts";
 
 const ByteCount = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
@@ -335,13 +337,23 @@ async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }
 		mkdirSync(cwd);
 		writeFileSync(join(agentDir, "subagents.json"), JSON.stringify({ rememberAgents: false, widgetMode: "off" }));
 		const probe = fileURLToPath(new URL("fixtures/ledger-child.ts", import.meta.url));
+		const bridge = fileURLToPath(
+			new URL("../../packages/subagents/tests/fixtures/faux-transport-bridge.mjs", import.meta.url),
+		);
+		const transport = getApiProvider(provider.api);
+		if (!transport) throw new Error("Missing ledger faux transport");
+		Reflect.set(globalThis, Symbol.for("pi-subagents:test-faux-bridge"), new Map([[provider.api, transport]]));
+		const modelsJson = fauxModelsJson([provider]);
+		writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson));
 		writeFileSync(
 			join(agents, "ledger-child.md"),
-			`---\nname: ledger-child\ndescription: Ledger fixture\ntools: read\nextensions: [${JSON.stringify(probe)}]\n---\nRead-only ledger fixture.\n`,
+			`---\nname: ledger-child\ndescription: Ledger fixture\ntools: read\nextensions: [${JSON.stringify(probe)}, ${JSON.stringify(bridge)}]\n---\nRead-only ledger fixture.\n`,
 		);
 		const h = await createHarness({
 			cwd,
 			fauxProvider: provider,
+			modelsJson,
+			withConfiguredAuth: false,
 			useModelRuntimeStream: true,
 			extensionFactories: [await loadFork("pi-subagents"), provenanceObserver(observed)],
 			settings: {
@@ -411,6 +423,7 @@ async function capture(): Promise<{ original: Capture[]; normalized: Capture[] }
 		} finally {
 			cleanup?.();
 			provider.unregister();
+			Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:test-faux-bridge"));
 			await home.cleanup();
 		}
 	}

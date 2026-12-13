@@ -72,11 +72,34 @@ writeFileSync(
 );
 const faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200000 }] });
 const model = faux.getModel();
+json(join(agent, "models.json"), {
+	providers: {
+		[model.provider]: {
+			baseUrl: model.baseUrl,
+			apiKey: "faux",
+			api: faux.api,
+			models: [
+				{
+					id: model.id,
+					name: model.name,
+					reasoning: model.reasoning,
+					input: model.input,
+					cost: model.cost,
+					contextWindow: model.contextWindow,
+					maxTokens: model.maxTokens,
+				},
+			],
+		},
+	},
+});
 const modelRegistry = {
 	find: () => model,
 	getAll: () => [model],
 	getAvailable: () => [model],
 	hasConfiguredAuth: () => true,
+	getRegisteredProviderConfig: () => undefined,
+	getRegisteredNativeProvider: () => undefined,
+	getProviderAuthStatus: () => ({ source: "models.json" }),
 	isUsingOAuth: () => false,
 	getApiKeyAndHeaders: async () => ({ apiKey: "faux", headers: {} }),
 	registerProvider: () => {},
@@ -106,7 +129,8 @@ async function active(config, type = "Explore") {
 				sessions.push(created);
 			},
 		});
-	} catch {
+	} catch (error) {
+		if (!session) throw error;
 		// No model/network work is required: creation of the actual SDK session is the seam.
 	}
 	assert.ok(session, "the real SDK must create a child session");

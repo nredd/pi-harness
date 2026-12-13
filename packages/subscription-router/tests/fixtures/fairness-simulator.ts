@@ -2,7 +2,7 @@
 import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import type { Profile } from "../../src/config.ts";
-import { ExhaustionTracker } from "../../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../../src/exhaustion.ts";
 import { type RouteEnv, Router } from "../../src/router.ts";
 import type { UsageSnapshot } from "../../src/usage.ts";
 import { CachedUsage, Clock } from "./router.ts";
@@ -21,7 +21,7 @@ export interface ReplayFrame {
 export class FairnessSimulation {
 	readonly clock = new Clock();
 	readonly usage = new CachedUsage(this.clock);
-	readonly router = new Router(this.usage, new ExhaustionTracker(), this.clock.now);
+	readonly router = new Router(this.usage, new ProviderDenialLatch(), this.clock.now);
 	readonly profile: Profile;
 	readonly env: RouteEnv;
 	readonly debits: number[];

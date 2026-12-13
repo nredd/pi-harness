@@ -20,6 +20,7 @@ it.each([
 	[`403: {"error":{"code":403,"message":"${DENIED}"`, false],
 	[`403: {"error":{"details":[{"@type":"x"}],"code":403,"message":"${DENIED}`, false],
 	['403: {"error":{"details":]', false],
+	['403: {"error":true false}', false],
 	['403: {"error":"opaque"}', false],
 	["403: {oops", false],
 	[`403: ${DENIED}`, true],

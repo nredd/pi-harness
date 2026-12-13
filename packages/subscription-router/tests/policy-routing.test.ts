@@ -3,7 +3,7 @@ import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import type { Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { compilePolicy } from "../src/policy.ts";
 import { type RouteDecision, Router } from "../src/router.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
@@ -28,7 +28,7 @@ it("explain empty sets and registry failures without refreshing, tracing or leak
 	};
 	expect(compilePolicy(profile).stickiness).toBe("none");
 	const decisions: RouteDecision[] = [];
-	const router = new Router(usage, new ExhaustionTracker(), clock.now, (decision) => decisions.push(decision));
+	const router = new Router(usage, new ProviderDenialLatch(), clock.now, (decision) => decisions.push(decision));
 	const env = {
 		resolve: (entry: { provider: string; id: string }) =>
 			entry.provider === "b" ? undefined : ({ ...entry, api: "test" } as unknown as Model<Api>),
@@ -48,7 +48,7 @@ it("explain empty sets and registry failures without refreshing, tracing or leak
 	expect(JSON.stringify(result)).not.toMatch(/private-error|private-balance/);
 	expect(decisions).toEqual([]);
 	expect(usage.reads).toEqual([]);
-	const noPeek = new Router({ decisionFor: () => ({ block: true }) }, new ExhaustionTracker(), clock.now);
+	const noPeek = new Router({ decisionFor: () => ({ block: true }) }, new ProviderDenialLatch(), clock.now);
 	expect(
 		noPeek.explain(
 			{ ...profile, policy: undefined },
@@ -74,8 +74,11 @@ it("new traces cover no-data candidates, unknown registry members, and a silent 
 		refresh: async () => undefined,
 	};
 	const decisions: RouteDecision[] = [];
-	const router = new Router({ decisionFor: () => ({ block: false }) }, new ExhaustionTracker(), clock.now, (decision) =>
-		decisions.push(decision),
+	const router = new Router(
+		{ decisionFor: () => ({ block: false }) },
+		new ProviderDenialLatch(),
+		clock.now,
+		(decision) => decisions.push(decision),
 	);
 	const request: ModelRouteRequest = { model, reason: "user", thinkingLevel: "off", messages: [] };
 	await router.route(profile, request, env);
@@ -84,6 +87,6 @@ it("new traces cover no-data candidates, unknown registry members, and a silent 
 		candidates: [{ model: "a/a", quota: { kind: "fallback" } }],
 		blocked: [{ model: "b/b", reason: "not available (unknown model or no credentials)" }],
 	});
-	const silent = new Router({ decisionFor: () => ({ block: false }) }, new ExhaustionTracker(), clock.now);
+	const silent = new Router({ decisionFor: () => ({ block: false }) }, new ProviderDenialLatch(), clock.now);
 	await silent.route(profile, request, env);
 });

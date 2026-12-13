@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Replace seven forced tool-free final-report assertions with bounded incomplete-settlement checks after the approved child-runtime cut (test-only change, #1719).
+
+- Replace the routed `Explore` success assertion with refusal when its extension-disabled child cannot register the virtual route (test-only cut, #1719).
+
+- Remove `profile-switch-tools.test.ts` after the approved profile-switch notice cut (#1715).
+- Remove the two terminal-only output cases from `provider-settlement.test.ts` after the approved fork guard cut (#1715).
+
 - Remove `router-ownership.test.ts` and `fixtures/router-ownership.ts`: their two concurrent retry-confirmation tests depend on removed shared exhaustion marks (test-only cut, #1715).
 - Replace cross-member retry assertions in `router-failover.test.ts` and `model-tiers.test.ts` with same-member retry and identity checks (test-only cut, #1715).
 
