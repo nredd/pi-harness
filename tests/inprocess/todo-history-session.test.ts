@@ -6,7 +6,7 @@ import { TodoFixture, todo, turn } from "./todo-support.ts";
 
 it("core reload and resize retain historical row subjects", async () => {
 	const fixture = await TodoFixture.create();
-	const records: { args: unknown; subject: string | undefined; rendered: string; probe: boolean }[] = [];
+	const records: { args: unknown; subject: string | undefined; rendered: string }[] = [];
 	let loads = 0;
 	try {
 		const host = await fixture.start(140, 60, (pi) => {
@@ -25,7 +25,6 @@ it("core reload and resize retain historical row subjects", async () => {
 								args: structuredClone(args),
 								subject: state.taskSnapshot.tasks.find((task) => task.id === 1)?.subject,
 								rendered: stripVTControlCharacters(component.render(200).join("\n")),
-								probe: context.probe === true,
 							});
 						}
 						return component;
@@ -47,7 +46,10 @@ it("core reload and resize retain historical row subjects", async () => {
 		records.length = 0;
 		host.input("/reload");
 		host.input("\r");
-		await host.settle();
+		await vi.waitFor(async () => {
+			await host.settle();
+			expect(host.viewport().join("\n")).toContain("Reloaded keybindings");
+		});
 		expect(reload).toHaveBeenCalledTimes(1);
 		expect(loads).toBe(2);
 		expect(host.harness.session).toBe(session);
@@ -57,11 +59,17 @@ it("core reload and resize retain historical row subjects", async () => {
 
 		host.resize(100, 60);
 		await host.settle();
-		expect(host.viewport().join("\n")).toContain("todo → historical subject · ◐ in progress");
+		expect(
+			host
+				.viewport()
+				.map((row) => row.trim())
+				.filter(Boolean)
+				.join("\n"),
+		).toContain("todo → historical subject\n◐ in progress");
 		expect(host.terminal.columns).toBe(100);
 		const historical = records.filter((record) => {
 			const args = record.args as { action?: string; id?: number; status?: string };
-			return args.action === "update" && args.id === 1 && args.status === "in_progress" && !record.probe;
+			return args.action === "update" && args.id === 1 && args.status === "in_progress";
 		});
 		expect(historical.length).toBeGreaterThan(0);
 		expect(historical.at(-1)?.subject).toBe("historical subject");

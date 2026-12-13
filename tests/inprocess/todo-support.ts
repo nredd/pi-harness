@@ -1,11 +1,10 @@
 /** Single-fork interactive sessions on the locked core host, never the installed Pi. */
 import { join } from "node:path";
 import { type ExtensionAPI, SessionManager } from "@earendil-works/pi-coding-agent";
-import { createInteractiveHarness, type InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
-import { VirtualTerminal } from "@earendil-works/pi-tui/testing";
 import type { Harness } from "@nredd/pi-test-lib/harness";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { expect } from "vitest";
+import { type InteractiveHost, startInteractive } from "./interactive.ts";
 import { isolateStackHome, loadFork } from "./support.ts";
 
 export type TodoArgs = Parameters<typeof fauxToolCall>[1];
@@ -19,8 +18,7 @@ export function todo(args: TodoArgs): TodoStep {
 
 /** Own the isolated home, file-backed session and actual emulator through failure-safe teardown. */
 export class TodoFixture {
-	private host: InteractiveHarness | undefined;
-	private terminal: VirtualTerminal | undefined;
+	private host: InteractiveHost | undefined;
 	private constructor(private readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
 
 	/** Hold the stack's process-scoped wake assertions before importing the real fork. */
@@ -29,15 +27,14 @@ export class TodoFixture {
 	}
 
 	/** Load only rpiv-todo; an optional pass-through renderer observer is reapplied on real reload. */
-	async start(columns = 140, rows = 60, observe?: (pi: ExtensionAPI) => void): Promise<InteractiveHarness> {
+	async start(columns = 140, rows = 60, observe?: (pi: ExtensionAPI) => void): Promise<InteractiveHost> {
 		const factory = await loadFork("rpiv-todo");
 		const cwd = join(this.home.root, "work");
-		this.terminal = new VirtualTerminal(columns, rows);
-		this.host = await createInteractiveHarness({
+		this.host = await startInteractive({
 			cwd,
-			terminal: this.terminal,
+			columns,
+			rows,
 			sessionManager: SessionManager.create(cwd, join(this.home.root, "sessions")),
-			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 			extensionFactories: [
 				async (pi) => {
 					await factory(pi);
@@ -48,30 +45,27 @@ export class TodoFixture {
 		return this.host;
 	}
 
-	/** Abort/drain the real runtime before disposing the caller-owned emulator and home. */
+	/** Abort/drain the real runtime before disposing the isolated home. */
 	async dispose(): Promise<void> {
 		try {
 			await this.host?.dispose();
 		} finally {
-			this.terminal?.dispose();
 			await this.home.cleanup();
 		}
 	}
 }
 
 /** Await the real turn and scheduler, never a timeout or a guessed number of event-loop ticks. */
-export async function turn(host: InteractiveHarness, steps: TodoStep[]): Promise<void> {
+export async function turn(host: InteractiveHost, steps: TodoStep[]): Promise<void> {
 	host.harness.setResponses([...steps, fauxAssistantMessage(FINAL)]);
-	await host.harness.session.prompt("go");
-	await host.harness.session.waitForIdle();
-	await host.settle();
+	await host.submit("go");
 	expect(host.harness.getPendingResponseCount()).toBe(0);
 	expect(host.harness.eventsOfType("tool_execution_end").map((event) => event.isError)).not.toContain(true);
 	expect(host.viewport().join("\n")).toContain(FINAL);
 }
 
 /** Locate an actual painted row, rejecting absent targets instead of clicking arbitrary coordinates. */
-export function rowOf(host: InteractiveHarness, pattern: RegExp): number {
+export function rowOf(host: InteractiveHost, pattern: RegExp): number {
 	const rows = host.viewport();
 	const row = rows.findIndex((text) => pattern.test(text));
 	if (row < 0) throw new Error(`Missing row ${pattern}:\n${rows.join("\n")}`);
@@ -79,14 +73,14 @@ export function rowOf(host: InteractiveHarness, pattern: RegExp): number {
 }
 
 /** Raw SGR press/release at zero-based coordinates, through the real mouse dispatch path. */
-export async function click(host: InteractiveHarness, column: number, row: number): Promise<void> {
+export async function click(host: InteractiveHost, column: number, row: number): Promise<void> {
 	host.input(`\x1b[<0;${column + 1};${row + 1}M`);
 	host.input(`\x1b[<0;${column + 1};${row + 1}m`);
 	await host.settle();
 }
 
 /** Raw SGR wheel at zero-based coordinates, one rendered frame per gesture. */
-export async function wheel(host: InteractiveHarness, column: number, row: number, down: boolean): Promise<void> {
+export async function wheel(host: InteractiveHost, column: number, row: number, down: boolean): Promise<void> {
 	host.input(`\x1b[<${down ? 65 : 64};${column + 1};${row + 1}M`);
 	await host.settle();
 }

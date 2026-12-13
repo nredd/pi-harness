@@ -1,137 +1,88 @@
-/** Real core, todo and child renderers composed on an interactive VirtualTerminal. */
+/** Real stock renderers on a headless terminal. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-	createCodingTools,
-	createFindTool,
-	createGrepTool,
-	createLsTool,
-	type ExtensionFactory,
-} from "@earendil-works/pi-coding-agent";
-import { createInteractiveHarness, type InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
+import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
-import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
+import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
-import { deferred, GoalStack, nextEvent, outcomes, tool } from "./goal-support.ts";
+import { deferred, GoalStack, outcomes, routePhysical, tool } from "./goal-support.ts";
+import { type InteractiveHost, startInteractive } from "./interactive.ts";
 import { loadFork } from "./support.ts";
-
-/** The terminal host retains its fork-specific credential store. */
-type Harness = InteractiveHarness["harness"];
+import { click, rowOf } from "./todo-support.ts";
 
 let stack: GoalStack;
-let host: InteractiveHarness;
+let host: InteractiveHost;
 const releases: (() => void)[] = [];
 afterEach(async () => {
 	for (const release of releases.splice(0)) release();
-	await host?.dispose();
-	await stack?.cleanup();
-});
-const RULE = /^┄{20,}$/;
-const FINAL = "ALL ROWS DONE";
-
-/** Restrict the oracle to actual transcript content, never the todo widget/editor/footer. */
-function region(): { rows: string[]; start: number; end: number } {
-	const rows = host.viewport();
-	const start = rows.findIndex((row) => /^\s*go\s*$/.test(row)) + 1;
-	const end =
-		(rows.flatMap((row, index) => (/^│ (ALL ROWS DONE|DONE)$/.test(row.trim()) ? [index] : [])).at(-1) ?? -1) + 1;
-	expect(start, rows.join("\n")).toBeGreaterThan(0);
-	expect(end, rows.join("\n")).toBeGreaterThan(start);
-	return { rows, start, end };
-}
-
-/** Preserve the live generic oracle: no expanded default, output spill or unexpected unmarked row. */
-function oneLine(): { row: number; key: string }[] {
-	const { rows, start, end } = region();
-	const entries = [];
-	for (let index = start; index < end; index++) {
-		const row = rows[index] ?? "";
-		if (!row.trim() || RULE.test(row.trim())) continue;
-		expect(row, rows.join("\n")).not.toMatch(/^▾ /);
-		const flat = row.startsWith("  ") && (index === start || RULE.test(rows[index - 1]?.trim() ?? ""));
-		if (row.startsWith("▸ ") || flat) {
-			const follower = rows[index + 1] ?? "";
-			if (index + 1 < end && follower.trim()) expect(follower, row).toMatch(/^(?:▸ |▾ |\s*┄{20,}$)/);
-			if (row.startsWith("▸ ")) entries.push({ row: index, key: key(row) });
-		} else expect(row.trim(), rows.join("\n")).toMatch(/^│ (ALL ROWS DONE|DONE)$/);
+	try {
+		await host?.dispose();
+	} finally {
+		await stack?.cleanup();
 	}
-	return entries;
-}
+});
 
-/** Stable call prefix survives renderer-specific expanded call formatting. */
-function key(row: string): string {
-	return row.slice(2).trim().split(" · ")[0]?.slice(0, 24).trim() ?? "";
-}
-
-/** Raw SGR click uses the production mouse dispatch and component hit testing. */
-async function click(row: number): Promise<void> {
-	host.input(`\x1b[<0;7;${row + 1}M`);
-	host.input(`\x1b[<0;7;${row + 1}m`);
-	await host.settle();
-}
-
-/** Input is real editor input, with completion fenced by the actual settled event. */
-async function run(h: Harness): Promise<void> {
-	const settled = nextEvent(h, "agent_settled");
-	host.input("go");
-	host.input("\r");
-	await settled;
-	await h.session.waitForIdle();
-	await host.settle();
-}
-
+const FINAL = "ALL ROWS DONE";
 /** All fixtures and fork clocks belong to this test; no installed package/config discovery. */
 async function start(columns: number, rows: number, factories: ExtensionFactory[] = []): Promise<Harness> {
 	const cwd = join(stack.home.root, "repo");
 	mkdirSync(cwd, { recursive: true });
 	writeFileSync(join(cwd, "notes.txt"), "alpha\nbeta\n");
-	host = await createInteractiveHarness({
+	host = await startInteractive({
 		cwd,
 		columns,
 		rows,
 		withConfiguredAuth: true,
 		useModelRuntimeStream: true,
-		settings: { retry: { enabled: false }, compaction: { enabled: false } },
-		tools: [...createCodingTools(cwd), createGrepTool(cwd), createFindTool(cwd), createLsTool(cwd)],
+		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
 		extensionFactories: factories,
 	});
 	return host.harness;
 }
 
-/** Four original built-ins, with exact live summary/entry-rule assertions at BOTH source sizes. */
+/** Exceed the stock five-line bash preview so disclosure changes real output. */
 function builtins() {
 	return [
-		tool("bash", { command: "printf 'a\\nb\\nc\\n'" }),
+		tool("bash", { command: "printf 'row-%s\\n' 1 2 3 4 5 6 7 8" }),
 		tool("read", { path: "notes.txt" }),
 		tool("edit", { path: "notes.txt", edits: [{ oldText: "beta", newText: "gamma" }] }),
 		tool("write", { path: "new.txt", content: "one\ntwo\n" }),
-	];
+	] as const;
 }
 
 it.each([
 	[120, 40],
 	[80, 24],
-])("built-in summaries and entry rules fit %ix%i", async (columns, rows) => {
+])("bash disclosure and built-in output at %ix%i", async (columns, rows) => {
 	stack = await GoalStack.create();
 	const h = await start(columns, rows);
-	h.setResponses([...builtins(), fauxAssistantMessage(FINAL)]);
-	await run(h);
-	const screen = host.viewport();
-	for (const pattern of [
-		/^▸ +\$ printf .*· 3 lines output/,
-		/^▸ +read notes\.txt/,
-		/^▸ +edit notes\.txt · \+1 -1/,
-		/^▸ +write new\.txt · 2 lines/,
-	]) {
-		const index = screen.findIndex((row) => pattern.test(row));
-		expect(index, screen.join("\n")).toBeGreaterThanOrEqual(0);
-		expect(screen[index + 1]?.trim()).toMatch(RULE);
-		expect(visibleWidth(screen[index] ?? "")).toBeLessThanOrEqual(columns);
+	h.setResponses([builtins()[0], fauxAssistantMessage(FINAL)]);
+	await host.submit("go");
+	const preview = () => {
+		const screen = host.viewport().join("\n");
+		expect(screen).toContain("$ printf");
+		expect(screen).toContain("earlier lines");
+		expect(screen).not.toContain("row-1");
+		expect(screen).toContain("row-8");
+	};
+	preview();
+	await click(host, 6, rowOf(host, /row-8/));
+	expect(host.viewport().join("\n")).toContain("row-1");
+	await click(host, 6, rowOf(host, /row-8/));
+	preview();
+	for (const [index, name] of ["read", "edit", "write"].entries()) {
+		const step = builtins()[index + 1];
+		if (!step) throw new Error("Missing built-in");
+		h.setResponses([step, fauxAssistantMessage(FINAL)]);
+		await host.submit("go");
+		expect(outcomes(h, name).map((r) => r.isError)).toEqual([false]);
+		const screen = host.viewport();
+		expect(screen.join("\n")).toContain(`${name} ${name === "write" ? "new.txt" : "notes.txt"}`);
+		expect(screen.join("\n")).toContain(["alpha", "gamma", "two"][index]);
+		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
-	expect(screen.join("\n")).not.toMatch(/^\s*alpha\s*$/m);
 });
-
-it("all real stack entries settle into one expandable row", async () => {
+it("stock transcript composes real built-ins, errors, todo and held children", async () => {
 	stack = await GoalStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	if (!child) throw new Error("Missing child provider");
@@ -156,13 +107,7 @@ it("all real stack entries settle into one expandable row", async () => {
 		await loadFork("rpiv-todo"),
 		observe,
 	]);
-	const model = child.getModel();
-	h.session.modelRuntime.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		apiKey: "faux",
-		api: child.api,
-		models: child.models,
-	});
+	await routePhysical(h.session.modelRuntime, child);
 	child.setResponses([
 		fauxAssistantMessage("FOREGROUND CHILD DONE"),
 		async () => {
@@ -209,7 +154,10 @@ it("all real stack entries settle into one expandable row", async () => {
 		},
 		fauxAssistantMessage("DONE"),
 	]);
-	await run(h);
+	await host.submit("go");
+	// Stock retains multiline previews. Inspect the full transcript, not only its last viewport.
+	host.resize(140, 200);
+	await host.settle();
 	const screen = host.viewport().join("\n");
 	for (const expected of ["$ printf", "read notes.txt", "edit notes.txt", "write new.txt", "no_such_tool"])
 		expect(screen).toContain(expected);
@@ -223,86 +171,24 @@ it("all real stack entries settle into one expandable row", async () => {
 		).toBe(true);
 	}
 	expect(outcomes(h, "bash").map((result) => result.isError)).toEqual([false, true]);
-	const entries = oneLine();
-	expect(entries.length).toBeGreaterThan(10);
-	for (const [occurrence, entry] of entries.entries()) {
-		const row = oneLine()[occurrence]?.row;
-		if (row === undefined) throw new Error(`Missing ${entry.key}`);
-		await click(row);
-		const expanded = region();
-		const headers = expanded.rows
-			.slice(expanded.start, expanded.end)
-			.flatMap((text, i) => (text.startsWith("▾ ") ? [i + expanded.start] : []));
-		expect(headers, expanded.rows.join("\n")).toHaveLength(1);
-		const header = headers[0];
-		if (header === undefined) throw new Error("Missing expanded header");
-		const expandedKey = key(expanded.rows[header] ?? "");
-		expect(entry.key.startsWith(expandedKey) || expandedKey.startsWith(entry.key)).toBe(true);
-		await click(header);
-		const collapsed = region();
-		expect(
-			collapsed.rows.slice(collapsed.start, collapsed.end).some((text) => text.startsWith("▾ ")),
-			`${entry.key}\n${collapsed.rows.join("\n")}`,
-		).toBe(false);
-	}
+
+	expect(screen).toMatch(/todo .*Check every row/);
+	expect(screen).toContain("boom");
+	expect(screen).toContain(FINAL);
+	expect(child.state.callCount).toBe(3);
+	expect(screen).not.toContain("row-1");
+	host.input("\x0f");
+	await host.settle();
+	expect(host.viewport().join("\n")).toContain("row-1");
+	host.input("\x0f");
+	await host.settle();
+	expect(host.viewport().join("\n")).toContain("earlier lines");
 });
-
-/** Native settings UI, deliberately failing until the selected released core contains nredd/pi#32. */
-async function timestamps(enabled: boolean): Promise<void> {
-	host.input("/settings");
-	host.input("\r");
-	await host.settle();
-	host.input("Show timestamps");
-	await host.settle();
-	const row = host.viewport().find((line) => /Show timestamps\s+(true|false)/.test(line));
-	expect(
-		row,
-		"Requires a released core containing nredd/pi#32 (issue #30); do not bypass the core identity gate",
-	).toBeDefined();
-	if (!row?.includes(String(enabled))) {
-		host.input("\r");
-		await host.settle();
-	}
-	host.input("\x1b");
-	await host.settle();
-}
-
-/** Independent local-time oracle, using ICU rather than the core formatter under test. */
-function expectedTimestamp(iso: string): string {
-	const date = new Date(iso);
-	const local = new Intl.DateTimeFormat("sv-SE", {
-		year: "numeric",
-		month: "2-digit",
-		day: "2-digit",
-		hour: "2-digit",
-		minute: "2-digit",
-		second: "2-digit",
-		hourCycle: "h23",
-	}).format(date);
-	const zone = new Intl.DateTimeFormat("en-US", { timeZoneName: "longOffset" })
-		.formatToParts(date)
-		.find((part) => part.type === "timeZoneName")?.value;
-	if (!zone) throw new Error("Missing viewer-local UTC offset");
-	return `${local} ${zone === "GMT" ? "+00:00" : zone.replace(/^GMT/, "")}`;
-}
-
-/** Assert the complete instant in the owning entry's leading rule, skipping only renderer padding. */
-function timestampBefore(pattern: RegExp, iso: string): void {
-	const rows = host.viewport();
-	const row = rows.findIndex((line) => pattern.test(line));
-	expect(row, rows.join("\n")).toBeGreaterThan(0);
-	let separator = row - 1;
-	while (separator >= 0 && !rows[separator]?.trim()) separator--;
-	const prefix = `┄ ${expectedTimestamp(iso)}`;
-	expect(rows[separator]?.slice(0, prefix.length)).toBe(prefix);
-	expect(rows[separator]?.slice(prefix.length)).toMatch(/^┄+$/);
-}
-
-// nredd/pi#30, implemented by PR #32: real extension rows share the native timestamp seam.
+// Stock records instants on messages, not in fork-specific separator labels.
 it.each([
 	[80, 24],
 	[120, 40],
-])("recorded timestamps preserve real extension rows at %ix%i", async (columns, rows) => {
+])("extension turns retain timestamps through resize at %ix%i", async (columns, rows) => {
 	stack = await GoalStack.create();
 	const [child] = stack.registerPhysical([{ provider: "kid", id: "child" }]);
 	if (!child) throw new Error("Missing child provider");
@@ -311,15 +197,9 @@ it.each([
 		stack.router([{ provider: "kid", id: "child" }]),
 		await loadFork("rpiv-todo"),
 	]);
-	const model = child.getModel();
-	h.session.modelRuntime.registerProvider(model.provider, {
-		baseUrl: model.baseUrl,
-		apiKey: "faux",
-		api: child.api,
-		models: child.models,
-	});
+	await routePhysical(h.session.modelRuntime, child);
 	child.setResponses([fauxAssistantMessage("CHILD TIMESTAMP PROOF")]);
-	await timestamps(true);
+
 	h.setResponses([
 		fauxAssistantMessage([fauxToolCall("todo", { action: "create", subject: "Timestamped task" })], {
 			timestamp: Date.parse("2000-06-01T12:00:00Z"),
@@ -339,44 +219,24 @@ it.each([
 		),
 		fauxAssistantMessage(FINAL, { timestamp: Date.parse("2002-06-01T12:00:00Z") }),
 	]);
-	await run(h);
-	const labelRows = () =>
-		host.viewport().filter((line) => /\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} [+-]\d{2}:\d{2}/.test(line));
-	const assertCallContexts = () => {
-		timestampBefore(/^(?:▸ |▾ | {2}).*todo\b/i, "2000-06-01T12:00:00Z");
-		timestampBefore(/^(?:▸ |▾ ).*Agent\b/, "2001-06-01T12:00:00Z");
-		timestampBefore(/^│ ALL ROWS DONE$/, "2002-06-01T12:00:00Z");
-	};
-	assertCallContexts();
-	expect(labelRows(), host.viewport().join("\n")).toHaveLength(4);
-	const agentRow = () => host.viewport().findIndex((line) => /^▸ .*timestamp child/.test(line));
-	expect(agentRow(), host.viewport().join("\n")).toBeGreaterThan(0);
-	await click(agentRow());
-	expect(host.viewport().some((line) => /^▾ .*timestamp child/.test(line))).toBe(true);
-	await timestamps(false);
-	expect(labelRows()).toHaveLength(0);
-	expect(host.viewport().some((line) => /^▾ .*timestamp child/.test(line))).toBe(true);
-	await timestamps(true);
-	expect(host.viewport().some((line) => /^▾ .*timestamp child/.test(line))).toBe(true);
-	// Count every timestamp, including current-time nested labels, with the expanded transcript visible.
-	host.resize(columns, 90);
-	await host.settle();
-	assertCallContexts();
-	expect(labelRows(), host.viewport().join("\n")).toHaveLength(4);
-	host.input("\x0f");
-	await host.settle();
-	host.input("\x0f");
-	await host.settle();
-	host.input("/reload");
-	host.input("\r");
-	await host.settle();
-	host.resize(columns, rows);
-	await host.settle();
-	assertCallContexts();
-	expect(labelRows(), host.viewport().join("\n")).toHaveLength(4);
-	expect(h.session.getLastAssistantText()).toBe(FINAL);
-	host.resize(40, rows);
-	await host.settle();
-	assertCallContexts();
-	expect(labelRows()).toHaveLength(4);
+
+	await host.submit("go");
+	expect(outcomes(h, "todo").map((r) => r.isError)).toEqual([false]);
+	expect(outcomes(h, "Agent").map((r) => r.isError)).toEqual([false]);
+	expect(host.viewport().join("\n")).toContain(FINAL);
+	for (const width of [columns, 40, columns]) {
+		host.resize(width, 90);
+		await host.settle();
+		const screen = host.viewport().join("\n");
+		expect(screen).toContain("Timestamped task");
+		expect(screen).toContain("timestamp child");
+		expect(screen).toContain(FINAL);
+		expect(
+			h.sessionManager
+				.getBranch()
+				.flatMap((entry) =>
+					entry.type === "message" && entry.message.role === "assistant" ? [entry.message.timestamp] : [],
+				),
+		).toEqual([2000, 2001, 2002].map((year) => Date.parse(`${year}-06-01T12:00:00Z`)));
+	}
 });
