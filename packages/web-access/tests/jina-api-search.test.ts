@@ -125,6 +125,17 @@ test("transport failures are redacted and a fired deadline becomes a 408", async
 		mod.searchWithJina("q"),
 		(error: Error) => !error.message.includes(KEY) && error.name === "Error",
 	);
+	stubFetch(() => {
+		throw `text ${KEY}`;
+	});
+	await assert.rejects(
+		mod.searchWithJina("q"),
+		(error: Error) => error instanceof Error && !error.message.includes(KEY),
+	);
+	stubFetch(() => {
+		throw "plain text";
+	});
+	await assert.rejects(mod.searchWithJina("q"), (error) => error === "plain text");
 	stubFetch(new DOMException(`aborted ${KEY}`, "AbortError"));
 	await assert.rejects(
 		mod.searchWithJina("q"),
