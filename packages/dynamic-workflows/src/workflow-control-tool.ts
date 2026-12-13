@@ -217,10 +217,13 @@ function invalidTransition(action: string, run: PersistedRunState): ControlResul
 }
 
 function controlError(action: string, runId: string, message: string, allowed: string[]): ControlResult {
-	return result(
-		`action=${action} result=error runId=${runId} error=${message} allowed=${allowed.join(",") || "none"}`,
-		{ action, result: "error", runId, error: message, allowedActions: allowed },
-	);
+	return result(`action=${action} result=error runId=${runId} error=${message} allowed=${allowed.join(",")}`, {
+		action,
+		result: "error",
+		runId,
+		error: message,
+		allowedActions: allowed,
+	});
 }
 
 function allowedActions(status: RunStatus): string[] {
