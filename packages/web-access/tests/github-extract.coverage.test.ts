@@ -12,7 +12,6 @@ const h = vi.hoisted(() => ({
 		"existsSync",
 		"lstatSync",
 		"mkdirSync",
-		"mkdtempSync",
 		"openSync",
 		"readdirSync",
 		"readFileSync",
@@ -1033,7 +1032,7 @@ test("runtime removal guards refuse non-runtime, mismatched and symlinked direct
 
 test("runtime directory removal on failed setup tolerates symlinks and errors", async () => {
 	const { mod } = await load();
-	// chmod fails after mkdtemp: the half-built runtime directory is removed and extraction falls back.
+	// chmod fails after the runtime directory is created: the half-built runtime directory is removed and extraction falls back.
 	h.fs.chmodSync = () => {
 		throw new Error("EPERM");
 	};
