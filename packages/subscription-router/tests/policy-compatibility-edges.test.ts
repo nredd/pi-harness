@@ -53,7 +53,7 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 			if (!profile) throw new Error("fixture profile missing");
 			const clock = new Clock();
 			const usage = new CachedUsage(clock);
-			const tracker = new ExhaustionTracker(clock.now);
+			const tracker = new ExhaustionTracker();
 			usage.set("a", 50);
 			usage.set("b", 40);
 			const a = usage.peek("a");
@@ -184,7 +184,6 @@ it("preserves boundary route, full status, decision JSON/text, confirmation and 
 					notBefore: options.notBefore,
 					aborted: options.signal?.aborted,
 				})),
-				blocks: tracker.active(),
 				admission,
 			});
 		}

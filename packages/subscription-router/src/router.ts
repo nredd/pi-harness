@@ -11,7 +11,7 @@ import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
 import { type ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
-import { classify, PROVIDER_BLOCKED } from "./failure.ts";
+import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
 import {
 	compilePolicy,
@@ -56,8 +56,6 @@ export interface RouteEnv {
 export interface UsageDecider {
 	stopReads?(provider: string): void;
 	decisionFor(model: ModelRef): UsageDecision;
-	/** Observe cached clock corrections without evaluating cached admission. */
-	observeResets(provider: string): void;
 	/** Cached only. Unknown collectors remain usable fallback candidates. */
 	peek?(provider: string): UsageSnapshot | undefined;
 }
@@ -199,30 +197,9 @@ export class Router {
 
 	/** Shared capture for admission, legacy affinity and policy selection, in historical dependency order. */
 	private quotaFilters(model: ModelRef): SafetyFilter[] {
-		const mark = this.tracker.blocking(model);
-		const confirmed: SafetyFilter = {
-			name: "confirmed-quota",
-			result: mark
-				? {
-						outcome: "reject",
-						reason: `${mark.window} exhausted, ${mark.resetKnown ? "resets" : "backing off until"} ${isoSeconds(mark.until)}`,
-						recheckAt: mark.until,
-					}
-				: { outcome: "pass" },
-		};
-		if (mark) {
-			this.usage.observeResets(model.provider);
-			return [
-				confirmed,
-				{
-					name: "cached-exhaustion",
-					result: { outcome: "unknown", reason: "not evaluated after confirmed block", rule: "reject" },
-				},
-			];
-		}
 		const decision = this.usage.decisionFor(model);
 		return [
-			confirmed,
+			{ name: "confirmed-quota", result: { outcome: "pass" } },
 			{
 				name: "cached-exhaustion",
 				result: decision.block
@@ -363,10 +340,7 @@ export class Router {
 	/** Latch and refuse a provider denial, and refuse a provider already latched; otherwise return. */
 	private refuseDenied(failed: NonNullable<ModelRouteRequest["failed"]>): void {
 		const { provider } = failed.model;
-		if (
-			failed.message.stopReason === "error" &&
-			classify(failed.message.errorMessage, failed.message.timestamp).class === "provider-denied"
-		) {
+		if (failed.message.stopReason === "error" && isProviderDenied(failed.message.errorMessage)) {
 			const first = this.denyProvider(provider);
 			throw new Error(first ? PROVIDER_DENIED : PROVIDER_BLOCKED);
 		}

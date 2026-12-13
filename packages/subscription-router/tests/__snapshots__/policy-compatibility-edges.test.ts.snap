@@ -64,7 +64,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -132,7 +131,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -200,7 +198,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -268,7 +265,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.002, limiting weekly\\n  b/terra: score 0.002, limiting weekly\\n  a/opus: score 0.002, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.002, limiting weekly, data 0m old\\n    b/terra: score 0.002, limiting weekly, data 0m old\\n    a/opus: score 0.002, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -336,7 +332,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.000, limiting weekly\\n  b/terra: score 0.000, limiting weekly\\n  a/opus: score 0.000, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.000, limiting weekly, data 0m old\\n    b/terra: score 0.000, limiting weekly, data 0m old\\n    a/opus: score 0.000, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -404,7 +399,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -472,7 +466,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -536,7 +529,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -600,7 +592,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -670,7 +661,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 14m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 14m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.990, limiting weekly, stale 14m, data 14m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 14m, data 14m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -740,7 +730,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 15m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 15m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.990, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -804,7 +793,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: usage stale\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: usage stale\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: usage stale, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -868,7 +856,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -931,7 +918,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.400, limiting opus-weekly\\n  a/sonnet: sonnet-weekly exhausted\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.400, limiting opus-weekly, data 0m old\\n    a/sonnet: sonnet-weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -949,7 +935,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> exhausted\\n  a/sonnet: weekly exhausted\\n  b/terra: weekly exhausted\\n  a/opus: weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,
@@ -968,7 +953,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -990,7 +974,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1008,7 +991,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1030,7 +1012,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1048,7 +1029,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> exhausted\\n  a/sonnet: not available (unknown model or no credentials)\\n  b/terra: not available (unknown model or no credentials)\\n  a/opus: not available (unknown model or no credentials)"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true
     }
@@ -1116,7 +1096,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1185,7 +1164,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1254,7 +1232,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1323,7 +1300,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.002, limiting weekly\\n  b/terra: score 0.002, limiting weekly\\n  a/opus: score 0.002, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.002, limiting weekly, data 0m old\\n    b/terra: score 0.002, limiting weekly, data 0m old\\n    a/opus: score 0.002, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1392,7 +1368,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.000, limiting weekly\\n  b/terra: score 0.000, limiting weekly\\n  a/opus: score 0.000, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.000, limiting weekly, data 0m old\\n    b/terra: score 0.000, limiting weekly, data 0m old\\n    a/opus: score 0.000, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1461,7 +1436,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1530,7 +1504,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1595,7 +1568,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1660,7 +1632,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1731,7 +1702,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 14m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 14m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.990, limiting weekly, stale 14m, data 14m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 14m, data 14m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1802,7 +1772,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 15m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 15m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: score 0.990, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1867,7 +1836,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: usage stale\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: usage stale\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: usage stale, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1932,7 +1900,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (ordered)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -1996,7 +1963,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.400, limiting opus-weekly\\n  a/sonnet: sonnet-weekly exhausted\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (ordered)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.400, limiting opus-weekly, data 0m old\\n    a/sonnet: sonnet-weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2015,7 +1981,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> exhausted\\n  a/sonnet: weekly exhausted\\n  b/terra: weekly exhausted\\n  a/opus: weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,
@@ -2035,7 +2000,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2058,7 +2022,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2077,7 +2040,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2100,7 +2062,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> a/sonnet\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2119,7 +2080,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (ordered) -> exhausted\\n  a/sonnet: not available (unknown model or no credentials)\\n  b/terra: not available (unknown model or no credentials)\\n  a/opus: not available (unknown model or no credentials)"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true
     }
@@ -2187,7 +2147,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2256,7 +2215,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2325,7 +2283,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2394,7 +2351,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.002, limiting weekly\\n  b/terra: score 0.002, limiting weekly\\n  a/opus: score 0.002, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.002, limiting weekly, data 0m old\\n    b/terra: score 0.002, limiting weekly, data 0m old\\n    a/opus: score 0.002, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2463,7 +2419,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.000, limiting weekly\\n  b/terra: score 0.000, limiting weekly\\n  a/opus: score 0.000, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.000, limiting weekly, data 0m old\\n    b/terra: score 0.000, limiting weekly, data 0m old\\n    a/opus: score 0.000, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2532,7 +2487,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2601,7 +2555,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.500, limiting weekly, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.500, limiting weekly, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2666,7 +2619,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2731,7 +2683,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -2802,7 +2753,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 14m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 14m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.990, limiting weekly, stale 14m, data 14m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 14m, data 14m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2873,7 +2823,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> a/sonnet\\n  a/sonnet: score 0.990, limiting weekly, stale 15m\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.990, limiting weekly, stale 15m\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> a/sonnet (balanced)\\n    a/sonnet: score 0.990, limiting weekly, stale 15m, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.990, limiting weekly, stale 15m, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "a/sonnet"
@@ -2938,7 +2887,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: fallback: usage stale\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: usage stale\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    a/sonnet: fallback: usage stale, data 15m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: usage stale, data 15m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3003,7 +2951,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: fallback: no applicable active windows\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: fallback: no applicable active windows\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    a/sonnet: fallback: no applicable active windows, data 0m old\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: fallback: no applicable active windows, data 0m old"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3067,7 +3014,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.400, limiting opus-weekly\\n  a/sonnet: sonnet-weekly exhausted\\nlast decisions (newest last):\\n2030-01-01T00:00:00Z router/edges user -> b/terra (balanced)\\n    b/terra: score 0.600, limiting weekly, data 0m old\\n    a/opus: score 0.400, limiting opus-weekly, data 0m old\\n    a/sonnet: sonnet-weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3086,7 +3032,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> exhausted\\n  a/sonnet: weekly exhausted\\n  b/terra: weekly exhausted\\n  a/opus: weekly exhausted"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": false,
       "resetAt": 1893459600000,
@@ -3106,7 +3051,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3129,7 +3073,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3148,7 +3091,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3171,7 +3113,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> b/terra\\n  a/sonnet: score 0.500, limiting weekly\\n  b/terra: score 0.600, limiting weekly\\n  a/opus: score 0.500, limiting weekly"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true,
       "resolvedModel": "b/terra"
@@ -3190,7 +3131,6 @@ exports[`preserves boundary route, full status, decision JSON/text, confirmation
       "router/edges (balanced) -> exhausted\\n  a/sonnet: not available (unknown model or no credentials)\\n  b/terra: not available (unknown model or no credentials)\\n  a/opus: not available (unknown model or no credentials)"
     ],
     "reads": [],
-    "blocks": [],
     "admission": {
       "ok": true
     }

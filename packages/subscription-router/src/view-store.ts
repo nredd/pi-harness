@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ExhaustionMark, ExhaustionTracker } from "./exhaustion.ts";
 import type { UsageMeter, UsageService, UsageSnapshot, UsageSpanSource, UsageWindow } from "./usage.ts";
 
 // The boundary test exercises this limit against the real /stats reader.
@@ -75,29 +74,19 @@ function fitsBudget(row: string, bytes: number, hasRows: boolean): number | unde
 	return size <= MAX_PROVIDER_BYTES && bytes + cost <= MAX_VIEW_BYTES ? cost : undefined;
 }
 
-/** Give each provider a separate budget; overflow in readings must not suppress current marks. */
-function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: ExhaustionMark[]): string {
+/** Give each provider a separate budget; one oversized provider must not suppress the others. */
+function encodeView(usage: UsageService, snapshots: UsageSnapshot[]): string {
 	const readings = new Map(snapshots.map((snapshot) => [snapshot.provider, snapshot]));
-	const providers = new Set([...readings.keys(), ...marks.map(({ provider }) => provider)]);
 	const rows: string[] = [];
 	let bytes = 2; // Array delimiters.
-	for (const provider of providers) {
-		const reading = readings.get(provider);
+	for (const [provider, reading] of readings) {
 		const base = {
 			provider,
-			display: { full: reading ? displayName(usage, reading) : provider },
-			marks: marks
-				.filter((mark) => mark.provider === provider)
-				.map(({ window, families, until }) => ({ window, families, until })),
+			display: { full: displayName(usage, reading) },
 		};
-		let row = JSON.stringify(reading ? { ...base, ...snapshotFields(reading) } : base);
-		let cost = fitsBudget(row, bytes, rows.length > 0);
-		if (cost === undefined) {
-			if (!reading || base.marks.length === 0) continue;
-			row = JSON.stringify(base);
-			cost = fitsBudget(row, bytes, rows.length > 0);
-			if (cost === undefined) continue;
-		}
+		const row = JSON.stringify({ ...base, ...snapshotFields(reading) });
+		const cost = fitsBudget(row, bytes, rows.length > 0);
+		if (cost === undefined) continue;
 		rows.push(row);
 		bytes += cost;
 	}
@@ -106,14 +95,14 @@ function encodeView(usage: UsageService, snapshots: UsageSnapshot[], marks: Exha
 
 /** Process-local publication queue for one agent directory. */
 export interface ViewStore {
-	/** Queue a best-effort write of the current cache and marks, coalescing concurrent updates. */
+	/** Queue a best-effort write of the current cache, coalescing concurrent updates. */
 	schedule(): Promise<void>;
 	/** Wait for queued work, without scheduling another write. */
 	flush(): Promise<void>;
 }
 
 /** Coalesce updates from the process-wide router; disk failures must not affect routing. */
-export function bindViewStore(agentDir: string, usage: UsageService, tracker: ExhaustionTracker): ViewStore {
+export function bindViewStore(agentDir: string, usage: UsageService): ViewStore {
 	const root = join(agentDir, "router-state");
 	const dir = join(root, "v1");
 	let published = false;
@@ -125,14 +114,14 @@ export function bindViewStore(agentDir: string, usage: UsageService, tracker: Ex
 			try {
 				await ensureDirectory(root);
 				await ensureDirectory(dir);
-				const json = encodeView(usage, usage.cachedSnapshots(), tracker.active());
+				const json = encodeView(usage, usage.cachedSnapshots());
 				// A cold process must not erase another process's view. After writing real
 				// data, this process can clear its last row (e.g. after /router reset).
 				if (json === "[]" && !published) continue;
 				await writeView(dir, json);
 				published = true;
 			} catch {
-				// Optional projection. A later cache or mark change can retry.
+				// Optional projection. A later cache change can retry.
 			}
 		}
 		pending = undefined;
@@ -143,6 +132,5 @@ export function bindViewStore(agentDir: string, usage: UsageService, tracker: Ex
 		return pending;
 	};
 	usage.subscribe(schedule);
-	tracker.subscribe(schedule);
 	return { schedule, flush: () => pending ?? Promise.resolve() };
 }

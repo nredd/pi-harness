@@ -29,7 +29,7 @@ export async function verifyConcurrentChildren(change: "pin" | "abort"): Promise
 		await release.promise;
 		usage.set(provider, 100);
 	};
-	const tracker = new ExhaustionTracker(clock.now);
+	const tracker = new ExhaustionTracker();
 	const options: SubscriptionRouterOptions = {
 		config: {
 			ok: true,

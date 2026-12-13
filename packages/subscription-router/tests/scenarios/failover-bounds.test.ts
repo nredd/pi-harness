@@ -33,7 +33,6 @@ it.each([
 	expect(scenario.providers[0].state.callCount).toBeLessThanOrEqual(4);
 	// None of these is retried by core, and a terminal error is no longer confirmed at settle (cut R1, #1720), so no row reads.
 	expect(usage.reads).toEqual([]);
-	expect(scenario.tracker.active()).toEqual([]);
 });
 
 for (const errorMessage of ["insufficient_quota", "429 Too Many Requests: rate_limit_error"]) {
@@ -85,7 +84,6 @@ it("a terminal quota error settles with the original error: no confirmation, edi
 	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([1, 0, 0]);
 	expect(usage.reads).toEqual([]);
 	expect(scenario.notifications).toEqual([]);
-	expect(scenario.tracker.active()).toEqual([]);
 	expect(session.isStreaming).toBe(false);
 	expect(session.sessionManager.getBranch().filter((entry) => entry.type === "context_edit")).toEqual([]);
 	// Only a fresh user request dispatches again, and it routes from the unchanged quota evidence.
@@ -109,7 +107,6 @@ it("repeated terminal errors never read quota, mark a scope or move destinations
 	for (let request = 0; request < 3; request++) await prompt(scenario);
 	expect(scenario.providers.map((provider) => provider.state.callCount)).toEqual([3, 0, 0]);
 	expect(usage.reads).toEqual([]);
-	expect(scenario.tracker.active()).toEqual([]);
 	expect(scenario.notifications).toEqual([]);
 	expect(scenario.harness.eventsOfType("auto_retry_start")).toEqual([]);
 });

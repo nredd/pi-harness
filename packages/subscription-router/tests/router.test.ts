@@ -42,7 +42,6 @@ function harness(options: { live?: Record<string, UsageDecision>; unknown?: stri
 	const _live = options.live ?? {};
 	const refreshed: string[] = [];
 	const usage: UsageDecider = {
-		observeResets: () => {},
 		decisionFor: (m) => {
 			const decision = cached[`${m.provider}/${m.id}`] ?? cached[m.provider];
 			if (!decision?.block) return { block: false };
@@ -50,10 +49,7 @@ function harness(options: { live?: Record<string, UsageDecision>; unknown?: stri
 			return applies ? decision : { block: false };
 		},
 	};
-	const tracker = new ExhaustionTracker(
-		() => clock.now,
-		() => clock.now - T0,
-	);
+	const tracker = new ExhaustionTracker();
 	const env: RouteEnv = {
 		resolve: (entry) => (options.unknown?.includes(entry.id) ? undefined : model(entry)),
 	};
@@ -113,17 +109,6 @@ describe("Router.route", () => {
 		expect(route).toMatchObject({ model: { id: TERRA.id }, thinkingLevel: "high" });
 	});
 
-	it("leaves a continuation's previous model once its family is marked", async () => {
-		const { router, env, tracker } = harness();
-		tracker.mark(model(TERRA), { block: true, window: "5h", scope: "provider", resetAt: T0 + MINUTE });
-		const route = await router.route(
-			PROFILE,
-			request({ reason: "continuation", previous: { model: model(TERRA) } }),
-			env,
-		);
-		expect(route.model.id).toBe(SONNET_55.id);
-	});
-
 	it("skips entries whose cached usage is already exhausted, without a network read", async () => {
 		const { router, env, cached, refreshed } = harness();
 		cached.anthropic = { block: true, window: "five_hour", scope: "provider", resetAt: T0 + MINUTE };
@@ -176,7 +161,6 @@ describe("balanced routing", () => {
 		const h = harness();
 		const snapshots: Record<string, UsageSnapshot> = {};
 		const usage: UsageDecider = {
-			observeResets: () => {},
 			decisionFor: (entry) => h.cached[entry.provider] ?? { block: false },
 			peek: (provider) => snapshots[provider],
 		};
@@ -196,7 +180,6 @@ describe("balanced routing", () => {
 		const { tracker, env, snapshots, set } = balanced();
 		const decisions: RouteDecision[] = [];
 		const usage: UsageDecider = {
-			observeResets: () => {},
 			decisionFor: () => ({ block: false }),
 			peek: (provider) => snapshots[provider],
 		};
@@ -233,7 +216,7 @@ describe("balanced routing", () => {
 		expect(decisions).toHaveLength(1);
 	});
 	it("shares pure >=3-provider selection with admission and diagnostic pick", async () => {
-		const { router, env, set, refreshed, tracker } = balanced();
+		const { router, env, set, refreshed } = balanced();
 		set(SONNET_55, 0.2);
 		set(TERRA, 0.4);
 		set(third, 0.8);
@@ -253,7 +236,6 @@ describe("balanced routing", () => {
 		});
 		expect((await router.route(profile, request(), env)).model.id).toBe(third.id);
 		expect(refreshed).toEqual([]);
-		expect(tracker.active()).toEqual([]);
 	});
 	it("switches on new prompts only above hysteresis and preserves balanced direct/continuations", async () => {
 		const { router, env, set } = balanced();
@@ -271,7 +253,7 @@ describe("balanced routing", () => {
 		).toBe(SONNET_55.id);
 	});
 	it("retains all-unmeasured incumbent, promotes measured, leaves sticky model when unavailable or blocked", async () => {
-		const { router, env, set, tracker, snapshots } = balanced();
+		const { router, env, set, snapshots } = balanced();
 		const previous = { model: model(third) };
 		expect((await router.route(profile, request({ previous }), env)).model.id).toBe(third.id);
 		set(TERRA, 0.3);
@@ -282,9 +264,6 @@ describe("balanced routing", () => {
 		stale.status = "stale";
 		stale.retrievedAt = T0 - STALE_GRACE_MS - 1;
 		expect((await router.route(profile, request(), env)).model.id).toBe(TERRA.id);
-		tracker.mark(model(third), { block: true, window: "weekly", resetAt: T0 + MINUTE });
-		expect((await router.route(profile, request({ reason: "continuation", previous }), env)).model.id).toBe(TERRA.id);
-		tracker.clear();
 		expect(
 			(
 				await router.route(profile, request({ reason: "direct", previous }), {
@@ -293,35 +272,6 @@ describe("balanced routing", () => {
 				})
 			).model.id,
 		).toBe(TERRA.id);
-	});
-});
-
-describe("ExhaustionTracker", () => {
-	it("backs off 5m doubling to 60m when no reset is known, then starts over after a quiet cycle", () => {
-		const { tracker, clock } = harness();
-		const sonnet = model(SONNET_55);
-		const durations: number[] = [];
-		for (let i = 0; i < 6; i++) {
-			const mark = tracker.mark(sonnet, { block: true, window: "five_hour", scope: "provider" });
-			durations.push((mark.until - clock.now) / MINUTE);
-			expect(mark.resetKnown).toBe(false);
-			clock.now = mark.until;
-		}
-		expect(durations).toEqual([5, 10, 20, 40, 60, 60]);
-		expect(tracker.blocking(sonnet)).toBeUndefined();
-		clock.now += 61 * MINUTE;
-		expect(tracker.mark(sonnet, { block: true, window: "five_hour", scope: "provider" }).until - clock.now).toBe(
-			5 * MINUTE,
-		);
-	});
-
-	it("uses a known future reset and ignores one already past", () => {
-		const { tracker, clock } = harness();
-		expect(tracker.mark(model(TERRA), { block: true, resetAt: T0 + 3 * MINUTE }).until).toBe(T0 + 3 * MINUTE);
-		clock.now = T0 + 10 * MINUTE;
-		const mark = tracker.mark(model(TERRA), { block: true, resetAt: T0 });
-		expect(mark.resetKnown).toBe(false);
-		expect(mark.until).toBeGreaterThan(clock.now);
 	});
 });
 

@@ -29,7 +29,7 @@ function setup() {
 			},
 		},
 	);
-	const tracker = new ExhaustionTracker(() => T0);
+	const tracker = new ExhaustionTracker();
 	const onDecision = vi.fn();
 	return { router: new Router(untouched as never, tracker, () => T0, onDecision), tracker, onDecision };
 }

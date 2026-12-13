@@ -29,7 +29,7 @@ import {
 	THINKING_LEVELS,
 } from "./config.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
-import { classify } from "./failure.ts";
+import { isProviderDenied } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
@@ -71,10 +71,7 @@ const DECISION_ENTRY = "router:decision";
 const RECENT_DECISIONS = 5;
 
 /** The usage cache surface consumed by the extension, including routing decisions. */
-export type RouterUsage = Pick<
-	UsageService,
-	"get" | "peek" | "decisionFor" | "observeResets" | "format" | "formatForPrompt"
-> &
+export type RouterUsage = Pick<UsageService, "get" | "peek" | "decisionFor" | "format" | "formatForPrompt"> &
 	Partial<Pick<UsageService, "invalidate" | "configureCollectors" | "stopReads" | "setDenialGuard">>;
 
 /** Explicit dependencies isolate embedded sessions from process-global quota and credentials. */
@@ -127,8 +124,8 @@ function shared(): Shared {
 	if (!host[SHARED_KEY]) {
 		const usage = new UsageService();
 		const agentDir = getAgentDir();
-		const tracker = new ExhaustionTracker(Date.now, undefined, join(agentDir, "router-state", "provider-denials"));
-		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage, tracker) };
+		const tracker = new ExhaustionTracker(join(agentDir, "router-state", "provider-denials"));
+		host[SHARED_KEY] = { usage, tracker, view: bindViewStore(agentDir, usage) };
 	}
 	return host[SHARED_KEY];
 }
@@ -222,7 +219,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 	return async (pi: ExtensionAPI): Promise<void> => {
 		const now = options?.now ?? Date.now;
 		const state: Shared = options
-			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker(now) }
+			? { usage: options.usage, tracker: options.tracker ?? new ExhaustionTracker() }
 			: shared();
 		const { usage: cache, tracker } = state;
 		cache.setDenialGuard?.((provider) => tracker.isDenied(provider));
@@ -244,7 +241,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			},
 			peek: (provider) => (tracker.isDenied(provider) ? undefined : cache.peek(provider)),
 			decisionFor: (...args) => cache.decisionFor(...args),
-			observeResets: (provider) => cache.observeResets(provider),
 			format: (snapshot) => cache.format(snapshot),
 			formatForPrompt: (snapshot) => cache.formatForPrompt(snapshot),
 			invalidate: cache.invalidate?.bind(cache),
@@ -352,7 +348,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			const { message } = event;
 			if (message.role !== "assistant" || message.stopReason === "aborted") return;
 			if (message.stopReason === "error") {
-				if (classify(message.errorMessage, message.timestamp).class !== "provider-denied") return;
+				if (!isProviderDenied(message.errorMessage)) return;
 				const first = router.denyProvider(message.provider);
 				// Replace before core checks retryability: arbitrary response text may match its retry pattern.
 				return { message: { ...message, errorMessage: first ? PROVIDER_DENIED : "Provider request stopped." } };
@@ -370,7 +366,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			name: "subscription_usage",
 			label: "Subscription Usage",
 			description:
-				"Inspect subscription quota windows and the router's confirmed exhaustion blocks. Exhausted families are skipped by router/* models until they reset.",
+				"Inspect subscription quota windows. Exhausted windows are skipped by router/* models until they reset.",
 			promptSnippet: "Inspect subscription quota before expensive subagent fan-out",
 			annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true },
 			parameters: Type.Object({
@@ -383,20 +379,16 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					providers.map((provider) => usage.get(ctx, provider, { force: params.refresh, signal })),
 				);
 				const lines = snapshots.map((snapshot) => `${snapshot.provider}: ${usage.format(snapshot)}`);
-				for (const mark of tracker.active()) {
-					const scope = mark.families ? `${mark.provider} ${mark.families.join(",")}` : mark.provider;
-					lines.push(`blocked ${scope}: ${mark.window} until ${new Date(mark.until).toISOString()}`);
-				}
 				return {
 					content: [{ type: "text", text: lines.join("\n") || "No subscription providers in use." }],
-					details: { snapshots, blocks: tracker.active() },
+					details: { snapshots },
 				};
 			},
 		});
 
 		pi.registerCommand("router", {
 			description:
-				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL blocks and provider denials",
+				"Subscription router: status, explain <profile> [--json], resets [refresh|codex], refresh, or reset LOCAL provider denials",
 			handler: async (args, ctx) => {
 				const action = args.trim() || "status";
 				if (action.split(/\s+/)[0] === "explain") {
@@ -467,10 +459,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				}
 				if (action === "reset") {
 					tracker.clear();
-					ctx.ui.notify(
-						"subscription-router: cleared LOCAL blocks and provider denials; provider state unchanged",
-						"info",
-					);
+					ctx.ui.notify("subscription-router: cleared LOCAL provider denials; provider state unchanged", "info");
 					return;
 				}
 				if (action !== "status" && action !== "refresh") {
@@ -537,7 +526,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					const snapshot = usage.peek(provider);
 					return snapshot ? [snapshot] : [];
 				}),
-				blocks: tracker.active(),
 			};
 		});
 	};

@@ -83,8 +83,8 @@ it("does not publish a collector result after a shared denial", async ({ onTestF
 		},
 	});
 	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
-	const reader = new ExhaustionTracker(Date.now, undefined, dir);
-	const writer = new ExhaustionTracker(Date.now, undefined, dir);
+	const reader = new ExhaustionTracker(dir);
+	const writer = new ExhaustionTracker(dir);
 	usage.setDenialGuard((id) => reader.isDenied(id));
 	const inFlight = usage.get(ctx, provider);
 	await started.promise;
@@ -101,8 +101,8 @@ it("rechecks a shared denial after credential lookup before collector dispatch",
 	const read = vi.fn(fake.read);
 	install({ ...fake, read });
 	const dir = join(makeTestTempDir("router-shared-denial-", onTestFinished), "markers");
-	const reader = new ExhaustionTracker(Date.now, undefined, dir);
-	const writer = new ExhaustionTracker(Date.now, undefined, dir);
+	const reader = new ExhaustionTracker(dir);
+	const writer = new ExhaustionTracker(dir);
 	usage.setDenialGuard((id) => reader.isDenied(id));
 	const inFlight = usage.get(ctx, provider);
 	writer.deny(provider);
@@ -320,6 +320,40 @@ it("retires cache and pending reads even when the same adapter is reinstalled", 
 	expect(read).toHaveBeenCalledTimes(3);
 });
 
+it("answers a read overtaken by an invalidation with the newer reading, or says it was invalidated", async () => {
+	const { usage } = harness();
+	const pending = deferred<CollectorReading>();
+	const started = deferred();
+	const read = vi
+		.fn(fake.read)
+		.mockImplementationOnce(() => {
+			started.resolve();
+			return pending.promise;
+		})
+		.mockResolvedValue(reading);
+	const remove = install({ ...fake, read });
+	const overtaken = usage.get(ctx, provider);
+	await started.promise;
+	usage.invalidate(provider);
+	const newer = await usage.get(ctx, provider);
+	expect(newer.status).toBe("available");
+	pending.resolve(reading);
+	expect(await overtaken).toEqual(newer);
+	// With no newer reading, the overtaken read cannot answer for the invalidated provider.
+	const lone = deferred<CollectorReading>();
+	const loneStarted = deferred();
+	read.mockImplementationOnce(() => {
+		loneStarted.resolve();
+		return lone.promise;
+	});
+	const orphaned = usage.get(ctx, provider, { force: true });
+	await loneStarted.promise;
+	usage.invalidate(provider);
+	lone.resolve(reading);
+	expect(await orphaned).toMatchObject({ status: "error" });
+	remove();
+});
+
 it("never passes a late credential to a retired registration", async () => {
 	const { usage, getAccessToken } = harness();
 	const pending = deferred<string>();
@@ -375,7 +409,7 @@ it.each([NaN, Infinity, -1, 101, "100"])(
 			status: "error",
 			message: "Usage response had an unsupported shape.",
 		});
-		const router = new Router(usage, new ExhaustionTracker(() => T0), () => T0);
+		const router = new Router(usage, new ExhaustionTracker(), () => T0);
 		expect(router.blockedBy({ provider, id: "faux-one" })).toBeUndefined();
 	},
 );
@@ -427,7 +461,7 @@ it("copies bounded reading fields without accepting adapter metadata or out-of-r
 	expect(snapshot.credits).not.toHaveProperty("raw");
 	expect(snapshot.windows[0]).not.toHaveProperty("basis");
 	expect(snapshot.windows[0]?.resetAt).toBeUndefined();
-	const router = new Router(usage, new ExhaustionTracker(() => T0), () => T0);
+	const router = new Router(usage, new ExhaustionTracker(), () => T0);
 	expect(router.blockedBy({ provider, id: "faux-one" })).toMatchObject({ reason: "fake exhausted" });
 });
 
@@ -570,7 +604,6 @@ it("sanitizes throwables whose properties throw beside a healthy collector", asy
 		success: true,
 		data: {
 			snapshots: [expect.objectContaining({ provider, status: "available" })],
-			blocks: [],
 		},
 	});
 	// A sanitized failure, not a rejected read, records the provider's backoff.
@@ -847,13 +880,12 @@ it("warms a registered scoped provider and includes late registrations in the us
 				expect.objectContaining({ provider, status: "available" }),
 				expect.objectContaining({ provider: cold, status: "available" }),
 			]),
-			blocks: [],
 		},
 	});
 	unregister();
 	await listeners.get("router:rpc:usage")?.({ requestId: "removed" });
 	expect(emit).toHaveBeenLastCalledWith("router:rpc:usage:reply:removed", {
 		success: true,
-		data: { snapshots: expect.not.arrayContaining([expect.objectContaining({ provider })]), blocks: [] },
+		data: { snapshots: expect.not.arrayContaining([expect.objectContaining({ provider })]) },
 	});
 });
