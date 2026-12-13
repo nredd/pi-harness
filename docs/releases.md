@@ -335,7 +335,7 @@ session tests). The `verify` stage then packs it once and runs the `stock` gate 
 the file allowlist (`files` in its `package.json` and `SUBAGENTS_CONTRACT.allowed` enumerate the same
 set, checked by `test_subagents_pack_matches_contract`), its own `LICENSE`, the manifest audit with
 declared allowances (runtime dependencies `croner` and `nanoid`, the fork's `>=1.1.0` peer floor), the
-import audit, an install of the tarball plus those dependencies from the registry, and a stock Pi 1.3.0
+import audit, an install of the tarball plus those dependencies from the registry, and a stock Pi 1.9.0
 run that must offer `Agent`, `get_subagent_result`, `steer_subagent` and `SubagentWorkflow`. The contract
 sits outside `package_contracts.CONTRACTS` because `make check-package-contracts` installs offline and
 never runs it, but CI's `contracts` job runs the same gate on every
