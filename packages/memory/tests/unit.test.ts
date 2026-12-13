@@ -155,14 +155,14 @@ describe("runtime package scope", () => {
 });
 
 describe("GitHub Actions workflows", () => {
-	const ciWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/ci.yml", import.meta.url), "utf-8");
-	const e2eWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/e2e.yml", import.meta.url), "utf-8");
+	const ciWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/ci.yml.txt", import.meta.url), "utf-8");
+	const e2eWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/e2e.yml.txt", import.meta.url), "utf-8");
 	const publishWorkflow = fs.readFileSync(
-		new URL("./fixtures/upstream-workflows/publish-npm.yml", import.meta.url),
+		new URL("./fixtures/upstream-workflows/publish-npm.yml.txt", import.meta.url),
 		"utf-8",
 	);
 	const qmdWorkflow = fs.readFileSync(
-		new URL("./fixtures/upstream-workflows/windows-qmd-smoke.yml", import.meta.url),
+		new URL("./fixtures/upstream-workflows/windows-qmd-smoke.yml.txt", import.meta.url),
 		"utf-8",
 	);
 

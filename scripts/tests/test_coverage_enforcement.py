@@ -447,6 +447,7 @@ ENFORCED_BUN_PACKAGES = {
     "dev-tools",
     "import-audit",
     "inprocess",
+    "memory",
     "plan-mode",
     "preset",
     "probes",
