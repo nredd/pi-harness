@@ -115,7 +115,8 @@ export function resolveSavedScriptPath(savedDir: string, scriptPath: string): st
 	const resolved = resolve(savedDir, scriptPath);
 	const rel = relative(resolve(savedDir), resolved);
 	if (rel === "") return null;
-	if (isAbsolute(rel)) return null;
+	// No isAbsolute(rel) check: relative() only returns an absolute path across drives, and drive-qualified,
+	// UNC and rooted inputs were all rejected above.
 	if (rel === ".." || rel.startsWith(`..${sep}`)) return null;
 	return resolved;
 }
@@ -181,7 +182,8 @@ export function createWorkflowStorage(cwd: string, fsOverride?: Partial<Persiste
 		try {
 			expected = sourcePath(workflow.name, source);
 		} catch (error) {
-			return { ok: false, code: "invalid", message: error instanceof Error ? error.message : String(error) };
+			// sourcePath only throws from assertSafeSavedWorkflowName, which throws an Error.
+			return { ok: false, code: "invalid", message: (error as Error).message };
 		}
 		if (workflow.path !== expected) {
 			return {
@@ -205,13 +207,14 @@ export function createWorkflowStorage(cwd: string, fsOverride?: Partial<Persiste
 		}
 		return { ok: true, workflow: current };
 	};
-	type FileSnapshot = { path: string; existed: boolean; contents?: string };
-	const snapshotFile = (path: string): FileSnapshot => {
-		const existed = fs.existsSync(path);
-		return existed ? { path, existed, contents: fs.readFileSync(path, "utf-8") } : { path, existed };
-	};
+	/** A file's bytes, or null when it did not exist. */
+	type FileSnapshot = { path: string; contents: string | null };
+	const snapshotFile = (path: string): FileSnapshot => ({
+		path,
+		contents: fs.existsSync(path) ? fs.readFileSync(path, "utf-8") : null,
+	});
 	const restoreFile = (snapshot: FileSnapshot): void => {
-		if (snapshot.existed) fs.writeFileSync(snapshot.path, snapshot.contents ?? "");
+		if (snapshot.contents !== null) fs.writeFileSync(snapshot.path, snapshot.contents);
 		else if (fs.existsSync(snapshot.path)) fs.unlinkSync(snapshot.path);
 	};
 	const cleanupTarget = (path: string): void => {
@@ -238,13 +241,13 @@ export function createWorkflowStorage(cwd: string, fsOverride?: Partial<Persiste
 		} catch (error) {
 			return { ok: false, code: "io-error", message: error instanceof Error ? error.message : String(error) };
 		}
-		if (!primary.existed && !backup.existed)
+		if (primary.contents === null && backup.contents === null)
 			return { ok: false, code: "missing", message: "Saved workflow no longer exists." };
 		try {
 			// Remove recovery first. If primary removal fails, restore the sidecar so
 			// neither deletion nor a later recovery read can observe a half-state.
-			if (backup.existed) fs.unlinkSync(backup.path);
-			if (primary.existed) fs.unlinkSync(primary.path);
+			if (backup.contents !== null) fs.unlinkSync(backup.path);
+			if (primary.contents !== null) fs.unlinkSync(primary.path);
 			return { ok: true };
 		} catch (error) {
 			try {
