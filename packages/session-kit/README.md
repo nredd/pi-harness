@@ -8,7 +8,7 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 - [Install and configure](#install-and-config)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
-- [Titles and rules](#titles-and-rules), [unavailable tools](#unavailable-tools), [child restrictions](#subagents-and-verification)
+- [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
 
 Published as `@nredd/pi-session-kit` under MIT. Versions from `0.4.0` use signed package
@@ -71,7 +71,6 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
-  "unavailableToolHint": { "enabled": true },
   "watchdog": { "enabled": true }
 }
 ```
@@ -382,16 +381,6 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   edit inform subsequent work, not the edit already performed. The agent directory is resolved on
   each tool result, like title aliases and stats, so a later `PI_CODING_AGENT_DIR` change applies
   to the next result.
-
-## Unavailable tools
-
-On Pi hosts with `tool_not_found`, unavailable-tool errors suggest `search_tools` only
-when it is active in the current session. The hint defaults on; set `unavailableToolHint.enabled`
-to `false` to disable it. The hint never claims that the missing name is deferred. Pi keeps
-its default error when the hint is disabled, `search_tools` is inactive or itself missing,
-or the name is empty or would change when terminal escapes and control characters are removed.
-Other tool errors are unchanged. SDK configs passed to `createSessionKit` also default the hint
-on when `config.features.unavailableToolHint` is missing or not a boolean.
 
 ## Subagents and verification
 
@@ -1474,7 +1463,8 @@ Current-rate API-equivalent value:
   is unpriced. Refresh the table and `PRICE_TABLE_CHECKED_AT` from the official pages to extend it.
 - Deliberately unpriced (unknown, not guessed): `openai-codex` (API equivalence unverified),
   `amazon-bedrock`, xAI (long-context threshold unpublished), OpenAI ids absent from the current page,
-  Google models whose audio rate differs from text, and OpenRouter / Vercel AI Gateway rows. The fork's
+  Google models whose audio rate differs from text, and OpenRouter / Vercel AI Gateway rows (owner-approved
+  omissions, #1715). The fork's
   archived gateway feed data is third-party and the fork's MIT license covers its code, not that data, so
   it is not ported.
 - It is list-price value, not request-date billing or an invoice. Bedrock uses published Standard,
@@ -1521,7 +1511,7 @@ monitor wakes/cursors/caps/timeouts, diffs, stats and resource views without ope
 Cross-extension Plan/subagent/todo behavior remains in the root integration tier.
 
 `tests/fixtures/session.ts` uses the public-SDK `@nredd/pi-test-lib/harness`; only
-`tests/fixtures/terminal.ts` imports the [stock terminal fixture](../../tests/lib/src/interactive.ts).
+`tests/fixtures/terminal.ts` imports the stock terminal fixture (`tests/lib/src/interactive.ts` in the repository).
 The host scopes Pi configuration to `harness.tempDir` through reload and session replacement.
 Pass a live `sandboxAgentDir()` handle to share test settings. The host accepts custom resource loaders
 and enables no tools unless the scenario names them. Supplying tool definitions alone is not an opt-in. Only one host may run at a time. Disposal blocks
@@ -1563,6 +1553,29 @@ owning process and detached group cleanup. Do not replace these with passing moc
 The stats CLI rebuild test writes to per-test temporary output, never shared `dist/`.
 Packed CLI tests disable lifecycle scripts and launch Node explicitly, including under Bun;
 byte-identical rebuilds verify the declared standalone Node artifact, not Bun's entry resolver.
+
+## Stock Pi cuts (#1715)
+
+Owner-approved cuts for stock Pi 1.9.0. Production and test-only cuts are listed separately.
+
+Production:
+
+- Price table (owner-approved): unpriced rather than ported are `openai-codex`, `amazon-bedrock`, xAI, the old
+  OpenAI ids (`gpt-5` family, `o3`), Google audio-rate models and the OpenRouter / Vercel feeds; an
+  assessment older than 90 days is unpriced; fork rows for Sonnet 4.5, undated `claude-haiku-4-5` and
+  `gemini-2.5-flash` are not carried; custom `baseUrl` proxies are priced at the first-party list rate; there
+  is no auto-refresh.
+- `unavailableToolHint` (`src/index.ts`, `config.features`): removed. Stock has no `tool_not_found` event, so the
+  `search_tools` suggestion cannot be produced; Pi's default "Tool X not found" error applies. A leftover
+  `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored. Dead code removed with it:
+  `displayToolName`, its name-length constants and the `node:util` import in `src/index.ts`.
+- `TOOL_NAMES` export of `src/monitor/index.ts`: removed, it had no caller outside tests (now
+  `tests/fixtures/monitor/helpers.ts`).
+
+Test-only (no coverage threshold changed):
+
+- `tests/scenarios/tool-not-found.test.ts`: deleted with the hook it exercised.
+- `tests/scenarios/home-injection.test.ts`: dropped the hint-flag cases; injected-home and SDK-config loading stay covered.
 
 ## Changelog fragments
 

@@ -3,15 +3,17 @@ import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { defaultConfig } from "../../src/config.ts";
-import {
-	MESSAGE_TYPE,
-	MONITOR_STARTED_EVENT,
-	MONITOR_STOPPED_EVENT,
-	register,
-	TOOL_NAMES,
-} from "../../src/monitor/index.ts";
+import { MESSAGE_TYPE, MONITOR_STARTED_EVENT, MONITOR_STOPPED_EVENT, register } from "../../src/monitor/index.ts";
 import { psInfo, rootDir, writePidfile } from "../../src/monitor/pidfiles.ts";
-import { alive, cleanupProcs, deadPid, spawnSleeper, tempDir, waitFor } from "../fixtures/monitor/helpers.ts";
+import {
+	alive,
+	cleanupProcs,
+	deadPid,
+	spawnSleeper,
+	TOOL_NAMES,
+	tempDir,
+	waitFor,
+} from "../fixtures/monitor/helpers.ts";
 import { STAY } from "../fixtures/monitor/stay.ts";
 import { ControlledProcesses } from "../fixtures/session.ts";
 

@@ -27,7 +27,6 @@ import { MAX_MONITORS, MAX_TIMEOUT_S, MAX_TODO_LINKS } from "./validate.ts";
 import { MonitorWidget } from "./widget.ts";
 
 export const MESSAGE_TYPE = "session-kit:monitor";
-export const TOOL_NAMES = ["monitor_start", "monitor_read", "monitor_stop"] as const;
 /**
  * Lifecycle on `pi.events`, payload `{ sessionId, id, name, wake, match?, todos? }`: `started` once
  * per running monitor, `stopped` once when it exits, times out, is stopped or its session shuts
