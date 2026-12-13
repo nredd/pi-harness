@@ -1,4 +1,5 @@
 /** Exercise the bundled module graph, not a text search over just the fixture's direct imports. */
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
@@ -7,11 +8,9 @@ import { expect, it } from "vitest";
 const require = createRequire(import.meta.url);
 
 /** Follow owned helper modules while treating the public host packages as external SDK boundaries. */
-async function fixtureGraph(name: string) {
+async function fixtureGraph(name: string, options: { injectFork?: boolean } = {}) {
 	return build({
-		...(name
-			? { entryPoints: [fileURLToPath(new URL(`./fixtures/${name}.ts`, import.meta.url))] }
-			: { stdin: { contents: `import "@earendil-works/pi-coding-agent/testing/interactive"` } }),
+		entryPoints: [fileURLToPath(new URL(`./fixtures/${name}.ts`, import.meta.url))],
 		bundle: true,
 		platform: "node",
 		format: "esm",
@@ -23,6 +22,11 @@ async function fixtureGraph(name: string) {
 			{
 				name: "public-sdk-only",
 				setup(builder) {
+					if (options.injectFork)
+						builder.onLoad({ filter: /tests[\\/]lib[\\/]src[\\/]interactive\.ts$/ }, ({ path }) => ({
+							loader: "ts",
+							contents: `${readFileSync(path, "utf8")}\nimport "@earendil-works/pi-coding-agent/testing/interactive";`,
+						}));
 					builder.onResolve({ filter: /^@earendil-works\/.*\/testing(?:\/|$)/ }, (args) => ({
 						errors: [{ text: `fork-only testing export: ${args.path}` }],
 					}));
@@ -44,7 +48,7 @@ it("headless fixtures traverse real shared helpers without importing fork testin
 });
 
 it("rejects an injected fork terminal import", async () => {
-	await expect(fixtureGraph("")).rejects.toThrow(
+	await expect(fixtureGraph("terminal", { injectFork: true })).rejects.toThrow(
 		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
 	);
 });
@@ -52,6 +56,11 @@ it("rejects an injected fork terminal import", async () => {
 it("terminal fixtures reach the shared harness without fork testing exports", async () => {
 	const { metafile } = await fixtureGraph("terminal");
 	const inputs = Object.keys(metafile.inputs);
-	expect(inputs.some((path) => path.endsWith("tests/fixtures/session-terminal.ts"))).toBe(true);
+	expect(
+		Object.values(metafile.inputs)
+			.flatMap((input) => input.imports.map((edge) => edge.path))
+			.filter((path) => path.startsWith("@earendil-works/") && path.includes("/testing")),
+	).toEqual([]);
+	expect(inputs.some((path) => path.endsWith("tests/lib/src/interactive.ts"))).toBe(true);
 	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
 });

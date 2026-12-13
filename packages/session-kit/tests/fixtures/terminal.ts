@@ -3,12 +3,12 @@ import { type ExtensionFactory, SessionManager } from "@earendil-works/pi-coding
 import { StdinBuffer } from "@earendil-works/pi-tui";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import { deferred } from "@nredd/pi-test-lib/deferred";
-import { STATUS } from "@nredd/pi-test-lib/terminal";
 import {
 	createInteractiveHarness,
 	type InteractiveHarness,
 	type InteractiveHarnessOptions,
-} from "../../../../tests/fixtures/session-terminal.ts";
+} from "@nredd/pi-test-lib/interactive";
+import { STATUS } from "@nredd/pi-test-lib/terminal";
 import type { KitConfig } from "../../src/config.ts";
 import { createSessionKit } from "../../src/index.ts";
 import { ScenarioFixture } from "./session.ts";
@@ -71,30 +71,12 @@ export class TerminalFixture extends ScenarioFixture {
 	async open(command: string, raw = false): Promise<void> {
 		const host = this.requireHost();
 		this.mounted = deferred<void>();
-		this.command = raw ? this.submit(command) : host.harness.session.prompt(command);
+		this.command = raw ? host.submit(command) : host.harness.session.prompt(command);
 		const outcome = await Promise.race([
 			this.mounted.promise.then(() => "mounted"),
 			this.command.then(() => "finished"),
 		]);
 		if (outcome !== "mounted") throw new Error(`No overlay for ${command}`);
-		await host.settle();
-	}
-
-	/** Drive an idle line through stock's editor and dispatch exactly what it submitted. */
-	async submit(text: string): Promise<void> {
-		const host = this.requireHost();
-		const submitted = host.readLine();
-		host.input(text);
-		host.input("\r");
-		const line = await Promise.race([
-			submitted,
-			host.settle().then(() => {
-				throw new Error(`Editor did not submit '${text}'`);
-			}),
-		]);
-		if (line !== text) throw new Error(`Unexpected editor submission '${line}'`);
-		await host.harness.session.prompt(line);
-		await host.harness.session.waitForIdle();
 		await host.settle();
 	}
 
