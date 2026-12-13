@@ -422,8 +422,9 @@ See [releases](docs/releases.md) for the artifact and provenance details.
   assembled direct/routed child probes after authenticated root installation and `make build`.
   That scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
   (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`; the stock run
-  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds; any
-  production `targetTokens` loss is a separate, unapproved decision. The scenario requires the built `packages/subagents`, fails rather than skips when
+  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds (approved cut 1), and the
+  fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately
+  approved cut 2); see `tests/integration/README.md`. The scenario requires the built `packages/subagents`, fails rather than skips when
   missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
   `make check-probes` still lints the whole probe directory and type-checks the other probes against
   the released host. The fork gate's non-rewriting
