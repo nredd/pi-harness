@@ -3,7 +3,6 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node
 import { dirname, join, resolve } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, it } from "vitest";
-import { WORKFLOW_SETTINGS_FILE } from "../src/config.js";
 import {
 	getProjectLocalWorkflowSettingsPath,
 	getWorkflowProjectSettingsPath,
@@ -27,7 +26,10 @@ describe("workflow settings", () => {
 	it("resolves the user-level settings path", () => {
 		withSettingsPath((settingsPath) => {
 			withFakeHome(dirname(settingsPath), () => {
-				assert.equal(getWorkflowSettingsPath(), join(dirname(settingsPath), WORKFLOW_SETTINGS_FILE));
+				assert.equal(
+					getWorkflowSettingsPath(),
+					join(dirname(settingsPath), ".pi", "agent", "workflows", "settings.json"),
+				);
 			});
 		});
 	});

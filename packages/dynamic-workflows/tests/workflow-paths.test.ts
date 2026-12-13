@@ -5,7 +5,6 @@ import { basename, join, normalize } from "node:path";
 import { makeOwnedTempDir } from "@nredd/pi-test-lib/temp-dir";
 import { describe, it, onTestFinished } from "vitest";
 import {
-	WORKFLOW_HOME_RELATIVE_DIR,
 	WORKFLOW_PROJECTS_SUBDIR,
 	workflowHomeDir,
 	workflowProjectKey,
@@ -50,8 +49,8 @@ describe("workflow paths", () => {
 
 	it("resolves workflow home under the user home", () => {
 		withIsolatedHome((home) => {
-			assert.equal(workflowHomeDir(), join(home, WORKFLOW_HOME_RELATIVE_DIR));
-			assert.equal(workflowUserSavedDir(), join(home, WORKFLOW_HOME_RELATIVE_DIR, "saved"));
+			assert.equal(workflowHomeDir(), join(home, ".pi", "agent", "workflows"));
+			assert.equal(workflowUserSavedDir(), join(home, ".pi", "agent", "workflows", "saved"));
 		});
 	});
 
@@ -67,7 +66,7 @@ describe("workflow paths", () => {
 	it("keeps new project storage under workflow home and legacy paths under cwd", () => {
 		withIsolatedHome((home, cwd) => {
 			const paths = workflowProjectPaths(cwd);
-			assert.ok(paths.rootDir.startsWith(join(home, WORKFLOW_HOME_RELATIVE_DIR, WORKFLOW_PROJECTS_SUBDIR)));
+			assert.ok(paths.rootDir.startsWith(join(home, ".pi", "agent", "workflows", WORKFLOW_PROJECTS_SUBDIR)));
 			assert.equal(paths.runsDir, join(paths.rootDir, "runs"));
 			assert.equal(paths.savedDir, join(paths.rootDir, "saved"));
 			assert.equal(paths.settingsPath, join(paths.rootDir, "settings.json"));

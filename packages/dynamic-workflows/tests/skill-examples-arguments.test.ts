@@ -52,7 +52,7 @@ function agentFor(behavior: Behavior) {
 	};
 }
 
-const ARGUMENTS: Array<[string, unknown]> = [
+const ARGUMENTS: [string, unknown][] = [
 	["no arguments", undefined],
 	["empty arguments", {}],
 	[

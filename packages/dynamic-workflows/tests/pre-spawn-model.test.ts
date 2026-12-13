@@ -303,7 +303,7 @@ test("tier intent reports modelSource=tier (with configured tiers)", async () =>
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(join(tiersDir, "model-tiers.json"), JSON.stringify({ tiers: { big: `${provider}/${modelId}` } }));
 			const runtime = await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null });
@@ -355,7 +355,7 @@ test("T1 process-level use on tier spawns the override model", async () => {
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(join(tiersDir, "model-tiers.json"), JSON.stringify({ tiers: { big: `${provider}/${modelId}` } }));
 			const runtime = await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null });
@@ -513,7 +513,7 @@ test("T5 tier use missing model names the policy spec, not the original tier", a
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(join(tiersDir, "model-tiers.json"), JSON.stringify({ tiers: { big: `${provider}/${modelId}` } }));
 			const runtime = await ModelRuntime.create({ authPath: join(home, "auth.json"), modelsPath: null });

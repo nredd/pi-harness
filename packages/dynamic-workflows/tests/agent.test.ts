@@ -922,7 +922,7 @@ test("WorkflowAgent.run(): tier routing resolves correctly through the real (non
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(join(tiersDir, "model-tiers.json"), JSON.stringify({ tiers: { medium: "fauxtest/faux-model" } }));
 
@@ -1365,7 +1365,7 @@ test("WorkflowAgent.run() throws MODEL_NOT_FOUND naming the tier when an EXPLICI
 	const cwd = makeOwnedTempDir("pi-dw-tier-dead-explicit-cwd-").dir;
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(join(tiersDir, "model-tiers.json"), JSON.stringify({ tiers: { big: "deadprov/ghost-model" } }));
 
@@ -1400,7 +1400,7 @@ test("WorkflowAgent.run(): an untagged agent's IMPLICIT default medium tier degr
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			const agentDir = join(home, ".pi", "agent");
 			mkdirSync(agentDir, { recursive: true });
@@ -1813,7 +1813,7 @@ test("WorkflowAgent.run(): inheritMainModel with NO main model takes the medium-
 	});
 	try {
 		await withFakeHomeAsync(home, async () => {
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(
 				join(tiersDir, "model-tiers.json"),
@@ -1887,7 +1887,7 @@ return "done";`;
 			);
 
 			// Legacy route: medium tier configured but unavailable → medium-tier message.
-			const tiersDir = join(home, ".pi", "workflows");
+			const tiersDir = join(home, ".pi", "agent", "workflows");
 			mkdirSync(tiersDir, { recursive: true });
 			writeFileSync(
 				join(tiersDir, "model-tiers.json"),

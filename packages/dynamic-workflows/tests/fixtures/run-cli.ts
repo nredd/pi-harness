@@ -29,9 +29,10 @@ export async function runCli(name: CliName, args: string[] = []): Promise<CliRes
 	const stdout: string[] = [];
 	const stderr: string[] = [];
 	const previousArgv = process.argv;
+	// Bun keeps the last value when `exitCode` is reset to undefined, so start from an explicit 0.
 	const previousExitCode = process.exitCode;
+	process.exitCode = 0;
 	process.argv = [previousArgv[0] ?? "node", `src/cli/${name}.ts`, ...args];
-	process.exitCode = undefined;
 	const text = (parts: unknown[]) => parts.map(String).join(" ");
 	vi.spyOn(console, "log").mockImplementation((...parts) => void stdout.push(text(parts)));
 	vi.spyOn(console, "warn").mockImplementation((...parts) => void stderr.push(text(parts)));
@@ -46,10 +47,10 @@ export async function runCli(name: CliName, args: string[] = []): Promise<CliRes
 	});
 	try {
 		await import(`../../src/cli/${name}.ts`);
-		return { stdout: stdout.join("\n"), stderr: stderr.join("\n"), exitCode: process.exitCode };
+		return { stdout: stdout.join("\n"), stderr: stderr.join("\n"), exitCode: process.exitCode || undefined };
 	} finally {
 		vi.restoreAllMocks();
 		process.argv = previousArgv;
-		process.exitCode = previousExitCode;
+		process.exitCode = previousExitCode ?? 0;
 	}
 }

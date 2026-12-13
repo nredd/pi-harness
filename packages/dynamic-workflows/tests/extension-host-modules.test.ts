@@ -37,35 +37,40 @@ test("the extension loads through the unbundled host aliases and captures the ac
 	});
 });
 
-test("the extension factory patches the host SDK even when a native sibling peer is resolvable", async () => {
-	// Deliberately distinct from the natively importable peer. This models the
-	// embedded host's virtual modules without hiding/removing the sibling SDK.
-	class HostSession extends hostSdk.AgentSession {}
-	class HostRunner extends hostSdk.ExtensionRunner {}
-	const originalSend = HostSession.prototype.sendCustomMessage;
-	assert.equal(originalSend, hostSdk.AgentSession.prototype.sendCustomMessage);
-	const require = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"));
-	const jitiPackage = pathToFileURL(require.resolve("jiti/package.json"));
-	const { createJiti } = await import(new URL("lib/jiti-static.mjs", jitiPackage).href);
-	const jiti = createJiti(import.meta.url, {
-		moduleCache: false,
-		virtualModules: {
-			"@earendil-works/pi-coding-agent": { ...hostSdk, AgentSession: HostSession, ExtensionRunner: HostRunner },
-		},
-	});
-	const entry = new URL(`../${packageJson.pi.extensions[0]}`, import.meta.url).pathname;
-	const factory = await jiti.import(entry, { default: true });
-	assert.equal(typeof factory, "function");
-	factory(createRecordingPi().pi);
-	assert.notEqual(HostSession.prototype.sendCustomMessage, originalSend, "host class must receive the capture hook");
-	assert.equal(hostSdk.AgentSession.prototype.sendCustomMessage, originalSend, "must not patch the sibling peer");
+// Bun resolves the SDK natively inside jiti instead of through `virtualModules`, so the sibling peer cannot be
+// told apart from the host there; the embedded-host split only exists on the Node host.
+test.skipIf(process.env.PI_EXPECT_BUN_RUNTIME === "1")(
+	"the extension factory patches the host SDK even when a native sibling peer is resolvable",
+	async () => {
+		// Deliberately distinct from the natively importable peer. This models the
+		// embedded host's virtual modules without hiding/removing the sibling SDK.
+		class HostSession extends hostSdk.AgentSession {}
+		class HostRunner extends hostSdk.ExtensionRunner {}
+		const originalSend = HostSession.prototype.sendCustomMessage;
+		assert.equal(originalSend, hostSdk.AgentSession.prototype.sendCustomMessage);
+		const require = createRequire(import.meta.resolve("@earendil-works/pi-coding-agent"));
+		const jitiPackage = pathToFileURL(require.resolve("jiti/package.json"));
+		const { createJiti } = await import(new URL("lib/jiti-static.mjs", jitiPackage).href);
+		const jiti = createJiti(import.meta.url, {
+			moduleCache: false,
+			virtualModules: {
+				"@earendil-works/pi-coding-agent": { ...hostSdk, AgentSession: HostSession, ExtensionRunner: HostRunner },
+			},
+		});
+		const entry = new URL(`../${packageJson.pi.extensions[0]}`, import.meta.url).pathname;
+		const factory = await jiti.import(entry, { default: true });
+		assert.equal(typeof factory, "function");
+		factory(createRecordingPi().pi);
+		assert.notEqual(HostSession.prototype.sendCustomMessage, originalSend, "host class must receive the capture hook");
+		assert.equal(hostSdk.AgentSession.prototype.sendCustomMessage, originalSend, "must not patch the sibling peer");
 
-	// The capture-only probe must never reach the real implementation, which
-	// would access agent state and append a custom message on this receiver.
-	const receiver = Object.create(HostSession.prototype);
-	receiver.sessionManager = { getSessionId: () => "host-module-test" };
-	await receiver.sendCustomMessage(
-		{ customType: "workflow-delivery-probe", content: "", display: false },
-		{ triggerTurn: false },
-	);
-});
+		// The capture-only probe must never reach the real implementation, which
+		// would access agent state and append a custom message on this receiver.
+		const receiver = Object.create(HostSession.prototype);
+		receiver.sessionManager = { getSessionId: () => "host-module-test" };
+		await receiver.sendCustomMessage(
+			{ customType: "workflow-delivery-probe", content: "", display: false },
+			{ triggerTurn: false },
+		);
+	},
+);

@@ -88,7 +88,7 @@ describe("run-workflow-comprehension", () => {
 	});
 
 	it("rejects bad arguments before any model work", async () => {
-		const cases: Array<[string[], RegExp]> = [
+		const cases: [string[], RegExp][] = [
 			[[], /--model <provider\/model> is required/],
 			[["--model", "m", "--suite", "bogus"], /Unknown suite bogus; expected quick, full, or coverage/],
 			[["--model", "m", "--suite", "full", "--scenario", "full-write"], /mutually exclusive/],

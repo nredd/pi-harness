@@ -59,7 +59,10 @@ test(
 			"user",
 		);
 		assert.equal(saved.location, "user");
-		assert.ok(saved.path.includes(`.pi${sep}workflows${sep}saved`), "should contain .pi/workflows/saved");
+		assert.ok(
+			saved.path.includes(`.pi${sep}agent${sep}workflows${sep}saved`),
+			"should contain .pi/agent/workflows/saved",
+		);
 	}),
 );
 
