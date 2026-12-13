@@ -51,7 +51,7 @@ test("agent dir sandbox sets, nests and restores PI_CODING_AGENT_DIR", () => {
 	expect(activeAgentDir(outer)).toBe(outer.dir);
 	expect(() => activeAgentDir({ ...outer })).toThrow("unknown or restored sandbox");
 	const inner = sandboxAgentDir(outer.dir);
-	expect(() => activeAgentDir(outer)).toThrow("inactive sandbox");
+	expect(() => activeAgentDir(outer)).toThrow(`inactive sandbox ${JSON.stringify(outer.dir)}`);
 	expect(inner.dir.startsWith(outer.dir)).toBe(true);
 	inner.restore();
 	inner.restore();
