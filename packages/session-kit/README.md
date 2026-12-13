@@ -8,7 +8,7 @@ cross-pane supervisor or persistent cron. The only installed persistence is the 
 - [Install and configure](#install-and-config)
 - [Orchestrator watchdog](#orchestrator-watchdog), [goals and loops](#goal-and-loop), [monitors](#monitor) and [process recovery limits](#monitor-process-and-matching-limits)
 - [Diff](#diff), [stats](#stats), [portable export/import](#offline-stats-and-portable-snapshots)
-- [Titles and rules](#titles-and-rules), [unavailable tools](#unavailable-tools), [child restrictions](#subagents-and-verification)
+- [Titles and rules](#titles-and-rules), [child restrictions](#subagents-and-verification)
 - [Resource dashboard](#mon-resource-dashboard), [development](#development)
 
 Published as `@nredd/pi-session-kit` under MIT. Versions from `0.4.0` use signed package
@@ -72,7 +72,6 @@ Optional `~/.pi/agent/pi-session-kit.json` (respects `PI_CODING_AGENT_DIR`):
   "diff": { "enabled": true },
   "stats": { "enabled": true },
   "mon": { "enabled": true },
-  "unavailableToolHint": { "enabled": true },
   "watchdog": { "enabled": true }
 }
 ```
@@ -383,16 +382,6 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   edit inform subsequent work, not the edit already performed. The agent directory is resolved on
   each tool result, like title aliases and stats, so a later `PI_CODING_AGENT_DIR` change applies
   to the next result.
-
-## Unavailable tools
-
-On Pi hosts with `tool_not_found`, unavailable-tool errors suggest `search_tools` only
-when it is active in the current session. The hint defaults on; set `unavailableToolHint.enabled`
-to `false` to disable it. The hint never claims that the missing name is deferred. Pi keeps
-its default error when the hint is disabled, `search_tools` is inactive or itself missing,
-or the name is empty or would change when terminal escapes and control characters are removed.
-Other tool errors are unchanged. SDK configs passed to `createSessionKit` also default the hint
-on when `config.features.unavailableToolHint` is missing or not a boolean.
 
 ## Subagents and verification
 
@@ -1550,6 +1539,21 @@ owning process and detached group cleanup. Do not replace these with passing moc
 The stats CLI rebuild test writes to per-test temporary output, never shared `dist/`.
 Packed CLI tests disable lifecycle scripts and launch Node explicitly, including under Bun;
 byte-identical rebuilds verify the declared standalone Node artifact, not Bun's entry resolver.
+
+## Stock Pi cuts (#1715)
+
+Owner-approved cuts for stock Pi 1.9.0. Production and test-only cuts are listed separately.
+
+Production:
+
+- `unavailableToolHint` (`src/index.ts`, `config.features`): removed. Stock has no `tool_not_found` event, so the
+  `search_tools` suggestion cannot be produced; Pi's default "Tool X not found" error applies. A leftover
+  `unavailableToolHint` key in `pi-session-kit.json` or an SDK config is ignored.
+
+Test-only (no coverage threshold changed):
+
+- `tests/scenarios/tool-not-found.test.ts`: deleted with the hook it exercised.
+- `tests/scenarios/home-injection.test.ts`: dropped the hint-flag cases; injected-home and SDK-config loading stay covered.
 
 ## Changelog fragments
 
