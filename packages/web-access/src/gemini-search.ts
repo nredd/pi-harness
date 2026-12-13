@@ -938,7 +938,7 @@ export async function search(query: string, options: FullSearchOptions = {}): Pr
 	);
 }
 
-async function searchWithGeminiApi(query: string, options: SearchOptions = {}): Promise<SearchResponse | null> {
+async function searchWithGeminiApi(query: string, options: SearchOptions): Promise<SearchResponse | null> {
 	const requestSignal = AbortSignal.any([AbortSignal.timeout(120000), ...(options.signal ? [options.signal] : [])]);
 	const apiKey = isGeminiAdcAvailable() ? null : await getApiKey(requestSignal);
 	if (!apiKey && !isGatewayConfigured() && !isGeminiAdcAvailable()) return null;
@@ -993,7 +993,7 @@ async function searchWithGeminiApi(query: string, options: SearchOptions = {}): 
 	}
 }
 
-async function searchWithGeminiWeb(query: string, options: SearchOptions = {}): Promise<SearchResponse | null> {
+async function searchWithGeminiWeb(query: string, options: SearchOptions): Promise<SearchResponse | null> {
 	const cookies = await isGeminiWebAvailable();
 	if (!cookies) return null;
 

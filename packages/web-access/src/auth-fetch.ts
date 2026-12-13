@@ -41,8 +41,7 @@ export function assertAuthFetchUrl(profile: AuthFetchProfile, rawUrl: string): U
 	try {
 		url = new URL(rawUrl);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Authenticated fetch requires an HTTPS URL: ${message}`);
+		throw new Error(`Authenticated fetch requires an HTTPS URL: ${(err as Error).message}`);
 	}
 	if (url.protocol !== "https:") throw new Error("Authenticated fetch requires an HTTPS URL");
 	const hostname = normalizeHostname(url.hostname);
@@ -67,8 +66,7 @@ function loadAuthFetchProfiles(): AuthFetchProfile[] {
 		if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("expected a JSON object");
 		parsed = value as AuthFetchConfigRoot;
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${message}`);
+		throw new Error(`Failed to parse ${WEB_SEARCH_CONFIG_PATH}: ${(err as Error).message}`);
 	}
 	if (parsed.authFetch === undefined || parsed.authFetch === null) return [];
 	if (typeof parsed.authFetch !== "object" || Array.isArray(parsed.authFetch)) {

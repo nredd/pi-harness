@@ -25,8 +25,7 @@ function parsePolicyWindows(value: string | null): Array<number | null> {
 	return value.split(",").map((part) => {
 		const match = /(?:^|;)\s*w=(\d+(?:\.\d+)?)\s*(?:;|$)/i.exec(part.trim());
 		if (!match) return null;
-		const seconds = Number(match[1]);
-		return Number.isFinite(seconds) && seconds >= 0 ? seconds : null;
+		return Number(match[1]);
 	});
 }
 

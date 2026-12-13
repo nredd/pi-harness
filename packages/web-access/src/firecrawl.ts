@@ -245,7 +245,8 @@ async function fetchFirecrawlApi(
 	const allowLoopback = isLoopbackHostname(new URL(url).hostname);
 	let current = await validateRemoteUrl(url, firecrawlApiSsrfOptions(options, allowLoopback));
 	let headers = init.headers;
-	for (let redirects = 0; redirects <= DEFAULT_MAX_REDIRECTS; redirects++) {
+	// Unbounded on purpose: the cap is enforced inside the loop, so every exit is a return or a throw.
+	for (let redirects = 0; ; redirects++) {
 		const response = await fetch(current, { ...init, headers, redirect: "manual" });
 		if (!REDIRECT_STATUSES.has(response.status)) return response;
 
@@ -257,7 +258,6 @@ async function fetchFirecrawlApi(
 		if (next.origin !== current.origin) headers = withoutSensitiveHeaders(headers);
 		current = next;
 	}
-	throw new Error(`Too many redirects fetching ${current.toString()}`);
 }
 
 function scrapeBody(url: string): Record<string, unknown> {

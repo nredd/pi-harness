@@ -171,7 +171,6 @@ export function findContent(
 		if (start >= end) return 0;
 		const lastRun = upperBound(whitespaceStarts, end - 1) - 1;
 		if (lastRun >= 0 && whitespaceEnds[lastRun] >= end) end = whitespaceStarts[lastRun];
-		if (start >= end) return 0;
 		const first = lowerBound(whitespaceStarts, start);
 		const last = upperBound(whitespaceEnds, end);
 		return end - start - (whitespaceSavings[last] - whitespaceSavings[first]);
@@ -267,9 +266,7 @@ export function findContent(
 				summary.length <= MAX_OUTPUT_CHARS &&
 				(!selected ||
 					candidate.cost < selected.cost ||
-					(candidate.cost === selected.cost &&
-						(witness.start < selected.witness.start ||
-							(witness.start === selected.witness.start && witness.end < selected.witness.end))))
+					(candidate.cost === selected.cost && witness.start < selected.witness.start))
 			)
 				selected = candidate;
 		}

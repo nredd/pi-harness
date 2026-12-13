@@ -66,11 +66,8 @@ export function clearBrightDataUnlockerConfigCache(): void {
 	cachedConfig = null;
 }
 
-function normalizeZone(value: unknown): string | null {
-	if (typeof value !== "string") return null;
-	const trimmed = value.trim();
-	if (!trimmed) return null;
-	return ZONE_PATTERN.test(trimmed) ? trimmed : null;
+function normalizeZone(value: string): string | null {
+	return ZONE_PATTERN.test(value) ? value : null;
 }
 
 interface ZoneSetting {
