@@ -26,7 +26,6 @@ export interface DataUriOmission {
 	retrieval: "not-retained";
 }
 
-
 interface InternalDataUriOmission extends DataUriOmission {
 	markerStart: number;
 	markerEnd: number;
@@ -37,31 +36,29 @@ interface SanitizationState {
 	omissions: InternalDataUriOmission[];
 }
 
-
 function sha256Bytes(value: string | Uint8Array): string {
 	return createHash("sha256").update(value).digest("hex");
 }
-
 
 function asciiLowerCode(code: number): number {
 	return code >= 65 && code <= 90 ? code + 32 : code;
 }
 
 function matchesDataScheme(text: string, index: number): boolean {
-	return index + 5 <= text.length
-		&& asciiLowerCode(text.charCodeAt(index)) === 100
-		&& asciiLowerCode(text.charCodeAt(index + 1)) === 97
-		&& asciiLowerCode(text.charCodeAt(index + 2)) === 116
-		&& asciiLowerCode(text.charCodeAt(index + 3)) === 97
-		&& text.charCodeAt(index + 4) === 58;
+	return (
+		index + 5 <= text.length &&
+		asciiLowerCode(text.charCodeAt(index)) === 100 &&
+		asciiLowerCode(text.charCodeAt(index + 1)) === 97 &&
+		asciiLowerCode(text.charCodeAt(index + 2)) === 116 &&
+		asciiLowerCode(text.charCodeAt(index + 3)) === 97 &&
+		text.charCodeAt(index + 4) === 58
+	);
 }
 
 function isSchemeBoundary(text: string, index: number): boolean {
 	if (index === 0) return true;
 	const code = text.charCodeAt(index - 1);
-	const alphaNumeric = (code >= 48 && code <= 57)
-		|| (code >= 65 && code <= 90)
-		|| (code >= 97 && code <= 122);
+	const alphaNumeric = (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 	return !alphaNumeric && code !== 43 && code !== 45 && code !== 46;
 }
 
@@ -72,11 +69,7 @@ function findNextDataScheme(text: string, from: number): number {
 	return -1;
 }
 
-type DataUriEnclosure =
-	| { kind: "quote"; close: "\"" | "'" | "`" }
-	| { kind: "parentheses" }
-	| { kind: "angle" }
-	| null;
+type DataUriEnclosure = { kind: "quote"; close: '"' | "'" | "`" } | { kind: "parentheses" } | { kind: "angle" } | null;
 
 interface ScannedDataUriCandidate {
 	end: number;
@@ -88,16 +81,17 @@ function dataUriEnclosure(text: string, start: number): DataUriEnclosure {
 	if (start === 0) return null;
 	const immediateIndex = start - 1;
 	const immediate = text[immediateIndex];
-	if (immediate === "\"" || immediate === "'" || immediate === "`") {
+	if (immediate === '"' || immediate === "'" || immediate === "`") {
 		const beforeQuote = immediateIndex > 0 ? text[immediateIndex - 1] : "";
-		const likelyOpeningQuote = immediateIndex === 0
-			|| beforeQuote === "="
-			|| beforeQuote === "("
-			|| beforeQuote === "["
-			|| beforeQuote === "{"
-			|| beforeQuote === ":"
-			|| beforeQuote === ","
-			|| /\s/.test(beforeQuote);
+		const likelyOpeningQuote =
+			immediateIndex === 0 ||
+			beforeQuote === "=" ||
+			beforeQuote === "(" ||
+			beforeQuote === "[" ||
+			beforeQuote === "{" ||
+			beforeQuote === ":" ||
+			beforeQuote === "," ||
+			/\s/.test(beforeQuote);
 		if (likelyOpeningQuote) return { kind: "quote", close: immediate };
 	}
 
@@ -111,12 +105,7 @@ function dataUriEnclosure(text: string, start: number): DataUriEnclosure {
 
 function isBareDataUriTerminator(ch: string): boolean {
 	const code = ch.charCodeAt(0);
-	return code <= 32
-		|| code === 127
-		|| ch === "\""
-		|| ch === "`"
-		|| ch === "<"
-		|| ch === ">";
+	return code <= 32 || code === 127 || ch === '"' || ch === "`" || ch === "<" || ch === ">";
 }
 
 /** Scan one candidate exactly once. Enclosures consume malformed whitespace and
@@ -240,11 +229,13 @@ function decodePercentEncoded(payload: string): { bytes: Buffer } | { error: str
 }
 
 function isBase64AlphabetByte(byte: number): boolean {
-	return (byte >= 65 && byte <= 90)
-		|| (byte >= 97 && byte <= 122)
-		|| (byte >= 48 && byte <= 57)
-		|| byte === 43
-		|| byte === 47;
+	return (
+		(byte >= 65 && byte <= 90) ||
+		(byte >= 97 && byte <= 122) ||
+		(byte >= 48 && byte <= 57) ||
+		byte === 43 ||
+		byte === 47
+	);
 }
 
 function decodeBase64Payload(payload: string): { bytes: Buffer } | { error: string } {
@@ -280,16 +271,17 @@ function safeMarkerSource(sourcePath: string): string {
 	let safe = "";
 	for (const ch of source) {
 		const code = ch.charCodeAt(0);
-		const allowed = (code >= 48 && code <= 57)
-			|| (code >= 65 && code <= 90)
-			|| (code >= 97 && code <= 122)
-			|| ch === "."
-			|| ch === "_"
-			|| ch === "-"
-			|| ch === "["
-			|| ch === "]"
-			|| ch === "*"
-			|| ch === "$";
+		const allowed =
+			(code >= 48 && code <= 57) ||
+			(code >= 65 && code <= 90) ||
+			(code >= 97 && code <= 122) ||
+			ch === "." ||
+			ch === "_" ||
+			ch === "-" ||
+			ch === "[" ||
+			ch === "]" ||
+			ch === "*" ||
+			ch === "$";
 		safe += allowed ? ch : "_";
 	}
 	if (safe.length <= MAX_MARKER_SOURCE_CHARS) return safe;
@@ -324,16 +316,12 @@ function sanitizeTextInternal(text: string, sourcePath: string, state: Sanitizat
 		}
 		const headerEnd = missingComma ? end : candidate.comma;
 		const headerLength = headerEnd - headerStart;
-		const encoding: DataUriEncoding = headerEndsWithBase64(text, headerStart, headerEnd)
-			? "base64"
-			: "percent-encoded";
+		const encoding: DataUriEncoding = headerEndsWithBase64(text, headerStart, headerEnd) ? "base64" : "percent-encoded";
 		const mimeType = normalizeMimeType(text, headerStart, headerEnd);
 		// Without the required comma, the post-scheme bytes are ambiguous. Count
 		// and digest the whole omitted segment on the encoded basis rather than
 		// retaining any header/payload-looking suffix.
-		const payload = missingComma
-			? text.slice(headerStart, end)
-			: text.slice(candidate.comma + 1, end);
+		const payload = missingComma ? text.slice(headerStart, end) : text.slice(candidate.comma + 1, end);
 		const encodedBytes = Buffer.byteLength(payload, "utf8");
 
 		let decodedBytes: number | null = null;
@@ -348,9 +336,7 @@ function sanitizeTextInternal(text: string, sourcePath: string, state: Sanitizat
 			decodeError = "header-too-long";
 			digest = sha256Bytes(payload);
 		} else {
-			const decoded = encoding === "base64"
-				? decodeBase64Payload(payload)
-				: decodePercentEncoded(payload);
+			const decoded = encoding === "base64" ? decodeBase64Payload(payload) : decodePercentEncoded(payload);
 			if ("error" in decoded) {
 				decodeError = decoded.error;
 				digest = sha256Bytes(payload);
@@ -388,7 +374,6 @@ function sanitizeTextInternal(text: string, sourcePath: string, state: Sanitizat
 	pieces.push(text.slice(retainedFrom));
 	return pieces.join("");
 }
-
 
 /** Replace every recognized RFC 2397-style inline data URI in one string. */
 export function sanitizeInlineDataUris(

@@ -1,19 +1,27 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const exaModuleUrl = new URL("../src/exa.ts", import.meta.url).href;
 
 async function requestBodyFor(args) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-category-"));
 	try {
-		const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, EXA_API_KEY: "exa-category-key" };
+		const env = {
+			...process.env,
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			EXA_API_KEY: "exa-category-key",
+		};
+		// @ts-expect-error -- untyped upstream test double
 		delete env.EXA_BASE_URL;
+		// @ts-expect-error -- untyped upstream test double
 		delete env.XDG_CONFIG_HOME;
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				const requests = [];
 				globalThis.fetch = async (url, init) => {
@@ -57,10 +65,13 @@ async function keylessMcpRequestsFor(query, options, { advancedMissing = false }
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-category-mcp-"));
 	try {
 		const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home };
+		// @ts-expect-error -- untyped upstream test double
 		delete env.EXA_API_KEY;
+		// @ts-expect-error -- untyped upstream test double
 		delete env.EXA_BASE_URL;
+		// @ts-expect-error -- untyped upstream test double
 		delete env.XDG_CONFIG_HOME;
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				const requests = [];
 				globalThis.fetch = async (url, init) => {
@@ -94,7 +105,14 @@ test("keyless Exa sends category to the advanced MCP tool and degrades it into t
 	assert.equal(advanced.arguments.category, "research paper");
 	assert.equal(advanced.arguments.query, "transformer scaling");
 
-	const fallback = await keylessMcpRequestsFor("transformer scaling", { category: "research paper" }, { advancedMissing: true });
-	assert.deepEqual(fallback.map(request => request.tool), ["web_search_advanced_exa", "web_search_exa"]);
+	const fallback = await keylessMcpRequestsFor(
+		"transformer scaling",
+		{ category: "research paper" },
+		{ advancedMissing: true },
+	);
+	assert.deepEqual(
+		fallback.map((request) => request.tool),
+		["web_search_advanced_exa", "web_search_exa"],
+	);
 	assert.deepEqual(fallback[1].arguments, { query: "transformer scaling research paper", numResults: 5 });
 });

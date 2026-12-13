@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
-function runChild(script, env) {
+async function runChild(script, env) {
 	const childEnv = { ...process.env };
 	for (const key of [
 		"PI_CODING_AGENT_DIR",
@@ -26,7 +26,7 @@ function runChild(script, env) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -36,13 +36,14 @@ function runChild(script, env) {
 
 async function setupHome() {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-317-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({ xcrawlApiKey: "xc-test-key" }) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify({ xcrawlApiKey: "xc-test-key" })}\n`, "utf8");
 	return home;
 }
 
 // Runs web_search with the given params and returns the result plus queries XCrawl received.
-function runWebSearch(home, params) {
-	const child = runChild(`
+async function runWebSearch(home, params) {
+	const child = await runChild(
+		`
 		const requests = [];
 		globalThis.fetch = async (url, init) => {
 			let q = null;
@@ -74,20 +75,22 @@ function runWebSearch(home, params) {
 			.filter((request) => request.url === "https://run.xcrawl.com/v1/serp")
 			.map((request) => request.q);
 		console.log(JSON.stringify({ result, queries }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	return JSON.parse(child.stdout.trim());
 }
 
-function capturedQueries(home, params) {
-	return runWebSearch(home, params).queries;
+async function capturedQueries(home, params) {
+	return (await runWebSearch(home, params)).queries;
 }
 
 test("web_search expands a JSON-array string in query into separate searches", async () => {
 	const home = await setupHome();
 	// What a small/local model actually sends: the queries array serialized as
 	// a JSON string inside the single-string `query` field.
-	const queries = capturedQueries(home, {
+	const queries = await capturedQueries(home, {
 		query: '["AGP version", "Compose BOM", "CameraX"]',
 		provider: "xcrawl",
 		workflow: "none",
@@ -98,7 +101,7 @@ test("web_search expands a JSON-array string in query into separate searches", a
 
 test("web_search keeps mixed JSON arrays in query as a single literal query", async () => {
 	const home = await setupHome();
-	const queries = capturedQueries(home, {
+	const queries = await capturedQueries(home, {
 		query: '["AGP version", 5]',
 		provider: "xcrawl",
 		workflow: "none",
@@ -111,7 +114,7 @@ test("web_search keeps mixed JSON arrays in query as a single literal query", as
 
 test("web_search does not reinterpret already-structured queries entries", async () => {
 	const home = await setupHome();
-	const queries = capturedQueries(home, {
+	const queries = await capturedQueries(home, {
 		queries: ['["AGP version", "Compose BOM"]'],
 		provider: "xcrawl",
 		workflow: "none",
@@ -125,7 +128,7 @@ test("web_search does not reinterpret already-structured queries entries", async
 test("web_search reports the existing no-query error for empty JSON-array strings", async () => {
 	const home = await setupHome();
 	for (const query of ["[]", '["   "]']) {
-		const { result, queries } = runWebSearch(home, {
+		const { result, queries } = await runWebSearch(home, {
 			query,
 			provider: "xcrawl",
 			workflow: "none",

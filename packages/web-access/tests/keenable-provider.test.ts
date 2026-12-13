@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const keenableModuleUrl = new URL("../src/keenable.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -11,27 +11,59 @@ const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).
 
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-keenable-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "KEENABLE_API_KEY", "OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY",
-		"TINYFISH_API_KEY", "SEARCH1API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
-		"JINA_API_KEY", "SERPDIVE_API_KEY", "KAGI_API_KEY", "BOCHA_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "SERPAPI_KEY",
-		"SERPER_API_KEY", "SERPLY_API_KEY", "ANYSEARCH_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "BRIGHTDATA_API_KEY",
-		"VALYU_API_KEY", "SEARXNG_BASE_URL", "EXA_API_KEY", "PERPLEXITY_API_KEY", "GEMINI_API_KEY",
-	]) delete childEnv[key];
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"KEENABLE_API_KEY",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCHINFINITY_API_KEY",
+		"QUERIT_API_KEY",
+		"TAVILY_API_KEY",
+		"FIRECRAWL_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"BOCHA_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"SERPAPI_KEY",
+		"SERPER_API_KEY",
+		"SERPLY_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"XAI_API_KEY",
+		"MISTRAL_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"VALYU_API_KEY",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"PERPLEXITY_API_KEY",
+		"GEMINI_API_KEY",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], { input: script, encoding: "utf8", env: childEnv, maxBuffer: 2 * 1024 * 1024 });
+	return await runNode(["--input-type=module"], {
+		input: script,
+		encoding: "utf8",
+		env: childEnv,
+		maxBuffer: 2 * 1024 * 1024,
+	});
 }
 
 test("Keenable searches the public endpoint without a key and maps snippets", async () => {
 	const home = await createHome();
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let captured;
 			globalThis.fetch = async (url, init) => {
 				captured = { url: String(url), method: init.method, headers: { ...init.headers }, body: JSON.parse(init.body) };
@@ -45,7 +77,9 @@ test("Keenable searches the public endpoint without a key and maps snippets", as
 			const { searchWithKeenable, isKeenableAvailable } = await import(${JSON.stringify(keenableModuleUrl)});
 			const result = await searchWithKeenable("keyless query");
 			console.log(JSON.stringify({ captured, available: isKeenableAvailable(), result }));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.equal(output.available, true);
@@ -74,7 +108,8 @@ test("Keenable sends a configured or environment key to the authenticated endpoi
 	]) {
 		const home = await createHome(config);
 		try {
-			const child = runChild(`
+			const child = await runChild(
+				`
 				let captured;
 				globalThis.fetch = async (url, init) => {
 					captured = { url: String(url), headers: { ...init.headers } };
@@ -83,7 +118,10 @@ test("Keenable sends a configured or environment key to the authenticated endpoi
 				const { searchWithKeenable } = await import(${JSON.stringify(keenableModuleUrl)});
 				const result = await searchWithKeenable("keyed query");
 				console.log(JSON.stringify({ captured, result }));
-			`, { PI_CODING_AGENT_DIR: home, ...env });
+			`,
+				// @ts-expect-error -- untyped upstream test double
+				{ PI_CODING_AGENT_DIR: home, ...env },
+			);
 			assert.equal(child.status, 0, child.stderr);
 			const output = JSON.parse(child.stdout.trim());
 			assert.equal(output.captured.url, "https://api.keenable.ai/v1/search");
@@ -99,7 +137,8 @@ test("Keenable sends a configured or environment key to the authenticated endpoi
 test("Keenable maps one domain to site, others to query clauses, and recency to published_after", async () => {
 	const home = await createHome();
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const bodies = [];
 			globalThis.fetch = async (_url, init) => {
 				bodies.push(JSON.parse(init.body));
@@ -117,7 +156,9 @@ test("Keenable maps one domain to site, others to query clauses, and recency to 
 			const single = await searchWithKeenable("single", { domainFilter: ["https://example.com/"], recencyFilter: "week", numResults: 3 });
 			const several = await searchWithKeenable("several", { domainFilter: ["example.com", "example.org", "-private.docs.example.com"], numResults: 3 });
 			console.log(JSON.stringify({ bodies, single: single.results.map(r => r.url), several: several.results.map(r => r.url) }));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		const [singleBody, severalBody] = output.bodies;
@@ -141,7 +182,8 @@ test("Keenable maps one domain to site, others to query clauses, and recency to 
 test("Keenable supports explicit selection but is excluded from auto and provider all", async () => {
 	const home = await createHome();
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				const target = String(url);
@@ -155,13 +197,15 @@ test("Keenable supports explicit selection but is excluded from auto and provide
 			const auto = await search("auto", { provider: "auto" });
 			const all = await search("all", { provider: "all" });
 			console.log(JSON.stringify({ explicitProvider: explicit.provider, autoProvider: auto.provider, allProviders: all.providerResponses.map(result => result.provider), calls }));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.equal(output.explicitProvider, "keenable");
 		assert.equal(output.autoProvider, "exa");
 		assert.deepEqual(output.allProviders, ["exa"]);
-		assert.equal(output.calls.filter(url => url.startsWith("https://api.keenable.ai/")).length, 1);
+		assert.equal(output.calls.filter((url) => url.startsWith("https://api.keenable.ai/")).length, 1);
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
@@ -173,7 +217,8 @@ test("Keenable keyless rate limits name the key and fall through quota routing",
 		searchRouting: { providers: ["keenable", "brave"], fallbackOn: ["quota"] },
 	});
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				const target = String(url);
@@ -192,13 +237,18 @@ test("Keenable keyless rate limits name the key and fall through quota routing",
 			const { search } = await import(${JSON.stringify(searchModuleUrl)});
 			const routed = await search("limited", { provider: "auto" });
 			console.log(JSON.stringify({ directError, provider: routed.provider, calls }));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.match(output.directError, /Keenable error 429: .*hourly limit reached/);
 		assert.match(output.directError, /set keenableApiKey or KEENABLE_API_KEY/);
 		assert.equal(output.provider, "brave");
-		assert.deepEqual(output.calls.map(url => new URL(url).hostname), ["api.keenable.ai", "api.keenable.ai", "api.search.brave.com"]);
+		assert.deepEqual(
+			output.calls.map((url) => new URL(url).hostname),
+			["api.keenable.ai", "api.keenable.ai", "api.search.brave.com"],
+		);
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
@@ -207,7 +257,8 @@ test("Keenable keyless rate limits name the key and fall through quota routing",
 test("Keenable strips the key on cross-origin redirects", async () => {
 	const home = await createHome({ keenableApiKey: "keenable-test-key" });
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url, init) => {
 				calls.push({ target: String(url), key: new Headers(init.headers).get("X-API-Key"), redirect: init.redirect });
@@ -218,7 +269,9 @@ test("Keenable strips the key on cross-origin redirects", async () => {
 			const { searchWithKeenable } = await import(${JSON.stringify(keenableModuleUrl)});
 			await searchWithKeenable("redirect");
 			console.log(JSON.stringify(calls));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		assert.deepEqual(JSON.parse(child.stdout.trim()), [
 			{ target: "https://api.keenable.ai/v1/search", key: "keenable-test-key", redirect: "manual" },
@@ -233,7 +286,8 @@ test("Keenable strips the key on cross-origin redirects", async () => {
 test("Keenable rejects malformed envelopes, redacts API errors, and appears in the Curator", async () => {
 	const home = await createHome({ keenableApiKey: "keenable-secret" });
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const responses = [
 				new Response("invalid keenable-secret", { status: 401 }),
 				new Response(JSON.stringify({ error: "nope" }), { status: 200 }),
@@ -246,7 +300,9 @@ test("Keenable rejects malformed envelopes, redacts API errors, and appears in t
 				try { await searchWithKeenable("broken"); } catch (error) { errors.push(String(error)); }
 			}
 			console.log(JSON.stringify(errors));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const [auth, envelope, json] = JSON.parse(child.stdout.trim());
 		assert.match(auth, /Keenable error 401: invalid \[redacted\]/);

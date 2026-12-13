@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, beforeEach, test } from "node:test";
+import { afterAll, beforeEach, test } from "vitest";
 
 // Codemode scripts receive a tool's structuredContent (issue #516). These tests
 // drive the registered Pi tools with only global fetch mocked.
@@ -12,24 +12,30 @@ const root = await mkdtemp(join(tmpdir(), "pi-codemode-structured-"));
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.BRAVE_API_KEY = "codemode-structured-key";
 delete process.env.BRAVE_BASE_URL;
-await writeFile(join(root, "web-search.json"), JSON.stringify({
-	workflow: "none",
-	maxInlineContentChars: 1_000,
-	fetchRouting: { providers: ["http"] },
-}));
+await writeFile(
+	join(root, "web-search.json"),
+	JSON.stringify({
+		workflow: "none",
+		maxInlineContentChars: 1_000,
+		fetchRouting: { providers: ["http"] },
+	}),
+);
 
 const { default: initializeExtension } = await import("../src/index.ts");
 const { clearResults } = await import("../src/storage.ts");
 const tools = [];
 initializeExtension({
-	registerTool(tool) { tools.push(tool); },
+	registerTool(tool) {
+		tools.push(tool);
+	},
 	registerCommand() {},
 	registerShortcut() {},
+	// @ts-expect-error -- untyped upstream test double
 	on() {},
 	appendEntry() {},
 });
-const searchTool = tools.find(tool => tool.name === "web_search");
-const fetchTool = tools.find(tool => tool.name === "fetch_content");
+const searchTool = tools.find((tool) => tool.name === "web_search");
+const fetchTool = tools.find((tool) => tool.name === "fetch_content");
 assert.ok(searchTool.outputSchema);
 assert.ok(fetchTool.outputSchema);
 
@@ -40,21 +46,31 @@ const longBody = "Long page line.\n".repeat(200);
 
 beforeEach(() => {
 	clearResults();
-	globalThis.fetch = async input => {
+	globalThis.fetch = async (input) => {
 		const url = String(input instanceof Request ? input.url : input);
 		if (url.startsWith("https://api.search.brave.com/")) {
 			const query = new URL(url).searchParams.get("q") ?? "";
 			if (query.includes("fail")) return new Response("forced provider failure", { status: 401 });
-			return Response.json({ web: { results: [{ title: "Example " + query, url: "https://example.com/" + encodeURIComponent(query), description: "Snippet for " + query }] } });
+			return Response.json({
+				web: {
+					results: [
+						{
+							title: `Example ${query}`,
+							url: `https://example.com/${encodeURIComponent(query)}`,
+							description: `Snippet for ${query}`,
+						},
+					],
+				},
+			});
 		}
 		if (url === longUrl) return new Response(longBody, { headers: { "content-type": "text/plain" } });
 		if (url === shortUrl) return new Response("Short page body.", { headers: { "content-type": "text/plain" } });
 		if (url === badUrl) return new Response("Forbidden", { status: 403 });
-		throw new Error("Unexpected fetch: " + url);
+		throw new Error(`Unexpected fetch: ${url}`);
 	};
 });
 
-after(async () => {
+afterAll(async () => {
 	clearResults();
 	globalThis.fetch = originalFetch;
 	process.env = originalEnv;
@@ -62,17 +78,33 @@ after(async () => {
 });
 
 test("web_search returns per-query results as structuredContent", async () => {
-	const result = await searchTool.execute("search-ok", { queries: ["alpha", "beta"], provider: "brave", workflow: "none" });
+	const result = await searchTool.execute("search-ok", {
+		queries: ["alpha", "beta"],
+		provider: "brave",
+		workflow: "none",
+	});
 	assert.notEqual(result.isError, true);
 	const data = result.structuredContent;
 	assert.equal(data.responseId, result.details.searchId);
 	assert.equal(data.fetchId, null);
-	assert.deepEqual(data.queries.map(q => [q.query, q.error, q.provider]), [["alpha", null, "brave"], ["beta", null, "brave"]]);
-	assert.deepEqual(data.queries[0].results, [{ title: "Example alpha", url: "https://example.com/alpha", snippet: "Snippet for alpha" }]);
+	assert.deepEqual(
+		data.queries.map((q) => [q.query, q.error, q.provider]),
+		[
+			["alpha", null, "brave"],
+			["beta", null, "brave"],
+		],
+	);
+	assert.deepEqual(data.queries[0].results, [
+		{ title: "Example alpha", url: "https://example.com/alpha", snippet: "Snippet for alpha" },
+	]);
 });
 
 test("web_search keeps structuredContent with each query error when every query fails", async () => {
-	const result = await searchTool.execute("search-failed", { queries: ["fail one", "fail two"], provider: "brave", workflow: "none" });
+	const result = await searchTool.execute("search-failed", {
+		queries: ["fail one", "fail two"],
+		provider: "brave",
+		workflow: "none",
+	});
 	assert.equal(result.isError, true);
 	const data = result.structuredContent;
 	assert.equal(data.responseId, result.details.searchId);
@@ -88,7 +120,13 @@ test("fetch_content returns full content per URL past the inline cap", async () 
 	assert.notEqual(result.isError, true);
 	const data = result.structuredContent;
 	assert.equal(data.responseId, result.details.responseId);
-	assert.deepEqual(data.urls.map(u => [u.url, u.error]), [[longUrl, null], [shortUrl, null]]);
+	assert.deepEqual(
+		data.urls.map((u) => [u.url, u.error]),
+		[
+			[longUrl, null],
+			[shortUrl, null],
+		],
+	);
 	assert.ok(longBody.length > 1_000);
 	assert.equal(data.urls[0].content.trim(), longBody.trim());
 	assert.equal(data.urls[1].content.trim(), "Short page body.");

@@ -1,19 +1,27 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const serpdiveModuleUrl = new URL("../src/serpdive.ts", import.meta.url).href;
 
-function runChild(script, env) {
+async function runChild(script, env) {
 	const childEnv = { ...process.env };
-	for (const key of ["PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "SERPDIVE_MODEL"]) {
+	for (const key of [
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"SERPDIVE_MODEL",
+	]) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -49,10 +57,13 @@ function probe(extra = "") {
 
 test("le modèle par défaut est krill, et aucune synthèse n'est demandée", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const result = await searchWithSerpdive("vector databases", { numResults: 3 });
 		console.log(JSON.stringify({ url: capturedUrl, body: capturedBody, auth: capturedHeaders.Authorization, answer: result.answer }));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-test-key" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -69,10 +80,13 @@ test("le modèle par défaut est krill, et aucune synthèse n'est demandée", as
 
 test("un modèle explicite demande la synthèse à l'API", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		await searchWithSerpdive("vector databases", {});
 		console.log(JSON.stringify({ body: capturedBody }));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "moby" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "moby" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -82,10 +96,13 @@ test("un modèle explicite demande la synthèse à l'API", async () => {
 
 test("un modèle inconnu retombe sur krill, jamais sur un modèle payant", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		await searchWithSerpdive("vector databases", {});
 		console.log(JSON.stringify({ body: capturedBody }));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "MAKO-turbo" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k", SERPDIVE_MODEL: "MAKO-turbo" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(JSON.parse(child.stdout.trim()).body.model, "krill");
@@ -93,10 +110,13 @@ test("un modèle inconnu retombe sur krill, jamais sur un modèle payant", async
 
 test("max_results est plafonné à 10 — l'API n'accepte pas plus", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		await searchWithSerpdive("vector databases", { numResults: 20 });
 		console.log(JSON.stringify({ body: capturedBody }));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(JSON.parse(child.stdout.trim()).body.max_results, 10);
@@ -104,10 +124,13 @@ test("max_results est plafonné à 10 — l'API n'accepte pas plus", async () =>
 
 test("la récence est un indice de requête, pas un paramètre temporel", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		await searchWithSerpdive("ai news", { recencyFilter: "week" });
 		console.log(JSON.stringify({ body: capturedBody }));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const body = JSON.parse(child.stdout.trim()).body;
@@ -119,7 +142,8 @@ test("la récence est un indice de requête, pas un paramètre temporel", async 
 
 test("le filtrage par domaine est appliqué côté client, sur ce qui revient", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const result = await searchWithSerpdive("sdk docs", {
 			domainFilter: ["github.com", "-gist.github.com"],
 			numResults: 5,
@@ -130,7 +154,9 @@ test("le filtrage par domaine est appliqué côté client, sur ce qui revient", 
 			urls: result.results.map((r) => r.url),
 			inline: (result.inlineContent ?? []).map((c) => c.url),
 		}));
-	`), { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" });
+	`),
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "k" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -144,7 +170,8 @@ test("le filtrage par domaine est appliqué côté client, sur ce qui revient", 
 
 test("une erreur HTTP remonte le statut sans jamais laisser fuir la clé", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpdive-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(
 			JSON.stringify({ error: "invalid_api_key", message: "This API key is invalid or was revoked. key=serpdive-secret-key" }),
 			{ status: 401 },
@@ -156,7 +183,9 @@ test("une erreur HTTP remonte le statut sans jamais laisser fuir la clé", async
 		} catch (err) {
 			console.log(JSON.stringify({ threw: true, message: err.message }));
 		}
-	`, { HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-secret-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, SERPDIVE_API_KEY: "serpdive-secret-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -177,11 +206,12 @@ test("la clé passe par le chemin de credentials partagé, résolue à la requê
 	const marker = join(home, "serpdive-resolver-ran");
 	await writeFile(
 		join(agentDir, "web-search.json"),
-		JSON.stringify({ serpdiveApiKey: `!touch ${marker} && printf serpdive-command-key` }) + "\n",
+		`${JSON.stringify({ serpdiveApiKey: `!touch ${marker} && printf serpdive-command-key` })}\n`,
 		"utf8",
 	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { existsSync } from "node:fs";
 		const { isSerpdiveAvailable, searchWithSerpdive } = await import(${JSON.stringify(serpdiveModuleUrl)});
 		const availableBefore = isSerpdiveAvailable();
@@ -193,12 +223,14 @@ test("la clé passe par le chemin de credentials partagé, résolue à la requê
 		};
 		await searchWithSerpdive("q", { numResults: 1 });
 		console.log(JSON.stringify({ availableBefore, ranBefore, ranAfter: existsSync(${JSON.stringify(marker)}), auth }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.availableBefore, true);   // disponible sans exécuter la commande
-	assert.equal(output.ranBefore, false);        // rien n'a tourné au chargement
-	assert.equal(output.ranAfter, true);          // résolue au moment de la requête
+	assert.equal(output.availableBefore, true); // disponible sans exécuter la commande
+	assert.equal(output.ranBefore, false); // rien n'a tourné au chargement
+	assert.equal(output.ranAfter, true); // résolue au moment de la requête
 	assert.equal(output.auth, "Bearer serpdive-command-key");
 });

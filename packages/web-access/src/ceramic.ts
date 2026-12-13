@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
 
 const CERAMIC_SEARCH_URL = "https://api.ceramic.ai/search";
@@ -59,9 +59,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Ceramic API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "ceramicApiKey": "your-key" }\n` +
-			"  2. Set CERAMIC_API_KEY environment variable\n" +
-			"Get a key at https://platform.ceramic.ai/keys",
+				`  1. Create ${CONFIG_PATH} with { "ceramicApiKey": "your-key" }\n` +
+				"  2. Set CERAMIC_API_KEY environment variable\n" +
+				"Get a key at https://platform.ceramic.ai/keys",
 		);
 	}
 	return apiKey;
@@ -95,7 +95,7 @@ function passesDomainFilters(url: URL, filters: DomainFilters): boolean {
 // excluded domains are only filtered out of the returned results.
 function buildQuery(query: string, filters: DomainFilters): string {
 	if (filters.include.length === 0) return query;
-	const sites = filters.include.map(domain => `site:${domain}`);
+	const sites = filters.include.map((domain) => `site:${domain}`);
 	return `${query} ${sites.length === 1 ? sites[0] : `(${sites.join(" OR ")})`}`;
 }
 
@@ -131,7 +131,11 @@ function describeError(body: string): string {
 }
 
 export function isCeramicAvailable(): boolean {
-	return hasCredentialSource({ provider: "Ceramic", configuredValue: loadConfig().ceramicApiKey, environmentValue: process.env.CERAMIC_API_KEY });
+	return hasCredentialSource({
+		provider: "Ceramic",
+		configuredValue: loadConfig().ceramicApiKey,
+		environmentValue: process.env.CERAMIC_API_KEY,
+	});
 }
 
 // Ceramic has no date filter and returns no dates, so `recencyFilter` is not applied.
@@ -151,16 +155,20 @@ export async function searchWithCeramic(query: string, options: SearchOptions = 
 	let response: Response;
 	let entries: CeramicResult[];
 	try {
-		response = await fetchWithCredentialRedirects(CERAMIC_SEARCH_URL, {
-			method: "POST",
-			headers: {
-				Accept: "application/json",
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${apiKey}`,
+		response = await fetchWithCredentialRedirects(
+			CERAMIC_SEARCH_URL,
+			{
+				method: "POST",
+				headers: {
+					Accept: "application/json",
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${apiKey}`,
+				},
+				body: JSON.stringify(body),
+				signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 			},
-			body: JSON.stringify(body),
-			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
-		}, ["Authorization"]);
+			["Authorization"],
+		);
 		if (!response.ok) {
 			const errorText = redactCredential(describeError(await response.text()), apiKey).slice(0, 300);
 			throw new Error(`Ceramic error ${response.status}: ${errorText}`);
@@ -183,12 +191,12 @@ export async function searchWithCeramic(query: string, options: SearchOptions = 
 		const outgoing = providerTimeout
 			? new Error(`Ceramic request timed out after ${Math.round(SEARCH_TIMEOUT_MS / 1000)}s`)
 			: (() => {
-				const redactedMessage = redactCredential(message, apiKey);
-				if (redactedMessage === message && err instanceof Error) return err;
-				const redactedError = new Error(redactedMessage);
-				if (err instanceof Error) redactedError.name = err.name;
-				return redactedError;
-			})();
+					const redactedMessage = redactCredential(message, apiKey);
+					if (redactedMessage === message && err instanceof Error) return err;
+					const redactedError = new Error(redactedMessage);
+					if (err instanceof Error) redactedError.name = err.name;
+					return redactedError;
+				})();
 		activityMonitor.logError(activityId, redactCredential(errorMessage(outgoing), apiKey));
 		throw outgoing;
 	}

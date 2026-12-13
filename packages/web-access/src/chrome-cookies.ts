@@ -1,9 +1,9 @@
 import { execFile } from "node:child_process";
-import { pbkdf2Sync, createDecipheriv } from "node:crypto";
+import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { tmpdir, homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
-import { isBrowserCookieAccessAllowed, type BrowserCookiePreset } from "./gemini-web-config.ts";
+import { type BrowserCookiePreset, isBrowserCookieAccessAllowed } from "./gemini-web-config.ts";
 
 export type CookieMap = Record<string, string>;
 
@@ -55,28 +55,77 @@ interface BrowserCookieEntry {
 	path: string;
 }
 
-const GOOGLE_ORIGINS = [
-	"https://gemini.google.com",
-	"https://accounts.google.com",
-	"https://www.google.com",
-];
+const GOOGLE_ORIGINS = ["https://gemini.google.com", "https://accounts.google.com", "https://www.google.com"];
 
 const ALL_COOKIE_NAMES = new Set([
-	"__Secure-1PSID", "__Secure-1PSIDTS", "__Secure-1PSIDCC", "__Secure-1PAPISID", "NID", "AEC", "SOCS",
-	"__Secure-BUCKET", "__Secure-ENID", "SID", "HSID", "SSID", "APISID", "SAPISID", "__Secure-3PSID",
-	"__Secure-3PSIDTS", "__Secure-3PAPISID", "SIDCC",
+	"__Secure-1PSID",
+	"__Secure-1PSIDTS",
+	"__Secure-1PSIDCC",
+	"__Secure-1PAPISID",
+	"NID",
+	"AEC",
+	"SOCS",
+	"__Secure-BUCKET",
+	"__Secure-ENID",
+	"SID",
+	"HSID",
+	"SSID",
+	"APISID",
+	"SAPISID",
+	"__Secure-3PSID",
+	"__Secure-3PSIDTS",
+	"__Secure-3PAPISID",
+	"SIDCC",
 ]);
 
 const MACOS_BROWSER_CONFIGS: BrowserConfig[] = [
-	{ id: "helium", name: "Helium", baseDir: "Library/Application Support/net.imput.helium", keychainService: "Helium Storage Key", keychainAccount: "Helium" },
-	{ id: "chrome", name: "Chrome", baseDir: "Library/Application Support/Google/Chrome", keychainService: "Chrome Safe Storage", keychainAccount: "Chrome" },
-	{ id: "brave", name: "Brave", baseDir: "Library/Application Support/BraveSoftware/Brave-Browser", keychainService: "Brave Safe Storage", keychainAccount: "Brave" },
-	{ id: "arc", name: "Arc", baseDir: "Library/Application Support/Arc/User Data", keychainService: "Arc Safe Storage", keychainAccount: "Arc" },
+	{
+		id: "helium",
+		name: "Helium",
+		baseDir: "Library/Application Support/net.imput.helium",
+		keychainService: "Helium Storage Key",
+		keychainAccount: "Helium",
+	},
+	{
+		id: "chrome",
+		name: "Chrome",
+		baseDir: "Library/Application Support/Google/Chrome",
+		keychainService: "Chrome Safe Storage",
+		keychainAccount: "Chrome",
+	},
+	{
+		id: "brave",
+		name: "Brave",
+		baseDir: "Library/Application Support/BraveSoftware/Brave-Browser",
+		keychainService: "Brave Safe Storage",
+		keychainAccount: "Brave",
+	},
+	{
+		id: "arc",
+		name: "Arc",
+		baseDir: "Library/Application Support/Arc/User Data",
+		keychainService: "Arc Safe Storage",
+		keychainAccount: "Arc",
+	},
 ];
 
 const LINUX_BROWSER_CONFIGS: BrowserConfig[] = [
-	{ id: "chromium", name: "Chromium", baseDir: ".config/chromium", secretToolApp: "chromium", kwalletFolder: "Chromium Keys", kwalletEntry: "Chromium Safe Storage" },
-	{ id: "chrome", name: "Chrome", baseDir: ".config/google-chrome", secretToolApp: "chrome", kwalletFolder: "Chrome Keys", kwalletEntry: "Chrome Safe Storage" },
+	{
+		id: "chromium",
+		name: "Chromium",
+		baseDir: ".config/chromium",
+		secretToolApp: "chromium",
+		kwalletFolder: "Chromium Keys",
+		kwalletEntry: "Chromium Safe Storage",
+	},
+	{
+		id: "chrome",
+		name: "Chrome",
+		baseDir: ".config/google-chrome",
+		secretToolApp: "chrome",
+		kwalletFolder: "Chrome Keys",
+		kwalletEntry: "Chrome Safe Storage",
+	},
 ];
 
 const WINDOWS_BROWSER_CONFIGS: BrowserConfig[] = [
@@ -102,9 +151,11 @@ export function getLastGoogleCookieDiagnosticDetails(): BrowserCookieDiagnosticD
 	return lastCookieDiagnosticDetails;
 }
 
-export async function getGoogleCookies(
-	options?: { browser?: BrowserCookiePreset; profile?: string; requiredCookies?: string[] },
-): Promise<{ cookies: CookieMap; warnings: string[] } | null> {
+export async function getGoogleCookies(options?: {
+	browser?: BrowserCookiePreset;
+	profile?: string;
+	requiredCookies?: string[];
+}): Promise<{ cookies: CookieMap; warnings: string[] } | null> {
 	return getBrowserCookiesForHosts({
 		hosts: GOOGLE_ORIGINS.map((origin) => new URL(origin).hostname),
 		browser: options?.browser,
@@ -115,9 +166,15 @@ export async function getGoogleCookies(
 	});
 }
 
-export async function getBrowserCookiesForHosts(
-	options: { hosts: string[]; browser?: BrowserCookiePreset; profile?: string; requiredCookies?: string[]; cookieNames?: Iterable<string>; requiredLabel?: string; requestUrl?: URL },
-): Promise<{ cookies: CookieMap; warnings: string[]; cookieHeader?: string } | null> {
+export async function getBrowserCookiesForHosts(options: {
+	hosts: string[];
+	browser?: BrowserCookiePreset;
+	profile?: string;
+	requiredCookies?: string[];
+	cookieNames?: Iterable<string>;
+	requiredLabel?: string;
+	requestUrl?: URL;
+}): Promise<{ cookies: CookieMap; warnings: string[]; cookieHeader?: string } | null> {
 	lastCookieDiagnostic = null;
 	lastCookieDiagnosticDetails = null;
 	if (!isBrowserCookieAccessAllowed()) {
@@ -126,7 +183,14 @@ export async function getBrowserCookiesForHosts(
 	}
 
 	const currentPlatform = process.platform;
-	const platformConfigs = currentPlatform === "darwin" ? MACOS_BROWSER_CONFIGS : currentPlatform === "linux" ? LINUX_BROWSER_CONFIGS : currentPlatform === "win32" ? WINDOWS_BROWSER_CONFIGS : [];
+	const platformConfigs =
+		currentPlatform === "darwin"
+			? MACOS_BROWSER_CONFIGS
+			: currentPlatform === "linux"
+				? LINUX_BROWSER_CONFIGS
+				: currentPlatform === "win32"
+					? WINDOWS_BROWSER_CONFIGS
+					: [];
 	const configs = options.browser ? platformConfigs.filter((config) => config.id === options.browser) : platformConfigs;
 	if (options.browser && configs.length === 0) {
 		setCookieDiagnostic(`Browser preset '${options.browser}' is not supported on this platform.`);
@@ -192,7 +256,12 @@ export async function getBrowserCookiesForHosts(
 					const preflight = await hasCookieNames(tempDb, hosts, requiredCookies);
 					if (preflight.failure) {
 						sawBackendFailure = preflight.failure;
-						recordCookieAttempt(attempts, config, profile, preflight.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed");
+						recordCookieAttempt(
+							attempts,
+							config,
+							profile,
+							preflight.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed",
+						);
 						continue;
 					}
 					if (!preflight.present) {
@@ -205,26 +274,40 @@ export async function getBrowserCookiesForHosts(
 				const browserPasswords = currentPlatform === "win32" ? [] : await readBrowserPasswords(config, currentPlatform);
 				for (const password of browserPasswords) if (password.warning) warningSet.add(password.warning);
 				const windowsKey = currentPlatform === "win32" ? await readWindowsEncryptionKey(config, home) : null;
-				const browserKeys = browserPasswords.flatMap((password) => password.value
-					? [pbkdf2Sync(password.value, "saltysalt", currentPlatform === "darwin" ? 1003 : 1, 16, "sha1")]
-					: []);
+				const browserKeys = browserPasswords.flatMap((password) =>
+					password.value
+						? [pbkdf2Sync(password.value, "saltysalt", currentPlatform === "darwin" ? 1003 : 1, 16, "sha1")]
+						: [],
+				);
 				if (currentPlatform === "win32" ? !windowsKey : browserKeys.length === 0) {
-					warningSet.add(currentPlatform === "win32"
-						? `Could not read ${config.name} Windows cookie encryption key`
-						: `Could not read ${config.name} cookie encryption password`);
+					warningSet.add(
+						currentPlatform === "win32"
+							? `Could not read ${config.name} Windows cookie encryption key`
+							: `Could not read ${config.name} cookie encryption password`,
+					);
 					recordCookieAttempt(attempts, config, profile, "password-read-failed");
 					continue;
 				}
 				const metaVersion = await readMetaVersion(tempDb);
 				if (metaVersion.failure) {
 					sawBackendFailure = metaVersion.failure;
-					recordCookieAttempt(attempts, config, profile, metaVersion.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed");
+					recordCookieAttempt(
+						attempts,
+						config,
+						profile,
+						metaVersion.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed",
+					);
 				}
 				if (metaVersion.value === null) continue;
 				const rowsResult = await queryCookieRows(tempDb, hosts, cookieNames ?? null, Boolean(options.requestUrl));
 				if (rowsResult.status === "failure") {
 					sawBackendFailure = rowsResult.failure;
-					recordCookieAttempt(attempts, config, profile, rowsResult.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed");
+					recordCookieAttempt(
+						attempts,
+						config,
+						profile,
+						rowsResult.failure === "unavailable" ? "sqlite-unavailable" : "sqlite-query-failed",
+					);
 					continue;
 				}
 
@@ -238,7 +321,8 @@ export async function getBrowserCookiesForHosts(
 					let value = typeof row.value === "string" && row.value.length > 0 ? row.value : null;
 					if (!value && typeof row.encrypted_value_hex === "string" && /^[0-9a-f]*$/i.test(row.encrypted_value_hex)) {
 						const encrypted = Buffer.from(row.encrypted_value_hex, "hex");
-						if (currentPlatform === "win32" && encrypted.subarray(0, 3).toString("utf8") === "v20") sawWindowsAppBoundCookie = true;
+						if (currentPlatform === "win32" && encrypted.subarray(0, 3).toString("utf8") === "v20")
+							sawWindowsAppBoundCookie = true;
 						if (currentPlatform === "win32") {
 							value = decryptWindowsCookieValue(encrypted, windowsKey!, metaVersion.value >= 24);
 						} else {
@@ -247,7 +331,13 @@ export async function getBrowserCookiesForHosts(
 								if (value) break;
 							}
 						}
-						if (!value && currentPlatform === "linux" && !kwalletAttempted && browserPasswords.some((password) => password.source === "secret-service") && requiredCookies?.includes(name)) {
+						if (
+							!value &&
+							currentPlatform === "linux" &&
+							!kwalletAttempted &&
+							browserPasswords.some((password) => password.source === "secret-service") &&
+							requiredCookies?.includes(name)
+						) {
 							kwalletAttempted = true;
 							const fallback = await readKWalletPassword(config);
 							if (fallback.warning) warningSet.add(fallback.warning);
@@ -257,7 +347,10 @@ export async function getBrowserCookiesForHosts(
 								value = decryptCookieValue(encrypted, key, metaVersion.value >= 24);
 								if (value) {
 									browserPasswords.push(fallback);
-									browserPasswordCache.set(passwordCacheKey(config, currentPlatform), Promise.resolve([...browserPasswords]));
+									browserPasswordCache.set(
+										passwordCacheKey(config, currentPlatform),
+										Promise.resolve([...browserPasswords]),
+									);
 								}
 							}
 						}
@@ -281,7 +374,12 @@ export async function getBrowserCookiesForHosts(
 					continue;
 				}
 				if (entries.length === 0) {
-					recordCookieAttempt(attempts, config, profile, requiredDecryptFailures.size > 0 ? "decryption-failed" : "no-host-cookies");
+					recordCookieAttempt(
+						attempts,
+						config,
+						profile,
+						requiredDecryptFailures.size > 0 ? "decryption-failed" : "no-host-cookies",
+					);
 					if (requiredDecryptFailures.size > 0) sawDecryptionFailure = true;
 					continue;
 				}
@@ -303,11 +401,17 @@ export async function getBrowserCookiesForHosts(
 	} else if (sawUnsafeProfilePath) {
 		setCookieDiagnostic("Configured Chromium profile must resolve inside the browser profile root.", attempts);
 	} else if (!sawCookieDatabase) {
-		setCookieDiagnostic(requestedProfile
-			? `Chromium profile '${requestedProfile}' does not contain a cookie database.`
-			: "No detected Chromium profile contains a cookie database.", attempts);
+		setCookieDiagnostic(
+			requestedProfile
+				? `Chromium profile '${requestedProfile}' does not contain a cookie database.`
+				: "No detected Chromium profile contains a cookie database.",
+			attempts,
+		);
 	} else if (requiredCookies?.length && !sawRequiredCookies) {
-		setCookieDiagnostic(`No detected Chromium profile contains the required ${options.requiredLabel ?? "browser"} cookies.`, attempts);
+		setCookieDiagnostic(
+			`No detected Chromium profile contains the required ${options.requiredLabel ?? "browser"} cookies.`,
+			attempts,
+		);
 	} else if (sawWindowsAppBoundCookie) {
 		setCookieDiagnostic("Windows Chromium v20 app-bound cookies are not supported.", attempts);
 	} else if (warningSet.size > 0) {
@@ -315,9 +419,12 @@ export async function getBrowserCookiesForHosts(
 	} else if (sawDecryptionFailure) {
 		setCookieDiagnostic(`Required ${options.requiredLabel ?? "browser"} cookies could not be decrypted.`, attempts);
 	} else if (!sawAnyHostCookie) {
-		setCookieDiagnostic(options.requestUrl
-			? "No detected Chromium profile contains cookies for the requested URL."
-			: "No detected Chromium profile contains cookies for the requested host.", attempts);
+		setCookieDiagnostic(
+			options.requestUrl
+				? "No detected Chromium profile contains cookies for the requested URL."
+				: "No detected Chromium profile contains cookies for the requested host.",
+			attempts,
+		);
 	} else {
 		setCookieDiagnostic("Required Gemini cookies were not available or could not be decrypted.", attempts);
 	}
@@ -329,7 +436,12 @@ function setCookieDiagnostic(message: string, attempts: BrowserCookieAttemptDiag
 	lastCookieDiagnosticDetails = { message, attempts };
 }
 
-function recordCookieAttempt(attempts: BrowserCookieAttemptDiagnostic[], config: BrowserConfig, profile: string, status: BrowserCookieAttemptStatus): void {
+function recordCookieAttempt(
+	attempts: BrowserCookieAttemptDiagnostic[],
+	config: BrowserConfig,
+	profile: string,
+	status: BrowserCookieAttemptStatus,
+): void {
 	attempts.push({ browser: config.name, profile, status });
 }
 
@@ -337,7 +449,13 @@ function normalizeProfileName(value: string | undefined): string | undefined {
 	if (typeof value !== "string") return undefined;
 	const normalized = value.trim();
 	if (!normalized) return undefined;
-	if (isAbsolute(normalized) || normalized === "." || normalized === ".." || normalized.includes("/") || normalized.includes("\\")) {
+	if (
+		isAbsolute(normalized) ||
+		normalized === "." ||
+		normalized === ".." ||
+		normalized.includes("/") ||
+		normalized.includes("\\")
+	) {
 		return undefined;
 	}
 	return normalized;
@@ -372,12 +490,27 @@ function browserBasePath(home: string, config: BrowserConfig): string {
 
 function normalizeCookieNames(names: string[] | undefined): string[] | undefined {
 	if (!names?.length) return undefined;
-	const normalized = names.filter((name): name is string => typeof name === "string").map((name) => name.trim()).filter(Boolean);
+	const normalized = names
+		.filter((name): name is string => typeof name === "string")
+		.map((name) => name.trim())
+		.filter(Boolean);
 	return normalized.length > 0 ? [...new Set(normalized)] : undefined;
 }
 
 function normalizeHosts(hosts: string[]): string[] {
-	return [...new Set(hosts.map(host => host.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "")).filter(Boolean))];
+	return [
+		...new Set(
+			hosts
+				.map((host) =>
+					host
+						.trim()
+						.toLowerCase()
+						.replace(/^\[|\]$/g, "")
+						.replace(/\.$/, ""),
+				)
+				.filter(Boolean),
+		),
+	];
 }
 
 function listBrowserProfiles(home: string, config: BrowserConfig): string[] {
@@ -388,8 +521,7 @@ function listBrowserProfiles(home: string, config: BrowserConfig): string[] {
 		for (const entry of readdirSync(basePath, { withFileTypes: true })) {
 			if (entry.isDirectory() && cookieDatabasePath(join(basePath, entry.name), config)) profiles.add(entry.name);
 		}
-	} catch {
-	}
+	} catch {}
 	if (profiles.size === 0) return ["Default"];
 	return [...profiles].sort(compareProfileNames);
 }
@@ -436,7 +568,9 @@ function decryptWindowsCookieValue(encrypted: Uint8Array, key: Buffer, stripHash
 		const decipher = createDecipheriv("aes-256-gcm", key, nonce);
 		decipher.setAuthTag(buf.subarray(-16));
 		const plaintext = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-		return new TextDecoder("utf-8", { fatal: true }).decode(stripHash && plaintext.length >= 32 ? plaintext.subarray(32) : plaintext);
+		return new TextDecoder("utf-8", { fatal: true }).decode(
+			stripHash && plaintext.length >= 32 ? plaintext.subarray(32) : plaintext,
+		);
 	} catch {
 		return null;
 	}
@@ -452,31 +586,43 @@ function passwordCacheKey(config: BrowserConfig, currentPlatform: typeof process
 	return `${currentPlatform}:${config.name}`;
 }
 
-function readBrowserPasswords(config: BrowserConfig, currentPlatform: typeof process.platform): Promise<BrowserPassword[]> {
+function readBrowserPasswords(
+	config: BrowserConfig,
+	currentPlatform: typeof process.platform,
+): Promise<BrowserPassword[]> {
 	const cacheKey = passwordCacheKey(config, currentPlatform);
 	const cached = browserPasswordCache.get(cacheKey);
 	if (cached) return cached;
-	const passwordResult = currentPlatform === "darwin"
-		? config.keychainAccount && config.keychainService
-			? readKeychainPassword(config.keychainAccount, config.keychainService).then(value => ({ value, cacheable: Boolean(value) }))
-			: Promise.resolve({ value: null, cacheable: false })
-		: currentPlatform === "linux"
-			? readLinuxPassword(config)
-			: Promise.resolve({ value: null, cacheable: false });
-	const passwordPromise = passwordResult.then(({ cacheable, ...password }) => {
-		if (!cacheable) browserPasswordCache.delete(cacheKey);
-		return [password];
-	}, (error) => {
-		browserPasswordCache.delete(cacheKey);
-		throw error;
-	});
+	const passwordResult =
+		currentPlatform === "darwin"
+			? config.keychainAccount && config.keychainService
+				? readKeychainPassword(config.keychainAccount, config.keychainService).then((value) => ({
+						value,
+						cacheable: Boolean(value),
+					}))
+				: Promise.resolve({ value: null, cacheable: false })
+			: currentPlatform === "linux"
+				? readLinuxPassword(config)
+				: Promise.resolve({ value: null, cacheable: false });
+	const passwordPromise = passwordResult.then(
+		({ cacheable, ...password }) => {
+			if (!cacheable) browserPasswordCache.delete(cacheKey);
+			return [password];
+		},
+		(error) => {
+			browserPasswordCache.delete(cacheKey);
+			throw error;
+		},
+	);
 	browserPasswordCache.set(cacheKey, passwordPromise);
 	return passwordPromise;
 }
 
 async function readWindowsEncryptionKey(config: BrowserConfig, home: string): Promise<Buffer | null> {
 	try {
-		const localState = JSON.parse(readFileSync(join(browserBasePath(home, config), "Local State"), "utf8")) as { os_crypt?: { encrypted_key?: unknown } };
+		const localState = JSON.parse(readFileSync(join(browserBasePath(home, config), "Local State"), "utf8")) as {
+			os_crypt?: { encrypted_key?: unknown };
+		};
 		const encodedKey = localState.os_crypt?.encrypted_key;
 		if (typeof encodedKey !== "string") return null;
 		const protectedKey = Buffer.from(encodedKey, "base64");
@@ -490,31 +636,54 @@ async function readWindowsEncryptionKey(config: BrowserConfig, home: string): Pr
 
 function unprotectWindowsData(protectedData: Buffer): Promise<Buffer | null> {
 	return new Promise((resolve) => {
-		const script = "Add-Type -AssemblyName System.Security;$data=[Convert]::FromBase64String($env:PIWA_PROTECTED);$clear=[System.Security.Cryptography.ProtectedData]::Unprotect($data,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Write([Convert]::ToBase64String($clear))";
+		const script =
+			"Add-Type -AssemblyName System.Security;$data=[Convert]::FromBase64String($env:PIWA_PROTECTED);$clear=[System.Security.Cryptography.ProtectedData]::Unprotect($data,$null,[System.Security.Cryptography.DataProtectionScope]::CurrentUser);[Console]::Write([Convert]::ToBase64String($clear))";
 		const encoded = Buffer.from(script, "utf16le").toString("base64");
-		execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], { timeout: 5000, maxBuffer: 1024 * 1024, env: { ...process.env, PIWA_PROTECTED: protectedData.toString("base64") } }, (err, stdout) => {
-			if (err) { resolve(null); return; }
-			try {
-				resolve(Buffer.from(stdout.trim(), "base64"));
-			} catch {
-				resolve(null);
-			}
-		});
+		execFile(
+			"powershell.exe",
+			["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+			{
+				timeout: 5000,
+				maxBuffer: 1024 * 1024,
+				env: { ...process.env, PIWA_PROTECTED: protectedData.toString("base64") },
+			},
+			(err, stdout) => {
+				if (err) {
+					resolve(null);
+					return;
+				}
+				try {
+					resolve(Buffer.from(stdout.trim(), "base64"));
+				} catch {
+					resolve(null);
+				}
+			},
+		);
 	});
 }
 
 function readKeychainPassword(account: string, service: string): Promise<string | null> {
 	return new Promise((resolve) => {
-		execFile("security", ["find-generic-password", "-w", "-a", account, "-s", service], { timeout: 5000 }, (err, stdout) => {
-			if (err) { resolve(null); return; }
-			resolve(stdout.trim() || null);
-		});
+		execFile(
+			"security",
+			["find-generic-password", "-w", "-a", account, "-s", service],
+			{ timeout: 5000 },
+			(err, stdout) => {
+				if (err) {
+					resolve(null);
+					return;
+				}
+				resolve(stdout.trim() || null);
+			},
+		);
 	});
 }
 
 function readLinuxCommandPassword(command: string, args: string[]): Promise<{ value: string | null; failed: boolean }> {
 	return new Promise((resolve) => {
-		execFile(command, args, { timeout: 5000 }, (err, stdout) => resolve({ value: err ? null : stdout.trim() || null, failed: Boolean(err) }));
+		execFile(command, args, { timeout: 5000 }, (err, stdout) =>
+			resolve({ value: err ? null : stdout.trim() || null, failed: Boolean(err) }),
+		);
 	});
 }
 
@@ -525,7 +694,13 @@ function isKdeSession(): boolean {
 
 async function readKWalletPassword(config: BrowserConfig): Promise<BrowserPassword> {
 	if (!isKdeSession() || !config.kwalletFolder || !config.kwalletEntry) return { value: null };
-	const result = await readLinuxCommandPassword("kwallet-query", ["-f", config.kwalletFolder, "-r", config.kwalletEntry, "kdewallet"]);
+	const result = await readLinuxCommandPassword("kwallet-query", [
+		"-f",
+		config.kwalletFolder,
+		"-r",
+		config.kwalletEntry,
+		"kdewallet",
+	]);
 	return {
 		value: result.value,
 		source: result.value ? "kwallet" : undefined,
@@ -548,7 +723,7 @@ async function importSqlite(): Promise<typeof import("node:sqlite") | null> {
 	sqliteImportAttempted = true;
 	const orig = process.emitWarning.bind(process);
 	process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
-		const msg = typeof warning === "string" ? warning : warning?.message ?? "";
+		const msg = typeof warning === "string" ? warning : (warning?.message ?? "");
 		if (msg.includes("SQLite is an experimental feature")) return;
 		return (orig as Function)(warning, ...args);
 	}) as typeof process.emitWarning;
@@ -562,9 +737,7 @@ async function importSqlite(): Promise<typeof import("node:sqlite") | null> {
 	return sqliteModule;
 }
 
-type QueryResult =
-	| { status: "success"; rows: SqliteRow[] }
-	| { status: "failure"; failure: SqliteFailure };
+type QueryResult = { status: "success"; rows: SqliteRow[] } | { status: "failure"; failure: SqliteFailure };
 
 async function runSqliteQuery(dbPath: string, sql: string): Promise<QueryResult> {
 	const sqlite = await importSqlite();
@@ -593,26 +766,46 @@ async function runSqliteQuery(dbPath: string, sql: string): Promise<QueryResult>
 
 function runSqliteCli(dbPath: string, sql: string): Promise<QueryResult> {
 	return new Promise((resolve) => {
-		execFile("sqlite3", ["-readonly", "-json", dbPath, sql], { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-			if (err) { resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" }); return; }
-			try {
-				const parsed = JSON.parse(stdout || "[]");
-				resolve(Array.isArray(parsed) ? { status: "success", rows: parsed as SqliteRow[] } : { status: "failure", failure: "query" });
-			} catch {
-				resolve({ status: "failure", failure: "query" });
-			}
-		});
+		execFile(
+			"sqlite3",
+			["-readonly", "-json", dbPath, sql],
+			{ timeout: 5000, maxBuffer: 1024 * 1024 },
+			(err, stdout) => {
+				if (err) {
+					resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" });
+					return;
+				}
+				try {
+					const parsed = JSON.parse(stdout || "[]");
+					resolve(
+						Array.isArray(parsed)
+							? { status: "success", rows: parsed as SqliteRow[] }
+							: { status: "failure", failure: "query" },
+					);
+				} catch {
+					resolve({ status: "failure", failure: "query" });
+				}
+			},
+		);
 	});
 }
 
 function runPythonSqlite(dbPath: string, sql: string): Promise<QueryResult> {
-	const script = "import json,sqlite3,sys\ntry:\n c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)\n c.row_factory=sqlite3.Row\n print(json.dumps([dict(r) for r in c.execute(sys.argv[2]).fetchall()]))\nexcept Exception:\n sys.exit(1)";
+	const script =
+		"import json,sqlite3,sys\ntry:\n c=sqlite3.connect('file:'+sys.argv[1]+'?mode=ro',uri=True)\n c.row_factory=sqlite3.Row\n print(json.dumps([dict(r) for r in c.execute(sys.argv[2]).fetchall()]))\nexcept Exception:\n sys.exit(1)";
 	return new Promise((resolve) => {
 		execFile("python3", ["-c", script, dbPath, sql], { timeout: 5000, maxBuffer: 1024 * 1024 }, (err, stdout) => {
-			if (err) { resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" }); return; }
+			if (err) {
+				resolve({ status: "failure", failure: err.code === "ENOENT" ? "unavailable" : "query" });
+				return;
+			}
 			try {
 				const parsed = JSON.parse(stdout || "[]");
-				resolve(Array.isArray(parsed) ? { status: "success", rows: parsed as SqliteRow[] } : { status: "failure", failure: "query" });
+				resolve(
+					Array.isArray(parsed)
+						? { status: "success", rows: parsed as SqliteRow[] }
+						: { status: "failure", failure: "query" },
+				);
 			} catch {
 				resolve({ status: "failure", failure: "query" });
 			}
@@ -623,9 +816,7 @@ function runPythonSqlite(dbPath: string, sql: string): Promise<QueryResult> {
 async function readMetaVersion(dbPath: string): Promise<{ value: number | null; failure?: SqliteFailure }> {
 	const result = await runSqliteQuery(dbPath, "SELECT value FROM meta WHERE key = 'version'");
 	if (result.status === "failure") {
-		return result.failure === "unavailable"
-			? { value: null, failure: result.failure }
-			: { value: 0 };
+		return result.failure === "unavailable" ? { value: null, failure: result.failure } : { value: 0 };
 	}
 	const value = result.rows[0]?.value;
 	if (typeof value === "number") return { value: Math.floor(value) };
@@ -633,27 +824,50 @@ async function readMetaVersion(dbPath: string): Promise<{ value: number | null; 
 	return { value: 0 };
 }
 
-async function hasCookieNames(dbPath: string, hosts: string[], names: string[]): Promise<{ present: boolean; failure?: SqliteFailure }> {
-	const result = await runSqliteQuery(dbPath, `SELECT DISTINCT name FROM cookies WHERE ${buildCookieWhere(hosts, names)}`);
+async function hasCookieNames(
+	dbPath: string,
+	hosts: string[],
+	names: string[],
+): Promise<{ present: boolean; failure?: SqliteFailure }> {
+	const result = await runSqliteQuery(
+		dbPath,
+		`SELECT DISTINCT name FROM cookies WHERE ${buildCookieWhere(hosts, names)}`,
+	);
 	if (result.status === "failure") return { present: false, failure: result.failure };
-	const present = new Set(result.rows.map((row) => typeof row.name === "string" ? row.name : ""));
+	const present = new Set(result.rows.map((row) => (typeof row.name === "string" ? row.name : "")));
 	return { present: names.every((name) => present.has(name)) };
 }
 
-async function queryCookieRows(dbPath: string, hosts: string[], names: Iterable<string> | null, filterExpired: boolean): Promise<QueryResult> {
+async function queryCookieRows(
+	dbPath: string,
+	hosts: string[],
+	names: Iterable<string> | null,
+	filterExpired: boolean,
+): Promise<QueryResult> {
 	const columns = await readCookieColumns(dbPath);
 	if (columns.status === "failure") return columns;
 	const pathExpr = columns.columns.has("path") ? "path" : "'/' AS path";
 	const expiresExpr = columns.columns.has("expires_utc") ? chromeExpiryMillisExpr() : "0";
-	const expiryFilter = filterExpired && columns.columns.has("expires_utc") ? ` AND (${expiresExpr} = 0 OR ${expiresExpr} > ${chromeExpiryNowMillis()})` : "";
+	const expiryFilter =
+		filterExpired && columns.columns.has("expires_utc")
+			? ` AND (${expiresExpr} = 0 OR ${expiresExpr} > ${chromeExpiryNowMillis()})`
+			: "";
 	const partitionFilter = filterExpired ? unpartitionedCookieFilter(columns.columns) : "";
-	return runSqliteQuery(dbPath, `SELECT name, value, host_key, ${pathExpr}, ${expiresExpr} AS expires_utc, hex(encrypted_value) AS encrypted_value_hex FROM cookies WHERE ${buildCookieWhere(hosts, names ?? undefined)}${expiryFilter}${partitionFilter} ORDER BY length(path) DESC, ${expiresExpr} ASC`);
+	return runSqliteQuery(
+		dbPath,
+		`SELECT name, value, host_key, ${pathExpr}, ${expiresExpr} AS expires_utc, hex(encrypted_value) AS encrypted_value_hex FROM cookies WHERE ${buildCookieWhere(hosts, names ?? undefined)}${expiryFilter}${partitionFilter} ORDER BY length(path) DESC, ${expiresExpr} ASC`,
+	);
 }
 
-async function readCookieColumns(dbPath: string): Promise<{ status: "success"; columns: Set<string> } | { status: "failure"; failure: SqliteFailure }> {
+async function readCookieColumns(
+	dbPath: string,
+): Promise<{ status: "success"; columns: Set<string> } | { status: "failure"; failure: SqliteFailure }> {
 	const result = await runSqliteQuery(dbPath, "PRAGMA table_info(cookies)");
 	if (result.status === "failure") return result;
-	return { status: "success", columns: new Set(result.rows.map(row => typeof row.name === "string" ? row.name : "")) };
+	return {
+		status: "success",
+		columns: new Set(result.rows.map((row) => (typeof row.name === "string" ? row.name : ""))),
+	};
 }
 
 function chromeExpiryMillisExpr(): string {
@@ -718,6 +932,5 @@ function copySidecar(srcDb: string, targetDb: string, suffix: string): void {
 	if (!existsSync(sidecar)) return;
 	try {
 		copyFileSync(sidecar, `${targetDb}${suffix}`);
-	} catch {
-	}
+	} catch {}
 }

@@ -24,13 +24,8 @@ export class CuratorRunState {
 
 	resolve(requestedWorkflow: unknown, configuredWorkflow: unknown, hasUI: boolean): WebSearchWorkflow {
 		const inherited = requestedWorkflow === undefined;
-		const workflow = resolveWebSearchWorkflow(
-			inherited ? configuredWorkflow : requestedWorkflow,
-			hasUI,
-		);
-		return inherited && this.autoApproveRemaining && workflow === "summary-review"
-			? "auto-summary"
-			: workflow;
+		const workflow = resolveWebSearchWorkflow(inherited ? configuredWorkflow : requestedWorkflow, hasUI);
+		return inherited && this.autoApproveRemaining && workflow === "summary-review" ? "auto-summary" : workflow;
 	}
 }
 

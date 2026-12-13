@@ -12,24 +12,24 @@ export function getWebSearchConfigDir(): string {
 	if (cachedWebSearchConfigDir) return cachedWebSearchConfigDir;
 
 	const explicitDir = process.env.PI_CODING_AGENT_DIR;
-	if (explicitDir) return cachedWebSearchConfigDir = explicitDir;
+	if (explicitDir) return (cachedWebSearchConfigDir = explicitDir);
 
 	const xdgConfigHome = process.env.XDG_CONFIG_HOME;
 	if (xdgConfigHome) {
 		const xdgDir = join(xdgConfigHome, "pi");
-		if (existsSync(join(xdgDir, "web-search.json"))) return cachedWebSearchConfigDir = xdgDir;
+		if (existsSync(join(xdgDir, "web-search.json"))) return (cachedWebSearchConfigDir = xdgDir);
 
 		const legacyDir = join(homedir(), ".pi");
-		if (existsSync(join(legacyDir, "web-search.json"))) return cachedWebSearchConfigDir = legacyDir;
-		return cachedWebSearchConfigDir = xdgDir;
+		if (existsSync(join(legacyDir, "web-search.json"))) return (cachedWebSearchConfigDir = legacyDir);
+		return (cachedWebSearchConfigDir = xdgDir);
 	}
 	const agentDir = join(homedir(), ".pi", "agent");
-	if (existsSync(join(agentDir, "web-search.json"))) return cachedWebSearchConfigDir = agentDir;
+	if (existsSync(join(agentDir, "web-search.json"))) return (cachedWebSearchConfigDir = agentDir);
 
 	const legacyDir = join(homedir(), ".pi");
-	if (existsSync(join(legacyDir, "web-search.json"))) return cachedWebSearchConfigDir = legacyDir;
+	if (existsSync(join(legacyDir, "web-search.json"))) return (cachedWebSearchConfigDir = legacyDir);
 
-	return cachedWebSearchConfigDir = agentDir;
+	return (cachedWebSearchConfigDir = agentDir);
 }
 
 export function getWebSearchConfigPath(): string {
@@ -45,10 +45,15 @@ interface ApiBaseUrlOptions {
 }
 
 export function isLoopbackHostname(hostnameValue: string): boolean {
-	const normalized = hostnameValue.replace(/^\[|\]$/g, "").replace(/\.$/, "").toLowerCase();
-	return normalized === "localhost"
-		|| normalized === "::1"
-		|| (isIP(normalized) === 4 && normalized.split(".", 1)[0] === "127");
+	const normalized = hostnameValue
+		.replace(/^\[|\]$/g, "")
+		.replace(/\.$/, "")
+		.toLowerCase();
+	return (
+		normalized === "localhost" ||
+		normalized === "::1" ||
+		(isIP(normalized) === 4 && normalized.split(".", 1)[0] === "127")
+	);
 }
 
 export function resolveApiBaseUrl(options: ApiBaseUrlOptions): string {
@@ -56,9 +61,7 @@ export function resolveApiBaseUrl(options: ApiBaseUrlOptions): string {
 	const value = fromEnvironment ? options.environmentValue : options.configuredValue;
 	if (value === undefined) return options.defaultValue;
 
-	const source = fromEnvironment
-		? options.environmentKey
-		: `${options.configKey} in ${getWebSearchConfigPath()}`;
+	const source = fromEnvironment ? options.environmentKey : `${options.configKey} in ${getWebSearchConfigPath()}`;
 	if (typeof value !== "string" || value.trim().length === 0) {
 		throw new Error(`${source} must be an absolute HTTP(S) URL`);
 	}
@@ -113,8 +116,8 @@ export async function fetchWithCredentialRedirects(
 		}
 		const method = requestInit.method?.toUpperCase() ?? "GET";
 		if (
-			((response.status === 301 || response.status === 302) && method === "POST")
-			|| (response.status === 303 && method !== "GET" && method !== "HEAD")
+			((response.status === 301 || response.status === 302) && method === "POST") ||
+			(response.status === 303 && method !== "GET" && method !== "HEAD")
 		) {
 			const headers = new Headers(requestInit.headers);
 			for (const name of API_REQUEST_BODY_HEADERS) headers.delete(name);
@@ -231,9 +234,14 @@ export function normalizeProxyUrl(value: unknown, source: string): string | null
 	} catch {
 		throw new Error(`${source} must be a valid proxy URL: ${JSON.stringify(trimmed)}`);
 	}
-	if (parsed.protocol !== "http:" && parsed.protocol !== "https:" &&
-		parsed.protocol !== "socks4:" && parsed.protocol !== "socks4a:" &&
-		parsed.protocol !== "socks5:" && parsed.protocol !== "socks5h:") {
+	if (
+		parsed.protocol !== "http:" &&
+		parsed.protocol !== "https:" &&
+		parsed.protocol !== "socks4:" &&
+		parsed.protocol !== "socks4a:" &&
+		parsed.protocol !== "socks5:" &&
+		parsed.protocol !== "socks5h:"
+	) {
 		throw new Error(`${source} must use the http://, https://, or socks scheme: ${trimmed}`);
 	}
 	if (!parsed.hostname) throw new Error(`${source} must include a proxy host: ${trimmed}`);
@@ -305,12 +313,20 @@ function noProxyEntryMatches(hostname: string, entry: string): boolean {
 /** True when a URL must NOT be sent through the active proxy. */
 export function isProxyBypassedUrl(url: URL): boolean {
 	const hostname = url.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-	if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "127.0.0.1" || hostname === "::1") return true;
+	if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname === "127.0.0.1" || hostname === "::1")
+		return true;
 	// GCE metadata server (and any GCE_METADATA_HOST override) must be reached directly, never via proxy.
-	const gceHost = process.env.GCE_METADATA_HOST?.trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-	if (hostname === "metadata.google.internal" || hostname === "169.254.169.254" || (gceHost && noProxyEntryMatches(hostname, gceHost))) return true;
+	const gceHost = process.env.GCE_METADATA_HOST?.trim()
+		.replace(/^https?:\/\//i, "")
+		.replace(/\/+$/, "");
+	if (
+		hostname === "metadata.google.internal" ||
+		hostname === "169.254.169.254" ||
+		(gceHost && noProxyEntryMatches(hostname, gceHost))
+	)
+		return true;
 	const noProxy = process.env.NO_PROXY || process.env.no_proxy;
-	if (noProxy && noProxy.split(",").some((entry) => noProxyEntryMatches(hostname, entry.trim()))) return true;
+	if (noProxy?.split(",").some((entry) => noProxyEntryMatches(hostname, entry.trim()))) return true;
 	return false;
 }
 
@@ -329,7 +345,7 @@ export function installGlobalProxyFetch(): void {
 	const current = globalThis.fetch as ProxiedFetch;
 	if (typeof current !== "function" || current.__piWebAccessProxyFetch === true) return;
 	const nativeFetch = current;
-	const wrapped: ProxiedFetch = (async (input: RequestInfo | URL, init?: ProxiedRequestInit) => {
+	const wrapped: ProxiedFetch = async (input: RequestInfo | URL, init?: ProxiedRequestInit) => {
 		// Prefer caller-attached __proxy (survives pLimit context loss) over AsyncLocalStorage.
 		const proxy = init?.__proxy ?? getActiveProxy();
 		if (!proxy) return nativeFetch(input, init);
@@ -346,26 +362,41 @@ export function installGlobalProxyFetch(): void {
 			const request = new Request(input, init);
 			request.signal.throwIfAborted();
 			// Abort body buffering as well as the curl process.
-			const body = request.body === null ? null : new Uint8Array(await new Response(
-				request.body.pipeThrough(new TransformStream(), { signal: request.signal }),
-			).arrayBuffer());
-			init = { ...init, method: request.method, headers: request.headers, body, signal: request.signal, redirect: request.redirect };
+			const body =
+				request.body === null
+					? null
+					: new Uint8Array(
+							await new Response(
+								request.body.pipeThrough(new TransformStream(), { signal: request.signal }),
+							).arrayBuffer(),
+						);
+			init = {
+				...init,
+				method: request.method,
+				headers: request.headers,
+				body,
+				signal: request.signal,
+				redirect: request.redirect,
+			};
 		}
 		return fetchViaCurl(url, init ?? {}, proxy);
-	});
+	};
 	wrapped.__piWebAccessProxyFetch = true;
 	globalThis.fetch = wrapped;
 }
 
 // GET bodies are decoded by --compressed, so their length/encoding headers no longer match.
 // HEAD has no body, and its Content-Length is usually why the caller asked.
-function parseHeaderDump(dump: string, keepLengthHeaders: boolean): { status: number; statusText: string; headers: Array<[string, string]> } {
+function parseHeaderDump(
+	dump: string,
+	keepLengthHeaders: boolean,
+): { status: number; statusText: string; headers: [string, string][] } {
 	const blocks = dump.split(/\r?\n\r?\n/).filter((block) => /^HTTP\/[\d.]+\s+\d{3}/.test(block.trim()));
 	const block = (blocks.length > 0 ? blocks[blocks.length - 1] : "").trim();
 	const lines = block.split(/\r?\n/);
 	let status = 0;
 	let statusText = "";
-	const headers: Array<[string, string]> = [];
+	const headers: [string, string][] = [];
 	for (const line of lines) {
 		const match = /^HTTP\/[\d.]+\s+(\d{3})(?:\s+(.*))?$/.exec(line.trim());
 		if (match) {
@@ -377,7 +408,8 @@ function parseHeaderDump(dump: string, keepLengthHeaders: boolean): { status: nu
 		const separator = line.indexOf(":");
 		if (separator > 0) {
 			const name = line.slice(0, separator).trim();
-			if (!keepLengthHeaders && (name.toLowerCase() === "content-encoding" || name.toLowerCase() === "content-length")) continue;
+			if (!keepLengthHeaders && (name.toLowerCase() === "content-encoding" || name.toLowerCase() === "content-length"))
+				continue;
 			headers.push([name, line.slice(separator + 1).trim()]);
 		}
 	}
@@ -397,17 +429,23 @@ async function fetchViaCurl(url: URL, init: RequestInit, proxyUrl: string): Prom
 			return response;
 		}
 		if (currentInit.redirect === "manual") return response;
-		if (currentInit.redirect === "error") throw new TypeError(`Proxy fetch redirect blocked from ${current.toString()}`);
+		if (currentInit.redirect === "error")
+			throw new TypeError(`Proxy fetch redirect blocked from ${current.toString()}`);
 		if (redirects === 20) throw new Error(`Too many proxy redirects from ${url.toString()}`);
 
 		const next = new URL(location, current);
-		if (next.protocol !== "http:" && next.protocol !== "https:") throw new Error(`Proxy redirect from ${current.origin} must use HTTP(S)`);
+		if (next.protocol !== "http:" && next.protocol !== "https:")
+			throw new Error(`Proxy redirect from ${current.origin} must use HTTP(S)`);
 
 		let headers = new Headers(currentInit.headers);
 		let nextInit: RequestInit;
 		const method = currentInit.method?.toUpperCase() ?? "GET";
-		if (((response.status === 301 || response.status === 302) && method === "POST") || (response.status === 303 && method !== "GET" && method !== "HEAD")) {
-			for (const name of ["Content-Encoding", "Content-Language", "Content-Location", "Content-Type"]) headers.delete(name);
+		if (
+			((response.status === 301 || response.status === 302) && method === "POST") ||
+			(response.status === 303 && method !== "GET" && method !== "HEAD")
+		) {
+			for (const name of ["Content-Encoding", "Content-Language", "Content-Location", "Content-Type"])
+				headers.delete(name);
 			const { body: _body, ...withoutBody } = currentInit;
 			nextInit = { ...withoutBody, method: "GET", headers };
 		} else {
@@ -436,11 +474,16 @@ async function fetchViaCurlOnce(url: URL, init: RequestInit, proxyUrl: string): 
 		"--silent",
 		"--show-error",
 		"--compressed",
-		"--connect-timeout", "20",
-		"-x", proxyUrl,
-		"-D", headerFile,
-		"--output", bodyFile,
-		"--write-out", "%{json}",
+		"--connect-timeout",
+		"20",
+		"-x",
+		proxyUrl,
+		"-D",
+		headerFile,
+		"--output",
+		bodyFile,
+		"--write-out",
+		"%{json}",
 	];
 
 	if (method === "HEAD") args.push("--head");
@@ -480,23 +523,39 @@ async function fetchViaCurlOnce(url: URL, init: RequestInit, proxyUrl: string): 
 			const child = spawn("curl", args, { windowsHide: true });
 			let out = "";
 			let stderr = "";
-			const onAbort = () => { try { child.kill(); } catch {} };
+			const onAbort = () => {
+				try {
+					child.kill();
+				} catch {}
+			};
 			if (signal) {
 				signal.addEventListener("abort", onAbort, { once: true });
 			}
-			child.stdout?.on("data", (chunk: Buffer) => { out += chunk.toString("utf-8"); });
-			child.stderr?.on("data", (chunk: Buffer) => { if (stderr.length < 4096) stderr += chunk.toString("utf-8"); });
+			child.stdout?.on("data", (chunk: Buffer) => {
+				out += chunk.toString("utf-8");
+			});
+			child.stderr?.on("data", (chunk: Buffer) => {
+				if (stderr.length < 4096) stderr += chunk.toString("utf-8");
+			});
 			child.once("error", (err: NodeJS.ErrnoException) => {
 				signal?.removeEventListener("abort", onAbort);
-				reject(new CurlTransportError(err.code === "ENOENT"
-					? "curl executable not found on PATH; proxy transport requires curl"
-					: `curl failed to start: ${err.message}`));
+				reject(
+					new CurlTransportError(
+						err.code === "ENOENT"
+							? "curl executable not found on PATH; proxy transport requires curl"
+							: `curl failed to start: ${err.message}`,
+					),
+				);
 			});
 			child.once("close", (code) => {
 				signal?.removeEventListener("abort", onAbort);
 				if (signal?.aborted) return reject(new DOMException("The operation was aborted.", "AbortError"));
 				if (code !== 0 && !out.trim()) {
-					return reject(new CurlTransportError(`curl exited with code ${code ?? "unknown"} via ${redactProxyUrl(proxyUrl)}${stderr.trim() ? `: ${stderr.trim()}` : ""}`));
+					return reject(
+						new CurlTransportError(
+							`curl exited with code ${code ?? "unknown"} via ${redactProxyUrl(proxyUrl)}${stderr.trim() ? `: ${stderr.trim()}` : ""}`,
+						),
+					);
 				}
 				resolve(out);
 			});

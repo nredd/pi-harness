@@ -1,33 +1,58 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
-async function createConfig(config = {
-	provider: "perplexity",
-	perplexityApiKey: "perplexity-test-key",
-	tavilyApiKey: "tavily-test-key",
-}) {
+async function createConfig(
+	config = {
+		provider: "perplexity",
+		perplexityApiKey: "perplexity-test-key",
+		tavilyApiKey: "tavily-test-key",
+	},
+) {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-provider-precedence-"));
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	if (config) {
-		await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+		await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	}
 	return agentDir;
 }
 
-function runTool(agentDir, provider) {
+async function runTool(agentDir, provider) {
 	const providerSource = provider === undefined ? "undefined" : JSON.stringify(provider);
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, OPENAI_API_KEY: "openai-test-key" };
-	for (const key of ["BRAVE_API_KEY", "PARALLEL_API_KEY", "TINYFISH_API_KEY", "SEARCH1API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY", "JINA_API_KEY", "SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "ANYSEARCH_API_KEY", "XAI_API_KEY", "BRIGHTDATA_API_KEY", "BRIGHTDATA_SERP_ZONE", "SEARXNG_BASE_URL", "EXA_API_KEY", "GEMINI_API_KEY", "PERPLEXITY_API_KEY"]) {
+	for (const key of [
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCHINFINITY_API_KEY",
+		"QUERIT_API_KEY",
+		"TAVILY_API_KEY",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"XAI_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"BRIGHTDATA_SERP_ZONE",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"GEMINI_API_KEY",
+		"PERPLEXITY_API_KEY",
+	]) {
 		delete childEnv[key];
 	}
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 		const calls = [];
 		globalThis.fetch = async (url) => {
@@ -73,52 +98,75 @@ function runTool(agentDir, provider) {
 }
 
 test("configured provider is used when tool omits provider", async () => {
-	const calls = runTool(await createConfig());
+	// @ts-expect-error -- untyped upstream test double
+	const calls = await runTool(await createConfig());
 	assert.deepEqual(calls, ["https://api.perplexity.ai/search"]);
 });
 
 test("configured provider array is used when the tool omits provider", async () => {
-	const calls = runTool(await createConfig({
-		provider: ["tavily", "perplexity"],
-		perplexityApiKey: "perplexity-test-key",
-		tavilyApiKey: "tavily-test-key",
-	}));
-	assert.deepEqual(calls.sort(), [
-		"https://api.perplexity.ai/search",
-		"https://api.tavily.com/search",
-	]);
+	// @ts-expect-error -- untyped upstream test double
+	const calls = await runTool(
+		await createConfig({
+			// @ts-expect-error -- untyped upstream test double
+			provider: ["tavily", "perplexity"],
+			perplexityApiKey: "perplexity-test-key",
+			tavilyApiKey: "tavily-test-key",
+		}),
+	);
+	assert.deepEqual(calls.sort(), ["https://api.perplexity.ai/search", "https://api.tavily.com/search"]);
 });
 
 test("explicit named provider overrides configured provider", async () => {
-	const calls = runTool(await createConfig(), "tavily");
+	const calls = await runTool(await createConfig(), "tavily");
 	assert.deepEqual(calls, ["https://api.tavily.com/search"]);
 });
 
 test("explicit provider array overrides configured provider and runs only the selected providers", async () => {
-	const calls = runTool(await createConfig(), ["tavily", "perplexity"]);
-	assert.deepEqual(calls.sort(), [
-		"https://api.perplexity.ai/search",
-		"https://api.tavily.com/search",
-	]);
+	const calls = await runTool(await createConfig(), ["tavily", "perplexity"]);
+	assert.deepEqual(calls.sort(), ["https://api.perplexity.ai/search", "https://api.tavily.com/search"]);
 });
 
 test("explicit auto uses configured provider", async () => {
-	const calls = runTool(await createConfig(), "auto");
+	const calls = await runTool(await createConfig(), "auto");
 	assert.deepEqual(calls, ["https://api.perplexity.ai/search"]);
 });
 
 test("auto still uses provider fallback when no provider is configured", async () => {
-	const calls = runTool(await createConfig(null), "auto");
+	const calls = await runTool(await createConfig(null), "auto");
 	assert.deepEqual(calls, ["https://api.openai.com/v1/responses"]);
 });
 
 test("configured explicit-only SerpBase fails instead of falling back", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const agentDir = await createConfig({ provider: "serpbase" });
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, OPENAI_API_KEY: "openai-test-key" };
-	for (const key of ["BRAVE_API_KEY", "PARALLEL_API_KEY", "TINYFISH_API_KEY", "SEARCH1API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY", "JINA_API_KEY", "SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "ANYSEARCH_API_KEY", "XAI_API_KEY", "BRIGHTDATA_API_KEY", "BRIGHTDATA_SERP_ZONE", "SEARXNG_BASE_URL", "EXA_API_KEY", "GEMINI_API_KEY", "PERPLEXITY_API_KEY"]) {
+	for (const key of [
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCHINFINITY_API_KEY",
+		"QUERIT_API_KEY",
+		"TAVILY_API_KEY",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"XAI_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"BRIGHTDATA_SERP_ZONE",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"GEMINI_API_KEY",
+		"PERPLEXITY_API_KEY",
+	]) {
 		delete childEnv[key];
 	}
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 		globalThis.fetch = async (url) => { throw new Error("Unexpected fallback fetch: " + url); };
 		const tools = [];
@@ -147,12 +195,16 @@ test("configured explicit-only SerpBase fails instead of falling back", async ()
 });
 
 test("legacy Gemini Web profile config does not block unrelated configured providers", async () => {
-	const calls = runTool(await createConfig({
-		provider: "tavily",
-		tavilyApiKey: "tavily-test-key",
-		allowBrowserCookies: true,
-		chromeProfile: "Profile 1",
-	}));
+	// @ts-expect-error -- untyped upstream test double
+	const calls = await runTool(
+		await createConfig({
+			provider: "tavily",
+			tavilyApiKey: "tavily-test-key",
+			// @ts-expect-error -- untyped upstream test double
+			allowBrowserCookies: true,
+			chromeProfile: "Profile 1",
+		}),
+	);
 	assert.deepEqual(calls, ["https://api.tavily.com/search"]);
 });
 
@@ -162,7 +214,7 @@ test("malformed config root fails with an explicit object-shape error", async ()
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), "null\n", "utf8");
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async () => { throw new Error("fetch should not run"); };
 			const tools = [];
@@ -188,7 +240,7 @@ test("malformed config root fails with an explicit object-shape error", async ()
 
 test("non-curated search stops after caller cancellation", async () => {
 	const agentDir = await createConfig(null);
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			let calls = 0;
 			globalThis.fetch = async () => {
@@ -226,6 +278,12 @@ test("curated and non-curated branches both resolve the requested provider", asy
 	const { readFile } = await import("node:fs/promises");
 	const source = await readFile(new URL("../src/index.ts", import.meta.url), "utf8");
 	const coreSource = await readFile(new URL("../src/web-tool-core.ts", import.meta.url), "utf8");
-	assert.match(source, /if \(shouldCurate\) \{[\s\S]*?const requestedProvider = resolveRequestedProvider\(params\.provider\);[\s\S]*?const searchProvider = requestedProvider;/);
-	assert.match(coreSource, /const resolvedProvider = resolveRequestedProvider\(params\.provider\);[\s\S]*?provider: resolvedProvider,/);
+	assert.match(
+		source,
+		/if \(shouldCurate\) \{[\s\S]*?const requestedProvider = resolveRequestedProvider\(params\.provider\);[\s\S]*?const searchProvider = requestedProvider;/,
+	);
+	assert.match(
+		coreSource,
+		/const resolvedProvider = resolveRequestedProvider\(params\.provider\);[\s\S]*?provider: resolvedProvider,/,
+	);
 });

@@ -1,27 +1,34 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const xcrawlModuleUrl = new URL("../src/xcrawl.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
 async function createHome(config) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-xcrawl-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XCRAWL_API_KEY", "OPENAI_API_KEY", "BRAVE_API_KEY",
-		"TAVILY_API_KEY", "SERPER_API_KEY", "ANYSEARCH_API_KEY",
-	]) delete childEnv[key];
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"XCRAWL_API_KEY",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"TAVILY_API_KEY",
+		"SERPER_API_KEY",
+		"ANYSEARCH_API_KEY",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -31,20 +38,34 @@ function runChild(script, env = {}) {
 
 function serpEnvelope(overrides = {}) {
 	return {
-		search_metadata: { id: "01KMMKX1EC62VPCD7FW8YZ8QVS", status: "completed", total_time_taken: 2, ...(overrides.metadata ?? {}) },
+		search_metadata: {
+			id: "01KMMKX1EC62VPCD7FW8YZ8QVS",
+			status: "completed",
+			total_time_taken: 2,
+			// @ts-expect-error -- untyped upstream test double
+			...(overrides.metadata ?? {}),
+		},
 		search_parameters: { engine: "google_search", q: "example query" },
 		total_credits_used: 1,
+		// @ts-expect-error -- untyped upstream test double
 		organic_results: overrides.organic ?? [
 			{ position: 1, title: "First result", link: "https://www.example.com/first", snippet: "First result snippet." },
-			{ position: 2, title: null, link: "https://sub.other-domain.org/second", snippet: "Second result snippet with no title." },
+			{
+				position: 2,
+				title: null,
+				link: "https://sub.other-domain.org/second",
+				snippet: "Second result snippet with no title.",
+			},
 		],
+		// @ts-expect-error -- untyped upstream test double
 		...(overrides.extra ?? {}),
 	};
 }
 
 test("XCrawl sends Bearer credentials to the SERP endpoint, normalizes null titles, and supports explicit routing", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url, init) => {
 			calls.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) });
@@ -55,11 +76,13 @@ test("XCrawl sends Bearer credentials to the SERP endpoint, normalizes null titl
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const routed = await search("route", { provider: "xcrawl" });
 		console.log(JSON.stringify({ calls, direct, routedProvider: routed.provider }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls[0].url, "https://run.xcrawl.com/v1/serp");
-	assert.equal(output.calls[0].headers["authorization"], "Bearer xc-test-key");
+	assert.equal(output.calls[0].headers.authorization, "Bearer xc-test-key");
 	assert.deepEqual(output.calls[0].body, { engine: "google_search", q: "research" });
 	assert.equal(output.direct.results.length, 2);
 	assert.equal(output.direct.results[0].title, "First result");
@@ -71,17 +94,22 @@ test("XCrawl sends Bearer credentials to the SERP endpoint, normalizes null titl
 
 test("XCrawl resolves API-origin-relative result links to absolute URLs", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(serpEnvelope({
-			organic: [
-				{ position: 1, title: "Redirect result", link: "/goto?url=CAESAAAA", snippet: "Obfuscated link." },
-				{ position: 2, title: null, link: "https://www.example.com/absolute", snippet: "Absolute link." },
-			],
-		}))}), { status: 200 });
+	const child = await runChild(
+		`
+		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(
+			serpEnvelope({
+				organic: [
+					{ position: 1, title: "Redirect result", link: "/goto?url=CAESAAAA", snippet: "Obfuscated link." },
+					{ position: 2, title: null, link: "https://www.example.com/absolute", snippet: "Absolute link." },
+				],
+			}),
+		)}), { status: 200 });
 		const { searchWithXCrawl } = await import(${JSON.stringify(xcrawlModuleUrl)});
 		const response = await searchWithXCrawl("links");
 		console.log(JSON.stringify(response.results));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const results = JSON.parse(child.stdout.trim());
 	assert.equal(results[0].url, "https://run.xcrawl.com/goto?url=CAESAAAA");
@@ -91,12 +119,13 @@ test("XCrawl resolves API-origin-relative result links to absolute URLs", async 
 
 test("XCrawl rejects whitespace-only result links", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(serpEnvelope({
-			organic: [
-				{ position: 1, title: "Blank link", link: "   ", snippet: "Invalid link." },
-			],
-		}))}), { status: 200 });
+	const child = await runChild(
+		`
+		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(
+			serpEnvelope({
+				organic: [{ position: 1, title: "Blank link", link: "   ", snippet: "Invalid link." }],
+			}),
+		)}), { status: 200 });
 		const { searchWithXCrawl } = await import(${JSON.stringify(xcrawlModuleUrl)});
 		try {
 			await searchWithXCrawl("blank link");
@@ -104,15 +133,21 @@ test("XCrawl rejects whitespace-only result links", async () => {
 		} catch (error) {
 			console.log(JSON.stringify({ error: String(error.message) }));
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.error, "XCrawl API returned invalid response: expected organic_results[0].link to be a non-empty string");
+	assert.equal(
+		output.error,
+		"XCrawl API returned invalid response: expected organic_results[0].link to be a non-empty string",
+	);
 });
 
 test("XCrawl applies the shared domain filter client-side", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(serpEnvelope())}), { status: 200 });
 		const { searchWithXCrawl } = await import(${JSON.stringify(xcrawlModuleUrl)});
 		const included = await searchWithXCrawl("q", { domainFilter: ["example.com"] });
@@ -123,7 +158,9 @@ test("XCrawl applies the shared domain filter client-side", async () => {
 			excludedUrls: excluded.results.map((r) => r.url),
 			fuzzyUrls: fuzzyForms.results.map((r) => r.url),
 		}));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.includedUrls, ["https://www.example.com/first"]);
@@ -133,13 +170,21 @@ test("XCrawl applies the shared domain filter client-side", async () => {
 
 test("XCrawl preserves explicit www. labels in domain filters", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(serpEnvelope({
-			organic: [
-				{ position: 1, title: "WWW result", link: "https://www.example.com/first", snippet: "WWW result snippet." },
-				{ position: 2, title: "Blog result", link: "https://blog.example.com/second", snippet: "Blog result snippet." },
-			],
-		}))}), { status: 200 });
+	const child = await runChild(
+		`
+		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(
+			serpEnvelope({
+				organic: [
+					{ position: 1, title: "WWW result", link: "https://www.example.com/first", snippet: "WWW result snippet." },
+					{
+						position: 2,
+						title: "Blog result",
+						link: "https://blog.example.com/second",
+						snippet: "Blog result snippet.",
+					},
+				],
+			}),
+		)}), { status: 200 });
 		const { searchWithXCrawl } = await import(${JSON.stringify(xcrawlModuleUrl)});
 		const included = await searchWithXCrawl("q", { domainFilter: ["www.example.com"] });
 		const excluded = await searchWithXCrawl("q", { domainFilter: ["-www.example.com"] });
@@ -147,7 +192,9 @@ test("XCrawl preserves explicit www. labels in domain filters", async () => {
 			includedUrls: included.results.map((r) => r.url),
 			excludedUrls: excluded.results.map((r) => r.url),
 		}));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.includedUrls, ["https://www.example.com/first"]);
@@ -156,18 +203,38 @@ test("XCrawl preserves explicit www. labels in domain filters", async () => {
 
 test("XCrawl caps results to the requested numResults", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
-		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(serpEnvelope({
-			organic: [
-				{ position: 1, title: "First result", link: "https://www.example.com/first", snippet: "First result snippet." },
-				{ position: 2, title: "Second result", link: "https://www.example.com/second", snippet: "Second result snippet." },
-				{ position: 3, title: "Third result", link: "https://www.example.com/third", snippet: "Third result snippet." },
-			],
-		}))}), { status: 200 });
+	const child = await runChild(
+		`
+		globalThis.fetch = async () => new Response(JSON.stringify(${JSON.stringify(
+			serpEnvelope({
+				organic: [
+					{
+						position: 1,
+						title: "First result",
+						link: "https://www.example.com/first",
+						snippet: "First result snippet.",
+					},
+					{
+						position: 2,
+						title: "Second result",
+						link: "https://www.example.com/second",
+						snippet: "Second result snippet.",
+					},
+					{
+						position: 3,
+						title: "Third result",
+						link: "https://www.example.com/third",
+						snippet: "Third result snippet.",
+					},
+				],
+			}),
+		)}), { status: 200 });
 		const { searchWithXCrawl } = await import(${JSON.stringify(xcrawlModuleUrl)});
 		const response = await searchWithXCrawl("q", { numResults: 1 });
 		console.log(JSON.stringify(response.results));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const results = JSON.parse(child.stdout.trim());
 	assert.equal(results.length, 1);
@@ -176,7 +243,8 @@ test("XCrawl caps results to the requested numResults", async () => {
 
 test("XCrawl surfaces documented API errors without leaking the key", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-secret-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedAuthorization = "";
 		globalThis.fetch = async (url, init) => {
 			capturedAuthorization = new Headers(init.headers).get("authorization") ?? "";
@@ -189,7 +257,9 @@ test("XCrawl surfaces documented API errors without leaking the key", async () =
 		} catch (err) {
 			console.log(JSON.stringify({ failed: true, message: String(err.message), capturedAuthorization }));
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.failed, true);
@@ -200,7 +270,8 @@ test("XCrawl surfaces documented API errors without leaking the key", async () =
 
 test("XCrawl rejects unexpected envelope shapes instead of returning empty answers silently", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const responses = [
 			{ search_metadata: { status: "failed" } },
 			{ search_metadata: { status: "completed" } },
@@ -217,7 +288,9 @@ test("XCrawl rejects unexpected envelope shapes instead of returning empty answe
 			}
 		}
 		console.log(JSON.stringify(messages));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const messages = JSON.parse(child.stdout.trim());
 	assert.equal(messages.length, 2);
@@ -231,7 +304,8 @@ test("configured routing falls back when XCrawl hits its provider timeout", asyn
 		braveApiKey: "brave-test-key",
 		searchRouting: { providers: ["xcrawl", "brave"], fallbackOn: ["network"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -249,7 +323,9 @@ test("configured routing falls back when XCrawl hits its provider timeout", asyn
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("timeout route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.provider, "brave");
@@ -259,7 +335,8 @@ test("configured routing falls back when XCrawl hits its provider timeout", asyn
 
 test("XCrawl is never part of auto fallback, even with credentials", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => { calls.push(String(url)); throw new Error("unexpected auto provider"); };
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
@@ -269,7 +346,9 @@ test("XCrawl is never part of auto fallback, even with credentials", async () =>
 		} catch (err) {
 			console.log(JSON.stringify({ ok: false, calls }));
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.ok, false);
@@ -278,7 +357,8 @@ test("XCrawl is never part of auto fallback, even with credentials", async () =>
 
 test('provider "all" does not fan out to XCrawl', async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key", braveApiKey: "brave-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -288,7 +368,9 @@ test('provider "all" does not fan out to XCrawl', async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("fan out", { provider: "all" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.provider, "all");
@@ -297,7 +379,8 @@ test('provider "all" does not fan out to XCrawl', async () => {
 
 test("XCrawl provider timeout is a retriable failure, not caller cancellation", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => {
 			const e = new Error("The operation was aborted due to timeout");
 			e.name = "TimeoutError";
@@ -310,7 +393,9 @@ test("XCrawl provider timeout is a retriable failure, not caller cancellation", 
 		} catch (err) {
 			console.log(JSON.stringify({ failed: true, message: String(err.message), name: err.name }));
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.failed, true);
@@ -320,7 +405,8 @@ test("XCrawl provider timeout is a retriable failure, not caller cancellation", 
 
 test("XCrawl preserves caller cancellation when a timeout rejection races with abort", async () => {
 	const home = await createHome({ xcrawlApiKey: "xc-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const controller = new AbortController();
 		globalThis.fetch = async () => {
 			controller.abort();
@@ -335,7 +421,9 @@ test("XCrawl preserves caller cancellation when a timeout rejection races with a
 		} catch (error) {
 			console.log(JSON.stringify({ failed: true, message: String(error.message), name: error.name }));
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.failed, true);
@@ -345,7 +433,8 @@ test("XCrawl preserves caller cancellation when a timeout rejection races with a
 
 test("XCrawl is unavailable without credentials and never part of auto fallback", async () => {
 	const home = await createHome({});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => { calls.push(String(url)); throw new Error("unexpected auto provider"); };
 		const { isXcrawlAvailable } = await import(${JSON.stringify(xcrawlModuleUrl)});
@@ -353,7 +442,9 @@ test("XCrawl is unavailable without credentials and never part of auto fallback"
 		let autoError = "";
 		try { await search("auto", { provider: "auto" }); } catch (error) { autoError = String(error); }
 		console.log(JSON.stringify({ available: isXcrawlAvailable(), calls, autoError }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.available, false);

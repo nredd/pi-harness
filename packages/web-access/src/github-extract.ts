@@ -1,8 +1,33 @@
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, readdirSync, realpathSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { lstat as lstatAsync, open as openAsync, opendir as opendirAsync, readFile as readFileAsync, realpath as realpathAsync, rm as rmAsync, type FileHandle } from "node:fs/promises";
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { basename, dirname, extname, join, resolve as resolvePath, sep as pathSep } from "node:path";
+import {
+	chmodSync,
+	closeSync,
+	existsSync,
+	constants as fsConstants,
+	lstatSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	realpathSync,
+	rmSync,
+	statSync,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
+import {
+	type FileHandle,
+	lstat as lstatAsync,
+	open as openAsync,
+	opendir as opendirAsync,
+	readFile as readFileAsync,
+	realpath as realpathAsync,
+	rm as rmAsync,
+} from "node:fs/promises";
+import { basename, dirname, extname, join, sep as pathSep, resolve as resolvePath } from "node:path";
 import { activityMonitor } from "./activity.ts";
 import type { ExtractedContent } from "./extract.ts";
 import { checkGhAvailable, checkRepoSize, fetchViaApi, showGhHint } from "./github-api.ts";
@@ -11,21 +36,85 @@ import { getWebSearchConfigPath } from "./utils.ts";
 const CONFIG_PATH = getWebSearchConfigPath();
 
 const BINARY_EXTENSIONS = new Set([
-	".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp", ".svg", ".tiff", ".tif",
-	".mp3", ".mp4", ".avi", ".mov", ".mkv", ".flv", ".wmv", ".wav", ".ogg", ".webm", ".flac", ".aac",
-	".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".zst",
-	".exe", ".dll", ".so", ".dylib", ".bin", ".o", ".a", ".lib",
-	".woff", ".woff2", ".ttf", ".otf", ".eot",
-	".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-	".sqlite", ".db", ".sqlite3",
-	".pyc", ".pyo", ".class", ".jar", ".war",
-	".iso", ".img", ".dmg",
+	".png",
+	".jpg",
+	".jpeg",
+	".gif",
+	".bmp",
+	".ico",
+	".webp",
+	".svg",
+	".tiff",
+	".tif",
+	".mp3",
+	".mp4",
+	".avi",
+	".mov",
+	".mkv",
+	".flv",
+	".wmv",
+	".wav",
+	".ogg",
+	".webm",
+	".flac",
+	".aac",
+	".zip",
+	".tar",
+	".gz",
+	".bz2",
+	".xz",
+	".7z",
+	".rar",
+	".zst",
+	".exe",
+	".dll",
+	".so",
+	".dylib",
+	".bin",
+	".o",
+	".a",
+	".lib",
+	".woff",
+	".woff2",
+	".ttf",
+	".otf",
+	".eot",
+	".pdf",
+	".doc",
+	".docx",
+	".xls",
+	".xlsx",
+	".ppt",
+	".pptx",
+	".sqlite",
+	".db",
+	".sqlite3",
+	".pyc",
+	".pyo",
+	".class",
+	".jar",
+	".war",
+	".iso",
+	".img",
+	".dmg",
 ]);
 
 const NOISE_DIRS = new Set([
-	"node_modules", "vendor", ".next", "dist", "build", "__pycache__",
-	".venv", "venv", ".tox", ".mypy_cache", ".pytest_cache",
-	"target", ".gradle", ".idea", ".vscode",
+	"node_modules",
+	"vendor",
+	".next",
+	"dist",
+	"build",
+	"__pycache__",
+	".venv",
+	"venv",
+	".tox",
+	".mypy_cache",
+	".pytest_cache",
+	"target",
+	".gradle",
+	".idea",
+	".vscode",
 ]);
 
 const MAX_INLINE_FILE_CHARS = 100_000;
@@ -122,9 +211,13 @@ function loadGitHubConfig(): GitHubCloneConfig {
 	}
 
 	const rawText = readFileSync(CONFIG_PATH, "utf-8");
-	let raw: { githubClone?: { enabled?: unknown; maxRepoSizeMB?: unknown; cloneTimeoutSeconds?: unknown; clonePath?: unknown } };
+	let raw: {
+		githubClone?: { enabled?: unknown; maxRepoSizeMB?: unknown; cloneTimeoutSeconds?: unknown; clonePath?: unknown };
+	};
 	try {
-		raw = JSON.parse(rawText) as { githubClone?: { enabled?: unknown; maxRepoSizeMB?: unknown; cloneTimeoutSeconds?: unknown; clonePath?: unknown } };
+		raw = JSON.parse(rawText) as {
+			githubClone?: { enabled?: unknown; maxRepoSizeMB?: unknown; cloneTimeoutSeconds?: unknown; clonePath?: unknown };
+		};
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
 		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
@@ -141,12 +234,35 @@ function loadGitHubConfig(): GitHubCloneConfig {
 }
 
 const NON_CODE_SEGMENTS = new Set([
-	"issues", "pull", "pulls", "discussions", "releases", "wiki",
-	"actions", "settings", "security", "projects", "graphs",
-	"compare", "commits", "tags", "branches", "stargazers",
-	"watchers", "network", "forks", "milestone", "labels",
-	"packages", "codespaces", "contribute", "community",
-	"sponsors", "invitations", "notifications", "insights",
+	"issues",
+	"pull",
+	"pulls",
+	"discussions",
+	"releases",
+	"wiki",
+	"actions",
+	"settings",
+	"security",
+	"projects",
+	"graphs",
+	"compare",
+	"commits",
+	"tags",
+	"branches",
+	"stargazers",
+	"watchers",
+	"network",
+	"forks",
+	"milestone",
+	"labels",
+	"packages",
+	"codespaces",
+	"contribute",
+	"community",
+	"sponsors",
+	"invitations",
+	"notifications",
+	"insights",
 ]);
 
 export function parseGitHubUrl(url: string): GitHubUrlInfo | null {
@@ -233,7 +349,10 @@ interface LinuxProcessInfo {
 function parseLinuxProcessInfo(stat: string): LinuxProcessInfo | null {
 	const closingParen = stat.lastIndexOf(") ");
 	if (closingParen < 0) return null;
-	const fields = stat.slice(closingParen + 2).trim().split(/\s+/);
+	const fields = stat
+		.slice(closingParen + 2)
+		.trim()
+		.split(/\s+/);
 	const state = fields[0];
 	const startTime = fields[19];
 	if (!state || !startTime || !/^\d+$/.test(startTime)) return null;
@@ -381,11 +500,19 @@ async function cloneRuntimeOwnerIsDead(owner: CloneRuntimeOwner, bootId: string 
 async function removeCloneRuntimeAsync(parentPath: string, runtimePath: string): Promise<void> {
 	const normalizedParentPath = resolvePath(parentPath);
 	const normalizedRuntimePath = resolvePath(runtimePath);
-	if (dirname(normalizedRuntimePath) !== normalizedParentPath || !basename(normalizedRuntimePath).startsWith("runtime-")) return;
+	if (
+		dirname(normalizedRuntimePath) !== normalizedParentPath ||
+		!basename(normalizedRuntimePath).startsWith("runtime-")
+	)
+		return;
 
 	try {
 		const realRuntimePath = await realpathAsync(normalizedRuntimePath);
-		if (dirname(realRuntimePath) !== normalizedParentPath || basename(realRuntimePath) !== basename(normalizedRuntimePath)) return;
+		if (
+			dirname(realRuntimePath) !== normalizedParentPath ||
+			basename(realRuntimePath) !== basename(normalizedRuntimePath)
+		)
+			return;
 		const entry = await lstatAsync(normalizedRuntimePath);
 		if (entry.isSymbolicLink() || !entry.isDirectory()) return;
 		await rmAsync(normalizedRuntimePath, { recursive: true, force: true });
@@ -408,7 +535,8 @@ async function sweepStaleCloneRuntimes(parentPath: string): Promise<void> {
 				const runtimeEntry = await lstatAsync(runtimePath);
 				if (!runtimeEntry.isDirectory() || runtimeEntry.isSymbolicLink()) continue;
 				const realRuntimePath = await realpathAsync(runtimePath);
-				if (dirname(realRuntimePath) !== normalizedParentPath || basename(realRuntimePath) !== basename(runtimePath)) continue;
+				if (dirname(realRuntimePath) !== normalizedParentPath || basename(realRuntimePath) !== basename(runtimePath))
+					continue;
 				const owner = await readCloneRuntimeOwner(runtimePath);
 				if (!owner || !(await cloneRuntimeOwnerIsDead(owner, bootId))) continue;
 				await removeCloneRuntimeAsync(normalizedParentPath, runtimePath);
@@ -435,7 +563,11 @@ function startStaleCloneRuntimeCleanup(parentPath: string): void {
 function removeCloneRuntime(parentPath: string, runtimePath: string): void {
 	const normalizedParentPath = resolvePath(parentPath);
 	const normalizedRuntimePath = resolvePath(runtimePath);
-	if (dirname(normalizedRuntimePath) !== normalizedParentPath || !basename(normalizedRuntimePath).startsWith("runtime-")) return;
+	if (
+		dirname(normalizedRuntimePath) !== normalizedParentPath ||
+		!basename(normalizedRuntimePath).startsWith("runtime-")
+	)
+		return;
 
 	try {
 		const entry = lstatSync(normalizedRuntimePath);
@@ -472,11 +604,18 @@ function getCloneRuntimeRoot(config: GitHubCloneConfig): string | null {
 	}
 }
 
-function cloneDestination(config: GitHubCloneConfig, owner: string, repo: string, ref?: string): CloneDestination | null {
+function cloneDestination(
+	config: GitHubCloneConfig,
+	owner: string,
+	repo: string,
+	ref?: string,
+): CloneDestination | null {
 	try {
 		const rootPath = getCloneRuntimeRoot(config);
 		if (!rootPath) return null;
-		const digest = createHash("sha256").update(JSON.stringify([owner, repo, ref ?? null])).digest("hex");
+		const digest = createHash("sha256")
+			.update(JSON.stringify([owner, repo, ref ?? null]))
+			.digest("hex");
 		const localPath = resolvePath(rootPath, digest);
 		if (dirname(localPath) !== rootPath) return null;
 		return { rootPath, localPath };
@@ -507,14 +646,9 @@ function terminateProcessTree(child: ChildProcess): void {
 	if (!pid) return;
 
 	if (process.platform === "win32") {
-		const killer = execFile(
-			"taskkill",
-			["/pid", String(pid), "/T", "/F"],
-			{ windowsHide: true },
-			(err) => {
-				if (err) child.kill();
-			},
-		);
+		const killer = execFile("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true }, (err) => {
+			if (err) child.kill();
+		});
 		killer.unref();
 		return;
 	}
@@ -539,7 +673,12 @@ function terminateProcessTree(child: ChildProcess): void {
 	forceKill.unref();
 }
 
-function execClone(args: string[], destination: CloneDestination, timeoutMs: number, signal?: AbortSignal): Promise<string | null> {
+function execClone(
+	args: string[],
+	destination: CloneDestination,
+	timeoutMs: number,
+	signal?: AbortSignal,
+): Promise<string | null> {
 	return new Promise((resolve) => {
 		const { localPath } = destination;
 		let settled = false;
@@ -773,10 +912,8 @@ function readReadme(localPath: string): string | null {
 		if (existsSync(readmePath)) {
 			try {
 				const content = readFileSync(readmePath, "utf-8");
-				return content.length > 8192 ? content.slice(0, 8192) + "\n\n[README truncated at 8K chars]" : content;
-			} catch {
-				continue;
-			}
+				return content.length > 8192 ? `${content.slice(0, 8192)}\n\n[README truncated at 8K chars]` : content;
+			} catch {}
 		}
 	}
 	return null;
@@ -858,7 +995,9 @@ function generateContent(localPath: string, info: GitHubUrlInfo): string {
 		if (isBinaryFile(fullFilePath)) {
 			const ext = extname(filePath).replace(".", "");
 			lines.push(`## ${filePath}`);
-			lines.push(`Binary file (${ext}, ${formatFileSize(stat.size)}). Use \`read\` or \`bash\` tools at the path above to inspect.`);
+			lines.push(
+				`Binary file (${ext}, ${formatFileSize(stat.size)}). Use \`read\` or \`bash\` tools at the path above to inspect.`,
+			);
 			return lines.join("\n");
 		}
 
@@ -994,7 +1133,9 @@ export async function extractGitHub(
 	const clonePromise = cloneRepo(owner, repo, info.ref, config, destination, signal);
 	const entry: CachedClone = { destination, clonePromise, lastUsedAt: Date.now(), settled: false };
 	cloneCache.set(key, entry);
-	void clonePromise.finally(() => { entry.settled = true; });
+	void clonePromise.finally(() => {
+		entry.settled = true;
+	});
 
 	const result = await clonePromise;
 	if (signal?.aborted) {

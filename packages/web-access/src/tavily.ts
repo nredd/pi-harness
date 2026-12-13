@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveApiBaseUrl } from "./utils.ts";
 
 const TAVILY_API_BASE_URL = "https://api.tavily.com";
@@ -63,13 +63,16 @@ async function getApiKey(signal?: AbortSignal): Promise<string | null> {
 const TAVILY_KEY_POOL_RETRIES = new Set([401, 402, 403, 429, 432]);
 
 function tavilyKeyPool(): string[] {
-	const slots: Array<[number, string]> = [];
+	const slots: [number, string][] = [];
 	for (let slot = 1; slot <= 20; slot++) {
 		const key = process.env[`TAVILY_API_KEY_${slot}`]?.trim();
 		if (key) slots.push([slot, key]);
 	}
 	const requestedSlot = Number.parseInt(process.env.TAVILY_API_KEY_INDEX ?? "", 10) || 1;
-	const start = Math.max(0, slots.findIndex(([slot]) => slot >= requestedSlot));
+	const start = Math.max(
+		0,
+		slots.findIndex(([slot]) => slot >= requestedSlot),
+	);
 	return [...new Set([...slots.slice(start), ...slots.slice(0, start)].map(([, key]) => key))];
 }
 
@@ -88,15 +91,18 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Tavily API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "tavilyApiKey": "your-key" }\n` +
-			"  2. Set TAVILY_API_KEY environment variable\n" +
-			"Get a key at https://app.tavily.com/",
+				`  1. Create ${CONFIG_PATH} with { "tavilyApiKey": "your-key" }\n` +
+				"  2. Set TAVILY_API_KEY environment variable\n" +
+				"Get a key at https://app.tavily.com/",
 		);
 	}
 	return apiKey;
 }
 
-function mapDomainFilter(domainFilter: string[] | undefined): { include_domains?: string[]; exclude_domains?: string[] } {
+function mapDomainFilter(domainFilter: string[] | undefined): {
+	include_domains?: string[];
+	exclude_domains?: string[];
+} {
 	if (!domainFilter?.length) return {};
 	const include_domains: string[] = [];
 	const exclude_domains: string[] = [];
@@ -140,21 +146,25 @@ function mapInlineContent(results: TavilyResult[] | undefined): ExtractedContent
 	if (!Array.isArray(results)) return [];
 	return results.flatMap((item) => {
 		if (!item?.url || typeof item.raw_content !== "string" || item.raw_content.trim().length === 0) return [];
-		return [{
-			url: item.url,
-			title: item.title || "",
-			content: item.raw_content,
-			error: null,
-		}];
+		return [
+			{
+				url: item.url,
+				title: item.title || "",
+				content: item.raw_content,
+				error: null,
+			},
+		];
 	});
 }
 
 export function isTavilyAvailable(): boolean {
-	return hasCredentialSource({
-		provider: "Tavily",
-		configuredValue: loadConfig().tavilyApiKey,
-		environmentValue: process.env.TAVILY_API_KEY,
-	}) || tavilyKeyPool().length > 0;
+	return (
+		hasCredentialSource({
+			provider: "Tavily",
+			configuredValue: loadConfig().tavilyApiKey,
+			environmentValue: process.env.TAVILY_API_KEY,
+		}) || tavilyKeyPool().length > 0
+	);
 }
 
 export async function searchWithTavily(query: string, options: TavilySearchOptions = {}): Promise<SearchResponse> {
@@ -176,7 +186,8 @@ export async function searchWithTavily(query: string, options: TavilySearchOptio
 	try {
 		data = await requestWithKeyFailover(apiUrl, body, signal);
 	} catch (err) {
-		if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError")) activityMonitor.logComplete(activityId, 0);
+		if (options.signal?.aborted || (err instanceof Error && err.name === "AbortError"))
+			activityMonitor.logComplete(activityId, 0);
 		else {
 			const status = tavilyErrorStatus(err);
 			if (status > 0) activityMonitor.logComplete(activityId, status);
@@ -201,7 +212,11 @@ function tavilyErrorStatus(err: unknown): number {
 	return Number(errorMessage(err).match(/^Tavily API error (\d{3}):/)?.[1] ?? 0);
 }
 
-async function requestWithKeyFailover(apiUrl: string, body: Record<string, unknown>, signal: AbortSignal): Promise<TavilyResponse> {
+async function requestWithKeyFailover(
+	apiUrl: string,
+	body: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<TavilyResponse> {
 	const pool = tavilyKeyPool();
 	const keys = pool.length > 0 ? pool : [await requireApiKey(signal)];
 	let fallbackChecked = pool.length === 0;
@@ -221,18 +236,27 @@ async function requestWithKeyFailover(apiUrl: string, body: Record<string, unkno
 	}
 }
 
-async function tavilyRequest(apiUrl: string, apiKey: string, body: Record<string, unknown>, signal: AbortSignal): Promise<TavilyResponse> {
+async function tavilyRequest(
+	apiUrl: string,
+	apiKey: string,
+	body: Record<string, unknown>,
+	signal: AbortSignal,
+): Promise<TavilyResponse> {
 	let response: Response;
 	try {
-		response = await fetchWithCredentialRedirects(apiUrl, {
-			method: "POST",
-			headers: {
-				"Authorization": `Bearer ${apiKey}`,
-				"Content-Type": "application/json",
+		response = await fetchWithCredentialRedirects(
+			apiUrl,
+			{
+				method: "POST",
+				headers: {
+					Authorization: `Bearer ${apiKey}`,
+					"Content-Type": "application/json",
+				},
+				body: JSON.stringify(body),
+				signal,
 			},
-			body: JSON.stringify(body),
-			signal,
-		}, ["Authorization"]);
+			["Authorization"],
+		);
 	} catch (err) {
 		const message = errorMessage(err);
 		const redactedMessage = redactCredential(message, apiKey);
@@ -248,7 +272,7 @@ async function tavilyRequest(apiUrl: string, apiKey: string, body: Record<string
 	}
 
 	try {
-		return await response.json() as TavilyResponse;
+		return (await response.json()) as TavilyResponse;
 	} catch (err) {
 		throw new Error(`Tavily API returned invalid JSON: ${errorMessage(err)}`);
 	}

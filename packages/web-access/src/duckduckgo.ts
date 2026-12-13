@@ -1,6 +1,6 @@
 import { activityMonitor } from "./activity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
-import type { SearchOptions, SearchResult, SearchResponse } from "./perplexity.ts";
+import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 
 const SEARCH_URL = "https://html.duckduckgo.com/html/";
@@ -29,8 +29,9 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): boolean {
 	if (filters.allowed.length === 0 && filters.blocked.length === 0) return true;
 	const hostname = new URL(url).hostname.toLowerCase();
-	if (filters.allowed.length > 0 && !filters.allowed.some(domain => hostMatchesDomain(hostname, domain))) return false;
-	return !filters.blocked.some(domain => hostMatchesDomain(hostname, domain));
+	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain)))
+		return false;
+	return !filters.blocked.some((domain) => hostMatchesDomain(hostname, domain));
 }
 
 function decodeResultUrl(href: string): string | null {
@@ -73,7 +74,9 @@ export async function searchWithDuckDuckGo(query: string, options: SearchOptions
 		const { document } = parseHTML(await response.text());
 		// The bot check answers 202 or a challenge page; "rate limited" makes routing classify it as quota.
 		if (response.status === 202 || document.querySelector(".anomaly-modal__box, #challenge-form")) {
-			throw new Error(`DuckDuckGo blocked the request with a bot check (HTTP ${response.status}, rate limited); use another search provider`);
+			throw new Error(
+				`DuckDuckGo blocked the request with a bot check (HTTP ${response.status}, rate limited); use another search provider`,
+			);
 		}
 		const filters = normalizeDomainFilters(options.domainFilter);
 		const results: SearchResult[] = [];
@@ -96,9 +99,13 @@ export async function searchWithDuckDuckGo(query: string, options: SearchOptions
 		}
 
 		activityMonitor.logComplete(activityId, response.status);
-		const answer = results.map(result => result.snippet
-			? `${result.snippet}\nSource: ${result.title} (${result.url})`
-			: `Source: ${result.title} (${result.url})`).join("\n\n");
+		const answer = results
+			.map((result) =>
+				result.snippet
+					? `${result.snippet}\nSource: ${result.title} (${result.url})`
+					: `Source: ${result.title} (${result.url})`,
+			)
+			.join("\n\n");
 		return { answer, results };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

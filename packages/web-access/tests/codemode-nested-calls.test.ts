@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { after, beforeEach, test } from "node:test";
+import { afterAll, beforeEach, test } from "vitest";
 
 // web_search calls a codemode script makes (tool_call with parentToolCallId) must not
 // curate or fetch in the background (issue #516). Only global fetch is mocked.
@@ -13,10 +13,13 @@ const root = await mkdtemp(join(tmpdir(), "pi-codemode-nested-"));
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.BRAVE_API_KEY = "codemode-nested-key";
 delete process.env.BRAVE_BASE_URL;
-await writeFile(join(root, "web-search.json"), JSON.stringify({
-	workflow: "summary-review",
-	fetchRouting: { providers: ["http"] },
-}));
+await writeFile(
+	join(root, "web-search.json"),
+	JSON.stringify({
+		workflow: "summary-review",
+		fetchRouting: { providers: ["http"] },
+	}),
+);
 
 const { default: initializeExtension } = await import("../src/index.ts");
 const { clearResults } = await import("../src/storage.ts");
@@ -24,32 +27,39 @@ const tools = [];
 const handlers = {};
 const sentMessages = [];
 initializeExtension({
-	registerTool(tool) { tools.push(tool); },
+	registerTool(tool) {
+		tools.push(tool);
+	},
 	registerCommand() {},
 	registerShortcut() {},
-	on(name, handler) { (handlers[name] ??= []).push(handler); },
+	// @ts-expect-error -- untyped upstream test double
+	on(name, handler) {
+		(handlers[name] ??= []).push(handler);
+	},
 	appendEntry() {},
-	sendMessage(message) { sentMessages.push(message); },
+	sendMessage(message) {
+		sentMessages.push(message);
+	},
 });
-const searchTool = tools.find(tool => tool.name === "web_search");
-const contentTool = tools.find(tool => tool.name === "get_search_content");
+const searchTool = tools.find((tool) => tool.name === "web_search");
+const contentTool = tools.find((tool) => tool.name === "get_search_content");
 
 const pageUrl = "https://93.184.216.34/page";
 
 beforeEach(() => {
 	clearResults();
 	sentMessages.length = 0;
-	globalThis.fetch = async input => {
+	globalThis.fetch = async (input) => {
 		const url = String(input instanceof Request ? input.url : input);
 		if (url.startsWith("https://api.search.brave.com/")) {
 			return Response.json({ web: { results: [{ title: "Page", url: pageUrl, description: "Page snippet" }] } });
 		}
 		if (url === pageUrl) return new Response("Full page body.", { headers: { "content-type": "text/plain" } });
-		throw new Error("Unexpected fetch: " + url);
+		throw new Error(`Unexpected fetch: ${url}`);
 	};
 });
 
-after(async () => {
+afterAll(async () => {
 	clearResults();
 	globalThis.fetch = originalFetch;
 	process.env = originalEnv;
@@ -58,6 +68,7 @@ after(async () => {
 
 // Runs web_search as Pi does for a call a codemode script made: tool_call handlers first.
 async function runNested(toolCallId, params) {
+	// @ts-expect-error -- untyped upstream test double
 	for (const handler of handlers.tool_call ?? []) {
 		await handler({ type: "tool_call", toolName: "web_search", toolCallId, parentToolCallId: "script", input: params });
 	}

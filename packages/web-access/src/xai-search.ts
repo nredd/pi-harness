@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 // xAI's Agent Tools API: hosted `web_search` and opt-in `x_search` tools on an
@@ -112,7 +112,9 @@ function resolveConfiguredSearchTimeoutMs(value: unknown): number {
 function resolveConfiguredSearchTools(value: unknown): XaiSearchTool[] {
 	if (value === undefined) return [...DEFAULT_XAI_SEARCH_TOOLS];
 	if (!Array.isArray(value) || value.length === 0) {
-		throw new Error(`xaiSearchTools in ${CONFIG_PATH} must be a non-empty array containing only web_search or x_search`);
+		throw new Error(
+			`xaiSearchTools in ${CONFIG_PATH} must be a non-empty array containing only web_search or x_search`,
+		);
 	}
 
 	const tools: XaiSearchTool[] = [];
@@ -158,8 +160,7 @@ async function resolvePiAuth(
 			if (resolved.ok && resolved.apiKey) {
 				return { apiKey: resolved.apiKey, model: modelOverride ?? modelId, headers: resolved.headers ?? {} };
 			}
-		} catch {
-		}
+		} catch {}
 	}
 	return undefined;
 }
@@ -200,7 +201,7 @@ export async function isXaiSearchAvailable(ctx?: ExtensionContext): Promise<bool
 	} catch {
 		return false;
 	}
-	if (ctx && customUrl === undefined && await resolvePiAuth(ctx, undefined, tools)) return true;
+	if (ctx && customUrl === undefined && (await resolvePiAuth(ctx, undefined, tools))) return true;
 	return hasCredentialSource({
 		provider: "xAI",
 		configuredValue: config.xaiApiKey,
@@ -223,10 +224,7 @@ function buildInput(query: string, options: SearchOptions, tools: readonly XaiSe
 	} else {
 		searchInstruction = "Search the web and answer using only what the web results say.";
 	}
-	const lines = [
-		searchInstruction,
-		"Cite your sources inline.",
-	];
+	const lines = [searchInstruction, "Cite your sources inline."];
 
 	if (options.recencyFilter) {
 		const labels: Record<string, string> = {
@@ -286,7 +284,10 @@ function extractSnippetAround(text: string, start: unknown, end: unknown): strin
 	if (typeof start !== "number" || typeof end !== "number" || !text) return "";
 	const before = Math.max(0, start - 100);
 	const after = Math.min(text.length, end + 100);
-	const snippet = text.slice(before, after).replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+	const snippet = text
+		.slice(before, after)
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.trim();
 	return snippet.length > 300 ? `${snippet.slice(0, 297)}...` : snippet;
 }
 
@@ -333,7 +334,11 @@ function extractSearchResults(output: unknown[], citations: unknown, numResults:
 					seenUrls,
 					(annotation as { url?: unknown }).url,
 					(annotation as { title?: unknown }).title,
-					extractSnippetAround(text, (annotation as { start_index?: unknown }).start_index, (annotation as { end_index?: unknown }).end_index),
+					extractSnippetAround(
+						text,
+						(annotation as { start_index?: unknown }).start_index,
+						(annotation as { end_index?: unknown }).end_index,
+					),
 				);
 			}
 		}
@@ -344,9 +349,8 @@ function extractSearchResults(output: unknown[], citations: unknown, numResults:
 		const type = (item as { type?: unknown }).type;
 		if (type !== "web_search_call" && type !== "x_search_call") continue;
 		const value = item as { action?: unknown; sources?: unknown; results?: unknown };
-		const actionSources = value.action && typeof value.action === "object"
-			? (value.action as { sources?: unknown }).sources
-			: undefined;
+		const actionSources =
+			value.action && typeof value.action === "object" ? (value.action as { sources?: unknown }).sources : undefined;
 		for (const group of [actionSources, value.sources, value.results]) addSources(results, seenUrls, group);
 	}
 
@@ -372,14 +376,14 @@ export async function searchWithXai(
 		if (customUrl) {
 			throw new Error(
 				`xAI search unavailable: xaiResponsesUrl is set, so Pi's xAI sign-in is not used. ` +
-				`Set xaiApiKey in ${CONFIG_PATH} or the XAI_API_KEY environment variable to the key for that endpoint.`,
+					`Set xaiApiKey in ${CONFIG_PATH} or the XAI_API_KEY environment variable to the key for that endpoint.`,
 			);
 		}
 		throw new Error(
 			"xAI search unavailable. Either:\n" +
-			"  1. Use /login to sign in with a SuperGrok or X Premium subscription\n" +
-			`  2. Create ${CONFIG_PATH} with { "xaiApiKey": "your-key" }\n` +
-			"  3. Set XAI_API_KEY environment variable",
+				"  1. Use /login to sign in with a SuperGrok or X Premium subscription\n" +
+				`  2. Create ${CONFIG_PATH} with { "xaiApiKey": "your-key" }\n` +
+				"  3. Set XAI_API_KEY environment variable",
 		);
 	}
 
@@ -410,7 +414,7 @@ export async function searchWithXai(
 
 		let parsed: Record<string, unknown>;
 		try {
-			parsed = await response.json() as Record<string, unknown>;
+			parsed = (await response.json()) as Record<string, unknown>;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			throw new Error(`xAI API returned invalid JSON: ${message}`);

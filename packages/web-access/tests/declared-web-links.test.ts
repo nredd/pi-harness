@@ -1,23 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
 import { parseHTML } from "linkedom";
-import {
-	appendDeclaredWebLinks,
-	discoverDeclaredWebLinks,
-} from "../src/declared-web-links.ts";
+import { test } from "vitest";
+import { appendDeclaredWebLinks, discoverDeclaredWebLinks } from "../src/declared-web-links.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 
-function runChild(script) {
+async function runChild(script) {
 	const home = mkdtempSync(join(tmpdir(), "pi-web-access-declared-links-"));
 	writeFileSync(
 		join(home, "web-search.json"),
-		JSON.stringify({ fetchRouting: { allowRemoteHostedProviders: true } }) +
-			"\n",
+		`${JSON.stringify({ fetchRouting: { allowRemoteHostedProviders: true } })}\n`,
 		"utf8",
 	);
 	const childEnv = {
@@ -40,7 +36,7 @@ function runChild(script) {
 	])
 		delete childEnv[key];
 	try {
-		return spawnSync(process.execPath, ["--input-type=module"], {
+		return await runNode(["--input-type=module"], {
 			input: script,
 			encoding: "utf8",
 			env: childEnv,
@@ -96,16 +92,11 @@ test("discovers registered relations from Link headers and HTML declarations", (
 });
 
 test("bounds declarations while preserving their relation annotations", () => {
-	const declarations = Array.from(
-		{ length: 25 },
-		(_, index) => `<link rel="service-doc" href="/docs/${index}">`,
-	).join("");
-	const { document } = parseHTML(`<html><head>${declarations}</head></html>`);
-	const links = discoverDeclaredWebLinks(
-		document,
-		null,
-		"https://example.com/",
+	const declarations = Array.from({ length: 25 }, (_, index) => `<link rel="service-doc" href="/docs/${index}">`).join(
+		"",
 	);
+	const { document } = parseHTML(`<html><head>${declarations}</head></html>`);
+	const links = discoverDeclaredWebLinks(document, null, "https://example.com/");
 	assert.equal(links.length, 20);
 
 	const oversized = discoverDeclaredWebLinks(
@@ -115,16 +106,13 @@ test("bounds declarations while preserving their relation annotations", () => {
 	);
 	assert.deepEqual(oversized, []);
 
-	const content = appendDeclaredWebLinks(
-		"Existing: https://example.com/docs/0-extra",
-		links.slice(0, 2),
-	);
+	const content = appendDeclaredWebLinks("Existing: https://example.com/docs/0-extra", links.slice(0, 2));
 	assert.match(content, /<https:\/\/example\.com\/docs\/0>/);
 	assert.match(content, /<https:\/\/example\.com\/docs\/1>/);
 });
 
-test("HTML extraction surfaces declared documentation links without broad URL heuristics", () => {
-	const child = runChild(`
+test("HTML extraction surfaces declared documentation links without broad URL heuristics", async () => {
+	const child = await runChild(`
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
 		const article = "Readable article content remains the primary result. ".repeat(20);
@@ -178,35 +166,23 @@ test("HTML extraction surfaces declared documentation links without broad URL he
 	assert.match(output.readable.content, /Readable article content/);
 	assert.match(output.readable.content, /## Declared links/);
 	assert.match(output.readable.content, /service-desc/);
-	assert.match(
-		output.readable.content,
-		/https:\/\/example\.com\/openapi\.json/,
-	);
+	assert.match(output.readable.content, /https:\/\/example\.com\/openapi\.json/);
 	assert.deepEqual(output.readableCalls, ["https://example.com/readable"]);
 
 	assert.equal(output.shell.error, null);
 	assert.match(output.shell.content, /service-doc/);
 	assert.match(output.shell.content, /https:\/\/example\.com\/docs/);
-	assert.deepEqual(output.shellCalls, [
-		"https://example.com/shell",
-		"https://r.jina.ai/https://example.com/shell",
-	]);
+	assert.deepEqual(output.shellCalls, ["https://example.com/shell", "https://r.jina.ai/https://example.com/shell"]);
 
 	assert.equal(output.fallback.error, null);
 	assert.match(output.fallback.content, /Rendered API/);
 	assert.match(output.fallback.content, /service-desc/);
-	assert.match(
-		output.fallback.content,
-		/https:\/\/example\.com\/openapi\.json/,
-	);
+	assert.match(output.fallback.content, /https:\/\/example\.com\/openapi\.json/);
 	assert.deepEqual(output.fallbackCalls, [
 		"https://example.com/fallback",
 		"https://r.jina.ai/https://example.com/fallback",
 	]);
 
-	assert.doesNotMatch(
-		output.generic.content,
-		/https:\/\/example\.com\/developers/,
-	);
+	assert.doesNotMatch(output.generic.content, /https:\/\/example\.com\/developers/);
 	assert.equal(output.generic.error, null);
 });

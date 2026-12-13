@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const searchinfinityModuleUrl = new URL("../src/searchinfinity.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -18,7 +18,10 @@ const PROVIDER_ENV_KEYS = [
 	"SEARCHINFINITY_API_KEY",
 	"TAVILY_API_KEY",
 	"JINA_API_KEY",
-	"SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY",
+	"SERPDIVE_API_KEY",
+	"KAGI_API_KEY",
+	"OLLAMA_API_KEY",
+	"SERPBASE_API_KEY",
 	"ANYSEARCH_API_KEY",
 	"SEARXNG_BASE_URL",
 	"EXA_API_KEY",
@@ -34,17 +37,17 @@ const PROVIDER_ENV_KEYS = [
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searchinfinity-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(join(home, ".pi", "agent", "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	delete childEnv.PI_CODING_AGENT_DIR;
 	delete childEnv.XDG_CONFIG_HOME;
 	for (const key of PROVIDER_ENV_KEYS) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -54,32 +57,42 @@ function runChild(script, env = {}) {
 
 test("Searchinfinity availability reads environment and config credentials", async () => {
 	const emptyHome = await createHome();
-	let child = runChild(`
+	let child = await runChild(
+		`
 		const { isSearchinfinityAvailable } = await import(${JSON.stringify(searchinfinityModuleUrl)});
 		console.log(String(isSearchinfinityAvailable()));
-	`, { HOME: emptyHome, USERPROFILE: emptyHome });
+	`,
+		{ HOME: emptyHome, USERPROFILE: emptyHome },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(`
+	child = await runChild(
+		`
 		const { isSearchinfinityAvailable } = await import(${JSON.stringify(searchinfinityModuleUrl)});
 		console.log(String(isSearchinfinityAvailable()));
-	`, { HOME: emptyHome, USERPROFILE: emptyHome, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-env-key" });
+	`,
+		{ HOME: emptyHome, USERPROFILE: emptyHome, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-env-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 
 	const configHome = await createHome({ searchinfinityApiKey: "synthetic-searchinfinity-config-key" });
-	child = runChild(`
+	child = await runChild(
+		`
 		const { isSearchinfinityAvailable } = await import(${JSON.stringify(searchinfinityModuleUrl)});
 		console.log(String(isSearchinfinityAvailable()));
-	`, { HOME: configHome, USERPROFILE: configHome });
+	`,
+		{ HOME: configHome, USERPROFILE: configHome },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 });
 
 test("explicit Searchinfinity search maps filters and prefers model summaries", async () => {
 	const home = await createHome({ provider: "searchinfinity" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
 			calls.push({
@@ -114,34 +127,41 @@ test("explicit Searchinfinity search maps filters and prefers model summaries", 
 			domainFilter: ["https://www.byteplus.com/docs", "-example.com"],
 		});
 		console.log(JSON.stringify({ calls, result }));
-	`, { HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.deepEqual(output.calls, [{
-		url: "https://torchlight.byteintlapi.com/search_api/web_search",
-		headers: {
-			authorization: "Bearer synthetic-searchinfinity-test-key",
-			"content-type": "application/json",
+	assert.deepEqual(output.calls, [
+		{
+			url: "https://torchlight.byteintlapi.com/search_api/web_search",
+			headers: {
+				authorization: "Bearer synthetic-searchinfinity-test-key",
+				"content-type": "application/json",
+			},
+			body: {
+				Query: "searchinfinity docs",
+				Count: 1,
+				Filter: { Sites: "www.byteplus.com", BlockHosts: "example.com" },
+				TimeRange: "OneWeek",
+			},
 		},
-		body: {
-			Query: "searchinfinity docs",
-			Count: 1,
-			Filter: { Sites: "www.byteplus.com", BlockHosts: "example.com" },
-			TimeRange: "OneWeek",
-		},
-	}]);
+	]);
 	assert.equal(output.result.provider, "searchinfinity");
-	assert.deepEqual(output.result.results, [{
-		title: "Searchinfinity Docs",
-		url: "https://www.byteplus.com/docs",
-		snippet: "Model generated summary.",
-	}]);
+	assert.deepEqual(output.result.results, [
+		{
+			title: "Searchinfinity Docs",
+			url: "https://www.byteplus.com/docs",
+			snippet: "Model generated summary.",
+		},
+	]);
 });
 
 test("Searchinfinity maps business error codes to HTTP semantics", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const errors = [];
 		globalThis.fetch = async (url, init) => {
 			const body = JSON.parse(init.body);
@@ -162,7 +182,9 @@ test("Searchinfinity maps business error codes to HTTP semantics", async () => {
 			catch (err) { errors.push(err.message); }
 		}
 		console.log(JSON.stringify({ errors }));
-	`, { HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -176,14 +198,17 @@ test("Searchinfinity maps business error codes to HTTP semantics", async () => {
 
 test("Searchinfinity errors redact credentials", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("rejected synthetic-searchinfinity-secret", { status: 401 });
 		const { searchWithSearchinfinity } = await import(${JSON.stringify(searchinfinityModuleUrl)});
 		let error = "";
 		try { await searchWithSearchinfinity("redact me"); }
 		catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error }));
-	`, { HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-secret" });
+	`,
+		{ HOME: home, USERPROFILE: home, SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-secret" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -196,7 +221,8 @@ test("configured searchRouting can select Searchinfinity", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["searchinfinity"], fallbackOn: ["network"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			ResponseMetadata: { RequestId: "req-3" },
 			Result: {
@@ -210,7 +236,14 @@ test("configured searchRouting can select Searchinfinity", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, results: result.results }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key" });
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			SEARCHINFINITY_API_KEY: "synthetic-searchinfinity-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());

@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const queritModuleUrl = new URL("../src/querit.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
-const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url)
-	.href;
+const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
 
 const PROVIDER_ENV_KEYS = [
 	"OPENAI_API_KEY",
@@ -40,21 +39,17 @@ const PROVIDER_ENV_KEYS = [
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-querit-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(
-		join(home, ".pi", "agent", "web-search.json"),
-		JSON.stringify(config) + "\n",
-		"utf8",
-	);
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	delete childEnv.PI_CODING_AGENT_DIR;
 	delete childEnv.XDG_CONFIG_HOME;
 	for (const key of PROVIDER_ENV_KEYS) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -64,7 +59,7 @@ function runChild(script, env = {}) {
 
 test("Querit availability reads environment and config credentials", async () => {
 	const emptyHome = await createHome();
-	let child = runChild(
+	let child = await runChild(
 		`
 		const { isQueritAvailable } = await import(${JSON.stringify(queritModuleUrl)});
 		console.log(String(isQueritAvailable()));
@@ -74,7 +69,7 @@ test("Querit availability reads environment and config credentials", async () =>
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(
+	child = await runChild(
 		`
 		const { isQueritAvailable } = await import(${JSON.stringify(queritModuleUrl)});
 		console.log(String(isQueritAvailable()));
@@ -91,7 +86,7 @@ test("Querit availability reads environment and config credentials", async () =>
 	const configHome = await createHome({
 		queritApiKey: "synthetic-querit-config-key",
 	});
-	child = runChild(
+	child = await runChild(
 		`
 		const { isQueritAvailable } = await import(${JSON.stringify(queritModuleUrl)});
 		console.log(String(isQueritAvailable()));
@@ -103,14 +98,12 @@ test("Querit availability reads environment and config credentials", async () =>
 });
 
 test("Querit resolves command credentials only when a request starts", async () => {
-	const markerDir = await mkdtemp(
-		join(tmpdir(), "pi-web-access-querit-marker-"),
-	);
+	const markerDir = await mkdtemp(join(tmpdir(), "pi-web-access-querit-marker-"));
 	const marker = join(markerDir, "ran");
 	const home = await createHome({
 		queritApiKey: `!touch ${marker} && printf synthetic-querit-command-key`,
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		import { existsSync } from "node:fs";
 		const { isQueritAvailable, searchWithQuerit } = await import(${JSON.stringify(queritModuleUrl)});
@@ -139,7 +132,7 @@ test("Querit resolves command credentials only when a request starts", async () 
 
 test("Querit search maps SDK filters and retrieves inline contents", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -244,7 +237,7 @@ test("Querit search maps SDK filters and retrieves inline contents", async () =>
 
 test("Querit contents requests are batched at ten URLs", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		const contentBatches = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -293,7 +286,7 @@ test("Querit contents requests are batched at ten URLs", async () => {
 
 test("Querit extraction maps contents metadata and timeout", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		let call = null;
 		globalThis.fetch = async (url, init = {}) => {
@@ -344,7 +337,7 @@ test("Querit extraction maps contents metadata and timeout", async () => {
 
 test("Querit errors redact credentials and surface API-level failures", async () => {
 	const home = await createHome();
-	let child = runChild(
+	let child = await runChild(
 		`
 		globalThis.fetch = async () => new Response("rejected synthetic-querit-secret", { status: 401 });
 		const { searchWithQuerit } = await import(${JSON.stringify(queritModuleUrl)});
@@ -366,7 +359,7 @@ test("Querit errors redact credentials and surface API-level failures", async ()
 	assert.equal(output.error.includes("synthetic-querit-secret"), false);
 	assert.match(output.error, /\[redacted\]/i);
 
-	child = runChild(
+	child = await runChild(
 		`
 		globalThis.fetch = async () => new Response(JSON.stringify({ error_code: 429, error_msg: "quota exceeded", search_id: 301 }), { status: 200 });
 		const { searchWithQuerit } = await import(${JSON.stringify(queritModuleUrl)});
@@ -384,17 +377,14 @@ test("Querit errors redact credentials and surface API-level failures", async ()
 
 	assert.equal(child.status, 0, child.stderr);
 	output = JSON.parse(child.stdout.trim());
-	assert.equal(
-		output.error,
-		"Querit Search API returned error 429: quota exceeded",
-	);
+	assert.equal(output.error, "Querit Search API returned error 429: quota exceeded");
 });
 
 test("configured search routing can select Querit", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["querit"], fallbackOn: ["network"] },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			error_code: 200,
@@ -424,7 +414,7 @@ test("fetch_content uses Querit after local and earlier hosted extraction fail",
 	const home = await createHome({
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -510,7 +500,7 @@ test("Querit provider timeout continues to the next fetch_content fallback", asy
 	const home = await createHome({
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {

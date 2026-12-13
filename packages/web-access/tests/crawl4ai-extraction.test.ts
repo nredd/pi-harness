@@ -1,27 +1,38 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const crawl4aiModuleUrl = new URL("../src/crawl4ai.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
 
 // Each child gets its own empty config home so a developer's real web-search.json never leaks into a test.
-function runChild(script, env = {}, config = null) {
+async function runChild(script, env = {}, config = null) {
 	const home = mkdtempSync(join(tmpdir(), "pi-web-access-crawl4ai-"));
-	if (config) writeFileSync(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	if (config) writeFileSync(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const childEnv = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home };
 	for (const key of [
-		"XDG_CONFIG_HOME", "CRAWL4AI_BASE_URL", "CRAWL4AI_API_TOKEN",
-		"FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY", "FIRECRAWL_API_VERSION", "FIRECRAWL_FRESH_SCRAPE",
-		"PARALLEL_API_KEY", "TINYFISH_API_KEY", "GEMINI_API_KEY",
-		"BRIGHTDATA_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "BRIGHTDATA_UNLOCKER_ZONE",
-	]) delete childEnv[key];
+		"XDG_CONFIG_HOME",
+		"CRAWL4AI_BASE_URL",
+		"CRAWL4AI_API_TOKEN",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"FIRECRAWL_API_VERSION",
+		"FIRECRAWL_FRESH_SCRAPE",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"GEMINI_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"BRIGHTDATA_UNLOCKER_ZONE",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -32,7 +43,8 @@ function runChild(script, env = {}, config = null) {
 const PUBLIC_LOOKUP = `async () => [{ address: "93.184.216.34", family: 4 }]`;
 
 test("Crawl4AI extraction posts a fit markdown request with a bearer token and titles from the first heading", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
 			captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) };
@@ -46,7 +58,9 @@ test("Crawl4AI extraction posts a fit markdown request with a bearer token and t
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const result = await extractWithCrawl4ai("https://example.com/article", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ captured, result }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com/", CRAWL4AI_API_TOKEN: "c4a-test-token" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com/", CRAWL4AI_API_TOKEN: "c4a-test-token" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.captured.url, "https://crawl.example.com/md");
@@ -62,7 +76,8 @@ test("Crawl4AI extraction posts a fit markdown request with a bearer token and t
 });
 
 test("Crawl4AI extraction sends no Authorization header without a token and returns null for empty markdown", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let headers = null;
 		globalThis.fetch = async (_url, init) => {
 			headers = Object.fromEntries(new Headers(init.headers));
@@ -71,7 +86,9 @@ test("Crawl4AI extraction sends no Authorization header without a token and retu
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const result = await extractWithCrawl4ai("https://example.com/empty", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ headers, result }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.headers.authorization, undefined);
@@ -79,7 +96,8 @@ test("Crawl4AI extraction sends no Authorization header without a token and retu
 });
 
 test("Crawl4AI resolves the token from a config credential source", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let authorization = null;
 		globalThis.fetch = async (_url, init) => {
 			authorization = Object.fromEntries(new Headers(init.headers)).authorization ?? null;
@@ -88,7 +106,10 @@ test("Crawl4AI resolves the token from a config credential source", async () => 
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const result = await extractWithCrawl4ai("https://example.com/configured", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ authorization, result }));
-	`, { CRAWL4AI_TEST_TOKEN: "from-env-source" }, { crawl4aiBaseUrl: "https://crawl.example.com", crawl4aiApiToken: "$CRAWL4AI_TEST_TOKEN" });
+	`,
+		{ CRAWL4AI_TEST_TOKEN: "from-env-source" },
+		{ crawl4aiBaseUrl: "https://crawl.example.com", crawl4aiApiToken: "$CRAWL4AI_TEST_TOKEN" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.authorization, "Bearer from-env-source");
@@ -96,7 +117,8 @@ test("Crawl4AI resolves the token from a config credential source", async () => 
 });
 
 test("fetch_content falls back to configured Crawl4AI before hosted providers", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -106,15 +128,23 @@ test("fetch_content falls back to configured Crawl4AI before hosted providers", 
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/client-rendered", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, result }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["https://example.com/client-rendered", "https://crawl.example.com/md"]);
-	assert.deepEqual(output.result, { url: "https://example.com/client-rendered", title: "Rendered", content: "# Rendered\nRendered body", error: null });
+	assert.deepEqual(output.result, {
+		url: "https://example.com/client-rendered",
+		title: "Rendered",
+		content: "# Rendered\nRendered body",
+		error: null,
+	});
 });
 
 test("fetch_content tries Firecrawl before Crawl4AI when both are configured", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -125,7 +155,9 @@ test("fetch_content tries Firecrawl before Crawl4AI when both are configured", a
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/order", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, result }));
-	`, { FIRECRAWL_BASE_URL: "https://firecrawl.example.com", CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://firecrawl.example.com", CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, [
@@ -137,7 +169,8 @@ test("fetch_content tries Firecrawl before Crawl4AI when both are configured", a
 });
 
 test("Crawl4AI extraction errors remain visible in fetch_content guidance", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -147,7 +180,10 @@ test("Crawl4AI extraction errors remain visible in fetch_content guidance", asyn
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/client-rendered", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, error: result.error }));
-	`, {}, { crawl4aiBaseUrl: "https://crawl.example.com" });
+	`,
+		{},
+		{ crawl4aiBaseUrl: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.match(output.error, /Crawl4AI fallback failed: Crawl4AI md error 502/);
@@ -155,7 +191,8 @@ test("Crawl4AI extraction errors remain visible in fetch_content guidance", asyn
 });
 
 test("Crawl4AI unsuccessful envelopes mentioning abort remain visible in fetch_content guidance", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -165,16 +202,22 @@ test("Crawl4AI unsuccessful envelopes mentioning abort remain visible in fetch_c
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/client-rendered", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, error: result.error }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["https://example.com/client-rendered", "https://crawl.example.com/md"]);
-	assert.match(output.error, /Crawl4AI fallback failed: Crawl4AI md unsuccessful: browser navigation aborted unexpectedly/);
+	assert.match(
+		output.error,
+		/Crawl4AI fallback failed: Crawl4AI md unsuccessful: browser navigation aborted unexpectedly/,
+	);
 	assert.notEqual(output.error, "Aborted");
 });
 
 test("Crawl4AI malformed and unsuccessful envelopes throw visible errors", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const responses = [
 			[],
 			{ markdown: "# No success flag" },
@@ -191,7 +234,9 @@ test("Crawl4AI malformed and unsuccessful envelopes throw visible errors", async
 			catch (err) { errors.push(err.message); }
 		}
 		console.log(JSON.stringify({ errors }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()).errors, [
 		"Crawl4AI md returned an unexpected response shape",
@@ -203,7 +248,8 @@ test("Crawl4AI malformed and unsuccessful envelopes throw visible errors", async
 });
 
 test("Crawl4AI never leaks the configured token through a JSON parse failure", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("c4a-secret", { status: 200 });
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const { activityMonitor } = await import(${JSON.stringify(activityModuleUrl)});
@@ -212,7 +258,9 @@ test("Crawl4AI never leaks the configured token through a JSON parse failure", a
 		catch (err) { thrown = err.message; }
 		const logged = JSON.stringify(activityMonitor.getEntries());
 		console.log(JSON.stringify({ thrown, logged }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.thrown, "Crawl4AI md returned invalid JSON");
@@ -221,7 +269,8 @@ test("Crawl4AI never leaks the configured token through a JSON parse failure", a
 });
 
 test("Crawl4AI redacts a token that crosses the HTTP error excerpt boundary", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("x".repeat(295) + "boundary-secret-token" + "tail", { status: 502 });
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const { activityMonitor } = await import(${JSON.stringify(activityModuleUrl)});
@@ -230,7 +279,9 @@ test("Crawl4AI redacts a token that crosses the HTTP error excerpt boundary", as
 		catch (err) { thrown = err.message; }
 		const logged = JSON.stringify(activityMonitor.getEntries());
 		console.log(JSON.stringify({ thrown, logged }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "boundary-secret-token" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "boundary-secret-token" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.match(output.thrown, /^Crawl4AI md error 502: /);
@@ -239,7 +290,8 @@ test("Crawl4AI redacts a token that crosses the HTTP error excerpt boundary", as
 });
 
 test("Crawl4AI rejects private targets without invoking the configured instance", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("{}", { status: 200 }); };
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
@@ -250,7 +302,9 @@ test("Crawl4AI rejects private targets without invoking the configured instance"
 		try { await extractWithCrawl4ai("https://internal.example.com/", undefined, { lookup: async () => [{ address: "10.0.0.5", family: 4 }] }); }
 		catch (err) { errors.push(err.message); }
 		console.log(JSON.stringify({ errors, fetchCalls }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.errors.length, 4);
@@ -259,7 +313,8 @@ test("Crawl4AI rejects private targets without invoking the configured instance"
 
 test("Crawl4AI API base allows configured loopback without global SSRF allow ranges", async () => {
 	for (const crawl4aiBaseUrl of ["http://localhost:11235", "http://127.0.0.1:11235"]) {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -268,7 +323,10 @@ test("Crawl4AI API base allows configured loopback without global SSRF allow ran
 			const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 			const result = await extractWithCrawl4ai("https://example.com/local", undefined, { lookup: ${PUBLIC_LOOKUP} });
 			console.log(JSON.stringify({ calls, result }));
-		`, {}, { crawl4aiBaseUrl });
+		`,
+			{},
+			{ crawl4aiBaseUrl },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.deepEqual(output.calls, [`${crawl4aiBaseUrl}/md`]);
@@ -277,7 +335,8 @@ test("Crawl4AI API base allows configured loopback without global SSRF allow ran
 });
 
 test("Crawl4AI rejects every cross-origin redirect before fetching the redirected origin", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		const results = [];
 		for (const status of [301, 302, 303, 307, 308]) {
@@ -293,7 +352,9 @@ test("Crawl4AI rejects every cross-origin redirect before fetching the redirecte
 			results.push({ status, calls, error });
 		}
 		console.log(JSON.stringify({ results }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const body = JSON.stringify({ url: "https://example.com/a", f: "fit" });
 	for (const result of JSON.parse(child.stdout.trim()).results) {
@@ -305,7 +366,8 @@ test("Crawl4AI rejects every cross-origin redirect before fetching the redirecte
 });
 
 test("Crawl4AI replays same-origin 301 and 302 POSTs but rejects a later cross-origin redirect", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
 			calls.push({ url: String(url), method: init.method, body: init.body, auth: Object.fromEntries(new Headers(init.headers)).authorization ?? null });
@@ -318,7 +380,9 @@ test("Crawl4AI replays same-origin 301 and 302 POSTs but rejects a later cross-o
 		try { await extractWithCrawl4ai("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 		catch (err) { error = err.message; }
 		console.log(JSON.stringify({ calls, error }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com", CRAWL4AI_API_TOKEN: "c4a-secret" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	const body = JSON.stringify({ url: "https://example.com/a", f: "fit" });
@@ -330,7 +394,8 @@ test("Crawl4AI replays same-origin 301 and 302 POSTs but rejects a later cross-o
 });
 
 test("Crawl4AI follows a 303 as a bodyless GET and keeps the POST on 307", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const run = async (status) => {
 			let calls = [];
 			globalThis.fetch = async (url, init) => {
@@ -344,7 +409,9 @@ test("Crawl4AI follows a 303 as a bodyless GET and keeps the POST on 307", async
 			return calls[1];
 		};
 		console.log(JSON.stringify({ seeOther: await run(303), temporary: await run(307) }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.seeOther, { url: "https://crawl.example.com/elsewhere", method: "GET", hasBody: false });
@@ -352,7 +419,8 @@ test("Crawl4AI follows a 303 as a bodyless GET and keeps the POST on 307", async
 });
 
 test("Crawl4AI does not resurrect the POST when a 303 is followed by a 301", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
 			calls.push({ url: String(url), method: init.method, hasBody: Boolean(init.body) });
@@ -363,7 +431,9 @@ test("Crawl4AI does not resurrect the POST when a 303 is followed by a 301", asy
 		const { extractWithCrawl4ai } = await import(${JSON.stringify(crawl4aiModuleUrl)});
 		await extractWithCrawl4ai("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()).calls, [
 		{ url: "https://crawl.example.com/md", method: "POST", hasBody: true },
@@ -373,7 +443,8 @@ test("Crawl4AI does not resurrect the POST when a 303 is followed by a 301", asy
 });
 
 test("Crawl4AI keeps the loopback exemption on the configured origin and blocks a pivot to another loopback service", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
 			calls.push({ url: String(url), method: init.method, body: init.body });
@@ -386,7 +457,10 @@ test("Crawl4AI keeps the loopback exemption on the configured origin and blocks 
 		try { await extractWithCrawl4ai("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 		catch (err) { pivotError = err.message; }
 		console.log(JSON.stringify({ calls, pivotError }));
-	`, {}, { crawl4aiBaseUrl: "http://127.0.0.1:11235" });
+	`,
+		{},
+		{ crawl4aiBaseUrl: "http://127.0.0.1:11235" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	const body = JSON.stringify({ url: "https://example.com/a", f: "fit" });
@@ -399,7 +473,8 @@ test("Crawl4AI keeps the loopback exemption on the configured origin and blocks 
 });
 
 test("Crawl4AI blocks a loopback base redirecting to localhost", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -410,7 +485,10 @@ test("Crawl4AI blocks a loopback base redirecting to localhost", async () => {
 		try { await extractWithCrawl4ai("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 		catch (err) { redirectError = err.message; }
 		console.log(JSON.stringify({ calls, redirectError }));
-	`, {}, { crawl4aiBaseUrl: "http://127.0.0.1:11235" });
+	`,
+		{},
+		{ crawl4aiBaseUrl: "http://127.0.0.1:11235" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["http://127.0.0.1:11235/md"]);
@@ -418,7 +496,8 @@ test("Crawl4AI blocks a loopback base redirecting to localhost", async () => {
 });
 
 test("Crawl4AI blocks configured base redirects to private targets", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -429,7 +508,9 @@ test("Crawl4AI blocks configured base redirects to private targets", async () =>
 		try { await extractWithCrawl4ai("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 		catch (err) { redirectError = err.message; }
 		console.log(JSON.stringify({ calls, redirectError }));
-	`, { CRAWL4AI_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ CRAWL4AI_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["https://crawl.example.com/md"]);

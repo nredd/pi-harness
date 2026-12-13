@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
@@ -80,9 +80,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"Search1API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "search1apiApiKey": "your-key" }\n` +
-			"  2. Set SEARCH1API_KEY environment variable\n" +
-			"Create a key at https://dashboard.search1api.com",
+				`  1. Create ${CONFIG_PATH} with { "search1apiApiKey": "your-key" }\n` +
+				"  2. Set SEARCH1API_KEY environment variable\n" +
+				"Create a key at https://dashboard.search1api.com",
 		);
 	}
 	return key;
@@ -176,11 +176,13 @@ function mapSearchResults(results: Search1APISearchResult[] | undefined): Search
 	return results.flatMap((item) => {
 		if (!item || typeof item.link !== "string" || item.link.trim().length === 0) return [];
 		const url = item.link.trim();
-		return [{
-			title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
-			url,
-			snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
-		}];
+		return [
+			{
+				title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
+				url,
+				snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
+			},
+		];
 	});
 }
 
@@ -189,12 +191,14 @@ function mapInlineContent(results: Search1APISearchResult[] | undefined): Extrac
 	return results.flatMap((item) => {
 		if (!item || typeof item.link !== "string" || item.link.trim().length === 0) return [];
 		if (typeof item.content !== "string" || item.content.trim().length === 0) return [];
-		return [{
-			url: item.link.trim(),
-			title: typeof item.title === "string" ? item.title.trim() : "",
-			content: item.content,
-			error: null,
-		}];
+		return [
+			{
+				url: item.link.trim(),
+				title: typeof item.title === "string" ? item.title.trim() : "",
+				content: item.content,
+				error: null,
+			},
+		];
 	});
 }
 

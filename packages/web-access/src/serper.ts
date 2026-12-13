@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const SERPER_SEARCH_URL = "https://google.serper.dev/search";
@@ -64,9 +64,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Serper API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "serperApiKey": "your-key" }\n` +
-			"  2. Set SERPER_API_KEY environment variable\n" +
-			"Get a key at https://serper.dev",
+				`  1. Create ${CONFIG_PATH} with { "serperApiKey": "your-key" }\n` +
+				"  2. Set SERPER_API_KEY environment variable\n" +
+				"Get a key at https://serper.dev",
 		);
 	}
 	return apiKey;
@@ -104,7 +104,7 @@ function passesDomainFilters(url: string, filters: DomainFilters): boolean {
 function buildQuery(query: string, filters: DomainFilters): string {
 	const parts = [query];
 	if (filters.include.length === 1) parts.push(`site:${filters.include[0]}`);
-	if (filters.include.length > 1) parts.push(`(${filters.include.map(domain => `site:${domain}`).join(" OR ")})`);
+	if (filters.include.length > 1) parts.push(`(${filters.include.map((domain) => `site:${domain}`).join(" OR ")})`);
 	for (const domain of filters.exclude) parts.push(`-site:${domain}`);
 	return parts.join(" ");
 }
@@ -125,7 +125,11 @@ function parseResponse(value: unknown): SerperResult[] {
 }
 
 export function isSerperAvailable(): boolean {
-	return hasCredentialSource({ provider: "Serper", configuredValue: loadConfig().serperApiKey, environmentValue: process.env.SERPER_API_KEY });
+	return hasCredentialSource({
+		provider: "Serper",
+		configuredValue: loadConfig().serperApiKey,
+		environmentValue: process.env.SERPER_API_KEY,
+	});
 }
 
 export async function searchWithSerper(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
@@ -139,8 +143,14 @@ export async function searchWithSerper(query: string, options: SearchOptions = {
 		response = await fetch(SERPER_SEARCH_URL, {
 			method: "POST",
 			headers: { "X-API-KEY": apiKey, "Content-Type": "application/json", Accept: "application/json" },
-			body: JSON.stringify({ q: buildQuery(query, filters), num: requestCount, ...(options.recencyFilter ? { tbs: RECENCY_TBS[options.recencyFilter] } : {}) }),
-			signal: options.signal ? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal]) : AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			body: JSON.stringify({
+				q: buildQuery(query, filters),
+				num: requestCount,
+				...(options.recencyFilter ? { tbs: RECENCY_TBS[options.recencyFilter] } : {}),
+			}),
+			signal: options.signal
+				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
 		});
 	} catch (err) {
 		const message = errorMessage(err);
@@ -178,7 +188,8 @@ export async function searchWithSerper(query: string, options: SearchOptions = {
 		if (typeof entry.link !== "string" || !entry.link) continue;
 		if (!passesDomainFilters(entry.link, filters)) continue;
 		results.push({
-			title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : `Source ${results.length + 1}`,
+			title:
+				typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : `Source ${results.length + 1}`,
 			url: entry.link,
 			snippet: typeof entry.snippet === "string" ? entry.snippet : "",
 		});

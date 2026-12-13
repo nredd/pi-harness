@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
 
 const KEENABLE_SEARCH_URL = "https://api.keenable.ai/v1/search";
@@ -94,7 +94,8 @@ function passesDomainFilters(url: URL, filters: DomainFilters): boolean {
 // window has to be filtered down locally to find in-domain pages.
 function buildQuery(query: string, filters: DomainFilters, site: string | undefined): string {
 	const parts = [query];
-	if (!site && filters.include.length > 1) parts.push(`(${filters.include.map(domain => `site:${domain}`).join(" OR ")})`);
+	if (!site && filters.include.length > 1)
+		parts.push(`(${filters.include.map((domain) => `site:${domain}`).join(" OR ")})`);
 	for (const domain of filters.exclude) parts.push(`-site:${domain}`);
 	return parts.join(" ");
 }
@@ -152,17 +153,22 @@ export async function searchWithKeenable(query: string, options: SearchOptions =
 	let response: Response;
 	let entries: KeenableResult[];
 	try {
-		response = await fetchWithCredentialRedirects(apiKey ? KEENABLE_SEARCH_URL : KEENABLE_PUBLIC_SEARCH_URL, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(body),
-			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
-		}, ["X-API-Key"]);
+		response = await fetchWithCredentialRedirects(
+			apiKey ? KEENABLE_SEARCH_URL : KEENABLE_PUBLIC_SEARCH_URL,
+			{
+				method: "POST",
+				headers,
+				body: JSON.stringify(body),
+				signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
+			},
+			["X-API-Key"],
+		);
 		if (!response.ok) {
 			const errorText = redactCredential(await response.text(), apiKey).slice(0, 300);
-			const hint = response.status === 429 && !apiKey
-				? ` (keyless rate limit; set keenableApiKey or KEENABLE_API_KEY to raise it)`
-				: "";
+			const hint =
+				response.status === 429 && !apiKey
+					? ` (keyless rate limit; set keenableApiKey or KEENABLE_API_KEY to raise it)`
+					: "";
 			throw new Error(`Keenable error ${response.status}: ${errorText}${hint}`);
 		}
 		let rawData: unknown;
@@ -183,12 +189,12 @@ export async function searchWithKeenable(query: string, options: SearchOptions =
 		const outgoing = providerTimeout
 			? new Error(`Keenable request timed out after ${Math.round(SEARCH_TIMEOUT_MS / 1000)}s`)
 			: (() => {
-				const redactedMessage = redactCredential(message, apiKey);
-				if (redactedMessage === message && err instanceof Error) return err;
-				const redactedError = new Error(redactedMessage);
-				if (err instanceof Error) redactedError.name = err.name;
-				return redactedError;
-			})();
+					const redactedMessage = redactCredential(message, apiKey);
+					if (redactedMessage === message && err instanceof Error) return err;
+					const redactedError = new Error(redactedMessage);
+					if (err instanceof Error) redactedError.name = err.name;
+					return redactedError;
+				})();
 		activityMonitor.logError(activityId, redactCredential(errorMessage(outgoing), apiKey));
 		throw outgoing;
 	}

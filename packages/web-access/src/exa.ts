@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveApiBaseUrl } from "./utils.ts";
 
 const EXA_API_BASE_URL = "https://api.exa.ai";
@@ -114,12 +114,10 @@ function recencyToStartDate(filter: string): string {
 
 function mapDomainFilter(domainFilter: string[] | undefined): { includeDomains?: string[]; excludeDomains?: string[] } {
 	if (!domainFilter?.length) return {};
-	const includeDomains = domainFilter
-		.filter(d => !d.startsWith("-") && d.trim().length > 0)
-		.map(d => d.trim());
+	const includeDomains = domainFilter.filter((d) => !d.startsWith("-") && d.trim().length > 0).map((d) => d.trim());
 	const excludeDomains = domainFilter
-		.filter(d => d.startsWith("-"))
-		.map(d => d.slice(1).trim())
+		.filter((d) => d.startsWith("-"))
+		.map((d) => d.slice(1).trim())
 		.filter(Boolean);
 	return {
 		...(includeDomains.length ? { includeDomains } : {}),
@@ -161,9 +159,12 @@ function buildAnswerFromSearchResults(results: ExaSearchResponse["results"]): st
 		const item = results[i];
 		if (!item?.url) continue;
 		const highlights = normalizeHighlights(item.highlights);
-		const content = highlights.length > 0
-			? highlights.join(" ")
-			: typeof item.text === "string" ? item.text.trim().slice(0, 1000) : "";
+		const content =
+			highlights.length > 0
+				? highlights.join(" ")
+				: typeof item.text === "string"
+					? item.text.trim().slice(0, 1000)
+					: "";
 		if (!content) continue;
 		const sourceTitle = item.title || fallbackSourceLabel(item.url, i);
 		parts.push(`${content}\nSource: ${sourceTitle} (${item.url})`);
@@ -188,9 +189,11 @@ function mapResults(results: ExaSearchResponse["results"]): SearchResponse["resu
 
 function mapInlineContent(results: ExaSearchResponse["results"]): ExtractedContent[] {
 	if (!results?.length) return [];
-	return results.flatMap((r, i) => r?.url && typeof r.text === "string" && r.text.length > 0
-		? [{ url: r.url, title: r.title || fallbackSourceLabel(r.url, i), content: r.text, error: null }]
-		: []);
+	return results.flatMap((r, i) =>
+		r?.url && typeof r.text === "string" && r.text.length > 0
+			? [{ url: r.url, title: r.title || fallbackSourceLabel(r.url, i), content: r.text, error: null }]
+			: [],
+	);
 }
 
 function toSearchResponse(
@@ -212,7 +215,7 @@ export async function callExaMcp(
 		method: "POST",
 		headers: {
 			"Content-Type": "application/json",
-			"Accept": "application/json, text/event-stream",
+			Accept: "application/json, text/event-stream",
 			"x-exa-source": "pi-web-access",
 		},
 		body: JSON.stringify({
@@ -238,7 +241,7 @@ export async function callExaMcp(
 	}
 
 	const body = await response.text();
-	const dataLines = body.split("\n").filter(line => line.startsWith("data:"));
+	const dataLines = body.split("\n").filter((line) => line.startsWith("data:"));
 
 	let parsed: ExaMcpRpcResponse | null = null;
 	for (const line of dataLines) {
@@ -250,8 +253,7 @@ export async function callExaMcp(
 				parsed = candidate;
 				break;
 			}
-		} catch {
-		}
+		} catch {}
 	}
 
 	if (!parsed) {
@@ -260,8 +262,7 @@ export async function callExaMcp(
 			if (candidate?.result || candidate?.error) {
 				parsed = candidate;
 			}
-		} catch {
-		}
+		} catch {}
 	}
 
 	if (!parsed) {
@@ -276,14 +277,14 @@ export async function callExaMcp(
 
 	if (parsed.result?.isError) {
 		const message = parsed.result.content
-			?.find(item => item.type === "text" && typeof item.text === "string")
+			?.find((item) => item.type === "text" && typeof item.text === "string")
 			?.text?.trim();
 		throw new Error(message || "Exa MCP returned an error");
 	}
 
-	const text = parsed.result?.content
-		?.find(item => item.type === "text" && typeof item.text === "string" && item.text.trim().length > 0)
-		?.text;
+	const text = parsed.result?.content?.find(
+		(item) => item.type === "text" && typeof item.text === "string" && item.text.trim().length > 0,
+	)?.text;
 
 	if (!text) {
 		throw new Error("Exa MCP returned empty content");
@@ -293,23 +294,25 @@ export async function callExaMcp(
 }
 
 function parseMcpResults(text: string): McpParsedResult[] | null {
-	const blocks = text.split(/(?=^Title: )/m).filter(block => block.trim().length > 0);
-	const parsed = blocks.map(block => {
-		const title = block.match(/^Title: (.+)/m)?.[1]?.trim() ?? "";
-		const url = block.match(/^URL: (.+)/m)?.[1]?.trim() ?? "";
-		let content = "";
-		const textStart = block.indexOf("\nText: ");
-		if (textStart >= 0) {
-			content = block.slice(textStart + 7).trim();
-		} else {
-			const hlMatch = block.match(/\nHighlights:\s*\n/);
-			if (hlMatch?.index != null) {
-				content = block.slice(hlMatch.index + hlMatch[0].length).trim();
+	const blocks = text.split(/(?=^Title: )/m).filter((block) => block.trim().length > 0);
+	const parsed = blocks
+		.map((block) => {
+			const title = block.match(/^Title: (.+)/m)?.[1]?.trim() ?? "";
+			const url = block.match(/^URL: (.+)/m)?.[1]?.trim() ?? "";
+			let content = "";
+			const textStart = block.indexOf("\nText: ");
+			if (textStart >= 0) {
+				content = block.slice(textStart + 7).trim();
+			} else {
+				const hlMatch = block.match(/\nHighlights:\s*\n/);
+				if (hlMatch?.index != null) {
+					content = block.slice(hlMatch.index + hlMatch[0].length).trim();
+				}
 			}
-		}
-		content = content.replace(/\n---\s*$/, "").trim();
-		return { title, url, content };
-	}).filter(result => result.url.length > 0);
+			content = content.replace(/\n---\s*$/, "").trim();
+			return { title, url, content };
+		})
+		.filter((result) => result.url.length > 0);
 	return parsed.length > 0 ? parsed : null;
 }
 
@@ -327,9 +330,18 @@ function buildAnswerFromMcpResults(results: McpParsedResult[]): string {
 }
 
 function mapMcpInlineContent(results: McpParsedResult[]): ExtractedContent[] {
-	return results.flatMap((result, i) => result.content.length > 0
-		? [{ url: result.url, title: result.title || fallbackSourceLabel(result.url, i), content: result.content, error: null }]
-		: []);
+	return results.flatMap((result, i) =>
+		result.content.length > 0
+			? [
+					{
+						url: result.url,
+						title: result.title || fallbackSourceLabel(result.url, i),
+						content: result.content,
+						error: null,
+					},
+				]
+			: [],
+	);
 }
 
 function buildMcpQuery(query: string, options: ExaSearchOptions): string {
@@ -342,10 +354,18 @@ function buildMcpQuery(query: string, options: ExaSearchOptions): string {
 	if (options.recencyFilter) {
 		const now = new Date();
 		switch (options.recencyFilter) {
-			case "day": parts.push("past 24 hours"); break;
-			case "week": parts.push("past week"); break;
-			case "month": parts.push(`${now.toLocaleString("en", { month: "long" })} ${now.getFullYear()}`); break;
-			case "year": parts.push(String(now.getFullYear())); break;
+			case "day":
+				parts.push("past 24 hours");
+				break;
+			case "week":
+				parts.push("past week");
+				break;
+			case "month":
+				parts.push(`${now.toLocaleString("en", { month: "long" })} ${now.getFullYear()}`);
+				break;
+			case "year":
+				parts.push(String(now.getFullYear()));
+				break;
 		}
 	}
 	if (options.category) parts.push(options.category);
@@ -402,11 +422,15 @@ async function searchWithFilteredExaMcp(
 	basicArgs: Record<string, unknown>,
 ): Promise<SearchResponse | null> {
 	try {
-		return await searchWithExaMcpTool(EXA_MCP_ADVANCED_TOOL, {
-			...exaSearchArgs(query, options),
-			enableHighlights: true,
-			textMaxCharacters: options.includeContent ? 50000 : 3000,
-		}, options);
+		return await searchWithExaMcpTool(
+			EXA_MCP_ADVANCED_TOOL,
+			{
+				...exaSearchArgs(query, options),
+				enableHighlights: true,
+				textMaxCharacters: options.includeContent ? 50000 : 3000,
+			},
+			options,
+		);
 	} catch (err) {
 		if (isAbortMessage(err instanceof Error ? err.message : String(err))) throw err;
 		// The basic tool ignores every argument except query/numResults, so the
@@ -418,7 +442,8 @@ async function searchWithFilteredExaMcp(
 async function searchWithExaMcp(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse | null> {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const basicArgs = { query: buildMcpQuery(query, options), numResults: options.numResults ?? 5 };
-	const filtered = !!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category;
+	const filtered =
+		!!options.includeContent || !!options.recencyFilter || !!options.domainFilter?.length || !!options.category;
 
 	try {
 		const response = filtered
@@ -459,24 +484,26 @@ export async function searchWithExa(query: string, options: ExaSearchOptions = {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 
 	try {
-		const response = await fetchWithCredentialRedirects(`${apiBaseUrl}/search`, {
-			method: "POST",
-			headers: exaApiHeaders(apiKey),
-			body: JSON.stringify({
-				...exaSearchArgs(query, options),
-				contents: options.includeContent
-					? { text: true, highlights: true }
-					: { highlights: true },
-			}),
-			signal: requestSignal(options.signal),
-		}, ["x-api-key"]);
+		const response = await fetchWithCredentialRedirects(
+			`${apiBaseUrl}/search`,
+			{
+				method: "POST",
+				headers: exaApiHeaders(apiKey),
+				body: JSON.stringify({
+					...exaSearchArgs(query, options),
+					contents: options.includeContent ? { text: true, highlights: true } : { highlights: true },
+				}),
+				signal: requestSignal(options.signal),
+			},
+			["x-api-key"],
+		);
 
 		if (!response.ok) {
 			const errorText = redactCredential(await response.text(), apiKey);
 			throw new Error(`Exa API error ${response.status}: ${errorText.slice(0, 300)}`);
 		}
 
-		const data = await response.json() as ExaSearchResponse;
+		const data = (await response.json()) as ExaSearchResponse;
 		activityMonitor.logComplete(activityId, response.status);
 
 		return toSearchResponse(

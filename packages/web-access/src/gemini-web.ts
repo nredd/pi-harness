@@ -1,7 +1,17 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { getLastGoogleCookieDiagnostic, getLastGoogleCookieDiagnosticDetails, type BrowserCookieDiagnosticDetails, type CookieMap, getGoogleCookies } from "./chrome-cookies.ts";
-import { getBrowserCookieSelectionFromConfig, isBrowserCookieAccessAllowed, normalizeChromeProfile } from "./gemini-web-config.ts";
+import {
+	type BrowserCookieDiagnosticDetails,
+	type CookieMap,
+	getGoogleCookies,
+	getLastGoogleCookieDiagnostic,
+	getLastGoogleCookieDiagnosticDetails,
+} from "./chrome-cookies.ts";
+import {
+	getBrowserCookieSelectionFromConfig,
+	isBrowserCookieAccessAllowed,
+	normalizeChromeProfile,
+} from "./gemini-web-config.ts";
 
 const GEMINI_APP_URL = "https://gemini.google.com/app";
 const GEMINI_STREAM_GENERATE_URL =
@@ -128,16 +138,10 @@ export async function getActiveGoogleEmail(cookies: CookieMap): Promise<string |
 	if (!cookieHeader) return null;
 
 	try {
-		const html = await fetchWithCookieRedirects(
-			GEMINI_APP_URL,
-			cookieHeader,
-			10,
-			AbortSignal.timeout(10000),
-		);
+		const html = await fetchWithCookieRedirects(GEMINI_APP_URL, cookieHeader, 10, AbortSignal.timeout(10000));
 		const email = extractEmailFromGeminiHtml(html);
 		if (email) return email;
-	} catch {
-	}
+	} catch {}
 
 	try {
 		const response = await fetchWithCookieRedirects(
@@ -159,7 +163,9 @@ export async function queryWithCookies(
 ): Promise<string> {
 	const model = options.model ?? DEFAULT_GEMINI_WEB_MODEL;
 	if (!MODEL_HEADERS[model]) {
-		throw new Error(`Gemini Web does not support model ${model}; configure Gemini API or choose a supported Gemini Web model.`);
+		throw new Error(
+			`Gemini Web does not support model ${model}; configure Gemini API or choose a supported Gemini Web model.`,
+		);
 	}
 	const timeoutMs = options.timeoutMs ?? 120000;
 
@@ -235,8 +241,7 @@ async function runGeminiWebOnce(
 		try {
 			const json = JSON.parse(trimJsonEnvelope(rawText));
 			errorCode = extractErrorCode(json);
-		} catch {
-		}
+		} catch {}
 		return {
 			text: "",
 			errorCode,
@@ -245,10 +250,7 @@ async function runGeminiWebOnce(
 	}
 }
 
-async function fetchAccessToken(
-	cookieHeader: string,
-	signal: AbortSignal,
-): Promise<string> {
+async function fetchAccessToken(cookieHeader: string, signal: AbortSignal): Promise<string> {
 	const html = await fetchWithCookieRedirects(GEMINI_APP_URL, cookieHeader, 10, signal);
 
 	for (const key of ["SNlM0e", "thykhd"]) {
@@ -256,7 +258,9 @@ async function fetchAccessToken(
 		if (match?.[1]) return match[1];
 	}
 
-	throw new Error("Unable to authenticate with Gemini. Make sure you're signed into gemini.google.com in a supported Chromium-based browser.");
+	throw new Error(
+		"Unable to authenticate with Gemini. Make sure you're signed into gemini.google.com in a supported Chromium-based browser.",
+	);
 }
 
 async function fetchWithCookieRedirects(
@@ -357,7 +361,7 @@ function decodeEmailEscapes(value: string): string {
 		.replace(/\\x40/gi, "@")
 		.replace(/&#64;/gi, "@")
 		.replace(/&commat;/gi, "@")
-		.replace(/\\"/g, "\"")
+		.replace(/\\"/g, '"')
 		.replace(/\\\\/g, "\\");
 }
 
@@ -368,15 +372,11 @@ async function uploadFile(
 ): Promise<{ id: string; name: string }> {
 	const data = readFileSync(file.path);
 	const fileName = basename(file.path);
-	const boundary = "----FormBoundary" + Math.random().toString(36).slice(2);
+	const boundary = `----FormBoundary${Math.random().toString(36).slice(2)}`;
 	const header = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: ${file.mimeType}\r\n\r\n`;
 	const footer = `\r\n--${boundary}--\r\n`;
 
-	const body = Buffer.concat([
-		Buffer.from(header, "utf-8"),
-		data,
-		Buffer.from(footer, "utf-8"),
-	]);
+	const body = Buffer.concat([Buffer.from(header, "utf-8"), data, Buffer.from(footer, "utf-8")]);
 
 	const res = await (await resolveGeminiFetch())(GEMINI_UPLOAD_URL, {
 		method: "POST",
@@ -399,14 +399,9 @@ async function uploadFile(
 	return { id: await res.text(), name: fileName };
 }
 
-function buildFReqPayload(
-	prompt: string,
-	uploaded: Array<{ id: string; name: string }>,
-): string {
+function buildFReqPayload(prompt: string, uploaded: Array<{ id: string; name: string }>): string {
 	const promptPayload =
-		uploaded.length > 0
-			? [prompt, 0, null, uploaded.map((file) => [[file.id, 1], file.name])]
-			: [prompt];
+		uploaded.length > 0 ? [prompt, 0, null, uploaded.map((file) => [[file.id, 1], file.name])] : [prompt];
 	const innerList = [promptPayload, null, null];
 	return JSON.stringify([null, JSON.stringify(innerList)]);
 }
@@ -464,7 +459,7 @@ function parseStreamGenerateResponse(rawText: string): GeminiWebResult {
 	const errorCode = extractErrorCode(responseJson);
 
 	const parts = Array.isArray(responseJson) ? responseJson : [];
-	let firstCandidateSeen: unknown = undefined;
+	let firstCandidateSeen: unknown;
 	let latestNonEmptyText = "";
 
 	for (let i = 0; i < parts.length; i++) {
@@ -480,13 +475,10 @@ function parseStreamGenerateResponse(rawText: string): GeminiWebResult {
 
 			const text = extractCandidateText(firstCandidate);
 			if (text.length > 0) latestNonEmptyText = text;
-		} catch {
-		}
+		} catch {}
 	}
 
-	const text = latestNonEmptyText.length > 0
-		? latestNonEmptyText
-		: extractCandidateText(firstCandidateSeen);
+	const text = latestNonEmptyText.length > 0 ? latestNonEmptyText : extractCandidateText(firstCandidateSeen);
 
 	return { text, errorCode };
 }

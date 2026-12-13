@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
 		"PI_CODING_AGENT_DIR",
@@ -24,7 +24,10 @@ function runChild(script, env = {}) {
 		"FIRECRAWL_BASE_URL",
 		"FIRECRAWL_API_KEY",
 		"JINA_API_KEY",
-		"SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
 		"ANYSEARCH_API_KEY",
 		"SEARXNG_BASE_URL",
 		"EXA_API_KEY",
@@ -35,7 +38,7 @@ function runChild(script, env = {}) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -46,7 +49,8 @@ function runChild(script, env = {}) {
 
 test('provider "all" starts every eligible provider together, excludes AnySearch, and deduplicates sources', async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const started = [];
 		const expected = new Set(["exa", "brave", "tinyfish", "search1api"]);
 		let releaseGate;
@@ -106,25 +110,29 @@ test('provider "all" starts every eligible provider together, excludes AnySearch
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("combined", { provider: "all" });
 		console.log(JSON.stringify({ started, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		BRAVE_API_KEY: "brave-test-key",
-		TINYFISH_API_KEY: "tinyfish-test-key",
-		SEARCH1API_KEY: "search1api-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "brave-test-key",
+			TINYFISH_API_KEY: "tinyfish-test-key",
+			SEARCH1API_KEY: "search1api-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr || child.error?.message);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual([...output.started].sort(), ["brave", "exa", "search1api", "tinyfish"]);
 	assert.equal(output.result.provider, "all");
-	assert.deepEqual(output.result.providerResponses.map((result) => result.provider), ["exa", "brave", "tinyfish", "search1api"]);
-	assert.deepEqual(output.result.results.map((result) => result.url), [
-		"https://example.com/shared",
-		"https://example.com/tinyfish",
-		"https://example.com/search1api",
-	]);
+	assert.deepEqual(
+		output.result.providerResponses.map((result) => result.provider),
+		["exa", "brave", "tinyfish", "search1api"],
+	);
+	assert.deepEqual(
+		output.result.results.map((result) => result.url),
+		["https://example.com/shared", "https://example.com/tinyfish", "https://example.com/search1api"],
+	);
 	assert.match(output.result.answer, /## Exa/);
 	assert.match(output.result.answer, /## Brave/);
 	assert.match(output.result.answer, /## TinyFish/);
@@ -132,9 +140,10 @@ test('provider "all" starts every eligible provider together, excludes AnySearch
 	assert.doesNotMatch(output.result.answer, /AnySearch/);
 });
 
-test('provider array searches only the selected providers concurrently and preserves their order', async () => {
+test("provider array searches only the selected providers concurrently and preserves their order", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-selected-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const started = [];
 		let releaseGate;
 		const gate = new Promise((resolve) => { releaseGate = resolve; });
@@ -170,27 +179,33 @@ test('provider array searches only the selected providers concurrently and prese
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("selected", { provider: ["brave", "exa"] });
 		console.log(JSON.stringify({ started, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		BRAVE_API_KEY: "brave-test-key",
-		TINYFISH_API_KEY: "tinyfish-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "brave-test-key",
+			TINYFISH_API_KEY: "tinyfish-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr || child.error?.message);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual([...output.started].sort(), ["brave", "exa"]);
-	assert.deepEqual(output.result.providerResponses.map((result) => result.provider), ["brave", "exa"]);
-	assert.deepEqual(output.result.results.map((result) => result.url), [
-		"https://example.com/brave",
-		"https://example.com/exa",
-	]);
+	assert.deepEqual(
+		output.result.providerResponses.map((result) => result.provider),
+		["brave", "exa"],
+	);
+	assert.deepEqual(
+		output.result.results.map((result) => result.url),
+		["https://example.com/brave", "https://example.com/exa"],
+	);
 });
 
-test('provider array reports an unavailable selection without discarding successful providers', async () => {
+test("provider array reports an unavailable selection without discarding successful providers", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-selected-unavailable-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			const target = String(url);
 			if (target.startsWith("https://mcp.exa.ai/mcp")) {
@@ -206,15 +221,20 @@ test('provider array reports an unavailable selection without discarding success
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("partial selection", { provider: ["brave", "exa"] });
 		console.log(JSON.stringify(result));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr || child.error?.message);
 	const output = JSON.parse(child.stdout.trim());
-	assert.deepEqual(output.providerResponses.map((result) => result.provider), ["exa"]);
+	assert.deepEqual(
+		output.providerResponses.map((result) => result.provider),
+		["exa"],
+	);
 	assert.equal(output.providerErrors.length, 1);
 	assert.equal(output.providerErrors[0].provider, "brave");
 	assert.match(output.providerErrors[0].error, /Brave Search API key not found/);
@@ -223,7 +243,8 @@ test('provider array reports an unavailable selection without discarding success
 
 test('provider "all" uses Gemini API without falling back to Gemini Web', async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-gemini-api-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			const target = String(url);
 			if (target.startsWith("https://mcp.exa.ai/mcp")) {
@@ -247,17 +268,22 @@ test('provider "all" uses Gemini API without falling back to Gemini Web', async 
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("gemini api failure", { provider: "all" });
 		console.log(JSON.stringify(result));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		GEMINI_API_KEY: "synthetic-gemini-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			GEMINI_API_KEY: "synthetic-gemini-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.provider, "all");
-	assert.deepEqual(output.providerResponses.map((result) => result.provider), ["exa"]);
+	assert.deepEqual(
+		output.providerResponses.map((result) => result.provider),
+		["exa"],
+	);
 	assert.equal(output.providerErrors.length, 1);
 	assert.equal(output.providerErrors[0].provider, "gemini");
 	assert.match(output.providerErrors[0].error, /Gemini API error 503/);
@@ -266,7 +292,8 @@ test('provider "all" uses Gemini API without falling back to Gemini Web', async 
 
 test('provider "all" keeps successful providers when another available provider fails', async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-partial-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			const target = String(url);
 			if (target.startsWith("https://mcp.exa.ai/mcp")) {
@@ -290,17 +317,22 @@ test('provider "all" keeps successful providers when another available provider 
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("partial", { provider: "all" });
 		console.log(JSON.stringify(result));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		BRAVE_API_KEY: "brave-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "brave-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.provider, "all");
-	assert.deepEqual(output.providerResponses.map((result) => result.provider), ["exa"]);
+	assert.deepEqual(
+		output.providerResponses.map((result) => result.provider),
+		["exa"],
+	);
 	assert.equal(output.providerErrors.length, 1);
 	assert.equal(output.providerErrors[0].provider, "brave");
 	assert.match(output.providerErrors[0].error, /Brave Search API error 503/);
@@ -309,7 +341,7 @@ test('provider "all" keeps successful providers when another available provider 
 	assert.match(output.answer, /\*\*Brave:\*\* Brave Search API error 503/);
 });
 
-test('provider arrays reject empty, duplicate, and aggregate entries', async () => {
+test("provider arrays reject empty, duplicate, and aggregate entries", async () => {
 	const { normalizeSearchProviderSelection } = await import(searchModuleUrl);
 	assert.deepEqual(normalizeSearchProviderSelection([" Brave ", "EXA"]), ["brave", "exa"]);
 	assert.throws(() => normalizeSearchProviderSelection([]), /must be a non-empty array/);
@@ -351,8 +383,11 @@ test('"all" is a Curator provider but remains invalid inside sequential searchRo
 	assert.match(page, /provider-tag\.provider-all/);
 	assert.match(page, /function applySearchResponseEntries/);
 	assert.match(page, /data\.slotIndex/);
-	assert.match(page, /var idleSec = searchesDone \? Math\.floor/,
-		"curator timeout must not start while initial provider searches are still running");
+	assert.match(
+		page,
+		/var idleSec = searchesDone \? Math\.floor/,
+		"curator timeout must not start while initial provider searches are still running",
+	);
 
 	const geminiWebOnlyPage = generateCuratorPage(
 		["gemini web only"],
@@ -385,10 +420,14 @@ test('"all" is a Curator provider but remains invalid inside sequential searchRo
 	assert.match(geminiWebOnlyPage, /data-provider="gemini"/);
 
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-routing-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		searchRouting: { providers: ["all"], fallbackOn: ["network"] },
-	}));
-	const child = runChild(`
+	await writeFile(
+		join(home, "web-search.json"),
+		JSON.stringify({
+			searchRouting: { providers: ["all"], fallbackOn: ["network"] },
+		}),
+	);
+	const child = await runChild(
+		`
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		try {
 			await search("invalid routing", { provider: "auto" });
@@ -396,11 +435,13 @@ test('"all" is a Curator provider but remains invalid inside sequential searchRo
 		} catch (error) {
 			console.log(JSON.stringify({ ok: false, error: String(error) }));
 		}
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.ok, false);

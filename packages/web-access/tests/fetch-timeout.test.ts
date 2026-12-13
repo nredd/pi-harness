@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
 
@@ -24,7 +24,7 @@ async function writeConfig(root, config) {
 async function runResolver(config, options) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-timeout-resolver-"));
 	await writeConfig(root, config);
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { resolveFetchTimeoutMs } = await import(${JSON.stringify(extractUrl)});
 			try {
@@ -44,7 +44,7 @@ async function runResolver(config, options) {
 async function runJina(config, options = {}) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-timeout-jina-"));
 	await writeConfig(root, config);
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			const httpTimeoutCalls = [];
@@ -90,25 +90,32 @@ const jinaConfig = (timeout) => ({
 });
 
 test("fetch.timeout defaults to the direct HTTP/Jina 30 second budget", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(await runResolver(undefined), { timeoutMs: 30000 });
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(await runResolver({}), { timeoutMs: 30000 });
 });
 
 test("fetch.timeout accepts seconds and rounds fractional milliseconds up", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(await runResolver({ fetch: { timeout: 2 } }), { timeoutMs: 2000 });
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(await runResolver({ fetch: { timeout: 1.2345 } }), { timeoutMs: 1235 });
 });
 
 test("invalid fetch.timeout values fail closed with the config path", async () => {
 	for (const timeout of [0, -1, null, "2", {}]) {
+		// @ts-expect-error -- untyped upstream test double
 		const output = await runResolver({ fetch: { timeout } });
 		assert.match(output.error, /Invalid fetch\.timeout .*web-search\.json/);
 	}
 });
 
 test("fetch.timeout rejects seconds that overflow safe millisecond conversion", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(await runResolver({ fetch: { timeout: 2147483.647 } }), { timeoutMs: 2147483647 });
 	for (const timeout of [2147483.648, 1e308, Number.MAX_SAFE_INTEGER]) {
+		// @ts-expect-error -- untyped upstream test double
 		const output = await runResolver({ fetch: { timeout } });
 		assert.match(output.error, /Invalid fetch\.timeout .*web-search\.json/);
 		assert.match(output.error, /finite safe integer/);
@@ -117,16 +124,14 @@ test("fetch.timeout rejects seconds that overflow safe millisecond conversion", 
 });
 
 test("malformed web-search.json fails closed with the config path", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const output = await runResolver("{");
 	assert.match(output.error, /Failed to parse .*web-search\.json/);
 });
 
 test("Jina receives the resolved configured timeout budget", async () => {
 	const output = await runJina(jinaConfig(1.25));
-	assert.deepEqual(output.calls, [
-		"https://example.com/routed",
-		"https://r.jina.ai/https://example.com/routed",
-	]);
+	assert.deepEqual(output.calls, ["https://example.com/routed", "https://r.jina.ai/https://example.com/routed"]);
 	assert.ok(output.httpTimeoutCalls.includes(1250));
 	assert.deepEqual(output.timeoutCalls, [1250]);
 	assert.equal(output.result.error, null);

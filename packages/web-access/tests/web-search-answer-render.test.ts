@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
-function runChild(script, env) {
+async function runChild(script, env) {
 	const childEnv = { ...process.env };
 	for (const key of [
 		"PI_CODING_AGENT_DIR",
@@ -25,7 +25,7 @@ function runChild(script, env) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -35,7 +35,8 @@ function runChild(script, env) {
 
 test("web_search preserves OpenAI answers even when no sources are returned", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-answer-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			output: [
 				{ type: "web_search_call", action: { sources: [] } },
@@ -64,12 +65,14 @@ test("web_search preserves OpenAI answers even when no sources are returned", as
 			workflow: "none",
 		});
 		console.log(JSON.stringify({ text: result.content[0].text, details: result.details }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		OPENAI_API_KEY: "openai-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			OPENAI_API_KEY: "openai-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());

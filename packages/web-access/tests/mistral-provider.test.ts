@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const mistralModuleUrl = new URL("../src/mistral-search.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -11,23 +11,50 @@ const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).
 
 async function createHome(config) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-mistral-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "MISTRAL_API_KEY", "OPENAI_API_KEY", "BRAVE_API_KEY",
-		"PARALLEL_API_KEY", "TINYFISH_API_KEY", "SEARCH1API_API_KEY", "SEARCH1API_KEY", "SEARCHINFINITY_API_KEY",
-		"QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY", "JINA_API_KEY",
-		"SERPDIVE_API_KEY", "KAGI_API_KEY", "BOCHA_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY",
-		"SERPER_API_KEY", "ANYSEARCH_API_KEY", "XCRAWL_API_KEY", "VALYU_API_KEY", "XAI_API_KEY",
-		"BRIGHTDATA_API_KEY", "BRIGHTDATA_SERP_ZONE", "SEARXNG_BASE_URL", "EXA_API_KEY", "PERPLEXITY_API_KEY",
-		"GEMINI_API_KEY", "CLOUDFLARE_API_KEY", "GOOGLE_GEMINI_BASE_URL",
-	]) delete childEnv[key];
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"MISTRAL_API_KEY",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCHINFINITY_API_KEY",
+		"QUERIT_API_KEY",
+		"TAVILY_API_KEY",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"BOCHA_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"SERPER_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"XCRAWL_API_KEY",
+		"VALYU_API_KEY",
+		"XAI_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"BRIGHTDATA_SERP_ZONE",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"PERPLEXITY_API_KEY",
+		"GEMINI_API_KEY",
+		"CLOUDFLARE_API_KEY",
+		"GOOGLE_GEMINI_BASE_URL",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -44,7 +71,13 @@ function conversationBody() {
 				type: "message.output",
 				content: [
 					{ type: "text", text: "Mistral found the answer." },
-					{ type: "tool_reference", tool: "web_search", title: "Mistral source", url: "https://example.com/source", description: "A useful source." },
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Mistral source",
+						url: "https://example.com/source",
+						description: "A useful source.",
+					},
 					{ type: "text", text: "It returned references." },
 				],
 			},
@@ -54,7 +87,8 @@ function conversationBody() {
 
 test("Mistral sends the Conversations request and maps message text and references", async () => {
 	const home = await createHome({ mistralApiKey: "mistral-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured;
 		globalThis.fetch = async (url, init) => {
 			captured = { url: String(url), method: init.method, headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) };
@@ -63,7 +97,9 @@ test("Mistral sends the Conversations request and maps message text and referenc
 		const { searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 		const result = await searchWithMistral("what shipped?");
 		console.log(JSON.stringify({ captured, result }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const { captured, result } = JSON.parse(child.stdout.trim());
 
@@ -78,11 +114,13 @@ test("Mistral sends the Conversations request and maps message text and referenc
 		tools: [{ type: "web_search" }],
 	});
 	assert.equal(result.answer, "Mistral found the answer.\nIt returned references.");
-	assert.deepEqual(result.results, [{
-		title: "Mistral source",
-		url: "https://example.com/source",
-		snippet: "A useful source.",
-	}]);
+	assert.deepEqual(result.results, [
+		{
+			title: "Mistral source",
+			url: "https://example.com/source",
+			snippet: "A useful source.",
+		},
+	]);
 });
 
 test("Mistral trims model config, opts into premium explicitly, and folds filters into the prompt", async () => {
@@ -91,7 +129,8 @@ test("Mistral trims model config, opts into premium explicitly, and folds filter
 		mistralSearchModel: "  custom-mistral-model  ",
 		mistralSearchTool: "web_search_premium",
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured;
 		globalThis.fetch = async (_url, init) => {
 			captured = JSON.parse(init.body);
@@ -100,7 +139,9 @@ test("Mistral trims model config, opts into premium explicitly, and folds filter
 		const { searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 		await searchWithMistral("filtered query", { numResults: 3, recencyFilter: "week", domainFilter: [" docs.example.com ", "-ads.example.com"] });
 		console.log(JSON.stringify(captured));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const body = JSON.parse(child.stdout.trim());
 	assert.equal(body.model, "custom-mistral-model");
@@ -114,21 +155,67 @@ test("Mistral trims model config, opts into premium explicitly, and folds filter
 
 test("Mistral applies domain filtering, URL deduplication, null-URL skipping, and result limits locally", async () => {
 	const home = await createHome({ mistralApiKey: "mistral-test-key" });
-	const response = JSON.stringify({ outputs: [{ type: "message.output", content: [
-		{ type: "tool_reference", tool: "web_search", title: "First", url: "https://docs.example.com/first", description: "first" },
-		{ type: "tool_reference", tool: "web_search", title: "Duplicate", url: "https://docs.example.com/first", description: "duplicate" },
-		{ type: "tool_reference", tool: "web_search", title: "Null URL", url: null, description: "ignored" },
-		{ type: "tool_reference", tool: "web_search", title: "Blocked", url: "https://ads.example.com/blocked", description: "ignored" },
-		{ type: "tool_reference", tool: "web_search", title: "Outside", url: "https://other.test/outside", description: "ignored" },
-		{ type: "tool_reference", tool: "web_search", title: "Second", url: "https://example.com/second", description: "second" },
-		{ type: "tool_reference", tool: "web_search", title: "Third", url: "https://example.com/third", description: "not kept" },
-	] }] });
-	const child = runChild(`
+	const response = JSON.stringify({
+		outputs: [
+			{
+				type: "message.output",
+				content: [
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "First",
+						url: "https://docs.example.com/first",
+						description: "first",
+					},
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Duplicate",
+						url: "https://docs.example.com/first",
+						description: "duplicate",
+					},
+					{ type: "tool_reference", tool: "web_search", title: "Null URL", url: null, description: "ignored" },
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Blocked",
+						url: "https://ads.example.com/blocked",
+						description: "ignored",
+					},
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Outside",
+						url: "https://other.test/outside",
+						description: "ignored",
+					},
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Second",
+						url: "https://example.com/second",
+						description: "second",
+					},
+					{
+						type: "tool_reference",
+						tool: "web_search",
+						title: "Third",
+						url: "https://example.com/third",
+						description: "not kept",
+					},
+				],
+			},
+		],
+	});
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(${JSON.stringify(response)}, { status: 200 });
 		const { searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 		const result = await searchWithMistral("local filters", { numResults: 2, domainFilter: ["example.com", "-ads.example.com"] });
 		console.log(JSON.stringify(result));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const result = JSON.parse(child.stdout.trim());
 	assert.deepEqual(result.results, [
@@ -145,7 +232,8 @@ test("Mistral accepts config, environment, and trusted command credential source
 	];
 	for (const [index, current] of cases.entries()) {
 		const home = await createHome(current.config);
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let authorization;
 			globalThis.fetch = async (_url, init) => {
 				authorization = new Headers(init.headers).get("authorization");
@@ -155,7 +243,9 @@ test("Mistral accepts config, environment, and trusted command credential source
 			const available = isMistralAvailable();
 			await searchWithMistral("credential source");
 			console.log(JSON.stringify({ available, authorization }));
-		`, { PI_CODING_AGENT_DIR: home, ...current.env });
+		`,
+			{ PI_CODING_AGENT_DIR: home, ...current.env },
+		);
 		assert.equal(child.status, 0, child.stderr || `credential case ${index}`);
 		assert.deepEqual(JSON.parse(child.stdout.trim()), { available: true, authorization: `Bearer ${current.expected}` });
 	}
@@ -169,14 +259,17 @@ test("Mistral rejects invalid model and tool configuration before making a reque
 		{ mistralApiKey: "mistral-key", mistralSearchTool: "unknown" },
 	]) {
 		const home = await createHome(config);
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let requests = 0;
 			globalThis.fetch = async () => { requests++; throw new Error("must not reach the network"); };
 			const { isMistralAvailable, searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 			let message = "";
 			try { await searchWithMistral("invalid config"); } catch (error) { message = String(error); }
 			console.log(JSON.stringify({ available: isMistralAvailable(), requests, message }));
-		`, { PI_CODING_AGENT_DIR: home });
+		`,
+			{ PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.equal(output.available, false);
@@ -187,7 +280,8 @@ test("Mistral rejects invalid model and tool configuration before making a reque
 
 test("Mistral redacts credentials in HTTP and fetch errors", async () => {
 	const home = await createHome({ mistralApiKey: "mistral-secret" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 		const messages = [];
 		globalThis.fetch = async () => new Response("denied for mistral-secret", { status: 401 });
@@ -195,7 +289,9 @@ test("Mistral redacts credentials in HTTP and fetch errors", async () => {
 		globalThis.fetch = async () => { throw new Error("fetch failed with mistral-secret"); };
 		try { await searchWithMistral("fetch error"); } catch (error) { messages.push(String(error)); }
 		console.log(JSON.stringify(messages));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const messages = JSON.parse(child.stdout.trim());
 	assert.equal(messages.length, 2);
@@ -214,20 +310,24 @@ test("Mistral rejects malformed and empty Conversations responses", async () => 
 		JSON.stringify({ outputs: [{ type: "message.output", content: [{ type: "unknown" }] }] }),
 	];
 	const home = await createHome({ mistralApiKey: "mistral-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import assert from "node:assert/strict";
 		const { searchWithMistral } = await import(${JSON.stringify(mistralModuleUrl)});
 		for (const response of ${JSON.stringify(responses)}) {
 			globalThis.fetch = async () => new Response(response, { status: 200 });
 			await assert.rejects(searchWithMistral("malformed"), /invalid JSON|invalid response|no answer or sources/i);
 		}
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 });
 
 test("Mistral propagates caller abort and passes the combined signal to fetch", async () => {
 	const home = await createHome({ mistralApiKey: "mistral-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedSignal;
 		const controller = new AbortController();
 		globalThis.fetch = async (_url, init) => {
@@ -240,7 +340,9 @@ test("Mistral propagates caller abort and passes the combined signal to fetch", 
 		try { await searchWithMistral("cancel", { signal: controller.signal }); }
 		catch (error) { message = String(error); }
 		console.log(JSON.stringify({ aborted: capturedSignal?.aborted, message }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.aborted, true);
@@ -252,7 +354,8 @@ test("Mistral works through explicit provider and configured searchRouting", asy
 		mistralApiKey: "mistral-key",
 		searchRouting: { providers: ["mistral"], fallbackOn: ["network"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -261,7 +364,9 @@ test("Mistral works through explicit provider and configured searchRouting", asy
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("routed", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), {
 		provider: "mistral",
@@ -269,7 +374,8 @@ test("Mistral works through explicit provider and configured searchRouting", asy
 	});
 
 	const explicitHome = await createHome({});
-	const explicitChild = runChild(`
+	const explicitChild = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			if (String(url) !== "https://api.mistral.ai/v1/conversations") throw new Error("unexpected provider");
 			return new Response(${JSON.stringify(conversationBody())}, { status: 200 });
@@ -277,14 +383,17 @@ test("Mistral works through explicit provider and configured searchRouting", asy
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("explicit", { provider: "mistral" });
 		console.log(JSON.stringify({ provider: result.provider }));
-	`, { PI_CODING_AGENT_DIR: explicitHome, MISTRAL_API_KEY: "environment-key" });
+	`,
+		{ PI_CODING_AGENT_DIR: explicitHome, MISTRAL_API_KEY: "environment-key" },
+	);
 	assert.equal(explicitChild.status, 0, explicitChild.stderr);
 	assert.deepEqual(JSON.parse(explicitChild.stdout.trim()), { provider: "mistral" });
 });
 
 test("Mistral is excluded from zero-config auto and provider all", async () => {
 	const home = await createHome({ mistralApiKey: "mistral-key", braveApiKey: "brave-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -300,7 +409,9 @@ test("Mistral is excluded from zero-config auto and provider all", async () => {
 		try { await search("auto", { provider: "auto" }); } catch (error) { autoError = String(error); }
 		const all = await search("all", { provider: "all" });
 		console.log(JSON.stringify({ autoError, allProvider: all.provider, calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.allProvider, "all");

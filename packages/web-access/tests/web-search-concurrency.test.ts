@@ -1,28 +1,39 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
 test("web_search bounds batch concurrency and preserves query order", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-concurrency-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		xcrawlApiKey: "xc-test-key",
-		autoOpenBrowser: false,
-		curatorTimeoutSeconds: 1,
-	}) + "\n", "utf8");
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			xcrawlApiKey: "xc-test-key",
+			autoOpenBrowser: false,
+			curatorTimeoutSeconds: 1,
+		})}\n`,
+		"utf8",
+	);
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: home };
 	for (const key of [
-		"OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY", "TINYFISH_API_KEY",
-		"TAVILY_API_KEY", "JINA_API_KEY", "EXA_API_KEY", "PERPLEXITY_API_KEY", "GEMINI_API_KEY",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"TAVILY_API_KEY",
+		"JINA_API_KEY",
+		"EXA_API_KEY",
+		"PERPLEXITY_API_KEY",
+		"GEMINI_API_KEY",
 	]) {
 		delete childEnv[key];
 	}
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			let active = 0;
 			let maxActive = 0;

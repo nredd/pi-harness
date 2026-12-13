@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const parallelModuleUrl = new URL("../src/parallel.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -12,21 +12,17 @@ const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-parallel-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(
-		join(home, ".pi", "agent", "web-search.json"),
-		JSON.stringify(config) + "\n",
-		"utf8",
-	);
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	delete childEnv.PI_CODING_AGENT_DIR;
 	delete childEnv.XDG_CONFIG_HOME;
 	delete childEnv.TINYFISH_API_KEY;
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -36,7 +32,7 @@ function runChild(script, env = {}) {
 
 test("Parallel availability reads env and config keys while rejecting placeholders", async () => {
 	const home = await createHome({ parallelApiKey: "your-key" });
-	let child = runChild(
+	let child = await runChild(
 		`
 		const { isParallelAvailable } = await import(${JSON.stringify(parallelModuleUrl)});
 		console.log(String(isParallelAvailable()));
@@ -46,7 +42,7 @@ test("Parallel availability reads env and config keys while rejecting placeholde
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(
+	child = await runChild(
 		`
 		const { isParallelAvailable } = await import(${JSON.stringify(parallelModuleUrl)});
 		console.log(String(isParallelAvailable()));
@@ -63,7 +59,7 @@ test("Parallel availability reads env and config keys while rejecting placeholde
 	const configHome = await createHome({
 		parallelApiKey: "pk_live_parallel_config_key",
 	});
-	child = runChild(
+	child = await runChild(
 		`
 		const { isParallelAvailable } = await import(${JSON.stringify(parallelModuleUrl)});
 		console.log(String(isParallelAvailable()));
@@ -76,7 +72,7 @@ test("Parallel availability reads env and config keys while rejecting placeholde
 
 test("explicit Parallel search routes through Parallel API and maps results", async () => {
 	const home = await createHome({ provider: "parallel" });
-	const child = runChild(
+	const child = await runChild(
 		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
@@ -99,10 +95,7 @@ test("explicit Parallel search routes through Parallel API and maps results", as
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.captured.url, "https://api.parallel.ai/v1/search");
-	assert.equal(
-		output.captured.headers["x-api-key"],
-		"pk_live_parallel_test_key",
-	);
+	assert.equal(output.captured.headers["x-api-key"], "pk_live_parallel_test_key");
 	assert.deepEqual(output.captured.body.advanced_settings, {
 		max_results: 3,
 		source_policy: {
@@ -130,7 +123,7 @@ test("explicit Parallel search routes through Parallel API and maps results", as
 
 test("Parallel extract retries full content when excerpts are too short", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init) => {
@@ -167,7 +160,7 @@ test("fetch_content continues to Gemini when Parallel extract fails", async () =
 		geminiApiKey: "gemini-test-key",
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -204,11 +197,7 @@ test("fetch_content continues to Gemini when Parallel extract fails", async () =
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.ok(output.calls.includes("https://api.parallel.ai/v1/extract"));
-	assert.ok(
-		output.calls.some((url) =>
-			url.includes("generativelanguage.googleapis.com"),
-		),
-	);
+	assert.ok(output.calls.some((url) => url.includes("generativelanguage.googleapis.com")));
 	assert.equal(output.result.error, null);
 	assert.match(output.result.content, /Gemini fallback/);
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, test } from "node:test";
+import { afterEach, test } from "vitest";
 
 process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-web-access-exa-label-"));
 delete process.env.EXA_API_KEY;
@@ -26,7 +26,10 @@ const resultUrls = [
 const expectedTitles = ["cdn.jsdelivr.net", "Source 2", "Source 3", "Source 4", "Kept title"];
 
 function assertLabels(result, includeContent) {
-	assert.deepEqual(result.results.map((item) => item.title), expectedTitles);
+	assert.deepEqual(
+		result.results.map((item) => item.title),
+		expectedTitles,
+	);
 	assert.deepEqual(
 		result.answer.split("\n").filter((line) => line.startsWith("Source: ")),
 		expectedTitles.map((title, i) => `Source: ${title} (${resultUrls[i]})`),

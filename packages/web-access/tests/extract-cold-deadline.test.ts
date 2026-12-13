@@ -1,38 +1,35 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
 for (const scenario of ["import-timer", "import-elapsed", "html-processing", "image-processing", "caller-abort"]) {
-	test(`direct extraction rejects late success: ${scenario}`, () => {
-		const loader = `
-			export async function resolve(s, c, next) {
-				if (s === "linkedom") {
-					const real = await next(s, c);
-					const source = 'export * from ' + JSON.stringify(real.url) + '; globalThis.importStarted(); await globalThis.importGate;';
-					return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
-				}
-				if (s === "turndown") {
-					const real = await next(s, c);
-					const source = 'import Real from ' + JSON.stringify(real.url) + '; export default class extends Real { turndown(html) { const result = super.turndown(html); globalThis.processing(); return result; } }';
-					return { url: "data:text/javascript," + encodeURIComponent(source), shortCircuit: true };
-				}
-				if (s === "@earendil-works/pi-coding-agent") {
-					return { url: "data:text/javascript," + encodeURIComponent('export async function resizeImage() { globalThis.processing(); return { width: 1, height: 1, data: "AA==", mimeType: "image/png" }; }'), shortCircuit: true };
-				}
-				return next(s, c);
-			}
+	test(`direct extraction rejects late success: ${scenario}`, async () => {
+		// Module mocks stand in for the child's ESM loader hooks: each one signals when it is imported or used.
+		const mocks = `
+			vi.doMock("linkedom", async () => {
+				globalThis.importStarted();
+				await globalThis.importGate;
+				return await vi.importActual("linkedom");
+			});
+			vi.doMock("turndown", async () => {
+				const Real = (await vi.importActual("turndown")).default;
+				return { default: class extends Real { turndown(html) { const result = super.turndown(html); globalThis.processing(); return result; } } };
+			});
+			vi.doMock("@earendil-works/pi-coding-agent", () => ({
+				resizeImage: async () => { globalThis.processing(); return { width: 1, height: 1, data: "AA==", mimeType: "image/png" }; },
+			}));
 		`;
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			encoding: "utf8", timeout: 10_000,
+		const child = await runNode(["--input-type=module"], {
+			encoding: "utf8",
+			timeout: 10_000,
 			input: `
 				import assert from "node:assert/strict";
-				import { register } from "node:module";
 				import { mock } from "node:test";
 				import { mkdtemp, writeFile, rm } from "node:fs/promises";
 				import { tmpdir } from "node:os";
 				import { join } from "node:path";
-				register("data:text/javascript," + encodeURIComponent(${JSON.stringify(loader)}), import.meta.url);
+				${mocks}
 				const root = await mkdtemp(join(tmpdir(), "extract-cold-deadline-"));
 				process.env.PI_CODING_AGENT_DIR = root;
 				await writeFile(join(root, "web-search.json"), JSON.stringify({ fetch: { timeout: 0.1 }, fetchRouting: { providers: ["http"] } }));

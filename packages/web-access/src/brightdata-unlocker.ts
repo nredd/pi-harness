@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
-import { validateRemoteUrl, type Lookup } from "./ssrf-protection.ts";
+import { type Lookup, validateRemoteUrl } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -82,7 +82,8 @@ function zoneSetting(): ZoneSetting | null {
 	const fromEnv = process.env.BRIGHTDATA_UNLOCKER_ZONE;
 	if (typeof fromEnv === "string" && fromEnv.trim()) return { raw: fromEnv.trim(), label: "BRIGHTDATA_UNLOCKER_ZONE" };
 	const configured = loadConfig().brightdataUnlockerZone;
-	if (typeof configured === "string" && configured.trim()) return { raw: configured.trim(), label: `brightdataUnlockerZone in ${CONFIG_PATH}` };
+	if (typeof configured === "string" && configured.trim())
+		return { raw: configured.trim(), label: `brightdataUnlockerZone in ${CONFIG_PATH}` };
 	return null;
 }
 
@@ -102,14 +103,14 @@ function requireZone(): string {
 	if (setting) {
 		throw new Error(
 			`Invalid Bright Data Unlocker zone: ${setting.label} must be a zone name of letters, digits, "-", or "_". ` +
-			"The zone must be of type \"unblocker\"; a SERP zone will not serve Web Unlocker requests.",
+				'The zone must be of type "unblocker"; a SERP zone will not serve Web Unlocker requests.',
 		);
 	}
 	throw new Error(
 		"Bright Data Web Unlocker zone not configured. Either:\n" +
-		`  1. Set brightdataUnlockerZone in ${CONFIG_PATH}\n` +
-		"  2. Set BRIGHTDATA_UNLOCKER_ZONE environment variable\n" +
-		"The zone must be of type \"unblocker\"; a SERP zone will not serve Web Unlocker requests.",
+			`  1. Set brightdataUnlockerZone in ${CONFIG_PATH}\n` +
+			"  2. Set BRIGHTDATA_UNLOCKER_ZONE environment variable\n" +
+			'The zone must be of type "unblocker"; a SERP zone will not serve Web Unlocker requests.',
 	);
 }
 
@@ -123,9 +124,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Bright Data API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "brightdataApiKey": "your-key" }\n` +
-			"  2. Set BRIGHTDATA_API_KEY environment variable\n" +
-			"Get a key at https://brightdata.com/cp/setting/users",
+				`  1. Create ${CONFIG_PATH} with { "brightdataApiKey": "your-key" }\n` +
+				"  2. Set BRIGHTDATA_API_KEY environment variable\n" +
+				"Get a key at https://brightdata.com/cp/setting/users",
 		);
 	}
 	return apiKey;
@@ -144,7 +145,11 @@ function isAbortError(err: unknown): boolean {
 	return errorMessage(err).toLowerCase().includes("abort");
 }
 
-function ssrfOptions(options?: BrightDataExtractOptions): { lookup?: Lookup; allowRanges: string[]; trustEnvProxy: boolean } {
+function ssrfOptions(options?: BrightDataExtractOptions): {
+	lookup?: Lookup;
+	allowRanges: string[];
+	trustEnvProxy: boolean;
+} {
 	return {
 		allowRanges: options?.ssrf?.allowRanges ?? [],
 		trustEnvProxy: options?.ssrf?.trustEnvProxy ?? false,
@@ -215,15 +220,21 @@ async function brightDataRequest(
 	};
 	const activityId = activityMonitor.logStart({ type: "fetch", url });
 	try {
-		const response = await fetchBrightDataApi(BRIGHTDATA_REQUEST_URL, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(unlockerBody(url, zone)),
-			signal: requestSignal(options?.timeoutMs ?? EXTRACT_TIMEOUT_MS, signal),
-		}, options);
+		const response = await fetchBrightDataApi(
+			BRIGHTDATA_REQUEST_URL,
+			{
+				method: "POST",
+				headers,
+				body: JSON.stringify(unlockerBody(url, zone)),
+				signal: requestSignal(options?.timeoutMs ?? EXTRACT_TIMEOUT_MS, signal),
+			},
+			options,
+		);
 		if (!response.ok) {
 			const errorText = await response.text().catch(() => "");
-			throw new Error(`Bright Data Web Unlocker error ${response.status}: ${redactCredential(errorText, apiKey).slice(0, 300)}`);
+			throw new Error(
+				`Bright Data Web Unlocker error ${response.status}: ${redactCredential(errorText, apiKey).slice(0, 300)}`,
+			);
 		}
 		const text = await response.text();
 		activityMonitor.logComplete(activityId, response.status);

@@ -1,30 +1,35 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const url = "http://93.184.216.34/answer-continuation";
-const answer = "ANSWER_PREFIX_" + "a".repeat(1800);
-const shortSource = "ORIGINAL_PAGE_MARKER " + "p".repeat(180);
-const longSource = "ORIGINAL_PAGE_MARKER " + "p".repeat(2400) + " SOURCE_END";
+const answer = `ANSWER_PREFIX_${"a".repeat(1800)}`;
+const shortSource = `ORIGINAL_PAGE_MARKER ${"p".repeat(180)}`;
+const longSource = `ORIGINAL_PAGE_MARKER ${"p".repeat(2400)} SOURCE_END`;
 
 // Each registration gets its own process, agent config and cache, including renamed
 // and disabled tool settings. Only fixture HTTP and model completions are allowed.
-function runFixture({ source = shortSource, mode = "answer", config = {} } = {}) {
+async function runFixture({ source = shortSource, mode = "answer", config = {} } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-fetch-answer-continuation-"));
 	const agent = join(root, "agent");
 	const cache = join(root, "cache");
 	mkdirSync(agent);
 	mkdirSync(cache);
-	writeFileSync(join(agent, "web-search.json"), JSON.stringify({
-		workflow: "none", maxInlineContentChars: 1000,
-		fetchRouting: { providers: ["http"] }, ...config,
-	}));
+	writeFileSync(
+		join(agent, "web-search.json"),
+		JSON.stringify({
+			workflow: "none",
+			maxInlineContentChars: 1000,
+			fetchRouting: { providers: ["http"] },
+			...config,
+		}),
+	);
 	try {
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				const source = ${JSON.stringify(source)};
 				const answer = ${JSON.stringify(answer)};
@@ -60,7 +65,7 @@ function runFixture({ source = shortSource, mode = "answer", config = {} } = {})
 				const hint = match ? { name: match[1], params: { responseId: match[2], urlIndex: Number(match[3]), offset: Number(match[4]) } } : null;
 				const visibleTool = hint && tools.find(t => t.name === hint.name);
 				const retrieved = visibleTool ? await visibleTool.execute('visible-source-call', hint.params) : null;
-				const retrievalName = ${JSON.stringify(config.toolNames?.getSearchContent ?? "get_search_content")};
+				const retrievalName = ${JSON.stringify((config as any).toolNames?.getSearchContent ?? "get_search_content")};
 				const retrieval = tools.find(t => t.name === retrievalName);
 				let storedSource = null;
 				if (retrieval) {
@@ -76,7 +81,8 @@ function runFixture({ source = shortSource, mode = "answer", config = {} } = {})
 				}
 				console.log(JSON.stringify({ result, hint, retrieved, storedSource, fetchCount, completionCount, modelInput, registeredNames: tools.map(t => t.name) }));
 			`,
-			encoding: "utf8", timeout: 20_000,
+			encoding: "utf8",
+			timeout: 20_000,
 			env: { ...process.env, PI_CODING_AGENT_DIR: agent, PI_WEB_ACCESS_CACHE_ROOT: cache },
 		});
 		assert.equal(child.status, 0, child.stderr || child.error?.message);
@@ -117,20 +123,23 @@ function assertSourceHint(fixture, source, toolName = "get_search_content") {
 	assert.doesNotMatch(result.content[0].text, /for the next slice/);
 }
 
-test("truncated answer offers source offset zero and preserves full data", () => {
-	assertSourceHint(runFixture({ source: longSource }), longSource);
+test("truncated answer offers source offset zero and preserves full data", async () => {
+	assertSourceHint(await runFixture({ source: longSource }), longSource);
 });
 
-test("truncated answer uses the configured retrieval tool name", () => {
-	const fixture = runFixture({ config: { toolNames: { getSearchContent: "read_source" } } });
+test("truncated answer uses the configured retrieval tool name", async () => {
+	const fixture = await runFixture({ config: { toolNames: { getSearchContent: "read_source" } } });
 	assertSourceHint(fixture, shortSource, "read_source");
 	assert.doesNotMatch(fixture.result.content[0].text, /get_search_content/);
 });
 
-test("disabled retrieval still discloses answer truncation and original-source storage without a call", () => {
-	const fixture = runFixture({ config: {
-		toolNames: { getSearchContent: "read_source" }, tools: { getSearchContent: { enabled: false } },
-	} });
+test("disabled retrieval still discloses answer truncation and original-source storage without a call", async () => {
+	const fixture = await runFixture({
+		config: {
+			toolNames: { getSearchContent: "read_source" },
+			tools: { getSearchContent: { enabled: false } },
+		},
+	});
 	assertAnswer(fixture, shortSource);
 	assert.equal(fixture.result.details.truncated, true);
 	assert.ok(!fixture.registeredNames.includes("read_source"));
@@ -141,8 +150,8 @@ test("disabled retrieval still discloses answer truncation and original-source s
 	assert.doesNotMatch(text, /read_source|get_search_content|for the next slice/);
 });
 
-test("readable fetch retains its next-slice continuation into the original source", () => {
-	const fixture = runFixture({ mode: "readable", source: longSource });
+test("readable fetch retains its next-slice continuation into the original source", async () => {
+	const fixture = await runFixture({ mode: "readable", source: longSource });
 	const { result, hint, retrieved } = fixture;
 	assert.equal(fixture.completionCount, 0);
 	assert.equal(fixture.storedSource, longSource);

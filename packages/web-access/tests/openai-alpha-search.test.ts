@@ -1,30 +1,41 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/openai-search.ts", import.meta.url).href;
 const routingUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const storageUrl = new URL("../src/storage.ts", import.meta.url).href;
-const source = (url = "https://example.com/a", title = "Source", snippet = "Evidence") => ({ type: "text_result", url, title, snippet });
+const source = (url = "https://example.com/a", title = "Source", snippet = "Evidence") => ({
+	type: "text_result",
+	url,
+	title,
+	snippet,
+});
 const payload = { output: "Plain search output", results: [source()] };
-const legacyPayload = { output: [
-	{ type: "web_search_call" },
-	{ type: "message", content: [{ type: "output_text", text: "Responses answer" }] },
-] };
+const legacyPayload = {
+	output: [
+		{ type: "web_search_call" },
+		{ type: "message", content: [{ type: "output_text", text: "Responses answer" }] },
+	],
+};
 
-async function runScenario(t, scenario = {}) {
+async function runScenario(_t, scenario = {}) {
 	const dir = await mkdtemp(join(tmpdir(), "pi-openai-alpha-"));
-	t.after(() => rm(dir, { recursive: true, force: true }));
-	await writeFile(join(dir, "web-search.json"), JSON.stringify({
-		openaiApiKey: "alpha-test-key",
-		openaiUseAlphaSearch: true,
-		...scenario.config,
-	}));
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	onTestFinished(() => rm(dir, { recursive: true, force: true }));
+	await writeFile(
+		join(dir, "web-search.json"),
+		JSON.stringify({
+			openaiApiKey: "alpha-test-key",
+			openaiUseAlphaSearch: true,
+			// @ts-expect-error -- untyped upstream test double
+			...scenario.config,
+		}),
+	);
+	const child = await runNode(["--input-type=module"], {
 		encoding: "utf8",
 		timeout: 15_000,
 		env: { ...process.env, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "", TAVILY_API_KEY: "" },
@@ -129,15 +140,33 @@ test("alpha uses a separate JSON protocol and maps plaintext sources", async (t)
 	assert.equal(request.headers.accept, "application/json");
 	assert.equal(request.headers.originator, "codex_cli_rs");
 	assert.equal(request.headers["openai-beta"], undefined);
-	assert.deepEqual(out.result, { answer: payload.output, results: [{ title: "Source", url: "https://example.com/a", snippet: "Evidence" }] });
+	assert.deepEqual(out.result, {
+		answer: payload.output,
+		results: [{ title: "Source", url: "https://example.com/a", snippet: "Evidence" }],
+	});
 	assert.deepEqual(out.timeoutValues, [60_000, 60_000]);
 });
 
 test("alpha preserves explicit gateway origin, port, path prefix and query parameters", async (t) => {
 	const out = await runScenario(t, {
-		registry: true, model: { provider: "gateway", baseUrl: "http://localhost:8921/api/v4" },
-		config: { openaiSearchProviders: ["gateway"], openaiResponsesUrl: "http://localhost:8921/api/v4/responses/?version=1", openaiSearchModel: "custom-search-model" },
-		headers: { "X-Gateway": "keep", authorization: "stale", "OpenAI-Beta": "responses=experimental", session_id: "private", Conversation_ID: "private", "X-Codex-Beta-Features": "private", "X-Codex-Turn-State": "private", "x-openai-internal-codex-responses-lite": "private", "X-Codex-Turn-Metadata": "keep" },
+		registry: true,
+		model: { provider: "gateway", baseUrl: "http://localhost:8921/api/v4" },
+		config: {
+			openaiSearchProviders: ["gateway"],
+			openaiResponsesUrl: "http://localhost:8921/api/v4/responses/?version=1",
+			openaiSearchModel: "custom-search-model",
+		},
+		headers: {
+			"X-Gateway": "keep",
+			authorization: "stale",
+			"OpenAI-Beta": "responses=experimental",
+			session_id: "private",
+			Conversation_ID: "private",
+			"X-Codex-Beta-Features": "private",
+			"X-Codex-Turn-State": "private",
+			"x-openai-internal-codex-responses-lite": "private",
+			"X-Codex-Turn-Metadata": "keep",
+		},
 	});
 	assert.equal(out.error, undefined);
 	const request = out.requests[0];
@@ -146,13 +175,26 @@ test("alpha preserves explicit gateway origin, port, path prefix and query param
 	assert.equal(request.headers.authorization, "Bearer registry-test-key");
 	assert.equal(request.headers["x-gateway"], "keep");
 	assert.equal(request.headers["x-codex-turn-metadata"], "keep");
-	for (const key of ["openai-beta", "session_id", "conversation_id", "x-codex-beta-features", "x-codex-turn-state", "x-openai-internal-codex-responses-lite"]) assert.equal(request.headers[key], undefined, key);
+	for (const key of [
+		"openai-beta",
+		"session_id",
+		"conversation_id",
+		"x-codex-beta-features",
+		"x-codex-turn-state",
+		"x-openai-internal-codex-responses-lite",
+	])
+		assert.equal(request.headers[key], undefined, key);
 });
 
 for (const current of [false, true]) {
 	test(`alpha keeps Codex endpoint/account selection (current model: ${current})`, async (t) => {
 		const key = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })).toString("base64url")}.signature`;
-		const out = await runScenario(t, { current, registry: true, key, model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" } });
+		const out = await runScenario(t, {
+			current,
+			registry: true,
+			key,
+			model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://chatgpt.com/backend-api" },
+		});
 		assert.equal(out.error, undefined);
 		assert.equal(out.requests[0].url, "https://chatgpt.com/backend-api/codex/alpha/search");
 		assert.equal(out.requests[0].headers["chatgpt-account-id"], "test-account");
@@ -160,7 +202,10 @@ for (const current of [false, true]) {
 }
 
 test("alpha current-model routing keeps official model and ignores configured gateway/model", async (t) => {
-	const out = await runScenario(t, { current: true, config: { openaiResponsesUrl: "http://gateway.invalid/responses", openaiSearchModel: "not-current" } });
+	const out = await runScenario(t, {
+		current: true,
+		config: { openaiResponsesUrl: "http://gateway.invalid/responses", openaiSearchModel: "not-current" },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.requests[0].url, "https://api.openai.com/v1/alpha/search");
 	assert.equal(out.requests[0].body.model, "gpt-5.6-luna");
@@ -188,11 +233,20 @@ test("alpha rejects endpoints without a responses suffix before sending credenti
 	assert.match(out.error, /must.*\/responses/);
 });
 
-for (const [recencyFilter, recency] of [["day", 1], ["week", 7], ["month", 30], ["year", 365]]) {
+for (const [recencyFilter, recency] of [
+	["day", 1],
+	["week", 7],
+	["month", 30],
+	["year", 365],
+]) {
 	test(`alpha maps ${recencyFilter} recency and allowed domains`, async (t) => {
-		const out = await runScenario(t, { options: { recencyFilter, domainFilter: ["https://www.example.com/path", "www.example.com"] } });
+		const out = await runScenario(t, {
+			options: { recencyFilter, domainFilter: ["https://www.example.com/path", "www.example.com"] },
+		});
 		assert.equal(out.error, undefined);
-		assert.deepEqual(out.requests[0].body.commands.search_query, [{ q: "test query", recency, domains: ["www.example.com"] }]);
+		assert.deepEqual(out.requests[0].body.commands.search_query, [
+			{ q: "test query", recency, domains: ["www.example.com"] },
+		]);
 	});
 }
 
@@ -203,42 +257,77 @@ test("alpha rejects excluded domains instead of silently ignoring them", async (
 });
 
 test("alpha ignores malformed/non-text sources, cleans URLs, deduplicates and caps results", async (t) => {
-	const out = await runScenario(t, { options: { numResults: 2 }, payload: { output: "  Plaintext  ", results: [
-		null, { type: "image_result", url: "https://ignored.example" }, source("javascript:alert(1)"), source("not a URL"),
-		source("https://example.com/a?utm_source=openai"), source("https://example.com/a"),
-		source("https://example.com/b", "", 42), source("https://example.com/c"),
-	] } });
+	const out = await runScenario(t, {
+		options: { numResults: 2 },
+		payload: {
+			output: "  Plaintext  ",
+			results: [
+				null,
+				{ type: "image_result", url: "https://ignored.example" },
+				source("javascript:alert(1)"),
+				source("not a URL"),
+				source("https://example.com/a?utm_source=openai"),
+				source("https://example.com/a"),
+				// @ts-expect-error -- untyped upstream test double
+				source("https://example.com/b", "", 42),
+				source("https://example.com/c"),
+			],
+		},
+	});
 	assert.equal(out.error, undefined);
-	assert.deepEqual(out.result, { answer: "Plaintext", results: [
-		{ title: "Source", url: "https://example.com/a", snippet: "Evidence" },
-		{ title: "https://example.com/b", url: "https://example.com/b", snippet: "" },
-	] });
+	assert.deepEqual(out.result, {
+		answer: "Plaintext",
+		results: [
+			{ title: "Source", url: "https://example.com/a", snippet: "Evidence" },
+			{ title: "https://example.com/b", url: "https://example.com/b", snippet: "" },
+		],
+	});
 });
 
 for (const tool of [false, true]) {
 	test(`alpha defaults to five deduplicated sources when numResults is omitted (tool: ${tool})`, async (t) => {
 		const sources = Array.from({ length: 25 }, (_, i) => source(`https://example.com/default-result-${i}`));
-		const out = await runScenario(t, { tool, payload: { output: "Keep the plaintext answer", results: [
-			null, { type: "image_result", url: "https://ignored.example" }, source("javascript:alert(1)"),
-			source("https://example.com/default-result-0?utm_source=openai"), sources[0], ...sources,
-		] } });
+		const out = await runScenario(t, {
+			tool,
+			payload: {
+				output: "Keep the plaintext answer",
+				results: [
+					null,
+					{ type: "image_result", url: "https://ignored.example" },
+					source("javascript:alert(1)"),
+					source("https://example.com/default-result-0?utm_source=openai"),
+					sources[0],
+					...sources,
+				],
+			},
+		});
 		assert.equal(out.error, undefined);
-		const expectedUrls = sources.slice(0, 5).map(item => item.url);
+		const expectedUrls = sources.slice(0, 5).map((item) => item.url);
 		if (tool) {
 			assert.equal(out.result.isError, false);
 			assert.equal(out.result.storedResults.length, 2);
-			for (const results of out.result.storedResults) assert.deepEqual(results.map(item => item.url), expectedUrls);
+			for (const results of out.result.storedResults)
+				assert.deepEqual(
+					results.map((item) => item.url),
+					expectedUrls,
+				);
 			assert.match(out.result.retrieved, /default-result-4/);
 			assert.doesNotMatch(out.result.retrieved, /default-result-5\b/);
 		} else {
 			assert.equal(out.result.answer, "Keep the plaintext answer");
-			assert.deepEqual(out.result.results.map(item => item.url), expectedUrls);
+			assert.deepEqual(
+				out.result.results.map((item) => item.url),
+				expectedUrls,
+			);
 		}
 	});
 }
 
 test("alpha caps requested source count at 20", async (t) => {
-	const out = await runScenario(t, { options: { numResults: 50 }, payload: { results: Array.from({ length: 25 }, (_, i) => source(`https://example.com/${i}`)) } });
+	const out = await runScenario(t, {
+		options: { numResults: 50 },
+		payload: { results: Array.from({ length: 25 }, (_, i) => source(`https://example.com/${i}`)) },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.result.results.length, 20);
 });
@@ -251,7 +340,14 @@ for (const response of [{ output: "Only text" }, { results: [source()] }]) {
 	});
 }
 
-for (const raw of ["not JSON", "null", "[]", "{}", '{"encrypted_output":"ciphertext"}', '{"output":[{"type":"web_search_call"}]}']) {
+for (const raw of [
+	"not JSON",
+	"null",
+	"[]",
+	"{}",
+	'{"encrypted_output":"ciphertext"}',
+	'{"output":[{"type":"web_search_call"}]}',
+]) {
 	test(`alpha rejects unusable response ${raw}`, async (t) => {
 		const out = await runScenario(t, { raw });
 		assert.match(out.error, /invalid JSON|invalid response|no parseable results/i);
@@ -259,10 +355,18 @@ for (const raw of ["not JSON", "null", "[]", "{}", '{"encrypted_output":"ciphert
 	});
 }
 
-const route = { providers: ["openai", "tavily"], fallbackOn: ["unsupported", "transient", "quota", "network", "invalid-response"] };
+const route = {
+	providers: ["openai", "tavily"],
+	fallbackOn: ["unsupported", "transient", "quota", "network", "invalid-response"],
+};
 for (const status of [404, 405, 501, 503, 429]) {
 	test(`alpha HTTP ${status} follows configured provider fallback without a Responses retry`, async (t) => {
-		const out = await runScenario(t, { route: true, status, raw: "Endpoint error", config: { tavilyApiKey: "tavily-test-key", searchRouting: route } });
+		const out = await runScenario(t, {
+			route: true,
+			status,
+			raw: "Endpoint error",
+			config: { tavilyApiKey: "tavily-test-key", searchRouting: route },
+		});
 		assert.equal(out.error, undefined);
 		assert.equal(out.result.provider, "tavily");
 		assert.equal(out.requests.length, 2);
@@ -273,7 +377,11 @@ for (const status of [404, 405, 501, 503, 429]) {
 
 for (const scenario of [{ options: { domainFilter: ["-example.com"] } }, { raw: "bad JSON" }, { networkError: true }]) {
 	test(`alpha fallback covers ${scenario.options ? "unsupported filter" : scenario.raw ? "invalid response" : "network error"}`, async (t) => {
-		const out = await runScenario(t, { ...scenario, route: true, config: { tavilyApiKey: "tavily-test-key", searchRouting: route } });
+		const out = await runScenario(t, {
+			...scenario,
+			route: true,
+			config: { tavilyApiKey: "tavily-test-key", searchRouting: route },
+		});
 		assert.equal(out.error, undefined);
 		assert.equal(out.result.provider, "tavily");
 	});
@@ -281,7 +389,12 @@ for (const scenario of [{ options: { domainFilter: ["-example.com"] } }, { raw: 
 
 test("alpha respects fallback policy and keeps HTTP auth errors terminal/redacted", async (t) => {
 	for (const status of [401, 403, 404]) {
-		const out = await runScenario(t, { route: true, status, raw: "Error alpha-test-key", config: { tavilyApiKey: "tavily-test-key", searchRouting: { ...route, fallbackOn: ["network"] } } });
+		const out = await runScenario(t, {
+			route: true,
+			status,
+			raw: "Error alpha-test-key",
+			config: { tavilyApiKey: "tavily-test-key", searchRouting: { ...route, fallbackOn: ["network"] } },
+		});
 		assert.equal(out.kind, status === 404 ? "unsupported" : "auth");
 		assert.ok(!out.error.includes("alpha-test-key"));
 		assert.equal(out.requests.length, 1);
@@ -292,7 +405,11 @@ test("alpha keeps pre-abort, in-flight cancellation and the existing 60s deadlin
 	const before = await runScenario(t, { preAbort: true });
 	assert.deepEqual(before.requests, []);
 	assert.equal(before.name, "AbortError");
-	const during = await runScenario(t, { hang: "abort", route: true, config: { tavilyApiKey: "tavily-test-key", searchRouting: route } });
+	const during = await runScenario(t, {
+		hang: "abort",
+		route: true,
+		config: { tavilyApiKey: "tavily-test-key", searchRouting: route },
+	});
 	assert.equal(during.kind, "aborted");
 	assert.ok(during.requests.length <= 1);
 	const timeout = await runScenario(t, { hang: "timeout" });
@@ -300,9 +417,12 @@ test("alpha keeps pre-abort, in-flight cancellation and the existing 60s deadlin
 	assert.deepEqual(timeout.timeoutValues, [60_000]);
 });
 
-
 test("alpha traverses configured current-model routing", async (t) => {
-	const out = await runScenario(t, { route: true, current: true, config: { searchRouting: { ...route, useCurrentModel: true } } });
+	const out = await runScenario(t, {
+		route: true,
+		current: true,
+		config: { searchRouting: { ...route, useCurrentModel: true } },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.result.provider, "openai");
 	assert.equal(out.requests[0].url, "https://api.openai.com/v1/alpha/search");
@@ -318,8 +438,11 @@ test("alpha executes through registered web_search and preserves stored-content 
 	assert.match(out.result.retrieved, /Plain search output/);
 	assert.match(out.result.retrieved, /example\.com/);
 	assert.equal(out.requests.length, 2, "no additional Responses or summary calls");
-	assert.deepEqual(out.requests.map(r => r.body.commands.search_query[0].q), ["test query", "second query"]);
-	assert.ok(out.requests.every(r => r.url.endsWith("/alpha/search")));
+	assert.deepEqual(
+		out.requests.map((r) => r.body.commands.search_query[0].q),
+		["test query", "second query"],
+	);
+	assert.ok(out.requests.every((r) => r.url.endsWith("/alpha/search")));
 });
 
 for (const bodyHang of ["abort", "timeout"]) {
@@ -336,7 +459,6 @@ test("alpha caller cancellation takes precedence over unsupported filters", asyn
 	assert.equal(out.name, "AbortError");
 });
 
-
 const providerPaths = [
 	["https://gateway.example", "/v1/responses"],
 	["https://gateway.example/", "/v1/responses"],
@@ -349,9 +471,17 @@ const providerPaths = [
 for (const alpha of [false, true]) {
 	for (const [baseUrl, path] of providerPaths) {
 		test(`provider URL reuse completes ${baseUrl} (alpha: ${alpha})`, async (t) => {
-			const out = await runScenario(t, { registry: true, model: { baseUrl }, config: { openaiUseProviderBaseUrl: true, openaiUseAlphaSearch: alpha }, payload: alpha ? payload : legacyPayload });
+			const out = await runScenario(t, {
+				registry: true,
+				model: { baseUrl },
+				config: { openaiUseProviderBaseUrl: true, openaiUseAlphaSearch: alpha },
+				payload: alpha ? payload : legacyPayload,
+			});
 			assert.equal(out.error, undefined);
-			assert.equal(out.requests[0].url, "https://gateway.example" + (alpha ? path.replace(/\/responses$/, "/alpha/search") : path));
+			assert.equal(
+				out.requests[0].url,
+				`https://gateway.example${alpha ? path.replace(/\/responses$/, "/alpha/search") : path}`,
+			);
 			assert.equal(out.requests[0].headers.authorization, "Bearer registry-test-key");
 		});
 	}
@@ -365,7 +495,12 @@ const providerCandidates = {
 	],
 	authByProvider: {
 		first: { ok: true, apiKey: "first-provider-key", headers: { "X-Selected": "first" } },
-		second: { ok: true, apiKey: "second-provider-key", baseUrl: "https://second-auth.example/team/v1", headers: { "X-Selected": "second" } },
+		second: {
+			ok: true,
+			apiKey: "second-provider-key",
+			baseUrl: "https://second-auth.example/team/v1",
+			headers: { "X-Selected": "second" },
+		},
 	},
 	config: { openaiSearchProviders: ["first", "second"], openaiUseProviderBaseUrl: true },
 };
@@ -380,7 +515,10 @@ for (const alpha of [false, true]) {
 			const args = {
 				...providerCandidates,
 				models: [{ ...providerCandidates.models[0], baseUrl: modelBaseUrl }, providerCandidates.models[1]],
-				authByProvider: { ...providerCandidates.authByProvider, first: { ...providerCandidates.authByProvider.first, baseUrl: authBaseUrl } },
+				authByProvider: {
+					...providerCandidates.authByProvider,
+					first: { ...providerCandidates.authByProvider.first, baseUrl: authBaseUrl },
+				},
 				config: { ...providerCandidates.config, openaiUseAlphaSearch: alpha },
 				payload: alpha ? payload : legacyPayload,
 			};
@@ -388,7 +526,7 @@ for (const alpha of [false, true]) {
 			assert.equal(out.error, undefined);
 			assert.deepEqual(out.authProviders, ["first", "second"]);
 			assert.equal(out.requests.length, 1);
-			assert.equal(out.requests[0].url, "https://second-auth.example/team/v1/" + (alpha ? "alpha/search" : "responses"));
+			assert.equal(out.requests[0].url, `https://second-auth.example/team/v1/${alpha ? "alpha/search" : "responses"}`);
 			assert.equal(out.requests[0].headers.authorization, "Bearer second-provider-key");
 			assert.equal(out.requests[0].headers["x-selected"], "second");
 			assert.equal(out.requests[0].body.model, "gpt-5.6-terra");
@@ -404,7 +542,10 @@ for (const alpha of [false, true]) {
 		const args = {
 			...providerCandidates,
 			models: [{ ...providerCandidates.models[0], baseUrl: undefined }, providerCandidates.models[1]],
-			authByProvider: { ...providerCandidates.authByProvider, second: { ...providerCandidates.authByProvider.second, baseUrl: "ftp://invalid.example/v1" } },
+			authByProvider: {
+				...providerCandidates.authByProvider,
+				second: { ...providerCandidates.authByProvider.second, baseUrl: "ftp://invalid.example/v1" },
+			},
 			config: { ...providerCandidates.config, openaiUseAlphaSearch: alpha },
 		};
 		const out = await runScenario(t, args);
@@ -421,7 +562,10 @@ for (const alpha of [false, true]) {
 
 for (const flag of [undefined, false]) {
 	test(`provider candidates retain the existing origin guard with URL reuse ${flag}`, async (t) => {
-		const out = await runScenario(t, { ...providerCandidates, config: { ...providerCandidates.config, openaiUseProviderBaseUrl: flag } });
+		const out = await runScenario(t, {
+			...providerCandidates,
+			config: { ...providerCandidates.config, openaiUseProviderBaseUrl: flag },
+		});
 		assert.deepEqual(out.authProviders, ["first"]);
 		assert.deepEqual(out.requests, []);
 		assert.match(out.error, /custom baseUrl/);
@@ -452,7 +596,11 @@ test("provider URL reuse does not retry a failed request with later credential c
 
 for (const flag of [undefined, false]) {
 	test(`provider URL reuse stays off for ${flag}`, async (t) => {
-		const out = await runScenario(t, { registry: true, model: { baseUrl: "https://gateway.example/v1" }, config: { openaiUseProviderBaseUrl: flag } });
+		const out = await runScenario(t, {
+			registry: true,
+			model: { baseUrl: "https://gateway.example/v1" },
+			config: { openaiUseProviderBaseUrl: flag },
+		});
 		assert.deepEqual(out.requests, []);
 		assert.match(out.error, /custom baseUrl/);
 	});
@@ -461,23 +609,46 @@ for (const flag of [undefined, false]) {
 for (const alpha of [false, true]) {
 	test(`explicit endpoint ignores provider URL switch entirely (alpha: ${alpha})`, async (t) => {
 		for (const flag of [true, false, "ignored", null]) {
-			const out = await runScenario(t, { registry: true, model: { baseUrl: "invalid provider URL" }, config: { openaiResponsesUrl: "https://explicit.example/prefix/responses", openaiUseProviderBaseUrl: flag, openaiUseAlphaSearch: alpha }, payload: alpha ? payload : legacyPayload });
+			const out = await runScenario(t, {
+				registry: true,
+				model: { baseUrl: "invalid provider URL" },
+				config: {
+					openaiResponsesUrl: "https://explicit.example/prefix/responses",
+					openaiUseProviderBaseUrl: flag,
+					openaiUseAlphaSearch: alpha,
+				},
+				payload: alpha ? payload : legacyPayload,
+			});
 			assert.equal(out.error, undefined);
-			assert.equal(out.requests[0].url, "https://explicit.example/prefix/" + (alpha ? "alpha/search" : "responses"));
+			assert.equal(out.requests[0].url, `https://explicit.example/prefix/${alpha ? "alpha/search" : "responses"}`);
 		}
 	});
 }
 
 test("provider URL reuse prefers auth-resolved origin and preserves port and query", async (t) => {
-	const out = await runScenario(t, { registry: true, model: { baseUrl: "https://model.example/v1" }, authBaseUrl: "http://auth.example:8921/team/v1?version=1", config: { openaiUseProviderBaseUrl: true } });
+	const out = await runScenario(t, {
+		registry: true,
+		model: { baseUrl: "https://model.example/v1" },
+		authBaseUrl: "http://auth.example:8921/team/v1?version=1",
+		config: { openaiUseProviderBaseUrl: true },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.requests[0].url, "http://auth.example:8921/team/v1/alpha/search?version=1");
 });
 
 test("provider URL reuse follows updated model registry URLs without caching the endpoint", async (t) => {
-	const out = await runScenario(t, { registry: true, calls: 2, model: { baseUrl: "https://first.example/v1" }, nextBaseUrl: "https://second.example/team", config: { openaiUseProviderBaseUrl: true } });
+	const out = await runScenario(t, {
+		registry: true,
+		calls: 2,
+		model: { baseUrl: "https://first.example/v1" },
+		nextBaseUrl: "https://second.example/team",
+		config: { openaiUseProviderBaseUrl: true },
+	});
 	assert.equal(out.error, undefined);
-	assert.deepEqual(out.requests.map(request => request.url), ["https://first.example/v1/alpha/search", "https://second.example/team/alpha/search"]);
+	assert.deepEqual(
+		out.requests.map((request) => request.url),
+		["https://first.example/v1/alpha/search", "https://second.example/team/alpha/search"],
+	);
 });
 
 for (const value of ["true", 1, null]) {
@@ -509,7 +680,12 @@ for (const scenario of [
 }
 
 test("provider URL reuse makes a configured gateway available", async (t) => {
-	const out = await runScenario(t, { registry: true, availability: true, model: { baseUrl: "https://gateway.example/v1" }, config: { openaiUseProviderBaseUrl: true } });
+	const out = await runScenario(t, {
+		registry: true,
+		availability: true,
+		model: { baseUrl: "https://gateway.example/v1" },
+		config: { openaiUseProviderBaseUrl: true },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.result, true);
 	assert.deepEqual(out.requests, []);
@@ -519,22 +695,39 @@ for (const alpha of [false, true]) {
 	for (const baseUrl of ["https://chatgpt.com/backend-api", "https://gateway.example/team/v1"]) {
 		test(`provider URL reuse preserves Codex metadata without overriding ${baseUrl} (alpha: ${alpha})`, async (t) => {
 			const key = `header.${Buffer.from(JSON.stringify({ "https://api.openai.com/auth": { chatgpt_account_id: "test-account" } })).toString("base64url")}.signature`;
-			const out = await runScenario(t, { registry: true, key, model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl }, config: { openaiUseProviderBaseUrl: true, openaiUseAlphaSearch: alpha }, payload: alpha ? payload : legacyPayload });
+			const out = await runScenario(t, {
+				registry: true,
+				key,
+				model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl },
+				config: { openaiUseProviderBaseUrl: true, openaiUseAlphaSearch: alpha },
+				payload: alpha ? payload : legacyPayload,
+			});
 			assert.equal(out.error, undefined);
-			assert.equal(out.requests[0].url, baseUrl + (baseUrl.includes("chatgpt.com") ? "/codex" : "") + (alpha ? "/alpha/search" : "/responses"));
+			assert.equal(
+				out.requests[0].url,
+				baseUrl + (baseUrl.includes("chatgpt.com") ? "/codex" : "") + (alpha ? "/alpha/search" : "/responses"),
+			);
 			assert.equal(out.requests[0].headers["chatgpt-account-id"], "test-account");
 		});
 	}
 }
 
 test("explicit endpoint keeps existing Codex selection when provider URL switch is ignored", async (t) => {
-	const out = await runScenario(t, { registry: true, model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://provider.example/v1" }, config: { openaiResponsesUrl: "https://explicit.example/v1/responses", openaiUseProviderBaseUrl: true } });
+	const out = await runScenario(t, {
+		registry: true,
+		model: { provider: "openai-codex", api: "openai-codex-responses", baseUrl: "https://provider.example/v1" },
+		config: { openaiResponsesUrl: "https://explicit.example/v1/responses", openaiUseProviderBaseUrl: true },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.requests[0].url, "https://chatgpt.com/backend-api/codex/alpha/search");
 });
 
 test("provider URL reuse does not broaden current-model eligibility", async (t) => {
-	const rejected = await runScenario(t, { current: true, model: { baseUrl: "https://gateway.example/v1" }, config: { openaiUseProviderBaseUrl: true } });
+	const rejected = await runScenario(t, {
+		current: true,
+		model: { baseUrl: "https://gateway.example/v1" },
+		config: { openaiUseProviderBaseUrl: true },
+	});
 	assert.deepEqual(rejected.requests, []);
 	assert.match(rejected.error, /not eligible/);
 	const official = await runScenario(t, { current: true, config: { openaiUseProviderBaseUrl: true } });
@@ -542,17 +735,25 @@ test("provider URL reuse does not broaden current-model eligibility", async (t) 
 	assert.equal(official.requests[0].url, "https://api.openai.com/v1/alpha/search");
 });
 
-
 for (const endpoint of ["", "not a URL", null]) {
 	test(`provider URL reuse cannot rescue invalid explicit endpoint ${JSON.stringify(endpoint)}`, async (t) => {
-		const out = await runScenario(t, { registry: true, model: { baseUrl: "https://gateway.example/v1" }, config: { openaiResponsesUrl: endpoint, openaiUseProviderBaseUrl: true } });
+		const out = await runScenario(t, {
+			registry: true,
+			model: { baseUrl: "https://gateway.example/v1" },
+			config: { openaiResponsesUrl: endpoint, openaiUseProviderBaseUrl: true },
+		});
 		assert.deepEqual(out.requests, []);
 		assert.match(out.error, /openaiResponsesUrl.*absolute http/);
 	});
 }
 
 test("provider URL reuse works through configured provider routing", async (t) => {
-	const out = await runScenario(t, { registry: true, route: true, model: { provider: "gateway", baseUrl: "https://gateway.example" }, config: { openaiSearchProviders: ["gateway"], openaiUseProviderBaseUrl: true, searchRouting: route } });
+	const out = await runScenario(t, {
+		registry: true,
+		route: true,
+		model: { provider: "gateway", baseUrl: "https://gateway.example" },
+		config: { openaiSearchProviders: ["gateway"], openaiUseProviderBaseUrl: true, searchRouting: route },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.result.provider, "openai");
 	assert.equal(out.requests.length, 1);
@@ -560,10 +761,15 @@ test("provider URL reuse works through configured provider routing", async (t) =
 });
 
 test("provider URL reuse traverses registered web_search and content retrieval", async (t) => {
-	const out = await runScenario(t, { registry: true, tool: true, model: { provider: "gateway", baseUrl: "https://gateway.example" }, config: { openaiSearchProviders: ["gateway"], openaiUseProviderBaseUrl: true } });
+	const out = await runScenario(t, {
+		registry: true,
+		tool: true,
+		model: { provider: "gateway", baseUrl: "https://gateway.example" },
+		config: { openaiSearchProviders: ["gateway"], openaiUseProviderBaseUrl: true },
+	});
 	assert.equal(out.error, undefined);
 	assert.equal(out.result.isError, false);
 	assert.match(out.result.retrieved, /Plain search output/);
 	assert.equal(out.requests.length, 2);
-	assert.ok(out.requests.every(request => request.url === "https://gateway.example/v1/alpha/search"));
+	assert.ok(out.requests.every((request) => request.url === "https://gateway.example/v1/alpha/search"));
 });

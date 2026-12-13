@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { after, beforeEach, test } from "node:test";
-import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll, beforeEach, test } from "vitest";
 import { makePdf } from "./fixtures/pdf-fixture.ts";
 
 const envNames = ["PI_CODING_AGENT_DIR", "TMPDIR", "TMP", "TEMP"];
-const previousEnv = new Map(envNames.map(name => [name, process.env[name]]));
+const previousEnv = new Map(envNames.map((name) => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
 const root = await mkdtemp(join(tmpdir(), "pi-fetch-pdf-answer-"));
 for (const name of envNames) process.env[name] = root;
@@ -18,14 +18,17 @@ const { default: initializeExtension } = await import("../src/index.ts");
 const { clearResults, getResult } = await import("../src/storage.ts");
 const tools = [];
 initializeExtension({
-	registerTool(tool) { tools.push(tool); },
+	registerTool(tool) {
+		tools.push(tool);
+	},
 	registerCommand() {},
 	registerShortcut() {},
+	// @ts-expect-error -- untyped upstream test double
 	on() {},
 	appendEntry() {},
 });
-const fetchTool = tools.find(tool => tool.name === "fetch_content");
-const getContentTool = tools.find(tool => tool.name === "get_search_content");
+const fetchTool = tools.find((tool) => tool.name === "fetch_content");
+const getContentTool = tools.find((tool) => tool.name === "get_search_content");
 assert.ok(fetchTool);
 assert.ok(getContentTool);
 
@@ -33,7 +36,9 @@ const requests = [];
 let contextWindow = 10_000;
 const model = { api: "test-api", provider: "test", id: "pdf-answer", input: ["text"] };
 const ctx = {
-	get model() { return { ...model, contextWindow }; },
+	get model() {
+		return { ...model, contextWindow };
+	},
 	modelRegistry: {
 		getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "synthetic-test-key" }),
 		complete: async (_model, context, options) => {
@@ -49,10 +54,12 @@ beforeEach(async () => {
 	requests.length = 0;
 	contextWindow = 10_000;
 	await writeFile(configPath, JSON.stringify(config));
-	globalThis.fetch = async () => { throw new Error("Unexpected network request in PDF answer test"); };
+	globalThis.fetch = async () => {
+		throw new Error("Unexpected network request in PDF answer test");
+	};
 });
 
-after(async () => {
+afterAll(async () => {
 	clearResults();
 	globalThis.fetch = originalFetch;
 	for (const [name, value] of previousEnv) {
@@ -77,8 +84,11 @@ function suppliedContent(request) {
 
 test("PDF answer mode supplies extracted Markdown, saves the file, and retains original content for retrieval", async () => {
 	globalThis.fetch = async () => pdfResponse("The annual fee is 42 dollars.");
+	// @ts-expect-error -- untyped upstream test double
 	const result = await execute({
-		url: "https://93.184.216.34/fees.pdf", mode: "answer", prompt: "What is the annual fee?",
+		url: "https://93.184.216.34/fees.pdf",
+		mode: "answer",
+		prompt: "What is the annual fee?",
 	});
 	assert.equal(result.details.successful, 1);
 	assert.equal(requests.length, 1);
@@ -96,13 +106,16 @@ test("PDF answer mode supplies extracted Markdown, saves the file, and retains o
 	assert.equal(files.length, 1);
 	assert.equal(await readFile(join(pdfDir, files[0]), "utf8"), markdown);
 	const retrieved = await getContentTool.execute("retrieve", {
-		responseId: result.details.responseId, urlIndex: 0, findText: "42 dollars",
+		responseId: result.details.responseId,
+		urlIndex: 0,
+		findText: "42 dollars",
 	});
 	assert.match(retrieved.content[0].text, /The annual fee is 42 dollars\./);
 });
 
 test("readable PDF mode preserves the file-path presentation without calling an answer model", async () => {
 	globalThis.fetch = async () => pdfResponse("Readable PDF body.");
+	// @ts-expect-error -- untyped upstream test double
 	const result = await execute({ url: "https://93.184.216.34/readable.pdf" });
 	assert.equal(result.details.successful, 1);
 	assert.equal(requests.length, 0);
@@ -117,10 +130,13 @@ test("readable PDF mode preserves the file-path presentation without calling an 
 });
 
 test("batch PDF answers receive each document's own body even when output filenames collide", async () => {
-	globalThis.fetch = async url => pdfResponse(String(url).includes("/first/") ? "First document body." : "Second document body.");
+	globalThis.fetch = async (url) =>
+		pdfResponse(String(url).includes("/first/") ? "First document body." : "Second document body.");
+	// @ts-expect-error -- untyped upstream test double
 	const result = await execute({
 		urls: ["https://93.184.216.34/first/report.pdf", "https://93.184.216.34/second/report.pdf"],
-		mode: "answer", prompt: "What does this document say?",
+		mode: "answer",
+		prompt: "What does this document say?",
 	});
 	assert.equal(result.details.successful, 2);
 	assert.equal(requests.length, 2);
@@ -134,6 +150,7 @@ test("batch PDF answers receive each document's own body even when output filena
 test("PDF answers keep the model input bound while retaining the full extracted text", async () => {
 	globalThis.fetch = async () => pdfResponse("Long PDF body. ".repeat(100));
 	contextWindow = 6_200;
+	// @ts-expect-error -- untyped upstream test double
 	const result = await execute({ url: "https://93.184.216.34/long.pdf", mode: "answer", prompt: "Summarize." });
 	assert.equal(result.details.successful, 1);
 	const input = suppliedContent(requests[0]);
@@ -145,10 +162,12 @@ test("PDF answers keep the model input bound while retaining the full extracted 
 });
 
 test("HTML answer mode still supplies the extracted page body", async () => {
-	globalThis.fetch = async () => new Response(
-		`<!doctype html><html><head><title>HTML page</title></head><body><article><h1>HTML page</h1><p>${"HTML original body. ".repeat(80)}</p></article></body></html>`,
-		{ headers: { "content-type": "text/html" } },
-	);
+	globalThis.fetch = async () =>
+		new Response(
+			`<!doctype html><html><head><title>HTML page</title></head><body><article><h1>HTML page</h1><p>${"HTML original body. ".repeat(80)}</p></article></body></html>`,
+			{ headers: { "content-type": "text/html" } },
+		);
+	// @ts-expect-error -- untyped upstream test double
 	const result = await execute({ url: "https://93.184.216.34/page", mode: "answer", prompt: "Summarize." });
 	assert.equal(result.details.successful, 1);
 	assert.match(suppliedContent(requests[0]), /HTML original body/);
@@ -158,9 +177,11 @@ test("HTML answer mode still supplies the extracted page body", async () => {
 test("disabled PDF extraction and raw binary fetches do not call an answer model", async () => {
 	globalThis.fetch = async () => pdfResponse("Do not answer this.");
 	await writeFile(configPath, JSON.stringify({ ...config, pdf: { enabled: false, provider: "unpdf" } }));
+	// @ts-expect-error -- untyped upstream test double
 	const disabled = await execute({ url: "https://93.184.216.34/disabled.pdf", mode: "answer", prompt: "Summarize." });
 	assert.match(disabled.details.error, /PDF extraction is disabled/);
 	await writeFile(configPath, JSON.stringify(config));
+	// @ts-expect-error -- untyped upstream test double
 	const raw = await execute({ url: "https://93.184.216.34/raw.pdf", mode: "raw" });
 	assert.match(raw.details.error, /Unsupported content type in raw mode/);
 	assert.equal(requests.length, 0);
@@ -169,7 +190,10 @@ test("disabled PDF extraction and raw binary fetches do not call an answer model
 test("a cancelled PDF answer does not fetch or invoke an answer model", async () => {
 	const controller = new AbortController();
 	controller.abort();
-	const result = await execute({ url: "https://93.184.216.34/aborted.pdf", mode: "answer", prompt: "Summarize." }, controller.signal);
+	const result = await execute(
+		{ url: "https://93.184.216.34/aborted.pdf", mode: "answer", prompt: "Summarize." },
+		controller.signal,
+	);
 	assert.match(result.details.error, /abort/i);
 	assert.equal(requests.length, 0);
 });

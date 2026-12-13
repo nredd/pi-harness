@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { BraveRateLimitCoordinator } from "./brave-rate-limit.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
-import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import type { SearchOptions, SearchResult, SearchResponse } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
+import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
+import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath, resolveApiBaseUrl } from "./utils.ts";
 
 const BRAVE_API_BASE_URL = "https://api.search.brave.com/res/v1";
@@ -81,7 +81,7 @@ function buildBraveQuery(query: string, domainFilter: string[] | undefined): str
 	if (filters.allowed.length === 1) {
 		parts.push(`site:${filters.allowed[0]}`);
 	} else if (filters.allowed.length > 1) {
-		parts.push(filters.allowed.map(domain => `site:${domain}`).join(" OR "));
+		parts.push(filters.allowed.map((domain) => `site:${domain}`).join(" OR "));
 	}
 
 	for (const domain of filters.blocked) {
@@ -105,17 +105,30 @@ function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): bo
 		return false;
 	}
 
-	if (filters.allowed.length > 0 && !filters.allowed.some(domain => hostMatchesDomain(hostname, domain))) {
+	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain))) {
 		return false;
 	}
 
-	return !filters.blocked.some(domain => hostMatchesDomain(hostname, domain));
+	return !filters.blocked.some((domain) => hostMatchesDomain(hostname, domain));
 }
 
 const HTML_ENTITIES: Record<string, string> = {
-	"&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\"", "&apos;": "'", "&nbsp;": " ",
-	"&mdash;": "—", "&ndash;": "–", "&hellip;": "…", "&rsquo;": "’", "&lsquo;": "‘",
-	"&rdquo;": "”", "&ldquo;": "“", "&middot;": "·", "&bull;": "•", "&deg;": "°",
+	"&amp;": "&",
+	"&lt;": "<",
+	"&gt;": ">",
+	"&quot;": '"',
+	"&apos;": "'",
+	"&nbsp;": " ",
+	"&mdash;": "—",
+	"&ndash;": "–",
+	"&hellip;": "…",
+	"&rsquo;": "’",
+	"&lsquo;": "‘",
+	"&rdquo;": "”",
+	"&ldquo;": "“",
+	"&middot;": "·",
+	"&bull;": "•",
+	"&deg;": "°",
 };
 
 /** Brave marks matched terms with tags and escapes the rest. */
@@ -138,18 +151,15 @@ export function isBraveAvailable(): boolean {
 	});
 }
 
-export async function searchWithBrave(
-	query: string,
-	options: SearchOptions = {},
-): Promise<SearchResponse> {
+export async function searchWithBrave(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
 	const apiUrl = getApiUrl();
 	const apiKey = await getApiKey(options.signal);
 	if (!apiKey) {
 		throw new Error(
 			"Brave Search API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "braveApiKey": "your-key" }\n` +
-			"  2. Set BRAVE_API_KEY environment variable\n" +
-			"Get a key at https://brave.com/search/api/",
+				`  1. Create ${CONFIG_PATH} with { "braveApiKey": "your-key" }\n` +
+				"  2. Set BRAVE_API_KEY environment variable\n" +
+				"Get a key at https://brave.com/search/api/",
 		);
 	}
 
@@ -175,20 +185,22 @@ export async function searchWithBrave(
 
 	try {
 		const searchDeadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
-		const searchSignal = options.signal
-			? AbortSignal.any([searchDeadline, options.signal])
-			: searchDeadline;
+		const searchSignal = options.signal ? AbortSignal.any([searchDeadline, options.signal]) : searchDeadline;
 		const response = await braveRateLimit.run(async () => {
 			for (let attempt = 0; attempt < 2; attempt++) {
-				const current = await fetchWithCredentialRedirects(`${apiUrl}?${params.toString()}`, {
-					method: "GET",
-					headers: {
-						"X-Subscription-Token": apiKey,
-						"Accept": "application/json",
-						"Accept-Encoding": "gzip",
+				const current = await fetchWithCredentialRedirects(
+					`${apiUrl}?${params.toString()}`,
+					{
+						method: "GET",
+						headers: {
+							"X-Subscription-Token": apiKey,
+							Accept: "application/json",
+							"Accept-Encoding": "gzip",
+						},
+						signal: searchSignal,
 					},
-					signal: searchSignal,
-				}, ["X-Subscription-Token"]);
+					["X-Subscription-Token"],
+				);
 
 				braveRateLimit.observe(current.headers);
 				if (current.status !== 429 || attempt === 1) return current;
@@ -207,7 +219,7 @@ export async function searchWithBrave(
 			throw new Error(`Brave Search API error ${response.status}: ${errorText.slice(0, 300)}`);
 		}
 
-		const data = await response.json() as {
+		const data = (await response.json()) as {
 			web?: { results?: Array<{ title?: string; url?: string; description?: string }> };
 		};
 		activityMonitor.logComplete(activityId, response.status);

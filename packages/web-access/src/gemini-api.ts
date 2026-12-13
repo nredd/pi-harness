@@ -1,14 +1,14 @@
 import { existsSync, readFileSync } from "node:fs";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
 import {
-	isGeminiAdcAvailable,
 	getAdcAccessToken,
-	getAdcProject,
 	getAdcLocation,
+	getAdcProject,
 	getVertexApiBase,
+	isGeminiAdcAvailable,
 	isVertexHost,
 } from "./gemini-adc.ts";
+import { getWebSearchConfigPath } from "./utils.ts";
 
 const DEFAULT_API_HOST = "https://generativelanguage.googleapis.com";
 const API_VERSION = "v1beta";
@@ -125,33 +125,57 @@ export function getCloudflareApiKey(): string | null {
 }
 
 export function isGatewayConfigured(): boolean {
-	return isCloudflareGateway() && hasCredentialSource({
-		provider: "Cloudflare",
-		configuredValue: loadConfig().cloudflareApiKey,
-		environmentValue: process.env.CLOUDFLARE_API_KEY,
-	});
+	return (
+		isCloudflareGateway() &&
+		hasCredentialSource({
+			provider: "Cloudflare",
+			configuredValue: loadConfig().cloudflareApiKey,
+			environmentValue: process.env.CLOUDFLARE_API_KEY,
+		})
+	);
 }
 
-export function buildAuthHeaders(apiKey: string | null = null, cloudflareApiKey: string | null = getLegacyCloudflareApiKey()): Record<string, string> {
+export function buildAuthHeaders(
+	apiKey: string | null = null,
+	cloudflareApiKey: string | null = getLegacyCloudflareApiKey(),
+): Record<string, string> {
 	if (!isCloudflareGateway()) return apiKey ? { "x-goog-api-key": apiKey } : {};
 	return cloudflareApiKey ? { "cf-aig-authorization": `Bearer ${cloudflareApiKey}` } : {};
 }
 
-function redactGeminiCredentials(text: string, apiKey: string | null | undefined, cloudflareApiKey: string | null | undefined, adcToken?: string | null): string {
+function redactGeminiCredentials(
+	text: string,
+	apiKey: string | null | undefined,
+	cloudflareApiKey: string | null | undefined,
+	adcToken?: string | null,
+): string {
 	let out = redactCredential(redactCredential(text, apiKey), cloudflareApiKey);
 	if (adcToken) out = redactCredential(out, adcToken);
 	return out;
 }
 
-const responseCredentials = new WeakMap<Response, {
-	apiKey: string | null | undefined;
-	cloudflareApiKey: string | null | undefined;
-	adcToken?: string | null;
-}>();
+const responseCredentials = new WeakMap<
+	Response,
+	{
+		apiKey: string | null | undefined;
+		cloudflareApiKey: string | null | undefined;
+		adcToken?: string | null;
+	}
+>();
 
-export function redactGeminiApiResponse(response: Response, text: string, apiKey?: string | null, adcToken?: string | null): string {
+export function redactGeminiApiResponse(
+	response: Response,
+	text: string,
+	apiKey?: string | null,
+	adcToken?: string | null,
+): string {
 	const credentials = responseCredentials.get(response);
-	return redactGeminiCredentials(text, credentials?.apiKey ?? apiKey, credentials?.cloudflareApiKey, credentials?.adcToken ?? adcToken);
+	return redactGeminiCredentials(
+		text,
+		credentials?.apiKey ?? apiKey,
+		credentials?.cloudflareApiKey,
+		credentials?.adcToken ?? adcToken,
+	);
 }
 
 export async function fetchGeminiApi(
@@ -172,7 +196,7 @@ export async function fetchGeminiApi(
 	if (adcMode) {
 		adcToken = await getAdcAccessToken(init.signal ?? undefined);
 	}
-	const resolvedApiKey = adcMode ? null : (apiKey === undefined ? await getApiKey(init.signal ?? undefined) : apiKey);
+	const resolvedApiKey = adcMode ? null : apiKey === undefined ? await getApiKey(init.signal ?? undefined) : apiKey;
 	const cloudflareApiKey = isCloudflareGateway() ? await resolveCloudflareApiKey(init.signal ?? undefined) : null;
 	const allowedOrigins = new Set([
 		new URL(getApiHost()).origin,
@@ -250,13 +274,13 @@ export async function queryGeminiApiWithInlineData(
 	options: GeminiApiOptions = {},
 ): Promise<GeminiGenerateContentResult> {
 	const signal = withTimeout(options.signal, options.timeoutMs ?? 120000);
-	const apiKey = isGeminiAdcAvailable() ? null : (options.apiKey ?? await getApiKey(signal));
+	const apiKey = isGeminiAdcAvailable() ? null : (options.apiKey ?? (await getApiKey(signal)));
 	if (!apiKey && !isGatewayConfigured() && !isGeminiAdcAvailable()) {
 		throw new Error(
 			"Gemini API not configured. Either:\n" +
-			`  1. Configure geminiApiKey in ${CONFIG_PATH} or set GEMINI_API_KEY\n` +
-			"  2. Set GOOGLE_GEMINI_BASE_URL + CLOUDFLARE_API_KEY for Cloudflare AI Gateway routing\n" +
-			"  3. Set geminiAuth to \"adc\" with a Google Cloud ADC (GOOGLE_APPLICATION_CREDENTIALS) + project/location"
+				`  1. Configure geminiApiKey in ${CONFIG_PATH} or set GEMINI_API_KEY\n` +
+				"  2. Set GOOGLE_GEMINI_BASE_URL + CLOUDFLARE_API_KEY for Cloudflare AI Gateway routing\n" +
+				'  3. Set geminiAuth to "adc" with a Google Cloud ADC (GOOGLE_APPLICATION_CREDENTIALS) + project/location',
 		);
 	}
 
@@ -266,20 +290,21 @@ export async function queryGeminiApiWithInlineData(
 		contents: [
 			{
 				role: "user",
-				parts: [
-					{ inlineData: { mimeType, data } },
-					{ text: prompt },
-				],
+				parts: [{ inlineData: { mimeType, data } }, { text: prompt }],
 			},
 		],
 	};
 
-	const res = await fetchGeminiApi(url, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
-		signal,
-	}, apiKey);
+	const res = await fetchGeminiApi(
+		url,
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+			signal,
+		},
+		apiKey,
+	);
 
 	if (!res.ok) {
 		const errorText = redactGeminiApiResponse(res, await res.text(), apiKey);
@@ -288,10 +313,11 @@ export async function queryGeminiApiWithInlineData(
 
 	const response = (await res.json()) as GenerateContentResponse;
 	const candidate = response.candidates?.[0];
-	const text = candidate?.content?.parts
-		?.map((part) => part.text)
-		.filter((part): part is string => typeof part === "string" && part.length > 0)
-		.join("\n") ?? "";
+	const text =
+		candidate?.content?.parts
+			?.map((part) => part.text)
+			.filter((part): part is string => typeof part === "string" && part.length > 0)
+			.join("\n") ?? "";
 
 	return {
 		text,
@@ -306,12 +332,12 @@ export async function queryGeminiApiWithVideo(
 	options: GeminiApiOptions = {},
 ): Promise<string> {
 	const signal = withTimeout(options.signal, options.timeoutMs ?? 120000);
-	const apiKey = options.apiKey ?? await getApiKey(signal);
+	const apiKey = options.apiKey ?? (await getApiKey(signal));
 	if (!apiKey && !isGatewayConfigured()) {
 		throw new Error(
 			"Gemini API not configured. Either:\n" +
-			`  1. Configure geminiApiKey in ${CONFIG_PATH} or set GEMINI_API_KEY\n` +
-			"  2. Set GOOGLE_GEMINI_BASE_URL + CLOUDFLARE_API_KEY for Cloudflare AI Gateway routing"
+				`  1. Configure geminiApiKey in ${CONFIG_PATH} or set GEMINI_API_KEY\n` +
+				"  2. Set GOOGLE_GEMINI_BASE_URL + CLOUDFLARE_API_KEY for Cloudflare AI Gateway routing",
 		);
 	}
 
@@ -325,20 +351,21 @@ export async function queryGeminiApiWithVideo(
 		contents: [
 			{
 				role: "user",
-				parts: [
-					{ fileData },
-					{ text: prompt },
-				],
+				parts: [{ fileData }, { text: prompt }],
 			},
 		],
 	};
 
-	const res = await fetchGeminiApi(url, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body: JSON.stringify(body),
-		signal,
-	}, apiKey);
+	const res = await fetchGeminiApi(
+		url,
+		{
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(body),
+			signal,
+		},
+		apiKey,
+	);
 
 	if (!res.ok) {
 		const errorText = redactGeminiApiResponse(res, await res.text(), apiKey);

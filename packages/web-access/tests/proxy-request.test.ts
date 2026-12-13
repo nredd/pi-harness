@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { createServer } from "node:http";
+import { onTestFinished, test } from "vitest";
 
 import { installGlobalProxyFetch, runWithProxy } from "../src/utils.ts";
 
@@ -9,7 +9,7 @@ const nativeFetch = globalThis.fetch;
 const target = "http://request.example.test/resource";
 const curlSkip = spawnSync("curl", ["--version"], { stdio: "ignore" }).status === 0 ? false : "requires curl on PATH";
 
-async function withProxy(t, respond = (_request, response) => response.end("ok")) {
+async function withProxy(_t, respond = (_request, response) => response.end("ok")) {
 	const calls = [];
 	const server = createServer(async (request, response) => {
 		const chunks = [];
@@ -17,6 +17,7 @@ async function withProxy(t, respond = (_request, response) => response.end("ok")
 		calls.push({ url: request.url, method: request.method, headers: request.headers, body: Buffer.concat(chunks) });
 		respond(request, response);
 	});
+	// @ts-expect-error -- untyped upstream test double
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 	const previousNoProxy = process.env.NO_PROXY;
 	const previousNoProxyLower = process.env.no_proxy;
@@ -24,7 +25,7 @@ async function withProxy(t, respond = (_request, response) => response.end("ok")
 	process.env.no_proxy = "";
 	globalThis.fetch = nativeFetch;
 	installGlobalProxyFetch();
-	t.after(async () => {
+	onTestFinished(async () => {
 		globalThis.fetch = nativeFetch;
 		if (previousNoProxy === undefined) delete process.env.NO_PROXY;
 		else process.env.NO_PROXY = previousNoProxy;
@@ -33,10 +34,12 @@ async function withProxy(t, respond = (_request, response) => response.end("ok")
 		server.closeAllConnections();
 		await new Promise((resolve) => server.close(resolve));
 	});
+	// @ts-expect-error -- untyped upstream test double
 	const proxy = `http://127.0.0.1:${server.address().port}`;
 	return { calls, fetch: (input, init) => runWithProxy(proxy, () => fetch(input, init)) };
 }
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request retains its method, headers and JSON body", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const request = new Request(target, {
@@ -44,6 +47,7 @@ test("proxied Request retains its method, headers and JSON body", { skip: curlSk
 		headers: { Authorization: "Bearer test", "Content-Type": "application/json" },
 		body: JSON.stringify({ message: "hello" }),
 	});
+	// @ts-expect-error -- untyped upstream test double
 	assert.equal(await (await proxy.fetch(request)).text(), "ok");
 	assert.equal(proxy.calls.length, 1);
 	assert.equal(proxy.calls[0].url, target);
@@ -54,20 +58,32 @@ test("proxied Request retains its method, headers and JSON body", { skip: curlSk
 	assert.equal(request.bodyUsed, true);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied bodyless POST and PUT send a zero Content-Length", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
+	// @ts-expect-error -- untyped upstream test double
 	await proxy.fetch(new Request(target, { method: "POST" }));
 	await proxy.fetch(target, { method: "PUT" });
-	assert.deepEqual(proxy.calls.map(call => [call.method, call.headers["content-length"]]), [["POST", "0"], ["PUT", "0"]]);
+	assert.deepEqual(
+		proxy.calls.map((call) => [call.method, call.headers["content-length"]]),
+		[
+			["POST", "0"],
+			["PUT", "0"],
+		],
+	);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied HEAD uses HEAD on the wire and returns no body", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t, (_request, response) => {
 		response.setHeader("Content-Length", "4");
 		response.setHeader("X-Test", "head");
 		response.end("body");
 	});
-	for (const [input, init] of [[new Request(target, { method: "HEAD" }), undefined], [target, { method: "HEAD" }]]) {
+	for (const [input, init] of [
+		[new Request(target, { method: "HEAD" }), undefined],
+		[target, { method: "HEAD" }],
+	]) {
 		const response = await proxy.fetch(input, init);
 		assert.equal(proxy.calls.at(-1).method, "HEAD");
 		assert.equal(response.status, 200);
@@ -76,16 +92,24 @@ test("proxied HEAD uses HEAD on the wire and returns no body", { skip: curlSkip 
 		assert.equal(response.body, null);
 		assert.equal(await response.text(), "");
 	}
-	assert.deepEqual(proxy.calls.map(call => call.method), ["HEAD", "HEAD"]);
+	assert.deepEqual(
+		proxy.calls.map((call) => call.method),
+		["HEAD", "HEAD"],
+	);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request applies init overrides and replaces headers", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const request = new Request(target, {
-		method: "POST", headers: { "X-Original": "old" }, body: "original",
+		method: "POST",
+		headers: { "X-Original": "old" },
+		body: "original",
 	});
 	await proxy.fetch(request, {
-		method: "PUT", headers: { "X-Override": "new" }, body: new Uint8Array([0, 255, 13, 10]),
+		method: "PUT",
+		headers: { "X-Override": "new" },
+		body: new Uint8Array([0, 255, 13, 10]),
 	});
 	assert.equal(proxy.calls[0].method, "PUT");
 	assert.equal(proxy.calls[0].headers["x-original"], undefined);
@@ -93,20 +117,29 @@ test("proxied Request applies init overrides and replaces headers", { skip: curl
 	assert.deepEqual(proxy.calls[0].body, Buffer.from([0, 255, 13, 10]));
 });
 
-test("proxied Request inherits body and content type when init only overrides method", { skip: curlSkip }, async (t) => {
+test("proxied Request inherits body and content type when init only overrides method", {
+	// @ts-expect-error -- untyped upstream test double
+	skip: curlSkip,
+}, async (t) => {
 	const proxy = await withProxy(t);
-	await proxy.fetch(new Request(target, {
-		method: "POST", body: new URLSearchParams({ query: "a b" }),
-	}), { method: "PATCH" });
+	await proxy.fetch(
+		new Request(target, {
+			method: "POST",
+			body: new URLSearchParams({ query: "a b" }),
+		}),
+		{ method: "PATCH" },
+	);
 	assert.equal(proxy.calls[0].method, "PATCH");
 	assert.equal(proxy.calls[0].headers["content-type"], "application/x-www-form-urlencoded;charset=UTF-8");
 	assert.equal(proxy.calls[0].body.toString(), "query=a+b");
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request keeps multipart headers and bytes from the same body", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const form = new FormData();
 	form.set("message", "hello");
+	// @ts-expect-error -- untyped upstream test double
 	await proxy.fetch(new Request(target, { method: "POST", body: form }));
 	const boundary = proxy.calls[0].headers["content-type"].split("boundary=")[1];
 	assert.ok(boundary);
@@ -114,46 +147,64 @@ test("proxied Request keeps multipart headers and bytes from the same body", { s
 	assert.ok(proxy.calls[0].body.toString().includes('name="message"\r\n\r\nhello'));
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request replays its bytes on 307 and drops its body on 303", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t, (request, response) => {
 		const status = request.url === target ? 307 : request.url.endsWith("/retry") ? 303 : 200;
 		response.writeHead(status, { Location: request.url === target ? "/retry" : "/final" });
 		response.end("ok");
 	});
+	// @ts-expect-error -- untyped upstream test double
 	await proxy.fetch(new Request(target, { method: "POST", body: "replayed" }));
-	assert.deepEqual(proxy.calls.map((call) => [call.method, call.body.toString()]), [
-		["POST", "replayed"], ["POST", "replayed"], ["GET", ""],
-	]);
+	assert.deepEqual(
+		proxy.calls.map((call) => [call.method, call.body.toString()]),
+		[
+			["POST", "replayed"],
+			["POST", "replayed"],
+			["GET", ""],
+		],
+	);
 	assert.equal(proxy.calls[2].headers["content-type"], undefined);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request retains redirect policy and allows init to override it", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t, (_request, response) => {
 		response.writeHead(302, { Location: "http://other.example.test/final" });
 		response.end();
 	});
+	// @ts-expect-error -- untyped upstream test double
 	const response = await proxy.fetch(new Request(target, { redirect: "manual" }));
 	assert.equal(response.status, 302);
 	assert.equal(proxy.calls.length, 1);
-	await assert.rejects(proxy.fetch(new Request(target, { redirect: "manual" }), { redirect: "error" }), /redirect blocked/);
+	await assert.rejects(
+		proxy.fetch(new Request(target, { redirect: "manual" }), { redirect: "error" }),
+		/redirect blocked/,
+	);
 	assert.equal(proxy.calls.length, 2);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request inherits abort signal and supports an override", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const controller = new AbortController();
 	controller.abort();
+	// @ts-expect-error -- untyped upstream test double
 	await assert.rejects(proxy.fetch(new Request(target, { signal: controller.signal })), { name: "AbortError" });
 	assert.equal(proxy.calls.length, 0);
 	await proxy.fetch(new Request(target, { signal: controller.signal }), { signal: new AbortController().signal });
 	assert.equal(proxy.calls.length, 1);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request aborts a running curl request", { timeout: 5000, skip: curlSkip }, async (t) => {
 	let received;
-	const started = new Promise((resolve) => { received = resolve; });
+	const started = new Promise((resolve) => {
+		received = resolve;
+	});
 	const proxy = await withProxy(t, () => received());
 	const controller = new AbortController();
+	// @ts-expect-error -- untyped upstream test double
 	const pending = proxy.fetch(new Request(target, { signal: controller.signal }));
 	const rejected = assert.rejects(pending, { name: "AbortError" });
 	await started;
@@ -161,16 +212,24 @@ test("proxied Request aborts a running curl request", { timeout: 5000, skip: cur
 	await rejected;
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request cancels body buffering when its signal aborts", { timeout: 5000, skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	let cancelled = false;
 	let reading;
-	const started = new Promise((resolve) => { reading = resolve; });
+	const started = new Promise((resolve) => {
+		reading = resolve;
+	});
 	const body = new ReadableStream({
-		pull() { reading(); },
-		cancel() { cancelled = true; },
+		pull() {
+			reading();
+		},
+		cancel() {
+			cancelled = true;
+		},
 	});
 	const controller = new AbortController();
+	// @ts-expect-error -- untyped upstream test double
 	const pending = proxy.fetch(new Request(target, { method: "POST", body, duplex: "half", signal: controller.signal }));
 	const rejected = assert.rejects(pending, { name: "AbortError" });
 	await started;
@@ -180,10 +239,12 @@ test("proxied Request cancels body buffering when its signal aborts", { timeout:
 	assert.equal(proxy.calls.length, 0);
 });
 
+// @ts-expect-error -- untyped upstream test double
 test("proxied Request rejects a consumed body before sending a request", { skip: curlSkip }, async (t) => {
 	const proxy = await withProxy(t);
 	const request = new Request(target, { method: "POST", body: "used" });
 	await request.text();
+	// @ts-expect-error -- untyped upstream test double
 	await assert.rejects(proxy.fetch(request), TypeError);
 	assert.equal(proxy.calls.length, 0);
 	await proxy.fetch(request, { body: "replacement" });

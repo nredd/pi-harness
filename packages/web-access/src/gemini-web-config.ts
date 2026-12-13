@@ -9,7 +9,7 @@ interface GeminiWebConfig {
 }
 
 const BROWSER_COOKIE_PRESETS = ["helium", "chrome", "brave", "arc", "chromium", "edge"] as const;
-export type BrowserCookiePreset = typeof BROWSER_COOKIE_PRESETS[number];
+export type BrowserCookiePreset = (typeof BROWSER_COOKIE_PRESETS)[number];
 
 export interface BrowserCookieSelection {
 	browser?: BrowserCookiePreset;
@@ -31,11 +31,14 @@ function parseBrowserCookies(value: unknown): BrowserCookieSelection | undefined
 	}
 	const raw = value as Record<string, unknown>;
 	if ("profilePath" in raw) {
-		throw new Error(`browserCookies.profilePath is not supported; use a browser preset and profile directory name in ${CONFIG_PATH}`);
+		throw new Error(
+			`browserCookies.profilePath is not supported; use a browser preset and profile directory name in ${CONFIG_PATH}`,
+		);
 	}
 	let browser: BrowserCookiePreset | undefined;
 	if (raw.browser !== undefined) {
-		if (typeof raw.browser !== "string") throw new Error(`browserCookies.browser in ${CONFIG_PATH} must be a supported browser name`);
+		if (typeof raw.browser !== "string")
+			throw new Error(`browserCookies.browser in ${CONFIG_PATH} must be a supported browser name`);
 		const normalized = raw.browser.trim().toLowerCase();
 		const preset = BROWSER_COOKIE_PRESETS.find((candidate) => candidate === normalized);
 		if (!preset) {

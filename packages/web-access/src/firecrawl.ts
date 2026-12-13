@@ -1,12 +1,12 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { loadSsrfConfig, validateRemoteUrl, type Lookup } from "./ssrf-protection.ts";
+import { type Lookup, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath, isLoopbackHostname } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -128,17 +128,16 @@ function requireBaseUrl(): string {
 	if (!baseUrl) {
 		throw new Error(
 			"Firecrawl base URL not configured. Either:\n" +
-			`  1. Set firecrawlBaseUrl in ${CONFIG_PATH}\n` +
-			"  2. Set FIRECRAWL_BASE_URL environment variable",
+				`  1. Set firecrawlBaseUrl in ${CONFIG_PATH}\n` +
+				"  2. Set FIRECRAWL_BASE_URL environment variable",
 		);
 	}
 	return baseUrl;
 }
 
 function getApiVersion(): FirecrawlApiVersion {
-	const environmentValue = typeof process.env.FIRECRAWL_API_VERSION === "string"
-		? process.env.FIRECRAWL_API_VERSION.trim()
-		: "";
+	const environmentValue =
+		typeof process.env.FIRECRAWL_API_VERSION === "string" ? process.env.FIRECRAWL_API_VERSION.trim() : "";
 	const raw = environmentValue || loadConfig().firecrawlApiVersion;
 	if (raw === undefined || raw === null) return DEFAULT_API_VERSION;
 	if (typeof raw !== "string") {
@@ -147,7 +146,9 @@ function getApiVersion(): FirecrawlApiVersion {
 	const normalized = raw.trim().toLowerCase();
 	if (!normalized) return DEFAULT_API_VERSION;
 	if (!SUPPORTED_API_VERSIONS.includes(normalized as FirecrawlApiVersion)) {
-		throw new Error(`Unsupported Firecrawl API version "${raw}". Supported versions: ${SUPPORTED_API_VERSIONS.join(", ")}`);
+		throw new Error(
+			`Unsupported Firecrawl API version "${raw}". Supported versions: ${SUPPORTED_API_VERSIONS.join(", ")}`,
+		);
 	}
 	return normalized as FirecrawlApiVersion;
 }
@@ -170,7 +171,7 @@ function pdfParserOptions(): { parsers?: Array<{ type: "pdf"; maxPages: number }
 	if (getApiVersion() === "v1") {
 		throw new Error(
 			`firecrawlPdfMaxPages in ${CONFIG_PATH} requires Firecrawl API v2; v1 has no PDF page cap. ` +
-			"Use firecrawlApiVersion \"v2\" or remove firecrawlPdfMaxPages",
+				'Use firecrawlApiVersion "v2" or remove firecrawlPdfMaxPages',
 		);
 	}
 	return { parsers: [{ type: "pdf", maxPages: configured }] };
@@ -206,7 +207,11 @@ function isAbortError(err: unknown): boolean {
 	return errorMessage(err).toLowerCase().includes("abort");
 }
 
-function ssrfOptions(options?: FirecrawlExtractOptions | FirecrawlSearchOptions): { lookup?: Lookup; allowRanges: string[]; trustEnvProxy: boolean } {
+function ssrfOptions(options?: FirecrawlExtractOptions | FirecrawlSearchOptions): {
+	lookup?: Lookup;
+	allowRanges: string[];
+	trustEnvProxy: boolean;
+} {
 	const config = loadSsrfConfig();
 	return {
 		allowRanges: options?.ssrf?.allowRanges ?? config.allowRanges,
@@ -292,15 +297,25 @@ function passesDomainFilters(url: string, filters: DomainFilters): boolean {
 
 function mapRecencyFilter(value: SearchOptions["recencyFilter"]): string | undefined {
 	switch (value) {
-		case "day": return "qdr:d";
-		case "week": return "qdr:w";
-		case "month": return "qdr:m";
-		case "year": return "qdr:y";
-		default: return undefined;
+		case "day":
+			return "qdr:d";
+		case "week":
+			return "qdr:w";
+		case "month":
+			return "qdr:m";
+		case "year":
+			return "qdr:y";
+		default:
+			return undefined;
 	}
 }
 
-function searchBody(query: string, options: FirecrawlSearchOptions, numResults: number, filters: DomainFilters): Record<string, unknown> {
+function searchBody(
+	query: string,
+	options: FirecrawlSearchOptions,
+	numResults: number,
+	filters: DomainFilters,
+): Record<string, unknown> {
 	const parserOptions = pdfParserOptions();
 	return {
 		query,
@@ -309,14 +324,16 @@ function searchBody(query: string, options: FirecrawlSearchOptions, numResults: 
 		...(filters.include.length > 0 ? { includeDomains: filters.include } : {}),
 		...(filters.include.length === 0 && filters.exclude.length > 0 ? { excludeDomains: filters.exclude } : {}),
 		...(mapRecencyFilter(options.recencyFilter) ? { tbs: mapRecencyFilter(options.recencyFilter) } : {}),
-		...(options.includeContent ? {
-			scrapeOptions: {
-				formats: ["markdown"],
-				onlyMainContent: true,
-				...(allowFreshScrape() ? {} : { lockdown: true }),
-				...parserOptions,
-			},
-		} : {}),
+		...(options.includeContent
+			? {
+					scrapeOptions: {
+						formats: ["markdown"],
+						onlyMainContent: true,
+						...(allowFreshScrape() ? {} : { lockdown: true }),
+						...parserOptions,
+					},
+				}
+			: {}),
 	};
 }
 
@@ -327,13 +344,19 @@ function firstString(...values: unknown[]): string | null {
 	return null;
 }
 
-function mapSearchResults(data: unknown, numResults: number, filters: DomainFilters): {
+function mapSearchResults(
+	data: unknown,
+	numResults: number,
+	filters: DomainFilters,
+): {
 	results: SearchResponse["results"];
 	inlineContent: ExtractedContent[];
 } {
 	const web = Array.isArray(data)
 		? data
-		: data && typeof data === "object" ? (data as Record<string, unknown>).web : undefined;
+		: data && typeof data === "object"
+			? (data as Record<string, unknown>).web
+			: undefined;
 	if (!Array.isArray(web)) throw new Error("Firecrawl search returned an unexpected web result shape");
 	const results: SearchResponse["results"] = [];
 	const inlineContent: ExtractedContent[] = [];
@@ -348,7 +371,8 @@ function mapSearchResults(data: unknown, numResults: number, filters: DomainFilt
 		const snippet = firstString(item.description, item.snippet, item.metadata?.description) ?? "";
 		results.push({ title, url, snippet });
 		const markdown = firstString(item.markdown);
-		if (markdown) inlineContent.push({ url, title, content: withPdfTruncationNotice(markdown, item.metadata), error: null });
+		if (markdown)
+			inlineContent.push({ url, title, content: withPdfTruncationNotice(markdown, item.metadata), error: null });
 		if (results.length >= numResults) break;
 	}
 	return { results, inlineContent };
@@ -370,12 +394,16 @@ async function firecrawlFetch(
 	const requestUrl = `${baseUrl}/${version}/${endpoint}`;
 	const activityId = activityMonitor.logStart(activity ?? { type: "fetch", url: requestUrl });
 	try {
-		const response = await fetchFirecrawlApi(requestUrl, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(body),
-			signal: requestSignal(options?.timeoutMs ?? EXTRACT_TIMEOUT_MS, signal),
-		}, options);
+		const response = await fetchFirecrawlApi(
+			requestUrl,
+			{
+				method: "POST",
+				headers,
+				body: JSON.stringify(body),
+				signal: requestSignal(options?.timeoutMs ?? EXTRACT_TIMEOUT_MS, signal),
+			},
+			options,
+		);
 		if (!response.ok) {
 			const text = await response.text().catch(() => "");
 			throw new Error(`Firecrawl ${label} error ${response.status}: ${redactCredential(text.slice(0, 300), apiKey)}`);
@@ -410,7 +438,10 @@ export function isFirecrawlAvailable(): boolean {
 	return getBaseUrl() !== null;
 }
 
-export async function searchWithFirecrawl(query: string, options: FirecrawlSearchOptions = {}): Promise<SearchResponse> {
+export async function searchWithFirecrawl(
+	query: string,
+	options: FirecrawlSearchOptions = {},
+): Promise<SearchResponse> {
 	requireBaseUrl();
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const filters = parseDomainFilter(options.domainFilter);
@@ -447,8 +478,11 @@ export async function extractWithFirecrawl(
 	const content = scrape.markdown.trim();
 	if (!content) return null;
 	const metadataTitle = scrape.metadata?.title;
-	const title = typeof metadataTitle === "string" && metadataTitle.trim()
-		? metadataTitle.trim()
-		: typeof scrape.title === "string" ? scrape.title.trim() : "";
+	const title =
+		typeof metadataTitle === "string" && metadataTitle.trim()
+			? metadataTitle.trim()
+			: typeof scrape.title === "string"
+				? scrape.title.trim()
+				: "";
 	return { url, title, content: withPdfTruncationNotice(content, scrape.metadata), error: null };
 }

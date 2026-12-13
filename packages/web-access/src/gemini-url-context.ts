@@ -1,9 +1,9 @@
 import { activityMonitor } from "./activity.ts";
 import { CredentialResolutionError } from "./credential-source.ts";
-import { getApiKey, getVersionedApiBase, fetchGeminiApi, isGatewayConfigured, DEFAULT_MODEL } from "./gemini-api.ts";
+import { type ExtractedContent, extractHeadingTitle } from "./extract.ts";
 import { isGeminiAdcAvailable } from "./gemini-adc.ts";
+import { DEFAULT_MODEL, fetchGeminiApi, getApiKey, getVersionedApiBase, isGatewayConfigured } from "./gemini-api.ts";
 import { isGeminiWebAvailable, queryWithCookies } from "./gemini-web.ts";
-import { extractHeadingTitle, type ExtractedContent } from "./extract.ts";
 
 const EXTRACTION_PROMPT = `Extract the complete readable content from this URL as clean markdown.
 Include the page title, all text content, code blocks, and tables.
@@ -16,14 +16,8 @@ function shouldRethrow(err: unknown): boolean {
 	return err instanceof CredentialResolutionError || message.startsWith("Failed to parse ");
 }
 
-export async function extractWithUrlContext(
-	url: string,
-	signal?: AbortSignal,
-): Promise<ExtractedContent | null> {
-	const requestSignal = AbortSignal.any([
-		AbortSignal.timeout(60000),
-		...(signal ? [signal] : []),
-	]);
+export async function extractWithUrlContext(url: string, signal?: AbortSignal): Promise<ExtractedContent | null> {
+	const requestSignal = AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]);
 	const apiKey = isGeminiAdcAvailable() ? null : await getApiKey(requestSignal);
 	if (!apiKey && !isGatewayConfigured() && !isGeminiAdcAvailable()) return null;
 
@@ -36,19 +30,23 @@ export async function extractWithUrlContext(
 			tools: [{ url_context: {} }],
 		};
 
-		const res = await fetchGeminiApi(`${getVersionedApiBase()}/models/${model}:generateContent`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(body),
-			signal: requestSignal,
-		}, apiKey);
+		const res = await fetchGeminiApi(
+			`${getVersionedApiBase()}/models/${model}:generateContent`,
+			{
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(body),
+				signal: requestSignal,
+			},
+			apiKey,
+		);
 
 		if (!res.ok) {
 			activityMonitor.logComplete(activityId, res.status);
 			return null;
 		}
 
-		const data = await res.json() as UrlContextResponse;
+		const data = (await res.json()) as UrlContextResponse;
 		activityMonitor.logComplete(activityId, res.status);
 
 		const metadata = data.candidates?.[0]?.url_context_metadata;
@@ -59,8 +57,11 @@ export async function extractWithUrlContext(
 			}
 		}
 
-		const content = data.candidates?.[0]?.content?.parts
-			?.map(p => p.text).filter(Boolean).join("\n") ?? "";
+		const content =
+			data.candidates?.[0]?.content?.parts
+				?.map((p) => p.text)
+				.filter(Boolean)
+				.join("\n") ?? "";
 
 		if (!content || content.length < 50) return null;
 
@@ -78,10 +79,7 @@ export async function extractWithUrlContext(
 	}
 }
 
-export async function extractWithGeminiWeb(
-	url: string,
-	signal?: AbortSignal,
-): Promise<ExtractedContent | null> {
+export async function extractWithGeminiWeb(url: string, signal?: AbortSignal): Promise<ExtractedContent | null> {
 	const cookies = await isGeminiWebAvailable();
 	if (!cookies) return null;
 

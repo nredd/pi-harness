@@ -1,23 +1,34 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const firecrawlModuleUrl = new URL("../src/firecrawl.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY",
-		"FIRECRAWL_API_VERSION", "FIRECRAWL_FRESH_SCRAPE", "PARALLEL_API_KEY", "TINYFISH_API_KEY", "GEMINI_API_KEY",
-		"BRIGHTDATA_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "BRIGHTDATA_UNLOCKER_ZONE",
-	]) delete childEnv[key];
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"FIRECRAWL_API_VERSION",
+		"FIRECRAWL_FRESH_SCRAPE",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"GEMINI_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"BRIGHTDATA_UNLOCKER_ZONE",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -29,12 +40,13 @@ const PUBLIC_LOOKUP = `async () => [{ address: "93.184.216.34", family: 4 }]`;
 
 async function configHome(config) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-firecrawl-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
 test("Firecrawl extraction maps markdown, uses credentials, and defaults to lockdown", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
 			captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) };
@@ -45,17 +57,30 @@ test("Firecrawl extraction maps markdown, uses credentials, and defaults to lock
 			lookup: ${PUBLIC_LOOKUP},
 		});
 		console.log(JSON.stringify({ captured, result }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_KEY: "fc-test-key" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_KEY: "fc-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.captured.url, "https://crawl.example.com/v2/scrape");
 	assert.equal(output.captured.headers.authorization, "Bearer fc-test-key");
-	assert.deepEqual(output.captured.body, { url: "https://example.com/article", formats: ["markdown"], onlyMainContent: true, lockdown: true });
-	assert.deepEqual(output.result, { url: "https://example.com/article", title: "Title", content: "# Body", error: null });
+	assert.deepEqual(output.captured.body, {
+		url: "https://example.com/article",
+		formats: ["markdown"],
+		onlyMainContent: true,
+		lockdown: true,
+	});
+	assert.deepEqual(output.result, {
+		url: "https://example.com/article",
+		title: "Title",
+		content: "# Body",
+		error: null,
+	});
 });
 
 test("Firecrawl search maps shared options and inline Markdown", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
 			captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)), body: JSON.parse(init.body) };
@@ -77,7 +102,9 @@ test("Firecrawl search maps shared options and inline Markdown", async () => {
 			lookup: ${PUBLIC_LOOKUP},
 		});
 		console.log(JSON.stringify({ captured, result }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_KEY: "fc-test-key" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_KEY: "fc-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.captured.url, "https://crawl.example.com/v2/search");
@@ -91,12 +118,17 @@ test("Firecrawl search maps shared options and inline Markdown", async () => {
 		scrapeOptions: { formats: ["markdown"], onlyMainContent: true, lockdown: true },
 	});
 	assert.equal(output.result.provider, "firecrawl");
-	assert.deepEqual(output.result.results, [{ title: "Docs", url: "https://docs.firecrawl.dev/search", snippet: "Firecrawl docs" }]);
-	assert.deepEqual(output.result.inlineContent, [{ url: "https://docs.firecrawl.dev/search", title: "Docs", content: "# Firecrawl Search", error: null }]);
+	assert.deepEqual(output.result.results, [
+		{ title: "Docs", url: "https://docs.firecrawl.dev/search", snippet: "Firecrawl docs" },
+	]);
+	assert.deepEqual(output.result.inlineContent, [
+		{ url: "https://docs.firecrawl.dev/search", title: "Docs", content: "# Firecrawl Search", error: null },
+	]);
 });
 
 test("Firecrawl search accepts v1 flat result arrays", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		globalThis.fetch = async (url) => {
 			capturedUrl = String(url);
@@ -108,18 +140,25 @@ test("Firecrawl search accepts v1 flat result arrays", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("v1 firecrawl", { provider: "firecrawl", includeContent: true, lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ capturedUrl, result }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_VERSION: "v1" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com/", FIRECRAWL_API_VERSION: "v1" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.capturedUrl, "https://crawl.example.com/v1/search");
-	assert.deepEqual(output.result.results, [{ title: "V1 result", url: "https://example.com/v1", snippet: "V1 snippet" }]);
-	assert.deepEqual(output.result.inlineContent, [{ url: "https://example.com/v1", title: "V1 result", content: "# V1", error: null }]);
+	assert.deepEqual(output.result.results, [
+		{ title: "V1 result", url: "https://example.com/v1", snippet: "V1 snippet" },
+	]);
+	assert.deepEqual(output.result.inlineContent, [
+		{ url: "https://example.com/v1", title: "V1 result", content: "# V1", error: null },
+	]);
 });
 
 test("Firecrawl API base allows configured loopback without global SSRF allow ranges", async () => {
 	for (const firecrawlBaseUrl of ["http://localhost:3002", "http://127.0.0.1:3002"]) {
 		const home = await configHome({ firecrawlBaseUrl });
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -128,7 +167,9 @@ test("Firecrawl API base allows configured loopback without global SSRF allow ra
 			const { search } = await import(${JSON.stringify(searchModuleUrl)});
 			const result = await search("local firecrawl", { provider: "firecrawl" });
 			console.log(JSON.stringify({ calls, result }));
-		`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+		`,
+			{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.deepEqual(output.calls, [`${firecrawlBaseUrl}/v2/search`]);
@@ -141,7 +182,8 @@ test("Firecrawl search honors configured SSRF allow ranges", async () => {
 		firecrawlBaseUrl: "http://127.0.0.1:3002",
 		ssrf: { allowRanges: ["127.0.0.0/8"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -150,7 +192,9 @@ test("Firecrawl search honors configured SSRF allow ranges", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("local firecrawl", { provider: "firecrawl" });
 		console.log(JSON.stringify({ calls, result }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["http://127.0.0.1:3002/v2/search"]);
@@ -160,7 +204,8 @@ test("Firecrawl search honors configured SSRF allow ranges", async () => {
 test("Firecrawl fresh scraping is explicit opt-in", async () => {
 	for (const env of [{}, { FIRECRAWL_FRESH_SCRAPE: "1" }]) {
 		const home = await configHome({ firecrawlBaseUrl: "https://crawl.example.com", firecrawlFreshScrape: true });
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let body = null;
 			globalThis.fetch = async (_url, init) => {
 				body = JSON.parse(init.body);
@@ -169,15 +214,22 @@ test("Firecrawl fresh scraping is explicit opt-in", async () => {
 			const { extractWithFirecrawl } = await import(${JSON.stringify(firecrawlModuleUrl)});
 			await extractWithFirecrawl("https://example.com/fresh", undefined, { lookup: ${PUBLIC_LOOKUP} });
 			console.log(JSON.stringify({ body }));
-		`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, ...env });
+		`,
+			{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, ...env },
+		);
 		assert.equal(child.status, 0, child.stderr);
-		assert.deepEqual(JSON.parse(child.stdout.trim()).body, { url: "https://example.com/fresh", formats: ["markdown"], onlyMainContent: true });
+		assert.deepEqual(JSON.parse(child.stdout.trim()).body, {
+			url: "https://example.com/fresh",
+			formats: ["markdown"],
+			onlyMainContent: true,
+		});
 	}
 });
 
 test("Firecrawl PDF page cap is sent on scrape and reports truncation", async () => {
 	const home = await configHome({ firecrawlBaseUrl: "https://crawl.example.com", firecrawlPdfMaxPages: 3 });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let body = null;
 		globalThis.fetch = async (_url, init) => {
 			body = JSON.parse(init.body);
@@ -186,7 +238,9 @@ test("Firecrawl PDF page cap is sent on scrape and reports truncation", async ()
 		const { extractWithFirecrawl } = await import(${JSON.stringify(firecrawlModuleUrl)});
 		const result = await extractWithFirecrawl("https://example.com/report.pdf", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ body, result }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.body, {
@@ -196,12 +250,16 @@ test("Firecrawl PDF page cap is sent on scrape and reports truncation", async ()
 		lockdown: true,
 		parsers: [{ type: "pdf", maxPages: 3 }],
 	});
-	assert.equal(output.result.content, "# Report\n\n---\n\n*[Truncated: Only first 3 of 15 PDF pages parsed by Firecrawl]*");
+	assert.equal(
+		output.result.content,
+		"# Report\n\n---\n\n*[Truncated: Only first 3 of 15 PDF pages parsed by Firecrawl]*",
+	);
 });
 
 test("Firecrawl PDF page cap is sent in search scrape options", async () => {
 	const home = await configHome({ firecrawlBaseUrl: "https://crawl.example.com", firecrawlPdfMaxPages: 50 });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let body = null;
 		globalThis.fetch = async (_url, init) => {
 			body = JSON.parse(init.body);
@@ -210,7 +268,9 @@ test("Firecrawl PDF page cap is sent in search scrape options", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		await search("pdf", { provider: "firecrawl", includeContent: true, lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ body }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()).body.scrapeOptions, {
 		formats: ["markdown"],
@@ -228,7 +288,8 @@ test("Firecrawl rejects invalid PDF page caps and v1 caps before calling the API
 		{ firecrawlPdfMaxPages: 50, firecrawlApiVersion: "v1" },
 	]) {
 		const home = await configHome({ firecrawlBaseUrl: "https://crawl.example.com", ...config });
-		const child = runChild(`
+		const child = await runChild(
+			`
 			let fetchCalls = 0;
 			globalThis.fetch = async () => { fetchCalls++; return new Response("{}", { status: 200 }); };
 			const { extractWithFirecrawl } = await import(${JSON.stringify(firecrawlModuleUrl)});
@@ -236,11 +297,18 @@ test("Firecrawl rejects invalid PDF page caps and v1 caps before calling the API
 			try { await extractWithFirecrawl("https://example.com/report.pdf", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 			catch (err) { error = err.message; }
 			console.log(JSON.stringify({ error, fetchCalls }));
-		`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+		`,
+			{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.equal(output.fetchCalls, 0);
-		assert.match(output.error, config.firecrawlApiVersion === "v1" ? /firecrawlPdfMaxPages .*requires Firecrawl API v2/ : /firecrawlPdfMaxPages .*must be a positive integer/);
+		assert.match(
+			output.error,
+			config.firecrawlApiVersion === "v1"
+				? /firecrawlPdfMaxPages .*requires Firecrawl API v2/
+				: /firecrawlPdfMaxPages .*must be a positive integer/,
+		);
 	}
 });
 
@@ -249,7 +317,8 @@ test("private Firecrawl base URLs require an explicit narrow SSRF range", async 
 		firecrawlBaseUrl: "http://127.0.0.1:3002",
 		ssrf: { allowRanges: ["127.0.0.0/8"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -259,7 +328,9 @@ test("private Firecrawl base URLs require an explicit narrow SSRF range", async 
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/article", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, result }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls.slice(0, 2), ["https://example.com/article", "http://127.0.0.1:3002/v2/scrape"]);
@@ -267,7 +338,8 @@ test("private Firecrawl base URLs require an explicit narrow SSRF range", async 
 });
 
 test("Firecrawl rejects private targets without invoking the configured instance", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("{}", { status: 200 }); };
 		const { extractWithFirecrawl } = await import(${JSON.stringify(firecrawlModuleUrl)});
@@ -278,7 +350,9 @@ test("Firecrawl rejects private targets without invoking the configured instance
 		try { await extractWithFirecrawl("https://internal.example.com/", undefined, { lookup: async () => [{ address: "10.0.0.5", family: 4 }] }); }
 		catch (err) { errors.push(err.message); }
 		console.log(JSON.stringify({ errors, fetchCalls }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.errors.length, 4);
@@ -286,7 +360,8 @@ test("Firecrawl rejects private targets without invoking the configured instance
 });
 
 test("Firecrawl validates configured base redirects and strips auth on public cross-origin redirects", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
 			calls.push({ url: String(url), auth: Object.fromEntries(new Headers(init.headers)).authorization ?? null });
@@ -296,7 +371,9 @@ test("Firecrawl validates configured base redirects and strips auth on public cr
 		const { extractWithFirecrawl } = await import(${JSON.stringify(firecrawlModuleUrl)});
 		await extractWithFirecrawl("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com", FIRECRAWL_API_KEY: "fc-secret" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com", FIRECRAWL_API_KEY: "fc-secret" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()).calls, [
 		{ url: "https://crawl.example.com/v2/scrape", auth: "Bearer fc-secret" },
@@ -305,7 +382,8 @@ test("Firecrawl validates configured base redirects and strips auth on public cr
 });
 
 test("Firecrawl blocks configured base redirects to private targets", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -316,7 +394,9 @@ test("Firecrawl blocks configured base redirects to private targets", async () =
 		try { await extractWithFirecrawl("https://example.com/a", undefined, { lookup: ${PUBLIC_LOOKUP} }); }
 		catch (err) { redirectError = err.message; }
 		console.log(JSON.stringify({ calls, redirectError }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["https://crawl.example.com/v2/scrape"]);
@@ -324,7 +404,8 @@ test("Firecrawl blocks configured base redirects to private targets", async () =
 });
 
 test("Firecrawl malformed success envelopes throw visible shape errors", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const responses = [
 			{ success: true },
 			{ success: true, data: null },
@@ -339,7 +420,9 @@ test("Firecrawl malformed success envelopes throw visible shape errors", async (
 			catch (err) { errors.push(err.message); }
 		}
 		console.log(JSON.stringify({ errors }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const errors = JSON.parse(child.stdout.trim()).errors;
 	assert.deepEqual(errors, [
@@ -350,7 +433,8 @@ test("Firecrawl malformed success envelopes throw visible shape errors", async (
 });
 
 test("fetch_content prefers configured Firecrawl before hosted fallbacks", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -360,16 +444,24 @@ test("fetch_content prefers configured Firecrawl before hosted fallbacks", async
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/client-rendered", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, result }));
-	`, { FIRECRAWL_BASE_URL: "https://crawl.example.com" });
+	`,
+		{ FIRECRAWL_BASE_URL: "https://crawl.example.com" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["https://example.com/client-rendered", "https://crawl.example.com/v2/scrape"]);
-	assert.deepEqual(output.result, { url: "https://example.com/client-rendered", title: "Rendered", content: "Rendered body", error: null });
+	assert.deepEqual(output.result, {
+		url: "https://example.com/client-rendered",
+		title: "Rendered",
+		content: "Rendered body",
+		error: null,
+	});
 });
 
 test("Firecrawl extraction errors remain visible in fetch_content guidance", async () => {
 	const home = await configHome({ firecrawlBaseUrl: "https://crawl.example.com" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -379,7 +471,9 @@ test("Firecrawl extraction errors remain visible in fetch_content guidance", asy
 		const { extractContent } = await import(${JSON.stringify(extractModuleUrl)});
 		const result = await extractContent("https://example.com/client-rendered", undefined, { lookup: ${PUBLIC_LOOKUP} });
 		console.log(JSON.stringify({ calls, error: result.error }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.match(output.error, /Firecrawl fallback failed: Firecrawl scrape error 502/);

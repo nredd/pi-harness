@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, readFile, rm, writeFile, chmod } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { onTestFinished, test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
-import { getActiveProxy, installGlobalProxyFetch, isProxyBypassedUrl, runWithProxy } from "../src/utils.ts";
+import { installGlobalProxyFetch, isProxyBypassedUrl, runWithProxy } from "../src/utils.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 const originalFetch = globalThis.fetch;
 const originalPath = process.env.PATH;
@@ -16,8 +16,8 @@ const utilsUrl = new URL("../src/utils.ts", import.meta.url).href;
 const ssrfProtectionUrl = new URL("../src/ssrf-protection.ts", import.meta.url).href;
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
-function runConfigProbe(dir, script) {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+async function runConfigProbe(dir, script) {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { getActiveProxy, hasScopedProxyDecision, runWithProxy } = await import(${JSON.stringify(utilsUrl)});
 			const { validateRemoteUrl } = await import(${JSON.stringify(ssrfProtectionUrl)});
@@ -30,11 +30,13 @@ function runConfigProbe(dir, script) {
 	return JSON.parse(child.stdout);
 }
 
-async function withFakeCurl(t, routes, fn) {
+async function withFakeCurl(_t, routes, fn) {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-test-"));
 	const logPath = join(dir, "curl-args.jsonl");
 	const curlPath = join(dir, "curl");
-	await writeFile(curlPath, `#!/usr/bin/env node
+	await writeFile(
+		curlPath,
+		`#!/usr/bin/env node
 const fs = require("node:fs");
 const routes = JSON.parse(process.env.PI_PROXY_TEST_ROUTES);
 const args = process.argv.slice(2);
@@ -49,7 +51,8 @@ if (!route) throw new Error("unexpected url " + url);
 fs.writeFileSync(valueAfter("-D"), "HTTP/1.1 " + route.status + " " + route.statusText + "\\r\\n" + (route.location ? "Location: " + route.location + "\\r\\n" : "") + "\\r\\n");
 fs.writeFileSync(valueAfter("--output"), route.body || "");
 process.stdout.write(JSON.stringify({ url_effective: url, num_redirects: 0 }));
-`);
+`,
+	);
 	await chmod(curlPath, 0o755);
 	process.env.PATH = `${dir}:${originalPath ?? ""}`;
 	process.env.PI_PROXY_TEST_LOG = logPath;
@@ -58,7 +61,7 @@ process.stdout.write(JSON.stringify({ url_effective: url, num_redirects: 0 }));
 	process.env.no_proxy = "";
 	globalThis.fetch = originalFetch;
 	installGlobalProxyFetch();
-	t.after(async () => {
+	onTestFinished(async () => {
 		globalThis.fetch = originalFetch;
 		if (originalPath === undefined) delete process.env.PATH;
 		else process.env.PATH = originalPath;
@@ -93,9 +96,12 @@ function headerValues(args) {
 function registerSourceCheck() {
 	const tools = [];
 	initializeExtension({
-		registerTool(tool) { tools.push(tool); },
+		registerTool(tool) {
+			tools.push(tool);
+		},
 		registerCommand() {},
 		registerShortcut() {},
+		// @ts-expect-error -- untyped upstream test double
 		on() {},
 		appendEntry() {},
 	});
@@ -105,9 +111,12 @@ function registerSourceCheck() {
 function registerFetchContent() {
 	const tools = [];
 	initializeExtension({
-		registerTool(tool) { tools.push(tool); },
+		registerTool(tool) {
+			tools.push(tool);
+		},
 		registerCommand() {},
 		registerShortcut() {},
+		// @ts-expect-error -- untyped upstream test double
 		on() {},
 		appendEntry() {},
 	});
@@ -120,16 +129,19 @@ function proxyArg(args) {
 }
 
 test("extension initialization preserves fetch identity and installs proxy transport on first proxied tool call", async (t) => {
-	await withFakeCurl(t, {
-		"https://example.com/page": {
-			status: 200,
-			statusText: "OK",
-			body: "<html><title>Proxy page</title><body>Fetched lazily through the requested proxy.</body></html>",
+	await withFakeCurl(
+		t,
+		{
+			"https://example.com/page": {
+				status: 200,
+				statusText: "OK",
+				body: "<html><title>Proxy page</title><body>Fetched lazily through the requested proxy.</body></html>",
+			},
 		},
-	}, async (logPath) => {
-		const configDir = dirname(logPath);
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			input: `
+		async (logPath) => {
+			const configDir = dirname(logPath);
+			const child = await runNode(["--input-type=module"], {
+				input: `
 				const hostFetch = globalThis.fetch;
 				const tools = [];
 				const initializeExtension = (await import(${JSON.stringify(indexUrl)})).default;
@@ -152,57 +164,67 @@ test("extension initialization preserves fetch identity and installs proxy trans
 					successful: result.details.successful,
 				}));
 			`,
-			encoding: "utf8",
-			env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
-			maxBuffer: 2 * 1024 * 1024,
-		});
+				encoding: "utf8",
+				env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
+				maxBuffer: 2 * 1024 * 1024,
+			});
 
-		assert.equal(child.status, 0, child.stderr);
-		assert.deepEqual(JSON.parse(child.stdout.trim()), {
-			unchangedAfterInit: true,
-			installedAfterProxyCall: true,
-			successful: 1,
-		});
-		const calls = await readCurlCalls(logPath);
-		assert.equal(calls.length, 1);
-		assert.equal(calls[0].at(-1), "https://example.com/page");
-		assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(calls[0])));
-	});
+			assert.equal(child.status, 0, child.stderr);
+			assert.deepEqual(JSON.parse(child.stdout.trim()), {
+				unchangedAfterInit: true,
+				installedAfterProxyCall: true,
+				successful: 1,
+			});
+			const calls = await readCurlCalls(logPath);
+			assert.equal(calls.length, 1);
+			assert.equal(calls[0].at(-1), "https://example.com/page");
+			assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(calls[0])));
+		},
+	);
 });
 
 test("proxy curl redirects strip caller headers across origins", async (t) => {
-	await withFakeCurl(t, {
-		"https://origin.example/start": { status: 302, statusText: "Found", location: "https://other.example/final" },
-		"https://other.example/final": { status: 200, statusText: "OK", body: "ok" },
-	}, async (logPath) => {
-		const response = await runWithProxy("http://proxy.example:8080", () => fetch("https://origin.example/start", {
-			headers: {
-				Authorization: "Bearer secret",
-				Cookie: "session=secret",
-				"X-Api-Key": "secret",
-				Accept: "text/html",
-			},
-		}));
+	await withFakeCurl(
+		t,
+		{
+			"https://origin.example/start": { status: 302, statusText: "Found", location: "https://other.example/final" },
+			"https://other.example/final": { status: 200, statusText: "OK", body: "ok" },
+		},
+		async (logPath) => {
+			const response = await runWithProxy("http://proxy.example:8080", () =>
+				fetch("https://origin.example/start", {
+					headers: {
+						Authorization: "Bearer secret",
+						Cookie: "session=secret",
+						"X-Api-Key": "secret",
+						Accept: "text/html",
+					},
+				}),
+			);
 
-		assert.equal(await response.text(), "ok");
-		assert.equal(response.url, "https://other.example/final");
-		assert.equal(response.redirected, true);
-		const calls = await readCurlCalls(logPath);
-		assert.equal(calls.length, 2);
-		assert.ok(headerValues(calls[0]).some((header) => /^authorization:/i.test(header)));
-		assert.deepEqual(headerValues(calls[1]), []);
-		assert.ok(calls.every((args) => !args.includes("--location")));
-	});
+			assert.equal(await response.text(), "ok");
+			assert.equal(response.url, "https://other.example/final");
+			assert.equal(response.redirected, true);
+			const calls = await readCurlCalls(logPath);
+			assert.equal(calls.length, 2);
+			assert.ok(headerValues(calls[0]).some((header) => /^authorization:/i.test(header)));
+			assert.deepEqual(headerValues(calls[1]), []);
+			assert.ok(calls.every((args) => !args.includes("--location")));
+		},
+	);
 });
 
-test("configured proxy is scoped to web operations while empty string forces direct access", async (t) => {
+test("configured proxy is scoped to web operations while empty string forces direct access", async (_t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-config-test-"));
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "http://global-proxy.example:8080" }));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	assert.deepEqual(runConfigProbe(dir, `
+	assert.deepEqual(
+		await runConfigProbe(
+			dir,
+			`
 		console.log(JSON.stringify([
 			getActiveProxy(),
 			runWithProxy(undefined, () => getActiveProxy()),
@@ -210,22 +232,22 @@ test("configured proxy is scoped to web operations while empty string forces dir
 			runWithProxy("http://call-proxy.example:8080", () => getActiveProxy()),
 			getActiveProxy(),
 		]));
-	`), [
-		null,
-		"http://global-proxy.example:8080/",
-		null,
-		"http://call-proxy.example:8080/",
-		null,
-	]);
+	`,
+		),
+		[null, "http://global-proxy.example:8080/", null, "http://call-proxy.example:8080/", null],
+	);
 });
 
-test("omitted proxy preserves trusted environment proxy routing when no proxy is configured", async (t) => {
+test("omitted proxy preserves trusted environment proxy routing when no proxy is configured", async (_t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-env-trust-test-"));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	assert.deepEqual(runConfigProbe(dir, `
+	assert.deepEqual(
+		await runConfigProbe(
+			dir,
+			`
 		for (const key of ["HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy", "NO_PROXY", "no_proxy"]) {
 			delete process.env[key];
 		}
@@ -239,23 +261,36 @@ test("omitted proxy preserves trusted environment proxy routing when no proxy is
 			},
 		}));
 		console.log(JSON.stringify({ lookups, scoped: hasScopedProxyDecision() }));
-	`), { lookups: 0, scoped: false });
+	`,
+		),
+		{ lookups: 0, scoped: false },
+	);
 });
 
 test("fetch_content lets a trusted configured proxy resolve hostnames that local DNS cannot", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-trusted-dns-test-"));
-	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "http://configured-proxy.example:3128", ssrf: { trustEnvProxy: true } }));
-	t.after(async () => {
+	await writeFile(
+		join(dir, "web-search.json"),
+		JSON.stringify({ proxy: "http://configured-proxy.example:3128", ssrf: { trustEnvProxy: true } }),
+	);
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 	// `.test` never resolves, so success proves no local DNS preflight ran.
 	const url = "https://unresolvable.example.test/page";
 
-	await withFakeCurl(t, {
-		[url]: { status: 200, statusText: "OK", body: "<html><title>Proxied</title><body>Resolved by the proxy.</body></html>" },
-	}, async (logPath) => {
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			input: `
+	await withFakeCurl(
+		t,
+		{
+			[url]: {
+				status: 200,
+				statusText: "OK",
+				body: "<html><title>Proxied</title><body>Resolved by the proxy.</body></html>",
+			},
+		},
+		async (logPath) => {
+			const child = await runNode(["--input-type=module"], {
+				input: `
 				const { default: initializeExtension } = await import(${JSON.stringify(indexUrl)});
 				const tools = [];
 				initializeExtension({ registerTool(tool) { tools.push(tool); }, registerCommand() {}, registerShortcut() {}, on() {}, appendEntry() {} });
@@ -264,22 +299,27 @@ test("fetch_content lets a trusted configured proxy resolve hostnames that local
 				const explicit = await tool.execute("explicit", { url: ${JSON.stringify(url)}, proxy: "http://configured-proxy.example:3128" });
 				console.log(JSON.stringify([omitted.details.successful, explicit.details.successful]));
 			`,
-			encoding: "utf8",
-			env: { ...process.env, PI_CODING_AGENT_DIR: dir },
-			maxBuffer: 2 * 1024 * 1024,
-		});
-		assert.equal(child.status, 0, child.stderr);
-		assert.deepEqual(JSON.parse(child.stdout.trim().split("\n").at(-1)), [1, 1]);
-		const pageCalls = (await readCurlCalls(logPath)).filter((args) => args.at(-1) === url);
-		assert.equal(pageCalls.length, 2);
-		assert.ok(pageCalls.every((args) => ["http://configured-proxy.example:3128", "http://configured-proxy.example:3128/"].includes(proxyArg(args))));
-	});
+				encoding: "utf8",
+				env: { ...process.env, PI_CODING_AGENT_DIR: dir },
+				maxBuffer: 2 * 1024 * 1024,
+			});
+			assert.equal(child.status, 0, child.stderr);
+			assert.deepEqual(JSON.parse(child.stdout.trim().split("\n").at(-1)), [1, 1]);
+			const pageCalls = (await readCurlCalls(logPath)).filter((args) => args.at(-1) === url);
+			assert.equal(pageCalls.length, 2);
+			assert.ok(
+				pageCalls.every((args) =>
+					["http://configured-proxy.example:3128", "http://configured-proxy.example:3128/"].includes(proxyArg(args)),
+				),
+			);
+		},
+	);
 });
 
-test("configured proxy DNS trust never extends to a different per-call proxy", async (t) => {
+test("configured proxy DNS trust never extends to a different per-call proxy", async (_t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-trust-scope-test-"));
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "http://configured-proxy.example:3128" }));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 	const probe = (trustEnvProxy) => `
@@ -294,24 +334,30 @@ test("configured proxy DNS trust never extends to a different per-call proxy", a
 		]));
 	`;
 
-	const [trusted, perCall, pinned] = runConfigProbe(dir, probe(true));
+	const [trusted, perCall, pinned] = await runConfigProbe(dir, probe(true));
 	assert.equal(trusted, "trusted");
 	assert.match(perCall, /Blocked internal address/);
 	assert.match(pinned, /Blocked internal address/);
 
-	const untrusted = runConfigProbe(dir, probe(false));
+	const untrusted = await runConfigProbe(dir, probe(false));
 	assert.match(untrusted[0], /Blocked internal address/);
-	assert.match(untrusted[3], /^Failed to resolve internal\.example\.test: getaddrinfo ENOTFOUND\. If your configured proxy resolves hostnames, set ssrf\.trustEnvProxy to true/);
+	assert.match(
+		untrusted[3],
+		/^Failed to resolve internal\.example\.test: getaddrinfo ENOTFOUND\. If your configured proxy resolves hostnames, set ssrf\.trustEnvProxy to true/,
+	);
 });
 
-test("invalid configured proxy fails closed instead of direct fetching", async (t) => {
+test("invalid configured proxy fails closed instead of direct fetching", async (_t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-invalid-config-test-"));
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "ftp://proxy.example:21" }));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	assert.match(runConfigProbe(dir, `
+	assert.match(
+		await runConfigProbe(
+			dir,
+			`
 		let message = "";
 		try {
 			runWithProxy(undefined, () => getActiveProxy());
@@ -319,18 +365,21 @@ test("invalid configured proxy fails closed instead of direct fetching", async (
 			message = error.message;
 		}
 		console.log(JSON.stringify(message));
-	`), /proxy.*must use the http:\/\/, https:\/\/, or socks scheme/);
+	`,
+		),
+		/proxy.*must use the http:\/\/, https:\/\/, or socks scheme/,
+	);
 });
 
-test("invalid configured proxy reaches background fetch rejection handling", async (t) => {
+test("invalid configured proxy reaches background fetch rejection handling", async (_t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-background-config-test-"));
 	const configPath = join(dir, "web-search.json");
 	await writeFile(configPath, JSON.stringify({ provider: "openai" }));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { writeFileSync } = await import("node:fs");
 			const configPath = ${JSON.stringify(configPath)};
@@ -383,18 +432,24 @@ test("invalid configured proxy reaches background fetch rejection handling", asy
 });
 
 test("proxy transport does not spawn curl for pre-aborted requests", async (t) => {
-	await withFakeCurl(t, {
-		"https://origin.example/abort": { status: 200, statusText: "OK", body: "late" },
-	}, async (logPath) => {
-		const controller = new AbortController();
-		controller.abort();
+	await withFakeCurl(
+		t,
+		{
+			"https://origin.example/abort": { status: 200, statusText: "OK", body: "late" },
+		},
+		async (logPath) => {
+			const controller = new AbortController();
+			controller.abort();
 
-		await assert.rejects(
-			runWithProxy("http://proxy.example:8080", () => fetch("https://origin.example/abort", { signal: controller.signal })),
-			/error.*abort/i,
-		);
-		await assert.rejects(readFile(logPath, "utf8"), /ENOENT/);
-	});
+			await assert.rejects(
+				runWithProxy("http://proxy.example:8080", () =>
+					fetch("https://origin.example/abort", { signal: controller.signal }),
+				),
+				/error.*abort/i,
+			);
+			await assert.rejects(readFile(logPath, "utf8"), /ENOENT/);
+		},
+	);
 });
 
 test("proxy transport errors redact proxy credentials", async (t) => {
@@ -402,7 +457,9 @@ test("proxy transport errors redact proxy credentials", async (t) => {
 		await assert.rejects(
 			runWithProxy("http://user:secret@proxy.example:8080", () => fetch("https://origin.example/missing")),
 			(error) => {
+				// @ts-expect-error -- untyped upstream test double
 				assert.match(error.message, /http:\/\/redacted:redacted@proxy\.example:8080\//);
+				// @ts-expect-error -- untyped upstream test double
 				assert.doesNotMatch(error.message, /user:secret/);
 				return true;
 			},
@@ -411,114 +468,153 @@ test("proxy transport errors redact proxy credentials", async (t) => {
 });
 
 test("proxy curl redirects keep caller headers on the same origin", async (t) => {
-	await withFakeCurl(t, {
-		"https://origin.example/start": { status: 302, statusText: "Found", location: "/final" },
-		"https://origin.example/final": { status: 200, statusText: "OK", body: "ok" },
-	}, async (logPath) => {
-		await runWithProxy("http://proxy.example:8080", () => fetch("https://origin.example/start", {
-			headers: { Authorization: "Bearer secret" },
-		}));
+	await withFakeCurl(
+		t,
+		{
+			"https://origin.example/start": { status: 302, statusText: "Found", location: "/final" },
+			"https://origin.example/final": { status: 200, statusText: "OK", body: "ok" },
+		},
+		async (logPath) => {
+			await runWithProxy("http://proxy.example:8080", () =>
+				fetch("https://origin.example/start", {
+					headers: { Authorization: "Bearer secret" },
+				}),
+			);
 
-		const calls = await readCurlCalls(logPath);
-		assert.equal(calls.length, 2);
-		assert.ok(headerValues(calls[1]).some((header) => /^authorization:/i.test(header)));
-	});
+			const calls = await readCurlCalls(logPath);
+			assert.equal(calls.length, 2);
+			assert.ok(headerValues(calls[1]).some((header) => /^authorization:/i.test(header)));
+		},
+	);
 });
 
 test("proxy curl keeps manual redirects as redirect responses", async (t) => {
-	await withFakeCurl(t, {
-		"https://origin.example/start": { status: 302, statusText: "Found", location: "https://other.example/final" },
-	}, async (logPath) => {
-		const response = await runWithProxy("http://proxy.example:8080", () => fetch("https://origin.example/start", { redirect: "manual" }));
+	await withFakeCurl(
+		t,
+		{
+			"https://origin.example/start": { status: 302, statusText: "Found", location: "https://other.example/final" },
+		},
+		async (logPath) => {
+			const response = await runWithProxy("http://proxy.example:8080", () =>
+				fetch("https://origin.example/start", { redirect: "manual" }),
+			);
 
-		assert.equal(response.status, 302);
-		assert.equal(response.headers.get("location"), "https://other.example/final");
-		assert.equal((await readCurlCalls(logPath)).length, 1);
-	});
+			assert.equal(response.status, 302);
+			assert.equal(response.headers.get("location"), "https://other.example/final");
+			assert.equal((await readCurlCalls(logPath)).length, 1);
+		},
+	);
 });
 
 test("source_check fetchContent uses the explicit proxy for result pages", async (t) => {
 	const previousKey = process.env.OPENAI_API_KEY;
 	process.env.OPENAI_API_KEY = "source-check-proxy-test-key";
-	t.after(() => {
+	onTestFinished(() => {
 		if (previousKey === undefined) delete process.env.OPENAI_API_KEY;
 		else process.env.OPENAI_API_KEY = previousKey;
 	});
 
-	await withFakeCurl(t, {
-		"https://api.openai.com/v1/responses": {
-			status: 200,
-			statusText: "OK",
-			body: JSON.stringify({
-				output: [{ type: "web_search_call", action: { sources: [{ title: "API docs", url: "https://example.com/api" }] } }],
-			}),
+	await withFakeCurl(
+		t,
+		{
+			"https://api.openai.com/v1/responses": {
+				status: 200,
+				statusText: "OK",
+				body: JSON.stringify({
+					output: [
+						{ type: "web_search_call", action: { sources: [{ title: "API docs", url: "https://example.com/api" }] } },
+					],
+				}),
+			},
+			"https://example.com/api": {
+				status: 200,
+				statusText: "OK",
+				body: "<html><title>API docs</title><body>The API docs are available.</body></html>",
+			},
 		},
-		"https://example.com/api": { status: 200, statusText: "OK", body: "<html><title>API docs</title><body>The API docs are available.</body></html>" },
-	}, async (logPath) => {
-		const tool = registerSourceCheck();
-		assert.ok(tool);
-		const response = await tool.execute("call", {
-			claim: "API docs",
-			provider: "openai",
-			fetchContent: true,
-			proxy: "http://call-proxy.example:8080",
-		}, undefined, undefined, { modelRegistry: {} });
+		async (logPath) => {
+			const tool = registerSourceCheck();
+			assert.ok(tool);
+			const response = await tool.execute(
+				"call",
+				{
+					claim: "API docs",
+					provider: "openai",
+					fetchContent: true,
+					proxy: "http://call-proxy.example:8080",
+				},
+				undefined,
+				undefined,
+				{ modelRegistry: {} },
+			);
 
-		assert.equal(response.details.sourceCount, 1);
-		const calls = await readCurlCalls(logPath);
-		const apiCall = calls.find((args) => args.at(-1) === "https://api.openai.com/v1/responses");
-		const pageCall = calls.find((args) => args.at(-1) === "https://example.com/api");
-		assert.ok(apiCall);
-		assert.ok(pageCall);
-		assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(apiCall)));
-		assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(pageCall)));
-	});
+			assert.equal(response.details.sourceCount, 1);
+			const calls = await readCurlCalls(logPath);
+			const apiCall = calls.find((args) => args.at(-1) === "https://api.openai.com/v1/responses");
+			const pageCall = calls.find((args) => args.at(-1) === "https://example.com/api");
+			assert.ok(apiCall);
+			assert.ok(pageCall);
+			assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(apiCall)));
+			assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(pageCall)));
+		},
+	);
 });
 
 test("fetch_content passes the explicit proxy through queued extraction", async (t) => {
-	await withFakeCurl(t, {
-		"https://example.com/page": {
-			status: 200,
-			statusText: "OK",
-			body: "<html><title>Proxy page</title><body>Fetched through the requested proxy.</body></html>",
+	await withFakeCurl(
+		t,
+		{
+			"https://example.com/page": {
+				status: 200,
+				statusText: "OK",
+				body: "<html><title>Proxy page</title><body>Fetched through the requested proxy.</body></html>",
+			},
 		},
-	}, async (logPath) => {
-		const tool = registerFetchContent();
-		assert.ok(tool);
-		const response = await tool.execute("call", {
-			url: "https://example.com/page",
-			proxy: "http://call-proxy.example:8080",
-		});
+		async (logPath) => {
+			const tool = registerFetchContent();
+			assert.ok(tool);
+			const response = await tool.execute("call", {
+				url: "https://example.com/page",
+				proxy: "http://call-proxy.example:8080",
+			});
 
-		assert.equal(response.details.successful, 1);
-		const pageCall = (await readCurlCalls(logPath)).find((args) => args.at(-1) === "https://example.com/page");
-		assert.ok(pageCall);
-		assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(pageCall)));
-	});
+			assert.equal(response.details.successful, 1);
+			const pageCall = (await readCurlCalls(logPath)).find((args) => args.at(-1) === "https://example.com/page");
+			assert.ok(pageCall);
+			assert.ok(["http://call-proxy.example:8080", "http://call-proxy.example:8080/"].includes(proxyArg(pageCall)));
+		},
+	);
 });
 
 test("websearch command scopes searches but not model callbacks to configured proxy", async (t) => {
-	await withFakeCurl(t, {
-		"https://run.xcrawl.com/v1/serp": {
-			status: 200,
-			statusText: "OK",
-			body: JSON.stringify({
-				search_metadata: { status: "completed" },
-				organic_results: [{ title: "Result", link: "https://example.com/result", snippet: "Answer" }],
-			}),
+	await withFakeCurl(
+		t,
+		{
+			"https://run.xcrawl.com/v1/serp": {
+				status: 200,
+				statusText: "OK",
+				body: JSON.stringify({
+					search_metadata: { status: "completed" },
+					organic_results: [{ title: "Result", link: "https://example.com/result", snippet: "Answer" }],
+				}),
+			},
 		},
-	}, async (logPath) => {
-		const configDir = dirname(logPath);
-		await writeFile(join(configDir, "web-search.json"), JSON.stringify({
-			provider: "xcrawl",
-			xcrawlApiKey: "xc-test-key",
-			proxy: "http://configured-proxy.example:8080",
-			autoOpenBrowser: false,
-			curatorTimeoutSeconds: 5,
-		}) + "\n", "utf8");
+		async (logPath) => {
+			const configDir = dirname(logPath);
+			await writeFile(
+				join(configDir, "web-search.json"),
+				`${JSON.stringify({
+					provider: "xcrawl",
+					xcrawlApiKey: "xc-test-key",
+					proxy: "http://configured-proxy.example:8080",
+					autoOpenBrowser: false,
+					curatorTimeoutSeconds: 5,
+				})}\n`,
+				"utf8",
+			);
 
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			input: `
+			const child = await runNode(["--input-type=module"], {
+				input: `
 				const { setTimeout: delay } = await import("node:timers/promises");
 				const { hasScopedProxyDecision } = await import(${JSON.stringify(utilsUrl)});
 				const commands = new Map();
@@ -598,96 +694,113 @@ test("websearch command scopes searches but not model callbacks to configured pr
 				}));
 				await delay(50);
 			`,
-			encoding: "utf8",
-			env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
-			maxBuffer: 2 * 1024 * 1024,
-		});
+				encoding: "utf8",
+				env: { ...process.env, PI_CODING_AGENT_DIR: configDir },
+				maxBuffer: 2 * 1024 * 1024,
+			});
 
-		assert.equal(child.status, 0, child.stderr);
-		assert.deepEqual(JSON.parse(child.stdout.trim()), {
-			initialDone: true,
-			addSearchStatus: 200,
-			rewriteStatus: 200,
-			summarizeStatus: 200,
-			submitStatus: 200,
-			modelScoped: [false, false],
-		});
-		const calls = await readCurlCalls(logPath);
-		assert.equal(calls.length, 2);
-		assert.equal(calls.filter((args) => args.at(-1) === "https://run.xcrawl.com/v1/serp").length, 2);
-		assert.ok(calls.every((args) => ["http://configured-proxy.example:8080", "http://configured-proxy.example:8080/"].includes(proxyArg(args))));
-	});
+			assert.equal(child.status, 0, child.stderr);
+			assert.deepEqual(JSON.parse(child.stdout.trim()), {
+				initialDone: true,
+				addSearchStatus: 200,
+				rewriteStatus: 200,
+				summarizeStatus: 200,
+				submitStatus: 200,
+				modelScoped: [false, false],
+			});
+			const calls = await readCurlCalls(logPath);
+			assert.equal(calls.length, 2);
+			assert.equal(calls.filter((args) => args.at(-1) === "https://run.xcrawl.com/v1/serp").length, 2);
+			assert.ok(
+				calls.every((args) =>
+					["http://configured-proxy.example:8080", "http://configured-proxy.example:8080/"].includes(proxyArg(args)),
+				),
+			);
+		},
+	);
 });
 
 test("configured socks5h proxy is accepted and routed to curl", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-socks-config-test-"));
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "socks5h://proxy.example:9050" }));
-	t.after(async () => {
+	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
 
-	await withFakeCurl(t, {
-		"https://example.com/page": { status: 200, statusText: "OK", body: "through socks proxy" },
-	}, async (logPath) => {
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
-			input: `
+	await withFakeCurl(
+		t,
+		{
+			"https://example.com/page": { status: 200, statusText: "OK", body: "through socks proxy" },
+		},
+		async (logPath) => {
+			const child = await runNode(["--input-type=module"], {
+				input: `
 				const { getActiveProxy, installGlobalProxyFetch, runWithProxy } = await import(${JSON.stringify(utilsUrl)});
 				installGlobalProxyFetch();
 				const response = await runWithProxy(undefined, () => fetch("https://example.com/page"));
 				console.log(JSON.stringify({ active: runWithProxy(undefined, () => getActiveProxy()), body: await response.text() }));
 			`,
-			encoding: "utf8",
-			env: { ...process.env, PI_CODING_AGENT_DIR: dir },
-			maxBuffer: 2 * 1024 * 1024,
-		});
-		assert.equal(child.status, 0, child.stderr);
-		const output = JSON.parse(child.stdout.trim());
+				encoding: "utf8",
+				env: { ...process.env, PI_CODING_AGENT_DIR: dir },
+				maxBuffer: 2 * 1024 * 1024,
+			});
+			assert.equal(child.status, 0, child.stderr);
+			const output = JSON.parse(child.stdout.trim());
 
-		assert.equal(output.active, "socks5h://proxy.example:9050");
-		assert.equal(output.body, "through socks proxy");
+			assert.equal(output.active, "socks5h://proxy.example:9050");
+			assert.equal(output.body, "through socks proxy");
 
-		const calls = await readCurlCalls(logPath);
-		const pageCall = calls.find((args) => args.at(-1) === "https://example.com/page");
-		assert.ok(pageCall);
-		assert.equal(proxyArg(pageCall), "socks5h://proxy.example:9050");
-	});
+			const calls = await readCurlCalls(logPath);
+			const pageCall = calls.find((args) => args.at(-1) === "https://example.com/page");
+			assert.ok(pageCall);
+			assert.equal(proxyArg(pageCall), "socks5h://proxy.example:9050");
+		},
+	);
 });
 
 for (const scheme of ["socks4", "socks4a", "socks5", "socks5h"]) {
 	test(`per-call ${scheme} proxy is routed unchanged to curl`, async (t) => {
-		await withFakeCurl(t, {
-			"https://example.com/page": { status: 200, statusText: "OK", body: "through socks proxy" },
-		}, async (logPath) => {
-			const proxy = `${scheme}://proxy.example:9050`;
-			const response = await runWithProxy(proxy, () => fetch("https://example.com/page"));
-			assert.equal(await response.text(), "through socks proxy");
-			const calls = await readCurlCalls(logPath);
-			assert.equal(calls.length, 1);
-			assert.equal(proxyArg(calls[0]), proxy);
-		});
+		await withFakeCurl(
+			t,
+			{
+				"https://example.com/page": { status: 200, statusText: "OK", body: "through socks proxy" },
+			},
+			async (logPath) => {
+				const proxy = `${scheme}://proxy.example:9050`;
+				const response = await runWithProxy(proxy, () => fetch("https://example.com/page"));
+				assert.equal(await response.text(), "through socks proxy");
+				const calls = await readCurlCalls(logPath);
+				assert.equal(calls.length, 1);
+				assert.equal(proxyArg(calls[0]), proxy);
+			},
+		);
 	});
 }
 
 test("generic socks proxy is rejected before transport runs", async (t) => {
 	await withFakeCurl(t, {}, async (logPath) => {
 		let called = false;
-		assert.throws(() => runWithProxy("socks://proxy.example:9050", () => {
-			called = true;
-			return fetch("https://example.com/page");
-		}), /proxy.*must use the http:\/\/, https:\/\/, or socks scheme/);
+		assert.throws(
+			() =>
+				runWithProxy("socks://proxy.example:9050", () => {
+					called = true;
+					return fetch("https://example.com/page");
+				}),
+			/proxy.*must use the http:\/\/, https:\/\/, or socks scheme/,
+		);
 		assert.equal(called, false);
 		await assert.rejects(readFile(logPath, "utf8"), /ENOENT/);
 	});
 });
 
-test("GCE metadata server hosts always bypass proxy transport", (t) => {
+test("GCE metadata server hosts always bypass proxy transport", (_t) => {
 	const previousNoProxy = process.env.NO_PROXY;
 	const previousNoProxyLower = process.env.no_proxy;
 	const previousGceHost = process.env.GCE_METADATA_HOST;
 	delete process.env.NO_PROXY;
 	delete process.env.no_proxy;
 	delete process.env.GCE_METADATA_HOST;
-	t.after(() => {
+	onTestFinished(() => {
 		if (previousNoProxy === undefined) delete process.env.NO_PROXY;
 		else process.env.NO_PROXY = previousNoProxy;
 		if (previousNoProxyLower === undefined) delete process.env.no_proxy;
@@ -696,15 +809,29 @@ test("GCE metadata server hosts always bypass proxy transport", (t) => {
 		else process.env.GCE_METADATA_HOST = previousGceHost;
 	});
 
-	assert.equal(isProxyBypassedUrl(new URL("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token")), true);
-	assert.equal(isProxyBypassedUrl(new URL("http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token")), true);
+	assert.equal(
+		isProxyBypassedUrl(
+			new URL("http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token"),
+		),
+		true,
+	);
+	assert.equal(
+		isProxyBypassedUrl(new URL("http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token")),
+		true,
+	);
 	assert.equal(isProxyBypassedUrl(new URL("https://example.com/page")), false);
 
 	process.env.GCE_METADATA_HOST = "metadata.test:8080";
-	assert.equal(isProxyBypassedUrl(new URL("http://metadata.test:8080/computeMetadata/v1/instance/service-accounts/default/token")), true);
+	assert.equal(
+		isProxyBypassedUrl(new URL("http://metadata.test:8080/computeMetadata/v1/instance/service-accounts/default/token")),
+		true,
+	);
 	assert.equal(isProxyBypassedUrl(new URL("https://example.com/page")), false);
 
 	process.env.GCE_METADATA_HOST = "http://metadata.test:8080";
-	assert.equal(isProxyBypassedUrl(new URL("http://metadata.test:8080/computeMetadata/v1/instance/service-accounts/default/token")), true);
+	assert.equal(
+		isProxyBypassedUrl(new URL("http://metadata.test:8080/computeMetadata/v1/instance/service-accounts/default/token")),
+		true,
+	);
 	assert.equal(isProxyBypassedUrl(new URL("https://example.com/page")), false);
 });

@@ -1,8 +1,8 @@
 // Structured source evidence and machine-readable research artifacts.
 import { createHash } from "node:crypto";
-import { generateId, getResult, storeResult } from "./storage.ts";
-import type { SearchResult } from "./perplexity.ts";
 import type { ExtractedContent } from "./extract.ts";
+import type { SearchResult } from "./perplexity.ts";
+import { generateId, getResult, storeResult } from "./storage.ts";
 
 export type SourceQuality = "official_docs" | "vendor_docs" | "repo_issue" | "blog" | "forum" | "news" | "unknown";
 export type ClaimStatus = "supported" | "contradicted" | "unclear" | "missing-evidence";
@@ -59,9 +59,21 @@ export interface ResearchSearchRequest {
 	recencyFilter?: RecencyFilter;
 	domainFilter?: string[];
 }
-export interface ResearchSearchResult { url: string; title: string; snippet: string; rank: number }
-export interface ResearchSearchResponse { provider: string; results: ResearchSearchResult[]; summary?: string }
-export interface ResearchProvider { name: string; search(req: ResearchSearchRequest): Promise<ResearchSearchResponse> }
+export interface ResearchSearchResult {
+	url: string;
+	title: string;
+	snippet: string;
+	rank: number;
+}
+export interface ResearchSearchResponse {
+	provider: string;
+	results: ResearchSearchResult[];
+	summary?: string;
+}
+export interface ResearchProvider {
+	name: string;
+	search(req: ResearchSearchRequest): Promise<ResearchSearchResponse>;
+}
 
 const OFFICIAL_DOCS_HOSTS = /^(developers\.|docs\.|learn\.|reference\.)|\.github\.io$/i;
 const OFFICIAL_DOCS_PATHS = /\/(docs?|reference)(\/|\b)/i;
@@ -71,7 +83,8 @@ const BLOG_HOSTS = /(medium\.com|substack\.com|dev\.to|hashnode\.)/i;
 const BLOG_PATHS = /\/blogs?\//i;
 const FORUM_HOSTS = /(stackoverflow\.com|serverfault\.com|superuser\.com|discourse\.|community\.)/i;
 const FORUM_PATHS = /\/(forum|forums|threads)\//i;
-const NEWS_HOSTS = /(reuters\.com|bloomberg\.com|techcrunch\.com|theverge\.com|arstechnica\.com|wired\.com|cnet\.com|zdnet\.com)/i;
+const NEWS_HOSTS =
+	/(reuters\.com|bloomberg\.com|techcrunch\.com|theverge\.com|arstechnica\.com|wired\.com|cnet\.com|zdnet\.com)/i;
 const NEWS_PATHS = /\/news(\/|$)/i;
 
 export function classifySource(url: string): SourceQuality {
@@ -97,10 +110,21 @@ export function hashContent(text: string): string {
 	return `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
 }
 
-interface Span { text: string; start: number; end: number }
+interface Span {
+	text: string;
+	start: number;
+	end: number;
+}
 
 function tokenize(value: string): string[] {
-	return [...new Set(value.toLowerCase().split(/[^a-z0-9]+/).filter((term) => term.length > 3))];
+	return [
+		...new Set(
+			value
+				.toLowerCase()
+				.split(/[^a-z0-9]+/)
+				.filter((term) => term.length > 3),
+		),
+	];
 }
 
 function extractRelevantSpans(content: string, hint: string): Span[] {
@@ -117,7 +141,11 @@ function extractRelevantSpans(content: string, hint: string): Span[] {
 	const terms = tokenize(hint);
 	if (terms.length === 0) return [];
 	return sentences
-		.map((sentence, index) => ({ sentence, index, score: terms.filter((term) => sentence.text.toLowerCase().includes(term)).length }))
+		.map((sentence, index) => ({
+			sentence,
+			index,
+			score: terms.filter((term) => sentence.text.toLowerCase().includes(term)).length,
+		}))
 		.filter((item) => item.score > 0)
 		.sort((a, b) => b.score - a.score || a.index - b.index)
 		.slice(0, 3)
@@ -128,7 +156,11 @@ function passageId(sourceRank: number, index: number): string {
 	return `p-${sourceRank}-${index}`;
 }
 
-export function buildPassages(sources: ResearchSource[], fetched: ExtractedContent[] = [], hint = ""): ResearchPassage[] {
+export function buildPassages(
+	sources: ResearchSource[],
+	fetched: ExtractedContent[] = [],
+	hint = "",
+): ResearchPassage[] {
 	const passages: ResearchPassage[] = [];
 	const fetchedByUrl = new Map(fetched.map((item) => [item.url, item]));
 	for (const source of sources) {
@@ -161,14 +193,22 @@ export function buildPassages(sources: ResearchSource[], fetched: ExtractedConte
 
 export function assessClaim(claim: string, passages: ResearchPassage[]): ClaimAssessment {
 	if (passages.length === 0) {
-		return { claim, status: "missing-evidence", supporting_passages: [], contradicting_passages: [], rationale: "No passages were retrieved for the claim.", confidence: 0.2 };
+		return {
+			claim,
+			status: "missing-evidence",
+			supporting_passages: [],
+			contradicting_passages: [],
+			rationale: "No passages were retrieved for the claim.",
+			confidence: 0.2,
+		};
 	}
 	return {
 		claim,
 		status: "unclear",
 		supporting_passages: [],
 		contradicting_passages: [],
-		rationale: "Passages were retrieved, but automated semantic support or contradiction assessment is unavailable; review the cited passages manually.",
+		rationale:
+			"Passages were retrieved, but automated semantic support or contradiction assessment is unavailable; review the cited passages manually.",
 		confidence: 0.3,
 	};
 }
@@ -241,6 +281,6 @@ export function storeResearchArtifact(artifact: ResearchArtifact): void {
 
 export function getResearchArtifact(id: string): ResearchArtifact | null {
 	const data = getResult(id);
-	if (!data || data.type !== "research" || !data.artifact || typeof data.artifact !== "object") return null;
+	if (data?.type !== "research" || !data.artifact || typeof data.artifact !== "object") return null;
 	return data.artifact as ResearchArtifact;
 }

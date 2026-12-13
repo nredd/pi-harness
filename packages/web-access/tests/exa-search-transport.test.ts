@@ -1,19 +1,27 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const exaModuleUrl = new URL("../src/exa.ts", import.meta.url).href;
 
 async function runKeyedExa(calls) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-transport-"));
 	try {
-		const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, EXA_API_KEY: "exa-transport-key" };
+		const env = {
+			...process.env,
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			EXA_API_KEY: "exa-transport-key",
+		};
+		// @ts-expect-error -- untyped upstream test double
 		delete env.EXA_BASE_URL;
+		// @ts-expect-error -- untyped upstream test double
 		delete env.XDG_CONFIG_HOME;
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				const requests = [];
 				globalThis.fetch = async (url, init) => {
@@ -41,14 +49,20 @@ async function runKeyedExa(calls) {
 test("keyed Exa default and explicit five-result searches post to /search, never /answer", async () => {
 	const { requests, results } = await runKeyedExa([["default query"], ["explicit five", { numResults: 5 }]]);
 
-	assert.deepEqual(requests.map(({ url, method, apiKey }) => ({ url, method, apiKey })), [
-		{ url: "https://api.exa.ai/search", method: "POST", apiKey: "exa-transport-key" },
-		{ url: "https://api.exa.ai/search", method: "POST", apiKey: "exa-transport-key" },
-	]);
-	assert.deepEqual(requests.map(({ body }) => body), [
-		{ query: "default query", type: "auto", numResults: 5, contents: { highlights: true } },
-		{ query: "explicit five", type: "auto", numResults: 5, contents: { highlights: true } },
-	]);
+	assert.deepEqual(
+		requests.map(({ url, method, apiKey }) => ({ url, method, apiKey })),
+		[
+			{ url: "https://api.exa.ai/search", method: "POST", apiKey: "exa-transport-key" },
+			{ url: "https://api.exa.ai/search", method: "POST", apiKey: "exa-transport-key" },
+		],
+	);
+	assert.deepEqual(
+		requests.map(({ body }) => body),
+		[
+			{ query: "default query", type: "auto", numResults: 5, contents: { highlights: true } },
+			{ query: "explicit five", type: "auto", numResults: 5, contents: { highlights: true } },
+		],
+	);
 	for (const result of results) {
 		assert.deepEqual(result, {
 			answer: "docs highlight\nSource: Exa Docs (https://exa.ai/docs)",
@@ -61,12 +75,17 @@ test("keyed Exa default and explicit five-result searches post to /search, never
 });
 
 test("keyed Exa filtered searches keep filters and inline content on /search", async () => {
-	const { requests, results } = await runKeyedExa([["filtered", {
-		numResults: 3,
-		recencyFilter: "week",
-		domainFilter: ["exa.ai", "-spam.example"],
-		includeContent: true,
-	}]]);
+	const { requests, results } = await runKeyedExa([
+		[
+			"filtered",
+			{
+				numResults: 3,
+				recencyFilter: "week",
+				domainFilter: ["exa.ai", "-spam.example"],
+				includeContent: true,
+			},
+		],
+	]);
 
 	assert.equal(requests.length, 1);
 	assert.equal(requests[0].url, "https://api.exa.ai/search");

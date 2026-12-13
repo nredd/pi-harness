@@ -1,5 +1,20 @@
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, type Stats, unlinkSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
+import {
+	closeSync,
+	constants,
+	fchmodSync,
+	fstatSync,
+	fsyncSync,
+	lstatSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	renameSync,
+	type Stats,
+	unlinkSync,
+	writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { ExtractedContent } from "./extract.ts";
@@ -113,30 +128,40 @@ function metadataForUrls(urls: ExtractedContent[]): StoredFetchUrlMetadata[] {
 function isFetchCacheRef(value: unknown): value is FetchCacheRef {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const ref = value as Record<string, unknown>;
-	return ref.version === FETCH_CACHE_VERSION &&
-		typeof ref.key === "string" && CACHE_KEY_PATTERN.test(ref.key) &&
-		typeof ref.storedAt === "number" && Number.isFinite(ref.storedAt);
+	return (
+		ref.version === FETCH_CACHE_VERSION &&
+		typeof ref.key === "string" &&
+		CACHE_KEY_PATTERN.test(ref.key) &&
+		typeof ref.storedAt === "number" &&
+		Number.isFinite(ref.storedAt)
+	);
 }
 
 function isStoredFetchUrlMetadata(value: unknown): value is StoredFetchUrlMetadata {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const meta = value as Record<string, unknown>;
-	return typeof meta.url === "string" &&
+	return (
+		typeof meta.url === "string" &&
 		typeof meta.title === "string" &&
 		(meta.error === null || typeof meta.error === "string") &&
-		typeof meta.contentLength === "number" && Number.isFinite(meta.contentLength) && meta.contentLength >= 0 &&
+		typeof meta.contentLength === "number" &&
+		Number.isFinite(meta.contentLength) &&
+		meta.contentLength >= 0 &&
 		(meta.mimeType === undefined || typeof meta.mimeType === "string") &&
 		(meta.status === undefined || typeof meta.status === "number") &&
-		(meta.duration === undefined || typeof meta.duration === "number");
+		(meta.duration === undefined || typeof meta.duration === "number")
+	);
 }
 
 function isInlineFetchedUrl(value: unknown): value is ExtractedContent {
 	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
 	const url = value as Record<string, unknown>;
-	return typeof url.url === "string" &&
+	return (
+		typeof url.url === "string" &&
 		typeof url.title === "string" &&
 		typeof url.content === "string" &&
-		(url.error === null || typeof url.error === "string");
+		(url.error === null || typeof url.error === "string")
+	);
 }
 
 function isInlineFetchData(data: StoredSearchData): data is StoredSearchData & { urls: ExtractedContent[] } {
@@ -148,8 +173,14 @@ function cacheLimits(limits?: Partial<FetchCacheLimits>): FetchCacheLimits {
 		maxEntries: limits?.maxEntries ?? DEFAULT_CACHE_LIMITS.maxEntries,
 		maxBytes: limits?.maxBytes ?? DEFAULT_CACHE_LIMITS.maxBytes,
 	};
-	if (!Number.isFinite(resolved.maxEntries) || !Number.isInteger(resolved.maxEntries) || resolved.maxEntries <= 0 ||
-		!Number.isFinite(resolved.maxBytes) || !Number.isInteger(resolved.maxBytes) || resolved.maxBytes <= 0) {
+	if (
+		!Number.isFinite(resolved.maxEntries) ||
+		!Number.isInteger(resolved.maxEntries) ||
+		resolved.maxEntries <= 0 ||
+		!Number.isFinite(resolved.maxBytes) ||
+		!Number.isInteger(resolved.maxBytes) ||
+		resolved.maxBytes <= 0
+	) {
 		throw new Error("Fetched content cache limits must be finite positive integers");
 	}
 	return resolved;
@@ -224,7 +255,8 @@ function unlinkCacheFile(dir: string, file: CacheFile): boolean {
 	try {
 		const path = join(dir, file.name);
 		const current = lstatSync(path);
-		if (current.isSymbolicLink() || !current.isFile() || current.dev !== file.dev || current.ino !== file.ino) return false;
+		if (current.isSymbolicLink() || !current.isFile() || current.dev !== file.dev || current.ino !== file.ino)
+			return false;
 		unlinkSync(path);
 		return true;
 	} catch (err) {
@@ -232,7 +264,12 @@ function unlinkCacheFile(dir: string, file: CacheFile): boolean {
 	}
 }
 
-function pruneFetchCache(now: number, limits: FetchCacheLimits, preferredKey?: string, reservation?: { key: string; bytes: number }): boolean {
+function pruneFetchCache(
+	now: number,
+	limits: FetchCacheLimits,
+	preferredKey?: string,
+	reservation?: { key: string; bytes: number },
+): boolean {
 	let dir: string | null;
 	try {
 		dir = safeFetchCacheDir(false);
@@ -276,7 +313,9 @@ function pruneFetchCache(now: number, limits: FetchCacheLimits, preferredKey?: s
 		const replaced = reservation ? files.find((file) => file.name === reservation.key) : undefined;
 		return {
 			entries: files.length + (reservation && !replaced ? 1 : 0),
-			bytes: files.reduce((total, file) => total + file.size, 0) + (reservation ? reservation.bytes - (replaced?.size ?? 0) : 0),
+			bytes:
+				files.reduce((total, file) => total + file.size, 0) +
+				(reservation ? reservation.bytes - (replaced?.size ?? 0) : 0),
 		};
 	};
 	const attempted = new Set<string>();
@@ -329,14 +368,21 @@ function writeFetchCache(data: StoredSearchData & { urls: ExtractedContent[] }):
 			throw new Error("Fetched content cache could not meet its limits after writing");
 		}
 	} catch (err) {
-		if (fd !== null) try { closeSync(fd); } catch {}
+		if (fd !== null)
+			try {
+				closeSync(fd);
+			} catch {}
 		if (tmpFile) unlinkCacheFile(dir, { ...tmpFile, name: renamed ? key : tmpName });
 		throw err;
 	}
 	return { version: FETCH_CACHE_VERSION, key, storedAt: Date.now() };
 }
 
-function createFetchSessionData(data: StoredSearchData & { urls: ExtractedContent[] }, ref: FetchCacheRef | null, cacheError?: string): StoredSearchData {
+function createFetchSessionData(
+	data: StoredSearchData & { urls: ExtractedContent[] },
+	ref: FetchCacheRef | null,
+	cacheError?: string,
+): StoredSearchData {
 	return {
 		id: data.id,
 		type: "fetch",
@@ -396,7 +442,10 @@ function readCachedFetchData(data: StoredSearchData): StoredSearchData {
 		const message = err instanceof Error ? err.message : String(err);
 		return unavailableFetchData(data, `Cached fetched content could not be read: ${message}`);
 	} finally {
-		if (fd !== null) try { closeSync(fd); } catch {}
+		if (fd !== null)
+			try {
+				closeSync(fd);
+			} catch {}
 	}
 }
 
@@ -411,14 +460,19 @@ function pruneExpiredFetchedResults(now: number): void {
 export function pruneExpiredFetchCache(now = Date.now(), requestedLimits?: Partial<FetchCacheLimits>): void {
 	const limits = cacheLimits(requestedLimits);
 	pruneExpiredFetchedResults(now);
-	try { pruneFetchCache(now, limits); } catch {}
+	try {
+		pruneFetchCache(now, limits);
+	} catch {}
 }
 
 export function storeResult(id: string, data: StoredSearchData): void {
 	storedResults.set(id, data);
 }
 
-export function storeFetchedContentResult(id: string, data: StoredSearchData & { type: "fetch"; urls: ExtractedContent[] }): StoredSearchData {
+export function storeFetchedContentResult(
+	id: string,
+	data: StoredSearchData & { type: "fetch"; urls: ExtractedContent[] },
+): StoredSearchData {
 	pruneExpiredFetchedResults(Date.now());
 	let ref: FetchCacheRef | null = null;
 	let cacheError: string | undefined;
@@ -427,7 +481,12 @@ export function storeFetchedContentResult(id: string, data: StoredSearchData & {
 	} catch (err) {
 		cacheError = `Failed to write fetched content cache: ${err instanceof Error ? err.message : String(err)}`;
 	}
-	storedResults.set(id, ref ? { ...data, fetchCache: ref, urlMetadata: metadataForUrls(data.urls) } : { ...data, fetchCacheError: cacheError });
+	storedResults.set(
+		id,
+		ref
+			? { ...data, fetchCache: ref, urlMetadata: metadataForUrls(data.urls) }
+			: { ...data, fetchCacheError: cacheError },
+	);
 	return createFetchSessionData(data, ref, cacheError);
 }
 
@@ -452,7 +511,13 @@ export function deleteResult(id: string): boolean {
 			if (dir && path) {
 				const info = lstatSync(path);
 				if (!info.isSymbolicLink() && info.isFile()) {
-					unlinkCacheFile(dir, { name: data.fetchCache.key, size: info.size, mtimeMs: info.mtimeMs, dev: info.dev, ino: info.ino });
+					unlinkCacheFile(dir, {
+						name: data.fetchCache.key,
+						size: info.size,
+						mtimeMs: info.mtimeMs,
+						dev: info.dev,
+						ino: info.ino,
+					});
 				}
 			}
 		} catch {}
@@ -503,7 +568,9 @@ function isValidStoredData(data: unknown): data is StoredSearchData {
 	if (d.type === "fetch") {
 		if (Array.isArray(d.urls)) return d.urls.every(isInlineFetchedUrl);
 		if (!Array.isArray(d.urlMetadata) || !d.urlMetadata.every(isStoredFetchUrlMetadata)) return false;
-		return d.fetchCache === undefined ? d.fetchCacheError === undefined || typeof d.fetchCacheError === "string" : isFetchCacheRef(d.fetchCache);
+		return d.fetchCache === undefined
+			? d.fetchCacheError === undefined || typeof d.fetchCacheError === "string"
+			: isFetchCacheRef(d.fetchCache);
 	}
 	if (d.type === "research" && (!d.artifact || typeof d.artifact !== "object")) return false;
 	return true;

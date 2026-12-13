@@ -1,12 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
+import { test, vi } from "vitest";
 
-import { createGeminiFetch, GEMINI_MAX_HEADER_SIZE, resolveGeminiFetch } from "../src/gemini-web.ts";
+import { createGeminiFetch, GEMINI_MAX_HEADER_SIZE } from "../src/gemini-web.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 // Proxy env vars would route the dedicated EnvHttpProxyAgent (and the
 // simulated host-agent dispatcher) away from the local test server.
@@ -38,6 +35,7 @@ test("createGeminiFetch wires a dedicated agent with a >16 KiB header budget", a
 		},
 	};
 
+	// @ts-expect-error -- untyped upstream test double
 	const geminiFetch = createGeminiFetch(stubUndici);
 	await geminiFetch("https://gemini.google.com/app", { headers: { cookie: "a=b" } });
 
@@ -57,13 +55,15 @@ test("createGeminiFetch wires a dedicated agent with a >16 KiB header budget", a
 });
 
 test("dedicated agent fetches oversized-header responses the pi-style global dispatcher rejects", async () => {
-	const server = createServer((req, res) => {
+	const server = createServer((_req, res) => {
 		// ~85 KiB of response headers: Google's /app page routinely exceeds the
 		// 16 KiB default maxHeaderSize when served over HTTP/1.1.
 		for (let i = 0; i < 40; i++) res.setHeader(`X-Large-${i}`, "x".repeat(2048));
 		res.end("payload-ok");
 	});
+	// @ts-expect-error -- untyped upstream test double
 	await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+	// @ts-expect-error -- untyped upstream test double
 	const url = `http://127.0.0.1:${server.address().port}/`;
 
 	const undici = await import("undici");
@@ -80,6 +80,7 @@ test("dedicated agent fetches oversized-header responses the pi-style global dis
 		await assert.rejects(
 			() => fetch(url).then((r) => r.text()),
 			(err) => {
+				// @ts-expect-error -- untyped upstream test double
 				const detail = String(err.cause?.code ?? err.message);
 				assert.match(detail, /HEADERS_OVERFLOW|fetch failed/i);
 				return true;
@@ -101,34 +102,28 @@ test("dedicated agent fetches oversized-header responses the pi-style global dis
 	}
 });
 
-test("resolveGeminiFetch falls back to the ambient global fetch when undici is not resolvable", () => {
-	const dir = mkdtempSync(join(tmpdir(), "gw-fallback-"));
+test("resolveGeminiFetch falls back to the ambient global fetch when undici is not resolvable", async () => {
+	// A throwing factory makes the dynamic undici import fail, exercising the fallback path.
+	vi.resetModules();
+	vi.doMock("undici", () => {
+		throw new Error("Cannot find package 'undici'");
+	});
 	try {
-		// Copy just the module graph (no node_modules) so the dynamic undici
-		// import fails and the fallback path is exercised.
-		for (const f of ["gemini-web.ts", "chrome-cookies.ts", "gemini-web-config.ts", "utils.ts"]) {
-			copyFileSync(join(import.meta.dirname, "..", f), join(dir, f));
-		}
-		const script = [
-			"import { resolveGeminiFetch } from './gemini-web.ts';",
-			"const f = await resolveGeminiFetch();",
-			"console.log('FETCH_KIND:' + (f === globalThis.fetch ? 'FALLBACK' : 'UNDICI'));",
-		].join("\n");
-		const r = spawnSync(process.execPath, ["-e", script], { cwd: dir, encoding: "utf8" });
-		assert.equal(r.status, 0, r.stderr);
-		assert.match(r.stdout, /FETCH_KIND:FALLBACK/);
+		const { resolveGeminiFetch: resolveWithoutUndici } = await import("../src/gemini-web.ts");
+		assert.equal(await resolveWithoutUndici(), globalThis.fetch);
 	} finally {
-		rmSync(dir, { recursive: true, force: true });
+		vi.doUnmock("undici");
+		vi.resetModules();
 	}
 });
 
-test("resolveGeminiFetch surfaces dedicated agent construction errors", () => {
+test("resolveGeminiFetch surfaces dedicated agent construction errors", async () => {
 	const env = { ...process.env, HTTPS_PROXY: "not a url" };
 	const script = [
 		`import { resolveGeminiFetch } from ${JSON.stringify(new URL("../src/gemini-web.ts", import.meta.url).href)};`,
 		"await resolveGeminiFetch();",
 	].join("\n");
-	const result = spawnSync(process.execPath, ["--input-type=module"], {
+	const result = await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env,

@@ -1,9 +1,21 @@
 import assert from "node:assert/strict";
-import { chmodSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import {
+	chmodSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	symlinkSync,
+	truncateSync,
+	unlinkSync,
+	utimesSync,
+	writeFileSync,
+} from "node:fs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { after, afterEach, test } from "node:test";
+import { afterAll, afterEach, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -32,7 +44,7 @@ afterEach(() => {
 	clearResults();
 });
 
-after(() => {
+afterAll(() => {
 	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
 	rmSync(testAgentDir, { recursive: true, force: true });
@@ -47,11 +59,16 @@ function registerTools() {
 	const tools = [];
 	const entries = [];
 	initializeExtension({
-		registerTool(tool) { tools.push(tool); },
+		registerTool(tool) {
+			tools.push(tool);
+		},
 		registerCommand() {},
 		registerShortcut() {},
+		// @ts-expect-error -- untyped upstream test double
 		on() {},
-		appendEntry(type, data) { entries.push({ type, data }); },
+		appendEntry(type, data) {
+			entries.push({ type, data });
+		},
 	});
 	return {
 		entries,
@@ -63,6 +80,7 @@ function registerTools() {
 function restoreEntry(data) {
 	restoreFromSession({
 		sessionManager: {
+			// @ts-expect-error -- untyped upstream test double
 			getBranch: () => [{ type: "custom", customType: "web-search-results", data }],
 		},
 	});
@@ -154,7 +172,7 @@ test("loaded cached fetched content expires after the result lifetime", async ()
 });
 
 test("missing cache files return an actionable fetched-content error", async () => {
-	const agentDir = await useTempAgentDir();
+	const _agentDir = await useTempAgentDir();
 	const pageContent = "cache-backed content";
 	globalThis.fetch = async () => new Response(pageContent, { status: 200, headers: { "content-type": "text/plain" } });
 
@@ -178,13 +196,16 @@ test("cache pruning reclaims expired in-memory fetch payloads without changing t
 	const startedAt = originalDateNow();
 	const ttl = 60 * 60 * 1000;
 	Date.now = () => startedAt;
+	// @ts-expect-error -- untyped upstream test double
 	const sessionEntry = storeFetchedContentResult("expired", fetchedData("expired", "expired payload"));
 	const sessionSnapshot = JSON.stringify(sessionEntry);
 	const cachePath = join(getFetchCacheDir(), sessionEntry.fetchCache.key);
 	utimesSync(cachePath, new Date(startedAt), new Date(startedAt));
 	const search = { id: "search", type: "search", timestamp: startedAt, queries: [] };
 	const research = { id: "research", type: "research", timestamp: startedAt, artifact: { answer: "keep" } };
+	// @ts-expect-error -- untyped upstream test double
 	storeResult(search.id, search);
+	// @ts-expect-error -- untyped upstream test double
 	storeResult(research.id, research);
 
 	Date.now = () => startedAt + ttl - 1;
@@ -192,6 +213,7 @@ test("cache pruning reclaims expired in-memory fetch payloads without changing t
 	assert.equal(getAllResults().find((data) => data.id === "expired").urls[0].content, "expired payload");
 	assert.equal(getResult("expired").urls[0].content, "expired payload");
 	assert.ok(readdirSync(getFetchCacheDir()).includes(sessionEntry.fetchCache.key));
+	// @ts-expect-error -- untyped upstream test double
 	storeFetchedContentResult("fresh", fetchedData("fresh", "fresh payload"));
 
 	Date.now = () => startedAt + ttl;
@@ -205,8 +227,14 @@ test("cache pruning reclaims expired in-memory fetch payloads without changing t
 	assert.equal(expired.urls[0].error, "Cached fetched content is missing or expired");
 	assert.deepEqual(expired.urlMetadata, sessionEntry.urlMetadata);
 	assert.equal(results.find((data) => data.id === "fresh").urls[0].content, "fresh payload");
-	assert.equal(results.find((data) => data.id === "search"), search);
-	assert.equal(results.find((data) => data.id === "research"), research);
+	assert.equal(
+		results.find((data) => data.id === "search"),
+		search,
+	);
+	assert.equal(
+		results.find((data) => data.id === "research"),
+		research,
+	);
 	assert.equal(JSON.stringify(sessionEntry), sessionSnapshot);
 	assert.equal(getResult("expired").urls[0].error, "Cached fetched content is missing or expired");
 });
@@ -216,9 +244,11 @@ test("storing a later fetch reclaims expired in-memory payloads before retrieval
 	const startedAt = originalDateNow();
 	const ttl = 60 * 60 * 1000;
 	Date.now = () => startedAt;
+	// @ts-expect-error -- untyped upstream test double
 	storeFetchedContentResult("earlier", fetchedData("earlier", "earlier payload"));
 
 	Date.now = () => startedAt + ttl;
+	// @ts-expect-error -- untyped upstream test double
 	storeFetchedContentResult("later", fetchedData("later", "later payload"));
 	const results = getAllResults();
 	assert.equal(results.find((data) => data.id === "earlier").urls[0].content, "");
@@ -232,14 +262,21 @@ test("cache pruning reclaims expired inline payloads even without a disk cache",
 	const legacy = fetchedData("legacy", "legacy payload");
 	restoreEntry(legacy);
 	// An invalid cache id exercises the in-memory fallback after a cache write failure.
+	// @ts-expect-error -- untyped upstream test double
 	const failed = storeFetchedContentResult("failed/id", fetchedData("failed/id", "fallback payload"));
 	assert.ok(failed.fetchCacheError);
 	rmSync(getFetchCacheDir(), { recursive: true, force: true });
 
 	pruneExpiredFetchCache(startedAt + 60 * 60 * 1000 - 1);
-	assert.deepEqual(getAllResults().map((data) => data.urls[0].content), ["legacy payload", "fallback payload"]);
+	assert.deepEqual(
+		getAllResults().map((data) => data.urls[0].content),
+		["legacy payload", "fallback payload"],
+	);
 	pruneExpiredFetchCache(startedAt + 60 * 60 * 1000);
-	assert.deepEqual(getAllResults().map((data) => data.urls[0].content), ["", ""]);
+	assert.deepEqual(
+		getAllResults().map((data) => data.urls[0].content),
+		["", ""],
+	);
 	assert.ok(getAllResults().every((data) => data.urls[0].error === "Cached fetched content is missing or expired"));
 	assert.equal(legacy.urls[0].content, "legacy payload");
 });
@@ -252,6 +289,7 @@ test("PI_WEB_ACCESS_CACHE_ROOT moves only the fetched-content cache, into a fold
 	utimesSync(userFile, new Date(0), new Date(0));
 	process.env.PI_WEB_ACCESS_CACHE_ROOT = root;
 	try {
+		// @ts-expect-error -- untyped upstream test double
 		const sessionEntry = storeFetchedContentResult("isolated", fetchedData("isolated", "isolated payload"));
 		pruneExpiredFetchCache();
 		assert.deepEqual(readdirSync(join(root, "web-search-cache")), ["isolated.json"]);
@@ -277,8 +315,11 @@ test("cache pruning evicts the oldest entries by count and bytes", async () => {
 		["middle.json", "222222", 20],
 		["newest.json", "33333333", 10],
 	]) {
+		// @ts-expect-error -- untyped upstream test double
 		const path = join(cacheDir, name);
+		// @ts-expect-error -- untyped upstream test double
 		writeFileSync(path, content);
+		// @ts-expect-error -- untyped upstream test double
 		utimesSync(path, new Date(now - ageSeconds * 1000), new Date(now - ageSeconds * 1000));
 	}
 
@@ -315,10 +356,15 @@ test("default cache pruning enforces the 128 MiB byte limit", async () => {
 	const cacheDir = getFetchCacheDir();
 	mkdirSync(cacheDir, { recursive: true });
 	const now = Date.now();
-	for (const [name, ageSeconds] of [["older.json", 20], ["newer.json", 10]]) {
+	for (const [name, ageSeconds] of [
+		["older.json", 20],
+		["newer.json", 10],
+	]) {
+		// @ts-expect-error -- untyped upstream test double
 		const path = join(cacheDir, name);
 		writeFileSync(path, "");
 		truncateSync(path, 65 * 1024 * 1024);
+		// @ts-expect-error -- untyped upstream test double
 		const modified = new Date(now - ageSeconds * 1000);
 		utimesSync(path, modified, modified);
 	}
@@ -362,18 +408,25 @@ test("cache pruning corrects directory and entry permissions", { skip: process.p
 test("cache write and rename failures degrade without leaving temp files", async () => {
 	await useTempAgentDir();
 	const unwritable = fetchedData("unwritable");
+	// @ts-expect-error -- untyped upstream test double
 	unwritable.circular = unwritable;
+	// @ts-expect-error -- untyped upstream test double
 	const failed = storeFetchedContentResult("unwritable", unwritable);
 	assert.equal(failed.fetchCache, undefined);
 	assert.match(failed.fetchCacheError, /circular/i);
 	assert.equal(readdirSync(dirname(getFetchCacheDir())).includes("web-search-cache"), false);
 
+	// @ts-expect-error -- untyped upstream test double
 	const written = storeFetchedContentResult("normal", fetchedData("normal"));
 	assert.ok(written.fetchCache);
 	mkdirSync(join(getFetchCacheDir(), "blocked.json"));
+	// @ts-expect-error -- untyped upstream test double
 	const blocked = storeFetchedContentResult("blocked", fetchedData("blocked"));
 	assert.equal(blocked.fetchCache, undefined);
-	assert.equal(readdirSync(getFetchCacheDir()).some((name) => name.endsWith(".tmp")), false);
+	assert.equal(
+		readdirSync(getFetchCacheDir()).some((name) => name.endsWith(".tmp")),
+		false,
+	);
 });
 
 test("corrupt cache files remain unavailable without throwing", async () => {
@@ -415,7 +468,9 @@ test("cache file symlinks are not followed", { skip: process.platform === "win32
 	assert.match(readFileSync(target, "utf8"), /cached content/);
 });
 
-test("cache directory symlinks are rejected for writes and deletes", { skip: process.platform === "win32" }, async () => {
+test("cache directory symlinks are rejected for writes and deletes", {
+	skip: process.platform === "win32",
+}, async () => {
 	const agentDir = await useTempAgentDir();
 	const cacheDir = getFetchCacheDir();
 	const outside = join(agentDir, "outside-cache");
@@ -423,12 +478,14 @@ test("cache directory symlinks are rejected for writes and deletes", { skip: pro
 	mkdirSync(outside);
 	symlinkSync(outside, cacheDir);
 
+	// @ts-expect-error -- untyped upstream test double
 	const rejected = storeFetchedContentResult("dir-link", fetchedData("dir-link"));
 	assert.equal(rejected.fetchCache, undefined);
 	assert.match(rejected.fetchCacheError, /not a safe directory/);
 	assert.deepEqual(readdirSync(outside), []);
 
 	unlinkSync(cacheDir);
+	// @ts-expect-error -- untyped upstream test double
 	const stored = storeFetchedContentResult("delete-link", fetchedData("delete-link"));
 	assert.ok(stored.fetchCache);
 	rmSync(cacheDir, { recursive: true });

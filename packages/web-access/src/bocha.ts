@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
-import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
-import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
+import type { SearchOptions, SearchResponse } from "./perplexity.ts";
+import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const BOCHA_SEARCH_URL = "https://api.bochaai.com/v1/web-search";
@@ -51,9 +51,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Bocha API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "bochaApiKey": "your-key" }\n` +
-			"  2. Set BOCHA_API_KEY environment variable\n" +
-			"Create a key at https://open.bochaai.com/",
+				`  1. Create ${CONFIG_PATH} with { "bochaApiKey": "your-key" }\n` +
+				"  2. Set BOCHA_API_KEY environment variable\n" +
+				"Create a key at https://open.bochaai.com/",
 		);
 	}
 	return apiKey;
@@ -66,11 +66,16 @@ function normalizeCount(value: number | undefined): number {
 
 function mapFreshness(value: SearchOptions["recencyFilter"]): string {
 	switch (value) {
-		case "day": return "oneDay";
-		case "week": return "oneWeek";
-		case "month": return "oneMonth";
-		case "year": return "oneYear";
-		default: return "noLimit";
+		case "day":
+			return "oneDay";
+		case "week":
+			return "oneWeek";
+		case "month":
+			return "oneMonth";
+		case "year":
+			return "oneYear";
+		default:
+			return "noLimit";
 	}
 }
 
@@ -125,12 +130,14 @@ function parseSearchResponse(value: unknown): { results: SearchResponse["results
 		throw invalidResponse(`code ${String(envelope.code)}: ${firstString(envelope.msg) ?? "unknown error"}`);
 	}
 	const data = envelope.data;
-	const pages = (typeof data === "object" && data !== null && !Array.isArray(data))
-		? (data as Record<string, unknown>).webPages
-		: undefined;
-	const items = (typeof pages === "object" && pages !== null && !Array.isArray(pages))
-		? (pages as Record<string, unknown>).value
-		: undefined;
+	const pages =
+		typeof data === "object" && data !== null && !Array.isArray(data)
+			? (data as Record<string, unknown>).webPages
+			: undefined;
+	const items =
+		typeof pages === "object" && pages !== null && !Array.isArray(pages)
+			? (pages as Record<string, unknown>).value
+			: undefined;
 	if (!Array.isArray(items)) throw invalidResponse("missing data.webPages.value array");
 	const results: SearchResponse["results"] = [];
 	for (const item of items) {
@@ -146,7 +153,11 @@ function parseSearchResponse(value: unknown): { results: SearchResponse["results
 }
 
 export function isBochaAvailable(): boolean {
-	return hasCredentialSource({ provider: "Bocha", configuredValue: loadConfig().bochaApiKey, environmentValue: process.env.BOCHA_API_KEY });
+	return hasCredentialSource({
+		provider: "Bocha",
+		configuredValue: loadConfig().bochaApiKey,
+		environmentValue: process.env.BOCHA_API_KEY,
+	});
 }
 
 export async function searchWithBocha(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
@@ -160,7 +171,9 @@ export async function searchWithBocha(query: string, options: SearchOptions = {}
 			method: "POST",
 			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
 			body: JSON.stringify({ query, count: numResults, freshness: mapFreshness(options.recencyFilter), summary: true }),
-			signal: options.signal ? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal]) : AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			signal: options.signal
+				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
 		});
 	} catch (err) {
 		const message = errorMessage(err);

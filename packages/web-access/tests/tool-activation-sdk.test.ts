@@ -2,9 +2,21 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
-import { createModels, fauxAssistantMessage, fauxProvider, fauxToolCall, getCurrentTools, getSystemMessageText } from "@earendil-works/pi-ai";
-import { createAgentSession, createToolSearchExtension, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	createModels,
+	fauxAssistantMessage,
+	fauxProvider,
+	fauxToolCall,
+	getCurrentTools,
+	getSystemMessageText,
+} from "@earendil-works/pi-ai";
+import {
+	createAgentSession,
+	createToolSearchExtension,
+	DefaultResourceLoader,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import { test } from "vitest";
 
 const extensionPath = new URL("../src/index.ts", import.meta.url).pathname;
 const root = mkdtempSync(join(tmpdir(), "pi-web-access-sdk-"));
@@ -25,6 +37,7 @@ async function withNativeEnv(config, run) {
 	}
 }
 
+// @ts-expect-error -- untyped upstream test double
 function nativeHarness({ api, compat } = {}) {
 	const faux = fauxProvider({ api });
 	const models = createModels();
@@ -39,17 +52,28 @@ function nativeHarness({ api, compat } = {}) {
 		},
 	});
 	const requests = [];
-	const captureRequest = (context) => requests.push({
-		tools: getCurrentTools(context.messages),
-		systemText: context.messages.filter(message => message.role === "system").map(getSystemMessageText).join("\n\n"),
-	});
+	const captureRequest = (context) =>
+		requests.push({
+			tools: getCurrentTools(context.messages),
+			systemText: context.messages
+				.filter((message) => message.role === "system")
+				.map(getSystemMessageText)
+				.join("\n\n"),
+		});
 	async function start({ extensions, sessionManager, reason, noTools, extensionFactories }) {
-		const loader = new DefaultResourceLoader({ cwd: root, agentDir: root, additionalExtensionPaths: extensions ? [extensionPath] : [], noExtensions: !extensions, extensionFactories });
+		const loader = new DefaultResourceLoader({
+			cwd: root,
+			agentDir: root,
+			additionalExtensionPaths: extensions ? [extensionPath] : [],
+			noExtensions: !extensions,
+			extensionFactories,
+		});
 		await loader.reload();
 		const { session, extensionsResult } = await createAgentSession({
 			cwd: root,
 			agentDir: root,
 			model: { ...faux.getModel(), compat },
+			// @ts-expect-error -- untyped upstream test double
 			modelRuntime,
 			resourceLoader: loader,
 			sessionManager,
@@ -76,7 +100,13 @@ async function runNative(config = {}) {
 				return fauxAssistantMessage("done");
 			},
 		]);
-		const session = await start({ extensions: true, sessionManager: SessionManager.inMemory(root), reason: "startup", noTools: "builtin" });
+		// @ts-expect-error -- untyped upstream test double
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+		});
 		await session.prompt("Research this");
 		session.dispose();
 		return requests;
@@ -87,32 +117,67 @@ test("native Pi sends configured web schemas on the request immediately after ac
 	const requests = await runNative();
 	assert.match(requests[0].systemText, /pi-web-access/i);
 	assert.match(requests[0].systemText, /call web_enable/i);
-	assert.deepEqual(requests[0].tools.map(tool => tool.name), ["web_enable"]);
-	assert.deepEqual(requests[1].tools.map(tool => tool.name), ["web_enable", "web_search", "source_check", "fetch_content", "get_search_content"]);
+	assert.deepEqual(
+		requests[0].tools.map((tool) => tool.name),
+		["web_enable"],
+	);
+	assert.deepEqual(
+		requests[1].tools.map((tool) => tool.name),
+		["web_enable", "web_search", "source_check", "fetch_content", "get_search_content"],
+	);
 	assert.ok(requests[0].tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0) <= 700);
 	assert.ok(requests[1].tools.reduce((sum, tool) => sum + JSON.stringify(tool).length, 0) <= 12_119);
 
-	const renamed = await runNative({ toolNames: { webSearch: "research_web", sourceCheck: "verify_sources", fetchContent: "grab_content", getSearchContent: "open_content" } });
-	assert.deepEqual(renamed[1].tools.map(tool => tool.name), ["web_enable", "research_web", "verify_sources", "grab_content", "open_content"]);
+	const renamed = await runNative({
+		toolNames: {
+			webSearch: "research_web",
+			sourceCheck: "verify_sources",
+			fetchContent: "grab_content",
+			getSearchContent: "open_content",
+		},
+	});
+	assert.deepEqual(
+		renamed[1].tools.map((tool) => tool.name),
+		["web_enable", "research_web", "verify_sources", "grab_content", "open_content"],
+	);
 
-	const fetchOnly = await runNative({ tools: { webSearch: { enabled: false }, sourceCheck: { enabled: false }, getSearchContent: { enabled: false } } });
-	assert.deepEqual(fetchOnly[0].tools.map(tool => tool.name), ["web_enable"]);
-	assert.deepEqual(fetchOnly[1].tools.map(tool => tool.name), ["web_enable", "fetch_content"]);
+	const fetchOnly = await runNative({
+		tools: { webSearch: { enabled: false }, sourceCheck: { enabled: false }, getSearchContent: { enabled: false } },
+	});
+	assert.deepEqual(
+		fetchOnly[0].tools.map((tool) => tool.name),
+		["web_enable"],
+	);
+	assert.deepEqual(
+		fetchOnly[1].tools.map((tool) => tool.name),
+		["web_enable", "fetch_content"],
+	);
 });
 
 test("native Pi on a model without native tool additions starts with every web tool and no web_enable", async () => {
 	const requests = await withNativeEnv({}, async () => {
 		const { faux, requests, captureRequest, start } = nativeHarness();
-		faux.setResponses([(context) => {
-			captureRequest(context);
-			return fauxAssistantMessage("done");
-		}]);
-		const session = await start({ extensions: true, sessionManager: SessionManager.inMemory(root), reason: "startup", noTools: "builtin" });
+		faux.setResponses([
+			(context) => {
+				captureRequest(context);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		// @ts-expect-error -- untyped upstream test double
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+		});
 		await session.prompt("Research this");
 		session.dispose();
 		return requests;
 	});
-	assert.deepEqual(requests[0].tools.map(tool => tool.name), ["web_search", "source_check", "fetch_content", "get_search_content"]);
+	assert.deepEqual(
+		requests[0].tools.map((tool) => tool.name),
+		["web_search", "source_check", "fetch_content", "get_search_content"],
+	);
 	assert.doesNotMatch(requests[0].systemText, /web_enable/);
 });
 
@@ -122,16 +187,27 @@ test("native Pi on a model with native tool additions starts with web_enable by 
 			api: "anthropic-messages",
 			compat: { supportsMidConvoSystemMessages: true, supportsMidConvoToolChanges: true },
 		});
-		faux.setResponses([(context) => {
-			captureRequest(context);
-			return fauxAssistantMessage("done");
-		}]);
-		const session = await start({ extensions: true, sessionManager: SessionManager.inMemory(root), reason: "startup", noTools: "builtin" });
+		faux.setResponses([
+			(context) => {
+				captureRequest(context);
+				return fauxAssistantMessage("done");
+			},
+		]);
+		// @ts-expect-error -- untyped upstream test double
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+		});
 		await session.prompt("Research this");
 		session.dispose();
 		return requests;
 	});
-	assert.deepEqual(requests[0].tools.map(tool => tool.name), ["web_enable"]);
+	assert.deepEqual(
+		requests[0].tools.map((tool) => tool.name),
+		["web_enable"],
+	);
 });
 
 test("native Pi resumes a session recorded without pi-web-access with its recorded tools", async () => {
@@ -143,17 +219,22 @@ test("native Pi resumes a session recorded without pi-web-access with its record
 		};
 		faux.setResponses([reply, reply]);
 		const sessionManager = SessionManager.inMemory(root);
+		// @ts-expect-error -- untyped upstream test double
 		const before = await start({ extensions: false, sessionManager, reason: "startup" });
 		await before.prompt("first turn");
 		before.dispose();
+		// @ts-expect-error -- untyped upstream test double
 		const resumed = await start({ extensions: true, sessionManager, reason: "resume" });
 		await resumed.prompt("second turn");
 		resumed.dispose();
 		return requests;
 	});
-	const recorded = requests[0].tools.map(tool => tool.name);
+	const recorded = requests[0].tools.map((tool) => tool.name);
 	assert.ok(recorded.length > 0);
-	assert.deepEqual(requests[1].tools.map(tool => tool.name), recorded);
+	assert.deepEqual(
+		requests[1].tools.map((tool) => tool.name),
+		recorded,
+	);
 });
 
 const deferredWebTools = ["web_search", "source_check", "fetch_content", "get_search_content"];
@@ -171,13 +252,25 @@ test("deferred exposure keeps web_enable as the route to web tools on a model wi
 				return fauxAssistantMessage("done");
 			},
 		]);
-		const session = await start({ extensions: true, sessionManager: SessionManager.inMemory(root), reason: "startup", noTools: "builtin" });
+		// @ts-expect-error -- untyped upstream test double
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+		});
 		await session.prompt("Research this");
 		session.dispose();
 		return requests;
 	});
-	assert.deepEqual(requests[0].tools.map(tool => tool.name), ["web_enable"]);
-	assert.deepEqual(requests[1].tools.map(tool => tool.name), ["web_enable", ...deferredWebTools]);
+	assert.deepEqual(
+		requests[0].tools.map((tool) => tool.name),
+		["web_enable"],
+	);
+	assert.deepEqual(
+		requests[1].tools.map((tool) => tool.name),
+		["web_enable", ...deferredWebTools],
+	);
 });
 
 test("Pi's tool_search finds and loads a deferred web tool", async () => {
@@ -186,19 +279,27 @@ test("Pi's tool_search finds and loads a deferred web tool", async () => {
 		faux.setResponses([
 			(context) => {
 				captureRequest(context);
-				return fauxAssistantMessage(fauxToolCall("tool_search", { query: "fetch content from a URL" }), { stopReason: "toolUse" });
+				return fauxAssistantMessage(fauxToolCall("tool_search", { query: "fetch content from a URL" }), {
+					stopReason: "toolUse",
+				});
 			},
 			(context) => {
 				captureRequest(context);
 				return fauxAssistantMessage("done");
 			},
 		]);
-		const session = await start({ extensions: true, sessionManager: SessionManager.inMemory(root), reason: "startup", noTools: "builtin", extensionFactories: [createToolSearchExtension()] });
+		const session = await start({
+			extensions: true,
+			sessionManager: SessionManager.inMemory(root),
+			reason: "startup",
+			noTools: "builtin",
+			extensionFactories: [createToolSearchExtension()],
+		});
 		session.setActiveToolsByName([...session.getActiveToolNames(), "tool_search"]);
 		await session.prompt("Read https://example.com");
 		session.dispose();
 		return requests;
 	});
-	assert.ok(!requests[0].tools.some(tool => deferredWebTools.includes(tool.name)));
-	assert.ok(requests[1].tools.some(tool => tool.name === "fetch_content"));
+	assert.ok(!requests[0].tools.some((tool) => deferredWebTools.includes(tool.name)));
+	assert.ok(requests[1].tools.some((tool) => tool.name === "fetch_content"));
 });

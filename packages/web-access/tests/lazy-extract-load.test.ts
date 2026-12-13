@@ -1,31 +1,27 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
-test("registers tool definitions and loads content extraction on first use", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("registers tool definitions and loads content extraction on first use", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(indexUrl),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
 		timeout: 30_000,
 	});
 
-	assert.equal(
-		child.status,
-		0,
-		"Lazy extraction regression child failed:\n" + errorSummary(child.stderr),
-	);
+	assert.equal(child.status, 0, `Lazy extraction regression child failed:\n${errorSummary(child.stderr)}`);
 });
 
 function buildChildScript(moduleUrl) {
 	return `
 		import assert from "node:assert/strict";
-		import { existsSync } from "node:fs";
+		import { appendFileSync, existsSync } from "node:fs";
 		import { mkdtemp, writeFile } from "node:fs/promises";
 		import { createServer } from "node:http";
-		import { register } from "node:module";
 		import { tmpdir } from "node:os";
 		import { join } from "node:path";
 
@@ -37,20 +33,11 @@ function buildChildScript(moduleUrl) {
 			JSON.stringify({ ssrf: { allowRanges: ["127.0.0.0/8"] } }),
 		);
 
-		const hookSource = \`
-			import { appendFileSync } from "node:fs";
-			let markerPath;
-			export function initialize(data) { markerPath = data.markerPath; }
-			export async function load(url, context, nextLoad) {
-				if (new URL(url).pathname.endsWith("/extract.ts")) {
-					appendFileSync(markerPath, url + "\\\\n");
-				}
-				return nextLoad(url, context);
-			}
-		\`;
-		register("data:text/javascript," + encodeURIComponent(hookSource), {
-			parentURL: import.meta.url,
-			data: { markerPath },
+		// A mock factory runs on the first import only, so it marks when extract.ts is really loaded.
+		const extractPath = ${JSON.stringify(fileURLToPath(new URL("../src/extract.ts", import.meta.url)))};
+		vi.doMock(extractPath, async () => {
+			appendFileSync(markerPath, "loaded\\n");
+			return await vi.importActual(extractPath);
 		});
 
 		const { default: initializeExtension } = await import(${JSON.stringify(moduleUrl)});

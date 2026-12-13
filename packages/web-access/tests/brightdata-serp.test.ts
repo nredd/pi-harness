@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const brightdataModuleUrl = new URL("../src/brightdata.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -20,18 +20,33 @@ const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
 // "no config at all" resolves to.
 const EMPTY_HOME = mkdtempSync(join(tmpdir(), "pi-web-access-brightdata-empty-"));
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env, HOME: EMPTY_HOME, USERPROFILE: EMPTY_HOME };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "BRIGHTDATA_API_KEY", "BRIGHTDATA_SERP_ZONE",
-		"OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY", "TINYFISH_API_KEY", "TAVILY_API_KEY",
-		"JINA_API_KEY", "SERPDIVE_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "ANYSEARCH_API_KEY", "SEARXNG_BASE_URL", "EXA_API_KEY", "PERPLEXITY_API_KEY",
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"BRIGHTDATA_API_KEY",
+		"BRIGHTDATA_SERP_ZONE",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"TAVILY_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"PERPLEXITY_API_KEY",
 		"GEMINI_API_KEY",
 	]) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -40,7 +55,7 @@ function runChild(script, env = {}) {
 }
 
 async function createHome(config) {
-	return createRawHome(JSON.stringify(config) + "\n");
+	return createRawHome(`${JSON.stringify(config)}\n`);
 }
 
 // A config file that is not valid JSON cannot be produced by createHome().
@@ -82,7 +97,8 @@ function probe(extra = "") {
 }
 
 test("the SERP request carries the configured zone, the parsed_light format, and brd_json=1", async () => {
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const result = await searchWithBrightData("vector databases", { numResults: 3 });
 		const url = new URL(capturedBody.url);
 		console.log(JSON.stringify({
@@ -92,7 +108,9 @@ test("the SERP request carries the configured zone, the parsed_light format, and
 			serp: { host: url.host, path: url.pathname, params: Object.fromEntries(url.searchParams) },
 			result,
 		}));
-	`), { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`),
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -117,14 +135,20 @@ test("the SERP request carries the configured zone, the parsed_light format, and
 		{ title: "Gist", url: "https://gist.github.com/nicobailon/abc", snippet: "gist description" },
 		{ title: "Example", url: "https://example.com/nope", snippet: "example description" },
 	]);
-	assert.match(output.result.answer, /repo description\nSource: Repo \(https:\/\/github\.com\/nicobailon\/pi-web-access\)/);
+	assert.match(
+		output.result.answer,
+		/repo description\nSource: Repo \(https:\/\/github\.com\/nicobailon\/pi-web-access\)/,
+	);
 });
 
 test("a SERP zone returns no page bodies, so includeContent never produces inline content", async () => {
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const result = await searchWithBrightData("vector databases", { includeContent: true });
 		console.log(JSON.stringify({ keys: Object.keys(result), inlineContent: result.inlineContent ?? null }));
-	`), { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`),
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -133,7 +157,8 @@ test("a SERP zone returns no page bodies, so includeContent never produces inlin
 });
 
 test("numResults caps the returned results and the SERP page size", async () => {
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const few = await searchWithBrightData("q", { numResults: 2 });
 		const fewNum = new URL(capturedBody.url).searchParams.get("num");
 		const many = await searchWithBrightData("q", { numResults: 50 });
@@ -141,20 +166,23 @@ test("numResults caps the returned results and the SERP page size", async () => 
 		const none = await searchWithBrightData("q");
 		const noneNum = new URL(capturedBody.url).searchParams.get("num");
 		console.log(JSON.stringify({ few: few.results.length, fewNum, many: many.results.length, manyNum, none: none.results.length, noneNum }));
-	`), { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`),
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.few, 2);
-	assert.equal(output.fewNum, "7");        // asked count + headroom for local re-filtering
-	assert.equal(output.many, 3);            // clamped to 20, but only 3 usable entries came back
-	assert.equal(output.manyNum, "20");      // headroom is capped, one request is billed once
+	assert.equal(output.fewNum, "7"); // asked count + headroom for local re-filtering
+	assert.equal(output.many, 3); // clamped to 20, but only 3 usable entries came back
+	assert.equal(output.manyNum, "20"); // headroom is capped, one request is billed once
 	assert.equal(output.none, 3);
-	assert.equal(output.noneNum, "10");      // default 5 + headroom
+	assert.equal(output.noneNum, "10"); // default 5 + headroom
 });
 
 test("recency is Google's own tbs filter, not a query hint and not a body parameter", async () => {
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const seen = {};
 		for (const recencyFilter of ["day", "week", "month", "year"]) {
 			await searchWithBrightData("ai news", { recencyFilter });
@@ -162,7 +190,9 @@ test("recency is Google's own tbs filter, not a query hint and not a body parame
 			seen[recencyFilter] = { tbs: params.get("tbs"), q: params.get("q") };
 		}
 		console.log(JSON.stringify({ seen, body: capturedBody }));
-	`), { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`),
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -179,7 +209,8 @@ test("recency is Google's own tbs filter, not a query hint and not a body parame
 });
 
 test("domain filters are sent to the engine as site: operators and re-applied locally", async () => {
-	const child = runChild(probe(`
+	const child = await runChild(
+		probe(`
 		const result = await searchWithBrightData("sdk docs", {
 			domainFilter: ["github.com", "-gist.github.com"],
 			numResults: 5,
@@ -190,7 +221,9 @@ test("domain filters are sent to the engine as site: operators and re-applied lo
 			urls: result.results.map((r) => r.url),
 			multiUrls: multi.results.map((r) => r.url),
 		}));
-	`), { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`),
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -210,12 +243,15 @@ test("domain filters are sent to the engine as site: operators and re-applied lo
 // base URL.
 test("availability requires both halves of the configuration and never spends to find out", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-test-key", brightdataSerpZone: "pi_serp" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response(${JSON.stringify(serpBody())}, { status: 200 }); };
 		const { isBrightDataAvailable } = await import(${JSON.stringify(brightdataModuleUrl)});
 		console.log(JSON.stringify({ available: isBrightDataAvailable(), fetchCalls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), { available: true, fetchCalls: 0 });
 
@@ -225,7 +261,8 @@ test("availability requires both halves of the configuration and never spends to
 		["neither", {}],
 	]) {
 		const partial = await createHome(config);
-		const partialChild = runChild(`
+		const partialChild = await runChild(
+			`
 			let fetchCalls = 0;
 			globalThis.fetch = async () => { fetchCalls++; return new Response("", { status: 200 }); };
 			const { isBrightDataAvailable, searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
@@ -233,15 +270,21 @@ test("availability requires both halves of the configuration and never spends to
 			let error = null;
 			try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 			console.log(JSON.stringify({ available, error, fetchCalls }));
-		`, { PI_CODING_AGENT_DIR: partial });
+		`,
+			{ PI_CODING_AGENT_DIR: partial },
+		);
 		assert.equal(partialChild.status, 0, partialChild.stderr);
 		const output = JSON.parse(partialChild.stdout.trim());
+		// @ts-expect-error -- untyped upstream test double
 		assert.equal(output.available, false, label);
 		// A half-finished setup fails loudly and never reaches the billable endpoint.
+		// @ts-expect-error -- untyped upstream test double
 		assert.equal(output.fetchCalls, 0, label);
 		assert.match(
 			output.error,
+			// @ts-expect-error -- untyped upstream test double
 			config.brightdataSerpZone ? /Bright Data API key not found/ : /Bright Data SERP zone is invalid or missing/,
+			// @ts-expect-error -- untyped upstream test double
 			label,
 		);
 	}
@@ -249,14 +292,17 @@ test("availability requires both halves of the configuration and never spends to
 
 test("a malformed zone is rejected before the request instead of becoming an opaque 400", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-test-key", brightdataSerpZone: "https://not-a-zone/" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("", { status: 200 }); };
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, fetchCalls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -278,7 +324,8 @@ test("an invalid zone makes Bright Data unavailable, never fatal for the other p
 		brightdataApiKey: "bd-test-key",
 		searchRouting: { providers: ["brightdata", "brave"], fallbackOn: ["transient"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			calls.push(String(url));
@@ -296,7 +343,9 @@ test("an invalid zone makes Bright Data unavailable, never fatal for the other p
 		let requestError = null;
 		try { await searchWithBrightData("q"); } catch (err) { requestError = err.message; }
 		console.log(JSON.stringify({ available, availabilityError, routed, searchError, requestError, calls }));
-	`, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi serp", BRAVE_API_KEY: "brave-key" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi serp", BRAVE_API_KEY: "brave-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -306,7 +355,10 @@ test("an invalid zone makes Bright Data unavailable, never fatal for the other p
 	// And the routed search still gets an answer from the next provider.
 	assert.equal(output.searchError, null);
 	assert.equal(output.routed, "brave");
-	assert.ok(output.calls.every((url) => !url.startsWith("https://api.brightdata.com/")), "the invalid zone never reached the paid endpoint");
+	assert.ok(
+		output.calls.every((url) => !url.startsWith("https://api.brightdata.com/")),
+		"the invalid zone never reached the paid endpoint",
+	);
 	// The request path is where the mistake is reported, in full.
 	assert.match(output.requestError, /Bright Data SERP zone is invalid: BRIGHTDATA_SERP_ZONE must be a zone name/);
 	assert.match(output.requestError, /pi serp/);
@@ -318,7 +370,8 @@ test("an invalid zone makes Bright Data unavailable, never fatal for the other p
 // the Unlocker setting at all.
 test("an Unlocker zone is never substituted for a missing SERP zone", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-test-key", brightdataUnlockerZone: "pi_unlocker" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response(${JSON.stringify(serpBody())}, { status: 200 }); };
 		const { isBrightDataAvailable, searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
@@ -326,7 +379,9 @@ test("an Unlocker zone is never substituted for a missing SERP zone", async () =
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ available, error, fetchCalls }));
-	`, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_UNLOCKER_ZONE: "pi_unlocker_env" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, BRIGHTDATA_UNLOCKER_ZONE: "pi_unlocker_env" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -338,7 +393,8 @@ test("an Unlocker zone is never substituted for a missing SERP zone", async () =
 
 test("an HTTP error surfaces the status and never leaks the key", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-secret" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(
 			JSON.stringify({ error: "unauthorized", message: "token bd-secret is not valid for this zone" }),
 			{ status: 401 },
@@ -349,7 +405,9 @@ test("an HTTP error surfaces the status and never leaks the key", async () => {
 		try { const result = await searchWithBrightData("q"); results = result.results; }
 		catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, results }));
-	`, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -365,7 +423,8 @@ test("an HTTP error surfaces the status and never leaks the key", async () => {
 });
 
 test("a billed 200 that is not SERP JSON fails loudly and quotes what came back", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const errors = [];
 		const bodies = [
 			"<!DOCTYPE html><title>Our systems have detected unusual traffic</title>",
@@ -389,7 +448,9 @@ test("a billed 200 that is not SERP JSON fails loudly and quotes what came back"
 			catch (err) { errors.push(err.message); }
 		}
 		console.log(JSON.stringify({ errors }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const errors = JSON.parse(child.stdout.trim()).errors;
@@ -409,7 +470,10 @@ test("a billed 200 that is not SERP JSON fails loudly and quotes what came back"
 	assert.match(errors[4], /Bright Data API returned invalid response for zone pi_serp: expected organic\[0\] object/);
 	// The billed error envelope: the reported message repeats what Bright Data
 	// said and the code it said it with, so the user can act on it.
-	assert.match(errors[5], /Bright Data API returned invalid response for zone pi_serp: Bright Data reported an error instead of a SERP/);
+	assert.match(
+		errors[5],
+		/Bright Data API returned invalid response for zone pi_serp: Bright Data reported an error instead of a SERP/,
+	);
 	assert.match(errors[5], /zone not found/);
 	assert.match(errors[5], /code zone_missing/);
 	assert.match(errors[6], /Bright Data reported an error instead of a SERP/);
@@ -441,7 +505,8 @@ test("a quoted upstream body cannot forge our HTTP status for routing", async ()
 		JSON.stringify({ error: "Error 503 from the proxied page", code: "upstream_failed" }),
 		JSON.stringify({ errors: "status: 503 from the proxied page" }),
 	]) {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -451,7 +516,9 @@ test("a quoted upstream body cannot forge our HTTP status for routing", async ()
 			const { search } = await import(${JSON.stringify(searchModuleUrl)});
 			try { const result = await search("forged", { provider: "auto" }); console.log(JSON.stringify({ ok: true, provider: result.provider, calls })); }
 			catch (err) { console.log(JSON.stringify({ ok: false, error: String(err), calls })); }
-		`, { PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" });
+		`,
+			{ PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" },
+		);
 
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
@@ -487,19 +554,20 @@ test("truncating a quoted body cannot re-create a status the sanitiser left alon
 	const cases = [
 		{
 			label: "non-JSON body padded to the 300-char cut",
-			body: ".".repeat(291) + "error 5031",
+			body: `${".".repeat(291)}error 5031`,
 			status: 200,
 			kind: "invalid-response",
 		},
 		{
 			label: "Bright Data error envelope padded to the 200-char cut",
-			body: JSON.stringify({ error: ".".repeat(191) + "error 5031" }),
+			body: JSON.stringify({ error: `${".".repeat(191)}error 5031` }),
 			status: 200,
 			kind: "invalid-response",
 		},
 	];
 	for (const { label, body, status, kind } of cases) {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -509,7 +577,9 @@ test("truncating a quoted body cannot re-create a status the sanitiser left alon
 			const { search } = await import(${JSON.stringify(searchModuleUrl)});
 			try { const result = await search("padded", { provider: "auto" }); console.log(JSON.stringify({ ok: true, provider: result.provider, calls })); }
 			catch (err) { console.log(JSON.stringify({ ok: false, error: String(err), calls })); }
-		`, { PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" });
+		`,
+			{ PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" },
+		);
 
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
@@ -533,13 +603,16 @@ test("truncating a quoted body cannot re-create a status the sanitiser left alon
 // — but a fabricated status in a message a human reads is still a defect, and both caps
 // have to be proven to sanitise the text that is actually kept.
 test("truncation cannot forge a status in a non-2xx message or a rejected-zone echo", async () => {
-	const child = runChild(`
-		globalThis.fetch = async () => new Response(${JSON.stringify(".".repeat(291) + "error 5031")}, { status: 404 });
+	const child = await runChild(
+		`
+		globalThis.fetch = async () => new Response(${JSON.stringify(`${".".repeat(291)}error 5031`)}, { status: 404 });
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, statuses: error.match(/\\b(?:error|status|http)[\\s:=-]{1,4}\\d{3}\\b/gi) }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	// Exactly one status-shaped phrase, and it is the status we actually received.
@@ -548,14 +621,17 @@ test("truncation cannot forge a status in a non-2xx message or a rejected-zone e
 
 	// 51 dots + "error 5031" is 61 characters: the 60-character cut lands on the 4th
 	// digit, so sanitising before truncating would produce "…error 503" here too.
-	const zoneChild = runChild(`
+	const zoneChild = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("", { status: 200 }); };
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, fetchCalls, statuses: error.match(/\\b(?:error|status|http)[\\s:=-]{1,4}\\d{3}\\b/gi) }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: ".".repeat(51) + "error 5031" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: `${".".repeat(51)}error 5031` },
+	);
 	assert.equal(zoneChild.status, 0, zoneChild.stderr);
 	const zoneOutput = JSON.parse(zoneChild.stdout.trim());
 	assert.equal(zoneOutput.fetchCalls, 0);
@@ -565,12 +641,15 @@ test("truncation cannot forge a status in a non-2xx message or a rejected-zone e
 });
 
 test("an empty organic array is a legitimate empty result, not an error", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({ organic: [] }), { status: 200 });
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		const result = await searchWithBrightData("query with no hits");
 		console.log(JSON.stringify(result));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), { answer: "", results: [] });
@@ -578,7 +657,8 @@ test("an empty organic array is a legitimate empty result, not an error", async 
 
 test("a malformed config root fails explicitly on the request path and only there", async () => {
 	const home = await createHome([]);
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { isBrightDataAvailable, searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let available = null;
 		let availabilityError = null;
@@ -586,7 +666,9 @@ test("a malformed config root fails explicitly on the request path and only ther
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ available, availabilityError, error }));
-	`, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -599,7 +681,8 @@ test("a malformed config root fails explicitly on the request path and only ther
 });
 
 test("aborting propagates instead of returning an empty answer", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		// The caller's signal has to reach the request itself, not just be checked
 		// once: a stub that throws unconditionally would pass even if the signal
 		// were dropped, so the threaded signal is captured and asserted.
@@ -613,7 +696,9 @@ test("aborting propagates instead of returning an empty answer", async () => {
 		try { await searchWithBrightData("cancel", { signal: AbortSignal.abort() }); }
 		catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, threaded }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -631,14 +716,15 @@ test("the key uses the shared credential-source path, resolved at request time",
 	const marker = join(home, "brightdata-resolver-ran");
 	await writeFile(
 		join(agentDir, "web-search.json"),
-		JSON.stringify({
+		`${JSON.stringify({
 			brightdataApiKey: `!touch ${marker} && printf bd-command-key`,
 			brightdataSerpZone: "pi_serp",
-		}) + "\n",
+		})}\n`,
 		"utf8",
 	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { existsSync } from "node:fs";
 		const { isBrightDataAvailable, searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		const availableBefore = isBrightDataAvailable();
@@ -650,25 +736,30 @@ test("the key uses the shared credential-source path, resolved at request time",
 		};
 		await searchWithBrightData("q", { numResults: 1 });
 		console.log(JSON.stringify({ availableBefore, ranBefore, ranAfter: existsSync(${JSON.stringify(marker)}), auth }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.availableBefore, true);   // available without running the command
-	assert.equal(output.ranBefore, false);        // nothing ran at module load
-	assert.equal(output.ranAfter, true);          // resolved at request time
+	assert.equal(output.availableBefore, true); // available without running the command
+	assert.equal(output.ranBefore, false); // nothing ran at module load
+	assert.equal(output.ranAfter, true); // resolved at request time
 	assert.equal(output.auth, "Bearer bd-command-key");
 });
 
 test("explicit brightdata routing reaches the provider and is attributed", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-test-key", brightdataSerpZone: "pi_serp" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => { calls.push(String(url)); return new Response(${JSON.stringify(serpBody())}, { status: 200 }); };
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("route", { provider: "brightdata" });
 		console.log(JSON.stringify({ provider: result.provider, calls, first: result.results[0].url }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), {
@@ -684,7 +775,8 @@ test("explicit brightdata routing reaches the provider and is attributed", async
 // response body inside itself — printed the token in cleartext.
 test("no error path prints the API token, at any site that quotes foreign text", async () => {
 	const token = "bd-plant-1234";
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const bodies = [
 			// non-2xx body
 			{ status: 401, body: JSON.stringify({ error: "unauthorized", message: "token ${token} is not valid" }) },
@@ -711,7 +803,9 @@ test("no error path prints the API token, at any site that quotes foreign text",
 			catch (err) { messages.push(err.message); }
 		}
 		console.log(JSON.stringify({ messages, logged: activityMonitor.getEntries().map((e) => e.error ?? null) }));
-	`, { BRIGHTDATA_API_KEY: token, BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: token, BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -735,7 +829,10 @@ test("no error path prints the API token, at any site that quotes foreign text",
 	for (const logged of output.logged) {
 		if (logged !== null) assert.doesNotMatch(logged, new RegExp(token));
 	}
-	assert.ok(output.logged.some((logged) => logged !== null && logged.includes("[redacted]")), "the transport error was logged, redacted");
+	assert.ok(
+		output.logged.some((logged) => logged?.includes("[redacted]")),
+		"the transport error was logged, redacted",
+	);
 });
 
 // A real Bright Data token is long enough that V8 windows it rather than quoting it in
@@ -746,7 +843,8 @@ test("no error path prints the API token, at any site that quotes foreign text",
 // survives — rather than pinning one string, so it stays honest if the wording changes.
 test("no prefix of the credential survives into a message, however the body is shaped", async () => {
 	const token = "abcdef12-3456-7890-abcd-ef1234567890";
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const token = ${JSON.stringify(token)};
 		const bodies = [
 			token + " is expired, contact support",
@@ -763,7 +861,9 @@ test("no prefix of the credential survives into a message, however the body is s
 			catch (err) { messages.push(err.message); }
 		}
 		console.log(JSON.stringify({ messages }));
-	`, { BRIGHTDATA_API_KEY: token, BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: token, BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const { messages } = JSON.parse(child.stdout.trim());
@@ -773,8 +873,11 @@ test("no prefix of the credential survives into a message, however the body is s
 		// Four characters is already enough to be worth withholding, and testing every
 		// length from there up means a future change cannot leak a longer prefix quietly.
 		for (let length = 4; length <= token.length; length++) {
-			assert.doesNotMatch(message, new RegExp(token.slice(0, length).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
-				`body ${index} leaked a ${length}-character prefix: ${message}`);
+			assert.doesNotMatch(
+				message,
+				new RegExp(token.slice(0, length).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")),
+				`body ${index} leaked a ${length}-character prefix: ${message}`,
+			);
 		}
 	}
 });
@@ -800,13 +903,16 @@ test("a billed 200 quoting rate-limit text cannot classify as a silently-retryab
 		if (/rate limit|quota|too many requests/.test(lower)) return "quota";
 		if (/unauthorized|forbidden|permission denied/.test(lower)) return "auth";
 		if (/bad request|invalid request/.test(lower)) return "invalid-request";
-		if (/invalid json|no parseable response|returned invalid response|returned empty response/.test(lower)) return "invalid-response";
+		if (/invalid json|no parseable response|returned invalid response|returned empty response/.test(lower))
+			return "invalid-response";
 		if (/temporar|service unavailable|server error/.test(lower)) return "transient";
-		if (/fetch failed|network|econnreset|econnrefused|enotfound|etimedout|timed out|socket/.test(lower)) return "network";
+		if (/fetch failed|network|econnreset|econnrefused|enotfound|etimedout|timed out|socket/.test(lower))
+			return "network";
 		return "unknown";
 	};
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const bodies = [
 			"<html>You have exceeded your rate limit for this zone.</html>",
 			JSON.stringify({ error: "too many requests for this zone" }),
@@ -823,7 +929,9 @@ test("a billed 200 quoting rate-limit text cannot classify as a silently-retryab
 			catch (err) { messages.push(err.message); }
 		}
 		console.log(JSON.stringify({ messages }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const { messages } = JSON.parse(child.stdout.trim());
@@ -832,7 +940,10 @@ test("a billed 200 quoting rate-limit text cannot classify as a silently-retryab
 	for (const message of messages) {
 		assert.equal(typeof message, "string", "a billed 200 did not throw");
 		const kind = classify(message);
-		assert.ok(!retryable.has(kind), `a billed 200 classified as ${kind}, which fallbackOn can silently retry: ${message}`);
+		assert.ok(
+			!retryable.has(kind),
+			`a billed 200 classified as ${kind}, which fallbackOn can silently retry: ${message}`,
+		);
 		assert.equal(kind, "invalid-response", `expected invalid-response, got ${kind}: ${message}`);
 	}
 	// The rewrite keeps the information while removing the trigger.
@@ -842,7 +953,8 @@ test("a billed 200 quoting rate-limit text cannot classify as a silently-retryab
 // activityMonitor is what the TUI shows while a search is in flight, and a billed
 // non-2xx logged as a 200 is a lie about a charge. Every transition, on every path.
 test("the activity entry is opened once and closed with the outcome that happened", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const bodies = [
 			{ status: 200, body: ${JSON.stringify(serpBody())} },
 			{ status: 401, body: "nope" },
@@ -873,7 +985,9 @@ test("the activity entry is opened once and closed with the outcome that happene
 			error: entry.error ?? null,
 			closed: entry.endTime !== undefined,
 		}))));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const entries = JSON.parse(child.stdout.trim());
@@ -886,21 +1000,28 @@ test("the activity entry is opened once and closed with the outcome that happene
 		// No path leaves the entry open, or the TUI shows a spinner forever.
 		assert.equal(entry.closed, true);
 	}
-	assert.deepEqual(entries.map((entry) => entry.status), [
-		200,   // success
-		401,   // a billed non-2xx is logged as the status it was, never as 200
-		200,   // an unreadable 200 was still billed, and is logged as a 200
-		null,  // a transport error has no status
-		0,     // an abort is closed with 0 rather than logged as an error
-	]);
-	assert.deepEqual(entries.map((entry) => entry.error), [null, null, null, "connect ECONNREFUSED", null]);
+	assert.deepEqual(
+		entries.map((entry) => entry.status),
+		[
+			200, // success
+			401, // a billed non-2xx is logged as the status it was, never as 200
+			200, // an unreadable 200 was still billed, and is logged as a 200
+			null, // a transport error has no status
+			0, // an abort is closed with 0 rather than logged as an error
+		],
+	);
+	assert.deepEqual(
+		entries.map((entry) => entry.error),
+		[null, null, null, "connect ECONNREFUSED", null],
+	);
 });
 
 // The 60-second budget and the fact that the caller's signal is composed with it rather
 // than replacing it. A stub cannot observe a timeout that never fires, so the value is
 // read off AbortSignal.timeout at the moment the module asks for it.
 test("each request carries a 60-second timeout composed with the caller's signal", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const requested = [];
 		const realTimeout = AbortSignal.timeout.bind(AbortSignal);
 		AbortSignal.timeout = (ms) => { requested.push(ms); return realTimeout(ms); };
@@ -916,7 +1037,9 @@ test("each request carries a 60-second timeout composed with the caller's signal
 		const beforeAbort = captured.aborted;
 		controller.abort();
 		console.log(JSON.stringify({ requested, withoutCaller, beforeAbort, afterAbort: captured.aborted }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -950,11 +1073,11 @@ test("BRIGHTDATA_SERP_ZONE takes precedence over brightdataSerpZone, valid or no
 		console.log(JSON.stringify({ sentZone, fetchCalls, error }));
 	`;
 
-	const wins = runChild(probeScript, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "env_zone" });
+	const wins = await runChild(probeScript, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "env_zone" });
 	assert.equal(wins.status, 0, wins.stderr);
 	assert.deepEqual(JSON.parse(wins.stdout.trim()), { sentZone: "env_zone", fetchCalls: 1, error: null });
 
-	const malformed = runChild(probeScript, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "not a zone" });
+	const malformed = await runChild(probeScript, { PI_CODING_AGENT_DIR: home, BRIGHTDATA_SERP_ZONE: "not a zone" });
 	assert.equal(malformed.status, 0, malformed.stderr);
 	const output = JSON.parse(malformed.stdout.trim());
 	assert.equal(output.fetchCalls, 0, "a malformed env zone never falls back to the config zone");
@@ -963,7 +1086,7 @@ test("BRIGHTDATA_SERP_ZONE takes precedence over brightdataSerpZone, valid or no
 	assert.match(output.error, /Bright Data SERP zone is invalid: BRIGHTDATA_SERP_ZONE must be a zone name/);
 	assert.doesNotMatch(output.error, /config_zone/);
 
-	const fromConfig = runChild(probeScript, { PI_CODING_AGENT_DIR: home });
+	const fromConfig = await runChild(probeScript, { PI_CODING_AGENT_DIR: home });
 	assert.equal(fromConfig.status, 0, fromConfig.stderr);
 	assert.deepEqual(JSON.parse(fromConfig.stdout.trim()), { sentZone: "config_zone", fetchCalls: 1, error: null });
 });
@@ -975,7 +1098,8 @@ test("BRIGHTDATA_SERP_ZONE takes precedence over brightdataSerpZone, valid or no
 // file was being read for.
 test("an unparseable config file throws without echoing its contents", async () => {
 	const home = await createRawHome(`{"k": bd-planted-token-1234}\n`);
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("", { status: 200 }); };
 		const { isBrightDataAvailable, searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
@@ -985,7 +1109,9 @@ test("an unparseable config file throws without echoing its contents", async () 
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ available, availabilityError, error, fetchCalls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1002,15 +1128,21 @@ test("an unparseable config file throws without echoing its contents", async () 
 	// Where V8 reports a position instead of quoting the source, the position is kept:
 	// it is the actionable half and it cannot carry file contents.
 	const positional = await createRawHome(`{"brightdataApiKey": "bd-test-key",}\n`);
-	const positionalChild = runChild(`
+	const positionalChild = await runChild(
+		`
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error }));
-	`, { PI_CODING_AGENT_DIR: positional });
+	`,
+		{ PI_CODING_AGENT_DIR: positional },
+	);
 	assert.equal(positionalChild.status, 0, positionalChild.stderr);
 	const positionalOutput = JSON.parse(positionalChild.stdout.trim());
-	assert.match(positionalOutput.error, /Failed to parse .*web-search\.json: not valid JSON, at position 35 \(line 1 column 36\)$/);
+	assert.match(
+		positionalOutput.error,
+		/Failed to parse .*web-search\.json: not valid JSON, at position 35 \(line 1 column 36\)$/,
+	);
 	assert.doesNotMatch(positionalOutput.error, /bd-test-key/);
 
 	// The other half of dropping the parser message: the file's contents can no longer
@@ -1018,12 +1150,15 @@ test("an unparseable config file throws without echoing its contents", async () 
 	// as a 5xx by providerErrorStatus and classified transient ahead of the config
 	// wording branch.
 	const forging = await createRawHome(`{"k": error 503}\n`);
-	const forgingChild = runChild(`
+	const forgingChild = await runChild(
+		`
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let error = null;
 		try { await searchWithBrightData("q"); } catch (err) { error = err.message; }
 		console.log(JSON.stringify({ error, statuses: error.match(/\\b(?:error|status|http)[\\s:=-]{1,4}\\d{3}\\b/gi) }));
-	`, { PI_CODING_AGENT_DIR: forging });
+	`,
+		{ PI_CODING_AGENT_DIR: forging },
+	);
 	assert.equal(forgingChild.status, 0, forgingChild.stderr);
 	const forgingOutput = JSON.parse(forgingChild.stdout.trim());
 	assert.match(forgingOutput.error, /Failed to parse .*web-search\.json: not valid JSON/);
@@ -1034,7 +1169,8 @@ test("an unparseable config file throws without echoing its contents", async () 
 // module claims to read is pinned: a string `error`, an object `error`, a string or
 // array `errors`, and both spellings of the code, as a string and as a number.
 test("Bright Data's 200 error envelope is reported whatever shape it arrives in", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const bodies = [
 			JSON.stringify({ error: { reason: "wrong zone type" }, error_code: 42 }),
 			JSON.stringify({ errors: "two things went wrong", code: 7 }),
@@ -1048,7 +1184,9 @@ test("Bright Data's 200 error envelope is reported whatever shape it arrives in"
 			try { await searchWithBrightData("q"); errors.push(null); } catch (err) { errors.push(err.message); }
 		}
 		console.log(JSON.stringify({ errors }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const errors = JSON.parse(child.stdout.trim()).errors;
@@ -1059,14 +1197,15 @@ test("Bright Data's 200 error envelope is reported whatever shape it arrives in"
 	assert.match(errors[1], /code 7/);
 	// The envelope has its own 200-character cap, applied on this path rather than by
 	// the message builder that wraps it.
-	assert.match(errors[2], new RegExp(`instead of a SERP: B{200}$`));
+	assert.match(errors[2], /instead of a SERP: B{200}$/);
 });
 
 // The query the engine receives, for the filter shapes the mapping test does not build:
 // a single include, an exclude on its own, an unusable filter value, and a recency value
 // outside the four Google windows.
 test("site: operators, filter normalization and an unknown recency window", async () => {
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const sent = [];
 		globalThis.fetch = async (_url, init) => {
 			sent.push(new URL(JSON.parse(init.body).url));
@@ -1079,7 +1218,9 @@ test("site: operators, filter normalization and an unknown recency window", asyn
 		await searchWithBrightData("q", { recencyFilter: "decade" });
 		await searchWithBrightData("q", { numResults: Number.NaN });
 		console.log(JSON.stringify(sent.map((url) => ({ q: url.searchParams.get("q"), tbs: url.searchParams.get("tbs"), num: url.searchParams.get("num") }))));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const sent = JSON.parse(child.stdout.trim());
@@ -1106,13 +1247,16 @@ test("organic entries missing fields are mapped, and unparseable links are dropp
 		{ link: "not-a-url", title: "Bad link" },
 		{ link: "https://b.example/2", title: "T2", description: "  s2   s2  " },
 	];
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({ organic: ${JSON.stringify(organic)} }), { status: 200 });
 		const { searchWithBrightData } = await import(${JSON.stringify(brightdataModuleUrl)});
 		const unfiltered = await searchWithBrightData("q");
 		const filtered = await searchWithBrightData("q", { domainFilter: ["b.example"] });
 		console.log(JSON.stringify({ unfiltered, filtered }));
-	`, { BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" });
+	`,
+		{ BRIGHTDATA_API_KEY: "bd-test-key", BRIGHTDATA_SERP_ZONE: "pi_serp" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1135,13 +1279,16 @@ test("organic entries missing fields are mapped, and unparseable links are dropp
 
 test("Bright Data is never selected by auto without explicit routing", async () => {
 	const home = await createHome({ brightdataApiKey: "bd-test-key", brightdataSerpZone: "pi_serp" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => { calls.push(String(url)); throw new Error("unexpected auto provider"); };
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		try { await search("auto", { provider: "auto" }); console.log(JSON.stringify({ ok: true, calls })); }
 		catch (err) { console.log(JSON.stringify({ ok: false, error: String(err), calls })); }
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1151,7 +1298,16 @@ test("Bright Data is never selected by auto without explicit routing", async () 
 	assert.doesNotMatch(output.error ?? "", /Bright Data/);
 });
 
-for (const [status, kind] of [[400, "invalid-request"], [401, "auth"], [403, "auth"], [402, "quota"], [429, "quota"], [500, "transient"], [503, "transient"], [504, "transient"]]) {
+for (const [status, kind] of [
+	[400, "invalid-request"],
+	[401, "auth"],
+	[403, "auth"],
+	[402, "quota"],
+	[429, "quota"],
+	[500, "transient"],
+	[503, "transient"],
+	[504, "transient"],
+]) {
 	test(`Bright Data HTTP ${status} is classified as ${kind}`, async () => {
 		const home = await createHome({
 			brightdataApiKey: "bd-test-key",
@@ -1161,7 +1317,8 @@ for (const [status, kind] of [[400, "invalid-request"], [401, "auth"], [403, "au
 				fallbackOn: [kind === "auth" || kind === "invalid-request" ? "quota" : kind],
 			},
 		});
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -1171,7 +1328,9 @@ for (const [status, kind] of [[400, "invalid-request"], [401, "auth"], [403, "au
 			const { search } = await import(${JSON.stringify(searchModuleUrl)});
 			try { const result = await search("classified", { provider: "auto" }); console.log(JSON.stringify({ ok: true, provider: result.provider, calls })); }
 			catch (err) { console.log(JSON.stringify({ ok: false, error: String(err), calls })); }
-		`, { PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" });
+		`,
+			{ PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "brave-key" },
+		);
 
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());

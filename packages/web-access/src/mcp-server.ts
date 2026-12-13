@@ -32,7 +32,8 @@ type ToolInputSchema = { type: "object"; [key: string]: unknown };
 const TOOL_RUNNERS: Record<string, ToolRunner> = {
 	web_search: (core, args, signal) => core.webSearch(args as WebSearchCallParams, signal),
 	fetch_content: (core, args, signal) => core.fetchContent(args as FetchContentCallParams, signal),
-	get_search_content: (core, args, signal) => core.getSearchContent(args as unknown as GetSearchContentCallParams, signal),
+	get_search_content: (core, args, signal) =>
+		core.getSearchContent(args as unknown as GetSearchContentCallParams, signal),
 	source_check: (core, args, signal) => core.sourceCheck(args as unknown as SourceCheckCallParams, signal),
 };
 
@@ -49,7 +50,9 @@ function toCallToolResult(result: WebToolResult): CallToolResult {
 /** Serves the tools named in enabledTools (default: all four MCP tools). */
 export function createMcpServer(core: WebToolCore, info: McpServerInfo, enabledTools?: readonly string[]): Server {
 	const server = new Server(info, { capabilities: { tools: {} } });
-	const tools = enabledTools ? MCP_TOOL_DEFINITIONS.filter((tool) => enabledTools.includes(tool.name)) : MCP_TOOL_DEFINITIONS;
+	const tools = enabledTools
+		? MCP_TOOL_DEFINITIONS.filter((tool) => enabledTools.includes(tool.name))
+		: MCP_TOOL_DEFINITIONS;
 
 	server.setRequestHandler(ListToolsRequestSchema, async () => ({
 		tools: tools.map((tool) => ({

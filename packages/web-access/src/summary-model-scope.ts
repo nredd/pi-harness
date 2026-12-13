@@ -25,14 +25,14 @@ export function findModelWithProviderRouting<T extends ModelLike>(
 	id: string,
 ): T | undefined {
 	const available = registry.getAvailable();
-	const direct = available.find(model => model.provider === provider && model.id === id);
+	const direct = available.find((model) => model.provider === provider && model.id === id);
 	if (direct) return direct;
 
 	const routedId = `${provider}/${id}`;
 	// If multiple routers expose the same model ID, Pi's available-model ordering
 	// determines which route is selected. An explicit provider/model selector can
 	// select a specific route when that distinction matters.
-	const routed = available.find(model => model.id === routedId);
+	const routed = available.find((model) => model.id === routedId);
 	return routed ?? registry.find(provider, id);
 }
 
@@ -41,7 +41,10 @@ export function findModelWithProviderRouting<T extends ModelLike>(
  * result as `ctx.scopedModels`; an empty scope means every available model is allowed.
  */
 export function isModelInScope(model: ModelLike, scopedModels: ReadonlyArray<{ model: ModelLike }>): boolean {
-	return scopedModels.length === 0 || scopedModels.some(scoped => scoped.model.provider === model.provider && scoped.model.id === model.id);
+	return (
+		scopedModels.length === 0 ||
+		scopedModels.some((scoped) => scoped.model.provider === model.provider && scoped.model.id === model.id)
+	);
 }
 
 export function splitThinkingSuffix(value: string): { value: string; thinkingLevel?: SummaryThinkingLevel } {

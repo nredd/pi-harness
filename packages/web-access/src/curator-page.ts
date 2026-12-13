@@ -9,11 +9,7 @@ function safeInlineJSON(data: unknown): string {
 		.replace(/\u2029/g, "\\u2029");
 }
 
-function buildProviderButtons(
-	available: ProviderAvailability,
-	selected: string,
-	hasInitialQueries: boolean,
-): string {
+function buildProviderButtons(available: ProviderAvailability, selected: string, hasInitialQueries: boolean): string {
 	const providers = [
 		{ value: "all", label: "All", available: available.all },
 		{ value: "openai", label: "OpenAI", available: available.openai },
@@ -58,7 +54,7 @@ function buildProviderButtons(
 	];
 
 	return providers
-		.filter(p => p.available)
+		.filter((p) => p.available)
 		.map((p) => {
 			const isDefault = p.value === selected;
 			const state = isDefault && hasInitialQueries ? "loading" : "idle";
@@ -80,7 +76,16 @@ export function generateCuratorPage(
 	defaultSummaryModel: string | null,
 ): string {
 	const providerButtonsHtml = buildProviderButtons(availableProviders, defaultProvider, queries.length > 0);
-	const inlineData = safeInlineJSON({ queries, sessionToken, timeout, defaultProvider, searchProvider, summaryModels, defaultSummaryModel, availableProviders });
+	const inlineData = safeInlineJSON({
+		queries,
+		sessionToken,
+		timeout,
+		defaultProvider,
+		searchProvider,
+		summaryModels,
+		defaultSummaryModel,
+		availableProviders,
+	});
 
 	return `<!DOCTYPE html>
 <html lang="en">
@@ -91,7 +96,7 @@ export function generateCuratorPage(
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif&family=Outfit:wght@400;500;600;700&display=swap" rel="stylesheet">
-<script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"><\/script>
+<script src="https://cdn.jsdelivr.net/npm/marked@15/marked.min.js"></script>
 <style>
 ${CSS}
 </style>
@@ -1586,12 +1591,12 @@ const SCRIPT = `(function() {
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
-      .replace(/\"/g, "&quot;");
+      .replace(/"/g, "&quot;");
   }
 
   function sanitizeHref(url) {
     var value = typeof url === "string" ? url.trim() : "";
-    return /^https?:\/\//i.test(value) ? value : "#";
+    return /^https?:///i.test(value) ? value : "#";
   }
 
   function sanitizeMarkdownHtml(html) {

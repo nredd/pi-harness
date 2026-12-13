@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, beforeEach, test } from "node:test";
+import { afterAll, beforeEach, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
@@ -16,14 +16,17 @@ const { default: initializeExtension } = await import("../src/index.ts");
 const { clearResults } = await import("../src/storage.ts");
 const tools = [];
 initializeExtension({
-	registerTool(tool) { tools.push(tool); },
+	registerTool(tool) {
+		tools.push(tool);
+	},
 	registerCommand() {},
 	registerShortcut() {},
+	// @ts-expect-error -- untyped upstream test double
 	on() {},
 	appendEntry() {},
 });
-const fetchTool = tools.find(tool => tool.name === "fetch_content");
-const getContentTool = tools.find(tool => tool.name === "get_search_content");
+const fetchTool = tools.find((tool) => tool.name === "fetch_content");
+const getContentTool = tools.find((tool) => tool.name === "get_search_content");
 assert.ok(fetchTool);
 assert.ok(getContentTool);
 
@@ -32,17 +35,17 @@ const badUrl = "https://93.184.216.34/blocked";
 
 beforeEach(() => {
 	clearResults();
-	globalThis.fetch = async input => {
+	globalThis.fetch = async (input) => {
 		const url = String(input instanceof Request ? input.url : input);
 		if (url === goodUrl || url === `${goodUrl}-also`) {
 			return new Response("Fetched page body.", { headers: { "content-type": "text/plain" } });
 		}
 		if (url === badUrl || url === `${badUrl}-also`) return new Response("Forbidden", { status: 403 });
-		throw new Error("Unexpected fetch: " + url);
+		throw new Error(`Unexpected fetch: ${url}`);
 	};
 });
 
-after(async () => {
+afterAll(async () => {
 	clearResults();
 	globalThis.fetch = originalFetch;
 	if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;

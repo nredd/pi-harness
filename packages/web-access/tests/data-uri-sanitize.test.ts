@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import { sanitizeInlineDataUris } from "../src/data-uri-sanitize.ts";
 
@@ -15,7 +15,7 @@ function markerCount(text) {
 function assertRequiredMarkerFields(markerText, ordinal, sourcePath) {
 	assert.match(markerText, new RegExp(`ordinal=${ordinal}(?:;|\\])`));
 	assert.ok(markerText.includes(`source=${sourcePath};`));
-	assert.match(markerText, /mime=[a-z0-9!#$&^_.+\/-]+;/);
+	assert.match(markerText, /mime=[a-z0-9!#$&^_.+/-]+;/);
 	assert.match(markerText, /encoding=(?:base64|percent-encoded);/);
 	assert.match(markerText, /encodedBytes=\d+;/);
 	assert.match(markerText, /decodedBytes=(?:\d+|unknown)(?:;|\])/);
@@ -26,8 +26,10 @@ function assertRequiredMarkerFields(markerText, ordinal, sourcePath) {
 
 test("original 21-image failure shape collapses to bounded markers", { timeout: 20_000 }, () => {
 	const encoded = Buffer.alloc(240 * 1024, 0xa5).toString("base64");
-	const content = Array.from({ length: 21 }, (_, index) =>
-		`Prose ${index} before ![OSF screenshot ${index}](data:image/png;base64,${encoded}) prose ${index} after.`,
+	const content = Array.from(
+		{ length: 21 },
+		(_, index) =>
+			`Prose ${index} before ![OSF screenshot ${index}](data:image/png;base64,${encoded}) prose ${index} after.`,
 	).join("\n\n");
 	assert.ok(Buffer.byteLength(content, "utf8") > 4 * 1024 * 1024);
 
@@ -60,20 +62,21 @@ test("many individually small images have no per-payload exemption", { timeout: 
 });
 
 test("readable prose and Markdown alt text remain unchanged around replacements", () => {
-	const input = "Before ![architecture diagram](data:image/png;base64,SGk=) between <img src=\"data:text/plain,hello%20world\" alt=\"inline\"> after.";
+	const input =
+		'Before ![architecture diagram](data:image/png;base64,SGk=) between <img src="data:text/plain,hello%20world" alt="inline"> after.';
 	const { text, omissions } = sanitizeInlineDataUris(input, "urls[0].content");
 	assert.equal(omissions.length, 2);
 	assert.ok(text.startsWith("Before ![architecture diagram]("));
-	assert.ok(text.includes(") between <img src=\""));
-	assert.ok(text.endsWith("\" alt=\"inline\"> after."));
+	assert.ok(text.includes(') between <img src="'));
+	assert.ok(text.endsWith('" alt="inline"> after.'));
 	assert.ok(text.includes("architecture diagram"));
-	assert.ok(text.includes("alt=\"inline\""));
+	assert.ok(text.includes('alt="inline"'));
 	assert.equal(markerCount(text), 2);
 	assert.doesNotMatch(text, /data:/i);
 });
 
 test("small legitimate SVG is explicitly omitted with decoded digest metadata", () => {
-	const decoded = "<svg xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M0 0\"/></svg>";
+	const decoded = '<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0"/></svg>';
 	const payload = encodeURIComponent(decoded);
 	const { text, omissions } = sanitizeInlineDataUris(
 		`Diagram: ![tiny vector](data:image/svg+xml;charset=utf-8,${payload}) done`,
@@ -100,7 +103,7 @@ test("data URI variants are handled without payload-bearing errors", () => {
 		missingMime: "data:;base64,SGk=",
 		parameters: "data:text/plain;charset=utf-8,hello%2Cworld",
 		quoted: "<img src='data:image/gif;base64,R0lGODlhAQABAIAAAAUEBA=='>",
-		quotedApostrophe: "<img src=\"data:text/plain,it's\">",
+		quotedApostrophe: '<img src="data:text/plain,it\'s">',
 		markdown: "![alt](data:application/octet-stream;base64,AAEC)",
 		invalidBase64: "data:image/png;base64,***not-base64***",
 		mixedCase: "DATA:IMAGE/PNG;BASE64,UE5H",
@@ -165,15 +168,12 @@ test("malformed enclosed data URIs are wholly removed without payload suffix lea
 		if (fixture.encodedBytes !== undefined) assert.equal(result.omissions[0].encodedBytes, fixture.encodedBytes);
 		if (fixture.decodedBytes !== undefined) assert.equal(result.omissions[0].decodedBytes, fixture.decodedBytes);
 	}
-	assert.equal(
-		sanitizeInlineDataUris("ordinary data: value", "urls[0].content").text,
-		"ordinary data: value",
-	);
+	assert.equal(sanitizeInlineDataUris("ordinary data: value", "urls[0].content").text, "ordinary data: value");
 });
 
 test("valid RFC MIME token characters are normalized without truncating the URI", () => {
 	for (const mimeType of ["application/x.foo~bar", "application/x.foo*bar", "application/x.foo'bar"]) {
-		const result = sanitizeInlineDataUris(`<img src=\"data:${mimeType},ok\">`, "urls[0].content");
+		const result = sanitizeInlineDataUris(`<img src="data:${mimeType},ok">`, "urls[0].content");
 		assert.equal(result.omissions.length, 1);
 		assert.equal(result.omissions[0].mimeType, mimeType);
 		assert.equal(result.omissions[0].decodedBytes, 2);

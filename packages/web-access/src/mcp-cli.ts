@@ -3,7 +3,7 @@
 // JSON-RPC, so every diagnostic goes to stderr.
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import pkg from "./package.json" with { type: "json" };
+import pkg from "../package.json" with { type: "json" };
 import { createMcpServer } from "./mcp-server.ts";
 import { createStandaloneWebToolCore } from "./web-tool-core.ts";
 

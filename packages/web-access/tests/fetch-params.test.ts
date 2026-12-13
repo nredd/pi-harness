@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import { normalizeFetchContentParams } from "../src/fetch-params.ts";
 
@@ -64,15 +64,18 @@ test("fetch_content params ignore bridge-filled default frames for ordinary page
 });
 
 test("fetch_content params preserve explicit video frame options", () => {
-	assert.equal(normalizeFetchContentParams({ url: "https://youtu.be/demo", frames: 1, timestamp: "1:23" }).options.frames, 1);
+	assert.equal(
+		normalizeFetchContentParams({ url: "https://youtu.be/demo", frames: 1, timestamp: "1:23" }).options.frames,
+		1,
+	);
 	assert.equal(normalizeFetchContentParams({ url: "https://youtu.be/demo", frames: 2 }).options.frames, 2);
 });
 
 test("fetch_content params validate fetch and answer modes", () => {
-	assert.deepEqual(
-		normalizeFetchContentParams({ mode: "answer", answerModel: " test/page-model " }).options,
-		{ mode: "answer", answerModel: "test/page-model" },
-	);
+	assert.deepEqual(normalizeFetchContentParams({ mode: "answer", answerModel: " test/page-model " }).options, {
+		mode: "answer",
+		answerModel: "test/page-model",
+	});
 	assert.throws(() => normalizeFetchContentParams({ mode: "invalid" }), /mode must be/);
 });
 
@@ -80,10 +83,13 @@ test("fetch_content params accept only the same-origin redirect policy", () => {
 	assert.equal(normalizeFetchContentParams({ redirects: "same-origin" }).options.redirects, "same-origin");
 	assert.equal("redirects" in normalizeFetchContentParams({ url: "https://example.com" }).options, false);
 	for (const redirects of ["follow", "", null, false, true]) {
-		assert.throws(() => normalizeFetchContentParams({ redirects }), /redirects must be "same-origin"/, JSON.stringify(redirects));
+		assert.throws(
+			() => normalizeFetchContentParams({ redirects }),
+			/redirects must be "same-origin"/,
+			JSON.stringify(redirects),
+		);
 	}
 });
-
 
 test("fetch_content params validate auth profile input", () => {
 	assert.equal(normalizeFetchContentParams({ auth: true }).options.auth, true);

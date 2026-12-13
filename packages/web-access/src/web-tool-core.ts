@@ -8,30 +8,37 @@ import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { KeyId } from "@earendil-works/pi-tui";
 import pLimit from "p-limit";
+import { type AuthFetchProfile, resolveAuthFetchProfile } from "./auth-fetch.ts";
+import { type FindMode, findContent } from "./content-find.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
-import { normalizeFetchContentParams, type FetchContentParams } from "./fetch-params.ts";
-import { resolveAuthFetchProfile, type AuthFetchProfile } from "./auth-fetch.ts";
-import { findContent, type FindMode } from "./content-find.ts";
+import { type FetchContentParams, normalizeFetchContentParams } from "./fetch-params.ts";
 import {
 	assertSearchProviderSelectionAllowed,
 	normalizeSearchProviderSelection,
-	search,
 	type SearchProvider,
 	type SearchProviderSelection,
+	search,
 } from "./gemini-search.ts";
 import { isOpenAISearchAvailable } from "./openai-search.ts";
 import type { SearchResult } from "./perplexity.ts";
-import { getWebSearchConfigPath, runWithProxy } from "./utils.ts";
-import { deleteResult, generateId, getResult, storeResult, type QueryResultData, type StoredSearchData } from "./storage.ts";
 import {
 	buildResearchArtifact,
 	getResearchArtifact,
-	storeResearchArtifact,
-	withClaimAssessment,
 	type RecencyFilter,
 	type ResearchArtifact,
+	storeResearchArtifact,
+	withClaimAssessment,
 } from "./source-check.ts";
+import {
+	deleteResult,
+	generateId,
+	getResult,
+	type QueryResultData,
+	type StoredSearchData,
+	storeResult,
+} from "./storage.ts";
 import type { SummaryMeta } from "./summary-review.ts";
+import { getWebSearchConfigPath, runWithProxy } from "./utils.ts";
 import type {
 	FetchContentCallParams,
 	FetchContentStructuredContent,
@@ -141,13 +148,19 @@ export const DEFAULT_TOOL_NAMES: ToolNames = {
 };
 const SEARCH_QUERY_CONCURRENCY = 3;
 const FETCH_MODES = ["readable", "raw", "answer"] as const;
-export type FetchMode = typeof FETCH_MODES[number];
+export type FetchMode = (typeof FETCH_MODES)[number];
 export type FetchModeConfig = { defaultMode: FetchMode; allowedModes: FetchMode[] };
 
 export function resolveFetchModeConfig(config: WebSearchConfig): FetchModeConfig {
 	const configuredModes = config.fetch?.allowedModes ?? FETCH_MODES;
-	if (!Array.isArray(configuredModes) || configuredModes.length === 0 || configuredModes.some(mode => !FETCH_MODES.includes(mode as FetchMode))) {
-		throw new Error(`fetch.allowedModes in ${WEB_SEARCH_CONFIG_PATH} must be a non-empty array containing only "readable", "raw", or "answer"`);
+	if (
+		!Array.isArray(configuredModes) ||
+		configuredModes.length === 0 ||
+		configuredModes.some((mode) => !FETCH_MODES.includes(mode as FetchMode))
+	) {
+		throw new Error(
+			`fetch.allowedModes in ${WEB_SEARCH_CONFIG_PATH} must be a non-empty array containing only "readable", "raw", or "answer"`,
+		);
 	}
 	const allowedModes = configuredModes as FetchMode[];
 	const duplicateMode = allowedModes.find((mode, index) => allowedModes.indexOf(mode) !== index);
@@ -162,7 +175,10 @@ export function resolveFetchModeConfig(config: WebSearchConfig): FetchModeConfig
 }
 
 // Limit each batch independently so separate Pi tool calls can still run in parallel.
-export function runSearchQueries<T>(queries: string[], run: (query: string, index: number) => Promise<T>): Promise<T[]> {
+export function runSearchQueries<T>(
+	queries: string[],
+	run: (query: string, index: number) => Promise<T>,
+): Promise<T[]> {
 	const limit = pLimit(SEARCH_QUERY_CONCURRENCY);
 	return Promise.all(queries.map((query, index) => limit(() => run(query, index))));
 }
@@ -170,7 +186,7 @@ export function runSearchQueries<T>(queries: string[], run: (query: string, inde
 export function isToolEnabled(config: WebSearchConfig, key: keyof ToolNames): boolean {
 	const override = config.tools?.[key]?.enabled;
 	if (typeof override === "boolean") return override;
-	return key !== "webSearch" && key !== "sourceCheck" || config.webSearch?.enabled !== false;
+	return (key !== "webSearch" && key !== "sourceCheck") || config.webSearch?.enabled !== false;
 }
 
 function joinToolNames(names: string[]): string {
@@ -192,7 +208,8 @@ export function resolveRequestedProvider(requested: unknown): SearchProviderSele
 		return normalizedRequested;
 	}
 	const config = loadConfig();
-	const provider = normalizeProviderInput(config.searchProvider ?? config.provider, `provider in ${WEB_SEARCH_CONFIG_PATH}`) ?? "auto";
+	const provider =
+		normalizeProviderInput(config.searchProvider ?? config.provider, `provider in ${WEB_SEARCH_CONFIG_PATH}`) ?? "auto";
 	assertSearchProviderSelectionAllowed(provider, `configured provider in ${WEB_SEARCH_CONFIG_PATH}`);
 	return provider;
 }
@@ -203,9 +220,7 @@ export function toCuratorProvider(provider: SearchProviderSelection): SearchProv
 }
 
 export function normalizeRecencyFilter(value: unknown): RecencyFilter | undefined {
-	return value === "day" || value === "week" || value === "month" || value === "year"
-		? value
-		: undefined;
+	return value === "day" || value === "week" || value === "month" || value === "year" ? value : undefined;
 }
 
 export function normalizeQueryList(queryList: unknown[]): string[] {
@@ -234,9 +249,7 @@ export function expandQueryString(query: unknown): string[] {
 			// arrays are kept as the literal query so we never silently drop
 			// members or collapse them into an empty search.
 			if (Array.isArray(parsed) && parsed.every((entry): entry is string => typeof entry === "string")) {
-				return parsed
-					.map((entry) => entry.trim())
-					.filter((entry) => entry.length > 0);
+				return parsed.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
 			}
 		} catch {
 			// Not JSON — treat as a literal query string.
@@ -266,10 +279,10 @@ export async function fetchUncoveredContent(
 	for (const content of provided ?? []) {
 		if (!providedByUrl.has(content.url)) providedByUrl.set(content.url, content);
 	}
-	const missing = urls.filter(url => !providedByUrl.has(url));
+	const missing = urls.filter((url) => !providedByUrl.has(url));
 	const fetched = missing.length > 0 ? await fetchPages(missing) : [];
 	let next = 0;
-	return urls.map(url => providedByUrl.get(url) ?? fetched[next++]);
+	return urls.map((url) => providedByUrl.get(url) ?? fetched[next++]);
 }
 
 export function withRegisteredFetchOptions(
@@ -294,7 +307,12 @@ const MAX_INLINE_CONTENT_CHARS = 200_000;
 
 export function getMaxInlineContentChars(config = loadConfig()): number {
 	const value = config.maxInlineContentChars;
-	if (typeof value !== "number" || !Number.isFinite(value) || !Number.isInteger(value) || value < MIN_INLINE_CONTENT_CHARS) {
+	if (
+		typeof value !== "number" ||
+		!Number.isFinite(value) ||
+		!Number.isInteger(value) ||
+		value < MIN_INLINE_CONTENT_CHARS
+	) {
 		return DEFAULT_MAX_INLINE_CONTENT_CHARS;
 	}
 	return Math.min(value, MAX_INLINE_CONTENT_CHARS);
@@ -304,12 +322,20 @@ export function stripThumbnails(results: ExtractedContent[]): ExtractedContent[]
 	return results.map(({ thumbnail, frames, ...rest }) => rest);
 }
 
-function searchStructuredContent(responseId: string, fetchId: string | null, results: QueryResultData[]): WebSearchStructuredContent {
+function searchStructuredContent(
+	responseId: string,
+	fetchId: string | null,
+	results: QueryResultData[],
+): WebSearchStructuredContent {
 	return {
 		responseId,
 		fetchId,
 		queries: results.map(({ query, answer, error, provider, providers, results }) => ({
-			query, answer, error, provider, providers,
+			query,
+			answer,
+			error,
+			provider,
+			providers,
 			results: results.map(({ title, url, snippet }) => ({ title, url, snippet })),
 		})),
 	};
@@ -319,11 +345,22 @@ function searchStructuredContent(responseId: string, fetchId: string | null, res
 function fetchStructuredContent(responseId: string | null, results: ExtractedContent[]): FetchContentStructuredContent {
 	return {
 		responseId,
-		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({ url, title, content, error, mimeType, status, duration })),
+		urls: results.map(({ url, title, content, error, mimeType, status, duration }) => ({
+			url,
+			title,
+			content,
+			error,
+			mimeType,
+			status,
+			duration,
+		})),
 	};
 }
 
-function initialContentSlice(content: string, maxChars: number): {
+function initialContentSlice(
+	content: string,
+	maxChars: number,
+): {
 	text: string;
 	endOffset: number;
 	totalBytes: number;
@@ -348,7 +385,7 @@ function initialContentSlice(content: string, maxChars: number): {
 }
 
 function normalizeFindQueries(value: string | string[]): string[] {
-	const queries = (Array.isArray(value) ? value : [value]).map(query => query.trim()).filter(Boolean);
+	const queries = (Array.isArray(value) ? value : [value]).map((query) => query.trim()).filter(Boolean);
 	if (queries.length === 0) throw new Error("findText must contain at least one non-empty string");
 	return queries;
 }
@@ -397,25 +434,34 @@ function formatSearchSummary(results: SearchResult[], answer: string): string {
 	return output;
 }
 
-function formatSourceCheckResult(artifact: ResearchArtifact, getSearchContentTool: string | null = DEFAULT_TOOL_NAMES.getSearchContent): string {
+function formatSourceCheckResult(
+	artifact: ResearchArtifact,
+	getSearchContentTool: string | null = DEFAULT_TOOL_NAMES.getSearchContent,
+): string {
 	const assessment = artifact.claims?.[0];
 	const lines = [`# Source check: ${artifact.query}`, ""];
 	if (assessment) {
 		lines.push(`**Status:** ${assessment.status} (confidence ${assessment.confidence.toFixed(2)})`);
 		lines.push(`**Rationale:** ${assessment.rationale}`);
-		if (assessment.supporting_passages.length > 0) lines.push(`**Supporting passages:** ${assessment.supporting_passages.join(", ")}`);
-		if (assessment.contradicting_passages.length > 0) lines.push(`**Contradicting passages:** ${assessment.contradicting_passages.join(", ")}`);
+		if (assessment.supporting_passages.length > 0)
+			lines.push(`**Supporting passages:** ${assessment.supporting_passages.join(", ")}`);
+		if (assessment.contradicting_passages.length > 0)
+			lines.push(`**Contradicting passages:** ${assessment.contradicting_passages.join(", ")}`);
 		lines.push("");
 	}
 	if (artifact.sources.length > 0) {
 		lines.push("## Sources");
-		for (const source of artifact.sources) lines.push(`${source.rank}. [${source.quality}] ${source.title}\n   ${source.url}`);
+		for (const source of artifact.sources)
+			lines.push(`${source.rank}. [${source.quality}] ${source.title}\n   ${source.url}`);
 		lines.push("");
 	}
-	if (artifact.errors?.length) lines.push(`Search errors: ${artifact.errors.map((entry) => `${entry.query}: ${entry.error}`).join("; ")}`);
-	lines.push(getSearchContentTool
-		? `Artifact responseId: ${artifact.id} (retrievable via ${getSearchContentTool}).`
-		: `Artifact responseId: ${artifact.id}. Content retrieval is not registered.`);
+	if (artifact.errors?.length)
+		lines.push(`Search errors: ${artifact.errors.map((entry) => `${entry.query}: ${entry.error}`).join("; ")}`);
+	lines.push(
+		getSearchContentTool
+			? `Artifact responseId: ${artifact.id} (retrievable via ${getSearchContentTool}).`
+			: `Artifact responseId: ${artifact.id}. Content retrieval is not registered.`,
+	);
 	return lines.join("\n");
 }
 
@@ -438,8 +484,8 @@ function formatQueryHeader(query: string, provider: string | undefined, duplicat
 
 function hasFullInlineCoverage(urls: string[], inlineContent: ExtractedContent[] | undefined): boolean {
 	if (!inlineContent || inlineContent.length === 0) return false;
-	const coveredUrls = new Set(inlineContent.map(c => c.url));
-	return urls.every(url => coveredUrls.has(url));
+	const coveredUrls = new Set(inlineContent.map((c) => c.url));
+	return urls.every((url) => coveredUrls.has(url));
 }
 
 function formatFullResults(queryData: QueryResultData): string {
@@ -463,7 +509,13 @@ function boundSearchPresentation(
 ): { text: string; truncated: boolean; originalChars: number; returnedChars: number; omittedChars: number } {
 	const fullText = `${text}${guidance}`;
 	if (fullText.length <= maxChars) {
-		return { text: fullText, truncated: false, originalChars: text.length, returnedChars: text.length, omittedChars: 0 };
+		return {
+			text: fullText,
+			truncated: false,
+			originalChars: text.length,
+			returnedChars: text.length,
+			omittedChars: 0,
+		};
 	}
 	const marker = `\n\n---\n[Output truncated.]${truncationGuidance}`;
 	// Reserve marker space so the complete model-visible response never exceeds the configured ceiling.
@@ -523,12 +575,19 @@ export interface WebToolCoreHost {
 	 * their responseId. When omitted, web_search awaits the same fetch before returning. */
 	startBackgroundFetch?(urls: string[], proxy?: string, provided?: ExtractedContent[]): string | null;
 	/** Answers fetch_content mode "answer"; requires the host's model access. */
-	answerFromPage?(request: PageAnswerRequest, extensionContext: ExtensionContext | undefined, signal?: AbortSignal): Promise<{ text: string }>;
+	answerFromPage?(
+		request: PageAnswerRequest,
+		extensionContext: ExtensionContext | undefined,
+		signal?: AbortSignal,
+	): Promise<{ text: string }>;
 	/** Extraction options every fetch in this host adds (for example direct-image policy). */
 	extractOptions?: Pick<ExtractOptions, "rejectDirectImages">;
 }
 
-export type WebToolUpdate = (update: { content: Array<{ type: "text"; text: string }>; details: Record<string, unknown> }) => void;
+export type WebToolUpdate = (update: {
+	content: Array<{ type: "text"; text: string }>;
+	details: Record<string, unknown>;
+}) => void;
 
 /** Per-call inputs only Pi has: its live ExtensionContext and partial-result callback. */
 export interface WebToolCallOptions {
@@ -538,13 +597,18 @@ export interface WebToolCallOptions {
 
 export interface WebSearchCallOptions extends WebToolCallOptions {
 	/** Generates an auto-summary after searches complete; returning a tool result ends the call. */
-	summarize?(results: QueryResultData[]): Promise<WebToolResult | { approvedSummary: string; summaryMeta: SummaryMeta }>;
+	summarize?(
+		results: QueryResultData[],
+	): Promise<WebToolResult | { approvedSummary: string; summaryMeta: SummaryMeta }>;
 	/** Wait for includeContent pages and store them with the result instead of fetching in the background. */
 	awaitContent?: boolean;
 }
 
 // Pi's TypeBox schemas type enums as plain strings; the core normalizes them.
-export type WebSearchParams = Omit<WebSearchCallParams, "recencyFilter"> & { recencyFilter?: string; workflow?: string };
+export type WebSearchParams = Omit<WebSearchCallParams, "recencyFilter"> & {
+	recencyFilter?: string;
+	workflow?: string;
+};
 export type FetchContentToolParams = FetchContentCallParams & FetchContentParams;
 export type SourceCheckParams = Omit<SourceCheckCallParams, "recencyFilter"> & { recencyFilter?: string };
 
@@ -586,7 +650,13 @@ function pageEnd(content: string, offset: number, end: number): number {
 
 /** Slices content from offset and appends the next-slice instructions, shrinking
  * the slice so the whole page, instructions included, stays within maxChars. */
-function sliceWithContinuation(content: string, offset: number, limit: number, maxChars: number, continuationAt: (endOffset: number) => string): { endOffset: number; text: string } {
+function sliceWithContinuation(
+	content: string,
+	offset: number,
+	limit: number,
+	maxChars: number,
+	continuationAt: (endOffset: number) => string,
+): { endOffset: number; text: string } {
 	let endOffset = pageEnd(content, offset, offset + Math.min(limit, content.length - offset));
 	let continuation = "";
 	while (endOffset < content.length) {
@@ -620,7 +690,10 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 	function storeAndPublishSearch(results: QueryResultData[]): string {
 		const id = generateId();
 		const data: StoredSearchData = {
-			id, type: "search", timestamp: Date.now(), queries: results,
+			id,
+			type: "search",
+			timestamp: Date.now(),
+			queries: results,
 		};
 		storeResult(id, data);
 		host.publishResult?.(data);
@@ -628,7 +701,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 	}
 
 	function buildSearchReturn(opts: SearchReturnOptions): WebToolResult {
-		const sc = opts.results.filter(r => !r.error).length;
+		const sc = opts.results.filter((r) => !r.error).length;
 		const tr = opts.results.reduce((sum, r) => sum + r.results.length, 0);
 
 		const hasApprovedSummary = typeof opts.approvedSummary === "string" && opts.approvedSummary.trim().length > 0;
@@ -638,24 +711,24 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			output = opts.approvedSummary!.trim();
 		} else {
 			if (opts.curated) {
-				output += "[These results were manually curated by the user in the browser. Use them as-is — do not re-search or discard.]\n\n";
+				output +=
+					"[These results were manually curated by the user in the browser. Use them as-is — do not re-search or discard.]\n\n";
 			}
-			const providerNames = opts.results.map(result => {
+			const providerNames = opts.results.map((result) => {
 				const providers = result.providers ?? (result.provider ? [result.provider] : []);
 				return providers.join(", ") || "unknown";
 			});
-			output += opts.results.length === 1
-				? `**Provider:** ${providerNames[0]}\n\n`
-				: `**Providers used:** ${providerNames.map((name, index) => `Query ${index + 1}: ${name}`).join("; ")}\n\n`;
+			output +=
+				opts.results.length === 1
+					? `**Provider:** ${providerNames[0]}\n\n`
+					: `**Providers used:** ${providerNames.map((name, index) => `Query ${index + 1}: ${name}`).join("; ")}\n\n`;
 			const duplicateQueries = opts.curated ? duplicateQuerySet(opts.results) : new Set<string>();
 			for (const { query, answer, results, error, provider } of opts.results) {
 				if (opts.queryList.length > 1) {
-					output += opts.curated
-						? formatQueryHeader(query, provider, duplicateQueries)
-						: `## Query: "${query}"\n\n`;
+					output += opts.curated ? formatQueryHeader(query, provider, duplicateQueries) : `## Query: "${query}"\n\n`;
 				}
 				if (error) output += `Error: ${error}\n\n`;
-				else output += formatSearchSummary(results, answer) + "\n\n";
+				else output += `${formatSearchSummary(results, answer)}\n\n`;
 			}
 		}
 
@@ -683,7 +756,9 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				value += `\n---\nFull content for ${opts.inlineContent.length} sources is ready as responseId "${fetchId}". `;
 				value += getSearchContentEnabled
 					? `Use ${toolNames.getSearchContent}({ responseId: "${fetchId}", urlIndex: 0, offset: 0, limit: ${maxInlineContentChars} }) to retrieve the first bounded page.`
-					: forTruncation ? `Enable ${toolNames.getSearchContent} to retrieve the full stored content.` : "";
+					: forTruncation
+						? `Enable ${toolNames.getSearchContent} to retrieve the full stored content.`
+						: "";
 			} else if (isBackgroundFetch && fetchId) {
 				value += `\n---\nContent fetching in background as responseId "${fetchId}". Will notify when ready.`;
 			}
@@ -696,8 +771,19 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			return value;
 		};
 		const presentation = hasApprovedSummary
-			? { text: unboundedPresentation, truncated: false, originalChars: unboundedPresentation.length, returnedChars: unboundedPresentation.length, omittedChars: 0 }
-			: boundSearchPresentation(unboundedPresentation, buildGuidance(false), buildGuidance(true), maxInlineContentChars);
+			? {
+					text: unboundedPresentation,
+					truncated: false,
+					originalChars: unboundedPresentation.length,
+					returnedChars: unboundedPresentation.length,
+					omittedChars: 0,
+				}
+			: boundSearchPresentation(
+					unboundedPresentation,
+					buildGuidance(false),
+					buildGuidance(true),
+					maxInlineContentChars,
+				);
 
 		const summaryGuidance = hasApprovedSummary ? buildGuidance(false) : "";
 		return {
@@ -715,7 +801,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				fetchId,
 				fetchUrls: isBackgroundFetch ? opts.urls : undefined,
 				searchId,
-				queryProviders: opts.results.map(result => ({
+				queryProviders: opts.results.map((result) => ({
 					query: result.query,
 					providers: result.providers ?? (result.provider ? [result.provider] : []),
 				})),
@@ -723,42 +809,50 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				originalChars: presentation.originalChars,
 				returnedChars: presentation.returnedChars,
 				omittedChars: presentation.omittedChars,
-				...(opts.curated ? {
-					curated: true,
-					curatedFrom: opts.curatedFrom,
-					curatedQueries: opts.results.map(r => ({
-						query: r.query,
-						provider: r.provider || null,
-						answer: r.answer || null,
-						sources: r.results.map(s => ({ title: s.title, url: s.url })),
-						error: r.error,
-					})),
-				} : {}),
-				...((opts.workflow && hasApprovedSummary)
+				...(opts.curated
 					? {
-						summary: {
-							text: opts.approvedSummary!.trim(),
-							workflow: opts.workflow,
-							model: opts.summaryMeta?.model ?? null,
-							durationMs: opts.summaryMeta?.durationMs ?? 0,
-							tokenEstimate: opts.summaryMeta?.tokenEstimate ?? 0,
-							fallbackUsed: opts.summaryMeta?.fallbackUsed === true,
-							fallbackReason: opts.summaryMeta?.fallbackReason,
-							phase: opts.summaryMeta?.phase,
-							edited: opts.summaryMeta?.edited === true,
-						},
-					}
+							curated: true,
+							curatedFrom: opts.curatedFrom,
+							curatedQueries: opts.results.map((r) => ({
+								query: r.query,
+								provider: r.provider || null,
+								answer: r.answer || null,
+								sources: r.results.map((s) => ({ title: s.title, url: s.url })),
+								error: r.error,
+							})),
+						}
+					: {}),
+				...(opts.workflow && hasApprovedSummary
+					? {
+							summary: {
+								text: opts.approvedSummary!.trim(),
+								workflow: opts.workflow,
+								model: opts.summaryMeta?.model ?? null,
+								durationMs: opts.summaryMeta?.durationMs ?? 0,
+								tokenEstimate: opts.summaryMeta?.tokenEstimate ?? 0,
+								fallbackUsed: opts.summaryMeta?.fallbackUsed === true,
+								fallbackReason: opts.summaryMeta?.fallbackReason,
+								phase: opts.summaryMeta?.phase,
+								edited: opts.summaryMeta?.edited === true,
+							},
+						}
 					: {}),
 			},
 		};
 	}
 
-	async function webSearch(params: WebSearchParams, signal?: AbortSignal, call: WebSearchCallOptions = {}): Promise<WebToolResult> {
+	async function webSearch(
+		params: WebSearchParams,
+		signal?: AbortSignal,
+		call: WebSearchCallOptions = {},
+	): Promise<WebToolResult> {
 		const { extensionContext: ctx, onUpdate } = call;
 		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
 			const rawQueryList: unknown[] = Array.isArray(params.queries)
 				? params.queries
-				: (params.query !== undefined ? expandQueryString(params.query) : []);
+				: params.query !== undefined
+					? expandQueryString(params.query)
+					: [];
 			const queryList = normalizeQueryList(rawQueryList);
 			const recencyFilter = normalizeRecencyFilter(params.recencyFilter);
 
@@ -778,7 +872,9 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const queryResponses = await runSearchQueries(queryList, async (query) => {
 				signal?.throwIfAborted();
 				onUpdate?.({
-					content: [{ type: "text", text: `Searching "${query}" (${completedSearches}/${queryList.length} complete)...` }],
+					content: [
+						{ type: "text", text: `Searching "${query}" (${completedSearches}/${queryList.length} complete)...` },
+					],
 					details: { phase: "search", progress: completedSearches / queryList.length, currentQuery: query },
 				});
 
@@ -795,14 +891,23 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						extensionContext: ctx,
 					});
 
-					const providers = providerResponses?.map(response => response.provider) ?? [provider];
-					return { result: { query, answer, results, error: null, provider, providers } satisfies QueryResultData, inlineContent };
+					const providers = providerResponses?.map((response) => response.provider) ?? [provider];
+					return {
+						result: { query, answer, results, error: null, provider, providers } satisfies QueryResultData,
+						inlineContent,
+					};
 				} catch (err) {
 					if (signal?.aborted || isAbortError(err)) throw err;
 					const message = err instanceof Error ? err.message : String(err);
 					const requestedProvider = toCuratorProvider(resolvedProvider);
 					return {
-						result: { query, answer: "", results: [], error: message, provider: requestedProvider } satisfies QueryResultData,
+						result: {
+							query,
+							answer: "",
+							results: [],
+							error: message,
+							provider: requestedProvider,
+						} satisfies QueryResultData,
 						inlineContent: undefined,
 					};
 				} finally {
@@ -815,7 +920,7 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 					}
 				}
 			});
-			const searchResults = queryResponses.map(response => response.result);
+			const searchResults = queryResponses.map((response) => response.result);
 			for (const response of queryResponses) {
 				for (const result of response.result.results) {
 					if (!allUrls.includes(result.url)) allUrls.push(result.url);
@@ -833,10 +938,17 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			}
 
 			let inlineContent = allInlineContent.length > 0 ? allInlineContent : undefined;
-			if (params.includeContent && (call.awaitContent || !host.startBackgroundFetch) && allUrls.length > 0 && !hasFullInlineCoverage(allUrls, inlineContent)) {
+			if (
+				params.includeContent &&
+				(call.awaitContent || !host.startBackgroundFetch) &&
+				allUrls.length > 0 &&
+				!hasFullInlineCoverage(allUrls, inlineContent)
+			) {
 				// Hosts without background notifications, and calls that ask to, wait for the same page fetch instead.
 				const proxy = typeof params.proxy === "string" ? params.proxy : undefined;
-				const fetched = await fetchUncoveredContent(allUrls, inlineContent, urls => fetchAllContent(urls, signal, fetchOptions(undefined, proxy)));
+				const fetched = await fetchUncoveredContent(allUrls, inlineContent, (urls) =>
+					fetchAllContent(urls, signal, fetchOptions(undefined, proxy)),
+				);
 				signal?.throwIfAborted();
 				inlineContent = stripThumbnails(fetched);
 			}
@@ -855,21 +967,32 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		});
 	}
 
-	async function sourceCheck(params: SourceCheckParams, signal?: AbortSignal, call: WebToolCallOptions = {}): Promise<WebToolResult> {
+	async function sourceCheck(
+		params: SourceCheckParams,
+		signal?: AbortSignal,
+		call: WebToolCallOptions = {},
+	): Promise<WebToolResult> {
 		const ctx = call.extensionContext;
 		return runWithProxy(typeof params.proxy === "string" ? params.proxy : undefined, async () => {
 			const claim = typeof params.claim === "string" ? params.claim.trim() : "";
 			if (!claim) {
-				return { content: [{ type: "text", text: "Error: 'claim' is required." }], details: { error: "Missing claim" } };
+				return {
+					content: [{ type: "text", text: "Error: 'claim' is required." }],
+					details: { error: "Missing claim" },
+				};
 			}
 
 			const requestedQueries = Array.isArray(params.queries)
-				? params.queries.filter((query): query is string => typeof query === "string").map((query) => query.trim()).filter(Boolean)
+				? params.queries
+						.filter((query): query is string => typeof query === "string")
+						.map((query) => query.trim())
+						.filter(Boolean)
 				: [];
 			const queries = (requestedQueries.length > 0 ? requestedQueries : [claim]).slice(0, 8);
-			const numResults = typeof params.numResults === "number" && Number.isFinite(params.numResults)
-				? Math.min(20, Math.max(1, Math.floor(params.numResults)))
-				: 5;
+			const numResults =
+				typeof params.numResults === "number" && Number.isFinite(params.numResults)
+					? Math.min(20, Math.max(1, Math.floor(params.numResults)))
+					: 5;
 			const domainFilter = Array.isArray(params.domainFilter)
 				? params.domainFilter.filter((domain): domain is string => typeof domain === "string")
 				: undefined;
@@ -908,21 +1031,33 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			if (params.fetchContent && results.length > 0) {
 				const urls = results.slice(0, 5).map((result) => result.url);
 				try {
-					fetched = await fetchAllContent(urls, signal, fetchOptions(undefined, typeof params.proxy === "string" ? params.proxy : undefined));
+					fetched = await fetchAllContent(
+						urls,
+						signal,
+						fetchOptions(undefined, typeof params.proxy === "string" ? params.proxy : undefined),
+					);
 				} catch (err) {
 					if (signal?.aborted || isAbortError(err)) throw err;
-					fetched = urls.map((url) => ({ url, title: "", content: "", error: err instanceof Error ? err.message : String(err) }));
+					fetched = urls.map((url) => ({
+						url,
+						title: "",
+						content: "",
+						error: err instanceof Error ? err.message : String(err),
+					}));
 				}
 			}
-			const artifact = withClaimAssessment(buildResearchArtifact({
-				query: claim,
-				provider,
-				summary: summaries.length > 0 ? summaries.join("\n\n") : undefined,
-				results,
-				fetched,
-				recency: recencyFilter,
-				domainFilter,
-			}), [claim]);
+			const artifact = withClaimAssessment(
+				buildResearchArtifact({
+					query: claim,
+					provider,
+					summary: summaries.length > 0 ? summaries.join("\n\n") : undefined,
+					results,
+					fetched,
+					recency: recencyFilter,
+					domainFilter,
+				}),
+				[claim],
+			);
 			if (errors.length > 0) artifact.errors = errors;
 			storeResearchArtifact(artifact);
 			host.publishResult?.({
@@ -932,13 +1067,28 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				artifact,
 			});
 			return {
-				content: [{ type: "text", text: formatSourceCheckResult(artifact, getSearchContentEnabled ? toolNames.getSearchContent : null) }],
-				details: { responseId: artifact.id, artifact, sourceCount: artifact.sources.length, passageCount: artifact.passages.length, searchCount: queries.length },
+				content: [
+					{
+						type: "text",
+						text: formatSourceCheckResult(artifact, getSearchContentEnabled ? toolNames.getSearchContent : null),
+					},
+				],
+				details: {
+					responseId: artifact.id,
+					artifact,
+					sourceCount: artifact.sources.length,
+					passageCount: artifact.passages.length,
+					searchCount: queries.length,
+				},
 			};
 		});
 	}
 
-	async function fetchContent(params: FetchContentToolParams, signal?: AbortSignal, call: WebToolCallOptions = {}): Promise<WebToolResult> {
+	async function fetchContent(
+		params: FetchContentToolParams,
+		signal?: AbortSignal,
+		call: WebToolCallOptions = {},
+	): Promise<WebToolResult> {
 		const { extensionContext: ctx, onUpdate } = call;
 		let normalized: ReturnType<typeof normalizeFetchContentParams>;
 		try {
@@ -955,19 +1105,47 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		}
 		return runWithProxy(options.proxy, async () => {
 			if (mode === "answer" && !options.prompt) {
-				return { content: [{ type: "text", text: "Error: mode answer requires prompt." }], details: { error: "mode answer requires prompt" } };
+				return {
+					content: [{ type: "text", text: "Error: mode answer requires prompt." }],
+					details: { error: "mode answer requires prompt" },
+				};
 			}
-			if (mode === "raw" && (options.forceClone === true || options.timestamp || options.frames || options.prompt || options.model || options.answerModel)) {
-				return { content: [{ type: "text", text: "Error: mode raw cannot be combined with forceClone, prompt, timestamp, frames, model, or answerModel." }], details: { error: "Incompatible raw mode options" } };
+			if (
+				mode === "raw" &&
+				(options.forceClone === true ||
+					options.timestamp ||
+					options.frames ||
+					options.prompt ||
+					options.model ||
+					options.answerModel)
+			) {
+				return {
+					content: [
+						{
+							type: "text",
+							text: "Error: mode raw cannot be combined with forceClone, prompt, timestamp, frames, model, or answerModel.",
+						},
+					],
+					details: { error: "Incompatible raw mode options" },
+				};
 			}
 			if (mode !== "answer" && options.answerModel) {
-				return { content: [{ type: "text", text: "Error: answerModel requires mode answer." }], details: { error: "answerModel requires mode answer" } };
+				return {
+					content: [{ type: "text", text: "Error: answerModel requires mode answer." }],
+					details: { error: "answerModel requires mode answer" },
+				};
 			}
 			if (mode === "answer" && options.model) {
-				return { content: [{ type: "text", text: "Error: use answerModel, not model, with mode answer." }], details: { error: "model is incompatible with mode answer" } };
+				return {
+					content: [{ type: "text", text: "Error: use answerModel, not model, with mode answer." }],
+					details: { error: "model is incompatible with mode answer" },
+				};
 			}
 			if (mode === "answer" && options.auth !== undefined) {
-				return { content: [{ type: "text", text: "Error: auth cannot be combined with mode answer." }], details: { error: "auth cannot be combined with mode answer" } };
+				return {
+					content: [{ type: "text", text: "Error: auth cannot be combined with mode answer." }],
+					details: { error: "auth cannot be combined with mode answer" },
+				};
 			}
 			let authFetchProfile: AuthFetchProfile | undefined;
 			if (options.auth !== undefined) {
@@ -980,7 +1158,9 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			}
 			if (urlList.length === 0) {
 				return {
-					content: [{ type: "text", text: "Error: No URL provided. Use the 'url' parameter, or 'urls' for parallel fetches." }],
+					content: [
+						{ type: "text", text: "Error: No URL provided. Use the 'url' parameter, or 'urls' for parallel fetches." },
+					],
 					details: { error: "No URL provided" },
 				};
 			}
@@ -997,29 +1177,39 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				...(authFetchProfile ? { authFetchProfile } : {}),
 			};
 			const fetchResults = await fetchAllContent(urlList, signal, fetchOptions(requestOptions, options.proxy));
-			const presentedResults = mode === "answer"
-				? await Promise.all(fetchResults.map(async result => {
-					if (result.error) return result;
-					// Reject image-as-payload results (direct images, video frames — they
-					// set mimeType and/or frames). A text result that merely attaches a
-					// thumbnail (YouTube analysis) stays answerable.
-					if (result.mimeType?.startsWith("image/") || result.frames?.length) {
-						return { ...result, error: "Page answer requires textual fetched content" };
-					}
-					try {
-						if (!host.answerFromPage) throw new Error("this host cannot answer from fetched pages");
-						const answer = await host.answerFromPage({
-							question: options.prompt!,
-							pageText: result.content,
-							sourceUrl: result.url,
-							...(options.answerModel ? { model: options.answerModel } : {}),
-						}, ctx, signal);
-						return { ...result, content: answer.text };
-					} catch (err) {
-						return { ...result, error: `Page answer failed: ${err instanceof Error ? err.message : String(err)}` };
-					}
-				}))
-				: fetchResults;
+			const presentedResults =
+				mode === "answer"
+					? await Promise.all(
+							fetchResults.map(async (result) => {
+								if (result.error) return result;
+								// Reject image-as-payload results (direct images, video frames — they
+								// set mimeType and/or frames). A text result that merely attaches a
+								// thumbnail (YouTube analysis) stays answerable.
+								if (result.mimeType?.startsWith("image/") || result.frames?.length) {
+									return { ...result, error: "Page answer requires textual fetched content" };
+								}
+								try {
+									if (!host.answerFromPage) throw new Error("this host cannot answer from fetched pages");
+									const answer = await host.answerFromPage(
+										{
+											question: options.prompt!,
+											pageText: result.content,
+											sourceUrl: result.url,
+											...(options.answerModel ? { model: options.answerModel } : {}),
+										},
+										ctx,
+										signal,
+									);
+									return { ...result, content: answer.text };
+								} catch (err) {
+									return {
+										...result,
+										error: `Page answer failed: ${err instanceof Error ? err.message : String(err)}`,
+									};
+								}
+							}),
+						)
+					: fetchResults;
 			const successful = presentedResults.filter((r) => !r.error).length;
 			const totalChars = presentedResults.reduce((sum, r) => sum + r.content.length, 0);
 
@@ -1040,7 +1230,16 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 						isError: true,
 						content: [{ type: "text", text: `Error: ${result.error}` }],
 						structuredContent,
-						details: { urls: urlList, urlCount: 1, successful: 0, error: result.error, ...(storedContent ? { responseId } : {}), prompt: params.prompt, timestamp: params.timestamp, frames: params.frames },
+						details: {
+							urls: urlList,
+							urlCount: 1,
+							successful: 0,
+							error: result.error,
+							...(storedContent ? { responseId } : {}),
+							prompt: params.prompt,
+							timestamp: params.timestamp,
+							frames: params.frames,
+						},
 					};
 				}
 
@@ -1119,15 +1318,17 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				} else {
 					const shown = content.slice(0, budget);
 					budget -= shown.length;
-					const marker = shown.length === content.length
-						? ""
-						: `\n[answer ${shown.length ? "truncated at the output limit;" : "omitted; earlier answers used the output limit,"} fetch fewer URLs per call for complete answers]`;
+					const marker =
+						shown.length === content.length
+							? ""
+							: `\n[answer ${shown.length ? "truncated at the output limit;" : "omitted; earlier answers used the output limit,"} fetch fewer URLs per call for complete answers]`;
 					output += `\n### ${title || url}\n${shown}${marker}\n`;
 				}
 			}
-			const retrievalHint = mode === "answer"
-				? `Stored content is the original source pages, not the answers. Use ${toolNames.getSearchContent}({ responseId: "${responseId}", urlIndex: 0, offset: 0 }) to read the first source; urlIndex follows the order above.`
-				: `Use ${toolNames.getSearchContent}({ responseId: "${responseId}", urlIndex: 0 }) to retrieve bounded content slices.`;
+			const retrievalHint =
+				mode === "answer"
+					? `Stored content is the original source pages, not the answers. Use ${toolNames.getSearchContent}({ responseId: "${responseId}", urlIndex: 0, offset: 0 }) to read the first source; urlIndex follows the order above.`
+					: `Use ${toolNames.getSearchContent}({ responseId: "${responseId}", urlIndex: 0 }) to retrieve bounded content slices.`;
 			output += storedContent
 				? getSearchContentEnabled
 					? `\n---\n${retrievalHint}`
@@ -1138,7 +1339,13 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				...(successful === 0 ? { isError: true } : {}),
 				content: [{ type: "text", text: output }],
 				structuredContent,
-				details: { urls: urlList, urlCount: urlList.length, successful, totalChars, ...(storedContent ? { responseId } : {}) },
+				details: {
+					urls: urlList,
+					urlCount: urlList.length,
+					successful,
+					totalChars,
+					...(storedContent ? { responseId } : {}),
+				},
 			};
 		});
 	}
@@ -1148,14 +1355,24 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		const params = normalizeGetSearchContentParams(rawParams);
 		if (params.findMode !== undefined && params.findText === undefined) {
 			return {
-				content: [{ type: "text", text: `findMode ${formatInputValue(params.findMode)} requires findText; provide findText or omit findMode.` }],
+				content: [
+					{
+						type: "text",
+						text: `findMode ${formatInputValue(params.findMode)} requires findText; provide findText or omit findMode.`,
+					},
+				],
 				details: { error: "findMode requires findText" },
 			};
 		}
 		const data = getResult(params.responseId);
 		if (!data) {
 			return {
-				content: [{ type: "text", text: `Error: No stored results for responseId ${formatInputValue(params.responseId)}. Use a responseId returned by ${storedContentSources}.` }],
+				content: [
+					{
+						type: "text",
+						text: `Error: No stored results for responseId ${formatInputValue(params.responseId)}. Use a responseId returned by ${storedContentSources}.`,
+					},
+				],
 				details: { error: "Not found", responseId: params.responseId },
 			};
 		}
@@ -1164,23 +1381,43 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const artifact = getResearchArtifact(params.responseId);
 			if (!artifact) {
 				return {
-					content: [{ type: "text", text: `Error: stored research artifact for responseId ${formatInputValue(params.responseId)} was not found. Use a responseId returned by ${storedContentSources}.` }],
+					content: [
+						{
+							type: "text",
+							text: `Error: stored research artifact for responseId ${formatInputValue(params.responseId)} was not found. Use a responseId returned by ${storedContentSources}.`,
+						},
+					],
 					details: { error: "Artifact not found", responseId: params.responseId },
 				};
 			}
 			const serialized = JSON.stringify(artifact, null, 2);
 			if (params.findText !== undefined) {
 				try {
-					const found = findContent(serialized, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
+					const found = findContent(
+						serialized,
+						normalizeFindQueries(params.findText),
+						params.findMode ?? "case-insensitive",
+					);
 					const { text, ...findDetails } = found;
 					return {
 						content: [{ type: "text", text }],
-						details: { responseId: artifact.id, type: "research", contentLength: serialized.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
+						details: {
+							responseId: artifact.id,
+							type: "research",
+							contentLength: serialized.length,
+							findMode: params.findMode ?? "case-insensitive",
+							...findDetails,
+						},
 					};
 				} catch (err) {
 					const error = err instanceof Error ? err.message : String(err);
 					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in research artifact for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
+						content: [
+							{
+								type: "text",
+								text: `Unable to find ${formatInputValue(params.findText)} in research artifact for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.`,
+							},
+						],
 						details: { error, responseId: params.responseId, type: "research" },
 					};
 				}
@@ -1189,28 +1426,58 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const limit = params.limit ?? maxInlineContentChars;
 			if (!Number.isInteger(offset) || offset < 0) {
 				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for responseId ${formatInputValue(params.responseId)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid offset: received ${formatInputValue(offset)} for responseId ${formatInputValue(params.responseId)}; offset must be a non-negative integer. Use 0 or a larger integer.`,
+						},
+					],
 					details: { error: "Invalid offset", offset },
 				};
 			}
 			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
 				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for responseId ${formatInputValue(params.responseId)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid limit: received ${formatInputValue(limit)} for responseId ${formatInputValue(params.responseId)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.`,
+						},
+					],
 					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
 				};
 			}
 			if (offset > serialized.length) {
 				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${serialized.length}. Use an offset within that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Offset ${offset} is out of range for responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${serialized.length}. Use an offset within that range.`,
+						},
+					],
 					details: { error: "Offset out of range", offset, contentLength: serialized.length },
 				};
 			}
-			const { endOffset, text } = sliceWithContinuation(serialized, offset, limit, maxInlineContentChars, (end) =>
-				`\n\n---\nShowing chars ${offset}-${end} of ${serialized.length}. Use ${toolNames.getSearchContent}({ responseId: "${artifact.id}", offset: ${end}, limit: ${limit} }) for the next slice.`);
+			const { endOffset, text } = sliceWithContinuation(
+				serialized,
+				offset,
+				limit,
+				maxInlineContentChars,
+				(end) =>
+					`\n\n---\nShowing chars ${offset}-${end} of ${serialized.length}. Use ${toolNames.getSearchContent}({ responseId: "${artifact.id}", offset: ${end}, limit: ${limit} }) for the next slice.`,
+			);
 			const hasMore = endOffset < serialized.length;
 			return {
 				content: [{ type: "text", text }],
-				details: { responseId: artifact.id, type: "research", contentLength: serialized.length, offset, limit, returnedChars: endOffset - offset, nextOffset: hasMore ? endOffset : null, truncated: hasMore },
+				details: {
+					responseId: artifact.id,
+					type: "research",
+					contentLength: serialized.length,
+					offset,
+					limit,
+					returnedChars: endOffset - offset,
+					nextOffset: hasMore ? endOffset : null,
+					truncated: hasMore,
+				},
 			};
 		}
 
@@ -1222,7 +1489,12 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				if (!queryData) {
 					const available = data.queries.map((q) => `"${q.query}"`).join(", ");
 					return {
-						content: [{ type: "text", text: `Query ${formatInputValue(params.query)} was not found for responseId ${formatInputValue(params.responseId)}. Received query=${formatInputValue(params.query)}. Available queries: ${available || "none"}. Use one of the available queries or queryIndex.` }],
+						content: [
+							{
+								type: "text",
+								text: `Query ${formatInputValue(params.query)} was not found for responseId ${formatInputValue(params.responseId)}. Received query=${formatInputValue(params.query)}. Available queries: ${available || "none"}. Use one of the available queries or queryIndex.`,
+							},
+						],
 						details: { error: "Query not found" },
 					};
 				}
@@ -1231,21 +1503,36 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				if (!queryData) {
 					const available = data.queries.map((q, i) => `${i}: "${q.query}"`).join(", ");
 					return {
-						content: [{ type: "text", text: `Query index ${formatInputValue(params.queryIndex)} is out of range for responseId ${formatInputValue(params.responseId)}. Received queryIndex=${formatInputValue(params.queryIndex)}; valid indexes are 0-${data.queries.length - 1}. Available queries: ${available || "none"}. Use one of the available indexes.` }],
+						content: [
+							{
+								type: "text",
+								text: `Query index ${formatInputValue(params.queryIndex)} is out of range for responseId ${formatInputValue(params.responseId)}. Received queryIndex=${formatInputValue(params.queryIndex)}; valid indexes are 0-${data.queries.length - 1}. Available queries: ${available || "none"}. Use one of the available indexes.`,
+							},
+						],
 						details: { error: "Index out of range" },
 					};
 				}
 			} else {
 				const available = data.queries.map((q, i) => `${i}: "${q.query}"`).join(", ");
 				return {
-					content: [{ type: "text", text: `Specify query or queryIndex for responseId ${formatInputValue(params.responseId)}. Available queries: ${available || "none"}.` }],
+					content: [
+						{
+							type: "text",
+							text: `Specify query or queryIndex for responseId ${formatInputValue(params.responseId)}. Available queries: ${available || "none"}.`,
+						},
+					],
 					details: { error: "No query specified" },
 				};
 			}
 
 			if (queryData.error) {
 				return {
-					content: [{ type: "text", text: `Error retrieving query ${formatInputValue(queryData.query)} from responseId ${formatInputValue(params.responseId)}: ${queryData.error}. Check the stored search result and retry with another query or queryIndex if needed.` }],
+					content: [
+						{
+							type: "text",
+							text: `Error retrieving query ${formatInputValue(queryData.query)} from responseId ${formatInputValue(params.responseId)}: ${queryData.error}. Check the stored search result and retry with another query or queryIndex if needed.`,
+						},
+					],
 					details: { error: queryData.error, query: queryData.query },
 				};
 			}
@@ -1253,16 +1540,32 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const fullResults = formatFullResults(queryData);
 			if (params.findText !== undefined) {
 				try {
-					const found = findContent(fullResults, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
+					const found = findContent(
+						fullResults,
+						normalizeFindQueries(params.findText),
+						params.findMode ?? "case-insensitive",
+					);
 					const { text, ...findDetails } = found;
 					return {
 						content: [{ type: "text", text }],
-						details: { responseId: params.responseId, query: queryData.query, resultCount: queryData.results.length, contentLength: fullResults.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
+						details: {
+							responseId: params.responseId,
+							query: queryData.query,
+							resultCount: queryData.results.length,
+							contentLength: fullResults.length,
+							findMode: params.findMode ?? "case-insensitive",
+							...findDetails,
+						},
 					};
 				} catch (err) {
 					const error = err instanceof Error ? err.message : String(err);
 					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in query ${formatInputValue(queryData.query)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
+						content: [
+							{
+								type: "text",
+								text: `Unable to find ${formatInputValue(params.findText)} in query ${formatInputValue(queryData.query)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.`,
+							},
+						],
 						details: { error, query: queryData.query },
 					};
 				}
@@ -1272,25 +1575,46 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const limit = params.limit ?? maxInlineContentChars;
 			if (!Number.isInteger(offset) || offset < 0) {
 				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for query ${formatInputValue(queryData.query)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid offset: received ${formatInputValue(offset)} for query ${formatInputValue(queryData.query)}; offset must be a non-negative integer. Use 0 or a larger integer.`,
+						},
+					],
 					details: { error: "Invalid offset", offset },
 				};
 			}
 			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
 				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for query ${formatInputValue(queryData.query)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid limit: received ${formatInputValue(limit)} for query ${formatInputValue(queryData.query)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.`,
+						},
+					],
 					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
 				};
 			}
 			if (offset > fullResults.length) {
 				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for query ${formatInputValue(queryData.query)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${fullResults.length}. Use an offset within that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Offset ${offset} is out of range for query ${formatInputValue(queryData.query)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${fullResults.length}. Use an offset within that range.`,
+						},
+					],
 					details: { error: "Offset out of range", offset, contentLength: fullResults.length },
 				};
 			}
 			const queryIndex = data.queries.indexOf(queryData);
-			const { endOffset, text } = sliceWithContinuation(fullResults, offset, limit, maxInlineContentChars, (end) =>
-				`\n\n---\nShowing chars ${offset}-${end} of ${fullResults.length}. Use ${toolNames.getSearchContent}({ responseId: "${params.responseId}", queryIndex: ${queryIndex}, offset: ${end}, limit: ${limit} }) for the next slice.`);
+			const { endOffset, text } = sliceWithContinuation(
+				fullResults,
+				offset,
+				limit,
+				maxInlineContentChars,
+				(end) =>
+					`\n\n---\nShowing chars ${offset}-${end} of ${fullResults.length}. Use ${toolNames.getSearchContent}({ responseId: "${params.responseId}", queryIndex: ${queryIndex}, offset: ${end}, limit: ${limit} }) for the next slice.`,
+			);
 			const returnedChars = endOffset - offset;
 			const hasMore = endOffset < fullResults.length;
 			return {
@@ -1319,7 +1643,12 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				if (!urlData) {
 					const available = data.urls.map((u) => u.url).join("\n  ");
 					return {
-						content: [{ type: "text", text: `URL ${formatInputValue(params.url)} was not found for responseId ${formatInputValue(params.responseId)}. Received url=${formatInputValue(params.url)}. Available URLs:\n  ${available || "  none"}\nUse one of the available URLs or urlIndex.` }],
+						content: [
+							{
+								type: "text",
+								text: `URL ${formatInputValue(params.url)} was not found for responseId ${formatInputValue(params.responseId)}. Received url=${formatInputValue(params.url)}. Available URLs:\n  ${available || "  none"}\nUse one of the available URLs or urlIndex.`,
+							},
+						],
 						details: { error: "URL not found" },
 					};
 				}
@@ -1329,7 +1658,12 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 				if (!urlData) {
 					const available = data.urls.map((u, i) => `${i}: ${u.url}`).join("\n  ");
 					return {
-						content: [{ type: "text", text: `URL index ${formatInputValue(params.urlIndex)} is out of range for responseId ${formatInputValue(params.responseId)}. Received urlIndex=${formatInputValue(params.urlIndex)}; valid indexes are 0-${data.urls.length - 1}. Available URLs:\n  ${available || "  none"}\nUse one of the available indexes.` }],
+						content: [
+							{
+								type: "text",
+								text: `URL index ${formatInputValue(params.urlIndex)} is out of range for responseId ${formatInputValue(params.responseId)}. Received urlIndex=${formatInputValue(params.urlIndex)}; valid indexes are 0-${data.urls.length - 1}. Available URLs:\n  ${available || "  none"}\nUse one of the available indexes.`,
+							},
+						],
 						details: { error: "Index out of range" },
 					};
 				}
@@ -1341,30 +1675,55 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			} else {
 				const available = data.urls.map((u, i) => `${i}: ${u.url}`).join("\n  ");
 				return {
-					content: [{ type: "text", text: `Specify url or urlIndex for responseId ${formatInputValue(params.responseId)}. Available URLs:\n  ${available || "  none"}` }],
+					content: [
+						{
+							type: "text",
+							text: `Specify url or urlIndex for responseId ${formatInputValue(params.responseId)}. Available URLs:\n  ${available || "  none"}`,
+						},
+					],
 					details: { error: "No URL specified" },
 				};
 			}
 
 			if (urlData.error) {
 				return {
-					content: [{ type: "text", text: `Error retrieving URL ${formatInputValue(urlData.url)} from responseId ${formatInputValue(params.responseId)}: ${urlData.error}. Check the stored fetch result and retry with another URL or urlIndex if needed.` }],
+					content: [
+						{
+							type: "text",
+							text: `Error retrieving URL ${formatInputValue(urlData.url)} from responseId ${formatInputValue(params.responseId)}: ${urlData.error}. Check the stored fetch result and retry with another URL or urlIndex if needed.`,
+						},
+					],
 					details: { error: urlData.error, url: urlData.url },
 				};
 			}
 
 			if (params.findText !== undefined) {
 				try {
-					const found = findContent(urlData.content, normalizeFindQueries(params.findText), params.findMode ?? "case-insensitive");
+					const found = findContent(
+						urlData.content,
+						normalizeFindQueries(params.findText),
+						params.findMode ?? "case-insensitive",
+					);
 					const { text, ...findDetails } = found;
 					return {
 						content: [{ type: "text", text: `# ${urlData.title || urlData.url}\n\n${text}` }],
-						details: { url: urlData.url, title: urlData.title, contentLength: urlData.content.length, findMode: params.findMode ?? "case-insensitive", ...findDetails },
+						details: {
+							url: urlData.url,
+							title: urlData.title,
+							contentLength: urlData.content.length,
+							findMode: params.findMode ?? "case-insensitive",
+							...findDetails,
+						},
 					};
 				} catch (err) {
 					const error = err instanceof Error ? err.message : String(err);
 					return {
-						content: [{ type: "text", text: `Unable to find ${formatInputValue(params.findText)} in URL ${formatInputValue(urlData.url)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.` }],
+						content: [
+							{
+								type: "text",
+								text: `Unable to find ${formatInputValue(params.findText)} in URL ${formatInputValue(urlData.url)} for responseId ${formatInputValue(params.responseId)}: ${error}. Check findText and use a supported findMode.`,
+							},
+						],
 						details: { error, url: urlData.url },
 					};
 				}
@@ -1374,19 +1733,34 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 			const limit = params.limit ?? maxInlineContentChars;
 			if (!Number.isInteger(offset) || offset < 0) {
 				return {
-					content: [{ type: "text", text: `Invalid offset: received ${formatInputValue(offset)} for URL ${formatInputValue(urlData.url)}; offset must be a non-negative integer. Use 0 or a larger integer.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid offset: received ${formatInputValue(offset)} for URL ${formatInputValue(urlData.url)}; offset must be a non-negative integer. Use 0 or a larger integer.`,
+						},
+					],
 					details: { error: "Invalid offset", offset },
 				};
 			}
 			if (!Number.isInteger(limit) || limit <= 0 || limit > maxInlineContentChars) {
 				return {
-					content: [{ type: "text", text: `Invalid limit: received ${formatInputValue(limit)} for URL ${formatInputValue(urlData.url)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Invalid limit: received ${formatInputValue(limit)} for URL ${formatInputValue(urlData.url)}; limit must be an integer from 1 to ${maxInlineContentChars}. Use a value in that range.`,
+						},
+					],
 					details: { error: "Invalid limit", limit, maxLimit: maxInlineContentChars },
 				};
 			}
 			if (offset > urlData.content.length) {
 				return {
-					content: [{ type: "text", text: `Offset ${offset} is out of range for URL ${formatInputValue(urlData.url)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${urlData.content.length}. Use an offset within that range.` }],
+					content: [
+						{
+							type: "text",
+							text: `Offset ${offset} is out of range for URL ${formatInputValue(urlData.url)} in responseId ${formatInputValue(params.responseId)}. Received offset ${offset}; valid range is 0-${urlData.content.length}. Use an offset within that range.`,
+						},
+					],
 					details: { error: "Offset out of range", offset, contentLength: urlData.content.length },
 				};
 			}
@@ -1418,7 +1792,12 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 		}
 
 		return {
-			content: [{ type: "text", text: `Invalid stored data for responseId ${formatInputValue(params.responseId)}: received type ${formatInputValue(data.type)}. Use a responseId returned by ${storedContentSources}.` }],
+			content: [
+				{
+					type: "text",
+					text: `Invalid stored data for responseId ${formatInputValue(params.responseId)}: received type ${formatInputValue(data.type)}. Use a responseId returned by ${storedContentSources}.`,
+				},
+			],
 			details: { error: "Invalid data" },
 		};
 	}
@@ -1433,7 +1812,8 @@ export function createWebToolCore(host: WebToolCoreHost): WebToolCoreInstance {
 }
 
 const MAX_STORED_RESULTS = 50;
-const STANDALONE_DIRECT_IMAGE_ERROR = "Direct image fetch is not supported over MCP; fetch_content returns text there. Fetch images from the Pi extension instead.";
+const STANDALONE_DIRECT_IMAGE_ERROR =
+	"Direct image fetch is not supported over MCP; fetch_content returns text there. Fetch images from the Pi extension instead.";
 
 export interface StandaloneWebToolCore extends WebToolCore {
 	/** Default names of the tools web-search.json enables; hosts list only these. */
@@ -1451,9 +1831,12 @@ function standaloneError(error: string): WebToolResult {
 // is not.
 export function markToolError<T extends Omit<WebToolResult, "structuredContent">>(result: T): T {
 	const { error, queryCount, successfulQueries, urlCount, successful, searchCount, artifact } = result.details;
-	const nothingSucceeded = (typeof queryCount === "number" && queryCount > 0 && successfulQueries === 0)
-		|| (typeof urlCount === "number" && urlCount > 0 && successful === 0)
-		|| (typeof searchCount === "number" && searchCount > 0 && (artifact as ResearchArtifact).errors?.length === searchCount);
+	const nothingSucceeded =
+		(typeof queryCount === "number" && queryCount > 0 && successfulQueries === 0) ||
+		(typeof urlCount === "number" && urlCount > 0 && successful === 0) ||
+		(typeof searchCount === "number" &&
+			searchCount > 0 &&
+			(artifact as ResearchArtifact).errors?.length === searchCount);
 	return error !== undefined || nothingSucceeded ? { ...result, isError: true } : result;
 }
 
@@ -1487,7 +1870,7 @@ async function standaloneProviderRejection(requested: unknown): Promise<string |
 
 function standaloneFetchRejection(params: FetchContentCallParams, fetchModes: FetchModeConfig): string | undefined {
 	if (params.mode === "answer") {
-		return "fetch_content mode \"answer\" is not supported over MCP: page answers use Pi's models. Use mode \"readable\" or \"raw\".";
+		return 'fetch_content mode "answer" is not supported over MCP: page answers use Pi\'s models. Use mode "readable" or "raw".';
 	}
 	if (params.mode === undefined && fetchModes.defaultMode === "answer") {
 		return `fetch.defaultMode in ${WEB_SEARCH_CONFIG_PATH} is "answer", which is not supported over MCP. Pass mode "readable" or "raw".`;

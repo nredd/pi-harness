@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const tavilyModuleUrl = new URL("../src/tavily.ts", import.meta.url).href;
 const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
@@ -15,8 +15,9 @@ async function search({ config = {}, env, succeedWith, failStatus = 429 }) {
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config), "utf8");
 	const childEnv = { ...process.env };
-	for (const key of Object.keys(childEnv)) if (/^(TAVILY_API_KEY|PI_WEB_ACCESS_TEST_MISSING_TAVILY_KEY)/.test(key)) delete childEnv[key];
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	for (const key of Object.keys(childEnv))
+		if (/^(TAVILY_API_KEY|PI_WEB_ACCESS_TEST_MISSING_TAVILY_KEY)/.test(key)) delete childEnv[key];
+	const child = await runNode(["--input-type=module"], {
 		encoding: "utf8",
 		env: { ...childEnv, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: agentDir, ...env },
 		input: `
@@ -51,40 +52,70 @@ test("a plain TAVILY_API_KEY works alone and out-of-range pool slots are ignored
 });
 
 test("pool keys alone make Tavily available and fail over on quota responses", async () => {
-	const out = await search({ env: { TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_2: "key-2", TAVILY_API_KEY_3: "key-3" }, succeedWith: "key-3" });
+	const out = await search({
+		env: { TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_2: "key-2", TAVILY_API_KEY_3: "key-3" },
+		succeedWith: "key-3",
+	});
 	assert.equal(out.available, true);
 	assert.deepEqual(out.keys, ["key-1", "key-2", "key-3"]);
 	assert.equal(out.results, 1);
 });
 
 test("TAVILY_API_KEY_INDEX starts at the next configured slot and wraps", async () => {
-	const out = await search({ env: { TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_5: "key-5", TAVILY_API_KEY_INDEX: "2" }, succeedWith: "key-1" });
+	const out = await search({
+		env: { TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_5: "key-5", TAVILY_API_KEY_INDEX: "2" },
+		succeedWith: "key-1",
+	});
 	assert.deepEqual(out.keys, ["key-5", "key-1"]);
 });
 
 test("duplicate pool and standalone keys are tried once", async () => {
-	const out = await search({ env: { TAVILY_API_KEY: "dup", TAVILY_API_KEY_1: "dup", TAVILY_API_KEY_3: "dup", TAVILY_API_KEY_5: "key-5", TAVILY_API_KEY_INDEX: "3" } });
+	// @ts-expect-error -- untyped upstream test double
+	const out = await search({
+		env: {
+			TAVILY_API_KEY: "dup",
+			TAVILY_API_KEY_1: "dup",
+			TAVILY_API_KEY_3: "dup",
+			TAVILY_API_KEY_5: "key-5",
+			TAVILY_API_KEY_INDEX: "3",
+		},
+	});
 	assert.deepEqual(out.keys, ["dup", "key-5"]);
 });
 
 test("the standalone environment key is tried after the pool and logs one activity entry", async () => {
-	const out = await search({ env: { TAVILY_API_KEY: "solo", TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_5: "key-5", TAVILY_API_KEY_INDEX: "5" }, succeedWith: "solo" });
+	const out = await search({
+		env: { TAVILY_API_KEY: "solo", TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_5: "key-5", TAVILY_API_KEY_INDEX: "5" },
+		succeedWith: "solo",
+	});
 	assert.deepEqual(out.keys, ["key-5", "key-1", "solo"]);
-	assert.deepEqual(out.activity.map(entry => entry.status), [200]);
+	assert.deepEqual(
+		out.activity.map((entry) => entry.status),
+		[200],
+	);
 });
 
 test("the configured key is tried after the pool", async () => {
-	const out = await search({ config: { tavilyApiKey: "config-key" }, env: { TAVILY_API_KEY_1: "key-1" }, succeedWith: "config-key" });
+	const out = await search({
+		config: { tavilyApiKey: "config-key" },
+		env: { TAVILY_API_KEY_1: "key-1" },
+		succeedWith: "config-key",
+	});
 	assert.deepEqual(out.keys, ["key-1", "config-key"]);
 });
 
 test("an unresolvable explicit credential source fails closed after the pool", async () => {
-	const out = await search({ config: { tavilyApiKey: "$PI_WEB_ACCESS_TEST_MISSING_TAVILY_KEY" }, env: { TAVILY_API_KEY: "solo", TAVILY_API_KEY_1: "key-1" } });
+	// @ts-expect-error -- untyped upstream test double
+	const out = await search({
+		config: { tavilyApiKey: "$PI_WEB_ACCESS_TEST_MISSING_TAVILY_KEY" },
+		env: { TAVILY_API_KEY: "solo", TAVILY_API_KEY_1: "key-1" },
+	});
 	assert.deepEqual(out.keys, ["key-1"]);
 	assert.equal(out.error, "Tavily credential resolution failed: environment-empty");
 });
 
 test("non-quota failures do not consume more pool keys", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const out = await search({ env: { TAVILY_API_KEY_1: "key-1", TAVILY_API_KEY_2: "key-2" }, failStatus: 400 });
 	assert.deepEqual(out.keys, ["key-1"]);
 	assert.match(out.error, /Tavily API error 400/);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/openai-search.ts", import.meta.url).href;
 const official = "https://api.openai.com/v1/responses";
@@ -16,33 +16,67 @@ const codex = "https://chatgpt.com/backend-api/codex/responses";
 const cases = [
 	{ name: "invalid explicit endpoint remains an availability error", endpoint: "not a URL", configError: true },
 	{ name: "custom Pi base URL refuses before fetch", baseUrl: gateway, blocked: true },
-	{ name: "auth-resolved custom URL overrides official model URL", baseUrl: "https://api.openai.com/v1", authBaseUrl: gateway, blocked: true },
+	{
+		name: "auth-resolved custom URL overrides official model URL",
+		baseUrl: "https://api.openai.com/v1",
+		authBaseUrl: gateway,
+		blocked: true,
+	},
 	{ name: "invalid Pi base URL refuses before fetch", baseUrl: "not a URL", blocked: true },
 	{ name: "lookalike official host refuses before fetch", baseUrl: "https://api.openai.com.example/v1", blocked: true },
 	{ name: "HTTP official host refuses before fetch", baseUrl: "http://api.openai.com/v1", blocked: true },
 	{ name: "official Pi base URL keeps default", baseUrl: "https://api.openai.com/v1", expectedUrl: official },
 	{ name: "official trailing slash keeps default", baseUrl: "https://api.openai.com/v1/", expectedUrl: official },
 	{ name: "absent Pi base URL keeps default", expectedUrl: official },
-	{ name: "auth-resolved official URL overrides custom model URL", baseUrl: gateway, authBaseUrl: "https://api.openai.com/v1", expectedUrl: official },
-	{ name: "explicit gateway full endpoint takes precedence", baseUrl: gateway, endpoint: "http://127.0.0.1:8921/custom/responses?version=1", expectedUrl: "http://127.0.0.1:8921/custom/responses?version=1" },
+	{
+		name: "auth-resolved official URL overrides custom model URL",
+		baseUrl: gateway,
+		authBaseUrl: "https://api.openai.com/v1",
+		expectedUrl: official,
+	},
+	{
+		name: "explicit gateway full endpoint takes precedence",
+		baseUrl: gateway,
+		endpoint: "http://127.0.0.1:8921/custom/responses?version=1",
+		expectedUrl: "http://127.0.0.1:8921/custom/responses?version=1",
+	},
 	{ name: "explicit official endpoint opts in", baseUrl: gateway, endpoint: official, expectedUrl: official },
 	{ name: "standalone API key keeps default", standalone: true, expectedUrl: official },
-	{ name: "Codex keeps its existing endpoint", provider: "openai-codex", baseUrl: "https://chatgpt.com/backend-api", expectedUrl: "https://chatgpt.com/backend-api/codex/responses" },
-	{ name: "ChatGPT sign-in on the official openai provider stays on the official API", baseUrl: "https://api.openai.com/v1", apiKey: chatgptToken, expectedUrl: official },
-	{ name: "ChatGPT token from another Pi provider keeps the Codex endpoint", provider: "openai-codex-work", apiKey: chatgptToken, expectedUrl: codex, accountId: "test-account" },
+	{
+		name: "Codex keeps its existing endpoint",
+		provider: "openai-codex",
+		baseUrl: "https://chatgpt.com/backend-api",
+		expectedUrl: "https://chatgpt.com/backend-api/codex/responses",
+	},
+	{
+		name: "ChatGPT sign-in on the official openai provider stays on the official API",
+		baseUrl: "https://api.openai.com/v1",
+		apiKey: chatgptToken,
+		expectedUrl: official,
+	},
+	{
+		name: "ChatGPT token from another Pi provider keeps the Codex endpoint",
+		provider: "openai-codex-work",
+		apiKey: chatgptToken,
+		expectedUrl: codex,
+		accountId: "test-account",
+	},
 ];
 
 for (const scenario of cases) {
 	test(`OpenAI origin: ${scenario.name}`, async () => {
 		const dir = await mkdtemp(join(tmpdir(), "pi-openai-origin-"));
 		try {
-			await writeFile(join(dir, "web-search.json"), JSON.stringify({
-				openaiResponsesUrl: scenario.endpoint,
-				openaiSearchProviders: scenario.provider ? [scenario.provider] : undefined,
-				// A blocked Pi credential must not silently fall through to this key.
-				openaiApiKey: "standalone-test-key",
-			}));
-			const child = spawnSync(process.execPath, ["--input-type=module"], {
+			await writeFile(
+				join(dir, "web-search.json"),
+				JSON.stringify({
+					openaiResponsesUrl: scenario.endpoint,
+					openaiSearchProviders: scenario.provider ? [scenario.provider] : undefined,
+					// A blocked Pi credential must not silently fall through to this key.
+					openaiApiKey: "standalone-test-key",
+				}),
+			);
+			const child = await runNode(["--input-type=module"], {
 				encoding: "utf8",
 				env: { ...process.env, PI_CODING_AGENT_DIR: dir, OPENAI_API_KEY: "" },
 				input: `
@@ -84,7 +118,10 @@ for (const scenario of cases) {
 				assert.equal(output.available, true);
 				assert.equal(output.requests.length, 1);
 				assert.equal(output.requests[0].url, scenario.expectedUrl);
-				assert.equal(output.requests[0].headers.authorization, `Bearer ${scenario.standalone ? "standalone-test-key" : scenario.apiKey ?? "pi-gateway-test-key"}`);
+				assert.equal(
+					output.requests[0].headers.authorization,
+					`Bearer ${scenario.standalone ? "standalone-test-key" : (scenario.apiKey ?? "pi-gateway-test-key")}`,
+				);
 				assert.equal(output.requests[0].headers["chatgpt-account-id"], scenario.accountId);
 				if (!scenario.standalone) assert.equal(output.requests[0].headers["x-gateway"], "test");
 			}

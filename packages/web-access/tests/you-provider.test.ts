@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const youModuleUrl = new URL("../src/you.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -12,20 +12,27 @@ const YOU_URL = "https://ydc-index.io/v1/search";
 
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-you-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
-	for (const key of ["PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "YDC_API_KEY", "BRAVE_API_KEY", "EXA_API_KEY"]) delete childEnv[key];
+	for (const key of ["PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "YDC_API_KEY", "BRAVE_API_KEY", "EXA_API_KEY"])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], { input: script, encoding: "utf8", env: childEnv, maxBuffer: 2 * 1024 * 1024 });
+	return await runNode(["--input-type=module"], {
+		input: script,
+		encoding: "utf8",
+		env: childEnv,
+		maxBuffer: 2 * 1024 * 1024,
+	});
 }
 
 test("You.com sends the documented search request and maps web results", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let request;
 		globalThis.fetch = async (url, init) => {
 			request = { url: String(url), method: init.method, headers: init.headers, body: JSON.parse(init.body) };
@@ -39,7 +46,9 @@ test("You.com sends the documented search request and maps web results", async (
 		const { searchWithYou } = await import(${JSON.stringify(youModuleUrl)});
 		const result = await searchWithYou("you query", { numResults: 3, recencyFilter: "week", domainFilter: ["example.com", "-private.example.com"] });
 		console.log(JSON.stringify({ request, results: result.results }));
-	`, { PI_CODING_AGENT_DIR: home, YDC_API_KEY: "you-test-key" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, YDC_API_KEY: "you-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.request.url, YOU_URL);
@@ -61,7 +70,8 @@ test("You.com sends the documented search request and maps web results", async (
 
 test("You.com is explicit-only and routing skips it when no key is configured", async () => {
 	const configured = await createHome({ youApiKey: "you-test-key" });
-	const explicitOnly = runChild(`
+	const explicitOnly = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -75,13 +85,19 @@ test("You.com is explicit-only and routing skips it when no key is configured", 
 		const auto = await search("auto", { provider: "auto" });
 		const all = await search("all", { provider: "all" });
 		console.log(JSON.stringify({ explicit: explicit.provider, auto: auto.provider, all: all.providerResponses.map(result => result.provider), youCalls: calls.filter(url => url === ${JSON.stringify(YOU_URL)}).length }));
-	`, { PI_CODING_AGENT_DIR: configured });
+	`,
+		{ PI_CODING_AGENT_DIR: configured },
+	);
 	assert.equal(explicitOnly.status, 0, explicitOnly.stderr);
 	assert.deepEqual(JSON.parse(explicitOnly.stdout.trim()), { explicit: "you", auto: "exa", all: ["exa"], youCalls: 1 });
 	await rm(configured, { recursive: true, force: true });
 
-	const unconfigured = await createHome({ braveApiKey: "brave-test-key", searchRouting: { providers: ["you", "brave"], fallbackOn: ["network"] } });
-	const routed = runChild(`
+	const unconfigured = await createHome({
+		braveApiKey: "brave-test-key",
+		searchRouting: { providers: ["you", "brave"], fallbackOn: ["network"] },
+	});
+	const routed = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			const target = String(url);
 			if (target.startsWith("https://api.search.brave.com/res/v1/web/search")) {
@@ -91,7 +107,9 @@ test("You.com is explicit-only and routing skips it when no key is configured", 
 		};
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		console.log(JSON.stringify({ provider: (await search("routed", { provider: "auto" })).provider }));
-	`, { PI_CODING_AGENT_DIR: unconfigured });
+	`,
+		{ PI_CODING_AGENT_DIR: unconfigured },
+	);
 	assert.equal(routed.status, 0, routed.stderr);
 	assert.equal(JSON.parse(routed.stdout.trim()).provider, "brave");
 	await rm(unconfigured, { recursive: true, force: true });
@@ -99,11 +117,14 @@ test("You.com is explicit-only and routing skips it when no key is configured", 
 
 test("You.com redacts API errors and appears in the Curator", async () => {
 	const home = await createHome({ youApiKey: "you-secret" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("invalid you-secret", { status: 401 });
 		const { searchWithYou } = await import(${JSON.stringify(youModuleUrl)});
 		try { await searchWithYou("redact"); } catch (error) { console.log(JSON.stringify({ error: String(error) })); }
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.match(output.error, /You\.com error 401/);

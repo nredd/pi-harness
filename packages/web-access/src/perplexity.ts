@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import type { ExtractedContent } from "./extract.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import type { ExtractedContent } from "./extract.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
@@ -69,9 +69,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"Perplexity API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "perplexityApiKey": "your-key" }\n` +
-			"  2. Set PERPLEXITY_API_KEY environment variable\n" +
-			"Get a key at https://perplexity.ai/settings/api"
+				`  1. Create ${CONFIG_PATH} with { "perplexityApiKey": "your-key" }\n` +
+				"  2. Set PERPLEXITY_API_KEY environment variable\n" +
+				"Get a key at https://perplexity.ai/settings/api",
 		);
 	}
 	return key;
@@ -188,9 +188,10 @@ async function postPerplexity(
 }
 
 export async function searchWithPerplexity(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
-	const numResults = typeof options.numResults === "number" && Number.isFinite(options.numResults)
-		? Math.max(1, Math.min(Math.floor(options.numResults), 20))
-		: 5;
+	const numResults =
+		typeof options.numResults === "number" && Number.isFinite(options.numResults)
+			? Math.max(1, Math.min(Math.floor(options.numResults), 20))
+			: 5;
 
 	const requestBody: Record<string, unknown> = {
 		query,
@@ -210,13 +211,17 @@ export async function searchWithPerplexity(query: string, options: SearchOptions
 		}
 	}
 
-	const data = await postPerplexity(PERPLEXITY_SEARCH_URL, requestBody, { activityQuery: query, signal: options.signal });
+	const data = await postPerplexity(PERPLEXITY_SEARCH_URL, requestBody, {
+		activityQuery: query,
+		signal: options.signal,
+	});
 
 	const results: SearchResult[] = [];
 	for (const entry of Array.isArray(data.results) ? data.results : []) {
 		if (!entry || typeof entry !== "object" || typeof entry.url !== "string" || !entry.url) continue;
 		results.push({
-			title: typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : `Source ${results.length + 1}`,
+			title:
+				typeof entry.title === "string" && entry.title.trim() ? entry.title.trim() : `Source ${results.length + 1}`,
 			url: entry.url,
 			snippet: typeof entry.snippet === "string" ? entry.snippet.trim() : "",
 		});
@@ -228,12 +233,16 @@ export async function searchWithPerplexity(query: string, options: SearchOptions
 
 /** Asks Sonar for a prose answer. The Search API returns only ranked pages, so prompts that need prose use this. */
 export async function askPerplexity(prompt: string, options: { signal?: AbortSignal } = {}): Promise<string> {
-	const data = await postPerplexity(PERPLEXITY_CHAT_URL, {
-		model: "sonar",
-		messages: [{ role: "user", content: prompt }],
-		max_tokens: 1024,
-		return_related_questions: false,
-	}, { activityQuery: prompt, signal: options.signal });
+	const data = await postPerplexity(
+		PERPLEXITY_CHAT_URL,
+		{
+			model: "sonar",
+			messages: [{ role: "user", content: prompt }],
+			max_tokens: 1024,
+			return_related_questions: false,
+		},
+		{ activityQuery: prompt, signal: options.signal },
+	);
 
 	const content = (data.choices as Array<{ message?: { content?: unknown } }> | undefined)?.[0]?.message?.content;
 	return typeof content === "string" ? content : "";

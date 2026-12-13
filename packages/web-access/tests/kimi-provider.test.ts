@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const kimiModuleUrl = new URL("../src/kimi-search.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -21,6 +21,7 @@ function registryContext({
 				getAll: () => models,
 				getApiKeyAndHeaders: async (model) => {
 					selected.push({ provider: model.provider, id: model.id });
+					// @ts-expect-error -- untyped upstream test double
 					return typeof auth === "function" ? auth(model) : auth;
 				},
 			},
@@ -59,24 +60,30 @@ test("Kimi resolves primary model-registry auth and sends the verified search re
 		},
 	});
 	let captured;
-	const result = await withFetch(async (url, init) => {
-		captured = {
-			url: String(url),
-			method: init.method,
-			headers: Object.fromEntries(new Headers(init.headers)),
-			body: JSON.parse(init.body),
-		};
-		return new Response(JSON.stringify({
-			search_results: [
-				{ title: "Kimi result", url: "https://example.com/one", snippet: "First snippet", site_name: "Example" },
-				{ title: "   ", url: "https://example.com/two" },
-				{ title: "Missing URL", snippet: "must be ignored" },
-			],
-		}), { status: 200 });
-	}, async () => {
-		assert.equal(await isKimiSearchAvailable(context), true);
-		return searchWithKimi("Kimi Code Plan search", {}, context);
-	});
+	const result = await withFetch(
+		async (url, init) => {
+			captured = {
+				url: String(url),
+				method: init.method,
+				headers: Object.fromEntries(new Headers(init.headers)),
+				body: JSON.parse(init.body),
+			};
+			return new Response(
+				JSON.stringify({
+					search_results: [
+						{ title: "Kimi result", url: "https://example.com/one", snippet: "First snippet", site_name: "Example" },
+						{ title: "   ", url: "https://example.com/two" },
+						{ title: "Missing URL", snippet: "must be ignored" },
+					],
+				}),
+				{ status: 200 },
+			);
+		},
+		async () => {
+			assert.equal(await isKimiSearchAvailable(context), true);
+			return searchWithKimi("Kimi Code Plan search", {}, context);
+		},
+	);
 
 	assert.deepEqual(selected, [
 		{ provider: "kimi-coding", id: "primary-model" },
@@ -88,11 +95,15 @@ test("Kimi resolves primary model-registry auth and sends the verified search re
 	assert.equal(captured.headers["content-type"], "application/json");
 	assert.equal(captured.headers["x-registry"], "forwarded");
 	assert.equal(captured.headers["x-nullable"], undefined);
-	assert.match(captured.headers["x-msh-tool-call-id"], /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+	assert.match(
+		captured.headers["x-msh-tool-call-id"],
+		/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+	);
 	assert.notEqual(captured.headers["x-msh-tool-call-id"], "stale-call-id");
 	assert.deepEqual(captured.body, { text_query: "Kimi Code Plan search" });
 	assert.deepEqual(result, {
-		answer: "First snippet\nSource: Kimi result (https://example.com/one)\n\nSource: https://example.com/two (https://example.com/two)",
+		answer:
+			"First snippet\nSource: Kimi result (https://example.com/one)\n\nSource: https://example.com/two (https://example.com/two)",
 		results: [
 			{ title: "Kimi result", url: "https://example.com/one", snippet: "First snippet" },
 			{ title: "https://example.com/two", url: "https://example.com/two", snippet: "" },
@@ -102,15 +113,22 @@ test("Kimi resolves primary model-registry auth and sends the verified search re
 
 test("Kimi accepts Pi OAuth returned only in the Authorization header", async () => {
 	const { context } = registryContext({
+		// @ts-expect-error -- untyped upstream test double
 		auth: { ok: true, headers: { Authorization: "Bearer kimi-header-token" } },
 	});
 	let authorization;
-	const result = await withFetch(async (_url, init) => {
-		authorization = new Headers(init.headers).get("authorization");
-		return new Response(JSON.stringify({
-			search_results: [{ title: "Header auth", url: "https://example.com/header", snippet: "ok" }],
-		}), { status: 200 });
-	}, () => searchWithKimi("header auth", {}, context));
+	const result = await withFetch(
+		async (_url, init) => {
+			authorization = new Headers(init.headers).get("authorization");
+			return new Response(
+				JSON.stringify({
+					search_results: [{ title: "Header auth", url: "https://example.com/header", snippet: "ok" }],
+				}),
+				{ status: 200 },
+			);
+		},
+		() => searchWithKimi("header auth", {}, context),
+	);
 
 	assert.equal(authorization, "Bearer kimi-header-token");
 	assert.equal(result.results[0]?.url, "https://example.com/header");
@@ -127,37 +145,44 @@ test("Kimi accepts the kimi-code registry provider as a compatibility fallback",
 test("Kimi without model-registry auth fails before making a request", async () => {
 	const { context } = registryContext({
 		models: [{ provider: "kimi-coding", id: "signed-out" }],
+		// @ts-expect-error -- untyped upstream test double
 		auth: { ok: false, error: "not authenticated" },
 	});
 	let requests = 0;
-	await withFetch(async () => {
-		requests++;
-		throw new Error("must not reach the network");
-	}, async () => {
-		assert.equal(await isKimiSearchAvailable(context), false);
-		await assert.rejects(
-			() => searchWithKimi("signed out", {}, context),
-			/error.*\/login kimi-coding|\/login kimi-coding/i,
-		);
-	});
+	await withFetch(
+		async () => {
+			requests++;
+			throw new Error("must not reach the network");
+		},
+		async () => {
+			assert.equal(await isKimiSearchAvailable(context), false);
+			await assert.rejects(
+				() => searchWithKimi("signed out", {}, context),
+				/error.*\/login kimi-coding|\/login kimi-coding/i,
+			);
+		},
+	);
 	assert.equal(requests, 0);
 });
 
 test("Kimi preserves model-registry credential failures", async () => {
 	const { context } = registryContext({
 		models: [{ provider: "kimi-coding", id: "broken-refresh" }],
-		auth: async () => { throw new Error("credential refresh failed"); },
+		// @ts-expect-error -- untyped upstream test double
+		auth: async () => {
+			throw new Error("credential refresh failed");
+		},
 	});
 	let requests = 0;
-	await withFetch(async () => {
-		requests++;
-		throw new Error("must not reach the network");
-	}, async () => {
-		await assert.rejects(
-			() => searchWithKimi("broken auth", {}, context),
-			/credential refresh failed/,
-		);
-	});
+	await withFetch(
+		async () => {
+			requests++;
+			throw new Error("must not reach the network");
+		},
+		async () => {
+			await assert.rejects(() => searchWithKimi("broken auth", {}, context), /credential refresh failed/);
+		},
+	);
 	assert.equal(requests, 0);
 });
 
@@ -167,18 +192,25 @@ test("Kimi tries later registry models after an earlier credential failure", asy
 			{ provider: "kimi-coding", id: "broken-refresh" },
 			{ provider: "kimi-coding", id: "usable-refresh" },
 		],
+		// @ts-expect-error -- untyped upstream test double
 		auth: async (model) => {
 			if (model.id === "broken-refresh") throw new Error("credential refresh failed");
 			return { ok: true, apiKey: "kimi-later-token", headers: {} };
 		},
 	});
 	let authorization;
-	const result = await withFetch(async (_url, init) => {
-		authorization = new Headers(init.headers).get("authorization");
-		return new Response(JSON.stringify({
-			search_results: [{ title: "Later auth", url: "https://example.com/later", snippet: "ok" }],
-		}), { status: 200 });
-	}, () => searchWithKimi("later auth", {}, context));
+	const result = await withFetch(
+		async (_url, init) => {
+			authorization = new Headers(init.headers).get("authorization");
+			return new Response(
+				JSON.stringify({
+					search_results: [{ title: "Later auth", url: "https://example.com/later", snippet: "ok" }],
+				}),
+				{ status: 200 },
+			);
+		},
+		() => searchWithKimi("later auth", {}, context),
+	);
 
 	assert.deepEqual(selected, [
 		{ provider: "kimi-coding", id: "broken-refresh" },
@@ -191,7 +223,10 @@ test("Kimi tries later registry models after an earlier credential failure", asy
 test("Kimi availability treats registry credential failures as unavailable", async () => {
 	const { context } = registryContext({
 		models: [{ provider: "kimi-coding", id: "broken-refresh" }],
-		auth: async () => { throw new Error("credential refresh failed"); },
+		// @ts-expect-error -- untyped upstream test double
+		auth: async () => {
+			throw new Error("credential refresh failed");
+		},
 	});
 
 	assert.equal(await isKimiSearchAvailable(context), false);
@@ -206,8 +241,11 @@ test("Kimi API errors redact the model-registry credential", async () => {
 			await assert.rejects(
 				() => searchWithKimi("redact", {}, context),
 				(error) => {
+					// @ts-expect-error -- untyped upstream test double
 					assert.match(error.message, /Kimi Code search API error 401/);
+					// @ts-expect-error -- untyped upstream test double
 					assert.match(error.message, /\[redacted\]/);
+					// @ts-expect-error -- untyped upstream test double
 					assert.doesNotMatch(error.message, new RegExp(secret));
 					return true;
 				},
@@ -219,42 +257,66 @@ test("Kimi API errors redact the model-registry credential", async () => {
 test("Kimi applies normalized domain filters and numResults locally", async () => {
 	const { context } = registryContext();
 	let body;
-	const response = await withFetch(async (_url, init) => {
-		body = JSON.parse(init.body);
-		return new Response(JSON.stringify({
-			search_results: [
-				{ title: "First", url: "https://allowed.example/first", snippet: "one" },
-				{ title: "Blocked", url: "https://ads.allowed.example/tracker", snippet: "blocked" },
-				{ title: "Second", url: "https://docs.allowed.example/second", snippet: "two" },
-				{ title: "Other", url: "https://other.example/no", snippet: "other" },
-				{ title: "Third", url: "https://allowed.example/third", snippet: "three" },
-			],
-		}), { status: 200 });
-	}, () => searchWithKimi("local filtering", {
-		numResults: 2,
-		domainFilter: [" HTTPS://Allowed.Example/scope ", "-https://ADS.allowed.example/path", "not a domain"],
-	}, context));
+	const response = await withFetch(
+		async (_url, init) => {
+			body = JSON.parse(init.body);
+			return new Response(
+				JSON.stringify({
+					search_results: [
+						{ title: "First", url: "https://allowed.example/first", snippet: "one" },
+						{ title: "Blocked", url: "https://ads.allowed.example/tracker", snippet: "blocked" },
+						{ title: "Second", url: "https://docs.allowed.example/second", snippet: "two" },
+						{ title: "Other", url: "https://other.example/no", snippet: "other" },
+						{ title: "Third", url: "https://allowed.example/third", snippet: "three" },
+					],
+				}),
+				{ status: 200 },
+			);
+		},
+		() =>
+			searchWithKimi(
+				"local filtering",
+				{
+					numResults: 2,
+					domainFilter: [" HTTPS://Allowed.Example/scope ", "-https://ADS.allowed.example/path", "not a domain"],
+				},
+				context,
+			),
+	);
 
 	assert.deepEqual(body, { text_query: "local filtering" });
-	assert.deepEqual(response.results.map(({ title, url }) => ({ title, url })), [
-		{ title: "First", url: "https://allowed.example/first" },
-		{ title: "Second", url: "https://docs.allowed.example/second" },
-	]);
-	assert.equal(response.answer, "one\nSource: First (https://allowed.example/first)\n\ntwo\nSource: Second (https://docs.allowed.example/second)");
+	assert.deepEqual(
+		response.results.map(({ title, url }) => ({ title, url })),
+		[
+			{ title: "First", url: "https://allowed.example/first" },
+			{ title: "Second", url: "https://docs.allowed.example/second" },
+		],
+	);
+	assert.equal(
+		response.answer,
+		"one\nSource: First (https://allowed.example/first)\n\ntwo\nSource: Second (https://docs.allowed.example/second)",
+	);
 });
 
 test("Kimi drops malformed and non-web result URLs before citation", async () => {
 	const { context } = registryContext();
-	const response = await withFetch(async () => new Response(JSON.stringify({
-		search_results: [
-			{ title: "Script", url: "javascript:alert(1)", snippet: "bad" },
-			{ title: "FTP", url: "ftp://example.com/file", snippet: "bad" },
-			{ title: "Relative", url: "/relative", snippet: "bad" },
-			{ title: "Malformed", url: "not a url", snippet: "bad" },
-			{ title: "HTTPS", url: " https://example.com/ok ", snippet: "good" },
-			{ title: "HTTP", url: "http://example.org/path", snippet: "also good" },
-		],
-	}), { status: 200 }), () => searchWithKimi("safe urls", {}, context));
+	const response = await withFetch(
+		async () =>
+			new Response(
+				JSON.stringify({
+					search_results: [
+						{ title: "Script", url: "javascript:alert(1)", snippet: "bad" },
+						{ title: "FTP", url: "ftp://example.com/file", snippet: "bad" },
+						{ title: "Relative", url: "/relative", snippet: "bad" },
+						{ title: "Malformed", url: "not a url", snippet: "bad" },
+						{ title: "HTTPS", url: " https://example.com/ok ", snippet: "good" },
+						{ title: "HTTP", url: "http://example.org/path", snippet: "also good" },
+					],
+				}),
+				{ status: 200 },
+			),
+		() => searchWithKimi("safe urls", {}, context),
+	);
 
 	assert.deepEqual(response.results, [
 		{ title: "HTTPS", url: "https://example.com/ok", snippet: "good" },
@@ -284,12 +346,18 @@ test("explicit kimi routing dispatches through the Kimi Code search endpoint", a
 		const { search } = await import(`${searchModuleUrl}?kimi-routing=${Date.now()}`);
 		const { context } = registryContext();
 		const calls = [];
-		const result = await withFetch(async (url) => {
-			calls.push(String(url));
-			return new Response(JSON.stringify({
-				search_results: [{ title: "Dispatched", url: "https://example.com/dispatch", snippet: "ok" }],
-			}), { status: 200 });
-		}, () => search("dispatch", { provider: "kimi", extensionContext: context }));
+		const result = await withFetch(
+			async (url) => {
+				calls.push(String(url));
+				return new Response(
+					JSON.stringify({
+						search_results: [{ title: "Dispatched", url: "https://example.com/dispatch", snippet: "ok" }],
+					}),
+					{ status: 200 },
+				);
+			},
+			() => search("dispatch", { provider: "kimi", extensionContext: context }),
+		);
 
 		assert.equal(result.provider, "kimi");
 		assert.deepEqual(calls, ["https://api.kimi.com/coding/v1/search"]);
@@ -301,11 +369,15 @@ test("explicit kimi routing dispatches through the Kimi Code search endpoint", a
 
 test("configured routing falls back when Kimi hits its provider timeout", async () => {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-kimi-timeout-routing-"));
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({
-		braveApiKey: "brave-routing-key",
-		searchRouting: { providers: ["kimi", "brave"], fallbackOn: ["network"] },
-	}) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({
+			braveApiKey: "brave-routing-key",
+			searchRouting: { providers: ["kimi", "brave"], fallbackOn: ["network"] },
+		})}\n`,
+		"utf8",
+	);
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.calls = [];
 			globalThis.fetch = async (url) => {
@@ -338,18 +410,24 @@ test("configured routing falls back when Kimi hits its provider timeout", async 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.result.provider, "brave");
-	assert.deepEqual(output.result.results, [{ title: "Brave fallback", url: "https://example.com/brave", snippet: "fallback ok" }]);
+	assert.deepEqual(output.result.results, [
+		{ title: "Brave fallback", url: "https://example.com/brave", snippet: "fallback ok" },
+	]);
 	assert.equal(output.calls[0], "https://api.kimi.com/coding/v1/search");
 	assert.match(output.calls[1], /^https:\/\/api\.search\.brave\.com\/res\/v1\/web\/search\?/);
 });
 
 test("configured routing does not fall back when the caller cancels Kimi", async () => {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-kimi-cancel-routing-"));
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({
-		braveApiKey: "brave-routing-key",
-		searchRouting: { providers: ["kimi", "brave"], fallbackOn: ["network"] },
-	}) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({
+			braveApiKey: "brave-routing-key",
+			searchRouting: { providers: ["kimi", "brave"], fallbackOn: ["network"] },
+		})}\n`,
+		"utf8",
+	);
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.calls = [];
 			globalThis.fetch = async (url, init = {}) => {

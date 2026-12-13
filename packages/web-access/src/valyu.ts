@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const VALYU_SEARCH_URL = "https://api.valyu.ai/v1/search";
@@ -62,15 +62,18 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Valyu API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "valyuApiKey": "your-key" }\n` +
-			"  2. Set VALYU_API_KEY environment variable\n" +
-			"Get a key at https://platform.valyu.ai",
+				`  1. Create ${CONFIG_PATH} with { "valyuApiKey": "your-key" }\n` +
+				"  2. Set VALYU_API_KEY environment variable\n" +
+				"Get a key at https://platform.valyu.ai",
 		);
 	}
 	return apiKey;
 }
 
-function mapDomainFilter(domainFilter: string[] | undefined): { included_sources?: string[]; excluded_sources?: string[] } {
+function mapDomainFilter(domainFilter: string[] | undefined): {
+	included_sources?: string[];
+	excluded_sources?: string[];
+} {
 	if (!domainFilter?.length) return {};
 	const included_sources: string[] = [];
 	const excluded_sources: string[] = [];
@@ -113,10 +116,17 @@ function parseResponse(value: unknown): ValyuResult[] {
 }
 
 export function isValyuAvailable(): boolean {
-	return hasCredentialSource({ provider: "Valyu", configuredValue: loadConfig().valyuApiKey, environmentValue: process.env.VALYU_API_KEY });
+	return hasCredentialSource({
+		provider: "Valyu",
+		configuredValue: loadConfig().valyuApiKey,
+		environmentValue: process.env.VALYU_API_KEY,
+	});
 }
 
-export async function searchWithValyu(query: string, options: SearchOptions & { includeContent?: boolean } = {}): Promise<SearchResponse> {
+export async function searchWithValyu(
+	query: string,
+	options: SearchOptions & { includeContent?: boolean } = {},
+): Promise<SearchResponse> {
 	const apiKey = await requireApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const startDate = recencyToStartDate(options.recencyFilter);
@@ -126,8 +136,15 @@ export async function searchWithValyu(query: string, options: SearchOptions & { 
 		response = await fetch(VALYU_SEARCH_URL, {
 			method: "POST",
 			headers: { "x-api-key": apiKey, "Content-Type": "application/json", Accept: "application/json" },
-			body: JSON.stringify({ query, max_num_results: numResults, ...mapDomainFilter(options.domainFilter), ...(startDate ? { start_date: startDate } : {}) }),
-			signal: options.signal ? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal]) : AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			body: JSON.stringify({
+				query,
+				max_num_results: numResults,
+				...mapDomainFilter(options.domainFilter),
+				...(startDate ? { start_date: startDate } : {}),
+			}),
+			signal: options.signal
+				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
 		});
 	} catch (err) {
 		const message = errorMessage(err);
@@ -172,5 +189,9 @@ export async function searchWithValyu(query: string, options: SearchOptions & { 
 		if (options.includeContent && content) inlineContent.push({ url, title, content, error: null });
 		if (results.length >= numResults) break;
 	}
-	return { answer: formatSearchResultsAsAnswer(results), results, ...(inlineContent.length > 0 ? { inlineContent } : {}) };
+	return {
+		answer: formatSearchResultsAsAnswer(results),
+		results,
+		...(inlineContent.length > 0 ? { inlineContent } : {}),
+	};
 }

@@ -1,14 +1,20 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
-const REFUSED_PATH = (path) => `Extraction path ${path} is disabled by the fetch_content same-origin redirect policy because its redirect chain cannot be observed`;
-const HOSTED = { fetchRouting: { allowRemoteHostedProviders: true }, tinyfishApiKey: "synthetic-tinyfish", kagiApiKey: "synthetic-kagi", geminiApiKey: "synthetic-gemini" };
+const REFUSED_PATH = (path) =>
+	`Extraction path ${path} is disabled by the fetch_content same-origin redirect policy because its redirect chain cannot be observed`;
+const HOSTED = {
+	fetchRouting: { allowRemoteHostedProviders: true },
+	tinyfishApiKey: "synthetic-tinyfish",
+	kagiApiKey: "synthetic-kagi",
+	geminiApiKey: "synthetic-gemini",
+};
 
 // Runs extractContent in a child process with a fresh config dir and a stubbed
 // fetch. `routes` maps request URL -> [status, location?]; anything else is 200 text.
@@ -17,7 +23,7 @@ async function run({ config, url, options = {}, routes = {}, env = {} }) {
 	const agentDir = join(root, "agent");
 	await mkdir(agentDir, { recursive: true });
 	if (config) await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config), "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const routes = ${JSON.stringify(routes)};
 			const fetched = [];
@@ -34,7 +40,13 @@ async function run({ config, url, options = {}, routes = {}, env = {} }) {
 			console.log(JSON.stringify({ fetched, result }));
 		`,
 		encoding: "utf8",
-		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, HOME: join(root, "home"), USERPROFILE: join(root, "home"), ...env },
+		env: {
+			...process.env,
+			PI_CODING_AGENT_DIR: agentDir,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			...env,
+		},
 	});
 	assert.equal(child.status, 0, child.stderr);
 	return JSON.parse(child.stdout.trim().split("\n").at(-1));
@@ -47,7 +59,10 @@ test("a cross-origin redirect is refused without requesting the other origin or 
 		options: { redirects: "same-origin" },
 		routes: { "https://a.example/start": [302, "https://b.example/x"] },
 	});
-	assert.equal(result.error, "Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example");
+	assert.equal(
+		result.error,
+		"Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example",
+	);
 	assert.equal(result.content, "");
 	assert.deepEqual(fetched, ["https://a.example/start"]);
 });
@@ -70,6 +85,7 @@ test("scheme-less YouTube frame requests are refused before yt-dlp runs", async 
 	await writeFile(join(binDir, "yt-dlp"), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
 	await chmod(join(binDir, "yt-dlp"), 0o755);
 	for (const options of [{ frames: 2 }, { timestamp: "10" }]) {
+		// @ts-expect-error -- untyped upstream test double
 		const { fetched, result } = await run({
 			url: "youtu.be/jNQXAC9IVRw",
 			options: { redirects: "same-origin", ...options },
@@ -120,11 +136,15 @@ test("config enablement refuses a cross-origin redirect without the per-call opt
 		url: "https://a.example/start",
 		routes: { "https://a.example/start": [302, "https://b.example/x"] },
 	});
-	assert.equal(result.error, "Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example");
+	assert.equal(
+		result.error,
+		"Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example",
+	);
 	assert.deepEqual(fetched, ["https://a.example/start"]);
 });
 
 test("without the policy a cross-origin redirect is still followed", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const { fetched, result } = await run({
 		url: "https://a.example/start",
 		routes: { "https://a.example/start": [302, "https://b.example/x"] },
@@ -140,8 +160,12 @@ test("fetch_content redirects parameter refuses one URL without affecting the ot
 	const cacheDir = join(root, "cache");
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(cacheDir, { recursive: true });
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ workflow: "none", fetchRouting: { providers: ["http"] } }), "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		JSON.stringify({ workflow: "none", fetchRouting: { providers: ["http"] } }),
+		"utf8",
+	);
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const fetched = [];
 			globalThis.fetch = async input => {
@@ -170,15 +194,28 @@ test("fetch_content redirects parameter refuses one URL without affecting the ot
 		`,
 		encoding: "utf8",
 		timeout: 20_000,
-		env: { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_WEB_ACCESS_CACHE_ROOT: cacheDir, HOME: join(root, "home"), USERPROFILE: join(root, "home") },
+		env: {
+			...process.env,
+			PI_CODING_AGENT_DIR: agentDir,
+			PI_WEB_ACCESS_CACHE_ROOT: cacheDir,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+		},
 	});
 	assert.equal(child.status, 0, child.stderr);
 	const { fetched, pageTexts, urls, stored } = JSON.parse(child.stdout.trim().split("\n").at(-1));
-	const refusal = "Refused cross-origin redirect by fetch_content redirect policy: http://93.184.216.34 -> http://93.184.216.35";
+	const refusal =
+		"Refused cross-origin redirect by fetch_content redirect policy: http://93.184.216.34 -> http://93.184.216.35";
 	assert.deepEqual(fetched.sort(), ["http://93.184.216.34/good", "http://93.184.216.34/moved"]);
 	assert.equal(pageTexts.length, 1);
 	assert.match(pageTexts[0], /GOOD_SOURCE/);
-	assert.deepEqual(urls.map(u => [u.error ?? null, u.content]), [[refusal, ""], [null, "FIXTURE_ANSWER"]]);
+	assert.deepEqual(
+		urls.map((u) => [u.error ?? null, u.content]),
+		[
+			[refusal, ""],
+			[null, "FIXTURE_ANSWER"],
+		],
+	);
 	assert.deepEqual(stored[0], { url: "http://93.184.216.34/moved", content: "", error: refusal });
 	assert.match(stored[1].content, /^GOOD_SOURCE/);
 });

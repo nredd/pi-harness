@@ -12,7 +12,7 @@ const LINKUP_SEARCH_URL = "https://api.linkup.so/v1/search";
 const CONFIG_PATH = getWebSearchConfigPath();
 const SEARCH_TIMEOUT_MS = 60_000;
 const DEPTHS = ["flash", "fast", "standard", "deep"] as const;
-type LinkupDepth = typeof DEPTHS[number];
+type LinkupDepth = (typeof DEPTHS)[number];
 
 interface LinkupConfig {
 	linkupApiKey?: unknown;
@@ -30,7 +30,7 @@ let cachedConfig: LinkupConfig | undefined;
 
 function loadConfig(): LinkupConfig {
 	if (cachedConfig) return cachedConfig;
-	if (!existsSync(CONFIG_PATH)) return cachedConfig = {};
+	if (!existsSync(CONFIG_PATH)) return (cachedConfig = {});
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(readFileSync(CONFIG_PATH, "utf-8"));
@@ -41,7 +41,7 @@ function loadConfig(): LinkupConfig {
 	if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
 		throw new Error(`Invalid config in ${CONFIG_PATH}: expected a JSON object`);
 	}
-	return cachedConfig = parsed as LinkupConfig;
+	return (cachedConfig = parsed as LinkupConfig);
 }
 
 function getDepth(): LinkupDepth {
@@ -79,17 +79,29 @@ function text(value: unknown): string {
 }
 
 function parseResponse(value: unknown): LinkupResult[] {
-	if (!value || typeof value !== "object" || Array.isArray(value) || !Array.isArray((value as Record<string, unknown>).results)) {
+	if (
+		!value ||
+		typeof value !== "object" ||
+		Array.isArray(value) ||
+		!Array.isArray((value as Record<string, unknown>).results)
+	) {
 		throw new Error("Linkup returned invalid response: expected results array");
 	}
 	return (value as { results: LinkupResult[] }).results;
 }
 
 export function isLinkupAvailable(): boolean {
-	return hasCredentialSource({ provider: "Linkup", configuredValue: loadConfig().linkupApiKey, environmentValue: process.env.LINKUP_API_KEY });
+	return hasCredentialSource({
+		provider: "Linkup",
+		configuredValue: loadConfig().linkupApiKey,
+		environmentValue: process.env.LINKUP_API_KEY,
+	});
 }
 
-export async function searchWithLinkup(query: string, options: SearchOptions & { includeContent?: boolean } = {}): Promise<SearchResponse> {
+export async function searchWithLinkup(
+	query: string,
+	options: SearchOptions & { includeContent?: boolean } = {},
+): Promise<SearchResponse> {
 	const depth = getDepth();
 	const filters = domainFilters(options.domainFilter);
 	const apiKey = await resolveCredential({
@@ -99,7 +111,9 @@ export async function searchWithLinkup(query: string, options: SearchOptions & {
 		signal: options.signal,
 	});
 	if (!apiKey) {
-		throw new Error(`Linkup API key not found. Set linkupApiKey in ${CONFIG_PATH} or LINKUP_API_KEY. Get a key at https://app.linkup.so`);
+		throw new Error(
+			`Linkup API key not found. Set linkupApiKey in ${CONFIG_PATH} or LINKUP_API_KEY. Get a key at https://app.linkup.so`,
+		);
 	}
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const fromDate = recencyToDate(options.recencyFilter);
@@ -108,17 +122,24 @@ export async function searchWithLinkup(query: string, options: SearchOptions & {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	let entries: LinkupResult[];
 	try {
-		const response = await fetchWithCredentialRedirects(LINKUP_SEARCH_URL, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-			body: JSON.stringify({
-				q: query, depth, outputType: "searchResults", maxResults: numResults,
-				...(fromDate ? { fromDate } : {}),
-				...(filters.include.length ? { includeDomains: filters.include } : {}),
-				...(filters.exclude.length ? { excludeDomains: filters.exclude } : {}),
-			}),
-			signal,
-		}, ["Authorization"]);
+		const response = await fetchWithCredentialRedirects(
+			LINKUP_SEARCH_URL,
+			{
+				method: "POST",
+				headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+				body: JSON.stringify({
+					q: query,
+					depth,
+					outputType: "searchResults",
+					maxResults: numResults,
+					...(fromDate ? { fromDate } : {}),
+					...(filters.include.length ? { includeDomains: filters.include } : {}),
+					...(filters.exclude.length ? { excludeDomains: filters.exclude } : {}),
+				}),
+				signal,
+			},
+			["Authorization"],
+		);
 		if (!response.ok) {
 			const body = redactCredential(await response.text(), apiKey).slice(0, 300);
 			throw new Error(`Linkup error ${response.status}: ${body}`);
@@ -139,9 +160,10 @@ export async function searchWithLinkup(query: string, options: SearchOptions & {
 			activityMonitor.logComplete(activityId, 0);
 			throw new Error("Aborted");
 		}
-		const message = timeout.aborted || (err instanceof Error && err.name === "TimeoutError")
-			? "Linkup request timed out after 60s"
-			: redactCredential(err instanceof Error ? err.message : String(err), apiKey);
+		const message =
+			timeout.aborted || (err instanceof Error && err.name === "TimeoutError")
+				? "Linkup request timed out after 60s"
+				: redactCredential(err instanceof Error ? err.message : String(err), apiKey);
 		activityMonitor.logError(activityId, message);
 		const outgoing = err instanceof TypeError ? new TypeError(message) : new Error(message);
 		if (err instanceof Error && !timeout.aborted) outgoing.name = err.name;
@@ -153,7 +175,11 @@ export async function searchWithLinkup(query: string, options: SearchOptions & {
 	for (const entry of entries) {
 		if (!entry || typeof entry !== "object" || entry.type !== "text" || typeof entry.url !== "string") continue;
 		let url: URL;
-		try { url = new URL(entry.url); } catch { continue; }
+		try {
+			url = new URL(entry.url);
+		} catch {
+			continue;
+		}
 		if (url.protocol !== "http:" && url.protocol !== "https:") continue;
 		const matches = (domain: string) => url.hostname === domain || url.hostname.endsWith(`.${domain}`);
 		if (filters.exclude.some(matches) || (filters.include.length && !filters.include.some(matches))) continue;

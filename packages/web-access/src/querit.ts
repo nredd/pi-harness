@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
@@ -101,9 +101,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"Querit API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "queritApiKey": "your-key" }\n` +
-			"  2. Set QUERIT_API_KEY environment variable\n" +
-			"Create a key at https://www.querit.ai/en/dashboard/api-keys",
+				`  1. Create ${CONFIG_PATH} with { "queritApiKey": "your-key" }\n` +
+				"  2. Set QUERIT_API_KEY environment variable\n" +
+				"Create a key at https://www.querit.ai/en/dashboard/api-keys",
 		);
 	}
 	return key;
@@ -205,11 +205,14 @@ async function queritJsonRequest<T>(
 		});
 	} catch (err) {
 		const message = errorMessage(err);
-		const isRequestAbort = err instanceof Error
-			? err.name === "AbortError" || err.name === "TimeoutError" || /abort|timeout/i.test(message)
-			: /abort|timeout/i.test(message);
+		const isRequestAbort =
+			err instanceof Error
+				? err.name === "AbortError" || err.name === "TimeoutError" || /abort|timeout/i.test(message)
+				: /abort|timeout/i.test(message);
 		if (!signal?.aborted && isRequestAbort) {
-			const timeoutError = new Error(`Querit ${label} API request timed out after ${Math.ceil(timeoutMs / 1_000)} seconds`);
+			const timeoutError = new Error(
+				`Querit ${label} API request timed out after ${Math.ceil(timeoutMs / 1_000)} seconds`,
+			);
 			timeoutError.name = "TimeoutError";
 			throw timeoutError;
 		}
@@ -248,11 +251,13 @@ function mapSearchResults(data: QueritSearchResponse): SearchResponse["results"]
 	return items.flatMap((item) => {
 		if (!item || typeof item.url !== "string" || item.url.trim().length === 0) return [];
 		const url = item.url.trim();
-		return [{
-			title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
-			url,
-			snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
-		}];
+		return [
+			{
+				title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
+				url,
+				snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
+			},
+		];
 	});
 }
 
@@ -280,11 +285,13 @@ function findContentResult(
 	return data.results.length === requestedCount ? data.results[index] : undefined;
 }
 
-function failedContentStatus(data: QueritContentsResponse, result: QueritContentResult | undefined, index: number): boolean {
+function failedContentStatus(
+	data: QueritContentsResponse,
+	result: QueritContentResult | undefined,
+	index: number,
+): boolean {
 	if (!Array.isArray(data.statuses)) return false;
-	const status = result?.id
-		? data.statuses.find((item) => item?.id === result.id)
-		: data.statuses[index];
+	const status = result?.id ? data.statuses.find((item) => item?.id === result.id) : data.statuses[index];
 	return status?.status === "failed";
 }
 
@@ -324,10 +331,7 @@ async function fetchInlineContent(urls: string[], apiKey: string, signal?: Abort
 	return content;
 }
 
-export async function searchWithQuerit(
-	query: string,
-	options: QueritSearchOptions = {},
-): Promise<SearchResponse> {
+export async function searchWithQuerit(query: string, options: QueritSearchOptions = {}): Promise<SearchResponse> {
 	const apiKey = await getApiKey(options.signal);
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	try {
@@ -343,7 +347,11 @@ export async function searchWithQuerit(
 		const results = mapSearchResults(data);
 		const response: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 		if (options.includeContent && results.length > 0) {
-			const inlineContent = await fetchInlineContent(results.map((result) => result.url), apiKey, options.signal);
+			const inlineContent = await fetchInlineContent(
+				results.map((result) => result.url),
+				apiKey,
+				options.signal,
+			);
 			if (inlineContent.length > 0) response.inlineContent = inlineContent;
 		}
 		activityMonitor.logComplete(activityId, 200);

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const serpApiModuleUrl = new URL("../src/serpapi.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -11,26 +11,56 @@ const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).
 
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-serpapi-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of [
-		"PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "SERPAPI_KEY", "OPENAI_API_KEY", "BRAVE_API_KEY", "PARALLEL_API_KEY",
-		"TINYFISH_API_KEY", "SEARCH1API_KEY", "SEARCHINFINITY_API_KEY", "QUERIT_API_KEY", "TAVILY_API_KEY", "FIRECRAWL_API_KEY",
-		"JINA_API_KEY", "SERPDIVE_API_KEY", "KAGI_API_KEY", "BOCHA_API_KEY", "OLLAMA_API_KEY", "SERPBASE_API_KEY", "SERPER_API_KEY",
-		"ANYSEARCH_API_KEY", "XAI_API_KEY", "MISTRAL_API_KEY", "BRIGHTDATA_API_KEY", "VALYU_API_KEY", "SEARXNG_BASE_URL", "EXA_API_KEY",
-		"PERPLEXITY_API_KEY", "GEMINI_API_KEY",
-	]) delete childEnv[key];
+		"PI_CODING_AGENT_DIR",
+		"XDG_CONFIG_HOME",
+		"SERPAPI_KEY",
+		"OPENAI_API_KEY",
+		"BRAVE_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCHINFINITY_API_KEY",
+		"QUERIT_API_KEY",
+		"TAVILY_API_KEY",
+		"FIRECRAWL_API_KEY",
+		"JINA_API_KEY",
+		"SERPDIVE_API_KEY",
+		"KAGI_API_KEY",
+		"BOCHA_API_KEY",
+		"OLLAMA_API_KEY",
+		"SERPBASE_API_KEY",
+		"SERPER_API_KEY",
+		"ANYSEARCH_API_KEY",
+		"XAI_API_KEY",
+		"MISTRAL_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"VALYU_API_KEY",
+		"SEARXNG_BASE_URL",
+		"EXA_API_KEY",
+		"PERPLEXITY_API_KEY",
+		"GEMINI_API_KEY",
+	])
+		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], { input: script, encoding: "utf8", env: childEnv, maxBuffer: 2 * 1024 * 1024 });
+	return await runNode(["--input-type=module"], {
+		input: script,
+		encoding: "utf8",
+		env: childEnv,
+		maxBuffer: 2 * 1024 * 1024,
+	});
 }
 
 test("SerpApi maps Google organic results, filters, recency, and environment credentials", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured;
 		globalThis.fetch = async (url) => {
 			captured = String(url);
@@ -44,7 +74,9 @@ test("SerpApi maps Google organic results, filters, recency, and environment cre
 		const result = await searchWithSerpApi("google query", { numResults: 3, domainFilter: ["example.com", "-private.docs.example.com"], recencyFilter: "week" });
 		const url = new URL(captured);
 		console.log(JSON.stringify({ params: Object.fromEntries(url.searchParams), result }));
-	`, { PI_CODING_AGENT_DIR: home, SERPAPI_KEY: "serpapi-test-key" });
+	`,
+		{ PI_CODING_AGENT_DIR: home, SERPAPI_KEY: "serpapi-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.params.engine, "google");
@@ -58,7 +90,8 @@ test("SerpApi maps Google organic results, filters, recency, and environment cre
 
 test("SerpApi supports explicit routing but is excluded from provider all", async () => {
 	const home = await createHome({ serpapiApiKey: "serpapi-test-key" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -71,12 +104,14 @@ test("SerpApi supports explicit routing but is excluded from provider all", asyn
 		const explicit = await search("explicit", { provider: "serpapi" });
 		const all = await search("all", { provider: "all" });
 		console.log(JSON.stringify({ explicitProvider: explicit.provider, allProviders: all.providerResponses.map(result => result.provider), calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.explicitProvider, "serpapi");
 	assert.deepEqual(output.allProviders, ["exa"]);
-	assert.equal(output.calls.filter(url => url.startsWith("https://serpapi.com/search.json?")).length, 1);
+	assert.equal(output.calls.filter((url) => url.startsWith("https://serpapi.com/search.json?")).length, 1);
 });
 
 test("SerpApi provider timeouts can fall through configured routing", async () => {
@@ -85,7 +120,8 @@ test("SerpApi provider timeouts can fall through configured routing", async () =
 		braveApiKey: "brave-test-key",
 		searchRouting: { providers: ["serpapi", "brave"], fallbackOn: ["network"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -103,7 +139,9 @@ test("SerpApi provider timeouts can fall through configured routing", async () =
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("timeout route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.provider, "brave");
@@ -120,7 +158,8 @@ for (const status of [200, 503]) {
 				searchRouting: { providers: ["serpapi", "brave"], fallbackOn: ["network"] },
 			});
 			try {
-				const child = runChild(`
+				const child = await runChild(
+					`
 					import { createServer } from "node:http";
 					const server = createServer((_request, response) => {
 						response.writeHead(${status}, { "content-type": "application/json" });
@@ -163,7 +202,9 @@ for (const status of [200, 503]) {
 						server.closeAllConnections();
 						await new Promise(resolve => server.close(resolve));
 					}
-				`, { PI_CODING_AGENT_DIR: home });
+				`,
+					{ PI_CODING_AGENT_DIR: home },
+				);
 				assert.equal(child.status, 0, child.stderr);
 				const output = JSON.parse(child.stdout.trim());
 				assert.equal(output.headersReceived, true, "must reach response-body consumption before cancellation");
@@ -184,11 +225,14 @@ for (const status of [200, 503]) {
 test("SerpApi redacts the resolved credential in JSON error envelopes", async () => {
 	const home = await createHome({ serpapiApiKey: "unused-config-key" });
 	try {
-		const child = runChild(`
+		const child = await runChild(
+			`
 			globalThis.fetch = async () => new Response(JSON.stringify({ error: "invalid api_key resolved-serpapi-secret" }));
 			const { searchWithSerpApi } = await import(${JSON.stringify(serpApiModuleUrl)});
 			try { await searchWithSerpApi("redact envelope"); } catch (error) { console.log(JSON.stringify({ error: String(error) })); }
-		`, { PI_CODING_AGENT_DIR: home, SERPAPI_KEY: "resolved-serpapi-secret" });
+		`,
+			{ PI_CODING_AGENT_DIR: home, SERPAPI_KEY: "resolved-serpapi-secret" },
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.match(output.error, /SerpApi returned invalid response: invalid api_key \[redacted\]/);
@@ -200,11 +244,14 @@ test("SerpApi redacts the resolved credential in JSON error envelopes", async ()
 
 test("SerpApi redacts API errors and appears in the Curator", async () => {
 	const home = await createHome({ serpapiApiKey: "serpapi-secret" });
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("invalid serpapi-secret", { status: 401 });
 		const { searchWithSerpApi } = await import(${JSON.stringify(serpApiModuleUrl)});
 		try { await searchWithSerpApi("redact"); } catch (error) { console.log(JSON.stringify({ error: String(error) })); }
-	`, { PI_CODING_AGENT_DIR: home });
+	`,
+		{ PI_CODING_AGENT_DIR: home },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.match(output.error, /\[redacted\]/);

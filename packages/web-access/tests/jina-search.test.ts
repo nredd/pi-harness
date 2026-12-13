@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const jinaModuleUrl = new URL("../src/jina-search.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -43,15 +43,15 @@ const PROVIDER_ENV_KEYS = [
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-jina-search-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(join(home, ".pi", "agent", "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of PROVIDER_ENV_KEYS) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -62,25 +62,34 @@ function runChild(script, env = {}) {
 
 test("Jina Search availability reads environment and config credentials", async () => {
 	const emptyHome = await createHome();
-	let child = runChild(`
+	let child = await runChild(
+		`
 		const { isJinaSearchAvailable } = await import(${JSON.stringify(jinaModuleUrl)});
 		console.log(String(isJinaSearchAvailable()));
-	`, { HOME: emptyHome, USERPROFILE: emptyHome });
+	`,
+		{ HOME: emptyHome, USERPROFILE: emptyHome },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(`
+	child = await runChild(
+		`
 		const { isJinaSearchAvailable } = await import(${JSON.stringify(jinaModuleUrl)});
 		console.log(String(isJinaSearchAvailable()));
-	`, { HOME: emptyHome, USERPROFILE: emptyHome, JINA_API_KEY: "synthetic-jina-env-key" });
+	`,
+		{ HOME: emptyHome, USERPROFILE: emptyHome, JINA_API_KEY: "synthetic-jina-env-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 
 	const configHome = await createHome({ jinaApiKey: "synthetic-jina-config-key" });
-	child = runChild(`
+	child = await runChild(
+		`
 		const { isJinaSearchAvailable } = await import(${JSON.stringify(jinaModuleUrl)});
 		console.log(String(isJinaSearchAvailable()));
-	`, { HOME: configHome, USERPROFILE: configHome });
+	`,
+		{ HOME: configHome, USERPROFILE: configHome },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 });
@@ -91,7 +100,8 @@ test("Jina Search resolves command credentials only when a request starts", asyn
 	const home = await createHome({
 		jinaApiKey: `!touch ${marker} && printf synthetic-jina-command-key`,
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { existsSync } from "node:fs";
 		const { isJinaSearchAvailable, searchWithJina } = await import(${JSON.stringify(jinaModuleUrl)});
 		const availableBefore = isJinaSearchAvailable();
@@ -103,7 +113,9 @@ test("Jina Search resolves command credentials only when a request starts", asyn
 		};
 		await searchWithJina("credential timing");
 		console.log(JSON.stringify({ availableBefore, ranBefore, ranAfter: existsSync(${JSON.stringify(marker)}), authorization }));
-	`, { HOME: home, USERPROFILE: home });
+	`,
+		{ HOME: home, USERPROFILE: home },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), {
@@ -117,7 +129,8 @@ test("Jina Search resolves command credentials only when a request starts", asyn
 
 test("explicit Jina search maps filters, full content, unique results, and truthful headers", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init = {}) => {
 			captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)) };
@@ -140,13 +153,18 @@ test("explicit Jina search maps filters, full content, unique results, and truth
 			domainFilter: ["https://docs.jina.ai/search", "-reddit.com"],
 		});
 		console.log(JSON.stringify({ captured, result }));
-	`, { HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	const requestUrl = new URL(output.captured.url);
 	assert.equal(requestUrl.origin, "https://s.jina.ai");
-	assert.equal(decodeURIComponent(requestUrl.pathname.slice(1)), "jina search docs -site:reddit.com published in the past week");
+	assert.equal(
+		decodeURIComponent(requestUrl.pathname.slice(1)),
+		"jina search docs -site:reddit.com published in the past week",
+	);
 	assert.deepEqual(requestUrl.searchParams.getAll("site"), ["docs.jina.ai"]);
 	assert.equal(requestUrl.searchParams.get("count"), "2");
 	assert.equal(output.captured.headers.authorization, "Bearer synthetic-jina-test-key");
@@ -167,7 +185,8 @@ test("explicit Jina search maps filters, full content, unique results, and truth
 
 test("Jina Search skips page crawling without includeContent and accepts the direct array response", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init = {}) => {
 			captured = { url: String(url), headers: Object.fromEntries(new Headers(init.headers)) };
@@ -178,26 +197,33 @@ test("Jina Search skips page crawling without includeContent and accepts the dir
 		const { searchWithJina } = await import(${JSON.stringify(jinaModuleUrl)});
 		const result = await searchWithJina("basic search", { numResults: 99 });
 		console.log(JSON.stringify({ captured, result }));
-	`, { HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(new URL(output.captured.url).searchParams.get("count"), "20");
 	assert.equal(output.captured.headers["x-respond-with"], "no-content");
 	assert.equal("inlineContent" in output.result, false);
-	assert.deepEqual(output.result.results, [{ title: "Result", url: "https://example.com/result", snippet: "Result snippet" }]);
+	assert.deepEqual(output.result.results, [
+		{ title: "Result", url: "https://example.com/result", snippet: "Result snippet" },
+	]);
 });
 
 test("Jina Search errors redact credentials and retain an HTTP-classifiable status", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({ detail: "rejected synthetic-jina-secret" }), { status: 401 });
 		const { searchWithJina } = await import(${JSON.stringify(jinaModuleUrl)});
 		let error = "";
 		try { await searchWithJina("redact me"); }
 		catch (err) { error = String(err); }
 		console.log(JSON.stringify({ error }));
-	`, { HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-secret" });
+	`,
+		{ HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-secret" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -208,14 +234,17 @@ test("Jina Search errors redact credentials and retain an HTTP-classifiable stat
 
 test("Jina Search invalid JSON errors do not include response body credentials", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response("synthetic-jina-secret malformed", { status: 200 });
 		const { searchWithJina } = await import(${JSON.stringify(jinaModuleUrl)});
 		let error = "";
 		try { await searchWithJina("invalid json"); }
 		catch (err) { error = String(err); }
 		console.log(JSON.stringify({ error }));
-	`, { HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-secret" });
+	`,
+		{ HOME: home, USERPROFILE: home, JINA_API_KEY: "synthetic-jina-secret" },
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -227,7 +256,8 @@ test("configured routing treats Jina's own timeout as transient rather than call
 	const home = await createHome({
 		searchRouting: { providers: ["jina", "tavily"], fallbackOn: ["transient"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const originalTimeout = AbortSignal.timeout;
 		AbortSignal.timeout = () => AbortSignal.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
 		const calls = [];
@@ -246,13 +276,15 @@ test("configured routing treats Jina's own timeout as transient rather than call
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("timeout route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
-		JINA_API_KEY: "synthetic-jina-test-key",
-		TAVILY_API_KEY: "synthetic-tavily-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			JINA_API_KEY: "synthetic-jina-test-key",
+			TAVILY_API_KEY: "synthetic-tavily-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -264,7 +296,8 @@ test("configured routing treats a Jina response-body timeout as transient", asyn
 	const home = await createHome({
 		searchRouting: { providers: ["jina", "tavily"], fallbackOn: ["transient"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const originalTimeout = AbortSignal.timeout;
 		AbortSignal.timeout = () => AbortSignal.abort(new DOMException("The operation was aborted due to timeout", "TimeoutError"));
 		const calls = [];
@@ -289,13 +322,15 @@ test("configured routing treats a Jina response-body timeout as transient", asyn
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("body timeout route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
-		JINA_API_KEY: "synthetic-jina-test-key",
-		TAVILY_API_KEY: "synthetic-tavily-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			JINA_API_KEY: "synthetic-jina-test-key",
+			TAVILY_API_KEY: "synthetic-tavily-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -305,7 +340,8 @@ test("configured routing treats a Jina response-body timeout as transient", asyn
 
 test("Jina envelope failures are recorded as activity errors", async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			code: 429,
 			message: "quota exhausted",
@@ -317,12 +353,14 @@ test("Jina envelope failures are recorded as activity errors", async () => {
 		]);
 		try { await searchWithJina("activity envelope failure"); } catch {}
 		console.log(JSON.stringify(activityMonitor.getEntries().at(-1)));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
-		JINA_API_KEY: "synthetic-jina-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			JINA_API_KEY: "synthetic-jina-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const entry = JSON.parse(child.stdout.trim());
@@ -334,7 +372,8 @@ test("configured routing preserves Jina envelope status codes", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["jina", "tavily"], fallbackOn: ["quota"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -350,13 +389,15 @@ test("configured routing preserves Jina envelope status codes", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("quota route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, calls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
-		JINA_API_KEY: "synthetic-jina-test-key",
-		TAVILY_API_KEY: "synthetic-tavily-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			JINA_API_KEY: "synthetic-jina-test-key",
+			TAVILY_API_KEY: "synthetic-tavily-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -368,7 +409,8 @@ test("configured searchRouting can select Jina Search", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["jina"], fallbackOn: ["network"] },
 	});
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			code: 200,
 			status: 20000,
@@ -377,7 +419,14 @@ test("configured searchRouting can select Jina Search", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("route", { provider: "auto" });
 		console.log(JSON.stringify({ provider: result.provider, results: result.results }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: join(home, ".pi", "agent"), JINA_API_KEY: "synthetic-jina-test-key" });
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: join(home, ".pi", "agent"),
+			JINA_API_KEY: "synthetic-jina-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -387,7 +436,8 @@ test("configured searchRouting can select Jina Search", async () => {
 
 test('provider "all" includes configured Jina Search alongside zero-config Exa', async () => {
 	const home = await createHome();
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const target = String(url);
@@ -409,13 +459,21 @@ test('provider "all" includes configured Jina Search alongside zero-config Exa',
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("combined", { provider: "all" });
 		console.log(JSON.stringify({ calls, result }));
-	`, { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, JINA_API_KEY: "synthetic-jina-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, JINA_API_KEY: "synthetic-jina-test-key" },
+	);
 
 	assert.equal(child.status, 0, child.stderr || child.error?.message);
 	const output = JSON.parse(child.stdout.trim());
 	assert.ok(output.calls.some((url) => url.startsWith("https://s.jina.ai/")));
-	assert.deepEqual(output.result.providerResponses.map((result) => result.provider), ["exa", "jina"]);
-	assert.deepEqual(output.result.results.map((result) => result.url), ["https://example.com/exa", "https://example.com/jina"]);
+	assert.deepEqual(
+		output.result.providerResponses.map((result) => result.provider),
+		["exa", "jina"],
+	);
+	assert.deepEqual(
+		output.result.results.map((result) => result.url),
+		["https://example.com/exa", "https://example.com/jina"],
+	);
 	assert.match(output.result.answer, /## Jina/);
 });
 

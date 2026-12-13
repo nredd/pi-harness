@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { test } from "vitest";
 import { resolveWebSearchWorkflow } from "../src/curator-run.ts";
 
 const indexSrc = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
@@ -20,7 +20,10 @@ test("auto-summary skips curator and reuses summary model fallback plumbing", ()
 	assert.match(indexSrc, /const parsed = splitThinkingSuffix\(selector\)/);
 	assert.match(indexSrc, /summaryModels\.push\(\{ value: selector, label: selector \}\)/);
 	assert.match(indexSrc, /return selector/);
-	assert.match(indexSrc, /await generateSummaryDraft\(\s*searchResults,\s*summaryContext,\s*signal,\s*summaryModelChoices\.defaultSummaryModel \?\? undefined,\s*undefined,\s*undefined,\s*getSummaryGenerationDeadlineMs\(\),\s*getSummaryInstructions\(\),\s*\)/);
+	assert.match(
+		indexSrc,
+		/await generateSummaryDraft\(\s*searchResults,\s*summaryContext,\s*signal,\s*summaryModelChoices\.defaultSummaryModel \?\? undefined,\s*undefined,\s*undefined,\s*getSummaryGenerationDeadlineMs\(\),\s*getSummaryInstructions\(\),\s*\)/,
+	);
 	assert.match(coreSrc, /workflow: call\.summarize \? "auto-summary" : undefined/);
 });
 

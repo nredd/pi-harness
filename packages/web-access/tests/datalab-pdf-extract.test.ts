@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalKey = process.env.DATALAB_API_KEY;
@@ -8,11 +8,9 @@ const originalLocation = process.env.DATALAB_PROCESSING_LOCATION;
 const originalBase = process.env.DATALAB_API_BASE;
 process.env.DATALAB_API_KEY = "synthetic-datalab-key";
 
-const { extractPDFViaDatalab, getDatalabApiBase } = await import(
-	"../src/datalab-pdf-extract.ts"
-);
+const { extractPDFViaDatalab, getDatalabApiBase } = await import("../src/datalab-pdf-extract.ts");
 
-after(() => {
+afterAll(() => {
 	globalThis.fetch = originalFetch;
 	restoreEnv("DATALAB_API_KEY", originalKey);
 	restoreEnv("DATALAB_MODE", originalMode);
@@ -24,6 +22,7 @@ test("Datalab conversion uploads the PDF, converts with a datalab reference, and
 	const calls = [];
 	globalThis.fetch = async (url, init) => {
 		calls.push({ url: String(url), init });
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -36,22 +35,13 @@ test("Datalab conversion uploads the PDF, converts with a datalab reference, and
 	const byUrl = calls.map((call) => call.url);
 	assert.equal(byUrl.filter((url) => url.endsWith("/files/upload")).length, 1);
 	assert.equal(byUrl.filter((url) => url.includes("/put/")).length, 1);
-	assert.equal(
-		byUrl.filter((url) => url.endsWith("/files/7/confirm")).length,
-		1,
-	);
+	assert.equal(byUrl.filter((url) => url.endsWith("/files/7/confirm")).length, 1);
 	assert.equal(byUrl.filter((url) => url.endsWith("/convert")).length, 1);
 	assert.equal(byUrl.filter((url) => url.endsWith("/check/abc123")).length, 1);
 
 	const upload = calls.find((call) => call.url.endsWith("/files/upload"));
-	assert.equal(
-		new Headers(upload.init.headers).get("x-api-key"),
-		"synthetic-datalab-key",
-	);
-	assert.equal(
-		new Headers(upload.init.headers).get("content-type"),
-		"application/json",
-	);
+	assert.equal(new Headers(upload.init.headers).get("x-api-key"), "synthetic-datalab-key");
+	assert.equal(new Headers(upload.init.headers).get("content-type"), "application/json");
 	const uploadBody = parseJsonBody(upload.init.body);
 	assert.ok(uploadBody, "upload body did not parse");
 	assert.equal(uploadBody.filename, "sample-document.pdf");
@@ -60,17 +50,11 @@ test("Datalab conversion uploads the PDF, converts with a datalab reference, and
 
 	const put = calls.find((call) => call.url.includes("/put/"));
 	assert.equal(put.init.method, "PUT");
-	assert.equal(
-		new Headers(put.init.headers).get("content-type"),
-		"application/pdf",
-	);
+	assert.equal(new Headers(put.init.headers).get("content-type"), "application/pdf");
 
 	const convert = calls.find((call) => call.url.endsWith("/convert"));
 	assert.equal(convert.init.method, "POST");
-	assert.equal(
-		new Headers(convert.init.headers).get("x-api-key"),
-		"synthetic-datalab-key",
-	);
+	assert.equal(new Headers(convert.init.headers).get("x-api-key"), "synthetic-datalab-key");
 	const body = convert.init.body;
 	assert.ok(body instanceof FormData);
 	assert.equal(body.get("file_url"), "datalab://file-7");
@@ -80,9 +64,7 @@ test("Datalab conversion uploads the PDF, converts with a datalab reference, and
 	assert.equal(body.get("mode"), "balanced");
 	assert.equal(body.get("processing_location"), null);
 
-	const cleanup = calls.find(
-		(call) => call.url.endsWith("/files/7") && call.init.method === "DELETE",
-	);
+	const cleanup = calls.find((call) => call.url.endsWith("/files/7") && call.init.method === "DELETE");
 	assert.ok(cleanup, "expected best-effort file cleanup after conversion");
 
 	assert.match(result.markdown, /^<!-- Page 1 -->/);
@@ -95,6 +77,7 @@ test("Datalab conversion still succeeds when cleanup fails", async () => {
 		if (String(url).endsWith("/files/7") && init.method === "DELETE") {
 			throw new Error("cleanup transport failure");
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -127,6 +110,7 @@ test("Datalab conversion honors processing location and mode selection", async (
 				page_count: 1,
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -150,13 +134,11 @@ test("Datalab conversion rejects a missing file_id before uploading", async () =
 				reference: "datalab://file-7",
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/missing file_id/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /missing file_id/);
 	assert.equal(
 		calls.some((url) => url.includes("/put/")),
 		false,
@@ -172,13 +154,11 @@ test("Datalab conversion rejects valid JSON that is not an object", async () => 
 				headers: { "content-type": "application/json" },
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/invalid JSON object/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /invalid JSON object/);
 });
 
 test("Datalab conversion returns immediately when the convert response is complete", async () => {
@@ -193,6 +173,7 @@ test("Datalab conversion returns immediately when the convert response is comple
 				page_count: 1,
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -213,6 +194,7 @@ test("Datalab conversion rejects HTTP errors with the status and redacted body",
 				headers: { "content-type": "application/json" },
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -227,14 +209,13 @@ test("Datalab conversion redacts API keys from transport errors", async () => {
 		throw new Error("network failure for synthetic-datalab-key");
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		(error) => {
-			assert.equal(error.name, "Error");
-			assert.doesNotMatch(error.message, /synthetic-datalab-key/);
-			return true;
-		},
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), (error) => {
+		// @ts-expect-error -- untyped upstream test double
+		assert.equal(error.name, "Error");
+		// @ts-expect-error -- untyped upstream test double
+		assert.doesNotMatch(error.message, /synthetic-datalab-key/);
+		return true;
+	});
 });
 
 test("Datalab conversion rejects a streamed response above its byte limit", async () => {
@@ -250,13 +231,11 @@ test("Datalab conversion rejects a streamed response above its byte limit", asyn
 				{ status: 200 },
 			);
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/response too large/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /response too large/);
 });
 
 test("Datalab conversion rejects failed conversion status", async () => {
@@ -274,13 +253,11 @@ test("Datalab conversion rejects failed conversion status", async () => {
 				error: "document is corrupt",
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/document is corrupt/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /document is corrupt/);
 });
 
 test("Datalab conversion rejects empty markdown", async () => {
@@ -293,13 +270,11 @@ test("Datalab conversion rejects empty markdown", async () => {
 				page_count: 1,
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/empty markdown/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /empty markdown/);
 });
 
 test("Datalab conversion times out while polling without waiting a full poll interval", async () => {
@@ -313,6 +288,7 @@ test("Datalab conversion times out while polling without waiting a full poll int
 		if (String(url).endsWith("/check/abc")) {
 			return jsonResponse({ status: "processing" });
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -325,10 +301,7 @@ test("Datalab conversion times out while polling without waiting a full poll int
 		}),
 		/timed out/,
 	);
-	assert.ok(
-		Date.now() - started < 500,
-		"polling must not delay a 60ms timeout by its 1.5s interval",
-	);
+	assert.ok(Date.now() - started < 500, "polling must not delay a 60ms timeout by its 1.5s interval");
 });
 
 test("Datalab cancellation returns without awaiting best-effort cleanup", async () => {
@@ -346,12 +319,14 @@ test("Datalab cancellation returns without awaiting best-effort cleanup", async 
 		finishCleanup = resolve;
 	});
 
+	// @ts-expect-error -- untyped upstream test double
 	globalThis.fetch = async (url, init) => {
 		if (String(url).endsWith("/convert")) markConvertSubmitted();
 		if (String(url).endsWith("/files/7") && init.method === "DELETE") {
 			markCleanupStarted();
 			return cleanupBlocked;
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -365,7 +340,9 @@ test("Datalab cancellation returns without awaiting best-effort cleanup", async 
 	await cleanupStarted;
 
 	const outcome = await settlesWithin(extraction, 100);
+	// @ts-expect-error -- untyped upstream test double
 	assert.equal(outcome.status, "rejected");
+	// @ts-expect-error -- untyped upstream test double
 	assert.equal(outcome.error.name, "AbortError");
 	finishCleanup(new Response(null, { status: 200 }));
 });
@@ -380,13 +357,11 @@ test("Datalab conversion rejects a cross-origin polling URL", async () => {
 				request_check_url: "https://untrusted.example.test/check/abc",
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
-	await assert.rejects(
-		extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }),
-		/unexpected origin/,
-	);
+	await assert.rejects(extractPDFViaDatalab(new ArrayBuffer(1), { maxPages: 1, title: "Doc" }), /unexpected origin/);
 	assert.equal(
 		calls.some((url) => url.includes("untrusted.example.test")),
 		false,
@@ -399,6 +374,7 @@ test("Datalab conversion surfaces missing request_check_url", async () => {
 		if (String(url).endsWith("/convert")) {
 			return jsonResponse({ status: "processing" });
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -421,6 +397,7 @@ test("Datalab conversion honors a custom API base", async () => {
 				page_count: 1,
 			});
 		}
+		// @ts-expect-error -- untyped upstream test double
 		return route(url, init);
 	};
 
@@ -430,16 +407,8 @@ test("Datalab conversion honors a custom API base", async () => {
 		title: "Doc",
 	});
 	assert.match(result.markdown, /Custom/);
-	assert.ok(
-		seen.some((url) =>
-			url.startsWith("https://datalab.example.test/api/v1/files/upload"),
-		),
-	);
-	assert.ok(
-		seen.some((url) =>
-			url.startsWith("https://datalab.example.test/api/v1/convert"),
-		),
-	);
+	assert.ok(seen.some((url) => url.startsWith("https://datalab.example.test/api/v1/files/upload")));
+	assert.ok(seen.some((url) => url.startsWith("https://datalab.example.test/api/v1/convert")));
 	delete process.env.DATALAB_API_BASE;
 });
 
@@ -499,20 +468,16 @@ function route(url) {
 		return jsonResponse({
 			status: "complete",
 			success: true,
-			markdown:
-				"<!-- Page 1 -->\n# Sample Document\n\nFirst page.\n\n<!-- Page 2 -->\n\nSecond page.",
+			markdown: "<!-- Page 1 -->\n# Sample Document\n\nFirst page.\n\n<!-- Page 2 -->\n\nSecond page.",
 			page_count: 2,
 			parse_quality_score: 4.5,
 			cost_breakdown: { total_cost_cents: 1 },
 		});
 	}
-	return new Response(
-		JSON.stringify({ detail: "unexpected fetch: " + urlString }),
-		{
-			status: 418,
-			headers: { "content-type": "application/json" },
-		},
-	);
+	return new Response(JSON.stringify({ detail: `unexpected fetch: ${urlString}` }), {
+		status: 418,
+		headers: { "content-type": "application/json" },
+	});
 }
 
 function parseJsonBody(value) {

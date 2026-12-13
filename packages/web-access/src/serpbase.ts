@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const SERPBASE_API_URL = "https://api.serpbase.dev/google/search";
@@ -74,9 +74,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"SerpBase API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "serpbaseApiKey": "your-key" }\n` +
-			"  2. Set SERPBASE_API_KEY environment variable\n" +
-			"Get a key at https://serpbase.dev",
+				`  1. Create ${CONFIG_PATH} with { "serpbaseApiKey": "your-key" }\n` +
+				"  2. Set SERPBASE_API_KEY environment variable\n" +
+				"Get a key at https://serpbase.dev",
 		);
 	}
 	return apiKey;
@@ -124,7 +124,7 @@ function passesDomainFilters(url: string, filters: DomainFilters): boolean {
 function buildQuery(query: string, filters: DomainFilters): string {
 	const parts = [query];
 	if (filters.include.length === 1) parts.push(`site:${filters.include[0]}`);
-	if (filters.include.length > 1) parts.push(`(${filters.include.map(domain => `site:${domain}`).join(" OR ")})`);
+	if (filters.include.length > 1) parts.push(`(${filters.include.map((domain) => `site:${domain}`).join(" OR ")})`);
 	for (const domain of filters.exclude) parts.push(`-site:${domain}`);
 	return parts.join(" ");
 }
@@ -141,7 +141,8 @@ function parseResponse(value: unknown): SerpBaseResponse {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
 	const envelope = value as SerpBaseResponse;
 	if (typeof envelope.error === "string" && envelope.error.trim()) {
-		const suffix = typeof envelope.status === "number" || typeof envelope.status === "string" ? ` (status ${envelope.status})` : "";
+		const suffix =
+			typeof envelope.status === "number" || typeof envelope.status === "string" ? ` (status ${envelope.status})` : "";
 		throw invalidResponse(`${envelope.error}${suffix}`);
 	}
 	const organic = envelope.organic_results ?? envelope.organic ?? envelope.results;
@@ -150,7 +151,11 @@ function parseResponse(value: unknown): SerpBaseResponse {
 }
 
 export function isSerpBaseAvailable(): boolean {
-	return hasCredentialSource({ provider: "SerpBase", configuredValue: loadConfig().serpbaseApiKey, environmentValue: process.env.SERPBASE_API_KEY });
+	return hasCredentialSource({
+		provider: "SerpBase",
+		configuredValue: loadConfig().serpbaseApiKey,
+		environmentValue: process.env.SERPBASE_API_KEY,
+	});
 }
 
 export async function searchWithSerpBase(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
@@ -162,13 +167,16 @@ export async function searchWithSerpBase(query: string, options: SearchOptions =
 	// SerpBase's Google Search endpoint authenticates with an `api_key` query parameter.
 	url.searchParams.set("api_key", apiKey);
 	url.searchParams.set("num", String(numResults));
-	if (options.recencyFilter && RECENCY_TBS[options.recencyFilter]) url.searchParams.set("tbs", RECENCY_TBS[options.recencyFilter]);
+	if (options.recencyFilter && RECENCY_TBS[options.recencyFilter])
+		url.searchParams.set("tbs", RECENCY_TBS[options.recencyFilter]);
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	let response: Response;
 	try {
 		response = await fetch(url, {
 			headers: { Accept: "application/json" },
-			signal: options.signal ? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal]) : AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			signal: options.signal
+				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
 		});
 	} catch (err) {
 		const message = errorMessage(err);
@@ -201,7 +209,8 @@ export async function searchWithSerpBase(query: string, options: SearchOptions =
 		results.push({
 			title: typeof item.title === "string" && item.title.trim() ? item.title : `Source ${results.length + 1}`,
 			url,
-			snippet: typeof item.snippet === "string" ? item.snippet : typeof item.description === "string" ? item.description : "",
+			snippet:
+				typeof item.snippet === "string" ? item.snippet : typeof item.description === "string" ? item.description : "",
 		});
 		if (results.length >= numResults) break;
 	}

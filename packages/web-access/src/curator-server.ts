@@ -10,7 +10,13 @@ const MAX_BODY_SIZE = 64 * 1024;
 
 type ServerState = "SEARCHING" | "RESULT_SELECTION" | "COMPLETED";
 type CuratorResultEventData = IndexedCuratorSearchEntry & { slotIndex?: number };
-type CuratorSearchErrorEventData = { queryIndex: number; query: string; error: string; provider?: string; slotIndex?: number };
+type CuratorSearchErrorEventData = {
+	queryIndex: number;
+	query: string;
+	error: string;
+	provider?: string;
+	slotIndex?: number;
+};
 type CuratorStoredEvent =
 	| { event: "result"; data: CuratorResultEventData }
 	| { event: "search-error"; data: CuratorSearchErrorEventData };
@@ -41,7 +47,13 @@ export interface IndexedCuratorSearchEntry extends CuratorSearchEntry {
 }
 
 export interface CuratorServerCallbacks {
-	onSubmit: (payload: { selectedQueryIndices: number[]; summary?: string; summaryMeta?: SummaryMeta; rawResults?: boolean; autoApproveRemainingSearches?: boolean }) => void;
+	onSubmit: (payload: {
+		selectedQueryIndices: number[];
+		summary?: string;
+		summaryMeta?: SummaryMeta;
+		rawResults?: boolean;
+		autoApproveRemainingSearches?: boolean;
+	}) => void;
 	onCancel: (reason: "user" | "timeout" | "stale") => void;
 	onProviderChange: (provider: string) => void;
 	onAddSearch: (query: string, provider?: string) => Promise<CuratorSearchEntry[]>;
@@ -60,7 +72,12 @@ export interface CuratorServerHandle {
 	url: string;
 	close: () => void;
 	pushResult: (queryIndex: number, data: CuratorSearchEntry & { query?: string; slotIndex?: number }) => void;
-	pushError: (queryIndex: number, error: string, provider?: string, meta?: { query?: string; slotIndex?: number }) => void;
+	pushError: (
+		queryIndex: number,
+		error: string,
+		provider?: string,
+		meta?: { query?: string; slotIndex?: number },
+	) => void;
 	searchesDone: () => void;
 	/** Reports browser connection state so a cancelled search can surface WHY it
 	 * went stale (e.g. the browser never connected). */
@@ -150,11 +167,7 @@ function normalizeSummaryMeta(value: unknown): SummaryMeta | null {
 	if (!value || typeof value !== "object") return null;
 	const meta = value as Record<string, unknown>;
 
-	const model = meta.model === null
-		? null
-		: typeof meta.model === "string"
-			? meta.model
-			: undefined;
+	const model = meta.model === null ? null : typeof meta.model === "string" ? meta.model : undefined;
 	if (model === undefined) return null;
 
 	const durationMs = meta.durationMs;
@@ -169,9 +182,7 @@ function normalizeSummaryMeta(value: unknown): SummaryMeta | null {
 	const fallbackReason = typeof meta.fallbackReason === "string" ? meta.fallbackReason : undefined;
 	if (meta.fallbackReason !== undefined && fallbackReason === undefined) return null;
 
-	const phase = meta.phase === "summary-model" || meta.phase === "deterministic-fallback"
-		? meta.phase
-		: undefined;
+	const phase = meta.phase === "summary-model" || meta.phase === "deterministic-fallback" ? meta.phase : undefined;
 	if (meta.phase !== undefined && phase === undefined) return null;
 	if (phase === "deterministic-fallback" && fallbackUsed !== true) return null;
 	if (phase === "summary-model" && fallbackUsed !== false) return null;
@@ -243,7 +254,9 @@ export function startCuratorServer(
 		}
 		abortInFlightSummarize();
 		if (sseResponse) {
-			try { sseResponse.end(); } catch {}
+			try {
+				sseResponse.end();
+			} catch {}
 			sseResponse = null;
 		}
 		return true;
@@ -256,11 +269,8 @@ export function startCuratorServer(
 
 	const getEffectiveTimeoutMs = (): number => Math.max(1000, Math.floor(clientTimeoutSeconds) * 1000);
 
-	const shouldTimeoutFromClientIdle = (): boolean => (
-		state === "RESULT_SELECTION" &&
-		clientIdleMs !== null &&
-		clientIdleMs >= getEffectiveTimeoutMs()
-	);
+	const shouldTimeoutFromClientIdle = (): boolean =>
+		state === "RESULT_SELECTION" && clientIdleMs !== null && clientIdleMs >= getEffectiveTimeoutMs();
 
 	function validateToken(body: unknown, res: ServerResponse): boolean {
 		if (!body || typeof body !== "object") {
@@ -392,7 +402,9 @@ export function startCuratorServer(
 					return;
 				}
 				if (sseResponse) {
-					try { sseResponse.end(); } catch {}
+					try {
+						sseResponse.end();
+					} catch {}
 				}
 				res.writeHead(200, {
 					"Content-Type": "text/event-stream",
@@ -407,7 +419,9 @@ export function startCuratorServer(
 				if (sseKeepalive) clearInterval(sseKeepalive);
 				sseKeepalive = setInterval(() => {
 					if (sseResponse) {
-						try { sseResponse.write(":keepalive\n\n"); } catch {}
+						try {
+							sseResponse.write(":keepalive\n\n");
+						} catch {}
 					}
 				}, 15000);
 				req.on("close", () => {
@@ -433,7 +447,11 @@ export function startCuratorServer(
 				if (!validateToken(body, res)) return;
 				touchHeartbeat();
 				const heartbeat = body as { idleMs?: unknown; timeoutSec?: unknown };
-				if (typeof heartbeat.timeoutSec === "number" && Number.isFinite(heartbeat.timeoutSec) && heartbeat.timeoutSec > 0) {
+				if (
+					typeof heartbeat.timeoutSec === "number" &&
+					Number.isFinite(heartbeat.timeoutSec) &&
+					heartbeat.timeoutSec > 0
+				) {
 					clientTimeoutSeconds = Math.min(600, Math.floor(heartbeat.timeoutSec));
 				}
 				if (typeof heartbeat.idleMs === "number" && Number.isFinite(heartbeat.idleMs) && heartbeat.idleMs >= 0) {
@@ -494,11 +512,13 @@ export function startCuratorServer(
 				try {
 					const results = await callbacks.onAddSearch(trimmedQuery, provider);
 					if (results.length === 0) throw new Error("Search returned no provider results");
-					const entries = results.map((result, index): IndexedCuratorSearchEntry => ({
-						...result,
-						queryIndex: index === 0 ? qi : nextQueryIndex++,
-						query: trimmedQuery,
-					}));
+					const entries = results.map(
+						(result, index): IndexedCuratorSearchEntry => ({
+							...result,
+							queryIndex: index === 0 ? qi : nextQueryIndex++,
+							query: trimmedQuery,
+						}),
+					);
 					callbacks.onAddSearchResults(entries);
 					sendJson(res, 200, { ok: true, ...entries[0], entries });
 				} catch (err) {
@@ -547,9 +567,8 @@ export function startCuratorServer(
 				}
 
 				const bodyFeedback = (body as { feedback?: unknown }).feedback;
-				const feedback = typeof bodyFeedback === "string" && bodyFeedback.trim().length > 0
-					? bodyFeedback.trim()
-					: undefined;
+				const feedback =
+					typeof bodyFeedback === "string" && bodyFeedback.trim().length > 0 ? bodyFeedback.trim() : undefined;
 
 				abortInFlightSummarize();
 				const controller = new AbortController();
@@ -651,15 +670,18 @@ export function startCuratorServer(
 					return;
 				}
 				const rawResults = (body as { rawResults?: unknown }).rawResults === true;
-				const autoApproveRemainingSearches = (body as { autoApproveRemainingSearches?: unknown }).autoApproveRemainingSearches === true;
+				const autoApproveRemainingSearches =
+					(body as { autoApproveRemainingSearches?: unknown }).autoApproveRemainingSearches === true;
 				sendJson(res, 200, { ok: true });
-				setImmediate(() => callbacks.onSubmit({
-					selectedQueryIndices: parsed.indices,
-					...(summary !== undefined ? { summary } : {}),
-					...(summaryMeta !== undefined ? { summaryMeta } : {}),
-					rawResults,
-					...(autoApproveRemainingSearches ? { autoApproveRemainingSearches: true } : {}),
-				}));
+				setImmediate(() =>
+					callbacks.onSubmit({
+						selectedQueryIndices: parsed.indices,
+						...(summary !== undefined ? { summary } : {}),
+						...(summaryMeta !== undefined ? { summaryMeta } : {}),
+						rawResults,
+						...(autoApproveRemainingSearches ? { autoApproveRemainingSearches: true } : {}),
+					}),
+				);
 				return;
 			}
 
@@ -729,7 +751,9 @@ export function startCuratorServer(
 				url,
 				close: () => {
 					const wasOpen = markCompleted();
-					try { server.close(); } catch {}
+					try {
+						server.close();
+					} catch {}
 					if (wasOpen) {
 						setImmediate(() => callbacks.onCancel("stale"));
 					}
@@ -737,14 +761,24 @@ export function startCuratorServer(
 				pushResult: (queryIndex, data) => {
 					if (completed) return;
 					nextQueryIndex = Math.max(nextQueryIndex, queryIndex + 1);
-					const eventData: CuratorResultEventData = { ...data, queryIndex, query: data.query ?? queries[queryIndex] ?? "" };
+					const eventData: CuratorResultEventData = {
+						...data,
+						queryIndex,
+						query: data.query ?? queries[queryIndex] ?? "",
+					};
 					retainStreamedEvent({ event: "result", data: eventData });
 					sendSSE("result", eventData);
 				},
 				pushError: (queryIndex, error, provider, meta) => {
 					if (completed) return;
 					nextQueryIndex = Math.max(nextQueryIndex, queryIndex + 1);
-					const eventData: CuratorSearchErrorEventData = { queryIndex, query: meta?.query ?? queries[queryIndex] ?? "", error, provider, slotIndex: meta?.slotIndex };
+					const eventData: CuratorSearchErrorEventData = {
+						queryIndex,
+						query: meta?.query ?? queries[queryIndex] ?? "",
+						error,
+						provider,
+						slotIndex: meta?.slotIndex,
+					};
 					retainStreamedEvent({ event: "search-error", data: eventData });
 					sendSSE("search-error", eventData);
 				},

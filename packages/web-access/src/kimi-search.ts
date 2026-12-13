@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { redactCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
@@ -152,14 +152,14 @@ export async function searchWithKimi(
 ): Promise<SearchResponse> {
 	const auth = await resolveKimiAuth(ctx);
 	if (!auth) {
-		throw new Error("Kimi Code web search unavailable. Run /login kimi-coding to authenticate a Kimi Code Plan account.");
+		throw new Error(
+			"Kimi Code web search unavailable. Run /login kimi-coding to authenticate a Kimi Code Plan account.",
+		);
 	}
 
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const timeoutSignal = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
-	const requestSignal = options.signal
-		? AbortSignal.any([timeoutSignal, options.signal])
-		: timeoutSignal;
+	const requestSignal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
 	try {
 		const response = await fetch(KIMI_SEARCH_URL, {
 			method: "POST",

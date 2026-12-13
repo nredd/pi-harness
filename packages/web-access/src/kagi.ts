@@ -1,11 +1,17 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
-import { fetchRemoteUrl, loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl, type SsrfConfig } from "./ssrf-protection.ts";
+import {
+	fetchRemoteUrl,
+	loadFetchContentDomainPolicy,
+	loadSsrfConfig,
+	type SsrfConfig,
+	validateRemoteUrl,
+} from "./ssrf-protection.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const KAGI_SEARCH_URL = "https://kagi.com/api/v1/search";
@@ -62,9 +68,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Kagi API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "kagiApiKey": "your-key" }\n` +
-			"  2. Set KAGI_API_KEY environment variable\n" +
-			"Create a key at https://kagi.com/settings?p=api",
+				`  1. Create ${CONFIG_PATH} with { "kagiApiKey": "your-key" }\n` +
+				"  2. Set KAGI_API_KEY environment variable\n" +
+				"Create a key at https://kagi.com/settings?p=api",
 		);
 	}
 	return apiKey;
@@ -85,7 +91,11 @@ function firstString(...values: unknown[]): string | null {
 	return null;
 }
 
-function appendSearchItems(value: unknown, results: SearchResponse["results"], inlineContent: ExtractedContent[]): void {
+function appendSearchItems(
+	value: unknown,
+	results: SearchResponse["results"],
+	inlineContent: ExtractedContent[],
+): void {
 	if (Array.isArray(value)) {
 		for (const item of value) appendSearchItems(item, results, inlineContent);
 		return;
@@ -95,7 +105,8 @@ function appendSearchItems(value: unknown, results: SearchResponse["results"], i
 	const url = firstString(item.url, item.href, item.link);
 	if (!url) return;
 	const title = firstString(item.title, item.name) ?? url;
-	const snippet = firstString(item.snippet, item.description, item.summary, item.content, item.markdown, item.text) ?? "";
+	const snippet =
+		firstString(item.snippet, item.description, item.summary, item.content, item.markdown, item.text) ?? "";
 	results.push({ title, url, snippet });
 	const content = firstString(item.markdown, item.content, item.text);
 	if (content) inlineContent.push({ url, title, content, error: null });
@@ -114,7 +125,10 @@ function parseErrors(value: unknown): string | null {
 	return messages.length > 0 ? messages.join("; ") : null;
 }
 
-function parseSearchResponse(value: unknown): { results: SearchResponse["results"]; inlineContent: ExtractedContent[] } {
+function parseSearchResponse(value: unknown): {
+	results: SearchResponse["results"];
+	inlineContent: ExtractedContent[];
+} {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected an object envelope");
 	const message = parseErrors(value);
 	if (message) throw invalidResponse(message);
@@ -122,15 +136,15 @@ function parseSearchResponse(value: unknown): { results: SearchResponse["results
 	const results: SearchResponse["results"] = [];
 	const inlineContent: ExtractedContent[] = [];
 	const data = envelope.data;
-	const items = (typeof data === "object" && data !== null && !Array.isArray(data))
-		? (data as Record<string, unknown>).search
-		: data;
+	const items =
+		typeof data === "object" && data !== null && !Array.isArray(data) ? (data as Record<string, unknown>).search : data;
 	appendSearchItems(items, results, inlineContent);
 	return { results, inlineContent };
 }
 
 function parseExtractResponse(value: unknown, requestedUrl: string): ExtractedContent | null {
-	if (!value || typeof value !== "object" || Array.isArray(value)) throw invalidResponse("expected extract object envelope");
+	if (!value || typeof value !== "object" || Array.isArray(value))
+		throw invalidResponse("expected extract object envelope");
 	const message = parseErrors(value);
 	if (message) throw invalidResponse(message);
 	const envelope = value as Record<string, unknown>;
@@ -151,7 +165,11 @@ function parseExtractResponse(value: unknown, requestedUrl: string): ExtractedCo
 }
 
 export function isKagiAvailable(): boolean {
-	return hasCredentialSource({ provider: "Kagi", configuredValue: loadConfig().kagiApiKey, environmentValue: process.env.KAGI_API_KEY });
+	return hasCredentialSource({
+		provider: "Kagi",
+		configuredValue: loadConfig().kagiApiKey,
+		environmentValue: process.env.KAGI_API_KEY,
+	});
 }
 
 export async function searchWithKagi(query: string, options: KagiSearchOptions = {}): Promise<SearchResponse> {
@@ -164,7 +182,9 @@ export async function searchWithKagi(query: string, options: KagiSearchOptions =
 			method: "POST",
 			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
 			body: JSON.stringify({ query, limit: numResults }),
-			signal: options.signal ? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal]) : AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			signal: options.signal
+				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
 		});
 	} catch (err) {
 		const message = errorMessage(err);
@@ -193,8 +213,8 @@ export async function searchWithKagi(query: string, options: KagiSearchOptions =
 	const results = parsed.results.slice(0, numResults);
 	const mapped: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 	if (options.includeContent) {
-		const urls = new Set(results.map(result => result.url));
-		const inlineContent = parsed.inlineContent.filter(content => urls.has(content.url));
+		const urls = new Set(results.map((result) => result.url));
+		const inlineContent = parsed.inlineContent.filter((content) => urls.has(content.url));
 		if (inlineContent.length > 0) mapped.inlineContent = inlineContent;
 	}
 	return mapped;
@@ -204,7 +224,11 @@ export function isKagiExtractAvailable(): boolean {
 	return isKagiAvailable();
 }
 
-export async function extractWithKagi(url: string, signal?: AbortSignal, options: KagiExtractOptions = {}): Promise<ExtractedContent | null> {
+export async function extractWithKagi(
+	url: string,
+	signal?: AbortSignal,
+	options: KagiExtractOptions = {},
+): Promise<ExtractedContent | null> {
 	const ssrf = options.ssrf ?? loadSsrfConfig();
 	const domainPolicy = loadFetchContentDomainPolicy();
 	await validateRemoteUrl(url, {
@@ -217,17 +241,26 @@ export async function extractWithKagi(url: string, signal?: AbortSignal, options
 	const activityId = activityMonitor.logStart({ type: "api", query: `kagi extract: ${url}` });
 	let response: Response;
 	try {
-		response = await fetchRemoteUrl(KAGI_EXTRACT_URL, {
-			method: "POST",
-			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-			body: JSON.stringify({ pages: [{ url }] }),
-			signal: signal ? AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? SEARCH_TIMEOUT_MS), signal]) : AbortSignal.timeout(options.timeoutMs ?? SEARCH_TIMEOUT_MS),
-		}, {
-			allowRanges: ssrf.allowRanges,
-			trustEnvProxy: ssrf.trustEnvProxy,
-			onRedirect: ({ from, to, init }) => to.origin === from.origin ? init : { ...init, headers: { "Content-Type": "application/json", Accept: "application/json" } },
-			...(options.lookup ? { lookup: options.lookup } : {}),
-		});
+		response = await fetchRemoteUrl(
+			KAGI_EXTRACT_URL,
+			{
+				method: "POST",
+				headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
+				body: JSON.stringify({ pages: [{ url }] }),
+				signal: signal
+					? AbortSignal.any([AbortSignal.timeout(options.timeoutMs ?? SEARCH_TIMEOUT_MS), signal])
+					: AbortSignal.timeout(options.timeoutMs ?? SEARCH_TIMEOUT_MS),
+			},
+			{
+				allowRanges: ssrf.allowRanges,
+				trustEnvProxy: ssrf.trustEnvProxy,
+				onRedirect: ({ from, to, init }) =>
+					to.origin === from.origin
+						? init
+						: { ...init, headers: { "Content-Type": "application/json", Accept: "application/json" } },
+				...(options.lookup ? { lookup: options.lookup } : {}),
+			},
+		);
 	} catch (err) {
 		const message = errorMessage(err);
 		const redactedMessage = redactCredential(message, apiKey);

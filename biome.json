@@ -69,6 +69,23 @@
       }
     },
     {
+      "includes": ["packages/web-access/src/**/*.ts", "packages/web-access/tests/**/*.ts"],
+      "linter": {
+        "rules": {
+          "complexity": { "noBannedTypes": "off" },
+          "correctness": { "noUnsafeFinally": "off" },
+          "style": { "noNonNullAssertion": "off" },
+          "suspicious": {
+            "noExplicitAny": "off",
+            "noControlCharactersInRegex": "off",
+            "noAssignInExpressions": "off",
+            "noImplicitAnyLet": "off",
+            "noTemplateCurlyInString": "off"
+          }
+        }
+      }
+    },
+    {
       "includes": ["packages/subscription-router/tests/fixtures/legacy-oracle/**"],
       "formatter": { "enabled": false },
       "linter": { "enabled": false },

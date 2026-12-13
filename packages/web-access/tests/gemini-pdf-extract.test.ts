@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalApiKey = process.env.GEMINI_API_KEY;
@@ -7,7 +7,7 @@ process.env.GEMINI_API_KEY = "synthetic-gemini-key";
 
 const { extractPDFViaGemini } = await import("../src/gemini-pdf-extract.ts");
 
-after(() => {
+afterAll(() => {
 	globalThis.fetch = originalFetch;
 	if (originalApiKey === undefined) delete process.env.GEMINI_API_KEY;
 	else process.env.GEMINI_API_KEY = originalApiKey;
@@ -20,10 +20,18 @@ test("Gemini PDF conversion sends inline PDF data and normalizes valid Markdown"
 		capturedUrl = String(url);
 		capturedInit = init;
 		return jsonResponse({
-			candidates: [{
-				finishReason: "STOP",
-				content: { parts: [{ text: "```markdown\n<!-- Page 1 -->\n# Sample Document\n\nFirst page.\n\n<!-- Page 2 -->\n\nSecond page.\n```" }] },
-			}],
+			candidates: [
+				{
+					finishReason: "STOP",
+					content: {
+						parts: [
+							{
+								text: "```markdown\n<!-- Page 1 -->\n# Sample Document\n\nFirst page.\n\n<!-- Page 2 -->\n\nSecond page.\n```",
+							},
+						],
+					},
+				},
+			],
 		});
 	};
 
@@ -60,10 +68,12 @@ test("Gemini PDF conversion supports Cloudflare AI Gateway without a direct Gemi
 			assert.equal(new Headers(init.headers).get("cf-aig-authorization"), "Bearer synthetic-cloudflare-key");
 			assert.equal(new Headers(init.headers).get("x-goog-api-key"), null);
 			return jsonResponse({
-				candidates: [{
-					finishReason: "STOP",
-					content: { parts: [{ text: "<!-- Page 1 -->\nGateway result" }] },
-				}],
+				candidates: [
+					{
+						finishReason: "STOP",
+						content: { parts: [{ text: "<!-- Page 1 -->\nGateway result" }] },
+					},
+				],
 			});
 		};
 
@@ -84,12 +94,15 @@ test("Gemini PDF conversion supports Cloudflare AI Gateway without a direct Gemi
 });
 
 test("Gemini PDF conversion rejects truncated output", async () => {
-	globalThis.fetch = async () => jsonResponse({
-		candidates: [{
-			finishReason: "MAX_TOKENS",
-			content: { parts: [{ text: "<!-- Page 1 -->\nPartial" }] },
-		}],
-	});
+	globalThis.fetch = async () =>
+		jsonResponse({
+			candidates: [
+				{
+					finishReason: "MAX_TOKENS",
+					content: { parts: [{ text: "<!-- Page 1 -->\nPartial" }] },
+				},
+			],
+		});
 
 	await assert.rejects(
 		extractPDFViaGemini(new ArrayBuffer(1), { pages: 1, maxPages: 1, title: "Document" }),
@@ -98,12 +111,15 @@ test("Gemini PDF conversion rejects truncated output", async () => {
 });
 
 test("Gemini PDF conversion rejects missing or out-of-sequence page markers", async () => {
-	globalThis.fetch = async () => jsonResponse({
-		candidates: [{
-			finishReason: "STOP",
-			content: { parts: [{ text: "<!-- Page 1 -->\nFirst\n\n<!-- Page 3 -->\nThird" }] },
-		}],
-	});
+	globalThis.fetch = async () =>
+		jsonResponse({
+			candidates: [
+				{
+					finishReason: "STOP",
+					content: { parts: [{ text: "<!-- Page 1 -->\nFirst\n\n<!-- Page 3 -->\nThird" }] },
+				},
+			],
+		});
 
 	await assert.rejects(
 		extractPDFViaGemini(new ArrayBuffer(1), { pages: 2, maxPages: 2, title: "Document" }),

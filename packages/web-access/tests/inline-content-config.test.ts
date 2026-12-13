@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const storageUrl = new URL("../src/storage.ts", import.meta.url).href;
@@ -11,9 +11,9 @@ const storageUrl = new URL("../src/storage.ts", import.meta.url).href;
 async function runScenario(maxInlineContentChars) {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
 	if (maxInlineContentChars !== undefined) {
-		await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ maxInlineContentChars }) + "\n", "utf8");
+		await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars })}\n`, "utf8");
 	}
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			import initializeExtension from ${JSON.stringify(indexUrl)};
 			import { clearResults } from ${JSON.stringify(storageUrl)};
@@ -48,6 +48,7 @@ async function runScenario(maxInlineContentChars) {
 }
 
 test("inline content defaults to 30,000 characters", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const result = await runScenario();
 	assert.deepEqual(result, {
 		schemaMax: 30_000,
@@ -75,8 +76,8 @@ test("maxInlineContentChars applies to direct and stored content slices", async 
 
 test("stored content schema and execution keep one registered limit", async () => {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ maxInlineContentChars: 40_000 }) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars: 40_000 })}\n`, "utf8");
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			import initializeExtension from ${JSON.stringify(indexUrl)};
 			import { storeResult, clearResults } from ${JSON.stringify(storageUrl)};
@@ -100,8 +101,8 @@ test("stored content schema and execution keep one registered limit", async () =
 
 test("the first fetch_content page never ends inside a surrogate pair", async () => {
 	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ maxInlineContentChars: 1000 }) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars: 1000 })}\n`, "utf8");
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			import initializeExtension from ${JSON.stringify(indexUrl)};
 			import { clearResults } from ${JSON.stringify(storageUrl)};

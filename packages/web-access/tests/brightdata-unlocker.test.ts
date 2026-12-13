@@ -1,15 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
-const brightdataModuleUrl = new URL(
-	"../src/brightdata-unlocker.ts",
-	import.meta.url,
-).href;
+const brightdataModuleUrl = new URL("../src/brightdata-unlocker.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 
 // Scrubbing the env vars is not enough on its own: a `brightdataApiKey` written
@@ -18,11 +15,9 @@ const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 // would resolve their own credential (and run their own resolver command)
 // inside these tests. Every child therefore starts from an empty home unless a
 // test hands it a purpose-built one.
-const EMPTY_HOME = mkdtempSync(
-	join(tmpdir(), "pi-web-access-brightdata-empty-home-"),
-);
+const EMPTY_HOME = mkdtempSync(join(tmpdir(), "pi-web-access-brightdata-empty-home-"));
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = {
 		...process.env,
 		HOME: EMPTY_HOME,
@@ -44,7 +39,7 @@ function runChild(script, env = {}) {
 	])
 		delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -56,16 +51,12 @@ const PUBLIC_LOOKUP = `async () => [{ address: "93.184.216.34", family: 4 }]`;
 
 async function configHome(config) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
-	await writeFile(
-		join(home, "web-search.json"),
-		JSON.stringify(config) + "\n",
-		"utf8",
-	);
+	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
 test("Bright Data Web Unlocker maps markdown and sends the credential and Unlocker zone", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
@@ -116,7 +107,7 @@ test("Bright Data Web Unlocker maps markdown and sends the credential and Unlock
 });
 
 test("Bright Data Web Unlocker rejects private targets without invoking the paid API", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("# Should never happen", { status: 200 }); };
@@ -164,7 +155,7 @@ test("Bright Data Web Unlocker is not reached for a blocked target through fetch
 		brightdataApiKey: "bd-test-key",
 		brightdataUnlockerZone: "pi_unlocker",
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		let fetchCalls = [];
 		globalThis.fetch = async (url) => { fetchCalls.push(String(url)); return new Response("# Should never happen", { status: 200 }); };
@@ -186,7 +177,7 @@ test("Bright Data Web Unlocker validates its own fixed API endpoint, not just th
 	// resolution that points api.brightdata.com at an internal address. The lookup
 	// is hostname-aware so the *target* still passes: that is what isolates the
 	// endpoint check from the target check, which every other test exercises.
-	const child = runChild(
+	const child = await runChild(
 		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("# Should never happen", { status: 200 }); };
@@ -213,7 +204,7 @@ test("Bright Data Web Unlocker validates its own fixed API endpoint, not just th
 });
 
 test("Bright Data Web Unlocker credentials are stripped on public cross-origin API redirects", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
@@ -245,7 +236,7 @@ test("Bright Data Web Unlocker credentials are stripped on public cross-origin A
 });
 
 test("Bright Data Web Unlocker blocks API redirects to private targets", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
@@ -271,7 +262,7 @@ test("Bright Data Web Unlocker blocks API redirects to private targets", async (
 });
 
 test("Bright Data Web Unlocker stops after five API redirects with an explicit message", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let calls = [];
 		globalThis.fetch = async (url, init) => {
@@ -306,10 +297,7 @@ test("Bright Data Web Unlocker stops after five API redirects with an explicit m
 	);
 	// The cap raises a named error rather than returning null or the last 302 body,
 	// and it names the hop it gave up on.
-	assert.equal(
-		output.message,
-		"Too many redirects fetching https://hop5.example.com/request",
-	);
+	assert.equal(output.message, "Too many redirects fetching https://hop5.example.com/request");
 	// The credential is dropped at the first origin change and never reinstated.
 	assert.deepEqual(
 		output.calls.map((call) => call.auth),
@@ -330,7 +318,7 @@ test("BRIGHTDATA_UNLOCKER_ZONE takes precedence over brightdataUnlockerZone in t
 		{ env: {}, expected: "config_zone1" },
 		{ env: { BRIGHTDATA_UNLOCKER_ZONE: "env_zone1" }, expected: "env_zone1" },
 	]) {
-		const child = runChild(
+		const child = await runChild(
 			`
 			let zone = null;
 			globalThis.fetch = async (_url, init) => {
@@ -344,11 +332,7 @@ test("BRIGHTDATA_UNLOCKER_ZONE takes precedence over brightdataUnlockerZone in t
 			{ HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, ...env },
 		);
 		assert.equal(child.status, 0, child.stderr);
-		assert.equal(
-			JSON.parse(child.stdout.trim()).zone,
-			expected,
-			JSON.stringify(env),
-		);
+		assert.equal(JSON.parse(child.stdout.trim()).zone, expected, JSON.stringify(env));
 	}
 });
 
@@ -357,7 +341,7 @@ test("Bright Data Web Unlocker requires its own zone and never borrows the SERP 
 		brightdataApiKey: "bd-test-key",
 		brightdataSerpZone: "serp_zone1",
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("# Should never happen", { status: 200 }); };
@@ -375,10 +359,7 @@ test("Bright Data Web Unlocker requires its own zone and never borrows the SERP 
 	// A SERP-only configuration must not opt the user into Web Unlocker spend.
 	assert.equal(output.available, false);
 	assert.equal(output.fetchCalls, 0);
-	assert.match(
-		output.zoneError,
-		/Bright Data Web Unlocker zone not configured/,
-	);
+	assert.match(output.zoneError, /Bright Data Web Unlocker zone not configured/);
 	assert.match(output.zoneError, /brightdataUnlockerZone/);
 	assert.match(output.zoneError, /BRIGHTDATA_UNLOCKER_ZONE/);
 });
@@ -404,7 +385,7 @@ test("Bright Data Web Unlocker availability needs both a zone and a credential s
 		},
 	];
 	for (const { env, expected } of cases) {
-		const child = runChild(
+		const child = await runChild(
 			`
 			const { isBrightDataUnlockerAvailable } = await import(${JSON.stringify(brightdataModuleUrl)});
 			console.log(JSON.stringify({ available: isBrightDataUnlockerAvailable() }));
@@ -412,11 +393,7 @@ test("Bright Data Web Unlocker availability needs both a zone and a credential s
 			env,
 		);
 		assert.equal(child.status, 0, child.stderr);
-		assert.equal(
-			JSON.parse(child.stdout.trim()).available,
-			expected,
-			JSON.stringify(env),
-		);
+		assert.equal(JSON.parse(child.stdout.trim()).available, expected, JSON.stringify(env));
 	}
 });
 
@@ -425,13 +402,13 @@ test("Bright Data Web Unlocker resolves the credential at request time, after th
 	const marker = join(home, "resolver-ran");
 	await writeFile(
 		join(home, "web-search.json"),
-		JSON.stringify({
+		`${JSON.stringify({
 			brightdataApiKey: `!touch ${marker} && printf bd-command-key`,
 			brightdataUnlockerZone: "pi_unlocker",
-		}) + "\n",
+		})}\n`,
 		"utf8",
 	);
-	const child = runChild(
+	const child = await runChild(
 		`
 		import { existsSync } from "node:fs";
 		let auth = null;
@@ -463,7 +440,7 @@ test("Bright Data Web Unlocker resolves the credential at request time, after th
 });
 
 test("Bright Data Web Unlocker HTTP failures surface the status and redact the credential", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response("payment required for token bd-secret", { status: 402 });
 		const { extractWithBrightDataUnlocker } = await import(${JSON.stringify(brightdataModuleUrl)});
@@ -494,7 +471,7 @@ test("Bright Data Web Unlocker redacts the credential before truncating a long e
 	// would be cut into a fragment that the later message-level redaction cannot
 	// match by exact string, and the fragment would reach the user. Both redactions
 	// individually pass the 402 test above, so only this one can tell them apart.
-	const child = runChild(
+	const child = await runChild(
 		`
 		const key = "bd-boundary-secret-0123456789";
 		globalThis.fetch = async () => new Response("e".repeat(280) + key + " trailing detail", { status: 500 });
@@ -521,7 +498,7 @@ test("Bright Data Web Unlocker redacts transport errors and preserves the error 
 	// The catch-level redaction, pinned on its own: this path never touches the
 	// response-body redaction, and it must rebuild the error without losing
 	// `err.name`, which is what downstream abort detection reads.
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => {
 			const err = new Error("socket hang up while sending token bd-secret");
@@ -551,7 +528,7 @@ test("Bright Data Web Unlocker redacts transport errors and preserves the error 
 });
 
 test("Bright Data Web Unlocker returns null only for genuinely empty content", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		const bodies = ["", "   \\n\\t  ", "Paywalled: subscribe to continue reading."];
 		let index = 0;
@@ -582,7 +559,7 @@ test("Bright Data Web Unlocker returns null only for genuinely empty content", a
 });
 
 test("Bright Data Web Unlocker propagates cancellation instead of returning null", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		let sawAbortedSignal = null;
 		globalThis.fetch = async (_url, init) => {
@@ -612,7 +589,7 @@ test("Bright Data Web Unlocker propagates cancellation instead of returning null
 });
 
 test("Bright Data Web Unlocker uses fetch_content's timeoutMs and its own 60s default otherwise", async () => {
-	const child = runChild(
+	const child = await runChild(
 		`
 		// AbortSignal.timeout is the only place the effective budget is observable,
 		// and the signal it returns is the one handed to fetch.
@@ -680,7 +657,7 @@ test("fetch_content tries Bright Data after the direct fetch and Jina Reader, an
 		brightdataUnlockerZone: "pi_unlocker",
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
@@ -716,7 +693,7 @@ test("Bright Data Web Unlocker failures stay visible in fetch_content guidance",
 		brightdataUnlockerZone: "pi_unlocker",
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		let calls = [];
 		globalThis.fetch = async (url) => {
@@ -733,10 +710,7 @@ test("Bright Data Web Unlocker failures stay visible in fetch_content guidance",
 	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.match(
-		output.error,
-		/Bright Data fallback failed: Bright Data Web Unlocker error 402/,
-	);
+	assert.match(output.error, /Bright Data fallback failed: Bright Data Web Unlocker error 402/);
 	assert.match(
 		output.error,
 		/Set brightdataApiKey and brightdataUnlockerZone in .*web-search\.json or BRIGHTDATA_API_KEY and BRIGHTDATA_UNLOCKER_ZONE/,
@@ -749,7 +723,7 @@ test("Bright Data Web Unlocker rejects a malformed zone and a malformed config r
 		brightdataApiKey: "bd-test-key",
 		brightdataUnlockerZone: "https://zone.example.com",
 	});
-	const badZoneChild = runChild(
+	const badZoneChild = await runChild(
 		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls++; return new Response("# Should never happen", { status: 200 }); };
@@ -773,7 +747,7 @@ test("Bright Data Web Unlocker rejects a malformed zone and a malformed config r
 
 	const badRoot = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
 	await writeFile(join(badRoot, "web-search.json"), "[]\n", "utf8");
-	const badRootChild = runChild(
+	const badRootChild = await runChild(
 		`
 		const { extractWithBrightDataUnlocker } = await import(${JSON.stringify(brightdataModuleUrl)});
 		let message = null;
@@ -801,7 +775,7 @@ test("a private Bright Data endpoint mirror requires an explicit narrow SSRF ran
 			fetchRouting: { allowRemoteHostedProviders: true },
 			...(allowRanges ? { ssrf: { allowRanges } } : {}),
 		});
-		const child = runChild(
+		const child = await runChild(
 			`
 			let calls = [];
 			globalThis.fetch = async (url) => {
@@ -822,19 +796,11 @@ test("a private Bright Data endpoint mirror requires an explicit narrow SSRF ran
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		if (allowRanges) {
-			assert.deepEqual(output.calls.slice(2), [
-				"https://api.brightdata.com/request",
-				"http://127.0.0.1:3002/request",
-			]);
+			assert.deepEqual(output.calls.slice(2), ["https://api.brightdata.com/request", "http://127.0.0.1:3002/request"]);
 			assert.equal(output.result.content, "# Local mirror");
 		} else {
-			assert.deepEqual(output.calls.slice(2), [
-				"https://api.brightdata.com/request",
-			]);
-			assert.match(
-				output.result.error,
-				/Bright Data fallback failed: Blocked internal address/,
-			);
+			assert.deepEqual(output.calls.slice(2), ["https://api.brightdata.com/request"]);
+			assert.match(output.result.error, /Bright Data fallback failed: Blocked internal address/);
 		}
 	}
 });

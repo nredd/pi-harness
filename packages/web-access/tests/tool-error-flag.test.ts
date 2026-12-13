@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const { BRAVE_BASE_URL: _braveBaseUrl, ...baseEnv } = process.env;
@@ -29,7 +29,7 @@ async function runTool(toolName, params) {
 	const home = await mkdtemp(join(tmpdir(), "pi-tool-error-flag-"));
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify({ workflow: "none" }));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				${fetchMock}
 				const { default: initializeExtension } = await import(${JSON.stringify(indexUrl)});
@@ -65,11 +65,19 @@ test("fetch_content flags a missing url as an error result and names the paramet
 	const { result } = await runTool("fetch_content", {});
 	assert.equal(result.isError, true);
 	assert.equal(result.details.error, "No URL provided");
-	assert.equal(result.content[0].text, "Error: No URL provided. Use the 'url' parameter, or 'urls' for parallel fetches.");
+	assert.equal(
+		result.content[0].text,
+		"Error: No URL provided. Use the 'url' parameter, or 'urls' for parallel fetches.",
+	);
 });
 
 test("fetch_content flags invalid parameter combinations as error results", async () => {
-	const { result } = await runTool("fetch_content", { url: "https://example.com", mode: "answer", prompt: "What is this page about?", model: "gemini-3.6-flash" });
+	const { result } = await runTool("fetch_content", {
+		url: "https://example.com",
+		mode: "answer",
+		prompt: "What is this page about?",
+		model: "gemini-3.6-flash",
+	});
 	assert.equal(result.isError, true);
 	assert.equal(result.details.error, "model is incompatible with mode answer");
 	assert.equal(result.content[0].text, "Error: use answerModel, not model, with mode answer.");
@@ -103,7 +111,11 @@ test("get_search_content flags an unknown responseId as an error result", async 
 });
 
 test("web_search flags a call where every query failed as an error result", async () => {
-	const { result, requests } = await runTool("web_search", { queries: ["fail one", "fail two"], provider: "brave", workflow: "none" });
+	const { result, requests } = await runTool("web_search", {
+		queries: ["fail one", "fail two"],
+		provider: "brave",
+		workflow: "none",
+	});
 	assert.equal(requests.length, 2);
 	assert.equal(result.isError, true);
 	assert.equal(result.details.queryCount, 2);
@@ -112,7 +124,11 @@ test("web_search flags a call where every query failed as an error result", asyn
 });
 
 test("web_search does not flag partial success or a successful search with zero results", async () => {
-	const partial = await runTool("web_search", { queries: ["fail one", "works two"], provider: "brave", workflow: "none" });
+	const partial = await runTool("web_search", {
+		queries: ["fail one", "works two"],
+		provider: "brave",
+		workflow: "none",
+	});
 	assert.equal(partial.requests.length, 2);
 	assert.equal(partial.result.isError, undefined);
 	assert.equal(partial.result.details.successfulQueries, 1);
@@ -124,7 +140,11 @@ test("web_search does not flag partial success or a successful search with zero 
 });
 
 test("source_check flags a call where every search failed as an error result", async () => {
-	const { result, requests } = await runTool("source_check", { claim: "review claim", queries: ["fail one", "fail two"], provider: "brave" });
+	const { result, requests } = await runTool("source_check", {
+		claim: "review claim",
+		queries: ["fail one", "fail two"],
+		provider: "brave",
+	});
 	assert.equal(requests.length, 2);
 	assert.equal(result.isError, true);
 	assert.equal(result.details.searchCount, 2);
@@ -132,7 +152,11 @@ test("source_check flags a call where every search failed as an error result", a
 });
 
 test("source_check does not flag partial success or a successful search with zero results", async () => {
-	const partial = await runTool("source_check", { claim: "review claim", queries: ["fail one", "works two"], provider: "brave" });
+	const partial = await runTool("source_check", {
+		claim: "review claim",
+		queries: ["fail one", "works two"],
+		provider: "brave",
+	});
 	assert.equal(partial.requests.length, 2);
 	assert.equal(partial.result.isError, undefined);
 	assert.equal(partial.result.details.artifact.errors.length, 1);

@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fetchRemoteUrl, loadSsrfConfig, type Lookup } from "./ssrf-protection.ts";
+import { fetchRemoteUrl, type Lookup, loadSsrfConfig } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath, isLoopbackHostname } from "./utils.ts";
 
 const DEFAULT_TIMEOUT_MS = 120_000;
@@ -45,15 +45,11 @@ function normalizeString(value: unknown): string | null {
  * relative `jobs/<id>` poll URL resolves beside the parse path.
  */
 export function getEndpointUrl(): string | null {
-	const configured =
-		normalizeString(process.env.PDF_ENDPOINT_URL) ??
-		normalizeString(pdfSection().endpointUrl);
+	const configured = normalizeString(process.env.PDF_ENDPOINT_URL) ?? normalizeString(pdfSection().endpointUrl);
 	if (!configured) return null;
 	const protocol = URL.parse(configured)?.protocol;
 	if (protocol !== "http:" && protocol !== "https:") {
-		throw new Error(
-			`Failed to parse pdf.endpointUrl: expected an absolute http(s) URL, got "${configured}"`,
-		);
+		throw new Error(`Failed to parse pdf.endpointUrl: expected an absolute http(s) URL, got "${configured}"`);
 	}
 	return configured.replace(/\/+$/, "");
 }
@@ -129,9 +125,7 @@ function markdownResult(payload: Record<string, unknown>): EndpointPDFExtractRes
 	const markdown = typeof payload.markdown === "string" ? payload.markdown.replaceAll("\x00", "") : "";
 	if (markdown.trim().length === 0) {
 		const error = normalizeString(payload.error);
-		throw new Error(
-			error ? `PDF parser endpoint failed: ${error}` : "PDF parser endpoint returned no markdown",
-		);
+		throw new Error(error ? `PDF parser endpoint failed: ${error}` : "PDF parser endpoint returned no markdown");
 	}
 	return { markdown, pages: typeof payload.pages === "number" ? payload.pages : undefined };
 }
@@ -172,15 +166,9 @@ export async function extractPDFViaEndpoint(
 	const timeout = AbortSignal.timeout(timeoutMs);
 	const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
 
-	const response = await fetchRemoteUrl(
-		endpointUrl,
-		{ method: "POST", body: form, signal: combined },
-		guard,
-	);
+	const response = await fetchRemoteUrl(endpointUrl, { method: "POST", body: form, signal: combined }, guard);
 	if (!response.ok) {
-		throw new Error(
-			`PDF parser endpoint returned HTTP ${response.status}${await errorBody(response)}`,
-		);
+		throw new Error(`PDF parser endpoint returned HTTP ${response.status}${await errorBody(response)}`);
 	}
 
 	let payload = await readJson(response);
@@ -195,9 +183,7 @@ export async function extractPDFViaEndpoint(
 
 		const poll = await fetchRemoteUrl(jobsUrl, { signal: combined }, guard);
 		if (!poll.ok) {
-			throw new Error(
-				`PDF parser job status returned HTTP ${poll.status}${await errorBody(poll)}`,
-			);
+			throw new Error(`PDF parser job status returned HTTP ${poll.status}${await errorBody(poll)}`);
 		}
 		payload = await readJson(poll);
 		const status = normalizeString(payload.status)?.toLowerCase();

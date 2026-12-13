@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import { findModelWithProviderRouting } from "../src/summary-model-scope.ts";
 import { generateSummaryDraft, SUMMARY_GENERATION_DEADLINE_MS } from "../src/summary-review.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const indexSrc = readFileSync(new URL("../src/index.ts", import.meta.url), "utf8");
@@ -27,19 +27,22 @@ function summaryContext(scopedModels = []) {
 	};
 }
 
-const summaryResults = [{
-	query: "test query",
-	answer: "A test answer.",
-	results: [{ title: "Test source", url: "https://example.com" }],
-	error: null,
-	provider: "test",
-}];
+const summaryResults = [
+	{
+		query: "test query",
+		answer: "A test answer.",
+		results: [{ title: "Test source", url: "https://example.com" }],
+		error: null,
+		provider: "test",
+	},
+];
 
 test("never-settling summary completion returns a deterministic deadline fallback", async () => {
 	let completionSignal;
 	const neverSettles = new Promise(() => {});
 	const startedAt = Date.now();
 	const result = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		summaryResults,
 		summaryContext(),
 		undefined,
@@ -62,19 +65,12 @@ test("never-settling summary completion returns a deterministic deadline fallbac
 test("model resolution errors after the deadline return timeout fallback", async () => {
 	const context = summaryContext();
 	context.modelRegistry.getApiKeyAndHeaders = async () => {
-		await new Promise(resolve => setTimeout(resolve, 30));
+		await new Promise((resolve) => setTimeout(resolve, 30));
 		throw new Error("late auth failure");
 	};
 
-	const result = await generateSummaryDraft(
-		summaryResults,
-		context,
-		undefined,
-		undefined,
-		undefined,
-		undefined,
-		10,
-	);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await generateSummaryDraft(summaryResults, context, undefined, undefined, undefined, undefined, 10);
 
 	assert.equal(result.meta.fallbackUsed, true);
 	assert.equal(result.meta.fallbackReason, "summary-generation-timeout");
@@ -87,31 +83,51 @@ test("caller abort takes precedence over a pending summary completion", async ()
 	setTimeout(() => controller.abort(), 10);
 
 	await assert.rejects(
-		() => generateSummaryDraft(
-			summaryResults,
-			summaryContext(),
-			controller.signal,
-			undefined,
-			undefined,
-			() => neverSettles,
-			1000,
-		),
+		() =>
+			generateSummaryDraft(
+				// @ts-expect-error -- untyped upstream test double
+				summaryResults,
+				summaryContext(),
+				controller.signal,
+				undefined,
+				undefined,
+				() => neverSettles,
+				1000,
+			),
 		/Aborted/,
 	);
 });
 
 test("summary generation only uses models in the host's resolved scope", async () => {
-	const completeWith = calls => () => {
+	const completeWith = (calls) => () => {
 		calls.push(1);
 		return Promise.resolve({ stopReason: "stop", content: [{ type: "text", text: "Scoped summary" }] });
 	};
 	const outOfScope = [];
-	const excluded = await generateSummaryDraft(summaryResults, summaryContext([{ model: { provider: "openai-codex", id: "gpt-5.6-luna" } }]), undefined, undefined, undefined, completeWith(outOfScope), 1000);
+	const excluded = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
+		summaryResults,
+		summaryContext([{ model: { provider: "openai-codex", id: "gpt-5.6-luna" } }]),
+		undefined,
+		undefined,
+		undefined,
+		completeWith(outOfScope),
+		1000,
+	);
 	assert.equal(outOfScope.length, 0);
 	assert.equal(excluded.meta.fallbackUsed, true);
 
 	const inScope = [];
-	const included = await generateSummaryDraft(summaryResults, summaryContext([{ model: { provider: "anthropic", id: "claude-haiku-4-5" } }]), undefined, undefined, undefined, completeWith(inScope), 1000);
+	const included = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
+		summaryResults,
+		summaryContext([{ model: { provider: "anthropic", id: "claude-haiku-4-5" } }]),
+		undefined,
+		undefined,
+		undefined,
+		completeWith(inScope),
+		1000,
+	);
 	assert.equal(inScope.length, 1);
 	assert.equal(included.meta.model, "anthropic/claude-haiku-4-5");
 });
@@ -120,6 +136,7 @@ test("summary generation resolves preferred models through routed providers", as
 	const routedModel = { provider: "openrouter", id: "anthropic/claude-haiku-4-5" };
 	let completeCalled = false;
 	const result = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		summaryResults,
 		{
 			modelRegistry: {
@@ -149,6 +166,7 @@ test("summaryModel thinking suffix strips before lookup and reaches completion o
 	const lookups = [];
 	let options;
 	const result = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		summaryResults,
 		{
 			modelRegistry: {
@@ -171,7 +189,7 @@ test("summaryModel thinking suffix strips before lookup and reaches completion o
 		1000,
 	);
 
-	assert.ok(lookups.some(lookup => lookup.provider === "anthropic" && lookup.id === "claude-haiku-4-5"));
+	assert.ok(lookups.some((lookup) => lookup.provider === "anthropic" && lookup.id === "claude-haiku-4-5"));
 	assert.equal(options.reasoning, "low");
 	assert.equal(options.reasoningEffort, "low");
 	assert.equal(result.meta.model, "anthropic/claude-haiku-4-5");
@@ -182,6 +200,7 @@ test("summaryModel keeps non-thinking colons in model ids", async () => {
 	const lookups = [];
 	let options;
 	const result = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		summaryResults,
 		{
 			modelRegistry: {
@@ -204,7 +223,11 @@ test("summaryModel keeps non-thinking colons in model ids", async () => {
 		1000,
 	);
 
-	assert.ok(lookups.some(lookup => lookup.provider === "openrouter" && lookup.id === "nvidia/nemotron-3-super-120b-a12b:free"));
+	assert.ok(
+		lookups.some(
+			(lookup) => lookup.provider === "openrouter" && lookup.id === "nvidia/nemotron-3-super-120b-a12b:free",
+		),
+	);
 	assert.equal(options.reasoning, undefined);
 	assert.equal(options.reasoningEffort, undefined);
 	assert.equal(result.meta.model, "openrouter/nvidia/nemotron-3-super-120b-a12b:free");
@@ -214,6 +237,7 @@ test("summaryModel thinking suffix omits effort for non-reasoning models", async
 	const model = { provider: "anthropic", id: "claude-haiku-4-5", reasoning: false };
 	let options;
 	await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		summaryResults,
 		{
 			modelRegistry: {
@@ -244,10 +268,7 @@ test("preferred models resolve through routed providers", () => {
 		getAvailable: () => [routedModel],
 	};
 
-	assert.equal(
-		findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"),
-		routedModel,
-	);
+	assert.equal(findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"), routedModel);
 });
 
 test("model resolution preserves the direct registry fallback", () => {
@@ -257,10 +278,7 @@ test("model resolution preserves the direct registry fallback", () => {
 		getAvailable: () => [],
 	};
 
-	assert.equal(
-		findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"),
-		configuredModel,
-	);
+	assert.equal(findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"), configuredModel);
 });
 
 test("routed model resolution follows available-model ordering", () => {
@@ -271,24 +289,21 @@ test("routed model resolution follows available-model ordering", () => {
 		getAvailable: () => [firstRoute, secondRoute],
 	};
 
-	assert.equal(
-		findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"),
-		firstRoute,
-	);
+	assert.equal(findModelWithProviderRouting(registry, "anthropic", "claude-haiku-4-5"), firstRoute);
 });
 
 test("summary generation has a hard deadline and preserves caller cancellation", () => {
 	assert.equal(SUMMARY_GENERATION_DEADLINE_MS, 30_000);
 	assert.match(summarySrc, /Promise\.race\(contenders\)/);
 	assert.match(summarySrc, /deadlineController\.abort\(\)/);
-	assert.match(summarySrc, /void operation\.then\(\(\) => undefined, \(\) => undefined\)/);
+	assert.match(summarySrc, /void operation\.then\(\s*\(\) => undefined,\s*\(\) => undefined,?\s*\)/);
 });
 
 async function summaryGenerationDeadline(config) {
 	const configDir = await mkdtemp(join(tmpdir(), "pi-web-access-summary-deadline-config-"));
 	try {
 		if (config !== undefined) await writeFile(join(configDir, "web-search.json"), JSON.stringify(config));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 				process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(configDir)};
 				const { getSummaryGenerationDeadlineMs } = await import(${JSON.stringify(indexUrl)});
@@ -314,7 +329,10 @@ test("summary generation deadline config defaults, validates, caps, and reaches 
 	assert.equal(await summaryGenerationDeadline({ summaryGenerationDeadlineMs: "150000" }), 30_000);
 	assert.equal(await summaryGenerationDeadline({ summaryGenerationDeadlineMs: 600_001 }), 600_000);
 	assert.match(indexSrc, /const MAX_SUMMARY_GENERATION_DEADLINE_MS = 600_000/);
-	assert.match(indexSrc, /generateSummaryDraft\(\s*selectedResults,\s*summaryContext,\s*signal,\s*modelOverride,\s*feedback,\s*undefined,\s*getSummaryGenerationDeadlineMs\(\),\s*getSummaryInstructions\(\),\s*\)/);
+	assert.match(
+		indexSrc,
+		/generateSummaryDraft\(\s*selectedResults,\s*summaryContext,\s*signal,\s*modelOverride,\s*feedback,\s*undefined,\s*getSummaryGenerationDeadlineMs\(\),\s*getSummaryInstructions\(\),\s*\)/,
+	);
 	assert.equal((indexSrc.match(/getSummaryGenerationDeadlineMs\(\)/g) ?? []).length, 3);
 	assert.match(readmeSrc, /"summaryGenerationDeadlineMs": 30000/);
 	assert.match(readmeSrc, /summaryGenerationDeadlineMs.*capped at `600000`/);

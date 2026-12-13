@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 
 // web_search and get_search_content are exercised through the real tool
 // objects in a child process with an isolated config dir and a mocked fetch.
-function runWebSearchThenRetrieve(config) {
+async function runWebSearchThenRetrieve(config) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-response-id-"));
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify(config));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 			globalThis.fetch = async (url) => {
 				if (String(url) !== "https://api.openai.com/v1/responses") throw new Error("Unexpected fetch: " + url);
@@ -56,11 +56,14 @@ function runWebSearchThenRetrieve(config) {
 	}
 }
 
-test("web_search output tells the model the responseId that get_search_content accepts", () => {
+test("web_search output tells the model the responseId that get_search_content accepts", async () => {
 	// Parse the id out of the human-readable output, exactly as a model would.
-	const out = runWebSearchThenRetrieve({ provider: "openai" });
+	const out = await runWebSearchThenRetrieve({ provider: "openai" });
 	assert.ok(out.hasRetrieveTool);
-	assert.match(out.text, /Full search results are stored as responseId "[a-z0-9]+"\. Use get_search_content\(\{ responseId: "[a-z0-9]+", queryIndex: 0, offset: 0, limit: 30000 \}\)/);
+	assert.match(
+		out.text,
+		/Full search results are stored as responseId "[a-z0-9]+"\. Use get_search_content\(\{ responseId: "[a-z0-9]+", queryIndex: 0, offset: 0, limit: 30000 \}\)/,
+	);
 	assert.match(out.text, /Provider:\*\* openai/);
 	assert.deepEqual(out.details.queryProviders, [{ query: "response id", providers: ["openai"] }]);
 	assert.equal(out.details.truncated, false);
@@ -70,14 +73,14 @@ test("web_search output tells the model the responseId that get_search_content a
 	assert.match(out.retrieved.text, /Search answer|example\.com\/source/);
 });
 
-test("web_search output honours a renamed get_search_content tool", () => {
-	const out = runWebSearchThenRetrieve({ provider: "openai", toolNames: { getSearchContent: "grab_content" } });
+test("web_search output honours a renamed get_search_content tool", async () => {
+	const out = await runWebSearchThenRetrieve({ provider: "openai", toolNames: { getSearchContent: "grab_content" } });
 	assert.match(out.text, /Use grab_content\(\{ responseId: "/);
 	assert.doesNotMatch(out.text, /get_search_content\(/);
 });
 
-test("web_search output omits the retrieval hint when get_search_content is disabled", () => {
-	const out = runWebSearchThenRetrieve({ provider: "openai", tools: { getSearchContent: { enabled: false } } });
+test("web_search output omits the retrieval hint when get_search_content is disabled", async () => {
+	const out = await runWebSearchThenRetrieve({ provider: "openai", tools: { getSearchContent: { enabled: false } } });
 	assert.equal(out.hasRetrieveTool, false);
 	assert.doesNotMatch(out.text, /responseId/);
 	assert.ok(out.searchId, "results are still stored in details");

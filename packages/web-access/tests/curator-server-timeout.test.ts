@@ -1,38 +1,36 @@
 import assert from "node:assert/strict";
-import { access, unlink, writeFile } from "node:fs/promises";
-import { after, test } from "node:test";
-
-const curatorPageShim = new URL("../src/curator-page.js", import.meta.url);
-let wroteCuratorPageShim = false;
+import { test, vi } from "vitest";
 
 const TEST_TIMEOUT_MS = 8000;
 
 async function loadServer() {
-	try {
-		await access(curatorPageShim);
-	} catch {
-		await writeFile(
-			curatorPageShim,
-			'export { generateCuratorPage } from "./curator-page.ts";\n',
-			"utf8",
-		);
-		wroteCuratorPageShim = true;
-	}
-
-	return import(`../src/curator-server.ts?test=${Date.now()}`);
+	vi.resetModules();
+	return import("../src/curator-server.ts");
 }
-
-after(async () => {
-	if (!wroteCuratorPageShim) return;
-	await unlink(curatorPageShim).catch(() => {});
-});
 
 function baseOptions(timeout = 1) {
 	return {
 		queries: ["test query"],
 		sessionToken: "test-token",
 		timeout,
-		availableProviders: { all: true, openai: false, brave: false, parallel: false, tinyfish: false, search1api: false, searchinfinity: false, querit: false, tavily: false, serpdive: false, searxng: false, perplexity: false, exa: true, gemini: false, kimi: false, anysearch: false },
+		availableProviders: {
+			all: true,
+			openai: false,
+			brave: false,
+			parallel: false,
+			tinyfish: false,
+			search1api: false,
+			searchinfinity: false,
+			querit: false,
+			tavily: false,
+			serpdive: false,
+			searxng: false,
+			perplexity: false,
+			exa: true,
+			gemini: false,
+			kimi: false,
+			anysearch: false,
+		},
 		defaultProvider: "exa",
 		searchProvider: "exa",
 		summaryModels: [],
@@ -70,13 +68,16 @@ async function readEventStreamUntil(response, marker, label) {
 	const decoder = new TextDecoder();
 	let text = "";
 	try {
-		await withTimeout((async () => {
-			while (!text.includes(marker)) {
-				const chunk = await reader.read();
-				if (chunk.done) break;
-				text += decoder.decode(chunk.value, { stream: true });
-			}
-		})(), label);
+		await withTimeout(
+			(async () => {
+				while (!text.includes(marker)) {
+					const chunk = await reader.read();
+					if (chunk.done) break;
+					text += decoder.decode(chunk.value, { stream: true });
+				}
+			})(),
+			label,
+		);
 	} finally {
 		await reader.cancel().catch(() => {});
 	}
@@ -86,7 +87,10 @@ async function readEventStreamUntil(response, marker, label) {
 test("curator times out when searches finish but no browser connects", async () => {
 	const { startCuratorServer } = await loadServer();
 	let resolveCancel;
-	const cancelPromise = new Promise((resolve) => { resolveCancel = resolve; });
+	const cancelPromise = new Promise((resolve) => {
+		resolveCancel = resolve;
+	});
+	// @ts-expect-error -- untyped upstream test double
 	const handle = await startCuratorServer(baseOptions(1), baseCallbacks(resolveCancel));
 
 	try {
@@ -102,7 +106,11 @@ test("curator times out when searches finish but no browser connects", async () 
 
 test("curator replays search events after SSE reconnect", async () => {
 	const { startCuratorServer } = await loadServer();
-	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));
+	const handle = await startCuratorServer(
+		// @ts-expect-error -- untyped upstream test double
+		baseOptions(20),
+		baseCallbacks(() => {}),
+	);
 
 	try {
 		const eventsUrl = new URL("/events", handle.url);
@@ -124,11 +132,15 @@ test("curator replays search events after SSE reconnect", async () => {
 
 test("curator add-search indexes do not collide with reserved initial provider results", async () => {
 	const { startCuratorServer } = await loadServer();
-	const handle = await startCuratorServer({
-		...baseOptions(20),
-		queries: ["initial one", "initial two"],
-		initialResultIndexCapacity: 6,
-	}, baseCallbacks(() => {}));
+	const handle = await startCuratorServer(
+		// @ts-expect-error -- untyped upstream test double
+		{
+			...baseOptions(20),
+			queries: ["initial one", "initial two"],
+			initialResultIndexCapacity: 6,
+		},
+		baseCallbacks(() => {}),
+	);
 
 	try {
 		const searchResponse = await fetch(new URL("/search", handle.url), {
@@ -162,7 +174,11 @@ test("curator add-search indexes do not collide with reserved initial provider r
 
 test("curator submit rejects contradictory summary metadata", async () => {
 	const { startCuratorServer } = await loadServer();
-	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));
+	const handle = await startCuratorServer(
+		// @ts-expect-error -- untyped upstream test double
+		baseOptions(20),
+		baseCallbacks(() => {}),
+	);
 
 	try {
 		for (const summaryMeta of [
@@ -199,7 +215,9 @@ test("curator assigns one selectable result index per provider", async () => {
 			provider: "brave",
 		},
 	];
+	// @ts-expect-error -- untyped upstream test double
 	callbacks.onAddSearchResults = (entries) => indexedEntries.push(...entries);
+	// @ts-expect-error -- untyped upstream test double
 	callbacks.onSummarize = async (selected) => {
 		summarySelection = selected;
 		return {
@@ -208,6 +226,7 @@ test("curator assigns one selectable result index per provider", async () => {
 		};
 	};
 
+	// @ts-expect-error -- untyped upstream test double
 	const handle = await startCuratorServer(baseOptions(20), callbacks);
 	try {
 		const searchResponse = await fetch(new URL("/search", handle.url), {
@@ -217,9 +236,18 @@ test("curator assigns one selectable result index per provider", async () => {
 		});
 		assert.equal(searchResponse.status, 200);
 		const searchBody = await searchResponse.json();
-		assert.deepEqual(searchBody.entries.map(entry => entry.provider), ["exa", "brave"]);
-		assert.deepEqual(searchBody.entries.map(entry => entry.queryIndex), [1, 2]);
-		assert.deepEqual(indexedEntries.map(entry => entry.queryIndex), [1, 2]);
+		assert.deepEqual(
+			searchBody.entries.map((entry) => entry.provider),
+			["exa", "brave"],
+		);
+		assert.deepEqual(
+			searchBody.entries.map((entry) => entry.queryIndex),
+			[1, 2],
+		);
+		assert.deepEqual(
+			indexedEntries.map((entry) => entry.queryIndex),
+			[1, 2],
+		);
 
 		const summarizeResponse = await fetch(new URL("/summarize", handle.url), {
 			method: "POST",
@@ -236,7 +264,10 @@ test("curator assigns one selectable result index per provider", async () => {
 test("curator heartbeat timeout finalizes connected idle browser sessions", async () => {
 	const { startCuratorServer } = await loadServer();
 	let resolveCancel;
-	const cancelPromise = new Promise((resolve) => { resolveCancel = resolve; });
+	const cancelPromise = new Promise((resolve) => {
+		resolveCancel = resolve;
+	});
+	// @ts-expect-error -- untyped upstream test double
 	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(resolveCancel));
 
 	try {
@@ -260,7 +291,11 @@ test("curator heartbeat timeout finalizes connected idle browser sessions", asyn
 
 test("curator state replay keeps current results and compacts superseded history", async () => {
 	const { startCuratorServer } = await loadServer();
-	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));
+	const handle = await startCuratorServer(
+		// @ts-expect-error -- untyped upstream test double
+		baseOptions(20),
+		baseCallbacks(() => {}),
+	);
 
 	try {
 		for (let i = 0; i < 205; i++) {
@@ -282,7 +317,11 @@ test("curator state replay keeps current results and compacts superseded history
 
 test("curator state replay keeps all-provider entries that share one slot", async () => {
 	const { startCuratorServer } = await loadServer();
-	const handle = await startCuratorServer(baseOptions(20), baseCallbacks(() => {}));
+	const handle = await startCuratorServer(
+		// @ts-expect-error -- untyped upstream test double
+		baseOptions(20),
+		baseCallbacks(() => {}),
+	);
 
 	try {
 		handle.pushResult(0, { answer: "exa answer", results: [], provider: "exa", query: "query", slotIndex: 0 });
@@ -291,9 +330,18 @@ test("curator state replay keeps all-provider entries that share one slot", asyn
 		const response = await fetch(new URL("/state?session=test-token", handle.url));
 		assert.equal(response.status, 200);
 		const body = await response.json();
-		assert.deepEqual(body.events.map((event) => event.data.provider), ["exa", "brave"]);
-		assert.deepEqual(body.events.map((event) => event.data.queryIndex), [0, 1]);
-		assert.deepEqual(body.events.map((event) => event.data.slotIndex), [0, 0]);
+		assert.deepEqual(
+			body.events.map((event) => event.data.provider),
+			["exa", "brave"],
+		);
+		assert.deepEqual(
+			body.events.map((event) => event.data.queryIndex),
+			[0, 1],
+		);
+		assert.deepEqual(
+			body.events.map((event) => event.data.slotIndex),
+			[0, 0],
+		);
 	} finally {
 		handle.close();
 	}
@@ -302,9 +350,12 @@ test("curator state replay keeps all-provider entries that share one slot", asyn
 test("curator exposes and signals approve remaining searches for this prompt", async () => {
 	const { startCuratorServer } = await loadServer();
 	let resolveSubmit;
-	const submitPromise = new Promise((resolve) => { resolveSubmit = resolve; });
+	const submitPromise = new Promise((resolve) => {
+		resolveSubmit = resolve;
+	});
 	const callbacks = baseCallbacks(() => {});
 	callbacks.onSubmit = resolveSubmit;
+	// @ts-expect-error -- untyped upstream test double
 	const handle = await startCuratorServer(baseOptions(20), callbacks);
 
 	try {

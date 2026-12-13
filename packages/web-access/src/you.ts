@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
 
 const YOU_SEARCH_URL = "https://ydc-index.io/v1/search";
@@ -48,15 +48,18 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"You.com API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "youApiKey": "your-key" }\n` +
-			"  2. Set YDC_API_KEY environment variable\n" +
-			"Get a key at https://you.com/platform/api-keys",
+				`  1. Create ${CONFIG_PATH} with { "youApiKey": "your-key" }\n` +
+				"  2. Set YDC_API_KEY environment variable\n" +
+				"Get a key at https://you.com/platform/api-keys",
 		);
 	}
 	return apiKey;
 }
 
-function mapDomainFilter(domainFilter: string[] | undefined): { include_domains?: string[]; exclude_domains?: string[] } {
+function mapDomainFilter(domainFilter: string[] | undefined): {
+	include_domains?: string[];
+	exclude_domains?: string[];
+} {
 	const include_domains: string[] = [];
 	const exclude_domains: string[] = [];
 	for (const raw of domainFilter ?? []) {
@@ -83,7 +86,11 @@ function parseWebResults(value: unknown): unknown[] {
 }
 
 export function isYouAvailable(): boolean {
-	return hasCredentialSource({ provider: "You.com", configuredValue: loadConfig().youApiKey, environmentValue: process.env.YDC_API_KEY });
+	return hasCredentialSource({
+		provider: "You.com",
+		configuredValue: loadConfig().youApiKey,
+		environmentValue: process.env.YDC_API_KEY,
+	});
 }
 
 export async function searchWithYou(query: string, options: SearchOptions = {}): Promise<SearchResponse> {
@@ -100,12 +107,16 @@ export async function searchWithYou(query: string, options: SearchOptions = {}):
 	let response: Response;
 	let entries: unknown[];
 	try {
-		response = await fetchWithCredentialRedirects(YOU_SEARCH_URL, {
-			method: "POST",
-			headers: { Accept: "application/json", "Content-Type": "application/json", "X-API-Key": apiKey },
-			body: JSON.stringify(body),
-			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
-		}, ["X-API-Key"]);
+		response = await fetchWithCredentialRedirects(
+			YOU_SEARCH_URL,
+			{
+				method: "POST",
+				headers: { Accept: "application/json", "Content-Type": "application/json", "X-API-Key": apiKey },
+				body: JSON.stringify(body),
+				signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
+			},
+			["X-API-Key"],
+		);
 		if (!response.ok) {
 			const errorText = await response.text();
 			throw new Error(`You.com error ${response.status}: ${redactCredential(errorText, apiKey).slice(0, 300)}`);
@@ -128,12 +139,12 @@ export async function searchWithYou(query: string, options: SearchOptions = {}):
 		const outgoing = providerTimeout
 			? new Error(`You.com request timed out after ${Math.round(SEARCH_TIMEOUT_MS / 1000)}s`)
 			: (() => {
-				const redactedMessage = redactCredential(message, apiKey);
-				if (redactedMessage === message && err instanceof Error) return err;
-				const redactedError = new Error(redactedMessage);
-				if (err instanceof Error) redactedError.name = err.name;
-				return redactedError;
-			})();
+					const redactedMessage = redactCredential(message, apiKey);
+					if (redactedMessage === message && err instanceof Error) return err;
+					const redactedError = new Error(redactedMessage);
+					if (err instanceof Error) redactedError.name = err.name;
+					return redactedError;
+				})();
 		activityMonitor.logError(activityId, redactCredential(errorMessage(outgoing), apiKey));
 		throw outgoing;
 	}
@@ -150,9 +161,12 @@ export async function searchWithYou(query: string, options: SearchOptions = {}):
 			continue;
 		}
 		if (resultUrl.protocol !== "http:" && resultUrl.protocol !== "https:") continue;
-		const snippet = typeof description === "string" && description.trim()
-			? description
-			: Array.isArray(snippets) && typeof snippets[0] === "string" ? snippets[0] : "";
+		const snippet =
+			typeof description === "string" && description.trim()
+				? description
+				: Array.isArray(snippets) && typeof snippets[0] === "string"
+					? snippets[0]
+					: "";
 		results.push({
 			title: typeof title === "string" && title.trim() ? title.trim() : `Source ${results.length + 1}`,
 			url: resultUrl.href,

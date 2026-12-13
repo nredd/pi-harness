@@ -68,9 +68,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Jina Search API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "jinaApiKey": "your-key" }\n` +
-			"  2. Set JINA_API_KEY environment variable\n" +
-			"Get a key at https://jina.ai/api-dashboard",
+				`  1. Create ${CONFIG_PATH} with { "jinaApiKey": "your-key" }\n` +
+				"  2. Set JINA_API_KEY environment variable\n" +
+				"Get a key at https://jina.ai/api-dashboard",
 		);
 	}
 	return apiKey;
@@ -102,7 +102,11 @@ function mapDomainFilter(domainFilter: string[] | undefined): { includes: string
 	return { includes, excludes };
 }
 
-function buildSearchRequest(query: string, options: JinaSearchOptions, numResults: number): { url: string; filters: ReturnType<typeof mapDomainFilter> } {
+function buildSearchRequest(
+	query: string,
+	options: JinaSearchOptions,
+	numResults: number,
+): { url: string; filters: ReturnType<typeof mapDomainFilter> } {
 	const filters = mapDomainFilter(options.domainFilter);
 	const recency = options.recencyFilter ? ` published in the past ${options.recencyFilter}` : "";
 	const exclusions = filters.excludes.map((domain) => ` -site:${domain}`).join("");
@@ -152,7 +156,11 @@ function passesDomainFilter(url: string, filters: ReturnType<typeof mapDomainFil
 	return !filters.excludes.some(matches);
 }
 
-function mapItems(items: JinaSearchItem[], numResults: number, filters: ReturnType<typeof mapDomainFilter>): {
+function mapItems(
+	items: JinaSearchItem[],
+	numResults: number,
+	filters: ReturnType<typeof mapDomainFilter>,
+): {
 	results: SearchResponse["results"];
 	content: ExtractedContent[];
 } {
@@ -163,12 +171,9 @@ function mapItems(items: JinaSearchItem[], numResults: number, filters: ReturnTy
 		const url = typeof item?.url === "string" ? item.url.trim() : "";
 		if (!url || seen.has(url) || !passesDomainFilter(url, filters)) continue;
 		seen.add(url);
-		const title = typeof item.title === "string" && item.title.trim()
-			? item.title.trim()
-			: `Source ${results.length + 1}`;
-		const snippet = typeof item.description === "string"
-			? item.description.replace(/\s+/g, " ").trim()
-			: "";
+		const title =
+			typeof item.title === "string" && item.title.trim() ? item.title.trim() : `Source ${results.length + 1}`;
+		const snippet = typeof item.description === "string" ? item.description.replace(/\s+/g, " ").trim() : "";
 		results.push({ title, url, snippet });
 		if (typeof item.content === "string" && item.content.trim()) {
 			content.push({ url, title, content: item.content.trim(), error: null });
@@ -217,8 +222,8 @@ export async function searchWithJina(query: string, options: JinaSearchOptions =
 	try {
 		response = await fetch(url, {
 			headers: {
-				"Accept": "application/json",
-				"Authorization": `Bearer ${apiKey}`,
+				Accept: "application/json",
+				Authorization: `Bearer ${apiKey}`,
 				"User-Agent": "pi-web-access",
 				"X-Respond-With": options.includeContent ? "content" : "no-content",
 				"X-Retain-Images": "none",

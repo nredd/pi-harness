@@ -8,23 +8,20 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { writeFile, mkdir } from "node:fs/promises";
-import { join, basename } from "node:path";
+import { mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
 import { CredentialResolutionError } from "./credential-source.ts";
 import {
 	DATALAB_MODE_VALUES,
+	type DatalabMode,
 	DEFAULT_DATALAB_TIMEOUT_MS,
+	extractPDFViaDatalab,
 	isDatalabApiAvailable,
 	normalizeDatalabMode,
-	extractPDFViaDatalab,
-	type DatalabMode,
 } from "./datalab-pdf-extract.ts";
+import { extractPDFViaEndpoint, isEndpointApiAvailable } from "./endpoint-pdf-extract.ts";
 import { isGeminiApiAvailable } from "./gemini-api.ts";
-import {
-	extractPDFViaEndpoint,
-	isEndpointApiAvailable,
-} from "./endpoint-pdf-extract.ts";
 import { extractPDFViaGemini } from "./gemini-pdf-extract.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
@@ -47,13 +44,7 @@ export interface PDFExtractOptions {
 
 export type PDFProvider = "auto" | "endpoint" | "gemini" | "datalab" | "unpdf";
 
-export const PDF_PROVIDER_VALUES = new Set<PDFProvider>([
-	"auto",
-	"endpoint",
-	"gemini",
-	"datalab",
-	"unpdf",
-]);
+export const PDF_PROVIDER_VALUES = new Set<PDFProvider>(["auto", "endpoint", "gemini", "datalab", "unpdf"]);
 
 export interface PDFConfig {
 	enabled: boolean;
@@ -93,43 +84,31 @@ export function loadPDFConfig(): PDFConfig {
 		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
 	}
 
-	const root =
-		raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-	const pdf =
-		root.pdf && typeof root.pdf === "object"
-			? (root.pdf as Record<string, unknown>)
-			: {};
+	const root = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+	const pdf = root.pdf && typeof root.pdf === "object" ? (root.pdf as Record<string, unknown>) : {};
 	const enabled = pdf.enabled !== false;
 	const configured = pdf.maxSizeMB;
 	const normalized =
-		typeof configured === "number" &&
-		Number.isFinite(configured) &&
-		configured > 0
+		typeof configured === "number" && Number.isFinite(configured) && configured > 0
 			? Math.min(configured, MAX_PDF_MAX_SIZE_MB)
 			: DEFAULT_PDF_MAX_SIZE_MB;
 	const configuredMaxPages = pdf.maxPages;
 	const maxPages =
-		typeof configuredMaxPages === "number" &&
-		Number.isFinite(configuredMaxPages) &&
-		configuredMaxPages > 0
+		typeof configuredMaxPages === "number" && Number.isFinite(configuredMaxPages) && configuredMaxPages > 0
 			? Math.max(1, Math.floor(configuredMaxPages))
 			: DEFAULT_MAX_PAGES;
 
 	const provider =
-		typeof pdf.provider === "string" &&
-		PDF_PROVIDER_VALUES.has(pdf.provider as PDFProvider)
+		typeof pdf.provider === "string" && PDF_PROVIDER_VALUES.has(pdf.provider as PDFProvider)
 			? (pdf.provider as PDFProvider)
 			: "auto";
 	const datalabMode =
-		typeof pdf.datalabMode === "string" &&
-		DATALAB_MODE_VALUES.has(pdf.datalabMode as DatalabMode)
+		typeof pdf.datalabMode === "string" && DATALAB_MODE_VALUES.has(pdf.datalabMode as DatalabMode)
 			? (pdf.datalabMode as DatalabMode)
 			: normalizeDatalabMode(process.env.DATALAB_MODE);
 	const configuredTimeout = pdf.datalabTimeoutMs;
 	const datalabTimeoutMs =
-		typeof configuredTimeout === "number" &&
-		Number.isFinite(configuredTimeout) &&
-		configuredTimeout > 0
+		typeof configuredTimeout === "number" && Number.isFinite(configuredTimeout) && configuredTimeout > 0
 			? Math.min(configuredTimeout, MAX_DATALAB_TIMEOUT_MS)
 			: DEFAULT_DATALAB_TIMEOUT_MS;
 
@@ -144,18 +123,12 @@ export function loadPDFConfig(): PDFConfig {
 }
 
 async function getUnpdf() {
-	if (
-		typeof (Promise as PromiseConstructor & { try?: unknown }).try !==
-		"function"
-	) {
+	if (typeof (Promise as PromiseConstructor & { try?: unknown }).try !== "function") {
 		const { default: promiseTry } = await import("promise.try");
 		promiseTry.shim();
 	}
 
-	const [unpdf, pdfjs] = await Promise.all([
-		import("unpdf"),
-		import("unpdf/pdfjs"),
-	]);
+	const [unpdf, pdfjs] = await Promise.all([import("unpdf"), import("unpdf/pdfjs")]);
 	const { VerbosityLevel } = pdfjs as typeof pdfjs & {
 		VerbosityLevel: { ERRORS: number };
 	};
@@ -171,13 +144,7 @@ export async function extractPDFToMarkdown(
 	url: string,
 	options: PDFExtractOptions = {},
 ): Promise<PDFExtractResult> {
-	const {
-		maxPages,
-		outputDir = DEFAULT_OUTPUT_DIR,
-		filename,
-		signal,
-		geminiTimeoutMs,
-	} = options;
+	const { maxPages, outputDir = DEFAULT_OUTPUT_DIR, filename, signal, geminiTimeoutMs } = options;
 
 	const pdfConfig = loadPDFConfig();
 	const safeMaxPages =
@@ -191,9 +158,7 @@ export async function extractPDFToMarkdown(
 
 	if (provider === "auto" || provider === "endpoint") {
 		if (provider === "endpoint" && !isEndpointApiAvailable()) {
-			throw new Error(
-				'PDF provider "endpoint" requires a configured pdf.endpointUrl',
-			);
+			throw new Error('PDF provider "endpoint" requires a configured pdf.endpointUrl');
 		}
 		try {
 			if (isEndpointApiAvailable()) {
@@ -246,9 +211,7 @@ export async function extractPDFToMarkdown(
 					maxPages: safeMaxPages,
 					title: urlTitle,
 					...(signal ? { signal } : {}),
-					...(geminiTimeoutMs !== undefined
-						? { timeoutMs: geminiTimeoutMs }
-						: {}),
+					...(geminiTimeoutMs !== undefined ? { timeoutMs: geminiTimeoutMs } : {}),
 				});
 				return writeMarkdownResult({
 					markdownBody,
@@ -270,14 +233,10 @@ export async function extractPDFToMarkdown(
 	});
 	const metadata = await pdf.getMetadata();
 	const metadataInfo =
-		metadata.info && typeof metadata.info === "object"
-			? (metadata.info as Record<string, unknown>)
-			: null;
+		metadata.info && typeof metadata.info === "object" ? (metadata.info as Record<string, unknown>) : null;
 
-	const metaTitle =
-		typeof metadataInfo?.Title === "string" ? metadataInfo.Title : undefined;
-	const metaAuthor =
-		typeof metadataInfo?.Author === "string" ? metadataInfo.Author : undefined;
+	const metaTitle = typeof metadataInfo?.Title === "string" ? metadataInfo.Title : undefined;
+	const metaAuthor = typeof metadataInfo?.Author === "string" ? metadataInfo.Author : undefined;
 	const title = metaTitle?.trim() || urlTitle;
 	const pagesToExtract = Math.min(pdf.numPages, safeMaxPages);
 	const truncated = pdf.numPages > safeMaxPages;
@@ -340,9 +299,7 @@ async function writeMarkdownResult(options: {
 	lines.push(`> Source: ${options.url}`);
 	// Providers that report no page count omit the line rather than claim zero pages.
 	if (options.pages > 0) {
-		lines.push(
-			`> Pages: ${options.pages}${options.truncated ? ` (extracted first ${options.pagesToExtract})` : ""}`,
-		);
+		lines.push(`> Pages: ${options.pages}${options.truncated ? ` (extracted first ${options.pagesToExtract})` : ""}`);
 	}
 	if (options.metaAuthor) lines.push(`> Author: ${options.metaAuthor}`);
 	lines.push("");
@@ -354,14 +311,11 @@ async function writeMarkdownResult(options: {
 		lines.push("");
 		lines.push("---");
 		lines.push("");
-		lines.push(
-			`*[Truncated: Only first ${options.pagesToExtract} of ${options.pages} pages extracted]*`,
-		);
+		lines.push(`*[Truncated: Only first ${options.pagesToExtract} of ${options.pages} pages extracted]*`);
 	}
 
 	const content = lines.join("\n");
-	const outputFilename =
-		options.filename || sanitizeFilename(options.title) + ".md";
+	const outputFilename = options.filename || `${sanitizeFilename(options.title)}.md`;
 	const outputPath = join(options.outputDir, outputFilename);
 
 	await mkdir(options.outputDir, { recursive: true });
@@ -380,10 +334,7 @@ function countPageMarkers(markdown: string): number {
 	return [...markdown.matchAll(PAGE_MARKER_PATTERN)].length;
 }
 
-function shouldRethrowExtractionError(
-	err: unknown,
-	signal?: AbortSignal,
-): boolean {
+function shouldRethrowExtractionError(err: unknown, signal?: AbortSignal): boolean {
 	if (signal?.aborted) return true;
 	if (err instanceof CredentialResolutionError) return true;
 	const message = err instanceof Error ? err.message : String(err);

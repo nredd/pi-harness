@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import {
 	CredentialResolutionError,
@@ -11,7 +11,7 @@ import {
 	resolveCredential,
 } from "../src/credential-source.ts";
 
-const fake = value => async () => ({ stdout: value });
+const fake = (value) => async () => ({ stdout: value });
 
 function options(configuredValue, environmentValue) {
 	return { provider: "Synthetic", configuredValue, environmentValue };
@@ -25,16 +25,19 @@ test("literal and legacy environment credentials preserve existing precedence", 
 });
 
 test("explicit environment sources use only the named variable", async () => {
-	assert.equal(await resolveCredential({
-		...options("${SCOPED_SYNTHETIC_KEY}", "stale-legacy-value"),
-		environment: { SCOPED_SYNTHETIC_KEY: "scoped-value" },
-	}), "scoped-value");
+	assert.equal(
+		await resolveCredential({
+			...options("${SCOPED_SYNTHETIC_KEY}", "stale-legacy-value"),
+			environment: { SCOPED_SYNTHETIC_KEY: "scoped-value" },
+		}),
+		"scoped-value",
+	);
 	await assert.rejects(
 		resolveCredential({
 			...options("$SCOPED_SYNTHETIC_KEY", "stale-legacy-value"),
 			environment: {},
 		}),
-		err => err instanceof CredentialResolutionError && err.category === "environment-empty",
+		(err) => err instanceof CredentialResolutionError && err.category === "environment-empty",
 	);
 });
 
@@ -92,41 +95,72 @@ test("command sources keep the Windows variables a bash child needs", async () =
 			childEnvironment = runOptions.environment;
 			return { stdout: "value" };
 		},
-		environment: { USERPROFILE: "C:\\Users\\synthetic", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\PF86", UNRELATED_SECRET: "drop" },
+		environment: {
+			USERPROFILE: "C:\\Users\\synthetic",
+			SystemRoot: "C:\\Windows",
+			"ProgramFiles(x86)": "C:\\PF86",
+			UNRELATED_SECRET: "drop",
+		},
 	});
-	assert.deepEqual(childEnvironment, { USERPROFILE: "C:\\Users\\synthetic", SystemRoot: "C:\\Windows", "ProgramFiles(x86)": "C:\\PF86" });
+	assert.deepEqual(childEnvironment, {
+		USERPROFILE: "C:\\Users\\synthetic",
+		SystemRoot: "C:\\Windows",
+		"ProgramFiles(x86)": "C:\\PF86",
+	});
 });
 
 test("Windows bash resolves like Pi: Git Bash installs, then PATH, never the WSL launcher", async () => {
 	const env = { ProgramFiles: "C:\\PF", "ProgramFiles(x86)": "C:\\PF86" };
-	const onPath = path => async () => path;
-	const has = (...paths) => path => paths.includes(path);
-	assert.equal(await findWindowsBash(env, has("C:\\PF86\\Git\\bin\\bash.exe", "C:\\PF\\Git\\bin\\bash.exe"), onPath(null)), "C:\\PF\\Git\\bin\\bash.exe");
-	assert.equal(await findWindowsBash(env, has("C:\\PF86\\Git\\bin\\bash.exe"), onPath(null)), "C:\\PF86\\Git\\bin\\bash.exe");
-	assert.equal(await findWindowsBash(env, has("D:\\msys64\\usr\\bin\\bash.exe"), onPath("D:\\msys64\\usr\\bin\\bash.exe")), "D:\\msys64\\usr\\bin\\bash.exe");
-	assert.equal(await findWindowsBash(env, has("C:\\Windows\\System32\\bash.exe"), onPath("C:\\Windows\\System32\\bash.exe")), null);
+	const onPath = (path) => async () => path;
+	const has =
+		(...paths) =>
+		(path) =>
+			paths.includes(path);
+	assert.equal(
+		await findWindowsBash(env, has("C:\\PF86\\Git\\bin\\bash.exe", "C:\\PF\\Git\\bin\\bash.exe"), onPath(null)),
+		"C:\\PF\\Git\\bin\\bash.exe",
+	);
+	assert.equal(
+		await findWindowsBash(env, has("C:\\PF86\\Git\\bin\\bash.exe"), onPath(null)),
+		"C:\\PF86\\Git\\bin\\bash.exe",
+	);
+	assert.equal(
+		await findWindowsBash(env, has("D:\\msys64\\usr\\bin\\bash.exe"), onPath("D:\\msys64\\usr\\bin\\bash.exe")),
+		"D:\\msys64\\usr\\bin\\bash.exe",
+	);
+	assert.equal(
+		await findWindowsBash(env, has("C:\\Windows\\System32\\bash.exe"), onPath("C:\\Windows\\System32\\bash.exe")),
+		null,
+	);
 	assert.equal(await findWindowsBash({}, has(), onPath(null)), null);
 });
 
 test("a real resolver child can authenticate with an inherited service-account token", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "pi-web-access-fake-op-"));
 	const fakeOp = join(directory, "fake-op.mjs");
-	await writeFile(fakeOp, `
+	await writeFile(
+		fakeOp,
+		`
 		if (process.argv.slice(2).join(" ") !== "read op://Synthetic/Search/credential") process.exit(2);
 		if (process.env.OP_SERVICE_ACCOUNT_TOKEN !== "synthetic-service-account-token") process.exit(3);
 		if (process.env.UNRELATED_SECRET !== undefined) process.exit(4);
 		process.stdout.write("synthetic-provider-key");
-	`, "utf8");
+	`,
+		"utf8",
+	);
 	const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(fakeOp)} read ${JSON.stringify("op://Synthetic/Search/credential")}`;
-	assert.equal(await resolveCredential({
-		...options(`!${command}`, undefined),
-		environment: {
-			HOME: directory,
-			PATH: process.env.PATH,
-			OP_SERVICE_ACCOUNT_TOKEN: "synthetic-service-account-token",
-			UNRELATED_SECRET: "must-not-reach-command",
-		},
-	}), "synthetic-provider-key");
+	assert.equal(
+		await resolveCredential({
+			...options(`!${command}`, undefined),
+			environment: {
+				HOME: directory,
+				PATH: process.env.PATH,
+				OP_SERVICE_ACCOUNT_TOKEN: "synthetic-service-account-token",
+				UNRELATED_SECRET: "must-not-reach-command",
+			},
+		}),
+		"synthetic-provider-key",
+	);
 });
 
 test("command output must be one non-empty bounded value", async () => {
@@ -137,7 +171,7 @@ test("command output must be one non-empty bounded value", async () => {
 	]) {
 		await assert.rejects(
 			resolveCredential({ ...options("!ignored", undefined), runCommand: fake(stdout) }),
-			err => err instanceof CredentialResolutionError && err.category === category,
+			(err) => err instanceof CredentialResolutionError && err.category === category,
 		);
 	}
 });
@@ -147,17 +181,25 @@ test("command failures are categorized and redact command output", async () => {
 	for (const [failure, category] of [
 		[Object.assign(new Error(`spawn failed ${secret}`), { code: "ENOENT", stderr: secret }), "command-failed"],
 		[Object.assign(new Error(`timed out ${secret}`), { killed: true, stderr: secret }), "command-timeout"],
-		[Object.assign(new Error(`too large ${secret}`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: secret }), "command-output-too-large"],
+		[
+			Object.assign(new Error(`too large ${secret}`), { code: "ERR_CHILD_PROCESS_STDIO_MAXBUFFER", stderr: secret }),
+			"command-output-too-large",
+		],
 	]) {
 		await assert.rejects(
 			resolveCredential({
 				...options("!/trusted/read synthetic", "stale-value"),
-				runCommand: async () => { throw failure; },
+				runCommand: async () => {
+					throw failure;
+				},
 			}),
-			err => {
+			(err) => {
 				assert.equal(err instanceof CredentialResolutionError, true);
+				// @ts-expect-error -- untyped upstream test double
 				assert.equal(err.category, category);
+				// @ts-expect-error -- untyped upstream test double
 				assert.equal(err.message.includes(secret), false);
+				// @ts-expect-error -- untyped upstream test double
 				assert.equal(err.message.includes("/trusted/read"), false);
 				return true;
 			},
@@ -175,7 +217,7 @@ test("malformed explicit sources fail closed instead of becoming literals", asyn
 	for (const source of ["!", "$BAD-NAME", "${UNCLOSED"]) {
 		await assert.rejects(
 			resolveCredential(options(source, "stale-value")),
-			err => err instanceof CredentialResolutionError && err.category === "invalid-source",
+			(err) => err instanceof CredentialResolutionError && err.category === "invalid-source",
 		);
 	}
 });

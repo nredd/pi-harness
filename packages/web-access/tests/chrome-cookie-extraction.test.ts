@@ -1,33 +1,52 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash, pbkdf2Sync } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import {
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/chrome-cookies.ts", import.meta.url).href;
 const python = process.platform === "win32" ? null : "python3";
 
 function createFixture(home, profile, rows = [], options = {}) {
 	if (!python) return;
+	// @ts-expect-error -- untyped upstream test double
 	const { browser = "Chrome", targetPlatform = process.platform } = options;
-	const base = targetPlatform === "darwin"
-		? browser === "Brave"
-			? join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
-			: browser === "Helium"
-				? join(home, "Library", "Application Support", "net.imput.helium")
-				: browser === "Arc"
-					? join(home, "Library", "Application Support", "Arc", "User Data")
-					: join(home, "Library", "Application Support", "Google", "Chrome")
-		: targetPlatform === "win32"
-			? browser === "Edge"
-				? join(home, "AppData", "Local", "Microsoft", "Edge", "User Data")
-				: join(home, "AppData", "Local", "Google", "Chrome", "User Data")
-		: browser === "Chromium" ? join(home, ".config", "chromium") : join(home, ".config", "google-chrome");
-	const dbPath = targetPlatform === "win32" ? join(base, profile, "Network", "Cookies") : join(base, profile, "Cookies");
+	const base =
+		targetPlatform === "darwin"
+			? browser === "Brave"
+				? join(home, "Library", "Application Support", "BraveSoftware", "Brave-Browser")
+				: browser === "Helium"
+					? join(home, "Library", "Application Support", "net.imput.helium")
+					: browser === "Arc"
+						? join(home, "Library", "Application Support", "Arc", "User Data")
+						: join(home, "Library", "Application Support", "Google", "Chrome")
+			: targetPlatform === "win32"
+				? browser === "Edge"
+					? join(home, "AppData", "Local", "Microsoft", "Edge", "User Data")
+					: join(home, "AppData", "Local", "Google", "Chrome", "User Data")
+				: browser === "Chromium"
+					? join(home, ".config", "chromium")
+					: join(home, ".config", "google-chrome");
+	const dbPath =
+		targetPlatform === "win32" ? join(base, profile, "Network", "Cookies") : join(base, profile, "Cookies");
 	mkdirSync(dirname(dbPath), { recursive: true });
-	execFileSync(python, ["-c", `
+	execFileSync(
+		python,
+		[
+			"-c",
+			`
 import json, sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("create table meta (key text, value integer)")
@@ -38,28 +57,50 @@ for row in json.loads(sys.argv[2]):
     c.execute("insert into cookies values (?, ?, ?, ?, ?)", [row[0], row[1], row[2], encrypted, row[4]])
 c.commit()
 c.close()
-`, dbPath, JSON.stringify(rows)], { stdio: "ignore" });
+`,
+			dbPath,
+			JSON.stringify(rows),
+		],
+		{ stdio: "ignore" },
+	);
+	// @ts-expect-error -- untyped upstream test double
 	if (options.windowsKey) {
-		writeFileSync(join(base, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: Buffer.concat([Buffer.from("DPAPI"), Buffer.from("protected")]).toString("base64") } }));
+		writeFileSync(
+			join(base, "Local State"),
+			JSON.stringify({
+				os_crypt: { encrypted_key: Buffer.concat([Buffer.from("DPAPI"), Buffer.from("protected")]).toString("base64") },
+			}),
+		);
 	}
 }
 
 function encryptWindowsCookie(value, key, version = "v10", hostKey) {
 	const nonce = Buffer.alloc(12, 7);
 	const cipher = createCipheriv("aes-256-gcm", key, nonce);
-	const plaintext = hostKey ? Buffer.concat([createHash("sha256").update(hostKey).digest(), Buffer.from(value)]) : Buffer.from(value);
-	return Buffer.concat([Buffer.from(version), nonce, cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]).toString("hex");
+	const plaintext = hostKey
+		? Buffer.concat([createHash("sha256").update(hostKey).digest(), Buffer.from(value)])
+		: Buffer.from(value);
+	return Buffer.concat([
+		Buffer.from(version),
+		nonce,
+		cipher.update(plaintext),
+		cipher.final(),
+		cipher.getAuthTag(),
+	]).toString("hex");
 }
 
 function encryptLinuxCookie(value, password, version = "v11", hostKey) {
 	const key = pbkdf2Sync(password, "saltysalt", 1, 16, "sha1");
 	const cipher = createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 0x20));
-	const plaintext = hostKey ? Buffer.concat([createHash("sha256").update(hostKey).digest(), Buffer.from(value)]) : Buffer.from(value);
+	const plaintext = hostKey
+		? Buffer.concat([createHash("sha256").update(hostKey).digest(), Buffer.from(value)])
+		: Buffer.from(value);
 	return Buffer.concat([Buffer.from(version), cipher.update(plaintext), cipher.final()]).toString("hex");
 }
 
 function writeWindowsDpapiCommand(bin, argsPath) {
-	const script = "#!/bin/sh\n[ -n \"$ARGS_FILE\" ] && printf '%s\\n' \"$@\" > \"$ARGS_FILE\"\nencoded=0\nfor arg do [ \"$arg\" = \"-EncodedCommand\" ] && encoded=1; [ \"$arg\" = \"$DPAPI_PROTECTED\" ] && exit 1; done\n[ \"$encoded\" = 1 ] || exit 1\n[ \"$PIWA_PROTECTED\" = \"$DPAPI_PROTECTED\" ] || exit 1\nprintf '%s' \"$DPAPI_KEY\"\n";
+	const script =
+		'#!/bin/sh\n[ -n "$ARGS_FILE" ] && printf \'%s\\n\' "$@" > "$ARGS_FILE"\nencoded=0\nfor arg do [ "$arg" = "-EncodedCommand" ] && encoded=1; [ "$arg" = "$DPAPI_PROTECTED" ] && exit 1; done\n[ "$encoded" = 1 ] || exit 1\n[ "$PIWA_PROTECTED" = "$DPAPI_PROTECTED" ] || exit 1\nprintf \'%s\' "$DPAPI_KEY"\n';
 	writeFileSync(join(bin, "powershell.exe"), script);
 	chmodSync(join(bin, "powershell.exe"), 0o755);
 	return argsPath ? { ARGS_FILE: argsPath } : {};
@@ -73,9 +114,13 @@ function makeEnvironment(home, bin, extra = {}) {
 		PI_ALLOW_BROWSER_COOKIES: "1",
 		PATH: `${bin}:${process.env.PATH ?? ""}`,
 	};
+	// @ts-expect-error -- untyped upstream test double
 	delete env.PI_CODING_AGENT_DIR;
+	// @ts-expect-error -- untyped upstream test double
 	delete env.XDG_CONFIG_HOME;
+	// @ts-expect-error -- untyped upstream test double
 	delete env.KDE_FULL_SESSION;
+	// @ts-expect-error -- untyped upstream test double
 	delete env.XDG_CURRENT_DESKTOP;
 	Object.assign(env, extra);
 	return env;
@@ -120,15 +165,24 @@ function googleLinuxRows(password, one = "one", two = "two") {
 	];
 }
 
-function runCookies(home, env, options = "{ requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }", platformOverride) {
-	return runCookieScript(env, `const r = await m.getGoogleCookies(${options}); console.log(JSON.stringify({ result: r, diagnostic: m.getLastGoogleCookieDiagnostic(), details: m.getLastGoogleCookieDiagnosticDetails() }));`, platformOverride);
+async function runCookies(
+	_home,
+	env,
+	options = "{ requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }",
+	platformOverride,
+) {
+	return await runCookieScript(
+		env,
+		`const r = await m.getGoogleCookies(${options}); console.log(JSON.stringify({ result: r, diagnostic: m.getLastGoogleCookieDiagnostic(), details: m.getLastGoogleCookieDiagnosticDetails() }));`,
+		platformOverride,
+	);
 }
 
-function runCookieScript(env, body, platformOverride) {
+async function runCookieScript(env, body, platformOverride) {
 	const override = platformOverride
 		? `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platformOverride)} }); `
 		: "";
-	const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module"], {
+	const child = await runNode(["--experimental-strip-types", "--input-type=module"], {
 		encoding: "utf8",
 		env,
 		input: `${override}const m = await import(${JSON.stringify(moduleUrl)}); ${body}`,
@@ -141,21 +195,22 @@ function skipWithoutPython(t) {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
 }
 
-test("cookie extraction remains opt-in even when a browser database exists", (t) => {
+test("cookie extraction remains opt-in even when a browser database exists", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-opt-out-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	createFixture(home, "Default", [["__Secure-1PSID", "one", ".google.com", null, 1]]);
 	const env = makeEnvironment(home, bin);
 	delete env.PI_ALLOW_BROWSER_COOKIES;
-	const result = runCookies(home, env);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env);
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /disabled/);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("auto-discovery finds a non-default Chromium profile", (t) => {
+test("auto-discovery finds a non-default Chromium profile", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -164,8 +219,10 @@ test("auto-discovery finds a non-default Chromium profile", (t) => {
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
 	]);
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookies(home, env);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env);
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
@@ -175,7 +232,7 @@ for (const scenario of [
 	{ browser: "Chrome", id: "chrome", folder: "Chrome Keys", entry: "Chrome Safe Storage" },
 	{ browser: "Chromium", id: "chromium", folder: "Chromium Keys", entry: "Chromium Safe Storage" },
 ]) {
-	test(`KDE ${scenario.browser} decrypts v11 cookies with the KWallet safe-storage password`, (t) => {
+	test(`KDE ${scenario.browser} decrypts v11 cookies with the KWallet safe-storage password`, async (t) => {
 		skipWithoutPython(t);
 		const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-"));
 		const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -191,12 +248,16 @@ for (const scenario of [
 			...writeKWalletCommand(bin, kwalletCount, kwalletArgs),
 		});
 		const options = `{ browser: '${scenario.id}', profile: 'Default', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }`;
-		const result = runCookies(home, env, options, "linux");
+		const result = await runCookies(home, env, options, "linux");
 		assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 		assert.equal(readFileSync(secretCount, "utf8"), "1");
 		assert.equal(readFileSync(kwalletCount, "utf8"), "1");
 		assert.deepEqual(readFileSync(kwalletArgs, "utf8").trim().split("\n"), [
-			"-f", scenario.folder, "-r", scenario.entry, "kdewallet",
+			"-f",
+			scenario.folder,
+			"-r",
+			scenario.entry,
+			"kdewallet",
 		]);
 		assert.equal(readFileSync(kwalletArgs, "utf8").includes(password), false);
 		rmSync(home, { recursive: true, force: true });
@@ -204,7 +265,7 @@ for (const scenario of [
 	});
 }
 
-test("KDE keeps Secret Service ahead of KWallet", (t) => {
+test("KDE keeps Secret Service ahead of KWallet", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-precedence-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -213,17 +274,18 @@ test("KDE keeps Secret Service ahead of KWallet", (t) => {
 	const env = makeEnvironment(home, bin, {
 		XDG_CURRENT_DESKTOP: "KDE",
 		KWALLET_PASSWORD: "unused-kwallet-password",
+		// @ts-expect-error -- untyped upstream test double
 		...writePasswordCommand(bin, join(home, "secret-count"), "linux"),
 		...writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")),
 	});
-	const result = runCookies(home, env, undefined, "linux");
+	const result = await runCookies(home, env, undefined, "linux");
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	assert.equal(existsSync(kwalletCount), false);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("KDE caches both Secret Service and KWallet passwords", (t) => {
+test("KDE caches both Secret Service and KWallet passwords", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-stale-secret-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -237,16 +299,21 @@ test("KDE caches both Secret Service and KWallet passwords", (t) => {
 		XDG_CURRENT_DESKTOP: "KDE",
 		STUB_PASSWORD: secretPassword,
 		KWALLET_PASSWORD: password,
+		// @ts-expect-error -- untyped upstream test double
 		...writePasswordCommand(bin, secretCount, "linux"),
 		...writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")),
 	});
-	const result = runCookieScript(env, `
+	const result = await runCookieScript(
+		env,
+		`
 		const requiredCookies = ['__Secure-1PSID', '__Secure-1PSIDTS'];
 		const first = await m.getGoogleCookies({ profile: 'Profile 1', requiredCookies });
 		const second = await m.getGoogleCookies({ profile: 'Profile 2', requiredCookies });
 		const third = await m.getGoogleCookies({ profile: 'Profile 1', requiredCookies });
 		console.log(JSON.stringify({ first, second, third }));
-	`, "linux");
+	`,
+		"linux",
+	);
 	assert.deepEqual(result.first.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	assert.deepEqual(result.second.cookies, { "__Secure-1PSIDTS": "four", "__Secure-1PSID": "three" });
 	assert.deepEqual(result.third.cookies, result.first.cookies);
@@ -256,7 +323,7 @@ test("KDE caches both Secret Service and KWallet passwords", (t) => {
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("failed KWallet reads retry and successful passwords are cached", (t) => {
+test("failed KWallet reads retry and successful passwords are cached", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-cache-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -270,14 +337,18 @@ test("failed KWallet reads retry and successful passwords are cached", (t) => {
 		...writeFailPasswordCommand(bin, secretCount, "linux"),
 		...writeKWalletCommand(bin, kwalletCount, undefined, { failFirst: true }),
 	});
-	const result = runCookieScript(env, `
+	const result = await runCookieScript(
+		env,
+		`
 		const options = { profile: 'Default', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] };
 		const first = await m.getGoogleCookies(options);
 		const firstDiagnostic = m.getLastGoogleCookieDiagnostic();
 		const second = await m.getGoogleCookies(options);
 		const third = await m.getGoogleCookies(options);
 		console.log(JSON.stringify({ first, firstDiagnostic, second, third }));
-	`, "linux");
+	`,
+		"linux",
+	);
 	const cookies = { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" };
 	assert.equal(result.first, null);
 	assert.match(result.firstDiagnostic, /Could not read Chrome KWallet cookie encryption password/);
@@ -290,63 +361,105 @@ test("failed KWallet reads retry and successful passwords are cached", (t) => {
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("auto-discovery finds a Brave profile on macOS", (t) => {
+test("auto-discovery finds a Brave profile on macOS", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-brave-profile-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
-	createFixture(home, "Default", [
-		["__Secure-1PSID", "one", ".google.com", null, 1],
-		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
-	], { browser: "Brave", targetPlatform: "darwin" });
+	createFixture(
+		home,
+		"Default",
+		[
+			["__Secure-1PSID", "one", ".google.com", null, 1],
+			["__Secure-1PSIDTS", "two", ".google.com", null, 2],
+		],
+		{ browser: "Brave", targetPlatform: "darwin" },
+	);
 	const env = makeEnvironment(home, bin);
 	const argsPath = join(home, "password-args");
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count"), "darwin", argsPath));
-	const result = runCookies(home, env, undefined, "darwin");
+	const result = await runCookies(home, env, undefined, "darwin");
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	assert.deepEqual(readFileSync(argsPath, "utf8").trim().split("\n"), [
-		"find-generic-password", "-w", "-a", "Brave", "-s", "Brave Safe Storage",
+		"find-generic-password",
+		"-w",
+		"-a",
+		"Brave",
+		"-s",
+		"Brave Safe Storage",
 	]);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("browser selection checks only the requested preset", (t) => {
+test("browser selection checks only the requested preset", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-selected-browser-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
-	createFixture(home, "Profile 1", [
-		["__Secure-1PSID", "helium-one", ".google.com", null, 1],
-		["__Secure-1PSIDTS", "helium-two", ".google.com", null, 2],
-	], { browser: "Helium", targetPlatform: "darwin" });
-	createFixture(home, "Profile 1", [
-		["__Secure-1PSID", "chrome-one", ".google.com", null, 1],
-		["__Secure-1PSIDTS", "chrome-two", ".google.com", null, 2],
-	], { browser: "Chrome", targetPlatform: "darwin" });
+	createFixture(
+		home,
+		"Profile 1",
+		[
+			["__Secure-1PSID", "helium-one", ".google.com", null, 1],
+			["__Secure-1PSIDTS", "helium-two", ".google.com", null, 2],
+		],
+		{ browser: "Helium", targetPlatform: "darwin" },
+	);
+	createFixture(
+		home,
+		"Profile 1",
+		[
+			["__Secure-1PSID", "chrome-one", ".google.com", null, 1],
+			["__Secure-1PSIDTS", "chrome-two", ".google.com", null, 2],
+		],
+		{ browser: "Chrome", targetPlatform: "darwin" },
+	);
 	const env = makeEnvironment(home, bin);
 	const argsPath = join(home, "password-args");
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count"), "darwin", argsPath));
-	const result = runCookies(home, env, "{ browser: 'helium', profile: 'Profile 1', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }", "darwin");
+	const result = await runCookies(
+		home,
+		env,
+		"{ browser: 'helium', profile: 'Profile 1', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }",
+		"darwin",
+	);
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "helium-two", "__Secure-1PSID": "helium-one" });
 	assert.deepEqual(readFileSync(argsPath, "utf8").trim().split("\n"), [
-		"find-generic-password", "-w", "-a", "Helium", "-s", "Helium Storage Key",
+		"find-generic-password",
+		"-w",
+		"-a",
+		"Helium",
+		"-s",
+		"Helium Storage Key",
 	]);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("Windows Chrome profiles decrypt v10 cookies with DPAPI keys", (t) => {
+test("Windows Chrome profiles decrypt v10 cookies with DPAPI keys", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-windows-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	const argsPath = join(home, "powershell-args");
 	const key = Buffer.alloc(32, 3);
-	createFixture(home, "Default", [
-		["__Secure-1PSID", "", ".google.com", `hex:${encryptWindowsCookie("one", key, "v10", ".google.com")}`, 1],
-		["__Secure-1PSIDTS", "", ".google.com", `hex:${encryptWindowsCookie("two", key, "v10", ".google.com")}`, 2],
-	], { targetPlatform: "win32", windowsKey: key });
+	createFixture(
+		home,
+		"Default",
+		[
+			["__Secure-1PSID", "", ".google.com", `hex:${encryptWindowsCookie("one", key, "v10", ".google.com")}`, 1],
+			["__Secure-1PSIDTS", "", ".google.com", `hex:${encryptWindowsCookie("two", key, "v10", ".google.com")}`, 2],
+		],
+		{ targetPlatform: "win32", windowsKey: key },
+	);
 	const protectedValue = Buffer.from("protected").toString("base64");
-	const env = makeEnvironment(home, bin, { LOCALAPPDATA: join(home, "AppData", "Local"), DPAPI_KEY: key.toString("base64"), DPAPI_PROTECTED: protectedValue, TEMP: tmpdir(), TMP: tmpdir(), ...writeWindowsDpapiCommand(bin, argsPath) });
-	const result = runCookies(home, env, undefined, "win32");
+	const env = makeEnvironment(home, bin, {
+		LOCALAPPDATA: join(home, "AppData", "Local"),
+		DPAPI_KEY: key.toString("base64"),
+		DPAPI_PROTECTED: protectedValue,
+		TEMP: tmpdir(),
+		TMP: tmpdir(),
+		...writeWindowsDpapiCommand(bin, argsPath),
+	});
+	const result = await runCookies(home, env, undefined, "win32");
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	const args = readFileSync(argsPath, "utf8").trim().split("\n");
 	assert.equal(args.includes("-EncodedCommand"), true);
@@ -355,7 +468,7 @@ test("Windows Chrome profiles decrypt v10 cookies with DPAPI keys", (t) => {
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("cookie queries keep high Chromium expiry values safe", (t) => {
+test("cookie queries keep high Chromium expiry values safe", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-high-expiry-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -365,14 +478,19 @@ test("cookie queries keep high Chromium expiry values safe", (t) => {
 		["__Secure-1PSIDTS", "session", ".google.com", null, 0],
 	]);
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookieScript(env, "const r = await m.getBrowserCookiesForHosts({ hosts: ['www.google.com'], requestUrl: new URL('https://www.google.com/'), requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }); console.log(JSON.stringify({ result: r, diagnostic: m.getLastBrowserCookieDiagnostic() }));");
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookieScript(
+		env,
+		"const r = await m.getBrowserCookiesForHosts({ hosts: ['www.google.com'], requestUrl: new URL('https://www.google.com/'), requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }); console.log(JSON.stringify({ result: r, diagnostic: m.getLastBrowserCookieDiagnostic() }));",
+	);
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSID": "future", "__Secure-1PSIDTS": "session" });
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("cookie expiry filtering preserves same-second validity", (t) => {
+test("cookie expiry filtering preserves same-second validity", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-subsecond-expiry-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -383,71 +501,111 @@ test("cookie expiry filtering preserves same-second validity", (t) => {
 		["__Secure-1PSIDTS", "session", ".google.com", null, 0],
 	]);
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookieScript(env, `Date.now = () => ${nowMs}; const r = await m.getBrowserCookiesForHosts({ hosts: ['www.google.com'], requestUrl: new URL('https://www.google.com/'), requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }); console.log(JSON.stringify({ result: r, diagnostic: m.getLastBrowserCookieDiagnostic() }));`);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookieScript(
+		env,
+		`Date.now = () => ${nowMs}; const r = await m.getBrowserCookiesForHosts({ hosts: ['www.google.com'], requestUrl: new URL('https://www.google.com/'), requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }); console.log(JSON.stringify({ result: r, diagnostic: m.getLastBrowserCookieDiagnostic() }));`,
+	);
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSID": "future", "__Secure-1PSIDTS": "session" });
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("Windows Edge uses the USERPROFILE AppData fallback and reports unsupported v20 cookies", (t) => {
+test("Windows Edge uses the USERPROFILE AppData fallback and reports unsupported v20 cookies", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-windows-edge-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	const key = Buffer.alloc(32, 4);
-	createFixture(home, "Default", [
-		["__Secure-1PSID", "", ".google.com", `hex:${encryptWindowsCookie("one", key, "v20")}`, 1],
-		["__Secure-1PSIDTS", "", ".google.com", `hex:${encryptWindowsCookie("two", key, "v20")}`, 2],
-	], { browser: "Edge", targetPlatform: "win32", windowsKey: key });
-	const env = makeEnvironment(home, bin, { DPAPI_KEY: key.toString("base64"), DPAPI_PROTECTED: Buffer.from("protected").toString("base64"), TEMP: tmpdir(), TMP: tmpdir() });
+	createFixture(
+		home,
+		"Default",
+		[
+			// @ts-expect-error -- untyped upstream test double
+			["__Secure-1PSID", "", ".google.com", `hex:${encryptWindowsCookie("one", key, "v20")}`, 1],
+			// @ts-expect-error -- untyped upstream test double
+			["__Secure-1PSIDTS", "", ".google.com", `hex:${encryptWindowsCookie("two", key, "v20")}`, 2],
+		],
+		{ browser: "Edge", targetPlatform: "win32", windowsKey: key },
+	);
+	const env = makeEnvironment(home, bin, {
+		DPAPI_KEY: key.toString("base64"),
+		DPAPI_PROTECTED: Buffer.from("protected").toString("base64"),
+		TEMP: tmpdir(),
+		TMP: tmpdir(),
+	});
+	// @ts-expect-error -- untyped upstream test double
 	delete env.LOCALAPPDATA;
+	// @ts-expect-error -- untyped upstream test double
 	writeWindowsDpapiCommand(bin);
-	const result = runCookies(home, env, undefined, "win32");
+	const result = await runCookies(home, env, undefined, "win32");
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /v20 app-bound cookies are not supported/);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("required-cookie preflight avoids password invocation for unrelated profiles", (t) => {
+test("required-cookie preflight avoids password invocation for unrelated profiles", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-preflight-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	createFixture(home, "Profile 1", [["NID", "unrelated", ".google.com", null, 1]], { targetPlatform: "linux" });
 	const countPath = join(home, "password-count");
 	const kwalletCount = join(home, "kwallet-count");
-	const env = makeEnvironment(home, bin, { XDG_CURRENT_DESKTOP: "KDE", ...writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")) });
+	const env = makeEnvironment(home, bin, {
+		XDG_CURRENT_DESKTOP: "KDE",
+		...writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")),
+	});
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, countPath, "linux"));
-	const result = runCookies(home, env, undefined, "linux");
+	const result = await runCookies(home, env, undefined, "linux");
 	assert.equal(result.result, null);
 	assert.equal(result.diagnostic.includes("required Gemini cookies"), true);
-	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 1" && attempt.status === "missing-required-cookies"), true);
+	assert.equal(
+		result.details.attempts.some(
+			(attempt) =>
+				attempt.browser === "Chrome" &&
+				attempt.profile === "Profile 1" &&
+				attempt.status === "missing-required-cookies",
+		),
+		true,
+	);
 	assert.equal(existsSync(countPath), false);
 	assert.equal(existsSync(kwalletCount), false);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("diagnostics report browser profile when password-store access fails", (t) => {
+test("diagnostics report browser profile when password-store access fails", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-keychain-failure-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
-	createFixture(home, "Default", [
-		["__Secure-1PSID", "one", ".google.com", null, 1],
-		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
-	], { browser: "Helium", targetPlatform: "darwin" });
+	createFixture(
+		home,
+		"Default",
+		[
+			["__Secure-1PSID", "one", ".google.com", null, 1],
+			["__Secure-1PSIDTS", "two", ".google.com", null, 2],
+		],
+		{ browser: "Helium", targetPlatform: "darwin" },
+	);
 	const env = makeEnvironment(home, bin);
 	Object.assign(env, writeFailPasswordCommand(bin, join(home, "password-count"), "darwin"));
-	const result = runCookies(home, env, undefined, "darwin");
+	const result = await runCookies(home, env, undefined, "darwin");
 	assert.equal(result.result, null);
 	assert.equal(result.diagnostic, "Could not read Helium cookie encryption password");
-	assert.deepEqual(result.details.attempts[0], { browser: "Helium", profile: "Default", status: "password-read-failed" });
+	assert.deepEqual(result.details.attempts[0], {
+		browser: "Helium",
+		profile: "Default",
+		status: "password-read-failed",
+	});
 	assert.doesNotMatch(JSON.stringify(result), /one|two|peanuts|sensitive stderr/);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("diagnostics distinguish required cookie decryption failure", (t) => {
+test("diagnostics distinguish required cookie decryption failure", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-decrypt-failure-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -457,17 +615,25 @@ test("diagnostics distinguish required cookie decryption failure", (t) => {
 		["__Secure-1PSIDTS", "", ".google.com", encrypted, 2],
 	]);
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookies(home, env);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env);
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /could not be decrypted/);
-	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "decryption-failed"), true);
+	assert.equal(
+		result.details.attempts.some(
+			(attempt) =>
+				attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "decryption-failed",
+		),
+		true,
+	);
 	assert.doesNotMatch(JSON.stringify(result), /peanuts|bad-ciphertext/);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("browser encryption password is cached within a process", (t) => {
+test("browser encryption password is cached within a process", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-cache-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -477,8 +643,9 @@ test("browser encryption password is cached within a process", (t) => {
 	]);
 	const countPath = join(home, "password-count");
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, countPath));
-	const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module"], {
+	const child = await runNode(["--experimental-strip-types", "--input-type=module"], {
 		encoding: "utf8",
 		env,
 		input: `const { getGoogleCookies } = await import(${JSON.stringify(moduleUrl)}); await getGoogleCookies({ profile: 'Profile 2', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }); await getGoogleCookies({ profile: 'Profile 2', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] });`,
@@ -490,27 +657,38 @@ test("browser encryption password is cached within a process", (t) => {
 });
 
 for (const targetPlatform of ["linux", "darwin"]) {
-	test(`failed password lookups are retried instead of cached (${targetPlatform})`, (t) => {
+	test(`failed password lookups are retried instead of cached (${targetPlatform})`, async (t) => {
 		skipWithoutPython(t);
 		const home = mkdtempSync(join(tmpdir(), "pi-cookie-cache-failure-"));
 		const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 		try {
-			createFixture(home, "Profile 2", [
-				["__Secure-1PSID", "one", ".google.com", null, 1],
-				["__Secure-1PSIDTS", "two", ".google.com", null, 2],
-			], { targetPlatform });
+			createFixture(
+				home,
+				"Profile 2",
+				[
+					["__Secure-1PSID", "one", ".google.com", null, 1],
+					["__Secure-1PSIDTS", "two", ".google.com", null, 2],
+				],
+				{ targetPlatform },
+			);
 			const countPath = join(home, "password-count");
 			const env = makeEnvironment(home, bin);
 			const kwalletCount = join(home, "kwallet-count");
-			if (targetPlatform === "linux") Object.assign(env, writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")));
+			if (targetPlatform === "linux")
+				Object.assign(env, writeKWalletCommand(bin, kwalletCount, join(home, "kwallet-args")));
+			// @ts-expect-error -- untyped upstream test double
 			Object.assign(env, writeFailThenSucceedPasswordCommand(bin, countPath, targetPlatform));
-			const result = runCookieScript(env, `
+			const result = await runCookieScript(
+				env,
+				`
 				const options = { profile: 'Profile 2', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] };
 				const first = await m.getGoogleCookies(options);
 				const second = await m.getGoogleCookies(options);
 				const third = await m.getGoogleCookies(options);
 				console.log(JSON.stringify({ first, second, third }));
-			`, targetPlatform);
+			`,
+				targetPlatform,
+			);
 			const cookies = { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" };
 			if (targetPlatform === "darwin") {
 				assert.equal(result.first, null);
@@ -531,19 +709,20 @@ for (const targetPlatform of ["linux", "darwin"]) {
 	});
 }
 
-test("configured profile names cannot escape the browser profile root", (t) => {
+test("configured profile names cannot escape the browser profile root", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-traversal-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	const env = makeEnvironment(home, bin);
-	const result = runCookies(home, env, "{ profile: '../Profile 2', requiredCookies: ['__Secure-1PSID'] }");
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env, "{ profile: '../Profile 2', requiredCookies: ['__Secure-1PSID'] }");
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /profile directory name/);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("explicit profile symlinks cannot escape the browser profile root", (t) => {
+test("explicit profile symlinks cannot escape the browser profile root", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-symlink-"));
 	const outsideHome = mkdtempSync(join(tmpdir(), "pi-cookie-outside-"));
@@ -552,17 +731,25 @@ test("explicit profile symlinks cannot escape the browser profile root", (t) => 
 		["__Secure-1PSID", "one", ".google.com", null, 1],
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
 	]);
-	const browserRoot = process.platform === "darwin"
-		? join(home, "Library", "Application Support", "Google", "Chrome")
-		: join(home, ".config", "google-chrome");
-	const outsideProfile = process.platform === "darwin"
-		? join(outsideHome, "Library", "Application Support", "Google", "Chrome", "Outside")
-		: join(outsideHome, ".config", "google-chrome", "Outside");
+	const browserRoot =
+		process.platform === "darwin"
+			? join(home, "Library", "Application Support", "Google", "Chrome")
+			: join(home, ".config", "google-chrome");
+	const outsideProfile =
+		process.platform === "darwin"
+			? join(outsideHome, "Library", "Application Support", "Google", "Chrome", "Outside")
+			: join(outsideHome, ".config", "google-chrome", "Outside");
 	mkdirSync(browserRoot, { recursive: true });
 	symlinkSync(outsideProfile, join(browserRoot, "link"), "dir");
 	const env = makeEnvironment(home, bin);
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookies(home, env, "{ profile: 'link', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }");
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(
+		home,
+		env,
+		"{ profile: 'link', requiredCookies: ['__Secure-1PSID', '__Secure-1PSIDTS'] }",
+	);
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /inside the browser profile root/);
 	rmSync(home, { recursive: true, force: true });
@@ -570,7 +757,7 @@ test("explicit profile symlinks cannot escape the browser profile root", (t) => 
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("sqlite3 CLI fallback reads a copied database when node sqlite is unavailable", (t) => {
+test("sqlite3 CLI fallback reads a copied database when node sqlite is unavailable", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-fallback-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
@@ -579,24 +766,41 @@ test("sqlite3 CLI fallback reads a copied database when node sqlite is unavailab
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
 	]);
 	const env = makeEnvironment(home, bin, { PI_WEB_ACCESS_DISABLE_NODE_SQLITE: "1" });
+	// @ts-expect-error -- untyped upstream test double
 	Object.assign(env, writePasswordCommand(bin, join(home, "password-count")));
-	const result = runCookies(home, env);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env);
 	assert.deepEqual(result.result.cookies, { "__Secure-1PSIDTS": "two", "__Secure-1PSID": "one" });
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });
 });
 
-test("unavailable SQLite backends produce actionable sanitized diagnostics", (t) => {
+test("unavailable SQLite backends produce actionable sanitized diagnostics", async (t) => {
 	skipWithoutPython(t);
 	const home = mkdtempSync(join(tmpdir(), "pi-cookie-diagnostic-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
 	createFixture(home, "Profile 2", [["__Secure-1PSID", "one", ".google.com", null, 1]]);
 	const env = makeEnvironment(home, bin, { PI_WEB_ACCESS_DISABLE_NODE_SQLITE: "1", PATH: bin });
-	const result = runCookies(home, env);
+	// @ts-expect-error -- untyped upstream test double
+	const result = await runCookies(home, env);
 	assert.equal(result.result, null);
 	assert.match(result.diagnostic, /SQLite backend unavailable/);
-	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "sqlite-unavailable"), true);
-	assert.equal(result.details.attempts.some((attempt) => attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "missing-required-cookies"), false);
+	assert.equal(
+		result.details.attempts.some(
+			(attempt) =>
+				attempt.browser === "Chrome" && attempt.profile === "Profile 2" && attempt.status === "sqlite-unavailable",
+		),
+		true,
+	);
+	assert.equal(
+		result.details.attempts.some(
+			(attempt) =>
+				attempt.browser === "Chrome" &&
+				attempt.profile === "Profile 2" &&
+				attempt.status === "missing-required-cookies",
+		),
+		false,
+	);
 	assert.doesNotMatch(result.diagnostic, /one|peanuts|stderr|password/i);
 	rmSync(home, { recursive: true, force: true });
 	rmSync(bin, { recursive: true, force: true });

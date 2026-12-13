@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
 const featureConfigUrl = new URL("../src/feature-config.ts", import.meta.url).href;
@@ -11,19 +11,34 @@ const featureConfigUrl = new URL("../src/feature-config.ts", import.meta.url).hr
 function cleanProviderEnv(root) {
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root };
 	for (const key of [
-		"CRAWL4AI_BASE_URL", "CRAWL4AI_API_TOKEN", "FIRECRAWL_BASE_URL", "FIRECRAWL_API_KEY", "PARALLEL_API_KEY", "TINYFISH_API_KEY",
-		"SEARCH1API_KEY", "SEARCH1API_API_KEY", "QUERIT_API_KEY", "KAGI_API_KEY", "OLLAMA_API_KEY", "DEEPSEEK_API_KEY",
-		"BRIGHTDATA_API_KEY", "BRIGHTDATA_UNLOCKER_ZONE", "GEMINI_API_KEY", "GOOGLE_GEMINI_API_KEY", "GOOGLE_API_KEY",
-	]) delete childEnv[key];
+		"CRAWL4AI_BASE_URL",
+		"CRAWL4AI_API_TOKEN",
+		"FIRECRAWL_BASE_URL",
+		"FIRECRAWL_API_KEY",
+		"PARALLEL_API_KEY",
+		"TINYFISH_API_KEY",
+		"SEARCH1API_KEY",
+		"SEARCH1API_API_KEY",
+		"QUERIT_API_KEY",
+		"KAGI_API_KEY",
+		"OLLAMA_API_KEY",
+		"DEEPSEEK_API_KEY",
+		"BRIGHTDATA_API_KEY",
+		"BRIGHTDATA_UNLOCKER_ZONE",
+		"GEMINI_API_KEY",
+		"GOOGLE_GEMINI_API_KEY",
+		"GOOGLE_API_KEY",
+	])
+		delete childEnv[key];
 	return childEnv;
 }
 
 async function runExtract(config, { jinaFails = false } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-"));
-	await writeFile(join(root, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
+	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const childEnv = cleanProviderEnv(root);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url) => {
@@ -48,9 +63,13 @@ async function runExtract(config, { jinaFails = false } = {}) {
 
 async function runTypedExtract(config, contentType) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-typed-"));
-	await writeFile(join(root, "web-search.json"), typeof config === "string" ? config : JSON.stringify(config) + "\n", "utf8");
+	await writeFile(
+		join(root, "web-search.json"),
+		typeof config === "string" ? config : `${JSON.stringify(config)}\n`,
+		"utf8",
+	);
 	const childEnv = cleanProviderEnv(root);
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url) => {
@@ -78,10 +97,7 @@ async function runTypedExtract(config, contentType) {
 
 test("fetchRouting.providers can put Jina first after explicit remote-hosted opt-in", async () => {
 	const output = await runExtract({ fetchRouting: { providers: ["jina", "http"], allowRemoteHostedProviders: true } });
-	assert.deepEqual(output.calls, [
-		"https://example.com/routed",
-		"https://r.jina.ai/https://example.com/routed",
-	]);
+	assert.deepEqual(output.calls, ["https://example.com/routed", "https://r.jina.ai/https://example.com/routed"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.title, "Routed");
 });
@@ -94,10 +110,7 @@ test("remote hosted fetch providers are disabled by default", async () => {
 
 test("fetchRouting without providers uses the default order when remote hosted providers are allowed", async () => {
 	const output = await runExtract({ fetchRouting: { allowRemoteHostedProviders: true } });
-	assert.deepEqual(output.calls, [
-		"https://example.com/routed",
-		"https://r.jina.ai/https://example.com/routed",
-	]);
+	assert.deepEqual(output.calls, ["https://example.com/routed", "https://r.jina.ai/https://example.com/routed"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.title, "Routed");
 });
@@ -107,7 +120,7 @@ const JINA_PRIVACY = "target URLs are fetched through Jina's infrastructure";
 
 test("blocked-page guidance enables Jina with only the remote-hosted opt-in when Jina is already routed", async () => {
 	const output = await runExtract({});
-	const hint = output.result.error.split("\n").find(line => line.includes(JINA_HINT));
+	const hint = output.result.error.split("\n").find((line) => line.includes(JINA_HINT));
 	assert.ok(hint, output.result.error);
 	assert.match(hint, /set fetchRouting\.allowRemoteHostedProviders to true in .*web-search\.json/);
 	assert.match(hint, /Jina is already in your fetch provider order/);
@@ -118,19 +131,27 @@ test("blocked-page guidance enables Jina with only the remote-hosted opt-in when
 
 test("blocked-page guidance asks to add Jina to a custom provider list without replacing it", async () => {
 	const gated = await runExtract({ fetchRouting: { providers: ["http", "firecrawl"] } });
-	const gatedHint = gated.result.error.split("\n").find(line => line.includes(JINA_HINT));
-	assert.match(gatedHint, /add "jina" to your existing fetchRouting\.providers and set fetchRouting\.allowRemoteHostedProviders to true/);
+	const gatedHint = gated.result.error.split("\n").find((line) => line.includes(JINA_HINT));
+	assert.match(
+		gatedHint,
+		/add "jina" to your existing fetchRouting\.providers and set fetchRouting\.allowRemoteHostedProviders to true/,
+	);
 	assert.ok(gatedHint.includes(JINA_PRIVACY), gatedHint);
 
-	const allowed = await runExtract({ fetchRouting: { providers: ["http", "firecrawl"], allowRemoteHostedProviders: true } });
-	const allowedHint = allowed.result.error.split("\n").find(line => line.includes(JINA_HINT));
+	const allowed = await runExtract({
+		fetchRouting: { providers: ["http", "firecrawl"], allowRemoteHostedProviders: true },
+	});
+	const allowedHint = allowed.result.error.split("\n").find((line) => line.includes(JINA_HINT));
 	assert.match(allowedHint, /add "jina" to your existing fetchRouting\.providers in /);
 	assert.doesNotMatch(allowedHint, /allowRemoteHostedProviders/);
 	assert.ok(allowedHint.includes(JINA_PRIVACY), allowedHint);
 });
 
 test("blocked-page guidance does not suggest enabling Jina after Jina was attempted", async () => {
-	const output = await runExtract({ fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } }, { jinaFails: true });
+	const output = await runExtract(
+		{ fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } },
+		{ jinaFails: true },
+	);
 	assert.ok(output.calls.includes("https://r.jina.ai/https://example.com/routed"));
 	assert.match(output.result.error, /HTTP 403/);
 	assert.match(output.result.error, /Fallback options:/);
@@ -138,13 +159,19 @@ test("blocked-page guidance does not suggest enabling Jina after Jina was attemp
 });
 
 test("disabled image fetching does not fall through to hosted providers", async () => {
-	const output = await runTypedExtract({ image: { enabled: false }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } }, "image/png");
+	const output = await runTypedExtract(
+		{ image: { enabled: false }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } },
+		"image/png",
+	);
 	assert.deepEqual(output.calls, ["https://example.com/typed"]);
 	assert.match(output.result.error, /Image fetching is disabled by image\.enabled/);
 });
 
 test("disabled PDF extraction does not fall through to hosted providers", async () => {
-	const output = await runTypedExtract({ pdf: { enabled: false }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } }, "application/pdf");
+	const output = await runTypedExtract(
+		{ pdf: { enabled: false }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } },
+		"application/pdf",
+	);
 	assert.deepEqual(output.calls, ["https://example.com/typed"]);
 	assert.match(output.result.error, /PDF extraction is disabled by pdf\.enabled/);
 });
@@ -158,7 +185,7 @@ test("malformed config returns a parse error without hosted fallback", async () 
 test("image attachment gate suppresses malformed config", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-feature-config-"));
 	await writeFile(join(root, "web-search.json"), "{", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			process.env.PI_CODING_AGENT_DIR = ${JSON.stringify(root)};
 			const { canAttachImages, isImageEnabled } = await import(${JSON.stringify(featureConfigUrl)});
@@ -177,10 +204,15 @@ test("image attachment gate suppresses malformed config", async () => {
 
 test("Ollama Web Fetch is disabled for remote URLs without hosted-provider opt-in", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-ollama-"));
-	await writeFile(join(root, "web-search.json"), JSON.stringify({ ollamaApiKey: "test-key", fetchRouting: { providers: ["ollama", "http"] } }) + "\n", "utf8");
+	await writeFile(
+		join(root, "web-search.json"),
+		`${JSON.stringify({ ollamaApiKey: "test-key", fetchRouting: { providers: ["ollama", "http"] } })}\n`,
+		"utf8",
+	);
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root };
+	// @ts-expect-error -- untyped upstream test double
 	delete childEnv.OLLAMA_API_KEY;
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url) => {
@@ -206,9 +238,13 @@ test("Ollama Web Fetch is disabled for remote URLs without hosted-provider opt-i
 
 test("hosted providers cannot bypass redirect policy validation", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-redirect-"));
-	await writeFile(join(root, "web-search.json"), JSON.stringify({ fetchRouting: { providers: ["jina"], allowRemoteHostedProviders: true } }) + "\n", "utf8");
+	await writeFile(
+		join(root, "web-search.json"),
+		`${JSON.stringify({ fetchRouting: { providers: ["jina"], allowRemoteHostedProviders: true } })}\n`,
+		"utf8",
+	);
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root };
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url) => {
@@ -236,14 +272,20 @@ test("hosted providers cannot bypass redirect policy validation", async () => {
 	assert.match(output.result.error, /Blocked internal address/);
 });
 
-const readableFiller = "<p>" + "Example.com needs to review the security of your connection before proceeding with this readable article text. ".repeat(8) + "</p>";
+const readableFiller =
+	"<p>" +
+	"Example.com needs to review the security of your connection before proceeding with this readable article text. ".repeat(
+		8,
+	) +
+	"</p>";
 const genericMomentPage = `<!DOCTYPE html><html><head><title>Just a moment...</title></head><body><article><h1>Just a moment...</h1>${readableFiller}${readableFiller}</article></body></html>`;
 const cloudflareChallengePage = `<!DOCTYPE html><html lang="en-US"><head><title>Just a moment...</title></head><body><article><h1>Verifying you are human</h1>${readableFiller}${readableFiller}</article><script>(function(){window._cf_chl_opt={cvId:'3',cType:'managed'};var a=document.createElement('script');a.src='/cdn-cgi/challenge-platform/h/g/orchestrate/chl_page/v1?ray=abc';document.head.appendChild(a);}());</script></body></html>`;
 
+// @ts-expect-error -- untyped upstream test double
 async function runChallengeExtract(config, { body, headers = {}, mode } = {}) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-challenge-"));
-	await writeFile(join(root, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url) => {
@@ -272,27 +314,40 @@ async function runChallengeExtract(config, { body, headers = {}, mode } = {}) {
 const challengeFallbackRouting = { fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } };
 
 test("HTTP 200 with cf-mitigated: challenge falls back to configured providers", async () => {
-	const output = await runChallengeExtract(challengeFallbackRouting, { body: genericMomentPage, headers: { "cf-mitigated": "challenge" } });
+	const output = await runChallengeExtract(challengeFallbackRouting, {
+		// @ts-expect-error -- untyped upstream test double
+		body: genericMomentPage,
+		headers: { "cf-mitigated": "challenge" },
+	});
 	assert.deepEqual(output.calls, ["https://example.com/challenge", "https://r.jina.ai/https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.title, "Routed");
 });
 
 test("HTTP 200 cf-mitigated: challenge falls back even when the response is not labeled HTML", async () => {
-	const output = await runChallengeExtract(challengeFallbackRouting, { body: "Just a moment...", headers: { "content-type": "text/plain", "cf-mitigated": "challenge" } });
+	const output = await runChallengeExtract(challengeFallbackRouting, {
+		// @ts-expect-error -- untyped upstream test double
+		body: "Just a moment...",
+		headers: { "content-type": "text/plain", "cf-mitigated": "challenge" },
+	});
 	assert.deepEqual(output.calls, ["https://example.com/challenge", "https://r.jina.ai/https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.title, "Routed");
 });
 
 test("Cloudflare body markers in a non-HTML response are returned as content", async () => {
-	const output = await runChallengeExtract(challengeFallbackRouting, { body: cloudflareChallengePage, headers: { "content-type": "text/plain" } });
+	const output = await runChallengeExtract(challengeFallbackRouting, {
+		// @ts-expect-error -- untyped upstream test double
+		body: cloudflareChallengePage,
+		headers: { "content-type": "text/plain" },
+	});
 	assert.deepEqual(output.calls, ["https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.content, cloudflareChallengePage);
 });
 
 test("HTTP 200 Cloudflare challenge body signature falls back to configured providers", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const output = await runChallengeExtract(challengeFallbackRouting, { body: cloudflareChallengePage });
 	assert.deepEqual(output.calls, ["https://example.com/challenge", "https://r.jina.ai/https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
@@ -300,6 +355,7 @@ test("HTTP 200 Cloudflare challenge body signature falls back to configured prov
 });
 
 test("generic Just a moment text alone is not treated as a challenge", async () => {
+	// @ts-expect-error -- untyped upstream test double
 	const output = await runChallengeExtract(challengeFallbackRouting, { body: genericMomentPage });
 	assert.deepEqual(output.calls, ["https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
@@ -307,14 +363,23 @@ test("generic Just a moment text alone is not treated as a challenge", async () 
 });
 
 test("HTTP-only routing reports a Cloudflare challenge as an HTTP extraction failure", async () => {
-	const output = await runChallengeExtract({}, { body: cloudflareChallengePage, headers: { "cf-mitigated": "challenge" } });
+	const output = await runChallengeExtract(
+		{},
+		// @ts-expect-error -- untyped upstream test double
+		{ body: cloudflareChallengePage, headers: { "cf-mitigated": "challenge" } },
+	);
 	assert.deepEqual(output.calls, ["https://example.com/challenge"]);
 	assert.match(output.result.error, /^HTTP 200: Blocked by Cloudflare challenge page/);
 	assert.equal(output.result.content, "");
 });
 
 test("raw mode returns Cloudflare challenge bodies verbatim without fallback", async () => {
-	const output = await runChallengeExtract(challengeFallbackRouting, { body: cloudflareChallengePage, headers: { "cf-mitigated": "challenge" }, mode: "raw" });
+	const output = await runChallengeExtract(challengeFallbackRouting, {
+		// @ts-expect-error -- untyped upstream test double
+		body: cloudflareChallengePage,
+		headers: { "cf-mitigated": "challenge" },
+		mode: "raw",
+	});
 	assert.deepEqual(output.calls, ["https://example.com/challenge"]);
 	assert.equal(output.result.error, null);
 	assert.equal(output.result.content, cloudflareChallengePage);
@@ -322,8 +387,8 @@ test("raw mode returns Cloudflare challenge bodies verbatim without fallback", a
 
 async function runDeepSeekFetch(config) {
 	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-deepseek-"));
-	await writeFile(join(root, "web-search.json"), JSON.stringify(config) + "\n", "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const calls = [];
 			globalThis.fetch = async (url, init) => {
@@ -352,7 +417,10 @@ test("DeepSeek Fetch is opt-in and honours the remote-hosted gate", async () => 
 	assert.deepEqual(gated.calls, ["https://example.com/routed"]);
 	assert.match(gated.result.error, /HTTP 403/);
 
-	const routed = await runDeepSeekFetch({ deepseekApiKey: "ds-key", fetchRouting: { providers: ["http", "deepseek"], allowRemoteHostedProviders: true } });
+	const routed = await runDeepSeekFetch({
+		deepseekApiKey: "ds-key",
+		fetchRouting: { providers: ["http", "deepseek"], allowRemoteHostedProviders: true },
+	});
 	assert.deepEqual(routed.calls, ["https://example.com/routed", "https://api.deepseek.com/v1/tools/fetch"]);
 	assert.equal(routed.result.error, null);
 	assert.equal(routed.result.title, "DeepSeek");

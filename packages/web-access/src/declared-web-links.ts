@@ -1,16 +1,10 @@
 const MAX_DECLARED_LINKS = 20;
 const MAX_DECLARED_URL_LENGTH = 4096;
-const DECLARATION_RELATIONS = new Set([
-	"api-catalog",
-	"describedby",
-	"service-desc",
-	"service-doc",
-	"service-meta",
-]);
+const DECLARATION_RELATIONS = new Set(["api-catalog", "describedby", "service-desc", "service-doc", "service-meta"]);
 
 const RELATION_LABELS: Record<string, string> = {
 	"api-catalog": "API catalog",
-	"describedby": "Description",
+	describedby: "Description",
 	"service-desc": "Service description",
 	"service-doc": "Service documentation",
 	"service-meta": "Service metadata",
@@ -59,11 +53,7 @@ export function discoverDeclaredWebLinks(
 
 export function appendDeclaredWebLinks(content: string, links: DeclaredWebLink[]): string {
 	if (links.length === 0) return content;
-	const section = [
-		"## Declared links",
-		"",
-		...links.map(formatDeclaredLink),
-	].join("\n");
+	const section = ["## Declared links", "", ...links.map(formatDeclaredLink)].join("\n");
 	return content.trim() ? `${content.trim()}\n\n${section}` : section;
 }
 
@@ -91,9 +81,15 @@ function addDeclaredLink(
 
 function declaredRelations(value: string | null | undefined): string[] {
 	if (!value) return [];
-	return [...new Set(
-		value.trim().toLowerCase().split(/\s+/).filter((relation) => DECLARATION_RELATIONS.has(relation)),
-	)];
+	return [
+		...new Set(
+			value
+				.trim()
+				.toLowerCase()
+				.split(/\s+/)
+				.filter((relation) => DECLARATION_RELATIONS.has(relation)),
+		),
+	];
 }
 
 function resolveHttpUrl(value: string | null | undefined, baseUrl: string): string | null {
@@ -135,9 +131,7 @@ function splitOutsideSyntax(input: string, separator: string, protectTargets: bo
 }
 
 function splitLinkHeader(header: string): string[] {
-	return (splitOutsideSyntax(header, ",", true) ?? [])
-		.map((value) => value.trim())
-		.filter(Boolean);
+	return (splitOutsideSyntax(header, ",", true) ?? []).map((value) => value.trim()).filter(Boolean);
 }
 
 function parseLinkParameters(input: string): Map<string, string> | null {

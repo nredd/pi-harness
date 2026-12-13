@@ -1,7 +1,7 @@
 // A real, one-page PDF generated locally; no fixture downloads or PDF dependencies.
 export function makePdf(text) {
-	const lines = text.split("\n").flatMap(line => line.match(/.{1,60}/g) ?? [""]);
-	const commands = lines.map(line => `(${line.replace(/[\\()]/g, "\\$&")}) Tj T*`);
+	const lines = text.split("\n").flatMap((line) => line.match(/.{1,60}/g) ?? [""]);
+	const commands = lines.map((line) => `(${line.replace(/[\\()]/g, "\\$&")}) Tj T*`);
 	const stream = `BT /F1 12 Tf 14 TL 72 720 Td ${commands.join(" ")} ET`;
 	const objects = [
 		"<< /Type /Catalog /Pages 2 0 R >>",

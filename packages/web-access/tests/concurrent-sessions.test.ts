@@ -1,15 +1,17 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { after, afterEach, test } from "node:test";
+import { afterAll, afterEach, onTestFinished, test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
 import { clearResults, getResult } from "../src/storage.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 const originalFetch = globalThis.fetch;
-after(() => { globalThis.fetch = originalFetch; });
+afterAll(() => {
+	globalThis.fetch = originalFetch;
+});
 
 // A host that serves several conversations at once (an app or chat server built on the SDK)
 // runs one extension instance per session, in one process. Each instance's session events
@@ -26,11 +28,20 @@ function startInstance(entries = []) {
 	const commands = new Map();
 	const handlers = new Map();
 	initializeExtension({
-		registerTool(tool) { tools.set(tool.name, tool); },
-		registerCommand(name, command) { commands.set(name, command); },
+		registerTool(tool) {
+			tools.set(tool.name, tool);
+		},
+		registerCommand(name, command) {
+			commands.set(name, command);
+		},
 		registerShortcut() {},
-		on(event, handler) { handlers.set(event, [...(handlers.get(event) ?? []), handler]); },
-		appendEntry(customType, data) { entries.push({ type: "custom", customType, data }); },
+		// @ts-expect-error -- untyped upstream test double
+		on(event, handler) {
+			handlers.set(event, [...(handlers.get(event) ?? []), handler]);
+		},
+		appendEntry(customType, data) {
+			entries.push({ type: "custom", customType, data });
+		},
 	});
 	const ctx = {
 		hasUI: false,
@@ -39,7 +50,11 @@ function startInstance(entries = []) {
 		scopedModels: [],
 		sessionManager: { getBranch: () => entries },
 		// `/search` picks the first stored result, then Delete.
-		ui: { setWidget() {}, notify() {}, select: async (title, choices) => (title.startsWith("Result ") ? "Delete" : choices[0]) },
+		ui: {
+			setWidget() {},
+			notify() {},
+			select: async (title, choices) => (title.startsWith("Result ") ? "Delete" : choices[0]),
+		},
 	};
 	const emit = async (event) => {
 		for (const handler of handlers.get(event) ?? []) await handler({ type: event }, ctx);
@@ -52,10 +67,11 @@ function startInstance(entries = []) {
 }
 
 function servePage(text) {
-	globalThis.fetch = async () => new Response(
-		`<!doctype html><html><head><title>Page</title></head><body><article><h1>Page</h1><p>${text}</p></article></body></html>`,
-		{ status: 200, headers: { "content-type": "text/html" } },
-	);
+	globalThis.fetch = async () =>
+		new Response(
+			`<!doctype html><html><head><title>Page</title></head><body><article><h1>Page</h1><p>${text}</p></article></body></html>`,
+			{ status: 200, headers: { "content-type": "text/html" } },
+		);
 }
 
 const retrieve = async (instance, responseId) =>
@@ -113,10 +129,10 @@ test("sessions forked from one history each keep the results they share", async 
 	assert.equal(getResult(shared), null);
 });
 
-test("a session forked from history keeps the live session's fetched content when the disk cache is gone", async (t) => {
+test("a session forked from history keeps the live session's fetched content when the disk cache is gone", async (_t) => {
 	const cacheRoot = await mkdtemp(join(tmpdir(), "pi-web-access-fork-cache-"));
 	process.env.PI_WEB_ACCESS_CACHE_ROOT = cacheRoot;
-	t.after(async () => {
+	onTestFinished(async () => {
 		delete process.env.PI_WEB_ACCESS_CACHE_ROOT;
 		await rm(cacheRoot, { recursive: true, force: true });
 	});
@@ -151,25 +167,35 @@ test("deleting a shared result in one session leaves it with the other sessions 
 	assert.match(await retrieve(later, shared), /Kept content/);
 });
 
-test("a session forked from history keeps the clones its results point at after the original session ends", { skip: process.platform === "win32" }, async () => {
+test("a session forked from history keeps the clones its results point at after the original session ends", {
+	skip: process.platform === "win32",
+}, async () => {
 	// Cloning runs a real child process, so the scenario runs in a child Node with a fake `git` on PATH.
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-forked-clone-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(binDir, { recursive: true });
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath: join(root, "repos") } }), "utf8");
-	const fake = async (name, source) => writeFile(join(binDir, name), `#!/usr/bin/env node\n${source}\n`, { mode: 0o755 });
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		JSON.stringify({ githubClone: { clonePath: join(root, "repos") } }),
+		"utf8",
+	);
+	const fake = async (name, source) =>
+		writeFile(join(binDir, name), `#!/usr/bin/env node\n${source}\n`, { mode: 0o755 });
 	await fake("gh", "process.exit(1);");
-	await fake("git", `
+	await fake(
+		"git",
+		`
 		const { mkdirSync, writeFileSync } = require("node:fs");
 		const { join } = require("node:path");
 		const destination = process.argv.at(-1);
 		mkdirSync(destination, { recursive: true });
 		writeFileSync(join(destination, "README.md"), "fixture");
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { existsSync } = await import("node:fs");
 			const { default: initializeExtension } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});

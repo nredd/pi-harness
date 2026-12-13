@@ -1,19 +1,19 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const DEFAULT_CAP = 30_000;
 const LARGE_ANSWER_LENGTH = 116_000;
 
-function runBoundaryScenario(config = {}) {
+async function runBoundaryScenario(config = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-output-boundary-"));
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider: "openai", ...config }));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 			const answer = "A".repeat(${LARGE_ANSWER_LENGTH} - 11) + "LATE_ANSWER";
 			let requestCount = 0;
@@ -64,16 +64,16 @@ function runBoundaryScenario(config = {}) {
 }
 
 let cachedDefaultScenario;
-function defaultBoundaryScenario() {
-	return cachedDefaultScenario ??= runBoundaryScenario();
+async function defaultBoundaryScenario() {
+	return (cachedDefaultScenario ??= await runBoundaryScenario());
 }
 
-function runIncludeContentScenario(mode) {
+async function runIncludeContentScenario(mode) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-output-guidance-"));
 	const provider = mode === "inline" ? "anysearch" : "openai";
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider, maxInlineContentChars: 1_000 }));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 			const answer = "A".repeat(${LARGE_ANSWER_LENGTH});
 			globalThis.fetch = async (url) => {
@@ -110,8 +110,8 @@ function runIncludeContentScenario(mode) {
 	}
 }
 
-test("default raw multi-query output is bounded, attributed, and stored without mutation", () => {
-	const out = defaultBoundaryScenario();
+test("default raw multi-query output is bounded, attributed, and stored without mutation", async () => {
+	const out = await defaultBoundaryScenario();
 	assert.equal(out.requestCount, 2);
 	assert.equal(out.text.length, DEFAULT_CAP);
 	assert.match(out.text, /Output truncated/);
@@ -134,8 +134,8 @@ test("default raw multi-query output is bounded, attributed, and stored without 
 	assert.equal(out.storedLate, true);
 });
 
-test("stored search answers support bounded continuation and findText", () => {
-	const out = defaultBoundaryScenario();
+test("stored search answers support bounded continuation and findText", async () => {
+	const out = await defaultBoundaryScenario();
 	assert.equal(out.page1.details.offset, 0);
 	assert.ok(out.page1.details.returnedChars < DEFAULT_CAP);
 	assert.equal(out.page1.details.nextOffset, out.page1.details.returnedChars);
@@ -151,8 +151,8 @@ test("stored search answers support bounded continuation and findText", () => {
 	assert.equal(out.found.details.contentLength, out.page1.details.contentLength);
 });
 
-test("truncated output discloses disabled retrieval while remaining within the cap", () => {
-	const out = runBoundaryScenario({ tools: { getSearchContent: { enabled: false } } });
+test("truncated output discloses disabled retrieval while remaining within the cap", async () => {
+	const out = await runBoundaryScenario({ tools: { getSearchContent: { enabled: false } } });
 	assert.equal(out.text.length, DEFAULT_CAP);
 	assert.match(out.text, /Output truncated/);
 	assert.match(out.text, /responseId "[a-z0-9]+"/);
@@ -160,50 +160,68 @@ test("truncated output discloses disabled retrieval while remaining within the c
 	assert.equal(out.page1, null);
 });
 
-test("configured inline limit bounds the complete raw presentation", () => {
+test("configured inline limit bounds the complete raw presentation", async () => {
 	const configuredCap = 12_000;
-	const out = runBoundaryScenario({ maxInlineContentChars: configuredCap });
+	const out = await runBoundaryScenario({ maxInlineContentChars: configuredCap });
 	assert.equal(out.text.length, configuredCap);
 	assert.ok(out.details.returnedChars < configuredCap);
 	assert.match(out.text, /limit: 12000/);
 	assert.ok(out.page1.details.returnedChars < configuredCap);
 });
 
-test("below-minimum inline limit falls back to the default and exact minimum remains complete", () => {
-	const belowMinimum = runBoundaryScenario({ maxInlineContentChars: 999 });
+test("below-minimum inline limit falls back to the default and exact minimum remains complete", async () => {
+	const belowMinimum = await runBoundaryScenario({ maxInlineContentChars: 999 });
 	assert.equal(belowMinimum.text.length, DEFAULT_CAP);
 	assert.match(belowMinimum.text, /limit: 30000/);
-	const exactMinimum = runBoundaryScenario({ maxInlineContentChars: 1_000 });
+	const exactMinimum = await runBoundaryScenario({ maxInlineContentChars: 1_000 });
 	assert.equal(exactMinimum.text.length, 1_000);
 	assert.match(exactMinimum.text, /Output truncated/);
 	assert.match(exactMinimum.text, /responseId "[a-z0-9]+"/);
 	assert.match(exactMinimum.text, /limit: 1000/);
 });
 
-test("truncated inline-ready search retains fetch and search retrieval guidance", () => {
-	const out = runIncludeContentScenario("inline");
+test("truncated inline-ready search retains fetch and search retrieval guidance", async () => {
+	const out = await runIncludeContentScenario("inline");
 	assert.equal(out.text.length, 1_000);
-	assert.ok(out.details.originalChars < LARGE_ANSWER_LENGTH + 1_000, "raw sources must not duplicate the snippet-derived provider answer");
+	assert.ok(
+		out.details.originalChars < LARGE_ANSWER_LENGTH + 1_000,
+		"raw sources must not duplicate the snippet-derived provider answer",
+	);
 	assert.match(out.text, new RegExp(`Full content for 1 sources is ready as responseId "${out.details.fetchId}"`));
-	assert.match(out.text, new RegExp(`get_search_content\\(\\{ responseId: "${out.details.fetchId}", urlIndex: 0, offset: 0, limit: 1000 \\}\\)`));
+	assert.match(
+		out.text,
+		new RegExp(
+			`get_search_content\\(\\{ responseId: "${out.details.fetchId}", urlIndex: 0, offset: 0, limit: 1000 \\}\\)`,
+		),
+	);
 	assert.match(out.text, new RegExp(`Full search results are stored as responseId "${out.details.searchId}"`));
-	assert.match(out.text, new RegExp(`get_search_content\\(\\{ responseId: "${out.details.searchId}", queryIndex: 0, offset: 0, limit: 1000 \\}\\)`));
+	assert.match(
+		out.text,
+		new RegExp(
+			`get_search_content\\(\\{ responseId: "${out.details.searchId}", queryIndex: 0, offset: 0, limit: 1000 \\}\\)`,
+		),
+	);
 });
 
-test("truncated background-fetch search retains state, fetchId, and search retrieval guidance", () => {
-	const out = runIncludeContentScenario("background");
+test("truncated background-fetch search retains state, fetchId, and search retrieval guidance", async () => {
+	const out = await runIncludeContentScenario("background");
 	assert.equal(out.text.length, 1_000);
 	assert.match(out.text, new RegExp(`Content fetching in background as responseId "${out.details.fetchId}"`));
 	assert.match(out.text, /Will notify when ready/);
 	assert.match(out.text, new RegExp(`Full search results are stored as responseId "${out.details.searchId}"`));
-	assert.match(out.text, new RegExp(`get_search_content\\(\\{ responseId: "${out.details.searchId}", queryIndex: 0, offset: 0, limit: 1000 \\}\\)`));
+	assert.match(
+		out.text,
+		new RegExp(
+			`get_search_content\\(\\{ responseId: "${out.details.searchId}", queryIndex: 0, offset: 0, limit: 1000 \\}\\)`,
+		),
+	);
 });
 
-test("background includeContent keeps provider page content and fetches only uncovered URLs", () => {
+test("background includeContent keeps provider page content and fetches only uncovered URLs", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-partial-inline-"));
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider: "anysearch" }));
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
 			const requests = [];
 			globalThis.fetch = async (input) => {
@@ -244,7 +262,10 @@ test("background includeContent keeps provider page content and fetches only unc
 		assert.equal(child.status, 0, child.stderr);
 		const out = JSON.parse(child.stdout.trim().split("\n").at(-1));
 		assert.equal(out.message, `Content fetched for 1/2 URLs [${out.fetchId}]. Partial page content now available.`);
-		assert.deepEqual(out.requests.filter(url => url !== "https://api.anysearch.com/v1/search"), ["http://93.184.216.34/uncovered"]);
+		assert.deepEqual(
+			out.requests.filter((url) => url !== "https://api.anysearch.com/v1/search"),
+			["http://93.184.216.34/uncovered"],
+		);
 		assert.match(out.pages[0], /^Error retrieving URL "http:\/\/93\.184\.216\.34\/uncovered"/);
 		assert.match(out.pages[1], /^# Provided\n\nprovider page body/);
 	} finally {

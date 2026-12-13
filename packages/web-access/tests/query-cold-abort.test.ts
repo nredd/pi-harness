@@ -1,29 +1,29 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 for (const kind of ["page", "rewrite"]) {
 	for (const outcome of ["resolve", "reject"]) {
-		test(`${kind} cancels before cold compat import ${outcome}s without late completion`, () => {
-			const moduleUrl = new URL(kind === "page" ? "../src/page-query.ts" : "../src/query-rewrite.ts", import.meta.url).href;
-			const source = `
-				globalThis.importStarted();
-				await globalThis.importGate;
-				export function complete() { globalThis.calls++; return { content: [{ text: "late" }] }; }
+		test(`${kind} cancels before cold compat import ${outcome}s without late completion`, async () => {
+			const moduleUrl = new URL(kind === "page" ? "../src/page-query.ts" : "../src/query-rewrite.ts", import.meta.url)
+				.href;
+			// A gated mock factory stands in for the child's ESM loader hook: the cold import stays pending.
+			const mocks = `
+				vi.doMock("@earendil-works/pi-ai/compat", async () => {
+					globalThis.importStarted();
+					await globalThis.importGate;
+					return { complete() { globalThis.calls++; return { content: [{ text: "late" }] }; } };
+				});
 			`;
-			const loader = `export async function resolve(s, c, next) {
-				if (s === "@earendil-works/pi-ai/compat") return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(source))}, shortCircuit: true };
-				return next(s, c);
-			}`;
-			const child = spawnSync(process.execPath, ["--input-type=module"], {
-				encoding: "utf8", timeout: 10_000,
+			const child = await runNode(["--input-type=module"], {
+				encoding: "utf8",
+				timeout: 10_000,
 				input: `
 					import assert from "node:assert/strict";
-					import { register } from "node:module";
 					import { mkdtemp, rm } from "node:fs/promises";
 					import { tmpdir } from "node:os";
 					import { join } from "node:path";
-					register("data:text/javascript," + encodeURIComponent(${JSON.stringify(loader)}), import.meta.url);
+					${mocks}
 					const root = await mkdtemp(join(tmpdir(), "query-cold-abort-"));
 					process.env.PI_CODING_AGENT_DIR = root;
 					try {

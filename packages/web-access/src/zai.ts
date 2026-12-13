@@ -98,10 +98,16 @@ export async function searchWithZai(query: string, options: SearchOptions = {}):
 	const signal = options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal;
 	if (signal.aborted) throw new Error("Aborted");
 	const apiKey = await resolveCredential({ ...credentialOptions(config), signal });
-	if (!apiKey) throw new Error("Z.ai API key not found. Set ZAI_API_KEY or zaiApiKey in web-search.json with a GLM Coding Plan key.");
+	if (!apiKey)
+		throw new Error(
+			"Z.ai API key not found. Set ZAI_API_KEY or zaiApiKey in web-search.json with a GLM Coding Plan key.",
+		);
 	let headers: Headers;
-	try { headers = new Headers({ Authorization: `Bearer ${apiKey}` }); }
-	catch { throw new Error("Z.ai credential resolution failed: invalid-header-value"); }
+	try {
+		headers = new Headers({ Authorization: `Bearer ${apiKey}` });
+	} catch {
+		throw new Error("Z.ai credential resolution failed: invalid-header-value");
+	}
 	// Load the protocol client only when this explicit provider is selected.
 	const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
 		import("@modelcontextprotocol/sdk/client/index.js"),
@@ -115,9 +121,18 @@ export async function searchWithZai(query: string, options: SearchOptions = {}):
 			// be forwarded to another origin (including MCP discovery redirects).
 			if (String(url) !== mcpUrl) throw new Error("Z.ai endpoint changed unexpectedly");
 			const requestSignal = cleaningUp ? AbortSignal.timeout(1_500) : signal;
-			return fetch(url, { ...init, redirect: "error", signal: !cleaningUp && init?.signal ? AbortSignal.any([init.signal, requestSignal]) : requestSignal });
+			return fetch(url, {
+				...init,
+				redirect: "error",
+				signal: !cleaningUp && init?.signal ? AbortSignal.any([init.signal, requestSignal]) : requestSignal,
+			});
 		},
-		reconnectionOptions: { maxRetries: 0, initialReconnectionDelay: 1_000, maxReconnectionDelay: 1_000, reconnectionDelayGrowFactor: 1 },
+		reconnectionOptions: {
+			maxRetries: 0,
+			initialReconnectionDelay: 1_000,
+			maxReconnectionDelay: 1_000,
+			reconnectionDelayGrowFactor: 1,
+		},
 	});
 	const client = new Client({ name: "pi-web-access-zai", version: "1.0.0" });
 	const activityId = activityMonitor.logStart({ type: "api", query });
@@ -128,9 +143,14 @@ export async function searchWithZai(query: string, options: SearchOptions = {}):
 		const { tools } = await client.listTools(undefined, { signal, timeout: SEARCH_TIMEOUT_MS });
 		const toolName = tools.find((tool) => tool.name === "web_search_prime" || tool.name === "webSearchPrime")?.name;
 		if (!toolName) throw new Error("Z.ai returned invalid response: web search tool not listed");
-		const result = await client.callTool({ name: toolName, arguments: args }, undefined, { signal, timeout: SEARCH_TIMEOUT_MS });
+		const result = await client.callTool({ name: toolName, arguments: args }, undefined, {
+			signal,
+			timeout: SEARCH_TIMEOUT_MS,
+		});
 		if (result.isError) throw new Error("Z.ai search tool returned an error");
-		const text = (Array.isArray(result.content) ? result.content : []).find((item) => item.type === "text" && typeof item.text === "string");
+		const text = (Array.isArray(result.content) ? result.content : []).find(
+			(item) => item.type === "text" && typeof item.text === "string",
+		);
 		if (!text) throw new Error("Z.ai returned invalid response: no search text");
 		const results = parseResults(text.text as string, limit, args.search_domain_filter as string | undefined);
 		activityMonitor.logComplete(activityId, 200);
@@ -143,19 +163,28 @@ export async function searchWithZai(query: string, options: SearchOptions = {}):
 			const code = err && typeof err === "object" && "code" in err ? err.code : undefined;
 			// Never expose remote HTTP/JSON-RPC bodies or nested SDK errors: they
 			// can echo credentials in plain, encoded or transformed form.
-			message = typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599
-				? `Z.ai HTTP ${code} request failed; check your GLM Coding Plan key, zaiEndpoint and plan quota`
-				: err instanceof TypeError ? "Z.ai network request failed"
-				: err instanceof SyntaxError || code === -32700 || code === -32602 ? "Z.ai returned invalid response"
-				: err instanceof Error && /^Z\.ai (search tool returned an error|returned invalid response:)/.test(err.message) ? err.message
-				: "Z.ai MCP request failed; check your connection and GLM Coding Plan key";
+			message =
+				typeof code === "number" && Number.isInteger(code) && code >= 400 && code <= 599
+					? `Z.ai HTTP ${code} request failed; check your GLM Coding Plan key, zaiEndpoint and plan quota`
+					: err instanceof TypeError
+						? "Z.ai network request failed"
+						: err instanceof SyntaxError || code === -32700 || code === -32602
+							? "Z.ai returned invalid response"
+							: err instanceof Error &&
+									/^Z\.ai (search tool returned an error|returned invalid response:)/.test(err.message)
+								? err.message
+								: "Z.ai MCP request failed; check your connection and GLM Coding Plan key";
 		}
 		activityMonitor.logError(activityId, redactCredential(message, apiKey));
 		throw new Error(message);
 	} finally {
 		cleaningUp = true;
 		// Best effort, separately bounded DELETE; always close the local streams.
-		try { await transport.terminateSession(); } catch { /* Server may not support DELETE. */ }
+		try {
+			await transport.terminateSession();
+		} catch {
+			/* Server may not support DELETE. */
+		}
 		await client.close();
 	}
 }

@@ -61,9 +61,11 @@ export class CredentialResolutionError extends Error {
 
 	constructor(provider: string, category: CredentialFailureCategory) {
 		const suffix =
-			category === "command-aborted" ? "aborted" :
-			category === "oauth-credential-rejected" ? "OAuth token exchange rejected the credentials" :
-			category;
+			category === "command-aborted"
+				? "aborted"
+				: category === "oauth-credential-rejected"
+					? "OAuth token exchange rejected the credentials"
+					: category;
 		super(`${provider} credential resolution failed: ${suffix}`);
 		this.name = "CredentialResolutionError";
 		this.provider = provider;
@@ -124,7 +126,7 @@ function configuredSource(options: CredentialOptions): string | null {
 
 function explicitEnvironmentName(source: string): string | null {
 	const match = source.match(ENV_SOURCE);
-	return match ? match[1] ?? match[2] : null;
+	return match ? (match[1] ?? match[2]) : null;
 }
 
 function escapedSource(source: string): string | null {
@@ -138,7 +140,12 @@ function isMalformedExplicitSource(source: string): boolean {
 
 async function bashOnPath(signal: AbortSignal | undefined, timeoutMs: number): Promise<string | null> {
 	try {
-		const { stdout } = await execFileAsync("where", ["bash.exe"], { encoding: "utf8", signal, timeout: timeoutMs, windowsHide: true });
+		const { stdout } = await execFileAsync("where", ["bash.exe"], {
+			encoding: "utf8",
+			signal,
+			timeout: timeoutMs,
+			windowsHide: true,
+		});
 		return stdout.trim().split(/\r?\n/)[0] || null;
 	} catch {
 		return null;
@@ -159,15 +166,13 @@ export async function findWindowsBash(
 	return found && exists(found) && !LEGACY_WSL_BASH.test(found.replace(/\//g, "\\")) ? found : null;
 }
 
-async function defaultRunCommand(
-	command: string,
-	options: CredentialCommandOptions,
-): Promise<CredentialCommandResult> {
+async function defaultRunCommand(command: string, options: CredentialCommandOptions): Promise<CredentialCommandResult> {
 	// The bash lookup and the command share one timeout budget and the caller's abort signal.
 	const deadline = Date.now() + options.timeoutMs;
-	const bash = process.platform === "win32"
-		? await findWindowsBash(process.env, existsSync, () => bashOnPath(options.signal, options.timeoutMs))
-		: null;
+	const bash =
+		process.platform === "win32"
+			? await findWindowsBash(process.env, existsSync, () => bashOnPath(options.signal, options.timeoutMs))
+			: null;
 	const execOptions = {
 		encoding: "utf8",
 		env: options.environment,
@@ -176,9 +181,7 @@ async function defaultRunCommand(
 		timeout: Math.max(1, deadline - Date.now()),
 		windowsHide: true,
 	} as const;
-	const result = bash
-		? await execFileAsync(bash, ["-c", command], execOptions)
-		: await execAsync(command, execOptions);
+	const result = bash ? await execFileAsync(bash, ["-c", command], execOptions) : await execAsync(command, execOptions);
 	return { stdout: result.stdout };
 }
 

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const authFetchUrl = new URL("../src/auth-fetch.ts", import.meta.url).href;
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -11,12 +12,15 @@ const python = process.platform === "win32" ? null : "python3";
 
 function createCookieFixture(home, rows) {
 	if (!python) return;
-	const profileDir = process.platform === "darwin"
-		? join(home, "Library", "Application Support", "Google", "Chrome", "Default")
-		: join(home, ".config", "google-chrome", "Default");
+	const profileDir =
+		process.platform === "darwin"
+			? join(home, "Library", "Application Support", "Google", "Chrome", "Default")
+			: join(home, ".config", "google-chrome", "Default");
 	const dbPath = join(profileDir, "Cookies");
 	mkdirSync(profileDir, { recursive: true });
-	execFileSync(python, ["-c", `
+	execFileSync(python, [
+		"-c",
+		`
 import json, sqlite3, sys
 c = sqlite3.connect(sys.argv[1])
 c.execute("create table meta (key text, value integer)")
@@ -26,7 +30,10 @@ for row in json.loads(sys.argv[2]):
     c.execute("insert into cookies values (?, ?, ?, ?, ?, ?, ?)", row)
 c.commit()
 c.close()
-`, dbPath, JSON.stringify(rows)]);
+`,
+		dbPath,
+		JSON.stringify(rows),
+	]);
 }
 
 function writePasswordCommand(bin) {
@@ -35,7 +42,7 @@ function writePasswordCommand(bin) {
 	chmodSync(join(bin, command), 0o755);
 }
 
-function runModule(root, script, extraEnv = {}) {
+async function runModule(root, script, extraEnv = {}) {
 	const env = {
 		...process.env,
 		HOME: root,
@@ -44,7 +51,7 @@ function runModule(root, script, extraEnv = {}) {
 		PI_ALLOW_BROWSER_COOKIES: "1",
 		...extraEnv,
 	};
-	const child = spawnSync(process.execPath, ["--experimental-strip-types", "--input-type=module"], {
+	const child = await runNode(["--experimental-strip-types", "--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env,
@@ -54,11 +61,16 @@ function runModule(root, script, extraEnv = {}) {
 	return JSON.parse(child.stdout.trim());
 }
 
-test("authFetch profiles resolve named, single true, and host policy", () => {
+test("authFetch profiles resolve named, single true, and host policy", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-policy-"));
 	try {
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { social: ["x.com"], work: { hosts: ["docs.company.com"], cache: "off" } } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(
+			join(root, "web-search.json"),
+			`${JSON.stringify({ authFetch: { social: ["x.com"], work: { hosts: ["docs.company.com"], cache: "off" } } })}\n`,
+		);
+		const output = await runModule(
+			root,
+			`
 			const { resolveAuthFetchProfile, assertAuthFetchUrl } = await import(${JSON.stringify(authFetchUrl)});
 			const work = resolveAuthFetchProfile("work");
 			let trueError = "";
@@ -69,7 +81,8 @@ test("authFetch profiles resolve named, single true, and host policy", () => {
 			try { assertAuthFetchUrl(work, "https://evil.example/private"); } catch (err) { disallowedError = err instanceof Error ? err.message : String(err); }
 			const allowed = assertAuthFetchUrl(work, "https://sub.docs.company.com/private").hostname;
 			console.log(JSON.stringify({ work, trueError, insecureError, disallowedError, allowed }));
-		`);
+		`,
+		);
 		assert.equal(output.work.cache, "off");
 		assert.match(output.trueError, /exactly one/);
 		assert.match(output.insecureError, /HTTPS/);
@@ -80,14 +93,17 @@ test("authFetch profiles resolve named, single true, and host policy", () => {
 	}
 });
 
-test("authFetch true selects the only profile", () => {
+test("authFetch true selects the only profile", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-single-"));
 	try {
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { work: ["example.com"] } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(join(root, "web-search.json"), `${JSON.stringify({ authFetch: { work: ["example.com"] } })}\n`);
+		const output = await runModule(
+			root,
+			`
 			const { resolveAuthFetchProfile } = await import(${JSON.stringify(authFetchUrl)});
 			console.log(JSON.stringify(resolveAuthFetchProfile(true)));
-		`);
+		`,
+		);
 		assert.equal(output.name, "work");
 		assert.deepEqual(output.hosts, ["example.com"]);
 	} finally {
@@ -95,7 +111,7 @@ test("authFetch true selects the only profile", () => {
 	}
 });
 
-test("authenticated fetch sends only browser-scoped cookies with raw values", (t) => {
+test("authenticated fetch sends only browser-scoped cookies with raw values", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-cookie-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
@@ -113,10 +129,20 @@ test("authenticated fetch sends only browser-scoped cookies with raw values", (t
 			["parentHostOnly", "parent-host", "example.com", "/", null, "20000000000000000", ""],
 			["siblingDomain", "sibling", ".other.example.com", "/", null, "20000000000000000", ""],
 			["childDomain", "child", ".child.app.example.com", "/", null, "20000000000000000", ""],
-			["partitioned", "partitioned", ".app.example.com", "/private", null, "20000000000000000", "https://other.example"],
+			[
+				"partitioned",
+				"partitioned",
+				".app.example.com",
+				"/private",
+				null,
+				"20000000000000000",
+				"https://other.example",
+			],
 		]);
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { work: ["example.com"] } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(join(root, "web-search.json"), `${JSON.stringify({ authFetch: { work: ["example.com"] } })}\n`);
+		const output = await runModule(
+			root,
+			`
 			const calls = [];
 			globalThis.fetch = async (url, init = {}) => {
 				calls.push({ url: String(url), cookie: init.headers?.cookie ?? null, redirect: init.redirect });
@@ -126,7 +152,9 @@ test("authenticated fetch sends only browser-scoped cookies with raw values", (t
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
 			const result = await extractContent("https://app.example.com/private/page", undefined, { mode: "raw", authFetchProfile: resolveAuthFetchProfile("work"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 			console.log(JSON.stringify({ calls, result }));
-		`, { PATH: `${bin}:${process.env.PATH ?? ""}` });
+		`,
+			{ PATH: `${bin}:${process.env.PATH ?? ""}` },
+		);
 		assert.equal(output.calls.length, 1);
 		assert.equal(output.calls[0].url, "https://app.example.com/private/page");
 		assert.equal(output.calls[0].redirect, "manual");
@@ -149,7 +177,7 @@ test("authenticated fetch sends only browser-scoped cookies with raw values", (t
 	}
 });
 
-test("authenticated same-origin redirects recompute path-scoped cookies", (t) => {
+test("authenticated same-origin redirects recompute path-scoped cookies", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-redirect-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
@@ -159,8 +187,10 @@ test("authenticated same-origin redirects recompute path-scoped cookies", (t) =>
 			["start", "start", ".example.com", "/start", null, "20000000000000000", ""],
 			["next", "next", ".example.com", "/next", null, "20000000000000000", ""],
 		]);
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { work: ["example.com"] } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(join(root, "web-search.json"), `${JSON.stringify({ authFetch: { work: ["example.com"] } })}\n`);
+		const output = await runModule(
+			root,
+			`
 			const calls = [];
 			globalThis.fetch = async (url, init = {}) => {
 				calls.push({ url: String(url), cookie: init.headers?.cookie ?? null, redirect: init.redirect });
@@ -173,7 +203,9 @@ test("authenticated same-origin redirects recompute path-scoped cookies", (t) =>
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
 			const result = await extractContent("https://app.example.com/start/page", undefined, { mode: "raw", authFetchProfile: resolveAuthFetchProfile("work"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 			console.log(JSON.stringify({ calls, result }));
-		`, { PATH: `${bin}:${process.env.PATH ?? ""}` });
+		`,
+			{ PATH: `${bin}:${process.env.PATH ?? ""}` },
+		);
 		assert.equal(output.calls.length, 2);
 		assert.equal(output.calls[0].url, "https://app.example.com/start/page");
 		assert.match(output.calls[0].cookie, /start=start/);
@@ -188,18 +220,27 @@ test("authenticated same-origin redirects recompute path-scoped cookies", (t) =>
 	}
 });
 
-test("authenticated fetch failure does not fall through to hosted providers", () => {
+test("authenticated fetch failure does not fall through to hosted providers", async () => {
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-no-fallback-"));
 	try {
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { work: ["example.com"] }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(
+			join(root, "web-search.json"),
+			`${JSON.stringify({
+				authFetch: { work: ["example.com"] },
+				fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true },
+			})}\n`,
+		);
+		const output = await runModule(
+			root,
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => { calls.push(String(url)); return new Response("hosted", { status: 200 }); };
 			const { resolveAuthFetchProfile } = await import(${JSON.stringify(authFetchUrl)});
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
 			const result = await extractContent("https://example.com/private", undefined, { authFetchProfile: resolveAuthFetchProfile("work"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 			console.log(JSON.stringify({ calls, result }));
-		`);
+		`,
+		);
 		assert.deepEqual(output.calls, []);
 		assert.match(output.result.error, /could not read browser cookies|No detected Chromium profile/);
 	} finally {
@@ -207,15 +248,23 @@ test("authenticated fetch failure does not fall through to hosted providers", ()
 	}
 });
 
-test("authenticated Cloudflare challenge stays direct-only", (t) => {
+test("authenticated Cloudflare challenge stays direct-only", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
 	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-challenge-"));
 	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
 	try {
 		writePasswordCommand(bin);
 		createCookieFixture(root, [["sid", "session", ".example.com", "/", null, "20000000000000000", ""]]);
-		writeFileSync(join(root, "web-search.json"), JSON.stringify({ authFetch: { work: ["example.com"] }, fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true } }) + "\n");
-		const output = runModule(root, `
+		writeFileSync(
+			join(root, "web-search.json"),
+			`${JSON.stringify({
+				authFetch: { work: ["example.com"] },
+				fetchRouting: { providers: ["http", "jina"], allowRemoteHostedProviders: true },
+			})}\n`,
+		);
+		const output = await runModule(
+			root,
+			`
 			const calls = [];
 			globalThis.fetch = async (url) => {
 				calls.push(String(url));
@@ -225,7 +274,9 @@ test("authenticated Cloudflare challenge stays direct-only", (t) => {
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
 			const result = await extractContent("https://app.example.com/private", undefined, { authFetchProfile: resolveAuthFetchProfile("work"), lookup: async () => [{ address: "93.184.216.34", family: 4 }] });
 			console.log(JSON.stringify({ calls, result }));
-		`, { PATH: `${bin}:${process.env.PATH ?? ""}` });
+		`,
+			{ PATH: `${bin}:${process.env.PATH ?? ""}` },
+		);
 		assert.deepEqual(output.calls, ["https://app.example.com/private"]);
 		assert.match(output.result.error, /^HTTP 200: Blocked by Cloudflare challenge page/);
 	} finally {

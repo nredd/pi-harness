@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { afterAll, test } from "vitest";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 const agentDir = await mkdtemp(join(tmpdir(), "pi-query-rewrite-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
-after(async () => {
+afterAll(async () => {
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 	await rm(agentDir, { recursive: true, force: true });
@@ -28,9 +28,12 @@ test("rewriteSearchQuery uses the registered provider runtime", async () => {
 		"http status codes",
 		{
 			modelRegistry: {
+				// @ts-expect-error -- untyped upstream test double
 				find: () => model,
+				// @ts-expect-error -- untyped upstream test double
 				getAvailable: () => [model],
 				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
+				// @ts-expect-error -- untyped upstream test double
 				complete: async (calledModel, context, options) => {
 					request = { model: calledModel, context, options };
 					return {
@@ -58,14 +61,18 @@ test("rewriteSearchQuery skips models outside the host's resolved scope", async 
 		"http status codes",
 		{
 			modelRegistry: {
-				find: (provider, id) => [haiku, flash].find(model => model.provider === provider && model.id === id),
+				// @ts-expect-error -- untyped upstream test double
+				find: (provider, id) => [haiku, flash].find((model) => model.provider === provider && model.id === id),
+				// @ts-expect-error -- untyped upstream test double
 				getAvailable: () => [haiku, flash],
 				getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key" }),
+				// @ts-expect-error -- untyped upstream test double
 				complete: async (calledModel) => {
 					used.push(`${calledModel.provider}/${calledModel.id}`);
 					return { stopReason: "stop", content: [{ type: "text", text: "rewritten" }] };
 				},
 			},
+			// @ts-expect-error -- untyped upstream test double
 			scopedModels: [{ model: flash }],
 		},
 		new AbortController().signal,
@@ -82,9 +89,12 @@ test("rewriteSearchQuery uses a model whose provider authenticates without an AP
 		"http status codes",
 		{
 			modelRegistry: {
+				// @ts-expect-error -- untyped upstream test double
 				find: (provider, id) => (provider === haiku.provider && id === haiku.id ? haiku : undefined),
+				// @ts-expect-error -- untyped upstream test double
 				getAvailable: () => [haiku],
 				getApiKeyAndHeaders: async () => ({ ok: true }),
+				// @ts-expect-error -- untyped upstream test double
 				complete: async (calledModel) => {
 					used.push(`${calledModel.provider}/${calledModel.id}`);
 					return { stopReason: "stop", content: [{ type: "text", text: "rewritten" }] };

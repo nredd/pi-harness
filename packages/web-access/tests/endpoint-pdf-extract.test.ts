@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { afterAll, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalUrl = process.env.PDF_ENDPOINT_URL;
@@ -12,13 +12,11 @@ const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 // so a developer machine's real web-search.json must not leak into any case.
 process.env.PI_CODING_AGENT_DIR = await mkdtemp(join(tmpdir(), "pi-endpoint-pdf-"));
 
-const {
-	extractPDFViaEndpoint,
-	getEndpointUrl,
-	isEndpointApiAvailable,
-} = await import("../src/endpoint-pdf-extract.ts");
+const { extractPDFViaEndpoint, getEndpointUrl, isEndpointApiAvailable } = await import(
+	"../src/endpoint-pdf-extract.ts"
+);
 
-after(() => {
+afterAll(() => {
 	globalThis.fetch = originalFetch;
 	if (originalUrl === undefined) delete process.env.PDF_ENDPOINT_URL;
 	else process.env.PDF_ENDPOINT_URL = originalUrl;
@@ -88,13 +86,8 @@ test("extractPDFViaEndpoint refuses redirects from the parser onto blocked hosts
 		throw new Error(`redirect target must never be fetched: ${url}`);
 	};
 	const lookup = async (hostname) =>
-		hostname === "parser.test"
-			? [{ address: "93.184.216.34", family: 4 }]
-			: [{ address: "10.0.0.5", family: 4 }];
-	await assert.rejects(
-		extractPDFViaEndpoint(PDF_BYTES, { maxPages: 10, lookup }),
-		/Blocked internal address/i,
-	);
+		hostname === "parser.test" ? [{ address: "93.184.216.34", family: 4 }] : [{ address: "10.0.0.5", family: 4 }];
+	await assert.rejects(extractPDFViaEndpoint(PDF_BYTES, { maxPages: 10, lookup }), /Blocked internal address/i);
 });
 
 test("extractPDFViaEndpoint cancels oversized JSON responses while streaming", async () => {
@@ -176,10 +169,15 @@ test("extractPDFViaEndpoint reports endpoint errors and failed jobs", async () =
 		/HTTP 502: upstream parser crashed: x+$/,
 	);
 	// an error body that fills the preview exactly and then stalls still fails fast
-	globalThis.fetch = async () => new Response(
-		new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`stalled: ${"y".repeat(291)}`)); } }),
-		{ status: 502 },
-	);
+	globalThis.fetch = async () =>
+		new Response(
+			new ReadableStream({
+				start(controller) {
+					controller.enqueue(new TextEncoder().encode(`stalled: ${"y".repeat(291)}`));
+				},
+			}),
+			{ status: 502 },
+		);
 	await assert.rejects(
 		extractPDFViaEndpoint(PDF_BYTES, { maxPages: 1, lookup: LOOKUP_PUBLIC, timeoutMs: 2_000 }),
 		/HTTP 502: stalled: y+$/,
@@ -209,8 +207,7 @@ test("malformed job results fail so the provider chain can fall back", async () 
 
 test("parser output that is only NUL bytes fails instead of saving empty text", async () => {
 	useEndpoint("http://parser.test/parse");
-	globalThis.fetch = async () =>
-		new Response(JSON.stringify({ markdown: "\x00\x00\x00" }), { status: 200 });
+	globalThis.fetch = async () => new Response(JSON.stringify({ markdown: "\x00\x00\x00" }), { status: 200 });
 	await assert.rejects(
 		extractPDFViaEndpoint(PDF_BYTES, { maxPages: 1, lookup: LOOKUP_PUBLIC }),
 		/returned no markdown/i,

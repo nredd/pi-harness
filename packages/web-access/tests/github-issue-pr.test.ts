@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/github-issue-pr.ts", import.meta.url).href;
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -27,13 +27,24 @@ async function writeFakeShellExecutable(binDir, name, script) {
 test("parseGitHubIssuePrUrl accepts PR and issue variants without changing repo parsing", async () => {
 	const { parseGitHubIssuePrUrl } = await import(moduleUrl);
 	assert.deepEqual(parseGitHubIssuePrUrl("https://github.com/owner/repo/pull/123/files#discussion_r42"), {
-		owner: "owner", repo: "repo", kind: "pull", number: 123, anchor: "discussion_r42",
+		owner: "owner",
+		repo: "repo",
+		kind: "pull",
+		number: 123,
+		anchor: "discussion_r42",
 	});
 	assert.deepEqual(parseGitHubIssuePrUrl("https://www.github.com/owner/repo/issues/5#issuecomment-99"), {
-		owner: "owner", repo: "repo", kind: "issue", number: 5, anchor: "issuecomment-99",
+		owner: "owner",
+		repo: "repo",
+		kind: "issue",
+		number: 5,
+		anchor: "issuecomment-99",
 	});
 	assert.deepEqual(parseGitHubIssuePrUrl("https://www.github.com/owner/repo/issues/5#discussion_r99"), {
-		owner: "owner", repo: "repo", kind: "issue", number: 5,
+		owner: "owner",
+		repo: "repo",
+		kind: "issue",
+		number: 5,
 	});
 	assert.equal(parseGitHubIssuePrUrl("https://github.com/owner/repo/pulls"), null);
 	assert.equal(parseGitHubIssuePrUrl("https://github.com/owner/repo/issues/new"), null);
@@ -84,9 +95,17 @@ test("renderer orders sections, marks truncation, and forces anchored comments i
 	assert.equal(result.error, null);
 	assert.match(result.content, /#7 Improve fetch/);
 	assert.ok(result.content.indexOf("## Body") < result.content.indexOf("## Checks"));
-	assert.ok(result.content.includes('[body truncated; the rest is stored under "body (continued)": use get_search_content findText or offset]'));
+	assert.ok(
+		result.content.includes(
+			'[body truncated; the rest is stored under "body (continued)": use get_search_content findText or offset]',
+		),
+	);
 	assert.match(result.content, /user19.*\[anchored\]/s);
-	assert.ok(result.content.includes('[16 of 20 comments shown; 4 more stored under "Conversation comments (continued)": use get_search_content findText or offset, or gh issue view -c]'));
+	assert.ok(
+		result.content.includes(
+			'[16 of 20 comments shown; 4 more stored under "Conversation comments (continued)": use get_search_content findText or offset, or gh issue view -c]',
+		),
+	);
 	assert.equal(result.content.split("anchored comment body").length - 1, 1);
 	assert.match(result.content, /gh pr diff 7 --repo owner\/repo/);
 });
@@ -97,7 +116,10 @@ test("extractGitHubIssuePr retries gh view with core fields on unknown --json fi
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -108,9 +130,10 @@ test("extractGitHubIssuePr retries gh view with core fields on unknown --json fi
 		}
 		if (args[0] === "api") { console.log("[]"); process.exit(0); }
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const result = await extractGitHubIssuePr("https://github.com/owner/repo/pull/12");
@@ -133,7 +156,10 @@ test("gh path fetches an anchored review comment beyond fetched pages", async ()
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -150,9 +176,10 @@ test("gh path fetches an anchored review comment beyond fetched pages", async ()
 			process.exit(0);
 		}
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const result = await extractGitHubIssuePr("https://github.com/owner/repo/pull/7#discussion_r999");
@@ -176,7 +203,10 @@ test("gh path rejects anchored review comments from another pull request", async
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -189,9 +219,10 @@ test("gh path rejects anchored review comments from another pull request", async
 			process.exit(0);
 		}
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const result = await extractGitHubIssuePr("https://github.com/owner/repo/pull/7#discussion_r999");
@@ -213,7 +244,10 @@ test("gh path still attempts an anchored review comment after page failure", asy
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -226,9 +260,10 @@ test("gh path still attempts an anchored review comment after page failure", asy
 			process.exit(0);
 		}
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const result = await extractGitHubIssuePr("https://github.com/owner/repo/pull/7#discussion_r999");
@@ -250,7 +285,10 @@ test("gh review thread page failure renders unavailable instead of none", async 
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -259,9 +297,10 @@ test("gh review thread page failure renders unavailable instead of none", async 
 		}
 		if (args[0] === "api" && args[1].includes("/pulls/7/comments?")) { process.exit(1); }
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const result = await extractGitHubIssuePr("https://github.com/owner/repo/pull/7");
@@ -283,9 +322,13 @@ test("extractGitHubIssuePr aborts active gh work with the caller signal", async 
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
 	await mkdir(agentDir, { recursive: true });
-	await writeFakeShellExecutable(binDir, "gh", `if [ "$1" = "--version" ]; then echo "gh version 2.0.0"; exit 0; fi\nsleep 30`);
+	await writeFakeShellExecutable(
+		binDir,
+		"gh",
+		`if [ "$1" = "--version" ]; then echo "gh version 2.0.0"; exit 0; fi\nsleep 30`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async (_input, init = {}) => {
 				if (!init.signal?.aborted) throw new Error("fallback fetch did not receive aborted signal");
@@ -317,7 +360,7 @@ test("extractGitHubIssuePr aborts a hung gh availability probe", async () => {
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeShellExecutable(binDir, "gh", `sleep 30`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHubIssuePr } = await import(${JSON.stringify(moduleUrl)});
 			const controller = new AbortController();
@@ -344,7 +387,7 @@ test("REST fallback preserves caller cancellation", async () => {
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeShellExecutable(binDir, "gh", `exit 1`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const controller = new AbortController();
 			const fetched = [];
@@ -380,7 +423,7 @@ test("extractContent returns an actionable GitHub rate-limit result instead of H
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeExecutable(binDir, "gh", `process.exit(1);`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async () => new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": "1800000000" } });
 			const { extractContent } = await import(${JSON.stringify(extractUrl)});
@@ -407,7 +450,7 @@ test("REST fallback fetches an anchored issue comment outside the first page", a
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeExecutable(binDir, "gh", `process.exit(1);`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async (input) => {
 				const url = String(input);
@@ -441,7 +484,7 @@ test("REST fallback rejects anchored issue comments from another work item", asy
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeExecutable(binDir, "gh", `process.exit(1);`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async (input) => {
 				const url = String(input);
@@ -473,7 +516,7 @@ test("REST fallback fetches an anchored PR review comment outside the first page
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeExecutable(binDir, "gh", `process.exit(1);`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async (input) => {
 				const url = String(input);
@@ -514,7 +557,7 @@ test("REST fallback does not render positive changedFiles as none when files are
 	await mkdir(agentDir, { recursive: true });
 	await writeFakeExecutable(binDir, "gh", `process.exit(1);`);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			globalThis.fetch = async (input) => {
 				const url = String(input);
@@ -545,7 +588,10 @@ async function fetchGitHubDocument(config) {
 	const binDir = join(root, "bin");
 	await mkdir(binDir, { recursive: true });
 	await writeFile(join(root, "web-search.json"), JSON.stringify(config));
-	await writeFakeExecutable(binDir, "gh", `
+	await writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const args = process.argv.slice(2);
 		if (args[0] === "--version") { console.log("gh version 2.0.0"); process.exit(0); }
 		if (args[0] === "pr" && args[1] === "view") {
@@ -556,8 +602,9 @@ async function fetchGitHubDocument(config) {
 		}
 		if (args[0] === "api") { console.log("[]"); process.exit(0); }
 		process.exit(1);
-	`);
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	`,
+	);
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { default: initialize } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});
 			const { createStandaloneWebToolCore } = await import(${JSON.stringify(new URL("../src/web-tool-core.ts", import.meta.url).href)});
@@ -570,7 +617,14 @@ async function fetchGitHubDocument(config) {
 			console.log(JSON.stringify({ pi: text(pi), mcp: text(mcp) }));
 		`,
 		encoding: "utf8",
-		env: { ...process.env, PATH: `${binDir}${delimiter}${process.env.PATH || ""}`, PI_CODING_AGENT_DIR: root, HOME: join(root, "home"), USERPROFILE: join(root, "home"), XDG_CONFIG_HOME: "" },
+		env: {
+			...process.env,
+			PATH: `${binDir}${delimiter}${process.env.PATH || ""}`,
+			PI_CODING_AGENT_DIR: root,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			XDG_CONFIG_HOME: "",
+		},
 	});
 	assert.equal(child.status, 0, child.stderr);
 	return JSON.parse(child.stdout.trim().split("\n").at(-1));
@@ -579,11 +633,25 @@ async function fetchGitHubDocument(config) {
 test("GitHub document hints name the renamed retrieval tool in Pi and keep the MCP name", async () => {
 	const { pi, mcp } = await fetchGitHubDocument({ toolNames: { getSearchContent: "grab_content" } });
 	assert.doesNotMatch(pi, /get_search_content/);
-	assert.ok(pi.includes('[body truncated; the rest is stored under "body (continued)": use grab_content findText or offset]'));
-	assert.ok(pi.includes('[15 of 16 comments shown; 1 more stored under "Conversation comments (continued)": use grab_content findText or offset, or gh issue view -c]'));
-	assert.ok(pi.includes('[10 of 11 review verdicts shown; 1 more stored under "Review verdicts (continued)": use grab_content findText or offset, or the gh command below]'));
+	assert.ok(
+		pi.includes('[body truncated; the rest is stored under "body (continued)": use grab_content findText or offset]'),
+	);
+	assert.ok(
+		pi.includes(
+			'[15 of 16 comments shown; 1 more stored under "Conversation comments (continued)": use grab_content findText or offset, or gh issue view -c]',
+		),
+	);
+	assert.ok(
+		pi.includes(
+			'[10 of 11 review verdicts shown; 1 more stored under "Review verdicts (continued)": use grab_content findText or offset, or the gh command below]',
+		),
+	);
 	assert.match(pi, /Stored full document: use `grab_content`/);
-	assert.ok(mcp.includes('[body truncated; the rest is stored under "body (continued)": use get_search_content findText or offset]'));
+	assert.ok(
+		mcp.includes(
+			'[body truncated; the rest is stored under "body (continued)": use get_search_content findText or offset]',
+		),
+	);
 	assert.match(mcp, /Stored full document: use `get_search_content`/);
 	assert.doesNotMatch(mcp, /grab_content/);
 });
@@ -602,23 +670,72 @@ test("GitHub document hints point only at gh when retrieval is disabled", async 
 test("stored GitHub document holds each fetched item once, including tails and items past inline caps", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-stored-once-"));
 	const fixture = {
-		url: "https://github.com/owner/repo/pull/7", owner: "owner", repo: "repo", kind: "pull", number: 7, fallbackNotes: [],
-		reviewThreads: Array.from({ length: 31 }, (_, index) => ({ id: 1000 + index, path: "a.ts", line: 1, user: { login: "reviewer" },
-			body: index === 0 ? `THREAD_HEAD ${"t".repeat(800)} THREAD_TAIL` : index === 30 ? "OMITTED_THREAD_SENTINEL" : `thread ${index}` })),
+		url: "https://github.com/owner/repo/pull/7",
+		owner: "owner",
+		repo: "repo",
+		kind: "pull",
+		number: 7,
+		fallbackNotes: [],
+		reviewThreads: Array.from({ length: 31 }, (_, index) => ({
+			id: 1000 + index,
+			path: "a.ts",
+			line: 1,
+			user: { login: "reviewer" },
+			body:
+				index === 0
+					? `THREAD_HEAD ${"t".repeat(800)} THREAD_TAIL`
+					: index === 30
+						? "OMITTED_THREAD_SENTINEL"
+						: `thread ${index}`,
+		})),
 		view: {
-			number: 7, title: "Stored once", state: "OPEN", author: { login: "alice" },
+			number: 7,
+			title: "Stored once",
+			state: "OPEN",
+			author: { login: "alice" },
 			body: `BODY_PREFIX_${"x".repeat(3989)} BODY_TAIL`,
-			comments: Array.from({ length: 16 }, (_, index) => ({ id: index + 1, author: { login: "fixture" },
-				body: index === 0 ? `COMMENT_HEAD ${"c".repeat(800)} COMMENT_TAIL` : index === 15 ? "OMITTED_COMMENT_SENTINEL" : `comment ${index}` })),
+			comments: Array.from({ length: 16 }, (_, index) => ({
+				id: index + 1,
+				author: { login: "fixture" },
+				body:
+					index === 0
+						? `COMMENT_HEAD ${"c".repeat(800)} COMMENT_TAIL`
+						: index === 15
+							? "OMITTED_COMMENT_SENTINEL"
+							: `comment ${index}`,
+			})),
 			reviews: [{ author: { login: "bob" }, state: "COMMENTED", body: `REVIEW_HEAD ${"r".repeat(400)} REVIEW_TAIL` }],
-			files: Array.from({ length: 51 }, (_, index) => ({ path: index === 50 ? "omitted-file-sentinel.ts" : `file${index}.ts`, additions: 1, deletions: 0 })),
-			commits: Array.from({ length: 21 }, (_, index) => ({ oid: `${index}`.padStart(7, "0"), messageHeadline: index === 20 ? "OMITTED_COMMIT_SENTINEL" : `commit ${index}` })),
-			statusCheckRollup: Array.from({ length: 16 }, (_, index) => ({ name: index === 15 ? "OMITTED_CHECK_SENTINEL" : `check ${index}`, conclusion: "SUCCESS" })),
+			files: Array.from({ length: 51 }, (_, index) => ({
+				path: index === 50 ? "omitted-file-sentinel.ts" : `file${index}.ts`,
+				additions: 1,
+				deletions: 0,
+			})),
+			commits: Array.from({ length: 21 }, (_, index) => ({
+				oid: `${index}`.padStart(7, "0"),
+				messageHeadline: index === 20 ? "OMITTED_COMMIT_SENTINEL" : `commit ${index}`,
+			})),
+			statusCheckRollup: Array.from({ length: 16 }, (_, index) => ({
+				name: index === 15 ? "OMITTED_CHECK_SENTINEL" : `check ${index}`,
+				conclusion: "SUCCESS",
+			})),
 		},
 	};
-	const sentinels = ["BODY_PREFIX_", "BODY_TAIL", "COMMENT_HEAD", "COMMENT_TAIL", "OMITTED_COMMENT_SENTINEL", "REVIEW_HEAD", "REVIEW_TAIL",
-		"THREAD_HEAD", "THREAD_TAIL", "OMITTED_THREAD_SENTINEL", "omitted-file-sentinel.ts", "OMITTED_COMMIT_SENTINEL", "OMITTED_CHECK_SENTINEL"];
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const sentinels = [
+		"BODY_PREFIX_",
+		"BODY_TAIL",
+		"COMMENT_HEAD",
+		"COMMENT_TAIL",
+		"OMITTED_COMMENT_SENTINEL",
+		"REVIEW_HEAD",
+		"REVIEW_TAIL",
+		"THREAD_HEAD",
+		"THREAD_TAIL",
+		"OMITTED_THREAD_SENTINEL",
+		"omitted-file-sentinel.ts",
+		"OMITTED_COMMIT_SENTINEL",
+		"OMITTED_CHECK_SENTINEL",
+	];
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { renderGitHubPrIssue } = await import(${JSON.stringify(moduleUrl)});
 			const { storeResult } = await import(${JSON.stringify(new URL("../src/storage.ts", import.meta.url).href)});
@@ -634,21 +751,49 @@ test("stored GitHub document holds each fetched item once, including tails and i
 		env: { ...process.env, PI_CODING_AGENT_DIR: root, PI_WEB_ACCESS_CACHE_ROOT: root },
 	});
 	assert.equal(child.status, 0, child.stderr);
-	assert.deepEqual(JSON.parse(child.stdout.trim().split("\n").at(-1)), Object.fromEntries(sentinels.map(sentinel => [sentinel, 1])));
+	assert.deepEqual(
+		JSON.parse(child.stdout.trim().split("\n").at(-1)),
+		Object.fromEntries(sentinels.map((sentinel) => [sentinel, 1])),
+	);
 });
 
 test("markers for data never fetched point only at gh, and the document ceiling names the gh commands", async () => {
 	const { renderGitHubPrIssue } = await import(moduleUrl);
-	const render = (view) => renderGitHubPrIssue({ url: "https://github.com/owner/repo/pull/7", owner: "owner", repo: "repo", kind: "pull", number: 7, reviewThreads: [], fallbackNotes: [], view: { number: 7, title: "T", state: "OPEN", ...view } }).content;
-	const comments = count => Array.from({ length: count }, (_, index) => ({ id: index + 1, author: { login: "a" }, body: `comment ${index}` }));
+	const render = (view) =>
+		renderGitHubPrIssue({
+			url: "https://github.com/owner/repo/pull/7",
+			owner: "owner",
+			repo: "repo",
+			kind: "pull",
+			number: 7,
+			reviewThreads: [],
+			fallbackNotes: [],
+			view: { number: 7, title: "T", state: "OPEN", ...view },
+		}).content;
+	const comments = (count) =>
+		Array.from({ length: count }, (_, index) => ({ id: index + 1, author: { login: "a" }, body: `comment ${index}` }));
 
-	assert.ok(render({ comments: comments(2), commentsCount: 40 }).includes("[2 comments shown from at least 40; use gh issue view -c]"));
-	assert.ok(render({ comments: comments(16), commentsCount: 40 }).includes('[15 comments shown from at least 40; 1 more stored under "Conversation comments (continued)": use get_search_content findText or offset; for the rest use gh issue view -c]'));
-	assert.ok(render({ changedFiles: 3, files: [] }).includes("[0 files shown from at least 3; use the gh command below]"));
+	assert.ok(
+		render({ comments: comments(2), commentsCount: 40 }).includes(
+			"[2 comments shown from at least 40; use gh issue view -c]",
+		),
+	);
+	assert.ok(
+		render({ comments: comments(16), commentsCount: 40 }).includes(
+			'[15 comments shown from at least 40; 1 more stored under "Conversation comments (continued)": use get_search_content findText or offset; for the rest use gh issue view -c]',
+		),
+	);
+	assert.ok(
+		render({ changedFiles: 3, files: [] }).includes("[0 files shown from at least 3; use the gh command below]"),
+	);
 	// A long body is cut at a word boundary, so each word stays searchable in one piece.
 	assert.equal(render({ body: `${"word ".repeat(799)}BOUNDARY_TOKEN tail` }).split("BOUNDARY_TOKEN").length - 1, 1);
 
 	const huge = render({ body: "y".repeat(200_000) });
 	assert.ok(huge.includes("## Escalation commands"));
-	assert.ok(huge.endsWith("[GitHub document truncated at 150000 chars; use `gh pr view 7 --repo owner/repo` or `gh pr diff 7 --repo owner/repo` for complete data]"));
+	assert.ok(
+		huge.endsWith(
+			"[GitHub document truncated at 150000 chars; use `gh pr view 7 --repo owner/repo` or `gh pr diff 7 --repo owner/repo` for complete data]",
+		),
+	);
 });

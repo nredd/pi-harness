@@ -1,9 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
 import { createSign } from "node:crypto";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { CredentialResolutionError, redactCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
-import { redactCredential, CredentialResolutionError } from "./credential-source.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
 const DEFAULT_ADC_PATH = join(homedir(), ".config", "gcloud", "application_default_credentials.json");
@@ -76,7 +76,9 @@ function hasExplicitAdcPath(): boolean {
 }
 
 function getMetadataHost(): string {
-	return (process.env.GCE_METADATA_HOST?.trim() || DEFAULT_METADATA_HOST).replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+	return (process.env.GCE_METADATA_HOST?.trim() || DEFAULT_METADATA_HOST)
+		.replace(/^https?:\/\//i, "")
+		.replace(/\/+$/, "");
 }
 
 function isOnGcp(): boolean {
@@ -110,7 +112,7 @@ interface AdcFile {
 }
 
 function objectRecord(value: unknown): Record<string, unknown> | null {
-	return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+	return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
 function stringField(record: Record<string, unknown>, name: string): string | undefined {
@@ -166,7 +168,7 @@ function parseTokenExchangeResponse(text: string, context: string): CachedToken 
 	if (typeof expiresIn !== "number" || !Number.isFinite(expiresIn)) {
 		throw new Error(`${context} returned invalid expires_in`);
 	}
-	return { token, expiresAt: Date.now() + Math.max((expiresIn * 1000) - REFRESH_SKEW_MS, 60_000) };
+	return { token, expiresAt: Date.now() + Math.max(expiresIn * 1000 - REFRESH_SKEW_MS, 60_000) };
 }
 
 async function loadAdcFile(): Promise<AdcFile> {
@@ -204,7 +206,7 @@ export function clearAdcTokenCache(): void {
  */
 const OAUTH_CREDENTIAL_REJECTION_STATUSES = new Set([400, 401, 403]);
 
-function throwOnTokenExchangeFailure(res: Response, detail: string, status: number): never {
+function throwOnTokenExchangeFailure(_res: Response, detail: string, status: number): never {
 	if (OAUTH_CREDENTIAL_REJECTION_STATUSES.has(status)) {
 		throw new CredentialResolutionError("Gemini ADC", "oauth-credential-rejected");
 	}
@@ -244,8 +246,7 @@ async function exchangeServiceAccountJwt(cfg: AdcFile, signal?: AbortSignal): Pr
 		iat: now,
 		exp: now + 3600,
 	};
-	const encodePart = (obj: object): string =>
-		Buffer.from(JSON.stringify(obj)).toString("base64url");
+	const encodePart = (obj: object): string => Buffer.from(JSON.stringify(obj)).toString("base64url");
 	const assertion = `${encodePart(header)}.${encodePart(claims)}`;
 	const signer = createSign("RSA-SHA256");
 	signer.update(assertion);

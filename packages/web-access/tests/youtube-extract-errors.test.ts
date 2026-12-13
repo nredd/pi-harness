@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractorUrl = new URL("../src/extract.ts", import.meta.url).href;
 
@@ -16,10 +16,12 @@ test("YouTube extraction surfaces Gemini API errors", async () => {
 		GEMINI_API_KEY: "test-gemini-key",
 		PERPLEXITY_API_KEY: "",
 	};
+	// @ts-expect-error -- untyped upstream test double
 	delete env.PI_ALLOW_BROWSER_COOKIES;
+	// @ts-expect-error -- untyped upstream test double
 	delete env.FEYNMAN_ALLOW_BROWSER_COOKIES;
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl),
 		encoding: "utf8",
 		env,

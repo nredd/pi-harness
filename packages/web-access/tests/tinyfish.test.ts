@@ -1,15 +1,14 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const tinyfishModuleUrl = new URL("../src/tinyfish.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
-const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url)
-	.href;
+const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
 
 const PROVIDER_ENV_KEYS = [
 	"OPENAI_API_KEY",
@@ -39,21 +38,17 @@ const PROVIDER_ENV_KEYS = [
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tinyfish-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(
-		join(home, ".pi", "agent", "web-search.json"),
-		JSON.stringify(config) + "\n",
-		"utf8",
-	);
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	delete childEnv.PI_CODING_AGENT_DIR;
 	delete childEnv.XDG_CONFIG_HOME;
 	for (const key of PROVIDER_ENV_KEYS) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -63,7 +58,7 @@ function runChild(script, env = {}) {
 
 test("TinyFish availability reads environment and config credentials", async () => {
 	const emptyHome = await createHome();
-	let child = runChild(
+	let child = await runChild(
 		`
 		const { isTinyFishAvailable } = await import(${JSON.stringify(tinyfishModuleUrl)});
 		console.log(String(isTinyFishAvailable()));
@@ -73,7 +68,7 @@ test("TinyFish availability reads environment and config credentials", async () 
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(
+	child = await runChild(
 		`
 		const { isTinyFishAvailable } = await import(${JSON.stringify(tinyfishModuleUrl)});
 		console.log(String(isTinyFishAvailable()));
@@ -90,7 +85,7 @@ test("TinyFish availability reads environment and config credentials", async () 
 	const configHome = await createHome({
 		tinyfishApiKey: "synthetic-tinyfish-config-key",
 	});
-	child = runChild(
+	child = await runChild(
 		`
 		const { isTinyFishAvailable } = await import(${JSON.stringify(tinyfishModuleUrl)});
 		console.log(String(isTinyFishAvailable()));
@@ -103,7 +98,7 @@ test("TinyFish availability reads environment and config credentials", async () 
 
 test("explicit TinyFish search maps filters, results, and full inline content", async () => {
 	const home = await createHome({ provider: "tinyfish" });
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -150,21 +145,12 @@ test("explicit TinyFish search maps filters, results, and full inline content", 
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls.length, 2);
 	const searchUrl = new URL(output.calls[0].url);
-	assert.equal(
-		searchUrl.origin + searchUrl.pathname,
-		"https://api.search.tinyfish.ai/",
-	);
+	assert.equal(searchUrl.origin + searchUrl.pathname, "https://api.search.tinyfish.ai/");
 	assert.equal(searchUrl.searchParams.get("query"), "tinyfish docs");
-	assert.equal(
-		searchUrl.searchParams.get("include_domains"),
-		"docs.tinyfish.ai",
-	);
+	assert.equal(searchUrl.searchParams.get("include_domains"), "docs.tinyfish.ai");
 	assert.equal(searchUrl.searchParams.get("exclude_domains"), "example.com");
 	assert.equal(searchUrl.searchParams.get("recency_minutes"), "10080");
-	assert.equal(
-		output.calls[0].headers["x-api-key"],
-		"synthetic-tinyfish-test-key",
-	);
+	assert.equal(output.calls[0].headers["x-api-key"], "synthetic-tinyfish-test-key");
 	assert.deepEqual(output.calls[1].body, {
 		urls: ["https://docs.tinyfish.ai/"],
 		format: "markdown",
@@ -190,7 +176,7 @@ test("explicit TinyFish search maps filters, results, and full inline content", 
 
 test("TinyFish search paginates when more than ten results are requested", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		const urls = [];
 		globalThis.fetch = async (url) => {
@@ -226,7 +212,7 @@ test("TinyFish search paginates when more than ten results are requested", async
 
 test("TinyFish extraction maps successful content and reports per-URL errors", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		let attempt = 0;
 		const bodies = [];
@@ -272,15 +258,12 @@ test("TinyFish extraction maps successful content and reports per-URL errors", a
 		content: "# Rendered body",
 		error: null,
 	});
-	assert.match(
-		output.error,
-		/TinyFish Fetch failed .*bot_blocked \(HTTP 403\)/,
-	);
+	assert.match(output.error, /TinyFish Fetch failed .*bot_blocked \(HTTP 403\)/);
 });
 
 test("TinyFish API errors redact credentials", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response("rejected synthetic-tinyfish-secret", { status: 401 });
 		const { searchWithTinyFish } = await import(${JSON.stringify(tinyfishModuleUrl)});
@@ -307,7 +290,7 @@ test("fetch_content uses TinyFish before Parallel after local and Jina extractio
 	const home = await createHome({
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -358,7 +341,7 @@ test("configured searchRouting can select TinyFish", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["tinyfish"], fallbackOn: ["network"] },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			query: "route",

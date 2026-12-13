@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { loadFetchContentDomainPolicy, loadSsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
 
@@ -74,9 +74,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"DeepSeek API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "deepseekApiKey": "your-key" }\n` +
-			"  2. Set DEEPSEEK_API_KEY environment variable\n" +
-			"Get a key at https://platform.deepseek.com/api_keys",
+				`  1. Create ${CONFIG_PATH} with { "deepseekApiKey": "your-key" }\n` +
+				"  2. Set DEEPSEEK_API_KEY environment variable\n" +
+				"Get a key at https://platform.deepseek.com/api_keys",
 		);
 	}
 	return apiKey;
@@ -93,7 +93,7 @@ function buildQuery(query: string, options: SearchOptions): string {
 		if (!target.includes(domain)) target.push(domain);
 	}
 	const parts = [query.trim()];
-	if (include.length > 0) parts.push(include.map(domain => `site:${domain}`).join(" OR "));
+	if (include.length > 0) parts.push(include.map((domain) => `site:${domain}`).join(" OR "));
 	for (const domain of exclude) parts.push(`-site:${domain}`);
 	if (options.recencyFilter) {
 		const after = new Date(Date.now() - RECENCY_DAYS[options.recencyFilter] * 86_400_000).toISOString().slice(0, 10);
@@ -102,7 +102,9 @@ function buildQuery(query: string, options: SearchOptions): string {
 	const built = parts.join(" ");
 	const length = [...built].length;
 	if (length > MAX_QUERY_CHARS) {
-		throw new Error(`DeepSeek invalid request: the query is ${length} characters with domain and date filters; DeepSeek accepts at most ${MAX_QUERY_CHARS}`);
+		throw new Error(
+			`DeepSeek invalid request: the query is ${length} characters with domain and date filters; DeepSeek accepts at most ${MAX_QUERY_CHARS}`,
+		);
 	}
 	return built;
 }
@@ -193,7 +195,10 @@ function isUnusableDeepSeekPage(title: string, content: string): boolean {
 }
 
 function parseResponse(value: unknown): DeepSeekResult[] {
-	const results = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).results : undefined;
+	const results =
+		value && typeof value === "object" && !Array.isArray(value)
+			? (value as Record<string, unknown>).results
+			: undefined;
 	if (!Array.isArray(results)) throw new Error("DeepSeek returned invalid response: expected a results array");
 	return results as DeepSeekResult[];
 }
@@ -209,7 +214,11 @@ function describeError(body: string): string {
 }
 
 export function isDeepSeekAvailable(): boolean {
-	return hasCredentialSource({ provider: "DeepSeek", configuredValue: loadConfig().deepseekApiKey, environmentValue: process.env.DEEPSEEK_API_KEY });
+	return hasCredentialSource({
+		provider: "DeepSeek",
+		configuredValue: loadConfig().deepseekApiKey,
+		environmentValue: process.env.DEEPSEEK_API_KEY,
+	});
 }
 
 export async function searchWithDeepSeek(query: string, options: DeepSeekSearchOptions = {}): Promise<SearchResponse> {
@@ -221,16 +230,24 @@ export async function searchWithDeepSeek(query: string, options: DeepSeekSearchO
 	let response: Response;
 	let entries: DeepSeekResult[];
 	try {
-		response = await fetchWithCredentialRedirects(DEEPSEEK_SEARCH_URL, {
-			method: "POST",
-			headers: {
-				Accept: "application/json",
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${apiKey}`,
+		response = await fetchWithCredentialRedirects(
+			DEEPSEEK_SEARCH_URL,
+			{
+				method: "POST",
+				headers: {
+					Accept: "application/json",
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${apiKey}`,
+				},
+				body: JSON.stringify({
+					query: builtQuery,
+					count: numResults,
+					...(options.includeContent ? { need_content: true } : {}),
+				}),
+				signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 			},
-			body: JSON.stringify({ query: builtQuery, count: numResults, ...(options.includeContent ? { need_content: true } : {}) }),
-			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
-		}, ["Authorization"]);
+			["Authorization"],
+		);
 		if (!response.ok) {
 			const errorText = redactCredential(describeError(await response.text()), apiKey).slice(0, 300);
 			throw new Error(`DeepSeek error ${response.status}: ${errorText}`);
@@ -253,12 +270,12 @@ export async function searchWithDeepSeek(query: string, options: DeepSeekSearchO
 		const outgoing = providerTimeout
 			? new Error(`DeepSeek request timed out after ${Math.round(SEARCH_TIMEOUT_MS / 1000)}s`)
 			: (() => {
-				const redactedMessage = redactCredential(message, apiKey);
-				if (redactedMessage === message && err instanceof Error) return err;
-				const redactedError = new Error(redactedMessage);
-				if (err instanceof Error) redactedError.name = err.name;
-				return redactedError;
-			})();
+					const redactedMessage = redactCredential(message, apiKey);
+					if (redactedMessage === message && err instanceof Error) return err;
+					const redactedError = new Error(redactedMessage);
+					if (err instanceof Error) redactedError.name = err.name;
+					return redactedError;
+				})();
 		activityMonitor.logError(activityId, redactCredential(errorMessage(outgoing), apiKey));
 		throw outgoing;
 	}
@@ -292,7 +309,8 @@ export async function searchWithDeepSeek(query: string, options: DeepSeekSearchO
 		if (results.length >= numResults) break;
 	}
 	// A non-empty page with no usable entry is a broken response, not "no results", so routing can fall back.
-	if (entries.length > 0 && results.length === 0) throw new Error("DeepSeek returned invalid response: no result had an http(s) URL");
+	if (entries.length > 0 && results.length === 0)
+		throw new Error("DeepSeek returned invalid response: no result had an http(s) URL");
 	const searchResponse: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 	if (inlineContent.length > 0) searchResponse.inlineContent = inlineContent;
 	return searchResponse;
@@ -319,16 +337,20 @@ export async function extractWithDeepSeek(
 			domainPolicy: loadFetchContentDomainPolicy(),
 			...(options.lookup ? { lookup: options.lookup } : {}),
 		});
-		const response = await fetchWithCredentialRedirects(DEEPSEEK_FETCH_URL, {
-			method: "POST",
-			headers: {
-				Accept: "application/json",
-				"Content-Type": "application/json",
-				Authorization: `Bearer ${apiKey}`,
+		const response = await fetchWithCredentialRedirects(
+			DEEPSEEK_FETCH_URL,
+			{
+				method: "POST",
+				headers: {
+					Accept: "application/json",
+					"Content-Type": "application/json",
+					Authorization: `Bearer ${apiKey}`,
+				},
+				body: JSON.stringify({ url }),
+				signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
 			},
-			body: JSON.stringify({ url }),
-			signal: signal ? AbortSignal.any([timeoutSignal, signal]) : timeoutSignal,
-		}, ["Authorization"]);
+			["Authorization"],
+		);
 		if (!response.ok) {
 			const errorText = redactCredential(describeError(await response.text()), apiKey).slice(0, 300);
 			throw new Error(`DeepSeek Fetch error ${response.status}: ${errorText}`);

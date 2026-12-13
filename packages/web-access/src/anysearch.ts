@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
-import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
+import { redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
-import { redactCredential, resolveCredential } from "./credential-source.ts";
+import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
+import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const ANYSEARCH_API_URL = "https://api.anysearch.com/v1/search";
@@ -114,7 +114,10 @@ export function isAnySearchAvailable(): boolean {
 	return true;
 }
 
-export async function searchWithAnySearch(query: string, options: AnySearchSearchOptions = {}): Promise<SearchResponse> {
+export async function searchWithAnySearch(
+	query: string,
+	options: AnySearchSearchOptions = {},
+): Promise<SearchResponse> {
 	const apiKey = await getApiKey(options.signal);
 	const numResults = normalizeSearchResultCount(options.numResults);
 	const body = { query, max_results: numResults };
@@ -174,9 +177,10 @@ export async function searchWithAnySearch(query: string, options: AnySearchSearc
 	}));
 	const mapped: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 	if (options.includeContent) {
-		const inlineContent: ExtractedContent[] = data.data.results.slice(0, numResults)
-			.filter(result => result.content.length > 0)
-			.map(result => ({ url: result.url, title: result.title, content: result.content, error: null }));
+		const inlineContent: ExtractedContent[] = data.data.results
+			.slice(0, numResults)
+			.filter((result) => result.content.length > 0)
+			.map((result) => ({ url: result.url, title: result.title, content: result.content, error: null }));
 		if (inlineContent.length > 0) mapped.inlineContent = inlineContent;
 	}
 	return mapped;

@@ -2,10 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
-import { fetchRemoteUrl, loadSsrfConfig } from "./ssrf-protection.ts";
-import type { SearchOptions, SearchResult, SearchResponse } from "./perplexity.ts";
+import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
+import { fetchRemoteUrl, loadSsrfConfig } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -135,9 +135,9 @@ function requireBaseUrl(): string {
 	if (!baseUrl) {
 		throw new Error(
 			"degoog base URL is invalid or missing. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "degoogBaseUrl": "https://degoog.example.com" }\n` +
-			"  2. Set DEGOOG_URL to an HTTP(S) URL\n" +
-			"  3. Remove the override to use the public instance at https://degoog.org",
+				`  1. Create ${CONFIG_PATH} with { "degoogBaseUrl": "https://degoog.example.com" }\n` +
+				"  2. Set DEGOOG_URL to an HTTP(S) URL\n" +
+				"  3. Remove the override to use the public instance at https://degoog.org",
 		);
 	}
 	return baseUrl;
@@ -160,7 +160,7 @@ function buildQuery(query: string, filters: NormalizedDomainFilters): string {
 		parts.push(`site:${filters.allowed[0]}`);
 	} else if (filters.allowed.length > 1) {
 		// Group the alternatives so the query terms apply to every site branch.
-		parts.push(`(${filters.allowed.map(domain => `site:${domain}`).join(" OR ")})`);
+		parts.push(`(${filters.allowed.map((domain) => `site:${domain}`).join(" OR ")})`);
 	}
 	for (const domain of filters.blocked) parts.push(`-site:${domain}`);
 	return parts.join(" ");
@@ -178,8 +178,9 @@ function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): bo
 	} catch {
 		return false;
 	}
-	if (filters.allowed.length > 0 && !filters.allowed.some(domain => hostMatchesDomain(hostname, domain))) return false;
-	return !filters.blocked.some(domain => hostMatchesDomain(hostname, domain));
+	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain)))
+		return false;
+	return !filters.blocked.some((domain) => hostMatchesDomain(hostname, domain));
 }
 
 function resultText(value: unknown): string {
@@ -240,18 +241,23 @@ export async function searchWithDegoog(query: string, options: SearchOptions = {
 	let response: Response;
 	let entries: DegoogResult[];
 	try {
-		response = await fetchRemoteUrl(url, {
-			method: "POST",
-			headers,
-			body: JSON.stringify(body),
-			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
-		}, {
-			...loadSsrfConfig(),
-			// Credentials and reverse-proxy headers must not follow a cross-origin redirect.
-			onRedirect: ({ from, to, init }) => from.origin === to.origin
-				? init
-				: { ...init, headers: { Accept: "application/json", "Content-Type": "application/json" } },
-		});
+		response = await fetchRemoteUrl(
+			url,
+			{
+				method: "POST",
+				headers,
+				body: JSON.stringify(body),
+				signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
+			},
+			{
+				...loadSsrfConfig(),
+				// Credentials and reverse-proxy headers must not follow a cross-origin redirect.
+				onRedirect: ({ from, to, init }) =>
+					from.origin === to.origin
+						? init
+						: { ...init, headers: { Accept: "application/json", "Content-Type": "application/json" } },
+			},
+		);
 
 		if (!response.ok) {
 			const errorText = redactSecrets(await response.text(), secrets).slice(0, 300);
@@ -283,12 +289,12 @@ export async function searchWithDegoog(query: string, options: SearchOptions = {
 		const outgoing = providerTimeout
 			? new Error(`degoog request timed out after ${Math.round(SEARCH_TIMEOUT_MS / 1000)}s`)
 			: (() => {
-				const redactedMessage = redactSecrets(message, secrets);
-				if (redactedMessage === message && err instanceof Error) return err;
-				const redactedError = new Error(redactedMessage);
-				if (err instanceof Error) redactedError.name = err.name;
-				return redactedError;
-			})();
+					const redactedMessage = redactSecrets(message, secrets);
+					if (redactedMessage === message && err instanceof Error) return err;
+					const redactedError = new Error(redactedMessage);
+					if (err instanceof Error) redactedError.name = err.name;
+					return redactedError;
+				})();
 		activityMonitor.logError(activityId, redactSecrets(errorMessage(outgoing), secrets));
 		throw outgoing;
 	}

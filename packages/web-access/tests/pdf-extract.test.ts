@@ -1,19 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { pathToFileURL } from "node:url";
-import { test } from "node:test";
-
-const require = createRequire(import.meta.url);
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractorUrl = new URL("../src/pdf-extract.ts", import.meta.url).href;
 const fixtureUrl = new URL("./fixtures/pdf-fixture.ts", import.meta.url).href;
 
-test("extractPDFToMarkdown works on Node 22 without native Promise.try", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown works on Node 22 without native Promise.try", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -22,46 +15,30 @@ test("extractPDFToMarkdown works on Node 22 without native Promise.try", () => {
 	assert.equal(
 		child.status,
 		0,
-		"PDF extraction failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF extraction failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 
 	assert.match(child.stdout, /Hello PDF/);
 	assert.match(child.stdout, /Second \(line\)/);
 });
 
-test("extractPDFToMarkdown uses Gemini before loading unpdf", () => {
-	const loaderDir = mkdtempSync(
-		join(tmpdir(), "pi-web-access-pdf-gemini-first-"),
+test("extractPDFToMarkdown uses Gemini before loading unpdf", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: `${BLOCK_UNPDF}\n${buildChildScript(extractorUrl, false, "success")}`,
+		encoding: "utf8",
+		maxBuffer: 2 * 1024 * 1024,
+	});
+
+	assert.equal(
+		child.status,
+		0,
+		`PDF Gemini-first assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
-	const loaderPath = join(loaderDir, "block-unpdf-loader.mjs");
-	writeFileSync(loaderPath, buildBlockUnpdfLoader());
-
-	try {
-		const child = spawnSync(
-			process.execPath,
-			["--experimental-loader", loaderPath, "--input-type=module"],
-			{
-				input: buildChildScript(extractorUrl, false, "success"),
-				encoding: "utf8",
-				maxBuffer: 2 * 1024 * 1024,
-			},
-		);
-
-		assert.equal(
-			child.status,
-			0,
-			"PDF Gemini-first assertion failed in a child process. stderr summary:\n" +
-				errorSummary(child.stderr),
-		);
-		assert.match(child.stdout, /Gemini PDF/);
-	} finally {
-		rmSync(loaderDir, { recursive: true, force: true });
-	}
+	assert.match(child.stdout, /Gemini PDF/);
 });
 
-test("extractPDFToMarkdown falls back to unpdf when Gemini output is truncated", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown falls back to unpdf when Gemini output is truncated", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "truncate"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -70,14 +47,13 @@ test("extractPDFToMarkdown falls back to unpdf when Gemini output is truncated",
 	assert.equal(
 		child.status,
 		0,
-		"PDF Gemini fallback failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF Gemini fallback failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Hello PDF/);
 });
 
-test("extractPDFToMarkdown preserves caller cancellation without local fallback", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown preserves caller cancellation without local fallback", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "abort"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -86,83 +62,51 @@ test("extractPDFToMarkdown preserves caller cancellation without local fallback"
 	assert.equal(
 		child.status,
 		0,
-		"PDF cancellation assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF cancellation assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Aborted/);
 	assert.doesNotMatch(child.stdout, /Hello PDF/);
 });
 
-test("extractPDFToMarkdown passes PDF.js errors-only verbosity", () => {
-	const loaderDir = mkdtempSync(join(tmpdir(), "pi-web-access-pdf-loader-"));
-	const loaderPath = join(loaderDir, "unpdf-loader.mjs");
-	writeFileSync(loaderPath, buildUnpdfLoader());
+test("extractPDFToMarkdown passes PDF.js errors-only verbosity", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: `${RECORD_UNPDF_OPTIONS}\n${buildChildScript(extractorUrl, true)}`,
+		encoding: "utf8",
+		maxBuffer: 2 * 1024 * 1024,
+	});
 
-	try {
-		const child = spawnSync(
-			process.execPath,
-			["--experimental-loader", loaderPath, "--input-type=module"],
-			{
-				input: buildChildScript(extractorUrl, true),
-				encoding: "utf8",
-				maxBuffer: 2 * 1024 * 1024,
-			},
-		);
+	assert.equal(
+		child.status,
+		0,
+		`PDF verbosity assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
+	);
 
-		assert.equal(
-			child.status,
-			0,
-			"PDF verbosity assertion failed in a child process. stderr summary:\n" +
-				errorSummary(child.stderr),
-		);
-
-		const options = JSON.parse(child.stdout.trim().split("\n").at(-1));
-		assert.equal(options.verbosity, 0);
-	} finally {
-		rmSync(loaderDir, { recursive: true, force: true });
-	}
+	const options = JSON.parse(child.stdout.trim().split("\n").at(-1));
+	assert.equal(options.verbosity, 0);
 });
 
-function buildBlockUnpdfLoader() {
-	return `
-    export function resolve(specifier, context, nextResolve) {
-      if (specifier === "unpdf" || specifier === "unpdf/pdfjs") {
-        throw new Error("unpdf should not load before successful Gemini PDF extraction");
-      }
-      return nextResolve(specifier, context);
-    }
-  `;
-}
+// Module mocks stand in for the child's ESM loader hooks: unpdf must stay unloaded before Gemini succeeds.
+const BLOCK_UNPDF = `
+	for (const specifier of ["unpdf", "unpdf/pdfjs"]) {
+		vi.doMock(specifier, () => {
+			throw new Error("unpdf should not load before successful Gemini PDF extraction");
+		});
+	}
+`;
 
-function buildUnpdfLoader() {
-	const unpdfUrl = pathToFileURL(require.resolve("unpdf")).href;
-	return `
-    const unpdfUrl = ${JSON.stringify(unpdfUrl)};
-
-    export function resolve(specifier, context, nextResolve) {
-      if (specifier === "unpdf") {
-        return { url: "pi-web-access:test-unpdf", shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    }
-
-    export async function load(url, context, nextLoad) {
-      if (url === "pi-web-access:test-unpdf") {
-        return {
-          format: "module",
-          shortCircuit: true,
-          source:
-            "import * as unpdf from " + JSON.stringify(unpdfUrl) + ";" +
-            "export const getDocumentProxy = (...args) => {" +
-            "  globalThis.__piWebAccessUnpdfOptions = args[1];" +
-            "  return unpdf.getDocumentProxy(...args);" +
-            "};",
-        };
-      }
-      return nextLoad(url, context);
-    }
-  `;
-}
+// Wraps the real unpdf so the options handed to getDocumentProxy are observable.
+const RECORD_UNPDF_OPTIONS = `
+	vi.doMock("unpdf", async () => {
+		const unpdf = await vi.importActual("unpdf");
+		return {
+			...unpdf,
+			getDocumentProxy: (...args) => {
+				globalThis.__piWebAccessUnpdfOptions = args[1];
+				return unpdf.getDocumentProxy(...args);
+			},
+		};
+	});
+`;
 
 function buildChildScript(
 	moduleUrl,
@@ -342,8 +286,8 @@ function buildChildScript(
   `;
 }
 
-test("extractPDFToMarkdown uses Datalab before unpdf when configured", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown uses Datalab before unpdf when configured", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "none", "success"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -352,14 +296,13 @@ test("extractPDFToMarkdown uses Datalab before unpdf when configured", () => {
 	assert.equal(
 		child.status,
 		0,
-		"PDF Datalab-first assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF Datalab-first assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Datalab PDF/);
 });
 
-test("extractPDFToMarkdown falls back to unpdf when Datalab conversion fails", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown falls back to unpdf when Datalab conversion fails", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "none", "fail"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -368,14 +311,13 @@ test("extractPDFToMarkdown falls back to unpdf when Datalab conversion fails", (
 	assert.equal(
 		child.status,
 		0,
-		"PDF Datalab fallback failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF Datalab fallback failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Hello PDF/);
 });
 
-test("extractPDFToMarkdown auto order runs Datalab before Gemini", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown auto order runs Datalab before Gemini", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "success", "success"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -384,15 +326,14 @@ test("extractPDFToMarkdown auto order runs Datalab before Gemini", () => {
 	assert.equal(
 		child.status,
 		0,
-		"PDF Datalab-before-Gemini assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF Datalab-before-Gemini assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Datalab PDF/);
 	assert.doesNotMatch(child.stdout, /Gemini PDF/);
 });
 
-test("extractPDFToMarkdown auto order falls back from Datalab to Gemini", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown auto order falls back from Datalab to Gemini", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "success", "fail"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -408,15 +349,9 @@ test("extractPDFToMarkdown auto order falls back from Datalab to Gemini", () => 
 	assert.doesNotMatch(child.stdout, /Datalab PDF/);
 });
 
-test("extractPDFToMarkdown provider=datalab skips Gemini even with a Gemini key", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
-		input: buildChildScript(
-			extractorUrl,
-			false,
-			"success",
-			"success",
-			"datalab",
-		),
+test("extractPDFToMarkdown provider=datalab skips Gemini even with a Gemini key", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: buildChildScript(extractorUrl, false, "success", "success", "datalab"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
 	});
@@ -424,15 +359,14 @@ test("extractPDFToMarkdown provider=datalab skips Gemini even with a Gemini key"
 	assert.equal(
 		child.status,
 		0,
-		"PDF provider=datalab assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF provider=datalab assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Datalab PDF/);
 	assert.doesNotMatch(child.stdout, /Gemini PDF/);
 });
 
-test("extractPDFToMarkdown provider=datalab without a key skips Gemini", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown provider=datalab without a key skips Gemini", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "success", "none", "datalab"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -448,16 +382,9 @@ test("extractPDFToMarkdown provider=datalab without a key skips Gemini", () => {
 	assert.doesNotMatch(child.stdout, /Gemini PDF/);
 });
 
-test("extractPDFToMarkdown auto order runs the endpoint parser before Datalab", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
-		input: buildChildScript(
-			extractorUrl,
-			false,
-			"success",
-			"success",
-			null,
-			"success",
-		),
+test("extractPDFToMarkdown auto order runs the endpoint parser before Datalab", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: buildChildScript(extractorUrl, false, "success", "success", null, "success"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
 	});
@@ -465,24 +392,16 @@ test("extractPDFToMarkdown auto order runs the endpoint parser before Datalab", 
 	assert.equal(
 		child.status,
 		0,
-		"PDF endpoint-before-Datalab assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF endpoint-before-Datalab assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Endpoint PDF/);
 	assert.doesNotMatch(child.stdout, /Datalab PDF/);
 	assert.doesNotMatch(child.stdout, /Gemini PDF/);
 });
 
-test("extractPDFToMarkdown provider=endpoint falls back to unpdf when the parser fails", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
-		input: buildChildScript(
-			extractorUrl,
-			false,
-			"none",
-			"none",
-			"endpoint",
-			"fail",
-		),
+test("extractPDFToMarkdown provider=endpoint falls back to unpdf when the parser fails", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: buildChildScript(extractorUrl, false, "none", "none", "endpoint", "fail"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
 	});
@@ -496,8 +415,8 @@ test("extractPDFToMarkdown provider=endpoint falls back to unpdf when the parser
 	assert.match(child.stdout, /Hello PDF/);
 });
 
-test("extractPDFToMarkdown provider=endpoint without pdf.endpointUrl is a clear error", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown provider=endpoint without pdf.endpointUrl is a clear error", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			import { mkdtemp, writeFile } from "node:fs/promises";
 			import { tmpdir } from "node:os";
@@ -521,15 +440,9 @@ test("extractPDFToMarkdown provider=endpoint without pdf.endpointUrl is a clear 
 	assert.match(child.stdout, /requires a configured pdf\.endpointUrl/);
 });
 
-test("extractPDFToMarkdown provider=gemini skips Datalab even with a Datalab key", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
-		input: buildChildScript(
-			extractorUrl,
-			false,
-			"success",
-			"success",
-			"gemini",
-		),
+test("extractPDFToMarkdown provider=gemini skips Datalab even with a Datalab key", async () => {
+	const child = await runNode(["--input-type=module"], {
+		input: buildChildScript(extractorUrl, false, "success", "success", "gemini"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
 	});
@@ -537,15 +450,14 @@ test("extractPDFToMarkdown provider=gemini skips Datalab even with a Datalab key
 	assert.equal(
 		child.status,
 		0,
-		"PDF provider=gemini assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF provider=gemini assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Gemini PDF/);
 	assert.doesNotMatch(child.stdout, /Datalab PDF/);
 });
 
-test("extractPDFToMarkdown provider=unpdf skips Gemini even with a Gemini key", () => {
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+test("extractPDFToMarkdown provider=unpdf skips Gemini even with a Gemini key", async () => {
+	const child = await runNode(["--input-type=module"], {
 		input: buildChildScript(extractorUrl, false, "success", "none", "unpdf"),
 		encoding: "utf8",
 		maxBuffer: 2 * 1024 * 1024,
@@ -554,8 +466,7 @@ test("extractPDFToMarkdown provider=unpdf skips Gemini even with a Gemini key", 
 	assert.equal(
 		child.status,
 		0,
-		"PDF provider=unpdf assertion failed in a child process. stderr summary:\n" +
-			errorSummary(child.stderr),
+		`PDF provider=unpdf assertion failed in a child process. stderr summary:\n${errorSummary(child.stderr)}`,
 	);
 	assert.match(child.stdout, /Hello PDF/);
 	assert.doesNotMatch(child.stdout, /Gemini PDF/);

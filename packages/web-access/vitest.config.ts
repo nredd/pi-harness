@@ -4,6 +4,7 @@ const config = definePackageConfig("web-access", {
 	provider: "istanbul",
 	test: {
 		include: ["tests/**/*.test.ts"],
+		setupFiles: ["tests/fixtures/setup.ts"],
 		pool: "forks",
 		maxWorkers: 2,
 		hookTimeout: 30_000,

@@ -1,34 +1,36 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
+import { afterAll, test } from "vitest";
 
 import { generateSummaryDraft } from "../src/summary-review.ts";
+import { runNode } from "./fixtures/run-node.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 const agentDir = await mkdtemp(join(tmpdir(), "pi-summary-opencode-"));
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
-after(async () => {
+afterAll(async () => {
 	if (previousAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
 	else process.env.PI_CODING_AGENT_DIR = previousAgentDir;
 	await rm(agentDir, { recursive: true, force: true });
 });
 
-const results = [{
-	query: "test query",
-	answer: "A test answer.",
-	results: [{ title: "Source", url: "https://example.test" }],
-	error: null,
-	provider: "test",
-}];
+const results = [
+	{
+		query: "test query",
+		answer: "A test answer.",
+		results: [{ title: "Source", url: "https://example.test" }],
+		error: null,
+		provider: "test",
+	},
+];
 
 function context(models, complete) {
 	return {
 		modelRegistry: {
-			find: (provider, id) => models.find(model => model.provider === provider && model.id === id),
+			find: (provider, id) => models.find((model) => model.provider === provider && model.id === id),
 			getAvailable: () => models,
 			getApiKeyAndHeaders: async () => ({ ok: true, apiKey: "test-key", headers: { "x-existing": "kept" } }),
 			...(complete ? { complete } : {}),
@@ -60,6 +62,7 @@ test("registry summary passes the session id for the configured OpenCode candida
 		return { stopReason: "stop", content: [{ type: "text", text: "OpenCode registry summary" }] };
 	});
 
+	// @ts-expect-error -- untyped upstream test double
 	const result = await generateSummaryDraft(results, ctx, undefined, "opencode-go/deepseek-v4-flash");
 
 	assert.equal(result.summary, "OpenCode registry summary");
@@ -72,7 +75,9 @@ test("direct summary completion passes the session id and keeps provider headers
 	const model = openCodeModel();
 	let calls = 0;
 	const result = await generateSummaryDraft(
+		// @ts-expect-error -- untyped upstream test double
 		results,
+		// @ts-expect-error -- untyped upstream test double
 		context([model]),
 		undefined,
 		"opencode-go/deepseek-v4-flash",
@@ -98,13 +103,14 @@ test("summary completion omits the session id when the session has none", async 
 	});
 	ctx.sessionManager = undefined;
 
+	// @ts-expect-error -- untyped upstream test double
 	const result = await generateSummaryDraft(results, ctx, undefined, "opencode-go/deepseek-v4-flash");
 	assert.equal(result.summary, "No session summary");
 });
 
-test("thinking summary completion passes the session id", () => {
+test("thinking summary completion passes the session id", async () => {
 	const summaryUrl = new URL("../src/summary-review.ts", import.meta.url).href;
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		encoding: "utf8",
 		timeout: 10_000,
 		input: `
@@ -112,21 +118,11 @@ test("thinking summary completion passes the session id", () => {
 			import { mkdtemp } from "node:fs/promises";
 			import { tmpdir } from "node:os";
 			import { join } from "node:path";
-			import { register } from "node:module";
-
-			const compatSource = \`
-				export const complete = () => { throw new Error("complete must not be used for a thinking request"); };
-				export const completeSimple = (...args) => globalThis.completeSimple(...args);
-			\`;
-			const aiSource = \`export const clampThinkingLevel = (_model, level) => level;\`;
-			const loaderSource = \`
-				export async function resolve(specifier, context, next) {
-					if (specifier === "@earendil-works/pi-ai/compat") return { url: "data:text/javascript," + encodeURIComponent(\${JSON.stringify(compatSource)}), shortCircuit: true };
-					if (specifier === "@earendil-works/pi-ai") return { url: "data:text/javascript," + encodeURIComponent(\${JSON.stringify(aiSource)}), shortCircuit: true };
-					return next(specifier, context);
-				}
-			\`;
-			register("data:text/javascript," + encodeURIComponent(loaderSource), import.meta.url);
+			vi.doMock("@earendil-works/pi-ai/compat", () => ({
+				complete: () => { throw new Error("complete must not be used for a thinking request"); },
+				completeSimple: (...args) => globalThis.completeSimple(...args),
+			}));
+			vi.doMock("@earendil-works/pi-ai", () => ({ clampThinkingLevel: (_model, level) => level }));
 			const agentDir = await mkdtemp(join(tmpdir(), "summary-thinking-opencode-"));
 			process.env.PI_CODING_AGENT_DIR = agentDir;
 			let calls = 0;

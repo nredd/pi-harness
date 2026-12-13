@@ -1,11 +1,11 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const TINYFISH_SEARCH_URL = "https://api.search.tinyfish.ai";
@@ -93,9 +93,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"TinyFish API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "tinyfishApiKey": "your-key" }\n` +
-			"  2. Set TINYFISH_API_KEY environment variable\n" +
-			"Get a key at https://agent.tinyfish.ai/api-keys",
+				`  1. Create ${CONFIG_PATH} with { "tinyfishApiKey": "your-key" }\n` +
+				"  2. Set TINYFISH_API_KEY environment variable\n" +
+				"Get a key at https://agent.tinyfish.ai/api-keys",
 		);
 	}
 	return key;
@@ -196,11 +196,13 @@ function mapSearchResults(results: TinyFishSearchResult[] | undefined): SearchRe
 	return results.flatMap((item) => {
 		if (!item || typeof item.url !== "string" || item.url.trim().length === 0) return [];
 		const url = item.url.trim();
-		return [{
-			title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
-			url,
-			snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
-		}];
+		return [
+			{
+				title: typeof item.title === "string" && item.title.trim() ? item.title.trim() : url,
+				url,
+				snippet: typeof item.snippet === "string" ? item.snippet.replace(/\s+/g, " ").trim() : "",
+			},
+		];
 	});
 }
 
@@ -234,7 +236,7 @@ function fetchBody(urls: string[], options: ExtractOptions = {}): Record<string,
 
 function findFetchError(errors: TinyFishFetchError[] | undefined, url: string): TinyFishFetchError | undefined {
 	if (!Array.isArray(errors)) return undefined;
-	return errors.find(item => item?.url === url) ?? errors[0];
+	return errors.find((item) => item?.url === url) ?? errors[0];
 }
 
 function fetchResultContent(result: TinyFishFetchResult): string {
@@ -271,11 +273,7 @@ async function fetchBatch(
 	);
 }
 
-async function fetchInlineContent(
-	urls: string[],
-	apiKey: string,
-	signal?: AbortSignal,
-): Promise<ExtractedContent[]> {
+async function fetchInlineContent(urls: string[], apiKey: string, signal?: AbortSignal): Promise<ExtractedContent[]> {
 	const content: ExtractedContent[] = [];
 	for (let offset = 0; offset < urls.length; offset += MAX_FETCH_URLS) {
 		const batch = urls.slice(offset, offset + MAX_FETCH_URLS);
@@ -285,7 +283,7 @@ async function fetchInlineContent(
 		}
 		for (const url of batch) {
 			const result = Array.isArray(data.results)
-				? data.results.find(item => item?.url === url || item?.final_url === url)
+				? data.results.find((item) => item?.url === url || item?.final_url === url)
 				: undefined;
 			const mapped = mapFetchResult(result, url);
 			if (mapped) content.push(mapped);
@@ -318,7 +316,11 @@ export async function searchWithTinyFish(query: string, options: TinyFishSearchO
 		const results = deduplicateResults(combined, numResults);
 		const response: SearchResponse = { answer: formatSearchResultsAsAnswer(results), results };
 		if (options.includeContent && results.length > 0) {
-			const inlineContent = await fetchInlineContent(results.map(result => result.url), apiKey, options.signal);
+			const inlineContent = await fetchInlineContent(
+				results.map((result) => result.url),
+				apiKey,
+				options.signal,
+			);
 			if (inlineContent.length > 0) response.inlineContent = inlineContent;
 		}
 		activityMonitor.logComplete(activityId, 200);
@@ -347,7 +349,7 @@ export async function extractWithTinyFish(
 		if (!Array.isArray(data.results) || !Array.isArray(data.errors)) {
 			throw new Error("TinyFish Fetch API returned an unexpected response shape");
 		}
-		const result = data.results.find(item => item?.url === url || item?.final_url === url) ?? data.results[0];
+		const result = data.results.find((item) => item?.url === url || item?.final_url === url) ?? data.results[0];
 		const mapped = mapFetchResult(result, url);
 		if (mapped) {
 			activityMonitor.logComplete(activityId, 200);

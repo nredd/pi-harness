@@ -1,16 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const search1apiModuleUrl = new URL("../src/search1api.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
-const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url)
-	.href;
+const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
 
 const PROVIDER_ENV_KEYS = [
 	"OPENAI_API_KEY",
@@ -40,21 +39,17 @@ const PROVIDER_ENV_KEYS = [
 async function createHome(config = {}) {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-search1api-"));
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
-	await writeFile(
-		join(home, ".pi", "agent", "web-search.json"),
-		JSON.stringify(config) + "\n",
-		"utf8",
-	);
+	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	delete childEnv.PI_CODING_AGENT_DIR;
 	delete childEnv.XDG_CONFIG_HOME;
 	for (const key of PROVIDER_ENV_KEYS) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -64,7 +59,7 @@ function runChild(script, env = {}) {
 
 test("Search1API availability reads environment and config credentials", async () => {
 	const emptyHome = await createHome();
-	let child = runChild(
+	let child = await runChild(
 		`
 		const { isSearch1APIAvailable } = await import(${JSON.stringify(search1apiModuleUrl)});
 		console.log(String(isSearch1APIAvailable()));
@@ -74,7 +69,7 @@ test("Search1API availability reads environment and config credentials", async (
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "false");
 
-	child = runChild(
+	child = await runChild(
 		`
 		const { isSearch1APIAvailable } = await import(${JSON.stringify(search1apiModuleUrl)});
 		console.log(String(isSearch1APIAvailable()));
@@ -91,7 +86,7 @@ test("Search1API availability reads environment and config credentials", async (
 	const configHome = await createHome({
 		search1apiApiKey: "synthetic-search1api-config-key",
 	});
-	child = runChild(
+	child = await runChild(
 		`
 		const { isSearch1APIAvailable } = await import(${JSON.stringify(search1apiModuleUrl)});
 		console.log(String(isSearch1APIAvailable()));
@@ -103,14 +98,12 @@ test("Search1API availability reads environment and config credentials", async (
 });
 
 test("Search1API resolves command credentials only when a request starts", async () => {
-	const markerDir = await mkdtemp(
-		join(tmpdir(), "pi-web-access-search1api-marker-"),
-	);
+	const markerDir = await mkdtemp(join(tmpdir(), "pi-web-access-search1api-marker-"));
 	const marker = join(markerDir, "ran");
 	const home = await createHome({
 		search1apiApiKey: `!touch ${marker} && printf synthetic-search1api-command-key`,
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		import { existsSync } from "node:fs";
 		const { isSearch1APIAvailable, searchWithSearch1API } = await import(${JSON.stringify(search1apiModuleUrl)});
@@ -139,7 +132,7 @@ test("Search1API resolves command credentials only when a request starts", async
 
 test("explicit Search1API search maps filters, deep content, and results", async () => {
 	const home = await createHome({ provider: "search1api" });
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -214,7 +207,7 @@ test("explicit Search1API search maps filters, deep content, and results", async
 
 test("Search1API search does not request paid page crawling unless includeContent is true", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		let body = null;
 		globalThis.fetch = async (_url, init) => {
@@ -242,7 +235,7 @@ test("Search1API search does not request paid page crawling unless includeConten
 
 test("Search1API Crawl maps extracted content", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init) => {
@@ -294,7 +287,7 @@ test("Search1API Crawl maps extracted content", async () => {
 
 test("Search1API errors redact credentials", async () => {
 	const home = await createHome();
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response("rejected synthetic-search1api-secret", { status: 401 });
 		const { searchWithSearch1API } = await import(${JSON.stringify(search1apiModuleUrl)});
@@ -321,7 +314,7 @@ test("fetch_content uses Search1API after local and Jina extraction fail", async
 	const home = await createHome({
 		fetchRouting: { allowRemoteHostedProviders: true },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
@@ -372,7 +365,7 @@ test("configured searchRouting can select Search1API", async () => {
 	const home = await createHome({
 		searchRouting: { providers: ["search1api"], fallbackOn: ["network"] },
 	});
-	const child = runChild(
+	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response(JSON.stringify({
 			searchParameters: { query: "route" },

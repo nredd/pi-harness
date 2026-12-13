@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const XCRAWL_API_URL = "https://run.xcrawl.com/v1/serp";
@@ -62,7 +62,11 @@ async function getApiKey(signal?: AbortSignal): Promise<string | null> {
 }
 
 export function isXcrawlAvailable(): boolean {
-	return hasCredentialSource({ provider: "XCrawl", configuredValue: loadConfig().xcrawlApiKey, environmentValue: process.env.XCRAWL_API_KEY });
+	return hasCredentialSource({
+		provider: "XCrawl",
+		configuredValue: loadConfig().xcrawlApiKey,
+		environmentValue: process.env.XCRAWL_API_KEY,
+	});
 }
 
 function errorMessage(err: unknown): string {
@@ -96,7 +100,10 @@ function absolutizeLink(link: string): string {
 
 // XCrawl's SERP API has no server-side domain filter, so apply the shared
 // include/exclude domainFilter locally instead of returning off-domain results.
-function applyDomainFilter(results: SearchResponse["results"], domainFilter: NonNullable<SearchOptions["domainFilter"]>): SearchResponse["results"] {
+function applyDomainFilter(
+	results: SearchResponse["results"],
+	domainFilter: NonNullable<SearchOptions["domainFilter"]>,
+): SearchResponse["results"] {
 	const includes: string[] = [];
 	const excludes: string[] = [];
 	for (const raw of domainFilter) {
@@ -127,7 +134,7 @@ function parseResponse(value: unknown): SearchResponse["results"] {
 	}
 	const status = (metadata as Record<string, unknown>).status;
 	if (status !== undefined && status !== "completed") {
-		throw invalidResponse(`expected search_metadata.status \"completed\", got ${JSON.stringify(status)}`);
+		throw invalidResponse(`expected search_metadata.status "completed", got ${JSON.stringify(status)}`);
 	}
 	if (!Array.isArray(envelope.organic_results)) throw invalidResponse("expected organic_results array");
 
@@ -138,7 +145,8 @@ function parseResponse(value: unknown): SearchResponse["results"] {
 		}
 		const result = value as XCrawlSerpResult;
 		const { title, link, snippet } = result;
-		if (typeof link !== "string" || !link.trim()) throw invalidResponse(`expected organic_results[${index}].link to be a non-empty string`);
+		if (typeof link !== "string" || !link.trim())
+			throw invalidResponse(`expected organic_results[${index}].link to be a non-empty string`);
 		if (title !== null && title !== undefined && typeof title !== "string") {
 			throw invalidResponse(`expected organic_results[${index}].title to be a string or null`);
 		}
@@ -161,8 +169,9 @@ export async function searchWithXCrawl(query: string, options: SearchOptions = {
 	const numResults = normalizeSearchResultCount(options.numResults);
 	if (!apiKey) {
 		throw new Error(
-			"XCrawl search requires an API key. Set xcrawlApiKey in " + CONFIG_PATH +
-			" or export XCRAWL_API_KEY. Get one at https://dash.xcrawl.com/",
+			"XCrawl search requires an API key. Set xcrawlApiKey in " +
+				CONFIG_PATH +
+				" or export XCRAWL_API_KEY. Get one at https://dash.xcrawl.com/",
 		);
 	}
 	const body = { engine: "google_search", q: query };
@@ -180,9 +189,7 @@ export async function searchWithXCrawl(query: string, options: SearchOptions = {
 				"Content-Type": "application/json",
 			},
 			body: JSON.stringify(body),
-			signal: options.signal
-				? AbortSignal.any([timeoutSignal, options.signal])
-				: timeoutSignal,
+			signal: options.signal ? AbortSignal.any([timeoutSignal, options.signal]) : timeoutSignal,
 		});
 	} catch (err) {
 		const message = errorMessage(err);
@@ -228,7 +235,10 @@ export async function searchWithXCrawl(query: string, options: SearchOptions = {
 		throw invalidResponse(`response body is not valid JSON: ${errorMessage(err)}`);
 	}
 	const results = parseResponse(payload);
-	const filtered = (options.domainFilter?.length ? applyDomainFilter(results, options.domainFilter) : results).slice(0, numResults);
+	const filtered = (options.domainFilter?.length ? applyDomainFilter(results, options.domainFilter) : results).slice(
+		0,
+		numResults,
+	);
 
 	return {
 		answer: formatSearchResultsAsAnswer(filtered),

@@ -17,12 +17,12 @@ export interface BraveRateLimitCoordinatorOptions {
 
 function parseNumberList(value: string | null): number[] {
 	if (!value) return [];
-	return value.split(",").map(part => Number(part.trim()));
+	return value.split(",").map((part) => Number(part.trim()));
 }
 
 function parsePolicyWindows(value: string | null): Array<number | null> {
 	if (!value) return [];
-	return value.split(",").map(part => {
+	return value.split(",").map((part) => {
 		const match = /(?:^|;)\s*w=(\d+(?:\.\d+)?)\s*(?:;|$)/i.exec(part.trim());
 		if (!match) return null;
 		const seconds = Number(match[1]);
@@ -67,7 +67,7 @@ export function parseRetryAfterMs(headers: Headers, now = Date.now()): number | 
 // Prepaid plans report a monthly bucket with limit 0: it always reads
 // remaining 0 but never gates requests.
 function exhaustedBuckets(headers: Headers): BraveRateLimitBucket[] {
-	return parseBraveRateLimitHeaders(headers).filter(bucket => bucket.limit > 0 && bucket.remaining === 0);
+	return parseBraveRateLimitHeaders(headers).filter((bucket) => bucket.limit > 0 && bucket.remaining === 0);
 }
 
 function defaultSleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -117,7 +117,10 @@ export class BraveRateLimitCoordinator {
 			if (signal?.aborted) throw new Error("Aborted");
 			return operation();
 		});
-		this.queue = scheduled.then(() => undefined, () => undefined);
+		this.queue = scheduled.then(
+			() => undefined,
+			() => undefined,
+		);
 		if (!signal) return scheduled;
 		if (signal.aborted) return Promise.reject(new Error("Aborted"));
 		return new Promise<T>((resolve, reject) => {
@@ -130,16 +133,15 @@ export class BraveRateLimitCoordinator {
 	observe(headers: Headers): void {
 		const exhausted = exhaustedBuckets(headers);
 		if (exhausted.length === 0) return;
-		const resetMs = Math.max(...exhausted.map(bucket => bucket.resetSeconds * 1000));
+		const resetMs = Math.max(...exhausted.map((bucket) => bucket.resetSeconds * 1000));
 		this.blockFor(resetMs);
 	}
 
 	retryDelay(headers: Headers): number | null {
 		const advertised = parseRetryAfterMs(headers, this.now());
 		const exhausted = exhaustedBuckets(headers);
-		const bucketDelay = exhausted.length > 0
-			? Math.max(...exhausted.map(bucket => bucket.resetSeconds * 1000))
-			: null;
+		const bucketDelay =
+			exhausted.length > 0 ? Math.max(...exhausted.map((bucket) => bucket.resetSeconds * 1000)) : null;
 		if (advertised === null && bucketDelay === null) return null;
 		return Math.max(advertised ?? 0, bucketDelay ?? 0) + this.safetyMarginMs;
 	}
@@ -171,6 +173,8 @@ export class BraveRateLimitCoordinator {
 
 	private assertWaitIsBounded(waitMs: number): void {
 		if (waitMs <= this.maxWaitMs) return;
-		throw new Error(`Brave Search quota exhausted; estimated reset in ${formatWait(waitMs)}. Refusing to wait longer than ${formatWait(this.maxWaitMs)} inside one search call.`);
+		throw new Error(
+			`Brave Search quota exhausted; estimated reset in ${formatWait(waitMs)}. Refusing to wait longer than ${formatWait(this.maxWaitMs)} inside one search call.`,
+		);
 	}
 }

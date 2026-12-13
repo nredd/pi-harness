@@ -17,24 +17,89 @@ const MAX_INLINE_CHECKS = 15;
 const MAX_INLINE_FILES = 50;
 const MAX_INLINE_COMMITS = 20;
 const MAX_INLINE_REVIEW_THREADS = 30;
-const REST_HEADERS = { "Accept": "application/vnd.github+json", "User-Agent": "pi-web-access" };
+const REST_HEADERS = { Accept: "application/vnd.github+json", "User-Agent": "pi-web-access" };
 const PR_SUBPATHS = new Set(["files", "commits", "checks", "conversation"]);
 
 const PR_FIELDS = [
-	"title", "number", "state", "isDraft", "author", "baseRefName", "headRefName", "headRepositoryOwner",
-	"createdAt", "mergedAt", "closedAt", "labels", "milestone", "additions", "deletions", "changedFiles",
-	"files", "commits", "reviews", "statusCheckRollup", "comments", "body", "closingIssuesReferences", "url",
+	"title",
+	"number",
+	"state",
+	"isDraft",
+	"author",
+	"baseRefName",
+	"headRefName",
+	"headRepositoryOwner",
+	"createdAt",
+	"mergedAt",
+	"closedAt",
+	"labels",
+	"milestone",
+	"additions",
+	"deletions",
+	"changedFiles",
+	"files",
+	"commits",
+	"reviews",
+	"statusCheckRollup",
+	"comments",
+	"body",
+	"closingIssuesReferences",
+	"url",
 ];
 const PR_CORE_FIELDS = [
-	"title", "number", "state", "isDraft", "author", "baseRefName", "headRefName", "headRepositoryOwner",
-	"createdAt", "mergedAt", "closedAt", "labels", "milestone", "additions", "deletions", "changedFiles",
-	"files", "commits", "reviews", "comments", "body", "url",
+	"title",
+	"number",
+	"state",
+	"isDraft",
+	"author",
+	"baseRefName",
+	"headRefName",
+	"headRepositoryOwner",
+	"createdAt",
+	"mergedAt",
+	"closedAt",
+	"labels",
+	"milestone",
+	"additions",
+	"deletions",
+	"changedFiles",
+	"files",
+	"commits",
+	"reviews",
+	"comments",
+	"body",
+	"url",
 ];
 const ISSUE_FIELDS = [
-	"title", "number", "state", "stateReason", "author", "createdAt", "closedAt", "labels", "assignees", "milestone",
-	"comments", "body", "closedByPullRequestsReferences", "url",
+	"title",
+	"number",
+	"state",
+	"stateReason",
+	"author",
+	"createdAt",
+	"closedAt",
+	"labels",
+	"assignees",
+	"milestone",
+	"comments",
+	"body",
+	"closedByPullRequestsReferences",
+	"url",
 ];
-const ISSUE_CORE_FIELDS = ["title", "number", "state", "author", "createdAt", "closedAt", "labels", "assignees", "milestone", "comments", "body", "url"];
+const ISSUE_CORE_FIELDS = [
+	"title",
+	"number",
+	"state",
+	"author",
+	"createdAt",
+	"closedAt",
+	"labels",
+	"assignees",
+	"milestone",
+	"comments",
+	"body",
+	"url",
+];
 
 type Kind = "pull" | "issue";
 
@@ -90,14 +155,16 @@ function loadConfig(): GitHubPrIssueConfig {
 		const message = err instanceof Error ? err.message : String(err);
 		throw new Error(`Failed to parse ${CONFIG_PATH}: ${message}`);
 	}
-	const root = parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : {};
+	const root =
+		parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
 	const value = root.githubPrIssue;
 	if (value !== undefined && (typeof value !== "object" || value === null || Array.isArray(value))) {
 		throw new Error(`githubPrIssue in ${CONFIG_PATH} must be an object`);
 	}
-	const enabled = typeof (value as { enabled?: unknown } | undefined)?.enabled === "boolean"
-		? (value as { enabled: boolean }).enabled
-		: true;
+	const enabled =
+		typeof (value as { enabled?: unknown } | undefined)?.enabled === "boolean"
+			? (value as { enabled: boolean }).enabled
+			: true;
 	cachedConfig = { enabled };
 	return cachedConfig;
 }
@@ -155,21 +222,26 @@ export function parseGitHubIssuePrUrl(url: string): GitHubIssuePrUrlInfo | null 
 
 function runGh(args: string[], timeoutMs = GH_TIMEOUT_MS, signal?: AbortSignal): Promise<GhResult> {
 	return new Promise((resolve) => {
-		execFile("gh", args, {
-			timeout: timeoutMs,
-			maxBuffer: 10 * 1024 * 1024,
-			...(signal ? { signal } : {}),
-			env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
-		}, (err, stdout, stderr) => {
-			const nodeErr = err as NodeJS.ErrnoException | null;
-			resolve({
-				ok: !err,
-				stdout,
-				stderr,
-				code: typeof nodeErr?.code === "number" ? nodeErr.code : null,
-				...(err ? { error: nodeErr?.message ?? String(err) } : {}),
-			});
-		});
+		execFile(
+			"gh",
+			args,
+			{
+				timeout: timeoutMs,
+				maxBuffer: 10 * 1024 * 1024,
+				...(signal ? { signal } : {}),
+				env: { ...process.env, GH_PROMPT_DISABLED: "1", GIT_TERMINAL_PROMPT: "0" },
+			},
+			(err, stdout, stderr) => {
+				const nodeErr = err as NodeJS.ErrnoException | null;
+				resolve({
+					ok: !err,
+					stdout,
+					stderr,
+					code: typeof nodeErr?.code === "number" ? nodeErr.code : null,
+					...(err ? { error: nodeErr?.message ?? String(err) } : {}),
+				});
+			},
+		);
 	});
 }
 
@@ -181,16 +253,28 @@ function unknownJsonField(result: GhResult): boolean {
 	return /unknown (?:json )?field|UnknownField|Unknown JSON field/i.test(`${result.stderr}\n${result.error ?? ""}`);
 }
 
-async function ghView(info: GitHubIssuePrUrlInfo, deadlineMs: number, signal?: AbortSignal): Promise<{ view: Record<string, unknown>; notes: string[] } | null> {
+async function ghView(
+	info: GitHubIssuePrUrlInfo,
+	deadlineMs: number,
+	signal?: AbortSignal,
+): Promise<{ view: Record<string, unknown>; notes: string[] } | null> {
 	const repoArg = `${info.owner}/${info.repo}`;
 	const command = info.kind === "pull" ? "pr" : "issue";
 	const fields = info.kind === "pull" ? PR_FIELDS : ISSUE_FIELDS;
 	const coreFields = info.kind === "pull" ? PR_CORE_FIELDS : ISSUE_CORE_FIELDS;
-	let result = await runGh([command, "view", String(info.number), "--repo", repoArg, "--json", fields.join(",")], remainingGhTimeout(deadlineMs), signal);
+	let result = await runGh(
+		[command, "view", String(info.number), "--repo", repoArg, "--json", fields.join(",")],
+		remainingGhTimeout(deadlineMs),
+		signal,
+	);
 	const notes: string[] = [];
 	let linkedReferencesUnavailable = false;
 	if (!result.ok && unknownJsonField(result)) {
-		result = await runGh([command, "view", String(info.number), "--repo", repoArg, "--json", coreFields.join(",")], remainingGhTimeout(deadlineMs), signal);
+		result = await runGh(
+			[command, "view", String(info.number), "--repo", repoArg, "--json", coreFields.join(",")],
+			remainingGhTimeout(deadlineMs),
+			signal,
+		);
 		notes.push("Some GitHub fields were unavailable from this gh version; retried with the core field set.");
 		linkedReferencesUnavailable = true;
 	}
@@ -206,13 +290,27 @@ async function ghView(info: GitHubIssuePrUrlInfo, deadlineMs: number, signal?: A
 	}
 }
 
-async function ghReviewThreads(info: GitHubIssuePrUrlInfo, deadlineMs: number, signal?: AbortSignal): Promise<{ comments: Record<string, unknown>[]; note?: string; bounded?: boolean; unavailable?: boolean; anchorUnavailable?: boolean }> {
+async function ghReviewThreads(
+	info: GitHubIssuePrUrlInfo,
+	deadlineMs: number,
+	signal?: AbortSignal,
+): Promise<{
+	comments: Record<string, unknown>[];
+	note?: string;
+	bounded?: boolean;
+	unavailable?: boolean;
+	anchorUnavailable?: boolean;
+}> {
 	if (info.kind !== "pull") return { comments: [] };
 	const comments: Record<string, unknown>[] = [];
 	let bounded = false;
 	let pageFailed = false;
 	for (let page = 1; page <= 3; page++) {
-		const result = await runGh(["api", `repos/${info.owner}/${info.repo}/pulls/${info.number}/comments?per_page=100&page=${page}`], remainingGhTimeout(deadlineMs), signal);
+		const result = await runGh(
+			["api", `repos/${info.owner}/${info.repo}/pulls/${info.number}/comments?per_page=100&page=${page}`],
+			remainingGhTimeout(deadlineMs),
+			signal,
+		);
 		if (!result.ok) {
 			pageFailed = true;
 			break;
@@ -225,26 +323,60 @@ async function ghReviewThreads(info: GitHubIssuePrUrlInfo, deadlineMs: number, s
 			break;
 		}
 		if (!Array.isArray(pageItems) || pageItems.length === 0) break;
-		comments.push(...pageItems.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item)));
+		comments.push(
+			...pageItems.filter(
+				(item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item),
+			),
+		);
 		if (pageItems.length < 100) break;
 		if (page === 3) bounded = true;
 	}
 	const discussionId = anchorId(info.anchor, "discussion_r");
 	if (discussionId && !hasCommentId(comments, discussionId)) {
-		const result = await runGh(["api", `repos/${info.owner}/${info.repo}/pulls/comments/${discussionId}`], remainingGhTimeout(deadlineMs), signal);
+		const result = await runGh(
+			["api", `repos/${info.owner}/${info.repo}/pulls/comments/${discussionId}`],
+			remainingGhTimeout(deadlineMs),
+			signal,
+		);
 		if (result.ok) {
 			try {
 				const comment = JSON.parse(result.stdout) as unknown;
-				if (comment && typeof comment === "object" && !Array.isArray(comment) && belongsToPull(comment as Record<string, unknown>, discussionId, info)) comments.push(comment as Record<string, unknown>);
-				else return { comments, bounded: bounded || (pageFailed && comments.length > 0), unavailable: pageFailed && comments.length === 0, anchorUnavailable: true };
+				if (
+					comment &&
+					typeof comment === "object" &&
+					!Array.isArray(comment) &&
+					belongsToPull(comment as Record<string, unknown>, discussionId, info)
+				)
+					comments.push(comment as Record<string, unknown>);
+				else
+					return {
+						comments,
+						bounded: bounded || (pageFailed && comments.length > 0),
+						unavailable: pageFailed && comments.length === 0,
+						anchorUnavailable: true,
+					};
 			} catch {
-				return { comments, bounded: bounded || (pageFailed && comments.length > 0), unavailable: pageFailed && comments.length === 0, note: "Anchored review thread comment unavailable from gh." };
+				return {
+					comments,
+					bounded: bounded || (pageFailed && comments.length > 0),
+					unavailable: pageFailed && comments.length === 0,
+					note: "Anchored review thread comment unavailable from gh.",
+				};
 			}
 		} else {
-			return { comments, bounded: bounded || (pageFailed && comments.length > 0), unavailable: pageFailed && comments.length === 0, anchorUnavailable: true };
+			return {
+				comments,
+				bounded: bounded || (pageFailed && comments.length > 0),
+				unavailable: pageFailed && comments.length === 0,
+				anchorUnavailable: true,
+			};
 		}
 	}
-	return { comments, bounded: bounded || (pageFailed && comments.length > 0), unavailable: pageFailed && comments.length === 0 };
+	return {
+		comments,
+		bounded: bounded || (pageFailed && comments.length > 0),
+		unavailable: pageFailed && comments.length === 0,
+	};
 }
 
 function isRateLimited(response: Response): boolean {
@@ -257,7 +389,7 @@ function anchorId(anchor: string | undefined, prefix: "issuecomment" | "discussi
 }
 
 function hasCommentId(comments: Record<string, unknown>[], id: string): boolean {
-	return comments.some(comment => commentId(comment) === id);
+	return comments.some((comment) => commentId(comment) === id);
 }
 
 function belongsToIssue(comment: Record<string, unknown>, id: string, info: GitHubIssuePrUrlInfo): boolean {
@@ -291,20 +423,33 @@ function rateLimitResult(url: string, info: GitHubIssuePrUrlInfo, response: Resp
 	};
 }
 
-async function restJson(url: string, options?: ExtractOptions, signal?: AbortSignal): Promise<{ value: unknown; response: Response } | null> {
+async function restJson(
+	url: string,
+	options?: ExtractOptions,
+	signal?: AbortSignal,
+): Promise<{ value: unknown; response: Response } | null> {
 	const ssrf = loadSsrfConfig();
 	const domainPolicy = loadFetchContentDomainPolicy();
-	const response = await fetchRemoteUrl(url, { headers: REST_HEADERS, ...(signal ? { signal } : {}) }, {
-		allowRanges: ssrf.allowRanges,
-		trustEnvProxy: ssrf.trustEnvProxy,
-		domainPolicy,
-		...(options?.lookup ? { lookup: options.lookup } : {}),
-	});
+	const response = await fetchRemoteUrl(
+		url,
+		{ headers: REST_HEADERS, ...(signal ? { signal } : {}) },
+		{
+			allowRanges: ssrf.allowRanges,
+			trustEnvProxy: ssrf.trustEnvProxy,
+			domainPolicy,
+			...(options?.lookup ? { lookup: options.lookup } : {}),
+		},
+	);
 	if (!response.ok) return { value: null, response };
 	return { value: await response.json(), response };
 }
 
-async function restFallback(url: string, info: GitHubIssuePrUrlInfo, options?: ExtractOptions, signal?: AbortSignal): Promise<ExtractedContent | { data: RenderData } | null> {
+async function restFallback(
+	url: string,
+	info: GitHubIssuePrUrlInfo,
+	options?: ExtractOptions,
+	signal?: AbortSignal,
+): Promise<ExtractedContent | { data: RenderData } | null> {
 	try {
 		const base = `https://api.github.com/repos/${info.owner}/${info.repo}`;
 		const mainPath = info.kind === "pull" ? `${base}/pulls/${info.number}` : `${base}/issues/${info.number}`;
@@ -316,14 +461,23 @@ async function restFallback(url: string, info: GitHubIssuePrUrlInfo, options?: E
 		view.linkedReferencesUnavailable = true;
 		const comments = await restJson(`${base}/issues/${info.number}/comments?per_page=50`, options, signal);
 		if (comments && isRateLimited(comments.response)) return rateLimitResult(url, info, comments.response);
-		const conversationComments = comments?.response.ok && Array.isArray(comments.value)
-			? comments.value.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item))
-			: [];
+		const conversationComments =
+			comments?.response.ok && Array.isArray(comments.value)
+				? comments.value.filter(
+						(item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item),
+					)
+				: [];
 		const issueCommentId = anchorId(info.anchor, "issuecomment");
 		if (issueCommentId && !hasCommentId(conversationComments, issueCommentId)) {
 			const anchoredComment = await restJson(`${base}/issues/comments/${issueCommentId}`, options, signal);
-			if (anchoredComment && isRateLimited(anchoredComment.response)) return rateLimitResult(url, info, anchoredComment.response);
-			if (anchoredComment?.response.ok && anchoredComment.value && typeof anchoredComment.value === "object" && !Array.isArray(anchoredComment.value)) {
+			if (anchoredComment && isRateLimited(anchoredComment.response))
+				return rateLimitResult(url, info, anchoredComment.response);
+			if (
+				anchoredComment?.response.ok &&
+				anchoredComment.value &&
+				typeof anchoredComment.value === "object" &&
+				!Array.isArray(anchoredComment.value)
+			) {
 				const comment = anchoredComment.value as Record<string, unknown>;
 				if (belongsToIssue(comment, issueCommentId, info)) conversationComments.push(comment);
 				else view.anchorUnavailable = true;
@@ -333,7 +487,11 @@ async function restFallback(url: string, info: GitHubIssuePrUrlInfo, options?: E
 		}
 		view.comments = conversationComments;
 		const reviewThreads: Record<string, unknown>[] = [];
-		const notes = [info.kind === "pull" ? "Checks unavailable in REST fallback; install or authenticate gh for check status." : "REST fallback used; gh fields unavailable."];
+		const notes = [
+			info.kind === "pull"
+				? "Checks unavailable in REST fallback; install or authenticate gh for check status."
+				: "REST fallback used; gh fields unavailable.",
+		];
 		if (info.kind === "pull") {
 			view.reviewsUnavailable = true;
 			view.commitsUnavailable = true;
@@ -343,13 +501,23 @@ async function restFallback(url: string, info: GitHubIssuePrUrlInfo, options?: E
 			const threads = await restJson(`${base}/pulls/${info.number}/comments?per_page=50`, options, signal);
 			if (threads && isRateLimited(threads.response)) return rateLimitResult(url, info, threads.response);
 			if (threads?.response.ok && Array.isArray(threads.value)) {
-				reviewThreads.push(...threads.value.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item)));
+				reviewThreads.push(
+					...threads.value.filter(
+						(item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item),
+					),
+				);
 			}
 			const discussionId = anchorId(info.anchor, "discussion_r");
 			if (discussionId && !hasCommentId(reviewThreads, discussionId)) {
 				const anchoredThread = await restJson(`${base}/pulls/comments/${discussionId}`, options, signal);
-				if (anchoredThread && isRateLimited(anchoredThread.response)) return rateLimitResult(url, info, anchoredThread.response);
-				if (anchoredThread?.response.ok && anchoredThread.value && typeof anchoredThread.value === "object" && !Array.isArray(anchoredThread.value)) {
+				if (anchoredThread && isRateLimited(anchoredThread.response))
+					return rateLimitResult(url, info, anchoredThread.response);
+				if (
+					anchoredThread?.response.ok &&
+					anchoredThread.value &&
+					typeof anchoredThread.value === "object" &&
+					!Array.isArray(anchoredThread.value)
+				) {
 					const comment = anchoredThread.value as Record<string, unknown>;
 					if (belongsToPull(comment, discussionId, info)) reviewThreads.push(comment);
 					else view.anchorUnavailable = true;
@@ -358,19 +526,36 @@ async function restFallback(url: string, info: GitHubIssuePrUrlInfo, options?: E
 				}
 			}
 		}
-		return { data: { url, owner: info.owner, repo: info.repo, kind: info.kind, number: info.number, anchor: info.anchor, view, reviewThreads, fallbackNotes: notes } };
+		return {
+			data: {
+				url,
+				owner: info.owner,
+				repo: info.repo,
+				kind: info.kind,
+				number: info.number,
+				anchor: info.anchor,
+				view,
+				reviewThreads,
+				fallbackNotes: notes,
+			},
+		};
 	} catch (err) {
 		if (signal?.aborted || isAbortError(err)) return { url, title: "", content: "", error: "Aborted" };
 		const message = errorMessage(err);
-		return { url, title: `${info.owner}/${info.repo}#${info.number}`, content: message, error: `GitHub REST fallback failed: ${message}` };
+		return {
+			url,
+			title: `${info.owner}/${info.repo}#${info.number}`,
+			content: message,
+			error: `GitHub REST fallback failed: ${message}`,
+		};
 	}
 }
 
 function mapRestView(info: GitHubIssuePrUrlInfo, value: unknown): Record<string, unknown> {
-	const source = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : {};
-	const user = source.user && typeof source.user === "object" ? source.user as Record<string, unknown> : undefined;
-	const base = source.base && typeof source.base === "object" ? source.base as Record<string, unknown> : undefined;
-	const head = source.head && typeof source.head === "object" ? source.head as Record<string, unknown> : undefined;
+	const source = value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+	const user = source.user && typeof source.user === "object" ? (source.user as Record<string, unknown>) : undefined;
+	const base = source.base && typeof source.base === "object" ? (source.base as Record<string, unknown>) : undefined;
+	const head = source.head && typeof source.head === "object" ? (source.head as Record<string, unknown>) : undefined;
 	return {
 		title: stringValue(source.title),
 		number: numberValue(source.number) ?? info.number,
@@ -380,7 +565,15 @@ function mapRestView(info: GitHubIssuePrUrlInfo, value: unknown): Record<string,
 		author: { login: user ? stringValue(user.login) : "" },
 		baseRefName: base ? stringValue(base.ref) : "",
 		headRefName: head ? stringValue(head.ref) : "",
-		headRepositoryOwner: { login: head && typeof head.repo === "object" && head.repo && typeof (head.repo as Record<string, unknown>).owner === "object" ? stringValue(((head.repo as Record<string, unknown>).owner as Record<string, unknown>).login) : "" },
+		headRepositoryOwner: {
+			login:
+				head &&
+				typeof head.repo === "object" &&
+				head.repo &&
+				typeof (head.repo as Record<string, unknown>).owner === "object"
+					? stringValue(((head.repo as Record<string, unknown>).owner as Record<string, unknown>).login)
+					: "",
+		},
 		createdAt: stringValue(source.created_at),
 		mergedAt: stringValue(source.merged_at),
 		closedAt: stringValue(source.closed_at),
@@ -413,11 +606,13 @@ function authorLogin(value: unknown): string {
 
 function listNames(value: unknown): string {
 	if (!Array.isArray(value) || value.length === 0) return "none";
-	const names = value.map((item) => {
-		if (!item || typeof item !== "object" || Array.isArray(item)) return "";
-		const record = item as Record<string, unknown>;
-		return stringValue(record.name) || stringValue(record.login) || stringValue(record.title);
-	}).filter(Boolean);
+	const names = value
+		.map((item) => {
+			if (!item || typeof item !== "object" || Array.isArray(item)) return "";
+			const record = item as Record<string, unknown>;
+			return stringValue(record.name) || stringValue(record.login) || stringValue(record.title);
+		})
+		.filter(Boolean);
 	return names.length > 0 ? names.join(", ") : "none";
 }
 
@@ -441,14 +636,34 @@ function storeOmitted(appendix: string[], section: string, items: string[]): voi
 }
 
 /** `atLeast` means more items exist than were fetched; only gh can return those. */
-function omissionMarker(section: string, noun: string, shown: number, fetched: number, atLeast: number | null, tool: string | null, gh = "the gh command below"): string | null {
-	const stored = fetched > shown && tool ? `${fetched - shown} more stored under "${section} (continued)": use ${tool} findText or offset` : "";
-	if (atLeast !== null) return `[${shown} ${noun} shown from at least ${atLeast}; ${stored ? `${stored}; for the rest ` : ""}use ${gh}]`;
+function omissionMarker(
+	section: string,
+	noun: string,
+	shown: number,
+	fetched: number,
+	atLeast: number | null,
+	tool: string | null,
+	gh = "the gh command below",
+): string | null {
+	const stored =
+		fetched > shown && tool
+			? `${fetched - shown} more stored under "${section} (continued)": use ${tool} findText or offset`
+			: "";
+	if (atLeast !== null)
+		return `[${shown} ${noun} shown from at least ${atLeast}; ${stored ? `${stored}; for the rest ` : ""}use ${gh}]`;
 	if (fetched <= shown) return null;
 	return `[${shown} of ${fetched} ${noun} shown; ${stored ? `${stored}, or ${gh}` : `use ${gh}`}]`;
 }
 
-function appendLimitedSection(lines: string[], title: string, items: string[], max: number, marker: string, appendix: string[], tool: string | null): void {
+function appendLimitedSection(
+	lines: string[],
+	title: string,
+	items: string[],
+	max: number,
+	marker: string,
+	appendix: string[],
+	tool: string | null,
+): void {
 	lines.push(`## ${title}`);
 	if (items.length === 0) {
 		lines.push("none", "");
@@ -463,7 +678,9 @@ function appendLimitedSection(lines: string[], title: string, items: string[], m
 
 function objectArray(value: unknown): Record<string, unknown>[] {
 	if (!Array.isArray(value)) return [];
-	return value.filter((item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item));
+	return value.filter(
+		(item): item is Record<string, unknown> => !!item && typeof item === "object" && !Array.isArray(item),
+	);
 }
 
 function commentId(comment: Record<string, unknown>): string {
@@ -476,8 +693,13 @@ function anchorMatches(anchor: string | undefined, comment: Record<string, unkno
 	return anchor === `issuecomment-${id}` || anchor === `discussion_r${id}`;
 }
 
-function renderComments(comments: Record<string, unknown>[], anchor: string | undefined, appendix: string[], tool: string | null): string[] {
-	const forced = anchor ? comments.find(comment => anchorMatches(anchor, comment)) : undefined;
+function renderComments(
+	comments: Record<string, unknown>[],
+	anchor: string | undefined,
+	appendix: string[],
+	tool: string | null,
+): string[] {
+	const forced = anchor ? comments.find((comment) => anchorMatches(anchor, comment)) : undefined;
 	const selected = comments.slice(0, MAX_INLINE_COMMENTS);
 	if (forced && !selected.includes(forced)) selected.push(forced);
 	const render = (comment: Record<string, unknown>, inline: boolean) => {
@@ -486,8 +708,15 @@ function renderComments(comments: Record<string, unknown>[], anchor: string | un
 		const text = inline ? truncateText(body, COMMENT_INLINE_CHARS, label, appendix, tool) : body;
 		return `- ${authorLogin(comment.author ?? comment.user)} at ${stringValue(comment.createdAt) || stringValue(comment.created_at)}${forced === comment ? " [anchored]" : ""}:\n  ${text.replace(/\n/g, "\n  ")}`;
 	};
-	const lines = selected.map(comment => render(comment, true));
-	storeOmitted(appendix, "Conversation comments", comments.slice(MAX_INLINE_COMMENTS).filter(comment => comment !== forced).map(comment => render(comment, false)));
+	const lines = selected.map((comment) => render(comment, true));
+	storeOmitted(
+		appendix,
+		"Conversation comments",
+		comments
+			.slice(MAX_INLINE_COMMENTS)
+			.filter((comment) => comment !== forced)
+			.map((comment) => render(comment, false)),
+	);
 	return lines;
 }
 
@@ -498,7 +727,12 @@ function commentCountText(view: Record<string, unknown>): string {
 	return String(comments || total || 0);
 }
 
-function reviewThreadCountText(comments: Record<string, unknown>[], total: unknown, bounded?: boolean, unavailable?: boolean): string {
+function reviewThreadCountText(
+	comments: Record<string, unknown>[],
+	total: unknown,
+	bounded?: boolean,
+	unavailable?: boolean,
+): string {
 	if (unavailable) return "unavailable";
 	const knownTotal = numberValue(total);
 	if (bounded) return `at least ${comments.length}`;
@@ -514,10 +748,14 @@ function renderChecks(value: unknown, appendix: string[], tool: string | null): 
 		const state = stringValue(check.conclusion) || stringValue(check.status) || stringValue(check.state) || "unknown";
 		return `- ${name}: ${state}`;
 	});
-	const failing = rows.filter(row => !/(success|neutral|skipped|completed)$/i.test(row));
+	const failing = rows.filter((row) => !/(success|neutral|skipped|completed)$/i.test(row));
 	storeOmitted(appendix, "Checks", rows.slice(MAX_INLINE_CHECKS));
 	const omitted = omissionMarker("Checks", "checks", MAX_INLINE_CHECKS, rows.length, null, tool);
-	return [`Rollup: ${failing.length === 0 ? "no failing checks in shown data" : `${failing.length} non-passing checks in shown data`}`, ...rows.slice(0, MAX_INLINE_CHECKS), ...(omitted ? [omitted] : [])];
+	return [
+		`Rollup: ${failing.length === 0 ? "no failing checks in shown data" : `${failing.length} non-passing checks in shown data`}`,
+		...rows.slice(0, MAX_INLINE_CHECKS),
+		...(omitted ? [omitted] : []),
+	];
 }
 
 function renderReviewVerdicts(value: unknown, appendix: string[], tool: string | null): string[] {
@@ -530,7 +768,11 @@ function renderReviewVerdicts(value: unknown, appendix: string[], tool: string |
 	});
 }
 
-function renderReviewVerdictsOrUnavailable(view: Record<string, unknown>, appendix: string[], tool: string | null): string[] {
+function renderReviewVerdictsOrUnavailable(
+	view: Record<string, unknown>,
+	appendix: string[],
+	tool: string | null,
+): string[] {
 	const rendered = renderReviewVerdicts(view.reviews, appendix, tool);
 	if (rendered.length > 0) return rendered;
 	return view.reviewsUnavailable === true ? ["Unavailable in this GitHub fetch path; use gh for review verdicts."] : [];
@@ -545,11 +787,23 @@ function renderFiles(value: unknown): string[] {
 	});
 }
 
-function appendFilesSection(lines: string[], view: Record<string, unknown>, appendix: string[], tool: string | null): void {
+function appendFilesSection(
+	lines: string[],
+	view: Record<string, unknown>,
+	appendix: string[],
+	tool: string | null,
+): void {
 	lines.push("## Files");
 	const files = renderFiles(view.files);
 	const total = numberValue(view.changedFiles);
-	const omitted = omissionMarker("Files", "files", Math.min(files.length, MAX_INLINE_FILES), files.length, total !== null && total > files.length ? total : null, tool);
+	const omitted = omissionMarker(
+		"Files",
+		"files",
+		Math.min(files.length, MAX_INLINE_FILES),
+		files.length,
+		total !== null && total > files.length ? total : null,
+		tool,
+	);
 	if (files.length === 0 && !omitted) lines.push("none");
 	lines.push(...files.slice(0, MAX_INLINE_FILES));
 	storeOmitted(appendix, "Files", files.slice(MAX_INLINE_FILES));
@@ -560,7 +814,11 @@ function appendFilesSection(lines: string[], view: Record<string, unknown>, appe
 function renderCommits(value: unknown): string[] {
 	return objectArray(value).map((commit) => {
 		const oid = stringValue(commit.oid) || stringValue(commit.sha);
-		const message = stringValue(commit.messageHeadline) || (commit.commit && typeof commit.commit === "object" ? stringValue((commit.commit as Record<string, unknown>).message).split("\n")[0] : "");
+		const message =
+			stringValue(commit.messageHeadline) ||
+			(commit.commit && typeof commit.commit === "object"
+				? stringValue((commit.commit as Record<string, unknown>).message).split("\n")[0]
+				: "");
 		return `- ${oid.slice(0, 7)} ${message}`.trim();
 	});
 }
@@ -572,32 +830,73 @@ function renderCommitsOrUnavailable(view: Record<string, unknown>): string[] {
 }
 
 function renderLinked(value: unknown, kind: "closing" | "closedBy"): string[] {
-	return objectArray(value).map((item) => `- #${numberValue(item.number) ?? "?"} ${stringValue(item.title)}${kind === "closedBy" ? ` (${stringValue(item.url)})` : ""}`);
+	return objectArray(value).map(
+		(item) =>
+			`- #${numberValue(item.number) ?? "?"} ${stringValue(item.title)}${kind === "closedBy" ? ` (${stringValue(item.url)})` : ""}`,
+	);
 }
 
-function renderLinkedOrUnavailable(view: Record<string, unknown>, field: "closingIssuesReferences" | "closedByPullRequestsReferences", kind: "closing" | "closedBy"): string[] {
+function renderLinkedOrUnavailable(
+	view: Record<string, unknown>,
+	field: "closingIssuesReferences" | "closedByPullRequestsReferences",
+	kind: "closing" | "closedBy",
+): string[] {
 	const linked = renderLinked(view[field], kind);
 	if (linked.length > 0) return linked;
-	return view.linkedReferencesUnavailable === true ? ["Unavailable in this GitHub fetch path; use gh for linked references."] : [];
+	return view.linkedReferencesUnavailable === true
+		? ["Unavailable in this GitHub fetch path; use gh for linked references."]
+		: [];
 }
 
-function renderReviewThreads(comments: Record<string, unknown>[], anchor: string | undefined, appendix: string[], tool: string | null, total?: unknown, bounded?: boolean, unavailable?: boolean): string[] {
+function renderReviewThreads(
+	comments: Record<string, unknown>[],
+	anchor: string | undefined,
+	appendix: string[],
+	tool: string | null,
+	total?: unknown,
+	bounded?: boolean,
+	unavailable?: boolean,
+): string[] {
 	if (unavailable) return ["Unavailable in this GitHub fetch path; use gh for review thread comments."];
-	const forced = anchor ? comments.find(comment => anchorMatches(anchor, comment)) : undefined;
+	const forced = anchor ? comments.find((comment) => anchorMatches(anchor, comment)) : undefined;
 	const selected = comments.slice(0, MAX_INLINE_REVIEW_THREADS);
 	if (forced && !selected.includes(forced)) selected.push(forced);
 	const render = (comment: Record<string, unknown>, inline: boolean) => {
 		const path = stringValue(comment.path) || "unknown path";
-		const line = numberValue(comment.line) ?? numberValue(comment.original_line) ?? numberValue(comment.position) ?? "?";
+		const line =
+			numberValue(comment.line) ?? numberValue(comment.original_line) ?? numberValue(comment.position) ?? "?";
 		const text = stringValue(comment.body);
-		const body = inline ? truncateText(text, COMMENT_INLINE_CHARS, `review thread comment ${commentId(comment) || comments.indexOf(comment) + 1}`, appendix, tool) : text;
+		const body = inline
+			? truncateText(
+					text,
+					COMMENT_INLINE_CHARS,
+					`review thread comment ${commentId(comment) || comments.indexOf(comment) + 1}`,
+					appendix,
+					tool,
+				)
+			: text;
 		return `- ${path}:${line} — ${authorLogin(comment.user ?? comment.author)}${forced === comment ? " [anchored]" : ""} (resolution state unknown):\n  ${body.replace(/\n/g, "\n  ")}`;
 	};
-	const lines = selected.map(comment => render(comment, true));
-	storeOmitted(appendix, "Review thread comments", comments.slice(MAX_INLINE_REVIEW_THREADS).filter(comment => comment !== forced).map(comment => render(comment, false)));
+	const lines = selected.map((comment) => render(comment, true));
+	storeOmitted(
+		appendix,
+		"Review thread comments",
+		comments
+			.slice(MAX_INLINE_REVIEW_THREADS)
+			.filter((comment) => comment !== forced)
+			.map((comment) => render(comment, false)),
+	);
 	const knownTotal = numberValue(total);
 	const atLeast = bounded ? comments.length : knownTotal !== null && knownTotal > comments.length ? knownTotal : null;
-	const omitted = omissionMarker("Review thread comments", "review thread comments", selected.length, comments.length, atLeast, tool, "gh api repos/<owner>/<repo>/pulls/<number>/comments");
+	const omitted = omissionMarker(
+		"Review thread comments",
+		"review thread comments",
+		selected.length,
+		comments.length,
+		atLeast,
+		tool,
+		"gh api repos/<owner>/<repo>/pulls/<number>/comments",
+	);
 	if (omitted) lines.push(omitted);
 	return lines;
 }
@@ -612,15 +911,20 @@ export function renderGitHubPrIssue(data: RenderData): ExtractedContent {
 	if (view.isDraft === true) stateParts.push("draft");
 	const lines: string[] = [`#${number} ${title}`, ""];
 	lines.push(`- type: ${data.kind}`);
-	lines.push(`- state: ${stateParts.join(" ")}${stringValue(view.stateReason) ? ` (${stringValue(view.stateReason)})` : ""}`);
+	lines.push(
+		`- state: ${stateParts.join(" ")}${stringValue(view.stateReason) ? ` (${stringValue(view.stateReason)})` : ""}`,
+	);
 	lines.push(`- author: ${authorLogin(view.author)}`);
 	if (data.kind === "pull") {
 		const headOwner = authorLogin(view.headRepositoryOwner);
 		const headRef = stringValue(view.headRefName);
 		const head = headOwner !== "unknown" && headOwner !== data.owner ? `${headOwner}:${headRef}` : headRef;
 		lines.push(`- branch: ${stringValue(view.baseRefName)} ← ${head}`);
-		const commitSummary = view.commitsUnavailable === true ? "commits unavailable" : `${objectArray(view.commits).length} commits`;
-		lines.push(`- changes: +${numberValue(view.additions) ?? 0} −${numberValue(view.deletions) ?? 0}, ${numberValue(view.changedFiles) ?? objectArray(view.files).length} files, ${commitSummary}`);
+		const commitSummary =
+			view.commitsUnavailable === true ? "commits unavailable" : `${objectArray(view.commits).length} commits`;
+		lines.push(
+			`- changes: +${numberValue(view.additions) ?? 0} −${numberValue(view.deletions) ?? 0}, ${numberValue(view.changedFiles) ?? objectArray(view.files).length} files, ${commitSummary}`,
+		);
 	} else {
 		lines.push(`- assignees: ${listNames(view.assignees)}`);
 	}
@@ -629,7 +933,9 @@ export function renderGitHubPrIssue(data: RenderData): ExtractedContent {
 	if (stringValue(view.closedAt)) lines.push(`- closed: ${stringValue(view.closedAt)}`);
 	lines.push(`- labels: ${listNames(view.labels)}`);
 	lines.push(`- milestone: ${milestoneTitle(view.milestone)}`);
-	lines.push(`- comments: ${commentCountText(view)}; review threads: ${reviewThreadCountText(data.reviewThreads, view.reviewCommentsCount, data.reviewThreadsBounded, data.reviewThreadsUnavailable)}`);
+	lines.push(
+		`- comments: ${commentCountText(view)}; review threads: ${reviewThreadCountText(data.reviewThreads, view.reviewCommentsCount, data.reviewThreadsBounded, data.reviewThreadsUnavailable)}`,
+	);
 	if (data.anchor) lines.push(`- requested anchor: #${data.anchor}`);
 	lines.push("");
 
@@ -639,31 +945,84 @@ export function renderGitHubPrIssue(data: RenderData): ExtractedContent {
 	if (data.kind === "pull") {
 		lines.push("## Checks");
 		lines.push(...renderChecks(view.statusCheckRollup, appendix, tool), "");
-		appendLimitedSection(lines, "Review verdicts", renderReviewVerdictsOrUnavailable(view, appendix, tool), MAX_INLINE_REVIEWS, "review verdicts", appendix, tool);
-		appendLimitedSection(lines, "Linked references", renderLinkedOrUnavailable(view, "closingIssuesReferences", "closing"), 20, "linked references", appendix, tool);
+		appendLimitedSection(
+			lines,
+			"Review verdicts",
+			renderReviewVerdictsOrUnavailable(view, appendix, tool),
+			MAX_INLINE_REVIEWS,
+			"review verdicts",
+			appendix,
+			tool,
+		);
+		appendLimitedSection(
+			lines,
+			"Linked references",
+			renderLinkedOrUnavailable(view, "closingIssuesReferences", "closing"),
+			20,
+			"linked references",
+			appendix,
+			tool,
+		);
 		appendFilesSection(lines, view, appendix, tool);
-		appendLimitedSection(lines, "Commits", renderCommitsOrUnavailable(view), MAX_INLINE_COMMITS, "commits", appendix, tool);
+		appendLimitedSection(
+			lines,
+			"Commits",
+			renderCommitsOrUnavailable(view),
+			MAX_INLINE_COMMITS,
+			"commits",
+			appendix,
+			tool,
+		);
 	} else {
-		appendLimitedSection(lines, "Closed by pull requests", renderLinkedOrUnavailable(view, "closedByPullRequestsReferences", "closedBy"), 20, "pull requests", appendix, tool);
+		appendLimitedSection(
+			lines,
+			"Closed by pull requests",
+			renderLinkedOrUnavailable(view, "closedByPullRequestsReferences", "closedBy"),
+			20,
+			"pull requests",
+			appendix,
+			tool,
+		);
 	}
 	lines.push("## Conversation comments");
 	const comments = objectArray(view.comments);
 	const commentLines = renderComments(comments, data.anchor, appendix, tool);
 	const knownCommentTotal = numberValue(view.commentsCount);
-	const commentMarker = omissionMarker("Conversation comments", "comments", commentLines.length, comments.length, knownCommentTotal !== null && knownCommentTotal > comments.length ? knownCommentTotal : null, tool, "gh issue view -c");
+	const commentMarker = omissionMarker(
+		"Conversation comments",
+		"comments",
+		commentLines.length,
+		comments.length,
+		knownCommentTotal !== null && knownCommentTotal > comments.length ? knownCommentTotal : null,
+		tool,
+		"gh issue view -c",
+	);
 	if (commentMarker) commentLines.push(commentMarker);
-	if (view.anchorUnavailable === true && data.anchor?.startsWith("issuecomment-")) commentLines.push("[anchored comment unavailable for this issue or pull request]");
+	if (view.anchorUnavailable === true && data.anchor?.startsWith("issuecomment-"))
+		commentLines.push("[anchored comment unavailable for this issue or pull request]");
 	lines.push(...(commentLines.length > 0 ? commentLines : ["none"]), "");
 	if (data.kind === "pull") {
 		lines.push("## Review thread comments");
-		const threadLines = renderReviewThreads(data.reviewThreads, data.anchor, appendix, tool, view.reviewCommentsCount, data.reviewThreadsBounded, data.reviewThreadsUnavailable);
-		if (view.anchorUnavailable === true && data.anchor?.startsWith("discussion_r")) threadLines.push("[anchored review thread comment unavailable for this pull request]");
+		const threadLines = renderReviewThreads(
+			data.reviewThreads,
+			data.anchor,
+			appendix,
+			tool,
+			view.reviewCommentsCount,
+			data.reviewThreadsBounded,
+			data.reviewThreadsUnavailable,
+		);
+		if (view.anchorUnavailable === true && data.anchor?.startsWith("discussion_r"))
+			threadLines.push("[anchored review thread comment unavailable for this pull request]");
 		lines.push(...(threadLines.length > 0 ? threadLines : ["none"]), "");
 	}
 	if (data.fallbackNotes.length > 0) {
-		lines.push("## Availability notes", ...data.fallbackNotes.map(note => `- ${note}`), "");
+		lines.push("## Availability notes", ...data.fallbackNotes.map((note) => `- ${note}`), "");
 	}
-	const viewCommand = data.kind === "pull" ? `gh pr view ${data.number} --repo ${data.owner}/${data.repo}` : `gh issue view ${data.number} --repo ${data.owner}/${data.repo} -c`;
+	const viewCommand =
+		data.kind === "pull"
+			? `gh pr view ${data.number} --repo ${data.owner}/${data.repo}`
+			: `gh issue view ${data.number} --repo ${data.owner}/${data.repo} -c`;
 	const diffCommand = data.kind === "pull" ? `gh pr diff ${data.number} --repo ${data.owner}/${data.repo}` : "";
 	lines.push("## Escalation commands");
 	lines.push(`- Full view: \`${viewCommand}\``);
@@ -675,19 +1034,26 @@ export function renderGitHubPrIssue(data: RenderData): ExtractedContent {
 	return {
 		url: data.url,
 		title: `${data.owner}/${data.repo} ${data.kind} #${data.number}: ${title}`,
-		content: content.length > MAX_DOC_CHARS ? `${content.slice(0, MAX_DOC_CHARS)}\n\n[GitHub document truncated at ${MAX_DOC_CHARS} chars; use \`${viewCommand}\`${diffCommand ? ` or \`${diffCommand}\`` : ""} for complete data]` : content,
+		content:
+			content.length > MAX_DOC_CHARS
+				? `${content.slice(0, MAX_DOC_CHARS)}\n\n[GitHub document truncated at ${MAX_DOC_CHARS} chars; use \`${viewCommand}\`${diffCommand ? ` or \`${diffCommand}\`` : ""} for complete data]`
+				: content,
 		error: null,
 	};
 }
 
-export async function extractGitHubIssuePr(url: string, signal?: AbortSignal, options?: ExtractOptions): Promise<ExtractedContent | null> {
+export async function extractGitHubIssuePr(
+	url: string,
+	signal?: AbortSignal,
+	options?: ExtractOptions,
+): Promise<ExtractedContent | null> {
 	const info = parseGitHubIssuePrUrl(url);
 	if (!info) return null;
 	if (!loadConfig().enabled) return null;
 	if (signal?.aborted) return { url, title: "", content: "", error: "Aborted" };
 
 	// Callers that report registered tools also report whether retrieval is registered.
-	const retrievalTool = options?.toolNames ? options.toolNames.getSearchContent ?? null : undefined;
+	const retrievalTool = options?.toolNames ? (options.toolNames.getSearchContent ?? null) : undefined;
 	const ghAvailable = await checkGhAvailable(signal);
 	if (signal?.aborted) return { url, title: "", content: "", error: "Aborted" };
 	if (ghAvailable) {
@@ -699,7 +1065,20 @@ export async function extractGitHubIssuePr(url: string, signal?: AbortSignal, op
 			if (signal?.aborted) return { url, title: "", content: "", error: "Aborted" };
 			if (threads.anchorUnavailable) viewed.view.anchorUnavailable = true;
 			const notes = [...viewed.notes, ...(threads.note ? [threads.note] : [])];
-			return renderGitHubPrIssue({ url, owner: info.owner, repo: info.repo, kind: info.kind, number: info.number, anchor: info.anchor, view: viewed.view, reviewThreads: threads.comments, reviewThreadsBounded: threads.bounded, reviewThreadsUnavailable: threads.unavailable, fallbackNotes: notes, retrievalTool });
+			return renderGitHubPrIssue({
+				url,
+				owner: info.owner,
+				repo: info.repo,
+				kind: info.kind,
+				number: info.number,
+				anchor: info.anchor,
+				view: viewed.view,
+				reviewThreads: threads.comments,
+				reviewThreadsBounded: threads.bounded,
+				reviewThreadsUnavailable: threads.unavailable,
+				fallbackNotes: notes,
+				retrievalTool,
+			});
 		}
 	} else {
 		showGhHint();

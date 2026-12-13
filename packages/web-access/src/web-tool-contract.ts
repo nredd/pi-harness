@@ -5,9 +5,7 @@
 import type { FindMode } from "./content-find.ts";
 import type { RecencyFilter } from "./source-check.ts";
 
-export type WebToolContent =
-	| { type: "text"; text: string }
-	| { type: "image"; data: string; mimeType: string };
+export type WebToolContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 
 export interface WebToolResult {
 	content: WebToolContent[];
@@ -32,7 +30,15 @@ export type WebSearchStructuredContent = {
 
 export type FetchContentStructuredContent = {
 	responseId: string | null;
-	urls: Array<{ url: string; title: string; content: string; error: string | null; mimeType?: string; status?: number; duration?: number }>;
+	urls: Array<{
+		url: string;
+		title: string;
+		content: string;
+		error: string | null;
+		mimeType?: string;
+		status?: number;
+		duration?: number;
+	}>;
 };
 
 export interface WebSearchCallParams {

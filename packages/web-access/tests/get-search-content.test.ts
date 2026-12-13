@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { Value } from "typebox/value";
+import { test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
 import { buildResearchArtifact, storeResearchArtifact } from "../src/source-check.ts";
@@ -10,9 +10,12 @@ function getContentTool() {
 	clearResults();
 	const tools = [];
 	initializeExtension({
-		registerTool(tool) { tools.push(tool); },
+		registerTool(tool) {
+			tools.push(tool);
+		},
 		registerCommand() {},
 		registerShortcut() {},
+		// @ts-expect-error -- untyped upstream test double
 		on() {},
 	});
 	const tool = tools.find((registered) => registered.name === "get_search_content");
@@ -25,12 +28,14 @@ function storeFetchedContent(content) {
 		id: "large-fetch",
 		type: "fetch",
 		timestamp: Date.now(),
-		urls: [{
-			url: "https://example.com/large",
-			title: "Large Page",
-			content,
-			error: null,
-		}],
+		urls: [
+			{
+				url: "https://example.com/large",
+				title: "Large Page",
+				content,
+				error: null,
+			},
+		],
 	});
 }
 
@@ -39,16 +44,18 @@ function storeSearchContent() {
 		id: "search-result",
 		type: "search",
 		timestamp: Date.now(),
-		queries: [{
-			query: "CotEditor scripts",
-			answer: "",
-			results: [
-				{ title: "ScriptManager.swift", url: "https://example.com/script-manager", snippet: "UNIX script support" },
-				{ title: "UNIX script", url: "https://example.com/unix-script", snippet: "Script support" },
-				{ title: "ScriptMenu", url: "https://example.com/script-menu", snippet: "Menu integration" },
-			],
-			error: null,
-		}],
+		queries: [
+			{
+				query: "CotEditor scripts",
+				answer: "",
+				results: [
+					{ title: "ScriptManager.swift", url: "https://example.com/script-manager", snippet: "UNIX script support" },
+					{ title: "UNIX script", url: "https://example.com/unix-script", snippet: "Script support" },
+					{ title: "ScriptMenu", url: "https://example.com/script-menu", snippet: "Menu integration" },
+				],
+				error: null,
+			},
+		],
 	});
 }
 
@@ -77,7 +84,7 @@ test("get_search_content schemas constrain numeric parameters", () => {
 
 test("get_search_content returns a bounded first slice for large fetched content", async () => {
 	const tool = getContentTool();
-	storeFetchedContent("A".repeat(30_000) + "TAIL");
+	storeFetchedContent(`${"A".repeat(30_000)}TAIL`);
 
 	const result = await tool.execute("call", { responseId: "large-fetch", urlIndex: 0 });
 	const text = result.content[0].text;
@@ -94,7 +101,7 @@ test("get_search_content returns a bounded first slice for large fetched content
 
 test("get_search_content returns requested fetched content slices", async () => {
 	const tool = getContentTool();
-	storeFetchedContent("A".repeat(30_000) + "BCDEFGHIJ");
+	storeFetchedContent(`${"A".repeat(30_000)}BCDEFGHIJ`);
 
 	const result = await tool.execute("call", {
 		responseId: "large-fetch",
@@ -121,22 +128,41 @@ test("get_search_content pages never split a surrogate pair", async () => {
 		id: "emoji-search",
 		type: "search",
 		timestamp: Date.now(),
-		queries: [{ query: "emoji", answer: "", results: [{ title: "Emoji", url: "https://example.com/emoji", snippet: content }], error: null }],
+		queries: [
+			{
+				query: "emoji",
+				answer: "",
+				results: [{ title: "Emoji", url: "https://example.com/emoji", snippet: content }],
+				error: null,
+			},
+		],
 	});
 	const searchContent = (await tool.execute("call", { responseId: "emoji-search", queryIndex: 0 })).content[0].text;
 	const header = "# Large Page\n\n";
 	const sources = [
-		{ full: content, page: (offset, limit) => ({ responseId: "large-fetch", urlIndex: 0, offset, limit }), skip: header.length },
-		{ full: searchContent, page: (offset, limit) => ({ responseId: "emoji-search", queryIndex: 0, offset, limit }), skip: 0 },
+		{
+			full: content,
+			page: (offset, limit) => ({ responseId: "large-fetch", urlIndex: 0, offset, limit }),
+			skip: header.length,
+		},
+		{
+			full: searchContent,
+			page: (offset, limit) => ({ responseId: "emoji-search", queryIndex: 0, offset, limit }),
+			skip: 0,
+		},
 	];
 	for (const { full, page, skip } of sources) {
 		for (const limit of [1, 2, 3]) {
 			const pages = [];
-			for (let offset = 0; offset !== null && offset < full.length;) {
+			for (let offset = 0; offset !== null && offset < full.length; ) {
 				const result = await tool.execute("call", page(offset, limit));
 				const slice = result.content[0].text.slice(skip, skip + result.details.returnedChars);
-				assert.ok(slice.length > 0 && slice.isWellFormed(), `ill-formed page at offset ${offset} with limit ${limit}: ${JSON.stringify(slice)}`);
-				if (result.details.nextOffset !== null) assert.match(result.content[0].text, new RegExp(`offset: ${result.details.nextOffset}, limit: ${limit}`));
+				assert.ok(
+					slice.length > 0 && slice.isWellFormed(),
+					`ill-formed page at offset ${offset} with limit ${limit}: ${JSON.stringify(slice)}`,
+				);
+				if (result.details.nextOffset !== null)
+					assert.match(result.content[0].text, new RegExp(`offset: ${result.details.nextOffset}, limit: ${limit}`));
 				pages.push(slice);
 				offset = result.details.nextOffset;
 			}
@@ -154,10 +180,17 @@ test("get_search_content keeps surrogate pairs whole when a full page shrinks fo
 			id: "emoji-overflow",
 			type: "search",
 			timestamp: Date.now(),
-			queries: [{ query: "emoji", answer: "", results: [{ title: "Emoji", url: "https://example.com/emoji", snippet }], error: null }],
+			queries: [
+				{
+					query: "emoji",
+					answer: "",
+					results: [{ title: "Emoji", url: "https://example.com/emoji", snippet }],
+					error: null,
+				},
+			],
 		});
 		const pages = [];
-		for (let offset = 0; offset !== null;) {
+		for (let offset = 0; offset !== null; ) {
 			const result = await tool.execute("call", { responseId: "emoji-overflow", queryIndex: 0, offset, limit: 30_000 });
 			const text = result.content[0].text;
 			const slice = text.slice(0, result.details.returnedChars);
@@ -196,7 +229,14 @@ test("get_search_content rejects unsafe fetched content ranges", async () => {
 
 	const artifact = buildResearchArtifact({
 		query: "stored claim",
-		results: [{ url: "https://example.com/research", title: "Research source", snippet: "The bridge defaults match this research passage.", rank: 1 }],
+		results: [
+			{
+				url: "https://example.com/research",
+				title: "Research source",
+				snippet: "The bridge defaults match this research passage.",
+				rank: 1,
+			},
+		],
 		summary: "Unique bridge research summary marker.",
 	});
 	artifact.id = "stored-research";
@@ -211,15 +251,24 @@ test("get_search_content rejects unsafe fetched content ranges", async () => {
 	assert.match(researchOutOfRange.content[0].text, /responseId "stored-research"/);
 	assert.match(researchOutOfRange.content[0].text, /valid range is 0-/);
 	const researchPage = await tool.execute("call", { responseId: "stored-research", limit: 10 });
-	assert.match(researchPage.content[0].text, /responseId: "stored-research", offset: 10, limit: 10 \}\) for the next slice/);
-	const researchLastPage = await tool.execute("call", { responseId: "stored-research", offset: researchPage.details.contentLength - 5 });
+	assert.match(
+		researchPage.content[0].text,
+		/responseId: "stored-research", offset: 10, limit: 10 \}\) for the next slice/,
+	);
+	const researchLastPage = await tool.execute("call", {
+		responseId: "stored-research",
+		offset: researchPage.details.contentLength - 5,
+	});
 	assert.doesNotMatch(researchLastPage.content[0].text, /next slice/);
 	const largeArtifact = buildResearchArtifact({ query: "large claim", results: [], summary: "S".repeat(40_000) });
 	largeArtifact.id = "large-research";
 	storeResearchArtifact(largeArtifact);
 	const fullPage = await tool.execute("call", { responseId: "large-research", limit: 30_000 });
 	assert.ok(fullPage.content[0].text.length <= 30_000);
-	assert.match(fullPage.content[0].text, new RegExp(`offset: ${fullPage.details.nextOffset}, limit: 30000 \\}\\) for the next slice`));
+	assert.match(
+		fullPage.content[0].text,
+		new RegExp(`offset: ${fullPage.details.nextOffset}, limit: 30000 \\}\\) for the next slice`),
+	);
 
 	const researchFind = await tool.execute("call", {
 		responseId: "stored-research",
@@ -330,7 +379,12 @@ test("get_search_content pages complete search data and validates search ranges"
 	assert.ok(one.content[0].text.length <= 30_000);
 	assert.match(one.content[0].text, /offset: 1, limit: 1/);
 
-	const eof = await tool.execute("call", { responseId: "oversized-search", queryIndex: 0, offset: first.details.contentLength, limit: 1 });
+	const eof = await tool.execute("call", {
+		responseId: "oversized-search",
+		queryIndex: 0,
+		offset: first.details.contentLength,
+		limit: 1,
+	});
 	assert.equal(eof.content[0].text, "");
 	assert.equal(eof.details.returnedChars, 0);
 	assert.equal(eof.details.nextOffset, null);
@@ -340,7 +394,11 @@ test("get_search_content pages complete search data and validates search ranges"
 	assert.equal(invalidLimit.details.error, "Invalid limit");
 	const invalidOffset = await tool.execute("call", { responseId: "oversized-search", queryIndex: 0, offset: -1 });
 	assert.equal(invalidOffset.details.error, "Invalid offset");
-	const outOfRange = await tool.execute("call", { responseId: "oversized-search", queryIndex: 0, offset: first.details.contentLength + 1 });
+	const outOfRange = await tool.execute("call", {
+		responseId: "oversized-search",
+		queryIndex: 0,
+		offset: first.details.contentLength + 1,
+	});
 	assert.equal(outOfRange.details.error, "Offset out of range");
 });
 
@@ -380,10 +438,10 @@ test("get_search_content finds bounded passages in stored fetched content", asyn
 
 test("get_search_content represents every matching maximum-length query under overflow", async () => {
 	const tool = getContentTool();
-	const sequence = "a".repeat(499) + "0123456789";
+	const sequence = `${"a".repeat(499)}0123456789`;
 	const queries = Array.from({ length: 10 }, (_, index) => sequence.slice(index, index + 500));
 	const gap = "Z".repeat(1_000);
-	const occurrence = query => `${"x".repeat(500)}${query}${"x".repeat(500)}`;
+	const occurrence = (query) => `${"x".repeat(500)}${query}${"x".repeat(500)}`;
 	const content = [
 		...queries.slice(0, 9).map(occurrence),
 		sequence,
@@ -394,7 +452,7 @@ test("get_search_content represents every matching maximum-length query under ov
 	storeFetchedContent(content);
 
 	assert.equal(new Set(queries).size, 10);
-	assert.ok(queries.every(query => query.length === 500));
+	assert.ok(queries.every((query) => query.length === 500));
 	assert.equal(Value.Check(tool.parameters.properties.findText, queries), true);
 	const result = await tool.execute("call", {
 		responseId: "large-fetch",
@@ -406,8 +464,11 @@ test("get_search_content represents every matching maximum-length query under ov
 
 	assert.equal(result.details.matchCount, 22);
 	assert.ok(result.details.returnedMatches <= result.details.matchCount);
-	const snippets = excerpts.split("\n\n").filter(section => /^\d+\. /.test(section))
-		.map(section => section.split("\n").slice(1).join("\n")).join("");
+	const snippets = excerpts
+		.split("\n\n")
+		.filter((section) => /^\d+\. /.test(section))
+		.map((section) => section.split("\n").slice(1).join("\n"))
+		.join("");
 	for (const [index, query] of queries.entries()) {
 		assert.ok(excerpts.includes(`Q${index + 1} = "${query}"`), "missing legend entry");
 		assert.ok(snippets.includes(query), "missing representative occurrence");

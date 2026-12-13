@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
+import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import type { SearchOptions, SearchResponse } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const BRIGHTDATA_API_URL = "https://api.brightdata.com/request";
@@ -107,9 +107,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Bright Data API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "brightdataApiKey": "your-key" }\n` +
-			"  2. Set BRIGHTDATA_API_KEY environment variable\n" +
-			"Get a key at https://brightdata.com/cp/setting/users",
+				`  1. Create ${CONFIG_PATH} with { "brightdataApiKey": "your-key" }\n` +
+				"  2. Set BRIGHTDATA_API_KEY environment variable\n" +
+				"Get a key at https://brightdata.com/cp/setting/users",
 		);
 	}
 	return apiKey;
@@ -171,17 +171,17 @@ function requireSerpZone(): string {
 	if (setting) {
 		throw new Error(
 			`Bright Data SERP zone is invalid: ${setting.label} must be a zone name of letters, digits, "-", or "_" ` +
-			`(got "${untrustedText(setting.raw, 60)}").\n` +
-			"The zone must be of Bright Data type `serp`; a Web Unlocker zone (type `unblocker`) is a different product and does not return SERP JSON.\n" +
-			"Create or rename one at https://brightdata.com/cp/zones",
+				`(got "${untrustedText(setting.raw, 60)}").\n` +
+				"The zone must be of Bright Data type `serp`; a Web Unlocker zone (type `unblocker`) is a different product and does not return SERP JSON.\n" +
+				"Create or rename one at https://brightdata.com/cp/zones",
 		);
 	}
 	throw new Error(
 		"Bright Data SERP zone is invalid or missing. Either:\n" +
-		`  1. Create ${CONFIG_PATH} with { "brightdataSerpZone": "your_serp_zone" }\n` +
-		"  2. Set BRIGHTDATA_SERP_ZONE environment variable\n" +
-		"The zone must be of Bright Data type `serp`; a Web Unlocker zone is a different product and does not return SERP JSON.\n" +
-		"Create one at https://brightdata.com/cp/zones",
+			`  1. Create ${CONFIG_PATH} with { "brightdataSerpZone": "your_serp_zone" }\n` +
+			"  2. Set BRIGHTDATA_SERP_ZONE environment variable\n" +
+			"The zone must be of Bright Data type `serp`; a Web Unlocker zone is a different product and does not return SERP JSON.\n" +
+			"Create one at https://brightdata.com/cp/zones",
 	);
 }
 
@@ -384,7 +384,7 @@ function parseSerpResponse(value: unknown, zone: string, apiKey: string | null):
 		throw invalidResponse(
 			zone,
 			"expected an organic array and the envelope carried none. A `serp` zone queried with brd_json=1 " +
-			"returns { organic: [...] }; a zone of type `unblocker`, or a missing brd_json=1, is the usual cause",
+				"returns { organic: [...] }; a zone of type `unblocker`, or a missing brd_json=1, is the usual cause",
 		);
 	}
 	if (!Array.isArray(envelope.organic)) throw invalidResponse(zone, "expected organic array");
@@ -445,7 +445,10 @@ export function isBrightDataAvailable(): boolean {
 	}
 }
 
-export async function searchWithBrightData(query: string, options: BrightDataSearchOptions = {}): Promise<SearchResponse> {
+export async function searchWithBrightData(
+	query: string,
+	options: BrightDataSearchOptions = {},
+): Promise<SearchResponse> {
 	// Zone before key: a config mistake must not spawn a `!command` credential
 	// resolver, and must not reach a billable endpoint.
 	const zone = requireSerpZone();
@@ -469,7 +472,7 @@ export async function searchWithBrightData(query: string, options: BrightDataSea
 		response = await fetch(BRIGHTDATA_API_URL, {
 			method: "POST",
 			headers: {
-				"Authorization": `Bearer ${apiKey}`,
+				Authorization: `Bearer ${apiKey}`,
 				"Content-Type": "application/json",
 			},
 			body: JSON.stringify(body),
@@ -508,7 +511,7 @@ export async function searchWithBrightData(query: string, options: BrightDataSea
 	let rawData: unknown;
 	try {
 		rawData = JSON.parse(raw);
-	} catch (err) {
+	} catch (_err) {
 		activityMonitor.logComplete(activityId, response.status);
 		// The parser's own message is deliberately NOT quoted here. V8 embeds a short
 		// window of the offending input in it (`Unexpected token 'x', "xxxxxxxx-x"...`),

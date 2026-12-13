@@ -1,7 +1,7 @@
-import type { complete, Api, Model, ProviderHeaders } from "@earendil-works/pi-ai/compat";
-import type { SummaryGenerationContext } from "./summary-review.ts";
+import type { Api, complete, Model, ProviderHeaders } from "@earendil-works/pi-ai/compat";
 import { awaitWithAbort } from "./abortable.ts";
 import { findModelWithProviderRouting, isModelInScope } from "./summary-model-scope.ts";
+import type { SummaryGenerationContext } from "./summary-review.ts";
 
 async function resolveFirstAvailableModel(
 	ctx: SummaryGenerationContext,
@@ -13,7 +13,9 @@ async function resolveFirstAvailableModel(
 		const auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 		if (auth.ok) return { model, apiKey: auth.apiKey, headers: auth.headers };
 	}
-	throw new Error(`No enabled model available: ${candidates.map(candidate => `${candidate.provider}/${candidate.id}`).join(", ")}`);
+	throw new Error(
+		`No enabled model available: ${candidates.map((candidate) => `${candidate.provider}/${candidate.id}`).join(", ")}`,
+	);
 }
 
 export async function rewriteSearchQuery(
@@ -33,14 +35,23 @@ export async function rewriteSearchQuery(
 	if (signal.aborted) throw new Error("Aborted");
 	const completeFn = usesRegistryStreamSimple
 		? undefined
-		: usesRegistryComplete ? registry.complete!.bind(registry) : (await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal)).complete;
+		: usesRegistryComplete
+			? registry.complete!.bind(registry)
+			: (await awaitWithAbort(import("@earendil-works/pi-ai/compat"), signal)).complete;
 	if (signal.aborted) throw new Error("Aborted");
 	const context = {
-		messages: [{
-			role: "user" as const,
-			content: [{ type: "text" as const, text: `Rewrite this web search query to get better, more specific results. Add relevant year qualifiers, precise technical terms, and specificity. Return ONLY the improved query text, nothing else.\n\nQuery: ${query}` }],
-			timestamp: Date.now(),
-		}],
+		messages: [
+			{
+				role: "user" as const,
+				content: [
+					{
+						type: "text" as const,
+						text: `Rewrite this web search query to get better, more specific results. Add relevant year qualifiers, precise technical terms, and specificity. Return ONLY the improved query text, nothing else.\n\nQuery: ${query}`,
+					},
+				],
+				timestamp: Date.now(),
+			},
+		],
 	};
 	const response = completeFn
 		? await completeFn(model, context, usesRegistryComplete ? { signal } : { apiKey, headers, signal })
@@ -48,7 +59,14 @@ export async function rewriteSearchQuery(
 	if (response.stopReason === "aborted") throw new Error("Aborted");
 	const contentParts = Array.isArray(response.content) ? response.content : [];
 	const text = contentParts
-		.map((part: unknown) => part && typeof part === "object" && (part as { type?: unknown }).type === "text" && typeof (part as { text?: unknown }).text === "string" ? (part as { text: string }).text : "")
+		.map((part: unknown) =>
+			part &&
+			typeof part === "object" &&
+			(part as { type?: unknown }).type === "text" &&
+			typeof (part as { text?: unknown }).text === "string"
+				? (part as { text: string }).text
+				: "",
+		)
 		.join("")
 		.trim();
 	if (!text) throw new Error("Rewrite returned empty response");

@@ -3,12 +3,11 @@ import { spawnSync } from "node:child_process";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
-
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { afterAll, onTestFinished, test } from "vitest";
 
 import { createMcpServer } from "../src/mcp-server.ts";
 
@@ -33,12 +32,15 @@ function fakeCore(overrides = {}) {
 	};
 }
 
-async function connect(t, core) {
+async function connect(_t, core) {
 	const server = createMcpServer(core, { name: "pi-web-access-test", version: "0.0.0" });
 	const client = new Client({ name: "test-client", version: "0.0.0" });
 	const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
 	await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-	t.after(async () => { await client.close(); await server.close(); });
+	onTestFinished(async () => {
+		await client.close();
+		await server.close();
+	});
 	return client;
 }
 
@@ -51,6 +53,7 @@ test("tools/list exposes the four MCP tools with standalone-only input schemas",
 		assert.ok(tool.description.length > 0, tool.name);
 	}
 	const byName = Object.fromEntries(tools.map((tool) => [tool.name, tool.inputSchema]));
+	// @ts-expect-error -- untyped upstream test double
 	assert.deepEqual(byName.fetch_content.properties.mode.enum, ["readable", "raw"]);
 	for (const piOnly of ["prompt", "answerModel", "timestamp", "frames", "model", "auth"]) {
 		assert.equal(byName.fetch_content.properties[piOnly], undefined, `fetch_content exposes ${piOnly}`);
@@ -107,6 +110,7 @@ test("invalid arguments return a tool error naming the problem without calling t
 		["source_check", { claim: 42 }, "/claim"],
 	];
 	for (const [name, args, mention] of cases) {
+		// @ts-expect-error -- untyped upstream test double
 		const result = await client.callTool({ name, arguments: args });
 		assert.equal(result.isError, true, `${name} ${JSON.stringify(args)}`);
 		assert.match(result.content[0].text, new RegExp(`Invalid arguments for ${name}`));
@@ -117,8 +121,14 @@ test("invalid arguments return a tool error naming the problem without calling t
 
 test("core failures become tool errors and core error results keep isError", async (t) => {
 	const { core } = fakeCore({
-		fetchContent: async () => { throw new Error("Blocked by fetch domain policy"); },
-		sourceCheck: async () => ({ content: [{ type: "text", text: "No provider configured" }], details: {}, isError: true }),
+		fetchContent: async () => {
+			throw new Error("Blocked by fetch domain policy");
+		},
+		sourceCheck: async () => ({
+			content: [{ type: "text", text: "No provider configured" }],
+			details: {},
+			isError: true,
+		}),
 	});
 	const client = await connect(t, core);
 	const thrown = await client.callTool({ name: "fetch_content", arguments: { url: "https://example.com" } });
@@ -134,7 +144,9 @@ test("unknown tools are rejected as protocol errors", async (t) => {
 	const { core, calls } = fakeCore();
 	const client = await connect(t, core);
 	await assert.rejects(client.callTool({ name: "code_search", arguments: {} }), (error) => {
+		// @ts-expect-error -- untyped upstream test double
 		assert.equal(error.code, -32602);
+		// @ts-expect-error -- untyped upstream test double
 		assert.match(error.message, /Unknown tool: code_search/);
 		return true;
 	});
@@ -143,18 +155,25 @@ test("unknown tools are rejected as protocol errors", async (t) => {
 
 test("client cancellation aborts the signal passed to the core", { timeout: 5_000 }, async (t) => {
 	let started;
-	const startedPromise = new Promise((resolve) => { started = resolve; });
+	const startedPromise = new Promise((resolve) => {
+		started = resolve;
+	});
 	let observed;
-	const abortedPromise = new Promise((resolve) => { observed = resolve; });
+	const abortedPromise = new Promise((resolve) => {
+		observed = resolve;
+	});
 	const { core } = fakeCore({
-		webSearch: (_params, signal) => new Promise(() => {
-			signal.addEventListener("abort", () => observed(signal.aborted), { once: true });
-			started(signal.aborted);
-		}),
+		webSearch: (_params, signal) =>
+			new Promise(() => {
+				signal.addEventListener("abort", () => observed(signal.aborted), { once: true });
+				started(signal.aborted);
+			}),
 	});
 	const client = await connect(t, core);
 	const controller = new AbortController();
-	const call = client.callTool({ name: "web_search", arguments: { query: "slow" } }, undefined, { signal: controller.signal });
+	const call = client.callTool({ name: "web_search", arguments: { query: "slow" } }, undefined, {
+		signal: controller.signal,
+	});
 	assert.equal(await startedPromise, false);
 	controller.abort("user cancelled");
 	await assert.rejects(call);
@@ -184,10 +203,16 @@ globalThis.fetch = async (input, init) => {
 };
 `;
 
+// Workspace dependencies are hoisted to the repository root.
+const hoistedModules = fileURLToPath(new URL("../../../node_modules", import.meta.url));
 let binDir;
 async function builtBinDir() {
 	if (binDir) return binDir;
-	const build = spawnSync("npm", ["run", "build"], { cwd: repoRoot, encoding: "utf8", shell: process.platform === "win32" });
+	const build = spawnSync("npm", ["run", "build"], {
+		cwd: repoRoot,
+		encoding: "utf8",
+		shell: process.platform === "win32",
+	});
 	assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
 	const dir = await mkdtemp(join(tmpdir(), "pi-web-access-mcp-bin-"));
 	await writeFile(join(dir, "package.json"), JSON.stringify({ type: "module" }));
@@ -195,16 +220,18 @@ async function builtBinDir() {
 	await writeFile(join(dir, "mock-fetch.mjs"), fetchMock);
 	const modules = join(dir, "node_modules");
 	await mkdir(modules);
-	for (const entry of await readdir(join(repoRoot, "node_modules"))) {
+	for (const entry of await readdir(hoistedModules)) {
 		if (entry === "typebox" || entry === "@earendil-works" || entry.startsWith(".")) continue;
-		await symlink(join(repoRoot, "node_modules", entry), join(modules, entry));
+		await symlink(join(hoistedModules, entry), join(modules, entry));
 	}
 	binDir = dir;
 	return dir;
 }
-after(async () => { if (binDir) await rm(binDir, { recursive: true, force: true }); });
+afterAll(async () => {
+	if (binDir) await rm(binDir, { recursive: true, force: true });
+});
 
-async function startBin(t, config) {
+async function startBin(_t, config) {
 	const dir = await builtBinDir();
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-mcp-home-"));
 	await writeFile(join(home, "web-search.json"), JSON.stringify(config));
@@ -214,27 +241,45 @@ async function startBin(t, config) {
 		command: process.execPath,
 		args: ["--import", join(dir, "mock-fetch.mjs"), join(dir, "mcp-cli.js")],
 		cwd: dir,
-		env: { HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home, BRAVE_API_KEY: "mcp-test-key", EXA_API_KEY: "mcp-test-key", MCP_TEST_REQUEST_LOG: requestLog },
+		env: {
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			BRAVE_API_KEY: "mcp-test-key",
+			EXA_API_KEY: "mcp-test-key",
+			MCP_TEST_REQUEST_LOG: requestLog,
+		},
 		stderr: "pipe",
 	});
 	const transportErrors = [];
 	let stderr = "";
-	transport.stderr.on("data", (chunk) => { stderr += chunk; });
+	transport.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
 	const client = new Client({ name: "mcp-e2e", version: "0.0.0" });
 	client.onerror = (error) => transportErrors.push(error);
-	t.after(async () => { await client.close(); await rm(home, { recursive: true, force: true }); });
+	onTestFinished(async () => {
+		await client.close();
+		await rm(home, { recursive: true, force: true });
+	});
 	await client.connect(transport);
 	return {
 		client,
 		transportErrors,
 		stderr: () => stderr,
-		requests: async () => (await readFile(requestLog, "utf8")).split("\n").filter(Boolean).map((line) => JSON.parse(line)),
+		requests: async () =>
+			(await readFile(requestLog, "utf8"))
+				.split("\n")
+				.filter(Boolean)
+				.map((line) => JSON.parse(line)),
 	};
 }
 
 const text = (result) => result.content.map((part) => part.text ?? "").join("\n");
 
-test("built pi-web-access-mcp bin runs the real tools over stdio without Pi packages", { timeout: 30_000 }, async (t) => {
+test("built pi-web-access-mcp bin runs the real tools over stdio without Pi packages", {
+	timeout: 30_000,
+}, async (t) => {
 	const bin = await startBin(t, {});
 	const { client } = bin;
 	assert.equal(client.getServerVersion().name, "pi-web-access");
@@ -253,19 +298,33 @@ test("built pi-web-access-mcp bin runs the real tools over stdio without Pi pack
 	assert.match(text(fetched), /readable paragraph without the Pi runtime/);
 	assert.doesNotMatch(text(fetched), /<p>|<article>/);
 
-	const checked = await client.callTool({ name: "source_check", arguments: { claim: "The MCP server fetched a page", provider: "brave", fetchContent: true } });
+	const checked = await client.callTool({
+		name: "source_check",
+		arguments: { claim: "The MCP server fetched a page", provider: "brave", fetchContent: true },
+	});
 	assert.notEqual(checked.isError, true, text(checked));
-	assert.match(text(checked), /# Source check: The MCP server fetched a page[\s\S]*## Sources[\s\S]*http:\/\/93\.184\.216\.34\/article/);
+	assert.match(
+		text(checked),
+		/# Source check: The MCP server fetched a page[\s\S]*## Sources[\s\S]*http:\/\/93\.184\.216\.34\/article/,
+	);
 
-	await client.callTool({ name: "web_search", arguments: { query: "papers", provider: "exa", category: "research paper" } });
-	const exaBody = JSON.parse((await bin.requests()).find((request) => request.url === "https://api.exa.ai/search").body);
+	await client.callTool({
+		name: "web_search",
+		arguments: { query: "papers", provider: "exa", category: "research paper" },
+	});
+	const exaBody = JSON.parse(
+		(await bin.requests()).find((request) => request.url === "https://api.exa.ai/search").body,
+	);
 	assert.equal(exaBody.category, "research paper");
 
 	const requestsBefore = (await bin.requests()).length;
 	const image = await client.callTool({ name: "fetch_content", arguments: { url: IMAGE_URL } });
 	assert.equal(image.isError, true);
 	assert.match(text(image), /Direct image fetch is not supported over MCP/);
-	assert.deepEqual((await bin.requests()).slice(requestsBefore).map((request) => request.url), [IMAGE_URL]);
+	assert.deepEqual(
+		(await bin.requests()).slice(requestsBefore).map((request) => request.url),
+		[IMAGE_URL],
+	);
 
 	const closeStarted = Date.now();
 	await client.close();
@@ -277,6 +336,9 @@ test("built pi-web-access-mcp bin runs the real tools over stdio without Pi pack
 
 test("built bin lists only the tools enabled in web-search.json", { timeout: 30_000 }, async (t) => {
 	const { client } = await startBin(t, { webSearch: { enabled: false } });
-	assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), ["fetch_content", "get_search_content"]);
+	assert.deepEqual((await client.listTools()).tools.map((tool) => tool.name).sort(), [
+		"fetch_content",
+		"get_search_content",
+	]);
 	await assert.rejects(client.callTool({ name: "web_search", arguments: { query: "q" } }), /Unknown tool: web_search/);
 });

@@ -1,18 +1,18 @@
 import assert from "node:assert/strict";
 import { mkdtemp } from "node:fs/promises";
-import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const limiterModuleUrl = new URL("../src/brave-rate-limit.ts", import.meta.url).href;
 const braveModuleUrl = new URL("../src/brave.ts", import.meta.url).href;
 
-function runChild(script, env = {}) {
+async function runChild(script, env = {}) {
 	const childEnv = { ...process.env };
 	for (const key of ["PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "BRAVE_API_KEY", "BRAVE_BASE_URL"]) delete childEnv[key];
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -41,7 +41,10 @@ test("serializes parallel work and delays the next request after an exhausted sh
 	const events = [];
 	const limiter = new BraveRateLimitCoordinator({
 		now: () => now,
-		sleep: async ms => { sleeps.push(ms); now += ms; },
+		sleep: async (ms) => {
+			sleeps.push(ms);
+			now += ms;
+		},
 		safetyMarginMs: 100,
 	});
 	const headers = new Headers({
@@ -70,13 +73,19 @@ test("serializes parallel work and delays the next request after an exhausted sh
 test("does not throttle when Brave reports remaining capacity", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const sleeps = [];
-	const limiter = new BraveRateLimitCoordinator({ sleep: async ms => { sleeps.push(ms); } });
-	limiter.observe(new Headers({
-		"x-ratelimit-limit": "20",
-		"x-ratelimit-policy": "20;w=1",
-		"x-ratelimit-remaining": "19",
-		"x-ratelimit-reset": "1",
-	}));
+	const limiter = new BraveRateLimitCoordinator({
+		sleep: async (ms) => {
+			sleeps.push(ms);
+		},
+	});
+	limiter.observe(
+		new Headers({
+			"x-ratelimit-limit": "20",
+			"x-ratelimit-policy": "20;w=1",
+			"x-ratelimit-remaining": "19",
+			"x-ratelimit-reset": "1",
+		}),
+	);
 	await limiter.run(async () => undefined);
 	assert.deepEqual(sleeps, []);
 });
@@ -84,7 +93,13 @@ test("does not throttle when Brave reports remaining capacity", async () => {
 test("a zero-limit bucket from a prepaid plan does not block or delay requests", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const sleeps = [];
-	const limiter = new BraveRateLimitCoordinator({ now: () => 0, safetyMarginMs: 100, sleep: async ms => { sleeps.push(ms); } });
+	const limiter = new BraveRateLimitCoordinator({
+		now: () => 0,
+		safetyMarginMs: 100,
+		sleep: async (ms) => {
+			sleeps.push(ms);
+		},
+	});
 	const headers = new Headers({
 		"x-ratelimit-limit": "50, 0",
 		"x-ratelimit-remaining": "49, 0",
@@ -109,7 +124,12 @@ test("a zero-limit bucket from a prepaid plan does not block or delay requests",
 test("a failed operation does not poison the queue", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const limiter = new BraveRateLimitCoordinator();
-	await assert.rejects(limiter.run(async () => { throw new Error("boom"); }), /boom/);
+	await assert.rejects(
+		limiter.run(async () => {
+			throw new Error("boom");
+		}),
+		/boom/,
+	);
 	assert.equal(await limiter.run(async () => "recovered"), "recovered");
 });
 
@@ -117,15 +137,22 @@ test("aborting while queued prevents the queued operation from running", async (
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const limiter = new BraveRateLimitCoordinator();
 	let release;
-	const first = limiter.run(() => new Promise(resolve => { release = resolve; }));
+	const first = limiter.run(
+		() =>
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+	);
 	const controller = new AbortController();
 	let ran = false;
-	const second = limiter.run(async () => { ran = true; }, controller.signal);
+	const second = limiter.run(async () => {
+		ran = true;
+	}, controller.signal);
 	controller.abort();
 	await assert.rejects(second, /Aborted/);
 	release();
 	await first;
-	await new Promise(resolve => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(ran, false);
 });
 
@@ -133,26 +160,38 @@ test("a queued operation respects its caller deadline", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const limiter = new BraveRateLimitCoordinator();
 	let release;
-	const first = limiter.run(() => new Promise(resolve => { release = resolve; }));
+	const first = limiter.run(
+		() =>
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+	);
 	let ran = false;
-	const second = limiter.run(async () => { ran = true; }, AbortSignal.timeout(10));
+	const second = limiter.run(async () => {
+		ran = true;
+	}, AbortSignal.timeout(10));
 	await assert.rejects(second, /Aborted/);
 	release();
 	await first;
-	await new Promise(resolve => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 	assert.equal(ran, false);
 });
 
 test("refuses a long quota wait instead of sleeping inside a search call", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const limiter = new BraveRateLimitCoordinator({ maxWaitMs: 30_000 });
-	limiter.observe(new Headers({
-		"x-ratelimit-limit": "2000",
-		"x-ratelimit-policy": "2000;w=2592000",
-		"x-ratelimit-remaining": "0",
-		"x-ratelimit-reset": "45999",
-	}));
-	await assert.rejects(limiter.run(async () => undefined), /quota exhausted.*Refusing to wait longer than 30s/i);
+	limiter.observe(
+		new Headers({
+			"x-ratelimit-limit": "2000",
+			"x-ratelimit-policy": "2000;w=2592000",
+			"x-ratelimit-remaining": "0",
+			"x-ratelimit-reset": "45999",
+		}),
+	);
+	await assert.rejects(
+		limiter.run(async () => undefined),
+		/quota exhausted.*Refusing to wait longer than 30s/i,
+	);
 });
 
 test("retry delay honors the longest advertised exhausted bucket", async () => {
@@ -191,11 +230,16 @@ test("a rejected long Retry-After remains recorded for the next queued call", as
 	let slept = false;
 	const limiter = new BraveRateLimitCoordinator({
 		now: () => now,
-		sleep: async () => { slept = true; },
+		sleep: async () => {
+			slept = true;
+		},
 		maxWaitMs: 30_000,
 	});
 	await assert.rejects(limiter.waitForRetry(60_000), /quota exhausted/i);
-	await assert.rejects(limiter.run(async () => undefined), /quota exhausted/i);
+	await assert.rejects(
+		limiter.run(async () => undefined),
+		/quota exhausted/i,
+	);
 	assert.equal(slept, false);
 	now = 60_000;
 	assert.equal(await limiter.run(async () => "ready"), "ready");
@@ -203,7 +247,8 @@ test("a rejected long Retry-After remains recorded for the next queued call", as
 
 test("Brave records cooldown and retries when cancelling the 429 body rejects", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-cancel-reject-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		let cancelCalls = 0;
 		globalThis.fetch = async url => {
@@ -217,7 +262,9 @@ test("Brave records cooldown and retries when cancelling the 429 body rejects", 
 		const { searchWithBrave } = await import(${JSON.stringify(braveModuleUrl)});
 		await searchWithBrave("cancel rejection");
 		console.log(JSON.stringify({ calls: calls.length, cancelCalls, elapsed: calls[1].at - calls[0].at }));
-	`, { HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls, 2);
@@ -227,7 +274,8 @@ test("Brave records cooldown and retries when cancelling the 429 body rejects", 
 
 test("Brave cancels a retryable 429 body before retrying", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-retry-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		let cancelled = false;
 		globalThis.fetch = async url => {
@@ -244,7 +292,9 @@ test("Brave cancels a retryable 429 body before retrying", async () => {
 		const { searchWithBrave } = await import(${JSON.stringify(braveModuleUrl)});
 		const result = await searchWithBrave("retry", { numResults: 1 });
 		console.log(JSON.stringify({ calls: calls.length, cancelled, result }));
-	`, { HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls, 2);
@@ -255,15 +305,19 @@ test("Brave cancels a retryable 429 body before retrying", async () => {
 test("aborting a rate-limit wait rejects without running the operation", async () => {
 	const { BraveRateLimitCoordinator } = await import(limiterModuleUrl);
 	const limiter = new BraveRateLimitCoordinator();
-	limiter.observe(new Headers({
-		"x-ratelimit-limit": "1",
-		"x-ratelimit-policy": "1;w=1",
-		"x-ratelimit-remaining": "0",
-		"x-ratelimit-reset": "1",
-	}));
+	limiter.observe(
+		new Headers({
+			"x-ratelimit-limit": "1",
+			"x-ratelimit-policy": "1;w=1",
+			"x-ratelimit-remaining": "0",
+			"x-ratelimit-reset": "1",
+		}),
+	);
 	const controller = new AbortController();
 	let ran = false;
-	const pending = limiter.run(async () => { ran = true; }, controller.signal);
+	const pending = limiter.run(async () => {
+		ran = true;
+	}, controller.signal);
 	controller.abort();
 	await assert.rejects(pending, /Aborted/);
 	assert.equal(ran, false);
@@ -271,7 +325,8 @@ test("aborting a rate-limit wait rejects without running the operation", async (
 
 test("Brave retries at most once", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-retry-once-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let calls = 0;
 		globalThis.fetch = async () => {
 			calls++;
@@ -280,7 +335,9 @@ test("Brave retries at most once", async () => {
 		const { searchWithBrave } = await import(${JSON.stringify(braveModuleUrl)});
 		try { await searchWithBrave("retry once"); }
 		catch (error) { console.log(JSON.stringify({ calls, error: error.message })); }
-	`, { HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" });
+	`,
+		{ HOME: home, USERPROFILE: home, BRAVE_API_KEY: "brave-test-key" },
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls, 2);

@@ -1,9 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
-import {
-	hasCredentialSource,
-	resolveCredential,
-	redactCredential,
-} from "./credential-source.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const DEFAULT_API_HOST = "https://www.datalab.to";
@@ -18,15 +14,8 @@ const CONFIG_PATH = getWebSearchConfigPath();
 export type DatalabMode = "fast" | "balanced" | "accurate";
 export type DatalabProcessingLocation = "eu" | "us";
 
-export const DATALAB_MODE_VALUES = new Set<DatalabMode>([
-	"fast",
-	"balanced",
-	"accurate",
-]);
-export const DATALAB_LOCATION_VALUES = new Set<DatalabProcessingLocation>([
-	"eu",
-	"us",
-]);
+export const DATALAB_MODE_VALUES = new Set<DatalabMode>(["fast", "balanced", "accurate"]);
+export const DATALAB_LOCATION_VALUES = new Set<DatalabProcessingLocation>(["eu", "us"]);
 export const DEFAULT_DATALAB_MODE: DatalabMode = "balanced";
 export const DEFAULT_PROCESSING_LOCATION: DatalabProcessingLocation = "us";
 export const DEFAULT_DATALAB_TIMEOUT_MS = DEFAULT_TIMEOUT_MS;
@@ -73,9 +62,7 @@ export function isDatalabApiAvailable(): boolean {
 	});
 }
 
-export async function getDatalabApiKey(
-	signal?: AbortSignal,
-): Promise<string | null> {
+export async function getDatalabApiKey(signal?: AbortSignal): Promise<string | null> {
 	return resolveCredential({
 		provider: "Datalab",
 		configuredValue: loadConfig().datalabApiKey,
@@ -85,10 +72,7 @@ export async function getDatalabApiKey(
 }
 
 export function getDatalabApiBase(): string {
-	const normalized = normalizeString(process.env.DATALAB_API_BASE)?.replace(
-		/\/+$/,
-		"",
-	);
+	const normalized = normalizeString(process.env.DATALAB_API_BASE)?.replace(/\/+$/, "");
 	return normalized || `${DEFAULT_API_HOST}${API_PREFIX}`;
 }
 
@@ -101,14 +85,10 @@ export function getDatalabApiBase(): string {
  * web-search config is handled elsewhere.
  */
 export function getDatalabProcessingLocation(): DatalabProcessingLocation {
-	const value =
-		normalizeString(process.env.DATALAB_PROCESSING_LOCATION) ??
-		DEFAULT_PROCESSING_LOCATION;
+	const value = normalizeString(process.env.DATALAB_PROCESSING_LOCATION) ?? DEFAULT_PROCESSING_LOCATION;
 	const normalized = value.toLowerCase() as DatalabProcessingLocation;
 	if (!DATALAB_LOCATION_VALUES.has(normalized)) {
-		throw new Error(
-			`Failed to parse DATALAB_PROCESSING_LOCATION: expected "eu" or "us", got "${value}"`,
-		);
+		throw new Error(`Failed to parse DATALAB_PROCESSING_LOCATION: expected "eu" or "us", got "${value}"`);
 	}
 	return normalized;
 }
@@ -118,9 +98,7 @@ export function normalizeDatalabMode(value: unknown): DatalabMode {
 	if (!raw) return DEFAULT_DATALAB_MODE;
 	const normalized = raw.toLowerCase() as DatalabMode;
 	if (DATALAB_MODE_VALUES.has(normalized)) return normalized;
-	throw new Error(
-		`Failed to parse datalab mode: expected "fast", "balanced", or "accurate", got "${value}"`,
-	);
+	throw new Error(`Failed to parse datalab mode: expected "fast", "balanced", or "accurate", got "${value}"`);
 }
 
 export interface DatalabPDFExtractOptions {
@@ -192,18 +170,13 @@ export async function extractPDFViaDatalab(
 	const apiKey = await getDatalabApiKey(options.signal);
 	options.signal?.throwIfAborted();
 	if (!apiKey) {
-		throw new Error(
-			"Datalab PDF conversion requires a configured Datalab API key",
-		);
+		throw new Error("Datalab PDF conversion requires a configured Datalab API key");
 	}
 
 	const mode = options.mode ?? normalizeDatalabMode(process.env.DATALAB_MODE);
-	const processingLocation =
-		options.processingLocation ?? getDatalabProcessingLocation();
+	const processingLocation = options.processingLocation ?? getDatalabProcessingLocation();
 	const timeoutMs =
-		typeof options.timeoutMs === "number" &&
-		Number.isFinite(options.timeoutMs) &&
-		options.timeoutMs > 0
+		typeof options.timeoutMs === "number" && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0
 			? Math.floor(options.timeoutMs)
 			: DEFAULT_TIMEOUT_MS;
 	const deadline = Date.now() + timeoutMs;
@@ -238,17 +211,10 @@ export async function extractPDFViaDatalab(
 			apiKey,
 		);
 		if (!put.ok) {
-			throw new Error(
-				`Datalab PDF upload failed: HTTP ${put.status} ${put.statusText}`,
-			);
+			throw new Error(`Datalab PDF upload failed: HTTP ${put.status} ${put.statusText}`);
 		}
 
-		const confirmed = await confirmUpload(
-			apiKey,
-			String(fileId),
-			options.signal,
-			deadline,
-		);
+		const confirmed = await confirmUpload(apiKey, String(fileId), options.signal, deadline);
 		fileId = normalizeFileId(confirmed.file_id) ?? fileId;
 		reference = normalizeString(confirmed.reference) ?? reference;
 		if (!reference) {
@@ -285,17 +251,12 @@ export async function extractPDFViaDatalab(
 		// polled result carries a status. Key on status, never on success.
 		if (state.status === "complete") return toResult(state);
 		if (state.status === "failed") {
-			throw new Error(
-				`Datalab PDF conversion failed: ${state.error ?? "unknown error"}`,
-			);
+			throw new Error(`Datalab PDF conversion failed: ${state.error ?? "unknown error"}`);
 		}
 
 		const checkUrl = normalizeCheckUrl(state.request_check_url);
 		while (Date.now() < deadline) {
-			await sleep(
-				Math.min(DEFAULT_POLL_INTERVAL_MS, remaining(deadline)),
-				options.signal,
-			);
+			await sleep(Math.min(DEFAULT_POLL_INTERVAL_MS, remaining(deadline)), options.signal);
 			if (Date.now() >= deadline) break;
 			const poll = await fetchDatalab(
 				checkUrl,
@@ -309,9 +270,7 @@ export async function extractPDFViaDatalab(
 			const next = await readJsonResponse(poll, apiKey);
 			if (next.status === "complete") return toResult(next);
 			if (next.status === "failed") {
-				throw new Error(
-					`Datalab PDF conversion failed: ${next.error ?? "unknown error"}`,
-				);
+				throw new Error(`Datalab PDF conversion failed: ${next.error ?? "unknown error"}`);
 			}
 		}
 
@@ -369,10 +328,7 @@ async function confirmUpload(
 	return readJsonResponse(response, apiKey);
 }
 
-async function deleteDatalabFile(
-	apiKey: string,
-	fileId: string,
-): Promise<void> {
+async function deleteDatalabFile(apiKey: string, fileId: string): Promise<void> {
 	try {
 		await fetchDatalab(
 			`${getDatalabApiBase()}/files/${encodeURIComponent(fileId)}`,
@@ -397,16 +353,12 @@ function toResult(state: DatalabConversionState): DatalabPDFExtractResult {
 	return {
 		markdown,
 		pages: numericField(state.page_count) ?? countPageMarkers(markdown),
-		...(typeof quality === "number" && Number.isFinite(quality)
-			? { parseQualityScore: quality }
-			: {}),
+		...(typeof quality === "number" && Number.isFinite(quality) ? { parseQualityScore: quality } : {}),
 	};
 }
 
 function numericField(value: unknown): number | null {
-	return typeof value === "number" && Number.isFinite(value) && value > 0
-		? Math.floor(value)
-		: null;
+	return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : null;
 }
 
 function countPageMarkers(markdown: string): number {
@@ -425,9 +377,7 @@ function normalizeCheckUrl(value: unknown): string {
 		throw new Error("Datalab PDF conversion failed: invalid request_check_url");
 	}
 	if (checkUrl.origin !== apiBase.origin) {
-		throw new Error(
-			"Datalab PDF conversion failed: request_check_url has an unexpected origin",
-		);
+		throw new Error("Datalab PDF conversion failed: request_check_url has an unexpected origin");
 	}
 	return checkUrl.toString();
 }
@@ -436,9 +386,7 @@ function getDatalabApiUrl(): URL {
 	try {
 		return new URL(getDatalabApiBase());
 	} catch {
-		throw new Error(
-			"Failed to parse DATALAB_API_BASE: expected an absolute URL",
-		);
+		throw new Error("Failed to parse DATALAB_API_BASE: expected an absolute URL");
 	}
 }
 
@@ -446,10 +394,7 @@ function remaining(deadline: number): number {
 	return Math.max(1, deadline - Date.now());
 }
 
-function withTimeout(
-	signal: AbortSignal | undefined,
-	timeoutMs: number,
-): AbortSignal {
+function withTimeout(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
 	const timeout = AbortSignal.timeout(timeoutMs);
 	return signal ? AbortSignal.any([signal, timeout]) : timeout;
 }
@@ -477,11 +422,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 	});
 }
 
-async function fetchDatalab(
-	url: string,
-	init: RequestInit,
-	apiKey: string,
-): Promise<Response> {
+async function fetchDatalab(url: string, init: RequestInit, apiKey: string): Promise<Response> {
 	try {
 		return await fetch(url, { ...init, redirect: init.redirect ?? "error" });
 	} catch (error) {
@@ -494,10 +435,7 @@ async function fetchDatalab(
 	}
 }
 
-async function readJsonResponse(
-	response: Response,
-	apiKey: string,
-): Promise<Record<string, unknown>> {
+async function readJsonResponse(response: Response, apiKey: string): Promise<Record<string, unknown>> {
 	const text = await readResponseText(response);
 	if (!response.ok) {
 		const detail = text.trim().slice(0, MAX_ERROR_BODY_BYTES);

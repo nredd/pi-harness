@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmod, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const braveModuleUrl = new URL("../src/brave.ts", import.meta.url).href;
 const exaModuleUrl = new URL("../src/exa.ts", import.meta.url).href;
@@ -14,7 +14,7 @@ const searxngModuleUrl = new URL("../src/searxng.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 const indexModuleUrl = new URL("../src/index.ts", import.meta.url).href;
 
-function runChild(script, env) {
+async function runChild(script, env) {
 	const childEnv = { ...process.env };
 	for (const key of [
 		"PI_CODING_AGENT_DIR",
@@ -41,7 +41,7 @@ function runChild(script, env) {
 		delete childEnv[key];
 	}
 	Object.assign(childEnv, env);
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -51,7 +51,8 @@ function runChild(script, env) {
 
 test("Brave search applies domain filters and strips markup from results", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedHeaders = null;
 		globalThis.fetch = async (url, init) => {
@@ -78,11 +79,13 @@ test("Brave search applies domain filters and strips markup from results", async
 			token: capturedHeaders["X-Subscription-Token"],
 			results: result.results,
 		}));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		BRAVE_API_KEY: "brave-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			BRAVE_API_KEY: "brave-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -90,16 +93,19 @@ test("Brave search applies domain filters and strips markup from results", async
 	assert.match(output.q, /NOT site:gist\.github\.com/);
 	assert.equal(output.count, "20");
 	assert.equal(output.token, "brave-test-key");
-	assert.deepEqual(output.results, [{
-		title: "Node.js — fs module",
-		url: "https://github.com/nicobailon/pi-web-access",
-		snippet: "Work with files & directories fast &#x110000;",
-	}]);
+	assert.deepEqual(output.results, [
+		{
+			title: "Node.js — fs module",
+			url: "https://github.com/nicobailon/pi-web-access",
+			snippet: "Work with files & directories fast &#x110000;",
+		},
+	]);
 });
 
 test("Perplexity searches through the Search API and maps result snippets", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-perplexity-search-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const requests = [];
 		globalThis.fetch = async (url, init) => {
 			requests.push({ url: String(url), authorization: init.headers.Authorization, body: JSON.parse(init.body) });
@@ -131,11 +137,13 @@ test("Perplexity searches through the Search API and maps result snippets", asyn
 			filtered,
 			counts: [negative.results.length, nan.results.length, decimal.results.length],
 		}));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PERPLEXITY_API_KEY: "pplx-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PERPLEXITY_API_KEY: "pplx-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -151,7 +159,10 @@ test("Perplexity searches through the Search API and maps result snippets", asyn
 			search_domain_filter: ["example.com", "-reddit.com"],
 		},
 	});
-	assert.deepEqual(output.requests.slice(1).map((request) => request.body.max_results), [1, 5, 3]);
+	assert.deepEqual(
+		output.requests.slice(1).map((request) => request.body.max_results),
+		[1, 5, 3],
+	);
 	assert.deepEqual(output.filtered.results, [
 		{ title: "First page", url: "https://example.com/a", snippet: "Page text A" },
 		{ title: "Source 2", url: "https://example.com/b", snippet: "" },
@@ -162,7 +173,8 @@ test("Perplexity searches through the Search API and maps result snippets", asyn
 
 test("Perplexity prose answers use Sonar chat completions", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-perplexity-answer-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let request = null;
 		globalThis.fetch = async (url, init) => {
 			request = { url: String(url), body: JSON.parse(init.body) };
@@ -175,11 +187,13 @@ test("Perplexity prose answers use Sonar chat completions", async () => {
 		const { askPerplexity } = await import(${JSON.stringify(perplexityModuleUrl)});
 		const answer = await askPerplexity("Summarize this video");
 		console.log(JSON.stringify({ request, answer }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PERPLEXITY_API_KEY: "pplx-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PERPLEXITY_API_KEY: "pplx-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -191,7 +205,8 @@ test("Perplexity prose answers use Sonar chat completions", async () => {
 
 test("Tavily search uses bearer auth and maps filters/content", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tavily-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedHeaders = null;
 		let capturedBody = null;
@@ -218,11 +233,13 @@ test("Tavily search uses bearer auth and maps filters/content", async () => {
 			includeContent: true,
 		});
 		console.log(JSON.stringify({ capturedUrl, capturedHeaders, capturedBody, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		TAVILY_API_KEY: "tvly-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			TAVILY_API_KEY: "tvly-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -239,22 +256,35 @@ test("Tavily search uses bearer auth and maps filters/content", async () => {
 		exclude_domains: ["reddit.com"],
 	});
 	assert.equal(output.result.answer, "Tavily answer");
-	assert.deepEqual(output.result.results, [{ title: "Tavily Docs", url: "https://docs.tavily.com/search", snippet: "Search docs snippet" }]);
-	assert.deepEqual(output.result.inlineContent, [{ url: "https://docs.tavily.com/search", title: "Tavily Docs", content: "# Tavily Docs\nFull content", error: null }]);
+	assert.deepEqual(output.result.results, [
+		{ title: "Tavily Docs", url: "https://docs.tavily.com/search", snippet: "Search docs snippet" },
+	]);
+	assert.deepEqual(output.result.inlineContent, [
+		{
+			url: "https://docs.tavily.com/search",
+			title: "Tavily Docs",
+			content: "# Tavily Docs\nFull content",
+			error: null,
+		},
+	]);
 });
 
 test("Brave, keyed Exa, and Tavily honor base URL overrides without leaking credentials across origins", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-provider-base-url-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		braveApiKey: "brave-config-key",
-		braveBaseUrl: "https://gateway.example.com/brave/res/v1/",
-		exaApiKey: "exa-config-key",
-		exaBaseUrl: "https://gateway.example.com/exa/",
-		tavilyApiKey: "tavily-config-key",
-		tavilyBaseUrl: "https://gateway.example.com/tavily/",
-	}) + "\n");
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			braveApiKey: "brave-config-key",
+			braveBaseUrl: "https://gateway.example.com/brave/res/v1/",
+			exaApiKey: "exa-config-key",
+			exaBaseUrl: "https://gateway.example.com/exa/",
+			tavilyApiKey: "tavily-config-key",
+			tavilyBaseUrl: "https://gateway.example.com/tavily/",
+		})}\n`,
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
 			const target = String(url);
@@ -314,43 +344,60 @@ test("Brave, keyed Exa, and Tavily honor base URL overrides without leaking cred
 			plaintextError = error.message;
 		}
 		console.log(JSON.stringify({ calls, invalidError, plaintextError }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.deepEqual(output.calls.map((call) => call.target), [
-		"https://gateway.example.com/brave/res/v1/web/search?q=configured&count=5",
-		"https://redirect.example.com/brave/res/v1/web/search?q=configured&count=5",
-		"https://gateway.example.com/exa/search",
-		"https://redirect.example.com/exa/search",
-		"https://gateway.example.com/tavily/search",
-		"https://redirect.example.com/tavily/search",
-		"https://env.example.com/brave/res/v1/web/search?q=environment&count=5",
-		"https://env.example.com/exa/search",
-		"https://env.example.com/tavily/search",
-	]);
-	assert.deepEqual(output.calls.map((call) => call.credential), [
-		"brave-config-key", null,
-		"exa-config-key", null,
-		"Bearer tavily-config-key", null,
-		"brave-config-key", "exa-config-key", "Bearer tavily-config-key",
-	]);
+	assert.deepEqual(
+		output.calls.map((call) => call.target),
+		[
+			"https://gateway.example.com/brave/res/v1/web/search?q=configured&count=5",
+			"https://redirect.example.com/brave/res/v1/web/search?q=configured&count=5",
+			"https://gateway.example.com/exa/search",
+			"https://redirect.example.com/exa/search",
+			"https://gateway.example.com/tavily/search",
+			"https://redirect.example.com/tavily/search",
+			"https://env.example.com/brave/res/v1/web/search?q=environment&count=5",
+			"https://env.example.com/exa/search",
+			"https://env.example.com/tavily/search",
+		],
+	);
+	assert.deepEqual(
+		output.calls.map((call) => call.credential),
+		[
+			"brave-config-key",
+			null,
+			"exa-config-key",
+			null,
+			"Bearer tavily-config-key",
+			null,
+			"brave-config-key",
+			"exa-config-key",
+			"Bearer tavily-config-key",
+		],
+	);
 	assert.ok(output.calls.every((call) => call.redirect === "manual"));
-	assert.deepEqual(output.calls.slice(4, 6).map(({ method, hasBody, contentType }) => ({ method, hasBody, contentType })), [
-		{ method: "POST", hasBody: true, contentType: "application/json" },
-		{ method: "GET", hasBody: false, contentType: null },
-	]);
+	assert.deepEqual(
+		output.calls.slice(4, 6).map(({ method, hasBody, contentType }) => ({ method, hasBody, contentType })),
+		[
+			{ method: "POST", hasBody: true, contentType: "application/json" },
+			{ method: "GET", hasBody: false, contentType: null },
+		],
+	);
 	assert.match(output.invalidError, /^BRAVE_BASE_URL must be an absolute HTTP\(S\) URL$/);
 	assert.match(output.plaintextError, /^BRAVE_BASE_URL must be an absolute HTTPS URL$/);
 });
 
 test("provider base URLs allow HTTP only on exact loopback hosts", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-loopback-base-url-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
 			const target = String(url);
@@ -421,11 +468,13 @@ test("provider base URLs allow HTTP only on exact loopback hosts", async () => {
 			}
 		}
 		console.log(JSON.stringify({ calls, rejectedErrors, invalidErrors }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		BRAVE_API_KEY: "brave-loopback-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			BRAVE_API_KEY: "brave-loopback-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -445,7 +494,8 @@ test("provider base URLs allow HTTP only on exact loopback hosts", async () => {
 
 test("SearXNG search is SSRF-guarded and preferred first when configured", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "http://127.0.0.1:8443/",
@@ -467,25 +517,33 @@ test("SearXNG search is SSRF-guarded and preferred first when configured", async
 		const direct = await searchWithSearXNG("self hosted", { domainFilter: ["example.com", "-private.example.net"], numResults: 2 });
 		const auto = await search("local first", { provider: "auto" });
 		console.log(JSON.stringify({ calls, direct, auto }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.calls.length, 2);
-	assert.equal(output.calls[0].url, "http://127.0.0.1:8443/search?q=self+hosted+site%3Aexample.com+-site%3Aprivate.example.net&format=json");
+	assert.equal(
+		output.calls[0].url,
+		"http://127.0.0.1:8443/search?q=self+hosted+site%3Aexample.com+-site%3Aprivate.example.net&format=json",
+	);
 	assert.equal(output.calls[0].redirect, "manual");
-	assert.deepEqual(output.direct.results, [{ title: "Allowed", url: "https://docs.example.com/a", snippet: "allowed" }]);
+	assert.deepEqual(output.direct.results, [
+		{ title: "Allowed", url: "https://docs.example.com/a", snippet: "allowed" },
+	]);
 	assert.equal(output.auto.provider, "searxng");
 });
 
 test("SearXNG base URL allows configured loopback without global SSRF allow ranges", async () => {
 	for (const searxngBaseUrl of ["http://localhost:8888", "http://127.0.0.1:8888", "http://[::1]:8888"]) {
 		const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-loopback-"));
-		const child = runChild(`
+		const child = await runChild(
+			`
 			const { writeFileSync } = await import("node:fs");
 			writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({ searxngBaseUrl: ${JSON.stringify(searxngBaseUrl)} }));
 			const calls = [];
@@ -496,11 +554,13 @@ test("SearXNG base URL allows configured loopback without global SSRF allow rang
 			const { searchWithSearXNG } = await import(${JSON.stringify(searxngModuleUrl)});
 			const result = await searchWithSearXNG("local");
 			console.log(JSON.stringify({ calls, result }));
-		`, {
-			HOME: home,
-			USERPROFILE: home,
-			PI_CODING_AGENT_DIR: home,
-		});
+		`,
+			{
+				HOME: home,
+				USERPROFILE: home,
+				PI_CODING_AGENT_DIR: home,
+			},
+		);
 		assert.equal(child.status, 0, child.stderr);
 		const output = JSON.parse(child.stdout.trim());
 		assert.deepEqual(output.calls, [`${searxngBaseUrl}/search?q=local&format=json`]);
@@ -510,7 +570,8 @@ test("SearXNG base URL allows configured loopback without global SSRF allow rang
 
 test("SearXNG keeps the loopback exemption on the configured origin and blocks a pivot to another loopback service", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-pivot-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({ searxngBaseUrl: "http://127.0.0.1:8888" }));
 		const calls = [];
@@ -525,11 +586,13 @@ test("SearXNG keeps the loopback exemption on the configured origin and blocks a
 		try { await searchWithSearXNG("pivot"); }
 		catch (err) { pivotError = err.message; }
 		console.log(JSON.stringify({ calls, pivotError }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, [
@@ -541,7 +604,8 @@ test("SearXNG keeps the loopback exemption on the configured origin and blocks a
 
 test("SearXNG keeps the loopback exemption off another port on the same loopback host", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-port-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({ searxngBaseUrl: "http://127.0.0.1:8888" }));
 		const calls = [];
@@ -555,11 +619,13 @@ test("SearXNG keeps the loopback exemption off another port on the same loopback
 		try { await searchWithSearXNG("port"); }
 		catch (err) { portError = err.message; }
 		console.log(JSON.stringify({ calls, portError }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.deepEqual(output.calls, ["http://127.0.0.1:8888/search?q=port&format=json"]);
@@ -568,7 +634,8 @@ test("SearXNG keeps the loopback exemption off another port on the same loopback
 
 test("SearXNG search merges configured custom headers", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "http://127.0.0.1:8443/",
@@ -591,11 +658,13 @@ test("SearXNG search merges configured custom headers", async () => {
 		const { searchWithSearXNG } = await import(${JSON.stringify(searxngModuleUrl)});
 		await searchWithSearXNG("headers");
 		console.log(JSON.stringify({ capturedHeaders }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -606,7 +675,8 @@ test("SearXNG search merges configured custom headers", async () => {
 	});
 
 	const overrideHome = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-override-"));
-	const overrideChild = runChild(`
+	const overrideChild = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(overrideHome)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "http://127.0.0.1:8443/",
@@ -621,11 +691,13 @@ test("SearXNG search merges configured custom headers", async () => {
 		const { searchWithSearXNG } = await import(${JSON.stringify(searxngModuleUrl)});
 		await searchWithSearXNG("headers");
 		console.log(JSON.stringify({ capturedHeaders }));
-	`, {
-		HOME: overrideHome,
-		USERPROFILE: overrideHome,
-		PI_CODING_AGENT_DIR: overrideHome,
-	});
+	`,
+		{
+			HOME: overrideHome,
+			USERPROFILE: overrideHome,
+			PI_CODING_AGENT_DIR: overrideHome,
+		},
+	);
 
 	assert.equal(overrideChild.status, 0, overrideChild.stderr);
 	assert.deepEqual(JSON.parse(overrideChild.stdout.trim()).capturedHeaders, { accept: "application/custom-json" });
@@ -633,7 +705,8 @@ test("SearXNG search merges configured custom headers", async () => {
 
 test("SearXNG search strips configured headers on cross-origin redirects", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-redirect-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "http://127.0.0.1:8443/",
@@ -656,11 +729,13 @@ test("SearXNG search strips configured headers on cross-origin redirects", async
 		const { searchWithSearXNG } = await import(${JSON.stringify(searxngModuleUrl)});
 		await searchWithSearXNG("headers redirect");
 		console.log(JSON.stringify({ calls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -674,7 +749,8 @@ test("SearXNG search strips configured headers on cross-origin redirects", async
 
 test("SearXNG redirect validation rejects an unapproved private target", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-redirect-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "http://127.0.0.1:8443/",
@@ -691,11 +767,13 @@ test("SearXNG redirect validation rejects an unapproved private target", async (
 		} catch (error) {
 			console.log(JSON.stringify({ ok: false, error: String(error) }));
 		}
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -705,7 +783,8 @@ test("SearXNG redirect validation rejects an unapproved private target", async (
 
 test("malformed SearXNG SSRF config fails before hosted auto fallback", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-config-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFileSync } = await import("node:fs");
 		writeFileSync(${JSON.stringify(home)} + "/web-search.json", JSON.stringify({
 			searxngBaseUrl: "https://search.example.com",
@@ -721,12 +800,14 @@ test("malformed SearXNG SSRF config fails before hosted auto fallback", async ()
 		} catch (error) {
 			console.log(JSON.stringify({ ok: false, error: String(error) }));
 		}
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		TAVILY_API_KEY: "tvly-hosted-fallback-must-not-run",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			TAVILY_API_KEY: "tvly-hosted-fallback-must-not-run",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -736,7 +817,8 @@ test("malformed SearXNG SSRF config fails before hosted auto fallback", async ()
 
 test("auto provider falls through to Tavily after unavailable earlier providers", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tavily-auto-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url, init = {}) => {
 			const urlText = String(url);
@@ -756,11 +838,13 @@ test("auto provider falls through to Tavily after unavailable earlier providers"
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("auto tavily docs", { provider: "auto" });
 		console.log(JSON.stringify({ calls, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		TAVILY_API_KEY: "tvly-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			TAVILY_API_KEY: "tvly-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -772,7 +856,8 @@ test("auto provider falls through to Tavily after unavailable earlier providers"
 
 test("Exa direct API key ignores full legacy usage counter", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-paid-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const dir = ${JSON.stringify(home)};
 		const { readFileSync, writeFileSync } = await import("node:fs");
 		writeFileSync(dir + "/web-search.json", JSON.stringify({ exaApiKey: "exa-paid-key" }));
@@ -803,17 +888,24 @@ test("Exa direct API key ignores full legacy usage counter", async () => {
 			result,
 			usage,
 		}));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
 	assert.equal(output.available, true);
 	assert.equal(output.capturedUrl, "https://api.exa.ai/search");
-	assert.deepEqual(output.capturedBody, { query: "paid exa query", type: "auto", numResults: 5, contents: { highlights: true } });
+	assert.deepEqual(output.capturedBody, {
+		query: "paid exa query",
+		type: "auto",
+		numResults: 5,
+		contents: { highlights: true },
+	});
 	assert.equal(output.apiKey, "exa-paid-key");
 	assert.equal(output.integration, "pi-web-access");
 	assert.equal(output.result.answer, "Paid Exa answer\nSource: Exa Docs (https://exa.ai/docs)");
@@ -825,13 +917,22 @@ test("Exa command source is lazy, overrides stale env, and rotates per request",
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-command-"));
 	const commandPath = join(home, "read-key.sh");
 	const counterPath = join(home, "counter");
-	await writeFile(commandPath, `#!/bin/sh\ncount=0\n[ ! -f "$1" ] || count=$(cat "$1")\ncount=$((count + 1))\nprintf '%s' "$count" >"$1"\nprintf 'synthetic-exa-%s\\n' "$count"\n`, "utf8");
+	await writeFile(
+		commandPath,
+		`#!/bin/sh\ncount=0\n[ ! -f "$1" ] || count=$(cat "$1")\ncount=$((count + 1))\nprintf '%s' "$count" >"$1"\nprintf 'synthetic-exa-%s\\n' "$count"\n`,
+		"utf8",
+	);
 	await chmod(commandPath, 0o700);
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		exaApiKey: `!${commandPath} ${counterPath}`,
-	}) + "\n", "utf8");
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			exaApiKey: `!${commandPath} ${counterPath}`,
+		})}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { existsSync } from "node:fs";
 		const keys = [];
 		globalThis.fetch = async (_url, init) => {
@@ -847,12 +948,14 @@ test("Exa command source is lazy, overrides stale env, and rotates per request",
 		await searchWithExa("first");
 		await searchWithExa("second");
 		console.log(JSON.stringify({ available, lazy, keys }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		EXA_API_KEY: "stale-exa-environment-value",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			EXA_API_KEY: "stale-exa-environment-value",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout.trim()), {
@@ -867,11 +970,16 @@ test("failed Exa command source is redacted and blocks MCP or provider fallback"
 	const commandPath = join(home, "fail-key.sh");
 	await writeFile(commandPath, "#!/bin/sh\nprintf 'SYNTHETIC_SECRET_MUST_NOT_ESCAPE\\n' >&2\nexit 9\n", "utf8");
 	await chmod(commandPath, 0o700);
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		exaApiKey: `!${commandPath}`,
-	}) + "\n", "utf8");
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			exaApiKey: `!${commandPath}`,
+		})}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls += 1; throw new Error("unexpected fetch"); };
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
@@ -882,13 +990,15 @@ test("failed Exa command source is redacted and blocks MCP or provider fallback"
 			message = error.message;
 		}
 		console.log(JSON.stringify({ fetchCalls, message }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		EXA_API_KEY: "stale-exa-environment-value",
-		TAVILY_API_KEY: "stale-alternate-provider-value",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			EXA_API_KEY: "stale-exa-environment-value",
+			TAVILY_API_KEY: "stale-alternate-provider-value",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -901,19 +1011,22 @@ test("failed Exa command source is redacted and blocks MCP or provider fallback"
 test("Exa provider errors redact the resolved credential", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-redaction-"));
 	const secret = "SYNTHETIC_EXA_SECRET_MUST_NOT_ESCAPE";
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async () => new Response(${JSON.stringify("provider echoed SYNTHETIC_EXA_SECRET_MUST_NOT_ESCAPE")}, { status: 400 });
 		const { searchWithExa } = await import(${JSON.stringify(exaModuleUrl)});
 		let message = "";
 		try { await searchWithExa("redaction test"); }
 		catch (error) { message = error.message; }
 		console.log(JSON.stringify({ message }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		EXA_API_KEY: secret,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			EXA_API_KEY: secret,
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const { message } = JSON.parse(child.stdout.trim());
 	assert.equal(message.includes(secret), false);
@@ -922,7 +1035,8 @@ test("Exa provider errors redact the resolved credential", async () => {
 
 test("keyless Exa search sends filters to the advanced MCP tool as parameters", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-mcp-advanced-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let captured = null;
 		globalThis.fetch = async (url, init) => {
 			captured = { url: String(url), body: JSON.parse(init.body) };
@@ -946,11 +1060,13 @@ test("keyless Exa search sends filters to the advanced MCP tool as parameters", 
 			includeContent: true,
 		});
 		console.log(JSON.stringify({ captured, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const { captured, result } = JSON.parse(child.stdout.trim());
@@ -969,19 +1085,24 @@ test("keyless Exa search sends filters to the advanced MCP tool as parameters", 
 		textMaxCharacters: 50000,
 	});
 
-	assert.deepEqual(result.results, [{ title: "Advanced result", url: "https://docs.example.com/advanced", snippet: "" }]);
+	assert.deepEqual(result.results, [
+		{ title: "Advanced result", url: "https://docs.example.com/advanced", snippet: "" },
+	]);
 	assert.match(result.answer, /relevant highlight/);
-	assert.deepEqual(result.inlineContent, [{
-		url: "https://docs.example.com/advanced",
-		title: "Advanced result",
-		content: "full page text",
-		error: null,
-	}]);
+	assert.deepEqual(result.inlineContent, [
+		{
+			url: "https://docs.example.com/advanced",
+			title: "Advanced result",
+			content: "full page text",
+			error: null,
+		},
+	]);
 });
 
 test("keyless Exa search falls back to the default MCP tool when the advanced tool is missing", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-mcp-fallback-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const tools = [];
 		globalThis.fetch = async (url, init) => {
 			const target = String(url);
@@ -1006,11 +1127,13 @@ test("keyless Exa search falls back to the default MCP tool when the advanced to
 		const { searchWithExa } = await import(${JSON.stringify(exaModuleUrl)});
 		const result = await searchWithExa("fallback query", { domainFilter: ["example.com"] });
 		console.log(JSON.stringify({ tools, result }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const { tools, result } = JSON.parse(child.stdout.trim());
@@ -1023,11 +1146,16 @@ test("failed Gemini command source is redacted and blocks browser fallback", asy
 	const commandPath = join(home, "fail-key.sh");
 	await writeFile(commandPath, "#!/bin/sh\nprintf 'SYNTHETIC_GEMINI_SECRET_MUST_NOT_ESCAPE\\n' >&2\nexit 9\n", "utf8");
 	await chmod(commandPath, 0o700);
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		geminiApiKey: `!${commandPath}`,
-	}) + "\n", "utf8");
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			geminiApiKey: `!${commandPath}`,
+		})}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls += 1; throw new Error("unexpected fetch"); };
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
@@ -1038,12 +1166,14 @@ test("failed Gemini command source is redacted and blocks browser fallback", asy
 			message = error.message;
 		}
 		console.log(JSON.stringify({ fetchCalls, message }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		GEMINI_API_KEY: "stale-gemini-environment-value",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			GEMINI_API_KEY: "stale-gemini-environment-value",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1055,7 +1185,8 @@ test("failed Gemini command source is redacted and blocks browser fallback", asy
 
 test("OpenAI search requires web_search and maps domain filters", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedHeaders = null;
 		let capturedBody = null;
@@ -1099,11 +1230,13 @@ test("OpenAI search requires web_search and maps domain filters", async () => {
 			results: result.results,
 			answer: result.answer,
 		}));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		OPENAI_API_KEY: "sk-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			OPENAI_API_KEY: "sk-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1116,19 +1249,23 @@ test("OpenAI search requires web_search and maps domain filters", async () => {
 		blocked_domains: ["reddit.com"],
 	});
 	assert.equal(output.answer, "Answer from the web");
-	assert.deepEqual(output.results.map((result) => result.url), [
-		"https://openai.com/docs",
-		"https://openai.com/blog",
-	]);
+	assert.deepEqual(
+		output.results.map((result) => result.url),
+		["https://openai.com/docs", "https://openai.com/blog"],
+	);
 });
 
 test("OpenAI search uses configured Responses endpoint", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-url-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		openaiApiKey: "sk-config-key",
-		openaiResponsesUrl: "https://gateway.example.com/v1/responses",
-	}) + "\n");
-	const child = runChild(`
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			openaiApiKey: "sk-config-key",
+			openaiResponsesUrl: "https://gateway.example.com/v1/responses",
+		})}\n`,
+	);
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedAuthorization = "";
 		globalThis.fetch = async (url, init) => {
@@ -1145,11 +1282,13 @@ test("OpenAI search uses configured Responses endpoint", async () => {
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		const result = await searchWithOpenAI("gateway docs", { numResults: 1 });
 		console.log(JSON.stringify({ capturedUrl, capturedAuthorization, answer: result.answer }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1195,13 +1334,20 @@ test("curator auto default follows the active model provider", async () => {
 	const signIn = (isOAuth) => ({ model: { provider: "openai" }, modelRegistry: { isUsingOAuth: () => isOAuth } });
 	assert.equal(resolveCuratorDefaultProvider("auto", available, signIn(true)), "openai");
 	assert.equal(resolveCuratorDefaultProvider("auto", available, signIn(false)), "exa");
-	assert.equal(resolveCuratorDefaultProvider("auto", { ...available, exa: false }, { model: { provider: "openai" } }), "openai");
-	assert.equal(resolveCuratorDefaultProvider("auto", { ...available, openai: false, exa: false, bocha: true, ollama: true }), "bocha");
+	assert.equal(
+		resolveCuratorDefaultProvider("auto", { ...available, exa: false }, { model: { provider: "openai" } }),
+		"openai",
+	);
+	assert.equal(
+		resolveCuratorDefaultProvider("auto", { ...available, openai: false, exa: false, bocha: true, ollama: true }),
+		"bocha",
+	);
 });
 
 test("auto search prefers Codex-backed OpenAI search when the selected model is openai-codex", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-selected-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		globalThis.fetch = async (url) => {
 			capturedUrl = String(url);
@@ -1226,11 +1372,13 @@ test("auto search prefers Codex-backed OpenAI search when the selected model is 
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("current model search", { provider: "auto", extensionContext: ctx });
 		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, capturedUrl }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1241,7 +1389,8 @@ test("auto search prefers Codex-backed OpenAI search when the selected model is 
 
 test("auto search keeps selected Codex-backed OpenAI for result counts and recency filters", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-options-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		globalThis.fetch = async (url) => {
 			const requestUrl = String(url);
 			if (requestUrl === "https://chatgpt.com/backend-api/codex/responses") {
@@ -1277,11 +1426,13 @@ test("auto search keeps selected Codex-backed OpenAI for result counts and recen
 			recencyFilter: "week",
 		});
 		console.log(JSON.stringify({ provider: result.provider, answer: result.answer }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const result = JSON.parse(child.stdout.trim());
@@ -1291,7 +1442,8 @@ test("auto search keeps selected Codex-backed OpenAI for result counts and recen
 
 test("auto search falls through to Exa when selected Codex-backed OpenAI fails", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-failure-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const calls = [];
 		globalThis.fetch = async (url) => {
 			const requestUrl = String(url);
@@ -1324,11 +1476,13 @@ test("auto search falls through to Exa when selected Codex-backed OpenAI fails",
 			recencyFilter: "week",
 		});
 		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, calls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1340,7 +1494,8 @@ test("auto search falls through to Exa when selected Codex-backed OpenAI fails",
 
 test("auto search prefers official OpenAI search when the selected openai model uses ChatGPT sign-in", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-openai-oauth-selected-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const requests = [];
 		globalThis.fetch = async (url, init) => {
 			requests.push({ url: String(url), headers: Object.fromEntries(new Headers(init.headers)) });
@@ -1366,11 +1521,13 @@ test("auto search prefers official OpenAI search when the selected openai model 
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("current model search", { provider: "auto", extensionContext: ctx });
 		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, requests }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1382,7 +1539,8 @@ test("auto search prefers official OpenAI search when the selected openai model 
 
 test("auto search uses Exa before OpenAI when the selected model is not openai-codex", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-non-codex-selected-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		globalThis.fetch = async (url) => {
 			capturedUrl = String(url);
@@ -1408,11 +1566,13 @@ test("auto search uses Exa before OpenAI when the selected model is not openai-c
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("current model search", { provider: "auto", extensionContext: ctx });
 		console.log(JSON.stringify({ provider: result.provider, answer: result.answer, capturedUrl }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1423,7 +1583,8 @@ test("auto search uses Exa before OpenAI when the selected model is not openai-c
 
 test("OpenAI search falls back to API key when model registry cannot enumerate", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-partial-registry-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedBody = null;
 		globalThis.fetch = async (url, init) => {
 			capturedBody = JSON.parse(init.body);
@@ -1438,11 +1599,13 @@ test("OpenAI search falls back to API key when model registry cannot enumerate",
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		const result = await searchWithOpenAI("fallback docs", { numResults: 1 }, { modelRegistry: {} });
 		console.log(JSON.stringify({ answer: result.answer, model: capturedBody.model }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		OPENAI_API_KEY: "sk-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			OPENAI_API_KEY: "sk-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1452,10 +1615,14 @@ test("OpenAI search falls back to API key when model registry cannot enumerate",
 
 test("OpenAI search uses configured model with selected registry auth", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-model-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		openaiSearchModel: "gateway-search-model",
-	}) + "\n");
-	const child = runChild(`
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			openaiSearchModel: "gateway-search-model",
+		})}\n`,
+	);
+	const child = await runChild(
+		`
 		let capturedBody = null;
 		let selectedModel = null;
 		globalThis.fetch = async (url, init) => {
@@ -1486,11 +1653,13 @@ test("OpenAI search uses configured model with selected registry auth", async ()
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		const result = await searchWithOpenAI("registry docs", { numResults: 1 }, ctx);
 		console.log(JSON.stringify({ answer: result.answer, requestModel: capturedBody.model, selectedModel }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1501,7 +1670,8 @@ test("OpenAI search uses configured model with selected registry auth", async ()
 
 test("OpenAI search picks the newest Luna model from the registry", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-luna-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedBody = null;
 		globalThis.fetch = async (url, init) => {
 			capturedBody = JSON.parse(init.body);
@@ -1526,11 +1696,13 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		await searchWithOpenAI("luna docs", { numResults: 1 }, ctx);
 		console.log(JSON.stringify({ requestModel: capturedBody.model }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(JSON.parse(child.stdout.trim()).requestModel, "gpt-6-luna");
@@ -1538,10 +1710,14 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 
 test("OpenAI search honors configured provider priority", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-providers-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		openaiSearchProviders: ["unregistered-provider", "openai-codex-work", "openai-codex"],
-	}) + "\n");
-	const child = runChild(`
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			openaiSearchProviders: ["unregistered-provider", "openai-codex-work", "openai-codex"],
+		})}\n`,
+	);
+	const child = await runChild(
+		`
 		let capturedAuthorization = "";
 		globalThis.fetch = async (url, init) => {
 			capturedAuthorization = new Headers(init.headers).get("authorization");
@@ -1567,11 +1743,13 @@ test("OpenAI search honors configured provider priority", async () => {
 		const { searchWithOpenAI } = await import(${JSON.stringify(openaiModuleUrl)});
 		const result = await searchWithOpenAI("priority docs", { numResults: 1 }, ctx);
 		console.log(JSON.stringify({ answer: result.answer, capturedAuthorization }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1581,10 +1759,14 @@ test("OpenAI search honors configured provider priority", async () => {
 
 test("OpenAI search rejects invalid openaiSearchProviders", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-providers-invalid-"));
-	await writeFile(join(home, "web-search.json"), JSON.stringify({
-		openaiSearchProviders: ["openai-codex", ""],
-	}) + "\n");
-	const child = runChild(`
+	await writeFile(
+		join(home, "web-search.json"),
+		`${JSON.stringify({
+			openaiSearchProviders: ["openai-codex", ""],
+		})}\n`,
+	);
+	const child = await runChild(
+		`
 		const ctx = {
 			modelRegistry: {
 				getAll: () => [{ provider: "openai-codex", id: "gpt-5.6-terra" }],
@@ -1609,12 +1791,14 @@ test("OpenAI search rejects invalid openaiSearchProviders", async () => {
 			}
 		}
 		console.log(JSON.stringify({ outcomes, fetchCalls }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		OPENAI_API_KEY: "sk-must-not-be-billed",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			OPENAI_API_KEY: "sk-must-not-be-billed",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
@@ -1627,7 +1811,8 @@ test("OpenAI search rejects invalid openaiSearchProviders", async () => {
 
 test("Gemini API search uses its search-only default model", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-default-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedBody = null;
 		let capturedHeaders = null;
@@ -1643,16 +1828,21 @@ test("Gemini API search uses its search-only default model", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		const result = await search("latest TypeScript version", { provider: "gemini" });
 		console.log(JSON.stringify({ capturedUrl, capturedBody, capturedHeaders, provider: result.provider }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		GEMINI_API_KEY: "gemini-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			GEMINI_API_KEY: "gemini-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.capturedUrl, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent");
+	assert.equal(
+		output.capturedUrl,
+		"https://generativelanguage.googleapis.com/v1beta/models/gemini-3.6-flash:generateContent",
+	);
 	assert.equal(output.capturedHeaders["x-goog-api-key"], "gemini-test-key");
 	assert.deepEqual(output.capturedBody.tools, [{ google_search: {} }]);
 	assert.equal(output.provider, "gemini");
@@ -1660,7 +1850,8 @@ test("Gemini API search uses its search-only default model", async () => {
 
 test("Gemini API search preserves the configured searchModel", async () => {
 	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-configured-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { writeFile } = await import("node:fs/promises");
 		await writeFile(process.env.PI_CODING_AGENT_DIR + "/web-search.json", JSON.stringify({ searchModel: "custom-gemini-model" }));
 
@@ -1677,15 +1868,20 @@ test("Gemini API search preserves the configured searchModel", async () => {
 		const { search } = await import(${JSON.stringify(searchModuleUrl)});
 		await search("configured model", { provider: "gemini" });
 		console.log(JSON.stringify({ capturedUrl, capturedHeaders }));
-	`, {
-		HOME: home,
-		USERPROFILE: home,
-		PI_CODING_AGENT_DIR: home,
-		GEMINI_API_KEY: "gemini-test-key",
-	});
+	`,
+		{
+			HOME: home,
+			USERPROFILE: home,
+			PI_CODING_AGENT_DIR: home,
+			GEMINI_API_KEY: "gemini-test-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout.trim());
-	assert.equal(output.capturedUrl, "https://generativelanguage.googleapis.com/v1beta/models/custom-gemini-model:generateContent");
+	assert.equal(
+		output.capturedUrl,
+		"https://generativelanguage.googleapis.com/v1beta/models/custom-gemini-model:generateContent",
+	);
 	assert.equal(output.capturedHeaders["x-goog-api-key"], "gemini-test-key");
 });

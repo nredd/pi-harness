@@ -1,8 +1,13 @@
 import type { ModelThinkingLevel, ThinkingLevel } from "@earendil-works/pi-ai";
-import type { complete, Api, Message, Model } from "@earendil-works/pi-ai/compat";
+import type { Api, complete, Message, Model } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { findModelWithProviderRouting, isModelInScope, splitThinkingSuffix, type SummaryThinkingLevel } from "./summary-model-scope.ts";
 import type { QueryResultData } from "./storage.ts";
+import {
+	findModelWithProviderRouting,
+	isModelInScope,
+	type SummaryThinkingLevel,
+	splitThinkingSuffix,
+} from "./summary-model-scope.ts";
 
 type ProviderHeaders = Record<string, string | null>;
 type CompleteFunction = typeof complete;
@@ -29,7 +34,10 @@ export interface SummaryMeta {
 	edited?: boolean;
 }
 
-export type SummaryGenerationContext = Pick<ExtensionContext, "model" | "modelRegistry" | "sessionManager" | "scopedModels">;
+export type SummaryGenerationContext = Pick<
+	ExtensionContext,
+	"model" | "modelRegistry" | "sessionManager" | "scopedModels"
+>;
 
 function estimateTokens(text: string): number {
 	const trimmed = text.trim();
@@ -81,7 +89,7 @@ export function buildSummaryPrompt(results: QueryResultData[], feedback?: string
 		"- Include key findings and caveats.",
 		"- Do not invent sources or claims.",
 		"- If evidence is weak or conflicting, say so explicitly.",
-		"- End with a short \"Sources\" section listing the most relevant URLs.",
+		'- End with a short "Sources" section listing the most relevant URLs.',
 	];
 
 	const extraInstructions = typeof instructions === "string" ? instructions.trim() : "";
@@ -126,18 +134,10 @@ function buildDeterministicAnswerPreview(answer: string): string {
 
 function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 	if (results.length === 0) {
-		return [
-			"No completed search results were available when the curator session finished.",
-			"",
-			"Sources",
-			"- None",
-		];
+		return ["No completed search results were available when the curator session finished.", "", "Sources", "- None"];
 	}
 
-	const lines: string[] = [
-		"Summary based on the currently selected search results.",
-		"",
-	];
+	const lines: string[] = ["Summary based on the currently selected search results.", ""];
 
 	const sourceUrls: string[] = [];
 	let successful = 0;
@@ -155,7 +155,9 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 		if (preview.length > 0) {
 			lines.push(`- ${result.query}: ${preview}`);
 		} else {
-			lines.push(`- ${result.query}: returned ${result.results.length} source${result.results.length === 1 ? "" : "s"} without answer text.`);
+			lines.push(
+				`- ${result.query}: returned ${result.results.length} source${result.results.length === 1 ? "" : "s"} without answer text.`,
+			);
 		}
 
 		for (const source of result.results) {
@@ -188,9 +190,10 @@ function buildDeterministicSummaryLines(results: QueryResultData[]): string[] {
 
 export function buildDeterministicSummary(results: QueryResultData[]): { summary: string; meta: SummaryMeta } {
 	const summary = buildDeterministicSummaryLines(results).join("\n").trim();
-	const nonEmptySummary = summary.length > 0
-		? summary
-		: "No completed search results were available when the curator session finished.\n\nSources\n- None";
+	const nonEmptySummary =
+		summary.length > 0
+			? summary
+			: "No completed search results were available when the curator session finished.\n\nSources\n- None";
 
 	return {
 		summary: nonEmptySummary,
@@ -219,7 +222,10 @@ function parseModelSelector(value: string): { provider: string; id: string; thin
 	};
 }
 
-async function resolveThinkingLevel(model: Model<Api>, requested?: SummaryThinkingLevel): Promise<ModelThinkingLevel | undefined> {
+async function resolveThinkingLevel(
+	model: Model<Api>,
+	requested?: SummaryThinkingLevel,
+): Promise<ModelThinkingLevel | undefined> {
 	if (!requested) return undefined;
 	const { clampThinkingLevel } = await import("@earendil-works/pi-ai");
 	return clampThinkingLevel(model, requested as ModelThinkingLevel);
@@ -228,13 +234,26 @@ async function resolveThinkingLevel(model: Model<Api>, requested?: SummaryThinki
 async function resolveSummaryModelCandidates(
 	ctx: SummaryGenerationContext,
 	modelOverride?: string,
-): Promise<{ candidates: Array<{ model: Model<Api>; apiKey?: string; headers?: ProviderHeaders; thinkingLevel?: SummaryThinkingLevel }>; errors: string[] }> {
+): Promise<{
+	candidates: Array<{
+		model: Model<Api>;
+		apiKey?: string;
+		headers?: ProviderHeaders;
+		thinkingLevel?: SummaryThinkingLevel;
+	}>;
+	errors: string[];
+}> {
 	const specs: Array<{ provider: string; id: string; thinkingLevel?: SummaryThinkingLevel }> = [];
 	const normalizedOverride = typeof modelOverride === "string" ? modelOverride.trim() : "";
 	if (normalizedOverride.length > 0) specs.push(parseModelSelector(normalizedOverride));
 	specs.push(...PREFERRED_SUMMARY_MODELS);
 
-	const candidates: Array<{ model: Model<Api>; apiKey?: string; headers?: ProviderHeaders; thinkingLevel?: SummaryThinkingLevel }> = [];
+	const candidates: Array<{
+		model: Model<Api>;
+		apiKey?: string;
+		headers?: ProviderHeaders;
+		thinkingLevel?: SummaryThinkingLevel;
+	}> = [];
 	const errors: string[] = [];
 	const seen = new Set<string>();
 	for (const spec of specs) {
@@ -308,7 +327,7 @@ export async function generateSummaryDraft(
 	deadlineMs = SUMMARY_GENERATION_DEADLINE_MS,
 	instructions?: string,
 ): Promise<{ summary: string; meta: SummaryMeta }> {
-	if (!ctx || !ctx.modelRegistry) {
+	if (!ctx?.modelRegistry) {
 		throw new Error("Summary generation context unavailable");
 	}
 	if (signal?.aborted) throw new Error("Aborted");
@@ -317,14 +336,15 @@ export async function generateSummaryDraft(
 	const customCompleteFn = completeFn !== undefined;
 	// streamSimple is Pi's provider-neutral path and routes virtual models; complete() does not (#574).
 	const usesRegistryStreamSimple = !customCompleteFn && typeof registry.streamSimple === "function";
-	const usesRegistryComplete = !customCompleteFn && !usesRegistryStreamSimple && typeof registry.complete === "function";
+	const usesRegistryComplete =
+		!customCompleteFn && !usesRegistryStreamSimple && typeof registry.complete === "function";
 	let piAiCompat: typeof import("@earendil-works/pi-ai/compat") | undefined;
 
 	const generationStartedAt = Date.now();
 	const deadlineController = new AbortController();
 	const deadlineMarker = Symbol("summary-generation-deadline");
 	let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
-	const deadlinePromise = new Promise<typeof deadlineMarker>(resolve => {
+	const deadlinePromise = new Promise<typeof deadlineMarker>((resolve) => {
 		deadlineTimer = setTimeout(() => {
 			deadlineController.abort();
 			resolve(deadlineMarker);
@@ -334,14 +354,12 @@ export async function generateSummaryDraft(
 	let callerAbortListener: (() => void) | undefined;
 	const callerAbortPromise = signal
 		? new Promise<never>((_, reject) => {
-			callerAbortListener = () => reject(new Error("Aborted"));
-			if (signal.aborted) callerAbortListener();
-			else signal.addEventListener("abort", callerAbortListener, { once: true });
-		})
+				callerAbortListener = () => reject(new Error("Aborted"));
+				if (signal.aborted) callerAbortListener();
+				else signal.addEventListener("abort", callerAbortListener, { once: true });
+			})
 		: undefined;
-	const completionSignal = signal
-		? AbortSignal.any([signal, deadlineController.signal])
-		: deadlineController.signal;
+	const completionSignal = signal ? AbortSignal.any([signal, deadlineController.signal]) : deadlineController.signal;
 
 	function checkSummaryDeadline(): void {
 		if (signal?.aborted) throw new Error("Aborted");
@@ -355,7 +373,10 @@ export async function generateSummaryDraft(
 	async function raceSummaryOperation<T>(operation: Promise<T>): Promise<T> {
 		// A provider may ignore AbortSignal and never settle; observe it before racing so
 		// its eventual rejection cannot become an unhandled promise rejection.
-		void operation.then(() => undefined, () => undefined);
+		void operation.then(
+			() => undefined,
+			() => undefined,
+		);
 		checkSummaryDeadline();
 		const contenders: Promise<unknown>[] = [operation, deadlinePromise];
 		if (callerAbortPromise) contenders.push(callerAbortPromise);
@@ -373,12 +394,19 @@ export async function generateSummaryDraft(
 			if (!customCompleteFn && !usesRegistryStreamSimple && !usesRegistryComplete) {
 				piAiCompat = await raceSummaryOperation(import("@earendil-works/pi-ai/compat"));
 			}
-			if (!usesRegistryStreamSimple) completeFn ??= usesRegistryComplete ? registry.complete!.bind(registry) as CompleteFunction : piAiCompat!.complete;
+			if (!usesRegistryStreamSimple)
+				completeFn ??= usesRegistryComplete
+					? (registry.complete!.bind(registry) as CompleteFunction)
+					: piAiCompat!.complete;
 			resolved = await raceSummaryOperation(resolveSummaryModelCandidates(ctx, modelOverride));
 		} catch (err) {
 			checkSummaryDeadline();
 			const message = err instanceof Error ? err.message : String(err);
-			return buildFallbackSummary(results, `summary-model-settings-error: ${message}`, Date.now() - generationStartedAt);
+			return buildFallbackSummary(
+				results,
+				`summary-model-settings-error: ${message}`,
+				Date.now() - generationStartedAt,
+			);
 		}
 
 		let lastError = resolved.errors.at(-1);
@@ -394,9 +422,10 @@ export async function generateSummaryDraft(
 					timestamp: Date.now(),
 				};
 				const requestedThinkingLevel = await raceSummaryOperation(resolveThinkingLevel(model, thinkingLevel));
-				const enabledThinkingLevel = requestedThinkingLevel && requestedThinkingLevel !== "off"
-					? requestedThinkingLevel as ThinkingLevel
-					: undefined;
+				const enabledThinkingLevel =
+					requestedThinkingLevel && requestedThinkingLevel !== "off"
+						? (requestedThinkingLevel as ThinkingLevel)
+						: undefined;
 				const simpleOptions = {
 					sessionId,
 					cacheRetention: "none" as const,

@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const realPiUrl = import.meta.resolve("@earendil-works/pi-coding-agent");
@@ -38,10 +38,10 @@ const hostRedirectHook = `
 		});
 	`;
 
-function run({ messages = [], hook = "", legacyHost = false } = {}) {
+async function run({ messages = [], hook = "", legacyHost = false } = {}) {
 	const root = mkdtempSync(join(tmpdir(), "pi-web-access-version-"));
 	writeFileSync(join(root, "web-search.json"), JSON.stringify({ toolActivation: "dynamic" }), "utf8");
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			${hook}
 			const warnings = [];
@@ -83,27 +83,40 @@ function run({ messages = [], hook = "", legacyHost = false } = {}) {
 	return JSON.parse(child.stdout);
 }
 
-test("activation ignores the imported Pi version and needs no Pi package on disk", () => {
-	const state = run({ hook: hostRedirectHook });
+test("activation ignores the imported Pi version and needs no Pi package on disk", async () => {
+	const state = await run({ hook: hostRedirectHook });
 	assert.deepEqual(state.warnings, []);
 	assert.ok(state.active.includes("web_enable"), `expected web_enable, got ${state.active.join(", ")}`);
 	const web = ["web_search", "source_check", "fetch_content", "get_search_content"];
-	assert.deepEqual(state.active.filter(name => web.includes(name)), [], `web tools should stay dormant, got ${state.active.join(", ")}`);
+	assert.deepEqual(
+		state.active.filter((name) => web.includes(name)),
+		[],
+		`web tools should stay dormant, got ${state.active.join(", ")}`,
+	);
 });
 
-test("a host-redirected warm session restores exactly the tools it recorded", () => {
+test("a host-redirected warm session restores exactly the tools it recorded", async () => {
 	const messages = [
-		{ role: "system", content: "", toolsAdded: [{ name: "web_search", description: "", parameters: { type: "object" } }], timestamp: 1 },
+		{
+			role: "system",
+			content: "",
+			toolsAdded: [{ name: "web_search", description: "", parameters: { type: "object" } }],
+			timestamp: 1,
+		},
 		{ role: "system", content: "", toolsRemoved: [{ name: "source_check" }], timestamp: 2 },
 	];
-	const state = run({ messages, hook: hostRedirectHook });
+	const state = await run({ messages, hook: hostRedirectHook });
 	assert.deepEqual(state.warnings, []);
 	assert.ok(state.active.includes("web_search"), `expected restored web_search, got ${state.active.join(", ")}`);
-	assert.equal(state.active.includes("fetch_content"), false, `fetch_content was never recorded, got ${state.active.join(", ")}`);
+	assert.equal(
+		state.active.includes("fetch_content"),
+		false,
+		`fetch_content was never recorded, got ${state.active.join(", ")}`,
+	);
 });
 
-test("a host older than 0.86.0 falls back to eager web tools without crashing", () => {
-	const state = run({ legacyHost: true });
+test("a host older than 0.86.0 falls back to eager web tools without crashing", async () => {
+	const state = await run({ legacyHost: true });
 	assert.equal(state.warnings.length, 1);
 	assert.match(state.warnings[0], /requires Pi 0\.86\.0 or newer/);
 	assert.equal(state.active.includes("web_enable"), false);

@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const PARALLEL_SEARCH_URL = "https://api.parallel.ai/v1/search";
@@ -121,9 +121,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"Parallel API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "parallelApiKey": "your-key" }\n` +
-			"  2. Set PARALLEL_API_KEY environment variable\n" +
-			"Get a key at https://platform.parallel.ai",
+				`  1. Create ${CONFIG_PATH} with { "parallelApiKey": "your-key" }\n` +
+				"  2. Set PARALLEL_API_KEY environment variable\n" +
+				"Get a key at https://platform.parallel.ai",
 		);
 	}
 	return key;
@@ -174,7 +174,10 @@ function recencyToAfterDate(filter: string): string {
 	return new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
 }
 
-function mapDomainFilter(domainFilter: string[] | undefined): { include_domains?: string[]; exclude_domains?: string[] } {
+function mapDomainFilter(domainFilter: string[] | undefined): {
+	include_domains?: string[];
+	exclude_domains?: string[];
+} {
 	if (!domainFilter?.length) return {};
 	const include_domains: string[] = [];
 	const exclude_domains: string[] = [];
@@ -267,7 +270,11 @@ function mapExtractResult(result: V1ExtractResult | undefined | null): Extracted
 	};
 }
 
-function buildExtractRequestBody(url: string, options: ExtractOptions = {}, fullContent = false): Record<string, unknown> {
+function buildExtractRequestBody(
+	url: string,
+	options: ExtractOptions = {},
+	fullContent = false,
+): Record<string, unknown> {
 	const body: Record<string, unknown> = { urls: [url] };
 	const prompt = options.prompt?.trim();
 	if (prompt) body.objective = prompt;
@@ -277,7 +284,7 @@ function buildExtractRequestBody(url: string, options: ExtractOptions = {}, full
 
 function findExtractResult(results: V1ExtractResult[] | undefined, url: string): V1ExtractResult | undefined {
 	if (!Array.isArray(results)) return undefined;
-	return results.find(item => item?.url === url) ?? results[0];
+	return results.find((item) => item?.url === url) ?? results[0];
 }
 
 function hasExtractUrlError(errors: unknown, url: string): boolean {
@@ -362,7 +369,7 @@ async function parallelFetch(
 	}
 
 	try {
-		const data = await response.json() as Record<string, unknown>;
+		const data = (await response.json()) as Record<string, unknown>;
 		activityMonitor.logComplete(activityId, response.status);
 		return data;
 	} catch (err) {

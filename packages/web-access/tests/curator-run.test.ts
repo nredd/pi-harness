@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { test } from "vitest";
 
 import { CuratorRunState, registerCuratorRunLifecycle } from "../src/curator-run.ts";
 
@@ -33,7 +33,10 @@ test("approval changes only inherited summary-review workflows for the current p
 test("registered lifecycle preserves approval across internal turns and resets at run boundaries", async () => {
 	const handlers = new Map();
 	const state = registerCuratorRunLifecycle({
-		on(event, handler) { handlers.set(event, handler); },
+		// @ts-expect-error -- untyped upstream test double
+		on(event, handler) {
+			handlers.set(event, handler);
+		},
 	});
 
 	await handlers.get("before_agent_start")?.({}, {});

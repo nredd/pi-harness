@@ -1,28 +1,34 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { afterAll, test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
 import { clearResults, getResult } from "../src/storage.ts";
 
 const originalFetch = globalThis.fetch;
-after(() => { globalThis.fetch = originalFetch; });
+afterAll(() => {
+	globalThis.fetch = originalFetch;
+});
 
 test("answer mode stores original fetched content instead of its answer presentation", async () => {
 	clearResults();
 	const originalContent = "Original page content. ".repeat(60);
-	globalThis.fetch = async () => new Response(
-		`<!doctype html><html><head><title>Stored Page</title></head><body><article><h1>Stored Page</h1><p>${originalContent}</p></article></body></html>`,
-		{ status: 200, headers: { "content-type": "text/html" } },
-	);
+	globalThis.fetch = async () =>
+		new Response(
+			`<!doctype html><html><head><title>Stored Page</title></head><body><article><h1>Stored Page</h1><p>${originalContent}</p></article></body></html>`,
+			{ status: 200, headers: { "content-type": "text/html" } },
+		);
 	const tools = [];
 	initializeExtension({
-		registerTool(tool) { tools.push(tool); },
+		registerTool(tool) {
+			tools.push(tool);
+		},
 		registerCommand() {},
 		registerShortcut() {},
+		// @ts-expect-error -- untyped upstream test double
 		on() {},
 		appendEntry() {},
 	});
-	const tool = tools.find(registered => registered.name === "fetch_content");
+	const tool = tools.find((registered) => registered.name === "fetch_content");
 	assert.ok(tool);
 
 	const result = await tool.execute(

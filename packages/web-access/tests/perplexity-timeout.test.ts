@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, before, test } from "node:test";
+import { afterAll, beforeAll, test } from "vitest";
 
 const originalFetch = globalThis.fetch;
 const originalTimeout = AbortSignal.timeout;
@@ -10,14 +10,14 @@ const savedEnv = { ...process.env };
 let home;
 let searchWithPerplexity;
 
-before(async () => {
+beforeAll(async () => {
 	home = await mkdtemp(join(tmpdir(), "pi-web-perplexity-timeout-"));
 	process.env.PI_CODING_AGENT_DIR = home;
 	process.env.PERPLEXITY_API_KEY = "test-key";
 	({ searchWithPerplexity } = await import("../src/perplexity.ts"));
 });
 
-after(async () => {
+afterAll(async () => {
 	globalThis.fetch = originalFetch;
 	AbortSignal.timeout = originalTimeout;
 	process.env = savedEnv;
@@ -28,9 +28,13 @@ const timeoutReason = () => new DOMException("The operation was aborted due to t
 
 test("Perplexity's own deadline surfaces as a 408 timeout, not a cancellation", async () => {
 	AbortSignal.timeout = () => AbortSignal.abort(timeoutReason());
-	globalThis.fetch = async (_url, init) => { throw init.signal.reason; };
+	globalThis.fetch = async (_url, init) => {
+		throw init.signal.reason;
+	};
 	try {
-		await assert.rejects(searchWithPerplexity("headers stall"), { message: "Perplexity API error 408: request timed out" });
+		await assert.rejects(searchWithPerplexity("headers stall"), {
+			message: "Perplexity API error 408: request timed out",
+		});
 	} finally {
 		AbortSignal.timeout = originalTimeout;
 	}
@@ -39,6 +43,7 @@ test("Perplexity's own deadline surfaces as a 408 timeout, not a cancellation", 
 test("a deadline while reading the body is also a 408 timeout", async () => {
 	const deadline = new AbortController();
 	AbortSignal.timeout = () => deadline.signal;
+	// @ts-expect-error -- untyped upstream test double
 	globalThis.fetch = async (_url, init) => ({
 		ok: true,
 		status: 200,
@@ -48,7 +53,9 @@ test("a deadline while reading the body is also a 408 timeout", async () => {
 		},
 	});
 	try {
-		await assert.rejects(searchWithPerplexity("body stall"), { message: "Perplexity API error 408: request timed out" });
+		await assert.rejects(searchWithPerplexity("body stall"), {
+			message: "Perplexity API error 408: request timed out",
+		});
 	} finally {
 		AbortSignal.timeout = originalTimeout;
 	}

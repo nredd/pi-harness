@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
-import { normalizeDomain } from "./domain-filter-normalization.ts";
 import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
+import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { formatSearchResultsAsAnswer } from "./search-answer-formatting.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
@@ -87,9 +87,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!key) {
 		throw new Error(
 			"Searchinfinity API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "searchinfinityApiKey": "your-key" }\n` +
-			"  2. Set SEARCHINFINITY_API_KEY environment variable\n" +
-			"Create a key at https://console.byteplus.com/search-infinity/api-key",
+				`  1. Create ${CONFIG_PATH} with { "searchinfinityApiKey": "your-key" }\n` +
+				"  2. Set SEARCHINFINITY_API_KEY environment variable\n" +
+				"Create a key at https://console.byteplus.com/search-infinity/api-key",
 		);
 	}
 	return key;
@@ -182,7 +182,9 @@ async function searchinfinityJsonRequest(
 
 	const raw = await response.text();
 	if (!response.ok) {
-		throw new Error(`Searchinfinity Search API error ${response.status}: ${redactCredential(raw, apiKey).slice(0, 300)}`);
+		throw new Error(
+			`Searchinfinity Search API error ${response.status}: ${redactCredential(raw, apiKey).slice(0, 300)}`,
+		);
 	}
 	let data: SearchinfinitySearchResponse;
 	try {
@@ -193,12 +195,11 @@ async function searchinfinityJsonRequest(
 	const businessError = data.ResponseMetadata?.Error;
 	if (businessError && (businessError.Code || businessError.Message)) {
 		const code = typeof businessError.Code === "string" && businessError.Code ? businessError.Code : "unknown";
-		const message = typeof businessError.Message === "string" && businessError.Message ? businessError.Message : "unknown error";
+		const message =
+			typeof businessError.Message === "string" && businessError.Message ? businessError.Message : "unknown error";
 		const status = businessErrorStatus(businessError.CodeN, code, message);
 		const codeLabel = typeof businessError.CodeN === "number" ? `${businessError.CodeN} ${code}` : code;
-		throw new Error(
-			`Searchinfinity Search API error ${status ?? "unknown"}: ${message} (code ${codeLabel})`,
-		);
+		throw new Error(`Searchinfinity Search API error ${status ?? "unknown"}: ${message} (code ${codeLabel})`);
 	}
 	return data;
 }
@@ -212,11 +213,13 @@ function mapSearchResults(results: SearchinfinityWebResult[] | undefined): Searc
 		const url = item.Url.trim();
 		const summary = typeof item.Summary === "string" ? item.Summary.replace(/\s+/g, " ").trim() : "";
 		const snippet = typeof item.Snippet === "string" ? item.Snippet.replace(/\s+/g, " ").trim() : "";
-		return [{
-			title: typeof item.Title === "string" && item.Title.trim() ? item.Title.trim() : url,
-			url,
-			snippet: summary || snippet,
-		}];
+		return [
+			{
+				title: typeof item.Title === "string" && item.Title.trim() ? item.Title.trim() : url,
+				url,
+				snippet: summary || snippet,
+			},
+		];
 	});
 }
 

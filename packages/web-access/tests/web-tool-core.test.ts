@@ -1,27 +1,43 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const coreUrl = new URL("../src/web-tool-core.ts", import.meta.url).href;
 
-// Every child runs with @earendil-works/* unresolvable, proving the standalone
-// core never needs the Pi runtime, and logs every module it loads.
-const hookSource = `
-import { appendFileSync } from "node:fs";
-let logPath;
-export function initialize(data) { logPath = data.logPath; }
-export async function resolve(specifier, context, nextResolve) {
-	if (specifier.startsWith("@earendil-works/")) {
-		appendFileSync(logPath, "BLOCKED " + specifier + "\\n");
-		throw new Error("Pi runtime import blocked: " + specifier);
+// Every run has @earendil-works/* blocked, proving the standalone core never needs the Pi runtime, and
+// logs the first load of every tracked source module. Module mocks stand in for the child's ESM loader hook.
+const trackedModules = [
+	"extract",
+	"index",
+	"tool-activation",
+	"curator-page",
+	"curator-run",
+	"curator-server",
+	"summary-review",
+	"summary-model-scope",
+	"page-query",
+	"query-rewrite",
+].map((name) => fileURLToPath(new URL(`../src/${name}.ts`, import.meta.url)));
+const prelude = (logPath) => `
+	import { appendFileSync } from "node:fs";
+	import { pathToFileURL } from "node:url";
+	const log = (line) => appendFileSync(${JSON.stringify(logPath)}, line + "\\n");
+	for (const specifier of ["@earendil-works/pi-ai", "@earendil-works/pi-ai/compat", "@earendil-works/pi-coding-agent", "@earendil-works/pi-tui"]) {
+		vi.doMock(specifier, () => {
+			log("BLOCKED " + specifier);
+			throw new Error("Pi runtime import blocked: " + specifier);
+		});
 	}
-	const resolved = await nextResolve(specifier, context);
-	appendFileSync(logPath, "LOADED " + resolved.url + "\\n");
-	return resolved;
-}
+	for (const path of ${JSON.stringify(trackedModules)}) {
+		vi.doMock(path, async () => {
+			log("LOADED " + pathToFileURL(path).href);
+			return await vi.importActual(path);
+		});
+	}
 `;
 
 const ARTICLE_URL = "http://93.184.216.34/article";
@@ -53,18 +69,14 @@ globalThis.fetch = async (input) => {
 };
 `;
 
-function runStandalone(body, { config = {}, env = {} } = {}) {
+async function runStandalone(body, { config = {}, env = {} } = {}) {
 	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-core-"));
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify(config));
 		const logPath = join(dir, "modules.log");
-		const child = spawnSync(process.execPath, ["--input-type=module"], {
+		const child = await runNode(["--input-type=module"], {
 			input: `
-				import { register } from "node:module";
-				register("data:text/javascript," + encodeURIComponent(${JSON.stringify(hookSource)}), {
-					parentURL: import.meta.url,
-					data: { logPath: ${JSON.stringify(logPath)} },
-				});
+				${prelude(logPath)}
 				const { createStandaloneWebToolCore } = await import(${JSON.stringify(coreUrl)});
 				${fetchMock}
 				const out = await (async () => { ${body} })();
@@ -80,16 +92,17 @@ function runStandalone(body, { config = {}, env = {} } = {}) {
 		return {
 			out,
 			requests,
-			blocked: log.filter(line => line.startsWith("BLOCKED ")),
-			loaded: log.filter(line => line.startsWith("LOADED ")).map(line => line.slice("LOADED ".length)),
+			blocked: log.filter((line) => line.startsWith("BLOCKED ")),
+			loaded: log.filter((line) => line.startsWith("LOADED ")).map((line) => line.slice("LOADED ".length)),
 		};
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
 }
 
-test("standalone auto search skips Pi-only routes and only calls where nothing succeeded are errors", () => {
-	const { out, blocked } = runStandalone(`
+test("standalone auto search skips Pi-only routes and only calls where nothing succeeded are errors", async () => {
+	const { out, blocked } = await runStandalone(
+		`
 		const core = createStandaloneWebToolCore();
 		return {
 			auto: await core.webSearch({ query: "standalone core" }),
@@ -99,7 +112,9 @@ test("standalone auto search skips Pi-only routes and only calls where nothing s
 			failedCheck: await core.sourceCheck({ claim: "brave-fails", provider: "brave" }),
 			partialCheck: await core.sourceCheck({ claim: "brave-empty", queries: ["brave-empty", "brave-fails"], provider: "brave" }),
 		};
-	`, { config: { searchRouting: { providers: ["openai", "brave"], useCurrentModel: true, fallbackOn: ["transient"] } } });
+	`,
+		{ config: { searchRouting: { providers: ["openai", "brave"], useCurrentModel: true, fallbackOn: ["transient"] } } },
+	);
 	assert.deepEqual(blocked, []);
 	// auto skips the current-model OpenAI route, which needs Pi, and uses Brave.
 	assert.equal(out.auto.isError, undefined);
@@ -114,8 +129,8 @@ test("standalone auto search skips Pi-only routes and only calls where nothing s
 	assert.equal(out.partialCheck.isError, undefined);
 });
 
-test("standalone includeContent waits for page content before returning", () => {
-	const { out, blocked } = runStandalone(`
+test("standalone includeContent waits for page content before returning", async () => {
+	const { out, blocked } = await runStandalone(`
 		const core = createStandaloneWebToolCore();
 		const result = await core.webSearch({ query: "standalone core", provider: "brave", includeContent: true });
 		const fetchId = result.details.fetchId;
@@ -129,8 +144,8 @@ test("standalone includeContent waits for page content before returning", () => 
 	assert.match(out.page, /readable paragraph without the Pi runtime/);
 });
 
-test("standalone includeContent keeps provider page content and fetches only uncovered URLs", () => {
-	const { out, requests } = runStandalone(`
+test("standalone includeContent keeps provider page content and fetches only uncovered URLs", async () => {
+	const { out, requests } = await runStandalone(`
 		const core = createStandaloneWebToolCore();
 		const result = await core.webSearch({ query: "partial content", provider: "anysearch", includeContent: true });
 		const pages = [];
@@ -143,37 +158,48 @@ test("standalone includeContent keeps provider page content and fetches only unc
 	assert.match(out.pages[1], /^# Provided\n\nprovider page body/);
 });
 
-test("standalone rejects Pi-only providers and fetch modes before any network call", () => {
-	const { out, requests } = runStandalone(`
+test("standalone rejects Pi-only providers and fetch modes before any network call", async () => {
+	const { out, requests } = await runStandalone(
+		`
 		const core = createStandaloneWebToolCore();
 		return {
 			kimiSourceCheck: await core.sourceCheck({ claim: "c", provider: ["brave", "kimi"] }),
 			answer: await core.fetchContent({ url: ${JSON.stringify(ARTICLE_URL)}, mode: "answer" }),
 			defaultAnswer: await core.fetchContent({ url: ${JSON.stringify(ARTICLE_URL)} }),
 		};
-	`, { config: { fetch: { defaultMode: "answer" } } });
+	`,
+		{ config: { fetch: { defaultMode: "answer" } } },
+	);
 	assert.deepEqual(requests, []);
+	// @ts-expect-error -- untyped upstream test double
 	for (const result of Object.values(out)) assert.equal(result.isError, true);
 	assert.match(out.kimiSourceCheck.content[0].text, /Kimi search is not supported over MCP/);
 	assert.match(out.answer.content[0].text, /mode "answer" is not supported over MCP/);
 	assert.match(out.defaultAnswer.content[0].text, /fetch\.defaultMode .* is "answer", which is not supported over MCP/);
 });
 
-test("standalone direct image fetch fails clearly without loading Pi or Pi-only modules", () => {
-	const { out, blocked, loaded } = runStandalone(`
+test("standalone direct image fetch fails clearly without loading Pi or Pi-only modules", async () => {
+	const { out, blocked, loaded } = await runStandalone(`
 		const core = createStandaloneWebToolCore();
 		return core.fetchContent({ url: ${JSON.stringify(IMAGE_URL)} });
 	`);
 	assert.deepEqual(blocked, []);
 	assert.equal(out.isError, true);
 	assert.match(out.content[0].text, /Direct image fetch is not supported over MCP/);
-	assert.ok(loaded.some(url => url.endsWith("/extract.ts")), "the image request went through extraction");
-	const piOnly = loaded.filter(url => /\/(index|tool-activation|curator-[a-z]+|summary-review|summary-model-scope|page-query|query-rewrite)\.ts$/.test(url));
+	assert.ok(
+		loaded.some((url) => url.endsWith("/extract.ts")),
+		"the image request went through extraction",
+	);
+	const piOnly = loaded.filter((url) =>
+		/\/(index|tool-activation|curator-[a-z]+|summary-review|summary-model-scope|page-query|query-rewrite)\.ts$/.test(
+			url,
+		),
+	);
 	assert.deepEqual(piOnly, []);
 });
 
-test("standalone store evicts the oldest stored result past its bound", () => {
-	const { out } = runStandalone(`
+test("standalone store evicts the oldest stored result past its bound", async () => {
+	const { out } = await runStandalone(`
 		const core = createStandaloneWebToolCore();
 		const ids = [];
 		for (let i = 0; i < 51; i++) ids.push((await core.fetchContent({ url: ${JSON.stringify(ARTICLE_URL)} })).details.responseId);
@@ -187,8 +213,8 @@ test("standalone store evicts the oldest stored result past its bound", () => {
 	assert.match(out.kept.content[0].text, /readable paragraph without the Pi runtime/);
 });
 
-test("standalone validation failures are flagged as errors before any network call", () => {
-	const { out, requests, blocked } = runStandalone(`
+test("standalone validation failures are flagged as errors before any network call", async () => {
+	const { out, requests, blocked } = await runStandalone(`
 		const core = createStandaloneWebToolCore();
 		return {
 			noQuery: await core.webSearch({}),
@@ -201,8 +227,19 @@ test("standalone validation failures are flagged as errors before any network ca
 	// Validation failures must not pull in the Pi runtime.
 	assert.deepEqual(blocked, []);
 	for (const result of Object.values(out)) {
+		// @ts-expect-error -- untyped upstream test double
 		assert.equal(result.isError, true);
-		assert.equal(result.details.error, result === out.findModeWithoutFindText ? "findMode requires findText" : (result === out.noQuery ? "No query provided" : (result === out.noClaim ? "Missing claim" : "No URL provided")));
+		assert.equal(
+			// @ts-expect-error -- untyped upstream test double
+			result.details.error,
+			result === out.findModeWithoutFindText
+				? "findMode requires findText"
+				: result === out.noQuery
+					? "No query provided"
+					: result === out.noClaim
+						? "Missing claim"
+						: "No URL provided",
+		);
 	}
 	assert.match(out.noUrl.content[0].text, /No URL provided\. Use the 'url' parameter/);
 });

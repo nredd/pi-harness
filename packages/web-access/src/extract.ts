@@ -1,33 +1,51 @@
 import { existsSync, readFileSync } from "node:fs";
-import type TurndownService from "turndown";
 import pLimit from "p-limit";
+import type TurndownService from "turndown";
 import { activityMonitor } from "./activity.ts";
-import { extractRSCContent } from "./rsc-extract.ts";
-import { extractPDFToMarkdown, isPDF, loadPDFConfig } from "./pdf-extract.ts";
+import { type AuthFetchProfile, assertAuthFetchUrl, authFetchRedirectGuard } from "./auth-fetch.ts";
+import { extractWithBrightDataUnlocker, isBrightDataUnlockerAvailable } from "./brightdata-unlocker.ts";
+import { getBrowserCookiesForHosts, getLastBrowserCookieDiagnostic } from "./chrome-cookies.ts";
+import { extractWithCrawl4ai, isCrawl4aiAvailable } from "./crawl4ai.ts";
+import { CredentialResolutionError } from "./credential-source.ts";
+import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
+import { appendDeclaredWebLinks, type DeclaredWebLink, discoverDeclaredWebLinks } from "./declared-web-links.ts";
+import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
+import { isImageEnabled } from "./feature-config.ts";
+import { extractWithFirecrawl, isFirecrawlAvailable } from "./firecrawl.ts";
+import { extractWithGeminiWeb, extractWithUrlContext } from "./gemini-url-context.ts";
 import { extractGitHub, parseGitHubUrl } from "./github-extract.ts";
 import { extractGitHubIssuePr, parseGitHubIssuePrUrl } from "./github-issue-pr.ts";
-import { isYouTubeURL, isYouTubeEnabled, extractYouTube, extractYouTubeFrame, extractYouTubeFrames, getYouTubeStreamInfo } from "./youtube-extract.ts";
-import { CredentialResolutionError } from "./credential-source.ts";
-import { extractWithUrlContext, extractWithGeminiWeb } from "./gemini-url-context.ts";
-import { extractWithParallel, isParallelAvailable } from "./parallel.ts";
-import { extractWithParallelMcp } from "./parallel-mcp.ts";
-import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
-import { extractWithDeepSeek, isDeepSeekAvailable } from "./deepseek.ts";
-import { extractWithSearch1API, isSearch1APIAvailable } from "./search1api.ts";
-import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
 import { extractWithKagi, isKagiExtractAvailable } from "./kagi.ts";
 import { extractWithOllama, isOllamaFetchAvailable } from "./ollama.ts";
-import { extractWithFirecrawl, isFirecrawlAvailable } from "./firecrawl.ts";
-import { extractWithCrawl4ai, isCrawl4aiAvailable } from "./crawl4ai.ts";
-import { extractWithBrightDataUnlocker, isBrightDataUnlockerAvailable } from "./brightdata-unlocker.ts";
-import { isVideoFile, extractVideo, extractVideoFrame, getLocalVideoDuration } from "./video-extract.ts";
-import { appendDeclaredWebLinks, discoverDeclaredWebLinks, type DeclaredWebLink } from "./declared-web-links.ts";
-import { fetchRemoteUrl, loadFetchContentDomainPolicy, loadFetchContentRedirectPolicy, loadFetchContentUserAgent, loadSsrfConfig, validateRemoteUrl, type DomainPolicy, type Lookup, type RedirectPolicy, type SsrfConfig } from "./ssrf-protection.ts";
+import { extractWithParallel, isParallelAvailable } from "./parallel.ts";
+import { extractWithParallelMcp } from "./parallel-mcp.ts";
+import { extractPDFToMarkdown, isPDF, loadPDFConfig } from "./pdf-extract.ts";
+import { extractWithQuerit, isQueritAvailable } from "./querit.ts";
+import { extractRSCContent } from "./rsc-extract.ts";
+import { extractWithSearch1API, isSearch1APIAvailable } from "./search1api.ts";
+import {
+	type DomainPolicy,
+	fetchRemoteUrl,
+	type Lookup,
+	loadFetchContentDomainPolicy,
+	loadFetchContentRedirectPolicy,
+	loadFetchContentUserAgent,
+	loadSsrfConfig,
+	type RedirectPolicy,
+	type SsrfConfig,
+	validateRemoteUrl,
+} from "./ssrf-protection.ts";
+import { extractWithTinyFish, isTinyFishAvailable } from "./tinyfish.ts";
 import { formatSeconds, getWebSearchConfigPath, type ProxiedRequestInit } from "./utils.ts";
-import { isImageEnabled } from "./feature-config.ts";
-import { assertAuthFetchUrl, authFetchRedirectGuard, type AuthFetchProfile } from "./auth-fetch.ts";
-import { getBrowserCookiesForHosts, getLastBrowserCookieDiagnostic } from "./chrome-cookies.ts";
-import { sanitizeInlineDataUris } from "./data-uri-sanitize.ts";
+import { extractVideo, extractVideoFrame, getLocalVideoDuration, isVideoFile } from "./video-extract.ts";
+import {
+	extractYouTube,
+	extractYouTubeFrame,
+	extractYouTubeFrames,
+	getYouTubeStreamInfo,
+	isYouTubeEnabled,
+	isYouTubeURL,
+} from "./youtube-extract.ts";
 
 const DEFAULT_TIMEOUT_MS = 30000;
 const MAX_CONFIGURED_TIMEOUT_MS = 2_147_483_647;
@@ -57,23 +75,72 @@ function loadFetchTimeoutMs(): number {
 	const value = (fetchConfig as Record<string, unknown>).timeout;
 	if (value === undefined) return DEFAULT_TIMEOUT_MS;
 	if (typeof value !== "number" || !Number.isFinite(value) || value <= 0) {
-		throw new Error(`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: expected a positive finite number of seconds, got ${JSON.stringify(value)}`);
+		throw new Error(
+			`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: expected a positive finite number of seconds, got ${JSON.stringify(value)}`,
+		);
 	}
 	const timeoutMs = Math.ceil(value * 1000);
 	if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > MAX_CONFIGURED_TIMEOUT_MS) {
-		throw new Error(`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: converted timeout must be a finite safe integer from 1 through ${MAX_CONFIGURED_TIMEOUT_MS} milliseconds`);
+		throw new Error(
+			`Invalid fetch.timeout in ${WEB_SEARCH_CONFIG_PATH}: converted timeout must be a finite safe integer from 1 through ${MAX_CONFIGURED_TIMEOUT_MS} milliseconds`,
+		);
 	}
 	return Math.max(1, timeoutMs);
 }
 
-const NON_RECOVERABLE_ERRORS = ["Unsupported content type", "Response too large", "PDF extraction is disabled", "Image fetching is disabled"];
+const NON_RECOVERABLE_ERRORS = [
+	"Unsupported content type",
+	"Response too large",
+	"PDF extraction is disabled",
+	"Image fetching is disabled",
+];
 const MIN_USEFUL_CONTENT = 500;
 const SUPPORTED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-const FETCH_PROVIDERS = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek"] as const;
-type FetchProvider = typeof FETCH_PROVIDERS[number];
+const FETCH_PROVIDERS = [
+	"http",
+	"firecrawl",
+	"crawl4ai",
+	"jina",
+	"tinyfish",
+	"search1api",
+	"querit",
+	"kagi",
+	"ollama",
+	"parallel",
+	"parallel-mcp",
+	"brightdata",
+	"gemini",
+	"deepseek",
+] as const;
+type FetchProvider = (typeof FETCH_PROVIDERS)[number];
 type FetchRouting = { providers: FetchProvider[]; allowRemoteHostedProviders: boolean };
-const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = ["http", "firecrawl", "crawl4ai", "jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "brightdata", "gemini"];
-const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>(["jina", "tinyfish", "search1api", "querit", "kagi", "ollama", "parallel", "parallel-mcp", "brightdata", "gemini", "deepseek"]);
+const DEFAULT_FETCH_PROVIDER_ORDER: FetchProvider[] = [
+	"http",
+	"firecrawl",
+	"crawl4ai",
+	"jina",
+	"tinyfish",
+	"search1api",
+	"querit",
+	"kagi",
+	"ollama",
+	"parallel",
+	"brightdata",
+	"gemini",
+];
+const REMOTE_HOSTED_FETCH_PROVIDERS = new Set<FetchProvider>([
+	"jina",
+	"tinyfish",
+	"search1api",
+	"querit",
+	"kagi",
+	"ollama",
+	"parallel",
+	"parallel-mcp",
+	"brightdata",
+	"gemini",
+	"deepseek",
+]);
 
 function isDefuddleConsoleError(args: Parameters<typeof console.error>): boolean {
 	const prefix = args[0];
@@ -140,7 +207,8 @@ function isAbortException(err: unknown): boolean {
 }
 
 function isRedirectPolicyError(message: string): boolean {
-	return message.startsWith("Authenticated fetch refused cross-origin redirect") ||
+	return (
+		message.startsWith("Authenticated fetch refused cross-origin redirect") ||
 		message.startsWith("Refused cross-origin redirect by fetch_content redirect policy") ||
 		message.startsWith("Blocked internal ") ||
 		message.startsWith("Blocked hostname by fetch_content domain policy") ||
@@ -148,13 +216,18 @@ function isRedirectPolicyError(message: string): boolean {
 		message.startsWith("Too many redirects fetching ") ||
 		message === "Only HTTP and HTTPS URLs can be fetched remotely" ||
 		message === "URL must include a hostname" ||
-		message.startsWith("Failed to resolve ");
+		message.startsWith("Failed to resolve ")
+	);
 }
 
 // Errors that end routing: no other provider may be tried after them.
 function isNonRecoverableHttpError(error: string | null): boolean {
-	return !!error && (NON_RECOVERABLE_ERRORS.some(prefix => error.startsWith(prefix)) ||
-		isRedirectPolicyError(error) || isConfigParseError(error));
+	return (
+		!!error &&
+		(NON_RECOVERABLE_ERRORS.some((prefix) => error.startsWith(prefix)) ||
+			isRedirectPolicyError(error) ||
+			isConfigParseError(error))
+	);
 }
 
 function imageGateError(): string | null {
@@ -166,16 +239,27 @@ function imageGateError(): string | null {
 }
 
 function redirectPolicyRouteRefusal(url: string, path: string): ExtractedContent {
-	return { url, title: "", content: "", error: `Extraction path ${path} is disabled by the fetch_content same-origin redirect policy because its redirect chain cannot be observed` };
+	return {
+		url,
+		title: "",
+		content: "",
+		error: `Extraction path ${path} is disabled by the fetch_content same-origin redirect policy because its redirect chain cannot be observed`,
+	};
 }
 
 async function resolveAuthCookieHeader(url: string | URL, profile: AuthFetchProfile): Promise<string> {
 	const parsed = assertAuthFetchUrl(profile, url.toString());
-	const result = await getBrowserCookiesForHosts({ hosts: [parsed.hostname], profile: profile.chromeProfile, requestUrl: parsed });
+	const result = await getBrowserCookiesForHosts({
+		hosts: [parsed.hostname],
+		profile: profile.chromeProfile,
+		requestUrl: parsed,
+	});
 	if (result?.cookieHeader) return result.cookieHeader;
 	if (!result) {
 		const diagnostic = getLastBrowserCookieDiagnostic();
-		throw new Error(`Authenticated fetch profile ${profile.name} could not read browser cookies${diagnostic ? `: ${diagnostic}` : ""}`);
+		throw new Error(
+			`Authenticated fetch profile ${profile.name} could not read browser cookies${diagnostic ? `: ${diagnostic}` : ""}`,
+		);
 	}
 	throw new Error(`Authenticated fetch profile ${profile.name} could not build a cookie header`);
 }
@@ -185,7 +269,13 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 async function fetchAuthenticatedRemoteUrl(
 	url: string,
 	init: RequestInit,
-	validationOptions: { ssrf: SsrfConfig; domainPolicy: DomainPolicy; lookup?: Lookup; proxy?: string; redirects?: RedirectPolicy },
+	validationOptions: {
+		ssrf: SsrfConfig;
+		domainPolicy: DomainPolicy;
+		lookup?: Lookup;
+		proxy?: string;
+		redirects?: RedirectPolicy;
+	},
 	profile: AuthFetchProfile,
 ): Promise<Response> {
 	let current = await validateRemoteUrl(url, {
@@ -208,7 +298,9 @@ async function fetchAuthenticatedRemoteUrl(
 		const from = current;
 		const next = new URL(location, current);
 		if (validationOptions.redirects === "same-origin" && next.origin !== originalOrigin) {
-			throw new Error(`Refused cross-origin redirect by fetch_content redirect policy: ${originalOrigin} -> ${next.origin}`);
+			throw new Error(
+				`Refused cross-origin redirect by fetch_content redirect policy: ${originalOrigin} -> ${next.origin}`,
+			);
 		}
 		current = await validateRemoteUrl(next, {
 			allowRanges: validationOptions.ssrf.allowRanges,
@@ -218,7 +310,10 @@ async function fetchAuthenticatedRemoteUrl(
 			...(validationOptions.lookup ? { lookup: validationOptions.lookup } : {}),
 		});
 		authFetchRedirectGuard(profile, from, current);
-		if (response.status === 303 || ((response.status === 301 || response.status === 302) && requestInit.method?.toUpperCase() === "POST")) {
+		if (
+			response.status === 303 ||
+			((response.status === 301 || response.status === 302) && requestInit.method?.toUpperCase() === "POST")
+		) {
 			const { body: _body, ...nextInit } = requestInit;
 			requestInit = { ...nextInit, method: "GET" };
 		}
@@ -263,10 +358,14 @@ function loadFetchRouting(): FetchRouting {
 		for (const provider of providersValue) {
 			const normalized = typeof provider === "string" ? provider.trim().toLowerCase() : "";
 			if (!FETCH_PROVIDERS.includes(normalized as FetchProvider)) {
-				throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} contains an invalid provider: ${String(provider)}`);
+				throw new Error(
+					`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} contains an invalid provider: ${String(provider)}`,
+				);
 			}
 			if (providers.includes(normalized as FetchProvider)) {
-				throw new Error(`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} must not contain duplicates: ${normalized}`);
+				throw new Error(
+					`fetchRouting.providers in ${WEB_SEARCH_CONFIG_PATH} must not contain duplicates: ${normalized}`,
+				);
 			}
 			providers.push(normalized as FetchProvider);
 		}
@@ -298,7 +397,9 @@ function notFoundGuidance(result: ExtractedContent, toolNames?: RegisteredToolNa
 		`The origin server says this page does not exist (HTTP ${result.status}), so extraction providers cannot retrieve it.`,
 	];
 	if (toolNames?.webSearch && toolNames.fetchContent) {
-		lines.push(`The page may have moved or been renamed. Use ${toolNames.webSearch} to find the current URL, then retry ${toolNames.fetchContent} with it.`);
+		lines.push(
+			`The page may have moved or been renamed. Use ${toolNames.webSearch} to find the current URL, then retry ${toolNames.fetchContent} with it.`,
+		);
 	} else if (toolNames?.webSearch) {
 		lines.push(`The page may have moved or been renamed. Use ${toolNames.webSearch} to find the current URL.`);
 	} else {
@@ -307,11 +408,14 @@ function notFoundGuidance(result: ExtractedContent, toolNames?: RegisteredToolNa
 	return lines.join("\n");
 }
 
-
 /** Fallback-list hint for the keyless Jina Reader. Returns null when Jina
  * already ran for this fetch, and otherwise names only the config change still
  * missing, so users keep their existing or default provider order. */
-function jinaReaderGuidance(routing: FetchRouting, providerOrder: FetchProvider[], needsRemoteOptIn: boolean): string | null {
+function jinaReaderGuidance(
+	routing: FetchRouting,
+	providerOrder: FetchProvider[],
+	needsRemoteOptIn: boolean,
+): string | null {
 	if (providerOrder.includes("jina")) return null;
 	const privacy = "target URLs are fetched through Jina's infrastructure";
 	const optInCaveat = "this also allows the other hosted providers in your fetch provider order";
@@ -416,13 +520,10 @@ async function extractWithJinaReader(
 		});
 		const res = await fetch(jinaUrl, {
 			headers: {
-				"Accept": "text/markdown",
+				Accept: "text/markdown",
 				"X-No-Cache": "true",
 			},
-			signal: AbortSignal.any([
-				AbortSignal.timeout(timeoutMs),
-				...(signal ? [signal] : []),
-			]),
+			signal: AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]),
 		});
 
 		if (!res.ok) {
@@ -441,9 +542,11 @@ async function extractWithJinaReader(
 		const markdownPart = content.slice(contentStart + 17).trim(); // 17 = "Markdown Content:".length
 
 		// Check for failed JS rendering or minimal content
-		if (markdownPart.length < 100 ||
+		if (
+			markdownPart.length < 100 ||
 			markdownPart.startsWith("Loading...") ||
-			markdownPart.startsWith("Please enable JavaScript")) {
+			markdownPart.startsWith("Please enable JavaScript")
+		) {
 			return null;
 		}
 
@@ -462,9 +565,9 @@ async function extractWithJinaReader(
 
 function parseTimestamp(ts: string): number | null {
 	const num = Number(ts);
-	if (!isNaN(num) && num >= 0) return Math.floor(num);
+	if (!Number.isNaN(num) && num >= 0) return Math.floor(num);
 	const parts = ts.split(":").map(Number);
-	if (parts.some(p => isNaN(p) || p < 0)) return null;
+	if (parts.some((p) => Number.isNaN(p) || p < 0)) return null;
 	if (parts.length === 3) return Math.floor(parts[0] * 3600 + parts[1] * 60 + parts[2]);
 	if (parts.length === 2) return Math.floor(parts[0] * 60 + parts[1]);
 	return null;
@@ -501,8 +604,12 @@ function computeRangeTimestamps(start: number, end: number, maxFrames: number = 
 }
 
 function buildFrameResult(
-	url: string, label: string, requestedCount: number,
-	frames: VideoFrame[], error: string | null, duration?: number,
+	url: string,
+	label: string,
+	requestedCount: number,
+	frames: VideoFrame[],
+	error: string | null,
+	duration?: number,
 ): ExtractedContent {
 	if (frames.length === 0) {
 		const msg = error ?? "Frame extraction failed";
@@ -519,13 +626,16 @@ function buildFrameResult(
 }
 
 async function extractLocalFrames(
-	filePath: string, timestamps: number[],
+	filePath: string,
+	timestamps: number[],
 ): Promise<{ frames: VideoFrame[]; error: string | null }> {
-	const results = await Promise.all(timestamps.map(async (t) => {
-		const frame = await extractVideoFrame(filePath, t);
-		if ("error" in frame) return { error: frame.error };
-		return { ...frame, timestamp: formatSeconds(t) };
-	}));
+	const results = await Promise.all(
+		timestamps.map(async (t) => {
+			const frame = await extractVideoFrame(filePath, t);
+			if ("error" in frame) return { error: frame.error };
+			return { ...frame, timestamp: formatSeconds(t) };
+		}),
+	);
 	const frames = results.filter((f): f is VideoFrame => "data" in f);
 	const firstError = results.find((f): f is { error: string } => "error" in f);
 	return { frames, error: frames.length === 0 && firstError ? firstError.error : null };
@@ -564,8 +674,7 @@ export async function extractContent(
 	try {
 		const parsed = new URL(url);
 		if (parsed.protocol === "http:" || parsed.protocol === "https:") remoteUrl = parsed;
-	} catch {
-	}
+	} catch {}
 	if (remoteUrl) {
 		try {
 			const ssrf = loadSsrfConfig();
@@ -679,7 +788,14 @@ export async function extractContent(
 					? computeRangeTimestamps(spec.start, spec.end, frameCount)
 					: computeRangeTimestamps(spec.start, spec.end);
 				const result = await extractYouTubeFrames(ytInfo.videoId, timestamps, streamInfo);
-				return buildFrameResult(url, label, timestamps.length, result.frames, result.error, result.duration ?? undefined);
+				return buildFrameResult(
+					url,
+					label,
+					timestamps.length,
+					result.frames,
+					result.error,
+					result.duration ?? undefined,
+				);
 			}
 
 			if (frameCount) {
@@ -691,7 +807,14 @@ export async function extractContent(
 				}
 				const timestamps = computeRangeTimestamps(spec.seconds, end, frameCount);
 				const result = await extractYouTubeFrames(ytInfo.videoId, timestamps, streamInfo);
-				return buildFrameResult(url, label, timestamps.length, result.frames, result.error, result.duration ?? undefined);
+				return buildFrameResult(
+					url,
+					label,
+					timestamps.length,
+					result.frames,
+					result.error,
+					result.duration ?? undefined,
+				);
 			}
 
 			if (streamInfo.duration !== null && spec.seconds > streamInfo.duration) {
@@ -704,7 +827,14 @@ export async function extractContent(
 			}
 			// mimeType marks the image as the payload (like direct-image fetches); a
 			// text result with a bonus thumbnail stays without one.
-			return { url, title: `Frame at ${options.timestamp}`, content: `Video frame at ${options.timestamp}`, error: null, thumbnail: frame, mimeType: frame.mimeType };
+			return {
+				url,
+				title: `Frame at ${options.timestamp}`,
+				content: `Video frame at ${options.timestamp}`,
+				error: null,
+				thumbnail: frame,
+				mimeType: frame.mimeType,
+			};
 		}
 
 		const localVideo = safeVideoInfo(url);
@@ -733,7 +863,14 @@ export async function extractContent(
 			if ("error" in frame) {
 				return { url, title: `Frame at ${options.timestamp}`, content: frame.error, error: frame.error };
 			}
-			return { url, title: `Frame at ${options.timestamp}`, content: `Video frame at ${options.timestamp}`, error: null, thumbnail: frame, mimeType: frame.mimeType };
+			return {
+				url,
+				title: `Frame at ${options.timestamp}`,
+				content: `Video frame at ${options.timestamp}`,
+				error: null,
+				thumbnail: frame,
+				mimeType: frame.mimeType,
+			};
 		}
 
 		return { url, title: "", content: "", error: "Timestamp extraction only works with YouTube and local video files" };
@@ -747,7 +884,14 @@ export async function extractContent(
 		try {
 			const result = await extractVideo(localVideo.info, signal, options);
 			if (signal?.aborted) return abortedResult(url);
-			return result ?? { url, title: "", content: "", error: `Video analysis requires Gemini access. Either:\n  1. Sign into gemini.google.com in Chrome (free, uses cookies)\n  2. Set GEMINI_API_KEY in ${WEB_SEARCH_CONFIG_PATH}` };
+			return (
+				result ?? {
+					url,
+					title: "",
+					content: "",
+					error: `Video analysis requires Gemini access. Either:\n  1. Sign into gemini.google.com in Chrome (free, uses cookies)\n  2. Set GEMINI_API_KEY in ${WEB_SEARCH_CONFIG_PATH}`,
+				}
+			);
 		} catch (err) {
 			if (isAbortError(err)) return abortedResult(url);
 			return { url, title: "", content: "", error: errorMessage(err) };
@@ -805,7 +949,8 @@ export async function extractContent(
 			url,
 			title: "",
 			content: "",
-			error: "Could not extract YouTube video content. Sign into Google in a supported Chromium browser for automatic access, or set GEMINI_API_KEY.",
+			error:
+				"Could not extract YouTube video content. Sign into Google in a supported Chromium browser for automatic access, or set GEMINI_API_KEY.",
 		};
 	}
 
@@ -830,7 +975,7 @@ export async function extractContent(
 	const providerOrder: FetchProvider[] = redirectPolicy
 		? ["http"]
 		: remoteUrl && !fetchRouting.allowRemoteHostedProviders
-			? fetchRouting.providers.filter(provider => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider))
+			? fetchRouting.providers.filter((provider) => !REMOTE_HOSTED_FETCH_PROVIDERS.has(provider))
 			: fetchRouting.providers;
 	if (providerOrder.length === 0) {
 		return {
@@ -847,11 +992,15 @@ export async function extractContent(
 		...result,
 		content: appendDeclaredWebLinks(result.content, declaredLinks),
 	});
-	const parseErrorResult = (message: string): ExtractedContent => httpResult
-		? { ...httpResult, error: message }
-		: { url, title: "", content: "", error: message };
+	const parseErrorResult = (message: string): ExtractedContent =>
+		httpResult ? { ...httpResult, error: message } : { url, title: "", content: "", error: message };
 	const runHttpProvider = async (): Promise<ExtractedContent | null> => {
-		const { declaredLinks: discoveredLinks = [], ...result } = await extractViaHttp(url, fetchTimeoutMs, signal, options);
+		const { declaredLinks: discoveredLinks = [], ...result } = await extractViaHttp(
+			url,
+			fetchTimeoutMs,
+			signal,
+			options,
+		);
 		httpResult = result;
 		declaredLinks = discoveredLinks;
 		if (signal?.aborted) return abortedResult(url);
@@ -1060,8 +1209,7 @@ export async function extractContent(
 		if (provider === "gemini") {
 			let geminiResult: ExtractedContent | null = null;
 			try {
-				geminiResult = await extractWithUrlContext(url, signal)
-					?? await extractWithGeminiWeb(url, signal);
+				geminiResult = (await extractWithUrlContext(url, signal)) ?? (await extractWithGeminiWeb(url, signal));
 			} catch (err) {
 				if (isAbortError(err)) return abortedResult(url);
 				if (err instanceof CredentialResolutionError || isConfigParseError(err)) {
@@ -1085,7 +1233,6 @@ export async function extractContent(
 				deepseekError = errorMessage(err);
 				if (isConfigParseError(err)) return parseErrorResult(deepseekError);
 			}
-			continue;
 		}
 	}
 
@@ -1103,7 +1250,11 @@ export async function extractContent(
 	if (redirectPolicy && finalHttpResult) return finalHttpResult;
 
 	const searchToolName = options?.toolNames?.webSearch;
-	const jinaHint = jinaReaderGuidance(fetchRouting, providerOrder, Boolean(remoteUrl) && !fetchRouting.allowRemoteHostedProviders);
+	const jinaHint = jinaReaderGuidance(
+		fetchRouting,
+		providerOrder,
+		Boolean(remoteUrl) && !fetchRouting.allowRemoteHostedProviders,
+	);
 	const guidance = [
 		finalHttpResult?.error ?? "No fetch_content provider returned content",
 		...(firecrawlError ? [`Firecrawl fallback failed: ${firecrawlError}`] : []),
@@ -1143,19 +1294,33 @@ export async function extractContent(
 function isCloudflareChallenge(response: Response, text: string, isHTML: boolean): boolean {
 	if (response.status !== 200) return false;
 	if (response.headers.get("cf-mitigated") === "challenge") return true;
-	return isHTML &&
+	return (
+		isHTML &&
 		/<title>\s*Just a moment\.\.\.\s*<\/title>/i.test(text) &&
 		text.includes("window._cf_chl_opt") &&
-		text.includes("/cdn-cgi/challenge-platform/");
+		text.includes("/cdn-cgi/challenge-platform/")
+	);
 }
 
 // The HTML spec's JavaScript MIME type essences; any other type (JSON-LD,
 // text/template, ...) is a data block that never runs.
 const JAVASCRIPT_MIME_TYPES = new Set([
-	"application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
-	"text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1", "text/javascript1.2",
-	"text/javascript1.3", "text/javascript1.4", "text/javascript1.5", "text/jscript", "text/livescript",
-	"text/x-ecmascript", "text/x-javascript",
+	"application/ecmascript",
+	"application/javascript",
+	"application/x-ecmascript",
+	"application/x-javascript",
+	"text/ecmascript",
+	"text/javascript",
+	"text/javascript1.0",
+	"text/javascript1.1",
+	"text/javascript1.2",
+	"text/javascript1.3",
+	"text/javascript1.4",
+	"text/javascript1.5",
+	"text/jscript",
+	"text/livescript",
+	"text/x-ecmascript",
+	"text/x-javascript",
 ]);
 
 function isExecutableScriptType(type: string | null): boolean {
@@ -1176,9 +1341,9 @@ function isLikelyJSRendered(html: string): boolean {
 		.replace(/\s+/g, " ")
 		.trim();
 
-	const scriptCount = [...html.matchAll(/<script\b([^>]*)>/gi)]
-		.filter(([, attrs]) => isExecutableScriptType(attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? null))
-		.length;
+	const scriptCount = [...html.matchAll(/<script\b([^>]*)>/gi)].filter(([, attrs]) =>
+		isExecutableScriptType(attrs.match(/\btype\s*=\s*["']?([^"'\s>]+)/i)?.[1] ?? null),
+	).length;
 
 	return textContent.length < 500 && scriptCount > 3;
 }
@@ -1200,7 +1365,8 @@ async function readTextResponseWithLimit(response: Response, maxBytes: number): 
 
 function isTextContentType(contentType: string): boolean {
 	const mimeType = contentType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-	return mimeType.startsWith("text/") ||
+	return (
+		mimeType.startsWith("text/") ||
 		mimeType === "application/json" ||
 		mimeType === "application/ld+json" ||
 		mimeType === "application/xml" ||
@@ -1208,7 +1374,8 @@ function isTextContentType(contentType: string): boolean {
 		mimeType === "application/javascript" ||
 		mimeType === "application/x-javascript" ||
 		mimeType.endsWith("+json") ||
-		mimeType.endsWith("+xml");
+		mimeType.endsWith("+xml")
+	);
 }
 
 async function readResponseBufferWithLimit(
@@ -1258,12 +1425,14 @@ function responseSizeLimitError(maxBytes: number): Error {
 	return new Error(`Response too large (${Math.round(maxBytes / 1024 / 1024)}MB)`);
 }
 
-const BROWSER_ACCEPT = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8";
+const BROWSER_ACCEPT =
+	"text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8";
 // Servers that support markdown content negotiation (Cloudflare Markdown for
 // Agents, Mintlify, Vercel) return markdown directly; others see the same
 // relative preferences as BROWSER_ACCEPT. Raw mode keeps BROWSER_ACCEPT so it
 // returns the server's normal representation.
-const MARKDOWN_FIRST_ACCEPT = "text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,application/xml;q=0.8,image/avif;q=0.9,image/webp;q=0.9,image/apng;q=0.9,*/*;q=0.7";
+const MARKDOWN_FIRST_ACCEPT =
+	"text/markdown,text/html;q=0.9,application/xhtml+xml;q=0.9,application/xml;q=0.8,image/avif;q=0.9,image/webp;q=0.9,image/apng;q=0.9,*/*;q=0.7";
 
 async function extractViaHttp(
 	url: string,
@@ -1291,7 +1460,7 @@ async function extractViaHttp(
 			__proxy: options?.proxy,
 			headers: {
 				"User-Agent": loadFetchContentUserAgent(),
-				"Accept": preferMarkdown ? MARKDOWN_FIRST_ACCEPT : BROWSER_ACCEPT,
+				Accept: preferMarkdown ? MARKDOWN_FIRST_ACCEPT : BROWSER_ACCEPT,
 				"Accept-Language": "en-US,en;q=0.9",
 				"Cache-Control": "no-cache",
 				"Sec-Fetch-Dest": "document",
@@ -1302,19 +1471,26 @@ async function extractViaHttp(
 			},
 		};
 		const response = authProfile
-			? await fetchAuthenticatedRemoteUrl(url, requestInit, { ssrf, domainPolicy, redirects, proxy: options?.proxy, ...(options?.lookup ? { lookup: options.lookup } : {}) }, authProfile)
-			: await fetchRemoteUrl(
-				url,
-				requestInit,
-				{
+			? await fetchAuthenticatedRemoteUrl(
+					url,
+					requestInit,
+					{
+						ssrf,
+						domainPolicy,
+						redirects,
+						proxy: options?.proxy,
+						...(options?.lookup ? { lookup: options.lookup } : {}),
+					},
+					authProfile,
+				)
+			: await fetchRemoteUrl(url, requestInit, {
 					allowRanges: ssrf.allowRanges,
 					trustEnvProxy: ssrf.trustEnvProxy,
 					domainPolicy,
 					redirects,
 					proxy: options?.proxy,
 					...(options?.lookup ? { lookup: options.lookup } : {}),
-				},
-			);
+				});
 
 		if (!response.ok && options?.mode !== "raw") {
 			activityMonitor.logComplete(activityId, response.status);
@@ -1334,7 +1510,14 @@ async function extractViaHttp(
 		const pdfConfig = isPDFContent ? loadPDFConfig() : null;
 		if (isPDFContent && pdfConfig && !pdfConfig.enabled) {
 			activityMonitor.logComplete(activityId, response.status);
-			return { url, title: "", content: "", error: "PDF extraction is disabled by pdf.enabled", mimeType, status: response.status };
+			return {
+				url,
+				title: "",
+				content: "",
+				error: "PDF extraction is disabled by pdf.enabled",
+				mimeType,
+				status: response.status,
+			};
 		}
 		const maxResponseSize = (pdfConfig?.maxSizeMB ?? 5) * 1024 * 1024;
 		if (contentLengthHeader) {
@@ -1355,8 +1538,15 @@ async function extractViaHttp(
 		if (options?.mode === "raw") {
 			if (!isTextContentType(contentType)) {
 				activityMonitor.logComplete(activityId, response.status);
-				const hint = isPDFContent ? "; retry without mode for Markdown, or with mode \"answer\" and a prompt" : "";
-				return { url, title: "", content: "", error: `Unsupported content type in raw mode: ${mimeType || "missing"}${hint}`, mimeType, status: response.status };
+				const hint = isPDFContent ? '; retry without mode for Markdown, or with mode "answer" and a prompt' : "";
+				return {
+					url,
+					title: "",
+					content: "",
+					error: `Unsupported content type in raw mode: ${mimeType || "missing"}${hint}`,
+					mimeType,
+					status: response.status,
+				};
 			}
 			const text = await readTextResponseWithLimit(response, maxResponseSize);
 			activityMonitor.logComplete(activityId, response.status);
@@ -1374,11 +1564,21 @@ async function extractViaHttp(
 				return { url, title: "", content: "", error: options.rejectDirectImages, mimeType, status: response.status };
 			}
 			try {
-				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () => responseSizeLimitError(maxResponseSize));
+				const buffer = await readResponseBufferWithLimit(response, maxResponseSize, () =>
+					responseSizeLimitError(maxResponseSize),
+				);
 				const { resizeImage } = await import("@earendil-works/pi-coding-agent");
 				const resized = await resizeImage(new Uint8Array(buffer), mimeType, { maxWidth: 2000, maxHeight: 2000 });
 				activityMonitor.logComplete(activityId, response.status);
-				if (!resized) return { url, title: "", content: "", error: `Could not decode image: ${mimeType}`, mimeType, status: response.status };
+				if (!resized)
+					return {
+						url,
+						title: "",
+						content: "",
+						error: `Could not decode image: ${mimeType}`,
+						mimeType,
+						status: response.status,
+					};
 				const title = new URL(response.url || url).pathname.split("/").pop() || url;
 				return {
 					url,
@@ -1405,9 +1605,10 @@ async function extractViaHttp(
 				return {
 					url,
 					title: result.title,
-					content: options?.mode === "answer"
-						? result.content
-						: `PDF extracted and saved to: ${result.outputPath}\n\n${result.pages > 0 ? `Pages: ${result.pages}\n` : ""}Characters: ${result.chars}`,
+					content:
+						options?.mode === "answer"
+							? result.content
+							: `PDF extracted and saved to: ${result.outputPath}\n\n${result.pages > 0 ? `Pages: ${result.pages}\n` : ""}Characters: ${result.chars}`,
 					error: null,
 				};
 			} catch (err) {
@@ -1423,11 +1624,13 @@ async function extractViaHttp(
 			}
 		}
 
-		if (contentType.includes("application/octet-stream") ||
+		if (
+			contentType.includes("application/octet-stream") ||
 			contentType.includes("image/") ||
 			contentType.includes("audio/") ||
 			contentType.includes("video/") ||
-			contentType.includes("application/zip")) {
+			contentType.includes("application/zip")
+		) {
 			activityMonitor.logComplete(activityId, response.status);
 			return {
 				url,
@@ -1442,13 +1645,20 @@ async function extractViaHttp(
 
 		if (isCloudflareChallenge(response, text, isHTML)) {
 			activityMonitor.logComplete(activityId, response.status);
-			return { url, title: "", content: "", error: `HTTP ${response.status}: Blocked by Cloudflare challenge page`, status: response.status };
+			return {
+				url,
+				title: "",
+				content: "",
+				error: `HTTP ${response.status}: Blocked by Cloudflare challenge page`,
+				status: response.status,
+			};
 		}
 
 		if (!isHTML) {
 			activityMonitor.logComplete(activityId, response.status);
 			const title = extractTextTitle(text, url);
-			if (mimeType !== "text/markdown" && mimeType !== "text/x-markdown") return { url, title, content: text, error: null };
+			if (mimeType !== "text/markdown" && mimeType !== "text/x-markdown")
+				return { url, title, content: text, error: null };
 			const declaredLinks = discoverDeclaredWebLinks(null, response.headers.get("link"), response.url || url);
 			const markdown = { url, title, content: appendDeclaredWebLinks(text, declaredLinks), error: null, declaredLinks };
 			if (!preferMarkdown || text.trim().length >= MIN_USEFUL_CONTENT) return markdown;
@@ -1456,15 +1666,27 @@ async function extractViaHttp(
 			// That response stays authoritative for policy/config rejection, not-found
 			// status, cancellation, and any content it has. This markdown only fills a
 			// recoverable empty response, marked incomplete with its status and error.
-			const normal = await extractViaHttp(url, Math.max(1, timeoutMs - (Date.now() - startedAt)), signal, options, false);
-			if (signal?.aborted || isNonRecoverableHttpError(normal.error) ||
-				normal.status === 404 || normal.status === 410 || isAbortError(normal.error)) return normal;
+			const normal = await extractViaHttp(
+				url,
+				Math.max(1, timeoutMs - (Date.now() - startedAt)),
+				signal,
+				options,
+				false,
+			);
+			if (
+				signal?.aborted ||
+				isNonRecoverableHttpError(normal.error) ||
+				normal.status === 404 ||
+				normal.status === 410 ||
+				isAbortError(normal.error)
+			)
+				return normal;
 			const normalHasBody = normal.content.trim() !== appendDeclaredWebLinks("", normal.declaredLinks ?? []).trim();
 			if (normalHasBody || !markdown.content.trim()) return normal;
 			return {
 				...normal,
 				...markdown,
-				error: "Extracted content appears incomplete" + (normal.error ? `\nBrowser retry failed: ${normal.error}` : ""),
+				error: `Extracted content appears incomplete${normal.error ? `\nBrowser retry failed: ${normal.error}` : ""}`,
 			};
 		}
 
@@ -1557,14 +1779,16 @@ async function extractViaHttp(
 				// is complete once something was extracted from it; any executable
 				// script means the text may be a placeholder for client rendering.
 				const { document: original } = parseHTML(text);
-				const hasExecutableScript = [...original.querySelectorAll("script")]
-					.some((script) => isExecutableScriptType(script.getAttribute("type")));
+				const hasExecutableScript = [...original.querySelectorAll("script")].some((script) =>
+					isExecutableScriptType(script.getAttribute("type")),
+				);
 				for (const node of original.querySelectorAll("script, style, noscript, template")) node.remove();
 				const visibleChars = (original.body?.textContent ?? "").replace(/\s+/g, " ").trim().length;
 				const extractedChars = markdown.trim().length;
 				const counts = `Extracted content appears incomplete: extracted ${extractedChars} characters from a page with ${visibleChars} characters of visible text`;
 				if (visibleChars >= MIN_USEFUL_CONTENT) error = counts;
-				else if (hasExecutableScript) error = `Extracted content appears incomplete: the page has only ${visibleChars} characters of visible text and runs scripts, so content may load dynamically`;
+				else if (hasExecutableScript)
+					error = `Extracted content appears incomplete: the page has only ${visibleChars} characters of visible text and runs scripts, so content may load dynamically`;
 				else error = extractedChars > 0 ? null : counts;
 			}
 			return {

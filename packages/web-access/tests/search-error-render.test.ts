@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import { buildSearchErrorPlan } from "../src/render-search-error.ts";
 
@@ -29,7 +29,12 @@ const staleCancel = {
 	queryCount: 3,
 	cancelledQueries: [
 		{ query: "z.ai API usage endpoint coding plan credits", provider: "perplexity", error: null, resultCount: 5 },
-		{ query: "z.ai GLM coding plan API key usage limits", provider: "perplexity", error: "Connection error", resultCount: 0 },
+		{
+			query: "z.ai GLM coding plan API key usage limits",
+			provider: "perplexity",
+			error: "Connection error",
+			resultCount: 0,
+		},
 	],
 };
 
@@ -124,6 +129,7 @@ test("error with NO extras and NO cancel stays single-line", () => {
 });
 
 test("non-error result yields null so the caller falls through to the success renderer", () => {
+	// @ts-expect-error -- untyped upstream test double
 	assert.equal(buildSearchErrorPlan({ queryCount: 3, totalResults: 9 }), null);
 	assert.equal(buildSearchErrorPlan(undefined), null);
 	assert.equal(buildSearchErrorPlan(null), null);
@@ -136,7 +142,10 @@ const indexPath = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const indexSrc = readFileSync(indexPath, "utf8");
 
 test("index.ts imports buildSearchErrorPlan and wires it into the web_search error path", () => {
-	assert.match(indexSrc, /import \{ buildSearchErrorPlan, type SearchErrorDetails, type SearchErrorPlan \} from "\.\/render-search-error\.ts";/);
+	assert.match(
+		indexSrc,
+		/import \{ buildSearchErrorPlan, type SearchErrorDetails, type SearchErrorPlan \} from "\.\/render-search-error\.ts";/,
+	);
 	// The web_search renderResult error branch must call buildSearchErrorPlan.
 	// (Mutation: reverting renderResult to `return new Text(error...)` drops this.)
 	assert.match(indexSrc, /buildSearchErrorPlan\(details as SearchErrorDetails\)/);

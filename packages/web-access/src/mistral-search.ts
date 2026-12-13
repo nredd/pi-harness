@@ -1,8 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const MISTRAL_CONVERSATIONS_URL = "https://api.mistral.ai/v1/conversations";
@@ -187,9 +187,9 @@ async function getApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"Mistral API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "mistralApiKey": "your-key" }\n` +
-			"  2. Set MISTRAL_API_KEY environment variable\n" +
-			"Get a key at https://console.mistral.ai/api-keys",
+				`  1. Create ${CONFIG_PATH} with { "mistralApiKey": "your-key" }\n` +
+				"  2. Set MISTRAL_API_KEY environment variable\n" +
+				"Get a key at https://console.mistral.ai/api-keys",
 		);
 	}
 	return apiKey;

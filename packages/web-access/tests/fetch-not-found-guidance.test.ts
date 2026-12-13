@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { onTestFinished, test } from "vitest";
 
 import { extractContent } from "../src/extract.ts";
 
@@ -7,8 +7,10 @@ const originalFetch = globalThis.fetch;
 const lookup = async () => [{ address: "93.184.216.34", family: 4 }];
 const toolNames = { webSearch: "web_search", fetchContent: "fetch_content" };
 
-function stubStatus(t, status, statusText) {
-	t.after(() => { globalThis.fetch = originalFetch; });
+function stubStatus(_t, status, statusText) {
+	onTestFinished(() => {
+		globalThis.fetch = originalFetch;
+	});
 	globalThis.fetch = async () => new Response("gone", { status, statusText });
 }
 

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const extractModuleUrl = new URL("../src/github-extract.ts", import.meta.url).href;
 
@@ -26,7 +27,10 @@ async function writeFakeExecutable(binDir, name, source) {
 }
 
 async function writeControlledGh(binDir) {
-	return writeFakeExecutable(binDir, "gh", `
+	return writeFakeExecutable(
+		binDir,
+		"gh",
+		`
 		const { existsSync, mkdirSync, readFileSync, writeFileSync } = require("node:fs");
 		const { join } = require("node:path");
 		const args = process.argv.slice(2);
@@ -50,7 +54,8 @@ async function writeControlledGh(binDir) {
 			clearInterval(timer);
 			finish();
 		}, 10);
-	`);
+	`,
+	);
 }
 
 function spawnModule(source, env) {
@@ -63,8 +68,12 @@ function spawnModule(source, env) {
 	let stderr = "";
 	child.stdout.setEncoding("utf8");
 	child.stderr.setEncoding("utf8");
-	child.stdout.on("data", (chunk) => { stdout += chunk; });
-	child.stderr.on("data", (chunk) => { stderr += chunk; });
+	child.stdout.on("data", (chunk) => {
+		stdout += chunk;
+	});
+	child.stderr.on("data", (chunk) => {
+		stderr += chunk;
+	});
 	const completed = new Promise((resolve, reject) => {
 		child.once("error", reject);
 		child.once("close", (status, signal) => resolve({ status, signal, stdout, stderr }));
@@ -108,7 +117,9 @@ function processIsAlive(pid) {
 		try {
 			// Container PID 1 may reap orphaned descendants slowly. A zombie is
 			// already terminated and can no longer hold or read from a terminal.
-			const state = readFileSync(`/proc/${pid}/stat`, "utf8").replace(/^.*\) /, "").split(" ")[0];
+			const state = readFileSync(`/proc/${pid}/stat`, "utf8")
+				.replace(/^.*\) /, "")
+				.split(" ")[0];
 			if (state === "Z") return false;
 		} catch {
 			// Non-Linux platforms do not expose /proc; kill(0) remains the check.
@@ -134,13 +145,26 @@ test("parseGitHubUrl rejects malformed identifiers and preserves normal GitHub p
 	assert.equal(parseGitHubUrl("https://github.com/owner/repo%2Fother"), null);
 	assert.equal(parseGitHubUrl("https://github.com/owner%ZZ/repo"), null);
 	assert.deepEqual(parseGitHubUrl("https://github.com/owner/repo.git"), {
-		owner: "owner", repo: "repo", refIsFullSha: false, type: "root",
+		owner: "owner",
+		repo: "repo",
+		refIsFullSha: false,
+		type: "root",
 	});
 	assert.deepEqual(parseGitHubUrl("https://github.com/owner/repo/blob/main/src/file.ts"), {
-		owner: "owner", repo: "repo", ref: "main", refIsFullSha: false, path: "src/file.ts", type: "blob",
+		owner: "owner",
+		repo: "repo",
+		ref: "main",
+		refIsFullSha: false,
+		path: "src/file.ts",
+		type: "blob",
 	});
 	assert.deepEqual(parseGitHubUrl("https://github.com/owner/repo/tree/feature%2Fbranch/src"), {
-		owner: "owner", repo: "repo", ref: "feature/branch", refIsFullSha: false, path: "src", type: "tree",
+		owner: "owner",
+		repo: "repo",
+		ref: "feature/branch",
+		refIsFullSha: false,
+		path: "src",
+		type: "tree",
 	});
 });
 
@@ -151,9 +175,13 @@ test("malformed GitHub identifiers cannot delete outside the clone cache", async
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(victim, { recursive: true });
 	await writeFile(join(victim, "marker.txt"), "preserve", "utf8");
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath: join(root, "cache") } }), "utf8");
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		JSON.stringify({ githubClone: { clonePath: join(root, "cache") } }),
+		"utf8",
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			console.log(JSON.stringify(await extractGitHub("https://github.com/..%2Fvictim/repo")));
@@ -179,15 +207,19 @@ test("clearCloneCache removes only its runtime directory", { skip: process.platf
 	await writeFile(sibling, "preserve", "utf8");
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath } }), "utf8");
 	await writeFakeExecutable(binDir, "gh", "process.exit(1);");
-	await writeFakeExecutable(binDir, "git", `
+	await writeFakeExecutable(
+		binDir,
+		"git",
+		`
 		const { mkdirSync, writeFileSync } = require("node:fs");
 		const { join } = require("node:path");
 		const destination = process.argv.at(-1);
 		mkdirSync(destination, { recursive: true });
 		writeFileSync(join(destination, "README.md"), "fixture");
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { existsSync } = await import("node:fs");
 			const { dirname } = await import("node:path");
@@ -227,23 +259,33 @@ test("clearCloneCache removes only its runtime directory", { skip: process.platf
 	assert.equal(await readFile(sibling, "utf8"), "preserve");
 });
 
-test("releaseClonesUnusedSince removes only clones no fetch returned since then", { skip: process.platform === "win32" }, async () => {
+test("releaseClonesUnusedSince removes only clones no fetch returned since then", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-release-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(binDir, { recursive: true });
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath: join(root, "repos") } }), "utf8");
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		JSON.stringify({ githubClone: { clonePath: join(root, "repos") } }),
+		"utf8",
+	);
 	await writeFakeExecutable(binDir, "gh", "process.exit(1);");
-	await writeFakeExecutable(binDir, "git", `
+	await writeFakeExecutable(
+		binDir,
+		"git",
+		`
 		const { mkdirSync, writeFileSync } = require("node:fs");
 		const { join } = require("node:path");
 		const destination = process.argv.at(-1);
 		mkdirSync(destination, { recursive: true });
 		writeFileSync(join(destination, "README.md"), "fixture");
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { existsSync } = await import("node:fs");
 			const { clearCloneCache, extractGitHub, releaseClonesUnusedSince } = await import(${JSON.stringify(extractModuleUrl)});
@@ -269,7 +311,9 @@ test("releaseClonesUnusedSince removes only clones no fetch returned since then"
 	assert.deepEqual(JSON.parse(child.stdout), { oldExists: false, reusedExists: true });
 });
 
-test("clone cleanup unlinks a direct-child symlink without deleting its target", { skip: process.platform === "win32" }, async () => {
+test("clone cleanup unlinks a direct-child symlink without deleting its target", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-symlink-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -283,15 +327,19 @@ test("clone cleanup unlinks a direct-child symlink without deleting its target",
 	await writeFile(join(outside, "marker.txt"), "preserve", "utf8");
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath } }), "utf8");
 	await writeFakeExecutable(binDir, "gh", "process.exit(1);");
-	await writeFakeExecutable(binDir, "git", `
+	await writeFakeExecutable(
+		binDir,
+		"git",
+		`
 		const { symlinkSync, writeFileSync } = require("node:fs");
 		const destination = process.argv.at(-1);
 		symlinkSync(process.env.OUTSIDE_TARGET, destination, "dir");
 		writeFileSync(process.env.DESTINATION_FILE, destination);
 		process.exit(1);
-	`);
+	`,
+	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			await extractGitHub("https://github.com/owner/repo");
@@ -311,7 +359,9 @@ test("clone cleanup unlinks a direct-child symlink without deleting its target",
 	assert.equal(await readFile(join(outside, "marker.txt"), "utf8"), "preserve");
 });
 
-test("a failed clone cannot clean up another process's in-flight destination", { skip: process.platform === "win32" }, async () => {
+test("a failed clone cannot clean up another process's in-flight destination", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-race-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -382,7 +432,9 @@ test("a failed clone cannot clean up another process's in-flight destination", {
 	}
 });
 
-test("runtime cache reuse and cleanup stay isolated across processes", { skip: process.platform === "win32" }, async () => {
+test("runtime cache reuse and cleanup stay isolated across processes", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-clear-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -403,7 +455,8 @@ test("runtime cache reuse and cleanup stay isolated across processes", { skip: p
 	};
 	let a;
 	try {
-		a = spawnModule(`
+		a = spawnModule(
+			`
 			const { existsSync, readFileSync } = await import("node:fs");
 			const { writeFile } = await import("node:fs/promises");
 			const { join } = await import("node:path");
@@ -425,16 +478,19 @@ test("runtime cache reuse and cleanup stay isolated across processes", { skip: p
 				pathExists: firstPath ? existsSync(firstPath) : false,
 				readme: firstPath ? readFileSync(join(firstPath, "README.md"), "utf8") : null,
 			}));
-		`, {
-			...commonEnv,
-			GH_CLONE_CONTENT: "runtime-a",
-			GH_CLONE_COUNT_FILE: aCount,
-			RUNTIME_READY_FILE: aReady,
-			RUNTIME_RELEASE_FILE: aRelease,
-		});
+		`,
+			{
+				...commonEnv,
+				GH_CLONE_CONTENT: "runtime-a",
+				GH_CLONE_COUNT_FILE: aCount,
+				RUNTIME_READY_FILE: aReady,
+				RUNTIME_RELEASE_FILE: aRelease,
+			},
+		);
 		await waitForFile(aReady);
 
-		const b = spawnModule(`
+		const b = spawnModule(
+			`
 			const { existsSync, statSync } = await import("node:fs");
 			const { dirname } = await import("node:path");
 			const { clearCloneCache, extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
@@ -449,15 +505,19 @@ test("runtime cache reuse and cleanup stay isolated across processes", { skip: p
 				runtimeMode,
 				existsAfterClear: runtimePath ? existsSync(runtimePath) : false,
 			}));
-		`, {
-			...commonEnv,
-			GH_CLONE_CONTENT: "runtime-b",
-			GH_CLONE_COUNT_FILE: bCount,
-		});
+		`,
+			{
+				...commonEnv,
+				GH_CLONE_CONTENT: "runtime-b",
+				GH_CLONE_COUNT_FILE: bCount,
+			},
+		);
 		const bResult = await b.completed;
+		// @ts-expect-error -- untyped upstream test double
 		assert.equal(bResult.status, 0, bResult.stderr);
 
 		const aState = JSON.parse(await readFile(aReady, "utf8"));
+		// @ts-expect-error -- untyped upstream test double
 		const bState = JSON.parse(bResult.stdout);
 		assert.ok(aState.firstPath);
 		assert.equal(aState.firstPath, aState.secondPath);
@@ -482,7 +542,9 @@ test("runtime cache reuse and cleanup stay isolated across processes", { skip: p
 	}
 });
 
-test("clone runtime creation proceeds while background cleanup is gated", { skip: process.platform === "win32" }, async () => {
+test("clone runtime creation proceeds while background cleanup is gated", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-background-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -504,7 +566,8 @@ test("clone runtime creation proceeds while background cleanup is gated", { skip
 	};
 	let child;
 	try {
-		child = spawnModule(`
+		child = spawnModule(
+			`
 			const { existsSync } = await import("node:fs");
 			const { writeFile } = await import("node:fs/promises");
 			const originalAsyncIterator = (await import("node:fs")).Dir.prototype[Symbol.asyncIterator];
@@ -530,10 +593,12 @@ test("clone runtime creation proceeds while background cleanup is gated", { skip
 			while (!cleanupReadStarted) await new Promise((resolve) => setTimeout(resolve, 10));
 			await writeFile(process.env.RUNTIME_READY_FILE, JSON.stringify({ localPath, cleanupReadStarted }));
 			while (!existsSync(process.env.RUNTIME_CLEANUP_RELEASE_FILE)) await new Promise((resolve) => setTimeout(resolve, 10));
-		`, {
-			...commonEnv,
-			RUNTIME_READY_FILE: ready,
-		});
+		`,
+			{
+				...commonEnv,
+				RUNTIME_READY_FILE: ready,
+			},
+		);
 		const state = await readJsonWhenReady(ready);
 		assert.ok(state.localPath);
 		assert.equal(state.cleanupReadStarted, true);
@@ -548,7 +613,9 @@ test("clone runtime creation proceeds while background cleanup is gated", { skip
 	}
 });
 
-test("background cleanup removes dead runtimes after unrelated files and ownerless directories", { skip: process.platform === "win32" }, async () => {
+test("background cleanup removes dead runtimes after unrelated files and ownerless directories", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-background-late-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -577,7 +644,8 @@ test("background cleanup removes dead runtimes after unrelated files and ownerle
 	let stale;
 	let current;
 	try {
-		stale = spawnModule(`
+		stale = spawnModule(
+			`
 			const { existsSync } = await import("node:fs");
 			const { mkdir, readFile, writeFile } = await import("node:fs/promises");
 			const { dirname, join } = await import("node:path");
@@ -597,11 +665,13 @@ test("background cleanup removes dead runtimes after unrelated files and ownerle
 			}
 			await writeFile(process.env.RUNTIME_READY_FILE, JSON.stringify({ runtimePath, stalePaths }));
 			while (!existsSync(process.env.RUNTIME_RELEASE_FILE)) await new Promise((resolve) => setTimeout(resolve, 10));
-		`, {
-			...commonEnv,
-			RUNTIME_READY_FILE: staleReady,
-			RUNTIME_RELEASE_FILE: staleRelease,
-		});
+		`,
+			{
+				...commonEnv,
+				RUNTIME_READY_FILE: staleReady,
+				RUNTIME_RELEASE_FILE: staleRelease,
+			},
+		);
 		const staleState = await readJsonWhenReady(staleReady);
 		assert.ok(staleState.stalePaths?.length === 3);
 		assert.ok(staleState.runtimePath);
@@ -617,7 +687,10 @@ test("background cleanup removes dead runtimes after unrelated files and ownerle
 		const currentState = await readJsonWhenReady(currentReady);
 		assert.ok(currentState.runtimePath);
 		assert.notEqual(currentState.runtimePath, staleState.runtimePath);
-		await waitForCondition(() => [staleState.runtimePath, ...staleState.stalePaths].every((path) => !existsSync(path)), "dead runtime cleanup");
+		await waitForCondition(
+			() => [staleState.runtimePath, ...staleState.stalePaths].every((path) => !existsSync(path)),
+			"dead runtime cleanup",
+		);
 		assert.equal(existsSync(currentState.runtimePath), true);
 		assert.equal(existsSync(join(clonePath, "runtime-preserved-000")), true);
 		assert.equal(existsSync(join(clonePath, "runtime-preserved-511")), true);
@@ -631,7 +704,9 @@ test("background cleanup removes dead runtimes after unrelated files and ownerle
 	}
 });
 
-test("oversized malformed owner metadata is preserved during extraction", { skip: process.platform === "win32" }, async () => {
+test("oversized malformed owner metadata is preserved during extraction", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-owner-size-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -643,9 +718,13 @@ test("oversized malformed owner metadata is preserved during extraction", { skip
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(binDir, { recursive: true });
 	await mkdir(malformedRuntime, { recursive: true });
-	await writeFile(join(malformedRuntime, ".owner.json"), "{" + "x".repeat(4095), "utf8");
+	await writeFile(join(malformedRuntime, ".owner.json"), `{${"x".repeat(4095)}`, "utf8");
 	await mkdir(deadRuntime, { recursive: true });
-	await writeFile(join(deadRuntime, ".owner.json"), JSON.stringify({ version: 1, pid: 999999999, platform: process.platform, bootId: "test", startTime: "1" }), "utf8");
+	await writeFile(
+		join(deadRuntime, ".owner.json"),
+		JSON.stringify({ version: 1, pid: 999999999, platform: process.platform, bootId: "test", startTime: "1" }),
+		"utf8",
+	);
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { clonePath } }), "utf8");
 	await writeControlledGh(binDir);
 
@@ -656,7 +735,8 @@ test("oversized malformed owner metadata is preserved during extraction", { skip
 	};
 	let child;
 	try {
-		child = spawnModule(`
+		child = spawnModule(
+			`
 			const { existsSync } = await import("node:fs");
 			const { writeFile } = await import("node:fs/promises");
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
@@ -664,11 +744,13 @@ test("oversized malformed owner metadata is preserved during extraction", { skip
 			const localPath = result?.content.match(/^Repository cloned to: (.+)$/m)?.[1] ?? null;
 			await writeFile(process.env.RUNTIME_READY_FILE, JSON.stringify({ localPath }));
 			while (!existsSync(process.env.RUNTIME_RELEASE_FILE)) await new Promise((resolve) => setTimeout(resolve, 10));
-		`, {
-			...commonEnv,
-			RUNTIME_READY_FILE: ready,
-			RUNTIME_RELEASE_FILE: release,
-		});
+		`,
+			{
+				...commonEnv,
+				RUNTIME_READY_FILE: ready,
+				RUNTIME_RELEASE_FILE: release,
+			},
+		);
 		const state = await readJsonWhenReady(ready);
 		assert.ok(state.localPath);
 		await waitForCondition(() => !existsSync(deadRuntime), "dead runtime cleanup");
@@ -683,8 +765,9 @@ test("oversized malformed owner metadata is preserved during extraction", { skip
 	}
 });
 
-
-test("clone runtime initialization preserves live, unknown, and symlink runtimes", { skip: process.platform === "win32" }, async () => {
+test("clone runtime initialization preserves live, unknown, and symlink runtimes", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-preserve-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -701,7 +784,11 @@ test("clone runtime initialization preserves live, unknown, and symlink runtimes
 	await mkdir(binDir, { recursive: true });
 	await mkdir(unknownRuntime, { recursive: true });
 	await mkdir(deadRuntime, { recursive: true });
-	await writeFile(join(deadRuntime, ".owner.json"), JSON.stringify({ version: 1, pid: 999999999, platform: process.platform, bootId: "test", startTime: "1" }), "utf8");
+	await writeFile(
+		join(deadRuntime, ".owner.json"),
+		JSON.stringify({ version: 1, pid: 999999999, platform: process.platform, bootId: "test", startTime: "1" }),
+		"utf8",
+	);
 	await mkdir(outside, { recursive: true });
 	await writeFile(join(outside, "marker.txt"), "preserve", "utf8");
 	await symlink(outside, symlinkRuntime, "dir");
@@ -724,18 +811,21 @@ test("clone runtime initialization preserves live, unknown, and symlink runtimes
 		const liveState = await readJsonWhenReady(liveReady);
 		assert.ok(liveState.runtimePath);
 
-		current = spawnModule(`
+		current = spawnModule(
+			`
 			const { existsSync } = await import("node:fs");
 			const { writeFile } = await import("node:fs/promises");
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/owner/repo", undefined, true);
 			await writeFile(process.env.RUNTIME_READY_FILE, JSON.stringify({ content: result?.content ?? null }));
 			while (!existsSync(process.env.RUNTIME_RELEASE_FILE)) await new Promise((resolve) => setTimeout(resolve, 10));
-		`, {
-			...commonEnv,
-			RUNTIME_READY_FILE: currentReady,
-			RUNTIME_RELEASE_FILE: currentRelease,
-		});
+		`,
+			{
+				...commonEnv,
+				RUNTIME_READY_FILE: currentReady,
+				RUNTIME_RELEASE_FILE: currentRelease,
+			},
+		);
 		await waitForFile(currentReady);
 
 		await waitForCondition(() => !existsSync(deadRuntime), "background cleanup");
@@ -760,7 +850,7 @@ test("normalizeClonePath expands ~ to HOME", async () => {
 		"utf8",
 	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			// Trigger config load by calling extractGitHub with a non-GitHub URL
@@ -792,7 +882,7 @@ test("normalizeClonePath expands $HOME and other env vars", async () => {
 		"utf8",
 	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/test/repo");
@@ -818,7 +908,7 @@ test("normalizeClonePath handles absolute paths without expansion", async () => 
 		"utf8",
 	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/test/repo");
@@ -867,7 +957,7 @@ test("GitHub clones disable interactive credential prompts", { skip: process.pla
 		`,
 	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/test/repo");
@@ -894,7 +984,9 @@ test("GitHub clones disable interactive credential prompts", { skip: process.pla
 	});
 });
 
-test("GitHub clone timeout force-kills the SIGTERM-resistant process group", { skip: process.platform === "win32" }, async () => {
+test("GitHub clone timeout force-kills the SIGTERM-resistant process group", {
+	skip: process.platform === "win32",
+}, async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-timeout-tree-"));
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
@@ -933,7 +1025,7 @@ test("GitHub clone timeout force-kills the SIGTERM-resistant process group", { s
 		`,
 	);
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/test/repo");
@@ -966,13 +1058,9 @@ test("githubClone.enabled false skips GitHub clone/API specialization", async ()
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-disabled-"));
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
-	await writeFile(
-		join(agentDir, "web-search.json"),
-		JSON.stringify({ githubClone: { enabled: false } }),
-		"utf8",
-	);
+	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { enabled: false } }), "utf8");
 
-	const child = spawnSync(process.execPath, ["--input-type=module"], {
+	const child = await runNode(["--input-type=module"], {
 		input: `
 			const { extractGitHub } = await import(${JSON.stringify(extractModuleUrl)});
 			const result = await extractGitHub("https://github.com/owner/repo");

@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const utilsUrl = new URL("../src/utils.ts", import.meta.url).href;
 const perplexityUrl = new URL("../src/perplexity.ts", import.meta.url).href;
 const geminiApiUrl = new URL("../src/gemini-api.ts", import.meta.url).href;
 
-function runChild(script, env) {
+async function runChild(script, env) {
 	const childEnv = { ...process.env };
 	delete childEnv.PERPLEXITY_API_KEY;
 	delete childEnv.GEMINI_API_KEY;
@@ -19,10 +19,11 @@ function runChild(script, env) {
 		if (value === undefined) {
 			delete childEnv[key];
 		} else {
+			// @ts-expect-error -- untyped upstream test double
 			childEnv[key] = value;
 		}
 	}
-	return spawnSync(process.execPath, ["--input-type=module"], {
+	return await runNode(["--input-type=module"], {
 		input: script,
 		encoding: "utf8",
 		env: childEnv,
@@ -37,11 +38,20 @@ test("web-search config path uses PI_CODING_AGENT_DIR before XDG_CONFIG_HOME", a
 	await mkdir(agentDir, { recursive: true });
 	await mkdir(join(home, ".pi"), { recursive: true });
 	await mkdir(join(xdgDir, "pi"), { recursive: true });
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-agent" }) + "\n", "utf8");
-	await writeFile(join(home, ".pi", "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-legacy" }) + "\n", "utf8");
-	await writeFile(join(xdgDir, "pi", "web-search.json"), JSON.stringify({}) + "\n", "utf8");
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-agent" })}\n`,
+		"utf8",
+	);
+	await writeFile(
+		join(home, ".pi", "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-legacy" })}\n`,
+		"utf8",
+	);
+	await writeFile(join(xdgDir, "pi", "web-search.json"), `${JSON.stringify({})}\n`, "utf8");
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		const { isPerplexityAvailable } = await import(${JSON.stringify(perplexityUrl)});
 		console.log(JSON.stringify({
@@ -49,12 +59,14 @@ test("web-search config path uses PI_CODING_AGENT_DIR before XDG_CONFIG_HOME", a
 			path: getWebSearchConfigPath(),
 			available: isPerplexityAvailable(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: agentDir,
-		XDG_CONFIG_HOME: xdgDir,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: agentDir,
+			XDG_CONFIG_HOME: xdgDir,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -69,10 +81,19 @@ test("web-search config path prefers the Pi agent directory over legacy config",
 	const home = join(root, "home");
 	const agentDir = join(home, ".pi", "agent");
 	await mkdir(agentDir, { recursive: true });
-	await writeFile(join(home, ".pi", "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-legacy" }) + "\n", "utf8");
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ geminiApiKey: "gemini-from-agent" }) + "\n", "utf8");
+	await writeFile(
+		join(home, ".pi", "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-legacy" })}\n`,
+		"utf8",
+	);
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({ geminiApiKey: "gemini-from-agent" })}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		const { isGeminiApiAvailable } = await import(${JSON.stringify(geminiApiUrl)});
 		console.log(JSON.stringify({
@@ -80,12 +101,14 @@ test("web-search config path prefers the Pi agent directory over legacy config",
 			path: getWebSearchConfigPath(),
 			available: isGeminiApiAvailable(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -99,9 +122,14 @@ test("web-search config path falls back to legacy ~/.pi when agent config is abs
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-legacy-fallback-"));
 	const home = join(root, "home");
 	await mkdir(join(home, ".pi"), { recursive: true });
-	await writeFile(join(home, ".pi", "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-legacy" }) + "\n", "utf8");
+	await writeFile(
+		join(home, ".pi", "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-legacy" })}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		const { isPerplexityAvailable } = await import(${JSON.stringify(perplexityUrl)});
 		console.log(JSON.stringify({
@@ -109,12 +137,14 @@ test("web-search config path falls back to legacy ~/.pi when agent config is abs
 			path: getWebSearchConfigPath(),
 			available: isPerplexityAvailable(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -128,18 +158,21 @@ test("web-search config path defaults to the Pi agent directory when both files 
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-absent-config-"));
 	const home = join(root, "home");
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		console.log(JSON.stringify({
 			dir: getWebSearchConfigDir(),
 			path: getWebSearchConfigPath(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -154,10 +187,19 @@ test("web-search config path uses XDG_CONFIG_HOME pi directory when agent dir is
 	const xdgDir = join(root, "xdg");
 	await mkdir(join(home, ".pi"), { recursive: true });
 	await mkdir(join(xdgDir, "pi"), { recursive: true });
-	await writeFile(join(home, ".pi", "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-legacy" }) + "\n", "utf8");
-	await writeFile(join(xdgDir, "pi", "web-search.json"), JSON.stringify({ geminiApiKey: "gemini-from-xdg" }) + "\n", "utf8");
+	await writeFile(
+		join(home, ".pi", "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-legacy" })}\n`,
+		"utf8",
+	);
+	await writeFile(
+		join(xdgDir, "pi", "web-search.json"),
+		`${JSON.stringify({ geminiApiKey: "gemini-from-xdg" })}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		const { isGeminiApiAvailable } = await import(${JSON.stringify(geminiApiUrl)});
 		console.log(JSON.stringify({
@@ -165,12 +207,14 @@ test("web-search config path uses XDG_CONFIG_HOME pi directory when agent dir is
 			path: getWebSearchConfigPath(),
 			available: isGeminiApiAvailable(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: xdgDir,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: xdgDir,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -187,9 +231,14 @@ test("web-search config path keeps the legacy fallback stable after XDG config i
 	const xdgConfigPath = join(xdgDir, "pi", "web-search.json");
 	await mkdir(join(home, ".pi"), { recursive: true });
 	await mkdir(join(xdgDir, "pi"), { recursive: true });
-	await writeFile(join(home, ".pi", "web-search.json"), JSON.stringify({ perplexityApiKey: "pplx-from-legacy" }) + "\n", "utf8");
+	await writeFile(
+		join(home, ".pi", "web-search.json"),
+		`${JSON.stringify({ perplexityApiKey: "pplx-from-legacy" })}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { writeFile } from "node:fs/promises";
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		const { isPerplexityAvailable } = await import(${JSON.stringify(perplexityUrl)});
@@ -198,12 +247,14 @@ test("web-search config path keeps the legacy fallback stable after XDG config i
 		await writeFile(${JSON.stringify(xdgConfigPath)}, JSON.stringify({ geminiApiKey: "gemini-created-later" }) + "\\n", "utf8");
 		const after = { dir: getWebSearchConfigDir(), path: getWebSearchConfigPath() };
 		console.log(JSON.stringify({ before, after, available }));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: xdgDir,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: xdgDir,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -225,18 +276,21 @@ test("web-search config path keeps XDG_CONFIG_HOME as the new-config target when
 	const xdgDir = join(root, "xdg");
 	await mkdir(join(xdgDir, "pi"), { recursive: true });
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const { getWebSearchConfigDir, getWebSearchConfigPath } = await import(${JSON.stringify(utilsUrl)});
 		console.log(JSON.stringify({
 			dir: getWebSearchConfigDir(),
 			path: getWebSearchConfigPath(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: xdgDir,
-		HOME: home,
-		USERPROFILE: home,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: xdgDir,
+			HOME: home,
+			USERPROFILE: home,
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -249,12 +303,17 @@ test("Gemini base URL and Cloudflare auth use env before config", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-base-url-"));
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({
-		geminiBaseUrl: "https://config.example.com/gemini/",
-		cloudflareApiKey: "config-cf-key",
-	}) + "\n", "utf8");
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({
+			geminiBaseUrl: "https://config.example.com/gemini/",
+			cloudflareApiKey: "config-cf-key",
+		})}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		const {
 			getApiHost,
 			getVersionedApiBase,
@@ -267,14 +326,16 @@ test("Gemini base URL and Cloudflare auth use env before config", async () => {
 			headers: buildAuthHeaders(),
 			available: isGeminiApiAvailable(),
 		}));
-	`, {
-		PI_CODING_AGENT_DIR: agentDir,
-		XDG_CONFIG_HOME: undefined,
-		HOME: join(root, "home"),
-		USERPROFILE: join(root, "home"),
-		GOOGLE_GEMINI_BASE_URL: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/",
-		CLOUDFLARE_API_KEY: "env-cf-key",
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: agentDir,
+			XDG_CONFIG_HOME: undefined,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			GOOGLE_GEMINI_BASE_URL: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/",
+			CLOUDFLARE_API_KEY: "env-cf-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	assert.deepEqual(JSON.parse(child.stdout), {
@@ -291,13 +352,22 @@ test("Gemini command source is lazy, overrides stale env, rotates, and uses head
 	const commandPath = join(root, "read-key.sh");
 	const counterPath = join(root, "counter");
 	await mkdir(agentDir, { recursive: true });
-	await writeFile(commandPath, `#!/bin/sh\ncount=0\n[ ! -f "$1" ] || count=$(cat "$1")\ncount=$((count + 1))\nprintf '%s' "$count" >"$1"\nprintf 'synthetic-gemini-%s\\n' "$count"\n`, "utf8");
+	await writeFile(
+		commandPath,
+		`#!/bin/sh\ncount=0\n[ ! -f "$1" ] || count=$(cat "$1")\ncount=$((count + 1))\nprintf '%s' "$count" >"$1"\nprintf 'synthetic-gemini-%s\\n' "$count"\n`,
+		"utf8",
+	);
 	await chmod(commandPath, 0o700);
-	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({
-		geminiApiKey: `!${commandPath} ${counterPath}`,
-	}) + "\n", "utf8");
+	await writeFile(
+		join(agentDir, "web-search.json"),
+		`${JSON.stringify({
+			geminiApiKey: `!${commandPath} ${counterPath}`,
+		})}\n`,
+		"utf8",
+	);
 
-	const child = runChild(`
+	const child = await runChild(
+		`
 		import { existsSync } from "node:fs";
 		const requests = [];
 		globalThis.fetch = async (url, init) => {
@@ -315,22 +385,24 @@ test("Gemini command source is lazy, overrides stale env, rotates, and uses head
 		await queryGeminiApiWithVideo("first", "files/one", { timeoutMs: 15_000 });
 		await queryGeminiApiWithVideo("second", "files/two", { timeoutMs: 15_000 });
 		console.log(JSON.stringify({ available, lazy, requests }));
-	`, {
-		PI_CODING_AGENT_DIR: agentDir,
-		XDG_CONFIG_HOME: undefined,
-		HOME: join(root, "home"),
-		USERPROFILE: join(root, "home"),
-		GEMINI_API_KEY: "stale-gemini-environment-value",
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: agentDir,
+			XDG_CONFIG_HOME: undefined,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			GEMINI_API_KEY: "stale-gemini-environment-value",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout);
 	assert.equal(output.available, true);
 	assert.equal(output.lazy, true);
-	assert.deepEqual(output.requests.map(request => request.headers["x-goog-api-key"]), [
-		"synthetic-gemini-1",
-		"synthetic-gemini-2",
-	]);
+	assert.deepEqual(
+		output.requests.map((request) => request.headers["x-goog-api-key"]),
+		["synthetic-gemini-1", "synthetic-gemini-2"],
+	);
 	for (const request of output.requests) {
 		assert.equal(new URL(request.url).searchParams.has("key"), false);
 		assert.equal(new URL(request.url).searchParams.has("api_key"), false);
@@ -340,7 +412,8 @@ test("Gemini command source is lazy, overrides stale env, rotates, and uses head
 
 test("Gemini API helper rejects credential query parameters before fetch", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-query-reject-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let fetchCalls = 0;
 		globalThis.fetch = async () => { fetchCalls += 1; return new Response("ok"); };
 		const { fetchGeminiApi } = await import(${JSON.stringify(geminiApiUrl)});
@@ -351,12 +424,14 @@ test("Gemini API helper rejects credential query parameters before fetch", async
 			message = error.message;
 		}
 		console.log(JSON.stringify({ fetchCalls, message }));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: join(root, "home"),
-		USERPROFILE: join(root, "home"),
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout);
 	assert.equal(output.fetchCalls, 0);
@@ -367,7 +442,8 @@ test("Gemini API helper rejects credential query parameters before fetch", async
 test("Gemini provider and transport errors redact the resolved credential", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-redaction-"));
 	const secret = "SYNTHETIC_GEMINI_SECRET_MUST_NOT_ESCAPE";
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let call = 0;
 		globalThis.fetch = async () => {
 			call += 1;
@@ -381,13 +457,15 @@ test("Gemini provider and transport errors redact the resolved credential", asyn
 			catch (error) { messages.push(error.message); }
 		}
 		console.log(JSON.stringify(messages));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: join(root, "home"),
-		USERPROFILE: join(root, "home"),
-		GEMINI_API_KEY: secret,
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			GEMINI_API_KEY: secret,
+		},
+	);
 	assert.equal(child.status, 0, child.stderr);
 	const messages = JSON.parse(child.stdout);
 	assert.equal(messages.length, 2);
@@ -399,7 +477,8 @@ test("Gemini provider and transport errors redact the resolved credential", asyn
 
 test("Gemini API requests include role and gateway auth headers", async () => {
 	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-request-"));
-	const child = runChild(`
+	const child = await runChild(
+		`
 		let capturedUrl = "";
 		let capturedHeaders = null;
 		let capturedBody = null;
@@ -416,26 +495,30 @@ test("Gemini API requests include role and gateway auth headers", async () => {
 		const { queryGeminiApiWithVideo } = await import(${JSON.stringify(geminiApiUrl)});
 		const text = await queryGeminiApiWithVideo("Describe", "files/test", { model: "gemini-test", timeoutMs: 1000 });
 		console.log(JSON.stringify({ text, capturedUrl, capturedHeaders, capturedBody }));
-	`, {
-		PI_CODING_AGENT_DIR: undefined,
-		XDG_CONFIG_HOME: undefined,
-		HOME: join(root, "home"),
-		USERPROFILE: join(root, "home"),
-		GOOGLE_GEMINI_BASE_URL: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio",
-		CLOUDFLARE_API_KEY: "env-cf-key",
-	});
+	`,
+		{
+			PI_CODING_AGENT_DIR: undefined,
+			XDG_CONFIG_HOME: undefined,
+			HOME: join(root, "home"),
+			USERPROFILE: join(root, "home"),
+			GOOGLE_GEMINI_BASE_URL: "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio",
+			CLOUDFLARE_API_KEY: "env-cf-key",
+		},
+	);
 
 	assert.equal(child.status, 0, child.stderr);
 	const output = JSON.parse(child.stdout);
 	assert.equal(output.text, "ok");
-	assert.equal(output.capturedUrl, "https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta/models/gemini-test:generateContent");
+	assert.equal(
+		output.capturedUrl,
+		"https://gateway.ai.cloudflare.com/v1/account/gateway/google-ai-studio/v1beta/models/gemini-test:generateContent",
+	);
 	assert.equal(output.capturedHeaders["cf-aig-authorization"], "Bearer env-cf-key");
 	assert.equal(output.capturedHeaders["content-type"], "application/json");
-	assert.deepEqual(output.capturedBody.contents, [{
-		role: "user",
-		parts: [
-			{ fileData: { fileUri: "files/test" } },
-			{ text: "Describe" },
-		],
-	}]);
+	assert.deepEqual(output.capturedBody.contents, [
+		{
+			role: "user",
+			parts: [{ fileData: { fileUri: "files/test" } }, { text: "Describe" }],
+		},
+	]);
 });

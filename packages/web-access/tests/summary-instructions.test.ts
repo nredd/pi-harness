@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 const summaryUrl = new URL("../src/summary-review.ts", import.meta.url).href;
 

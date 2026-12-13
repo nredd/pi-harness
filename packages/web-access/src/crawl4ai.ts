@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { redactCredential, resolveCredential } from "./credential-source.ts";
 import type { ExtractedContent, ExtractOptions } from "./extract.ts";
-import { fetchRemoteUrl, loadSsrfConfig, validateRemoteUrl, type Lookup, type SsrfConfig } from "./ssrf-protection.ts";
+import { fetchRemoteUrl, type Lookup, loadSsrfConfig, type SsrfConfig, validateRemoteUrl } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath, isLoopbackHostname } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -76,8 +76,8 @@ function requireBaseUrl(): string {
 	if (!baseUrl) {
 		throw new Error(
 			"Crawl4AI base URL not configured. Either:\n" +
-			`  1. Set crawl4aiBaseUrl in ${CONFIG_PATH}\n` +
-			"  2. Set CRAWL4AI_BASE_URL environment variable",
+				`  1. Set crawl4aiBaseUrl in ${CONFIG_PATH}\n` +
+				"  2. Set CRAWL4AI_BASE_URL environment variable",
 		);
 	}
 	return baseUrl;
@@ -175,7 +175,12 @@ export async function extractWithCrawl4ai(
 		}
 		const envelope = data as Record<string, unknown>;
 		if (envelope.success === false) {
-			const detail = typeof envelope.error === "string" ? envelope.error : typeof envelope.detail === "string" ? envelope.detail : "";
+			const detail =
+				typeof envelope.error === "string"
+					? envelope.error
+					: typeof envelope.detail === "string"
+						? envelope.detail
+						: "";
 			throw new Error(`Crawl4AI md unsuccessful: ${redactCredential(detail.trim() || "unknown error", token)}`);
 		}
 		if (envelope.success !== true) {

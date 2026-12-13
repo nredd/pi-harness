@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
-import { fetchRemoteUrl, loadSsrfConfig } from "./ssrf-protection.ts";
-import type { SearchOptions, SearchResult, SearchResponse } from "./perplexity.ts";
+import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
+import { fetchRemoteUrl, loadSsrfConfig } from "./ssrf-protection.ts";
 import { getWebSearchConfigPath, isLoopbackHostname } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
@@ -68,9 +68,7 @@ function normalizeBaseUrl(value: unknown): string | null {
 
 function getBaseUrl(): string | null {
 	const configured = process.env.SEARXNG_BASE_URL;
-	return configured !== undefined
-		? normalizeBaseUrl(configured)
-		: normalizeBaseUrl(loadConfig().searxngBaseUrl);
+	return configured !== undefined ? normalizeBaseUrl(configured) : normalizeBaseUrl(loadConfig().searxngBaseUrl);
 }
 
 function isValidHeaderValue(value: string): boolean {
@@ -116,8 +114,8 @@ function requireBaseUrl(): string {
 	if (!baseUrl) {
 		throw new Error(
 			"SearXNG base URL is invalid or missing. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "searxngBaseUrl": "https://search.example.com" }\n` +
-			"  2. Set SEARXNG_BASE_URL to an HTTP(S) URL",
+				`  1. Create ${CONFIG_PATH} with { "searxngBaseUrl": "https://search.example.com" }\n` +
+				"  2. Set SEARXNG_BASE_URL to an HTTP(S) URL",
 		);
 	}
 	return baseUrl;
@@ -139,7 +137,7 @@ function buildSearXNGQuery(query: string, filters: NormalizedDomainFilters): str
 	if (filters.allowed.length === 1) {
 		parts.push(`site:${filters.allowed[0]}`);
 	} else if (filters.allowed.length > 1) {
-		parts.push(filters.allowed.map(domain => `site:${domain}`).join(" OR "));
+		parts.push(filters.allowed.map((domain) => `site:${domain}`).join(" OR "));
 	}
 	for (const domain of filters.blocked) parts.push(`-site:${domain}`);
 	return parts.join(" ");
@@ -157,8 +155,9 @@ function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): bo
 	} catch {
 		return false;
 	}
-	if (filters.allowed.length > 0 && !filters.allowed.some(domain => hostMatchesDomain(hostname, domain))) return false;
-	return !filters.blocked.some(domain => hostMatchesDomain(hostname, domain));
+	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain)))
+		return false;
+	return !filters.blocked.some((domain) => hostMatchesDomain(hostname, domain));
 }
 
 function mapTimeRange(recencyFilter: SearchOptions["recencyFilter"]): string | null {
@@ -188,17 +187,22 @@ export async function searchWithSearXNG(query: string, options: SearchOptions = 
 
 	try {
 		const headers = mergeDefaultHeaders(getConfiguredHeaders());
-		const response = await fetchRemoteUrl(url, {
-			method: "GET",
-			headers,
-			signal: options.signal
-				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
-				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-		}, {
-			...loadSsrfConfig(),
-			allowLoopback: isLoopbackHostname(url.hostname),
-			onRedirect: ({ from, to, init }) => from.origin === to.origin ? init : { ...init, headers: { Accept: "application/json" } },
-		});
+		const response = await fetchRemoteUrl(
+			url,
+			{
+				method: "GET",
+				headers,
+				signal: options.signal
+					? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+					: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			},
+			{
+				...loadSsrfConfig(),
+				allowLoopback: isLoopbackHostname(url.hostname),
+				onRedirect: ({ from, to, init }) =>
+					from.origin === to.origin ? init : { ...init, headers: { Accept: "application/json" } },
+			},
+		);
 
 		if (!response.ok) {
 			activityMonitor.logError(activityId, `HTTP ${response.status}`);
@@ -208,7 +212,7 @@ export async function searchWithSearXNG(query: string, options: SearchOptions = 
 
 		let data: SearXNGResponse;
 		try {
-			data = await response.json() as SearXNGResponse;
+			data = (await response.json()) as SearXNGResponse;
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			throw new Error(`SearXNG returned invalid JSON: ${message}`);
@@ -222,10 +226,16 @@ export async function searchWithSearXNG(query: string, options: SearchOptions = 
 			if (results.length >= numResults) break;
 		}
 
-		const answerParts = (data.answers ?? []).filter((answer): answer is string => typeof answer === "string" && answer.trim().length > 0).map(answer => answer.trim());
-		answerParts.push(...results.map(result => result.snippet
-			? `${result.snippet}\nSource: ${result.title} (${result.url})`
-			: `Source: ${result.title} (${result.url})`));
+		const answerParts = (data.answers ?? [])
+			.filter((answer): answer is string => typeof answer === "string" && answer.trim().length > 0)
+			.map((answer) => answer.trim());
+		answerParts.push(
+			...results.map((result) =>
+				result.snippet
+					? `${result.snippet}\nSource: ${result.title} (${result.url})`
+					: `Source: ${result.title} (${result.url})`,
+			),
+		);
 		return { answer: answerParts.join("\n\n"), results };
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);

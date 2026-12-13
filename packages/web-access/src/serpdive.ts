@@ -1,10 +1,10 @@
 import { existsSync, readFileSync } from "node:fs";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { ExtractedContent } from "./extract.ts";
 import type { SearchOptions, SearchResponse } from "./perplexity.ts";
 import { normalizeSearchResultCount } from "./search-result-count-normalization.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { getWebSearchConfigPath } from "./utils.ts";
 
 const SERPDIVE_API_URL = "https://api.serpdive.com/v1/search";
@@ -78,9 +78,9 @@ async function requireApiKey(signal?: AbortSignal): Promise<string> {
 	if (!apiKey) {
 		throw new Error(
 			"SERPdive API key not found. Either:\n" +
-			`  1. Create ${CONFIG_PATH} with { "serpdiveApiKey": "your-key" }\n` +
-			"  2. Set SERPDIVE_API_KEY environment variable\n" +
-			"Get a key at https://serpdive.com/dashboard/keys",
+				`  1. Create ${CONFIG_PATH} with { "serpdiveApiKey": "your-key" }\n` +
+				"  2. Set SERPDIVE_API_KEY environment variable\n" +
+				"Get a key at https://serpdive.com/dashboard/keys",
 		);
 	}
 	return apiKey;
@@ -92,7 +92,7 @@ function resolveModel(): SerpdiveModel {
 	const raw = process.env.SERPDIVE_MODEL ?? loadConfig().serpdiveModel;
 	if (typeof raw !== "string") return DEFAULT_MODEL;
 	const value = raw.trim().toLowerCase();
-	return (MODELS as readonly string[]).includes(value) ? value as SerpdiveModel : DEFAULT_MODEL;
+	return (MODELS as readonly string[]).includes(value) ? (value as SerpdiveModel) : DEFAULT_MODEL;
 }
 
 interface DomainFilters {
@@ -181,12 +181,14 @@ function mapInlineContent(results: SerpdiveResult[] | undefined, filters: Domain
 	return results.flatMap((item) => {
 		if (!item?.url || !passesDomainFilters(item.url, filters)) return [];
 		if (typeof item.content !== "string" || item.content.trim().length === 0) return [];
-		return [{
-			url: item.url,
-			title: item.title || "",
-			content: item.content,
-			error: null,
-		}];
+		return [
+			{
+				url: item.url,
+				title: item.title || "",
+				content: item.content,
+				error: null,
+			},
+		];
 	});
 }
 
@@ -234,7 +236,7 @@ export async function searchWithSerpdive(query: string, options: SerpdiveSearchO
 		response = await fetch(SERPDIVE_API_URL, {
 			method: "POST",
 			headers: {
-				"Authorization": `Bearer ${apiKey}`,
+				Authorization: `Bearer ${apiKey}`,
 				"Content-Type": "application/json",
 			},
 			body: JSON.stringify(body),
@@ -259,7 +261,7 @@ export async function searchWithSerpdive(query: string, options: SerpdiveSearchO
 
 	let data: SerpdiveResponse;
 	try {
-		data = await response.json() as SerpdiveResponse;
+		data = (await response.json()) as SerpdiveResponse;
 	} catch (err) {
 		activityMonitor.logComplete(activityId, response.status);
 		throw new Error(`SERPdive API returned invalid JSON: ${errorMessage(err)}`);

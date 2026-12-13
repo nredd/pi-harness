@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { test } from "vitest";
 
 import { fetchRemoteUrl, validateRemoteUrl } from "../src/ssrf-protection.ts";
 import { runWithProxy } from "../src/utils.ts";
@@ -45,7 +45,10 @@ test("validateRemoteUrl blocks hostnames that resolve to private addresses", asy
 
 	await assert.rejects(
 		validateRemoteUrl("https://example.test/", {
-			lookup: async () => [{ address: "93.184.216.34", family: 4 }, { address: "fd00::1", family: 6 }],
+			lookup: async () => [
+				{ address: "93.184.216.34", family: 4 },
+				{ address: "fd00::1", family: 6 },
+			],
 		}),
 		/Blocked internal address for example\.test: fd00::1/,
 	);
@@ -64,15 +67,23 @@ test("loopback opt-in does not allow arbitrary hostnames that resolve to loopbac
 test("validateRemoteUrl permits public HTTP and HTTPS targets", async () => {
 	assert.equal((await validateRemoteUrl("https://example.com/path", { lookup: publicLookup })).hostname, "example.com");
 	assert.equal((await validateRemoteUrl("http://93.184.216.34/")).hostname, "93.184.216.34");
-	assert.equal((await validateRemoteUrl("https://[2606:2800:220:1:248:1893:25c8:1946]/")).hostname, "[2606:2800:220:1:248:1893:25c8:1946]");
+	assert.equal(
+		(await validateRemoteUrl("https://[2606:2800:220:1:248:1893:25c8:1946]/")).hostname,
+		"[2606:2800:220:1:248:1893:25c8:1946]",
+	);
 });
 
 test("domain policy allows exact and subdomain matches, and is off by default", async () => {
 	assert.equal((await validateRemoteUrl("https://example.com/", { lookup: publicLookup })).hostname, "example.com");
-	assert.equal((await validateRemoteUrl("https://www.example.com/", {
-		lookup: publicLookup,
-		domainPolicy: { allow: ["example.com"], deny: [] },
-	})).hostname, "www.example.com");
+	assert.equal(
+		(
+			await validateRemoteUrl("https://www.example.com/", {
+				lookup: publicLookup,
+				domainPolicy: { allow: ["example.com"], deny: [] },
+			})
+		).hostname,
+		"www.example.com",
+	);
 	await assert.rejects(
 		validateRemoteUrl("https://other.test/", {
 			lookup: publicLookup,
@@ -100,11 +111,15 @@ test("domain policy validates redirect targets before following", async () => {
 	};
 
 	await assert.rejects(
-		fetchRemoteUrl("https://allowed.example/", {}, {
-			lookup: publicLookup,
-			fetch: fetchImpl,
-			domainPolicy: { allow: ["allowed.example"], deny: ["denied.example"] },
-		}),
+		fetchRemoteUrl(
+			"https://allowed.example/",
+			{},
+			{
+				lookup: publicLookup,
+				fetch: fetchImpl,
+				domainPolicy: { allow: ["allowed.example"], deny: ["denied.example"] },
+			},
+		),
 		/Blocked hostname by fetch_content domain policy/,
 	);
 	assert.deepEqual(requested, ["https://allowed.example/"]);
@@ -135,22 +150,30 @@ test("allowLoopback exempts only the configured origin, not redirect targets", a
 	};
 
 	// A same-origin hop stays inside the exemption.
-	const sameOrigin = await fetchRemoteUrl("http://127.0.0.1:11235/md", {}, {
-		lookup: publicLookup,
-		fetch: redirectingFetch("http://127.0.0.1:11235/api/md"),
-		allowLoopback: true,
-	});
+	const sameOrigin = await fetchRemoteUrl(
+		"http://127.0.0.1:11235/md",
+		{},
+		{
+			lookup: publicLookup,
+			fetch: redirectingFetch("http://127.0.0.1:11235/api/md"),
+			allowLoopback: true,
+		},
+	);
 	assert.equal(sameOrigin.status, 200);
 	assert.deepEqual(requested, ["http://127.0.0.1:11235/md", "http://127.0.0.1:11235/api/md"]);
 
 	// A different loopback origin does not inherit it.
 	requested.length = 0;
 	await assert.rejects(
-		fetchRemoteUrl("http://127.0.0.1:11235/md", {}, {
-			lookup: publicLookup,
-			fetch: redirectingFetch("http://127.0.0.2:9999/private"),
-			allowLoopback: true,
-		}),
+		fetchRemoteUrl(
+			"http://127.0.0.1:11235/md",
+			{},
+			{
+				lookup: publicLookup,
+				fetch: redirectingFetch("http://127.0.0.2:9999/private"),
+				allowLoopback: true,
+			},
+		),
 		/Blocked internal address/,
 	);
 	assert.deepEqual(requested, ["http://127.0.0.1:11235/md"]);
@@ -158,11 +181,15 @@ test("allowLoopback exempts only the configured origin, not redirect targets", a
 	// Nor does localhost.
 	requested.length = 0;
 	await assert.rejects(
-		fetchRemoteUrl("http://127.0.0.1:11235/md", {}, {
-			lookup: publicLookup,
-			fetch: redirectingFetch("http://localhost:11235/md"),
-			allowLoopback: true,
-		}),
+		fetchRemoteUrl(
+			"http://127.0.0.1:11235/md",
+			{},
+			{
+				lookup: publicLookup,
+				fetch: redirectingFetch("http://localhost:11235/md"),
+				allowLoopback: true,
+			},
+		),
 		/Blocked internal hostname/,
 	);
 	assert.deepEqual(requested, ["http://127.0.0.1:11235/md"]);
@@ -230,7 +257,10 @@ test("allowRanges exempts a synthetic fake-IP range (e.g. 198.18.0.0/15)", async
 	assert.equal(url.hostname, "example.test");
 
 	// A bare literal IP in the range is also exempted.
-	assert.equal((await validateRemoteUrl("http://198.18.0.99/", { allowRanges: ["198.18.0.0/15"] })).hostname, "198.18.0.99");
+	assert.equal(
+		(await validateRemoteUrl("http://198.18.0.99/", { allowRanges: ["198.18.0.0/15"] })).hostname,
+		"198.18.0.99",
+	);
 });
 
 test("allowRanges works for IPv6 ranges", async () => {
@@ -259,8 +289,14 @@ test("allowRanges does not relax protection outside the listed range", async () 
 	);
 
 	// Exact /32 boundary: allowed in-range, blocked just outside.
-	assert.equal((await validateRemoteUrl("http://198.18.0.0/", { allowRanges: ["198.18.0.0/31"] })).hostname, "198.18.0.0");
-	assert.equal((await validateRemoteUrl("http://198.18.0.1/", { allowRanges: ["198.18.0.0/31"] })).hostname, "198.18.0.1");
+	assert.equal(
+		(await validateRemoteUrl("http://198.18.0.0/", { allowRanges: ["198.18.0.0/31"] })).hostname,
+		"198.18.0.0",
+	);
+	assert.equal(
+		(await validateRemoteUrl("http://198.18.0.1/", { allowRanges: ["198.18.0.0/31"] })).hostname,
+		"198.18.0.1",
+	);
 	await assert.rejects(
 		validateRemoteUrl("http://198.18.0.2/", { allowRanges: ["198.18.0.0/31"] }),
 		/Blocked internal address/,
@@ -305,10 +341,11 @@ test("invalid allowRanges entries throw a descriptive error", async () => {
 	for (const bad of ["not-an-ip", "198.18.0.0/33", "198.18.0.0/-1", "999.0.0.0/8", "fd00::/129"]) {
 		await assert.rejects(
 			validateRemoteUrl("http://198.18.0.5/", { allowRanges: [bad] }),
-			new RegExp(`Invalid CIDR notation in ssrf\.allowRanges: "${bad.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\\$&")}"`),
+			new RegExp(`Invalid CIDR notation in ssrf.allowRanges: "${bad.replace(/[.*+?^${}()|[\\]\\\\]/g, "\\$&")}"`),
 		);
 	}
 	await assert.rejects(
+		// @ts-expect-error -- untyped upstream test double
 		validateRemoteUrl("http://198.18.0.5/", { allowRanges: "198.18.0.0/15" }),
 		/ssrf\.allowRanges must be an array/,
 	);
@@ -384,13 +421,15 @@ test("trustEnvProxy still validates DNS when a curl proxy is active", async () =
 		delete process.env.no_proxy;
 		let lookups = 0;
 		await assert.rejects(
-			runWithProxy("http://curl-proxy.example.test:8080", () => validateRemoteUrl("https://public.example.test/", {
-				trustEnvProxy: true,
-				lookup: async () => {
-					lookups++;
-					return [{ address: "10.0.0.10", family: 4 }];
-				},
-			})),
+			runWithProxy("http://curl-proxy.example.test:8080", () =>
+				validateRemoteUrl("https://public.example.test/", {
+					trustEnvProxy: true,
+					lookup: async () => {
+						lookups++;
+						return [{ address: "10.0.0.10", family: 4 }];
+					},
+				}),
+			),
 			/Blocked internal address/,
 		);
 		assert.equal(lookups, 1);
@@ -414,13 +453,15 @@ test("trustEnvProxy still validates DNS when empty proxy forces direct access", 
 		delete process.env.no_proxy;
 		let lookups = 0;
 		await assert.rejects(
-			runWithProxy("", () => validateRemoteUrl("https://public.example.test/", {
-				trustEnvProxy: true,
-				lookup: async () => {
-					lookups++;
-					return [{ address: "10.0.0.10", family: 4 }];
-				},
-			})),
+			runWithProxy("", () =>
+				validateRemoteUrl("https://public.example.test/", {
+					trustEnvProxy: true,
+					lookup: async () => {
+						lookups++;
+						return [{ address: "10.0.0.10", family: 4 }];
+					},
+				}),
+			),
 			/Blocked internal address/,
 		);
 		assert.equal(lookups, 1);
@@ -503,9 +544,7 @@ function redirectChain(locations) {
 	const fetchImpl = async (url) => {
 		requested.push(url.toString());
 		const location = locations[requested.length - 1];
-		return location
-			? new Response("", { status: 302, headers: { location } })
-			: new Response("ok", { status: 200 });
+		return location ? new Response("", { status: 302, headers: { location } }) : new Response("ok", { status: 200 });
 	};
 	const lookup = async (hostname) => {
 		looked.push(hostname);
@@ -516,7 +555,11 @@ function redirectChain(locations) {
 
 test("same-origin redirect policy follows redirects that stay on the original origin", async () => {
 	const { requested, fetchImpl, lookup } = redirectChain(["/next", "https://a.example:443/final"]);
-	const response = await fetchRemoteUrl("https://a.example/start", {}, { lookup, fetch: fetchImpl, redirects: "same-origin" });
+	const response = await fetchRemoteUrl(
+		"https://a.example/start",
+		{},
+		{ lookup, fetch: fetchImpl, redirects: "same-origin" },
+	);
 	assert.equal(response.status, 200);
 	assert.deepEqual(requested, ["https://a.example/start", "https://a.example/next", "https://a.example/final"]);
 });
@@ -525,14 +568,19 @@ test("same-origin redirect policy refuses a cross-origin hop before requesting o
 	const { requested, looked, fetchImpl, lookup } = redirectChain(["https://b.example/x", "https://a.example/back"]);
 	await assert.rejects(
 		fetchRemoteUrl("https://a.example/start", {}, { lookup, fetch: fetchImpl, redirects: "same-origin" }),
-		{ message: "Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example" },
+		{
+			message: "Refused cross-origin redirect by fetch_content redirect policy: https://a.example -> https://b.example",
+		},
 	);
 	assert.deepEqual(requested, ["https://a.example/start"]);
 	assert.deepEqual(looked, ["a.example"]);
 });
 
 test("same-origin redirect policy treats scheme and effective-port changes as cross-origin", async () => {
-	for (const [location, target] of [["http://a.example/x", "http://a.example"], ["https://a.example:8443/x", "https://a.example:8443"]]) {
+	for (const [location, target] of [
+		["http://a.example/x", "http://a.example"],
+		["https://a.example:8443/x", "https://a.example:8443"],
+	]) {
 		const { requested, fetchImpl, lookup } = redirectChain([location]);
 		await assert.rejects(
 			fetchRemoteUrl("https://a.example/start", {}, { lookup, fetch: fetchImpl, redirects: "same-origin" }),

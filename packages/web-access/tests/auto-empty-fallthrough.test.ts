@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import { test, vi } from "vitest";
 
 const empty = { brave: { web: { results: [] } }, perplexity: { results: [] } };
 
@@ -18,12 +18,16 @@ async function autoSearch(responses) {
 	};
 	// Only these two providers, so the chain is exactly Brave, then Perplexity.
 	const configDir = mkdtempSync(join(tmpdir(), "web-search-"));
-	writeFileSync(join(configDir, "web-search.json"), JSON.stringify({ webSearch: { allowedProviders: ["brave", "perplexity"] } }));
+	writeFileSync(
+		join(configDir, "web-search.json"),
+		JSON.stringify({ webSearch: { allowedProviders: ["brave", "perplexity"] } }),
+	);
 	process.env.PI_CODING_AGENT_DIR = configDir;
 	process.env.BRAVE_API_KEY = "brave-key";
 	process.env.PERPLEXITY_API_KEY = "pplx-key";
 	try {
-		const { search } = await import(`../src/gemini-search.ts?empty=${Date.now()}`);
+		vi.resetModules();
+		const { search } = await import("../src/gemini-search.ts");
 		return { result: await search("query", { provider: "auto" }), called };
 	} finally {
 		globalThis.fetch = original;

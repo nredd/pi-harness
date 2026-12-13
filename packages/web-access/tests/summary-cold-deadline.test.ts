@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
-import { test } from "node:test";
+import { test } from "vitest";
+import { runNode } from "./fixtures/run-node.ts";
 
 const summaryUrl = new URL("../src/summary-review.ts", import.meta.url).href;
 
@@ -8,13 +8,20 @@ test("pre-aborted summary rejects without creating an unhandled abort contender"
 	const { generateSummaryDraft } = await import(summaryUrl);
 	await assert.rejects(generateSummaryDraft([], { modelRegistry: {} }, AbortSignal.abort()), /Aborted/);
 	// Let node:test observe any rejected contender left behind after the public rejection.
-	await new Promise(resolve => setImmediate(resolve));
+	await new Promise((resolve) => setImmediate(resolve));
 });
 
 for (const mode of ["compat", "thinking"]) {
-	for (const scenario of ["pending-import", "expired-import", "expired-completion", "expired-throw", "expired-rejection", "caller-abort"]) {
-		test(`summary ${mode}: ${scenario} respects cancellation on cold first use`, () => {
-			const child = spawnSync(process.execPath, ["--input-type=module"], {
+	for (const scenario of [
+		"pending-import",
+		"expired-import",
+		"expired-completion",
+		"expired-throw",
+		"expired-rejection",
+		"caller-abort",
+	]) {
+		test(`summary ${mode}: ${scenario} respects cancellation on cold first use`, async () => {
+			const child = await runNode(["--input-type=module"], {
 				input: buildChildScript(mode, scenario),
 				encoding: "utf8",
 				timeout: 10_000,
@@ -26,28 +33,23 @@ for (const mode of ["compat", "thinking"]) {
 
 function buildChildScript(mode, scenario) {
 	const specifier = mode === "compat" ? "@earendil-works/pi-ai/compat" : "@earendil-works/pi-ai";
-	const moduleSource = `
-		globalThis.importStarted();
-		await globalThis.importGate;
-		export const complete = (...args) => globalThis.testComplete(...args);
-		export const completeSimple = complete;
-		export const clampThinkingLevel = (_model, level) => level;
-	`;
-	const loaderSource = `
-		export async function resolve(specifier, context, next) {
-			if (specifier === ${JSON.stringify(specifier)}) return { url: ${JSON.stringify("data:text/javascript," + encodeURIComponent(moduleSource))}, shortCircuit: true };
-			return next(specifier, context);
-		}
+	// A gated mock factory stands in for the child's ESM loader hook: the cold import stays pending.
+	const mocks = `
+		vi.doMock(${JSON.stringify(specifier)}, async () => {
+			globalThis.importStarted();
+			await globalThis.importGate;
+			const complete = (...args) => globalThis.testComplete(...args);
+			return { complete, completeSimple: complete, clampThinkingLevel: (_model, level) => level };
+		});
 	`;
 	return `
 		import assert from "node:assert/strict";
 		import { mkdtemp, rm } from "node:fs/promises";
 		import { tmpdir } from "node:os";
 		import { join } from "node:path";
-		import { register } from "node:module";
 		import { mock } from "node:test";
 
-		register("data:text/javascript," + encodeURIComponent(${JSON.stringify(loaderSource)}), import.meta.url);
+		${mocks}
 		const agentDir = await mkdtemp(join(tmpdir(), "summary-cold-deadline-"));
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		const { generateSummaryDraft } = await import(${JSON.stringify(summaryUrl)});

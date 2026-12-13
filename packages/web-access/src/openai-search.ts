@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { activityMonitor } from "./activity.ts";
+import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { normalizeDomain } from "./domain-filter-normalization.ts";
 import type { SearchOptions, SearchResponse, SearchResult } from "./perplexity.ts";
-import { hasCredentialSource, redactCredential, resolveCredential } from "./credential-source.ts";
 import { fetchWithCredentialRedirects, getWebSearchConfigPath } from "./utils.ts";
 
 const OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses";
@@ -73,7 +73,11 @@ function resolveCurrentModelSearchTarget(model: CurrentModel): CurrentModelSearc
 	const url = new URL(model.baseUrl);
 	if (url.protocol !== "https:") throw new Error("Current model base URL must use HTTPS");
 
-	if (model.provider === "openai" && model.api === "openai-responses" && url.hostname.toLowerCase() === "api.openai.com") {
+	if (
+		model.provider === "openai" &&
+		model.api === "openai-responses" &&
+		url.hostname.toLowerCase() === "api.openai.com"
+	) {
 		const pathname = url.pathname.replace(/\/+$/u, "");
 		url.pathname = `${pathname}/responses`;
 		return { responsesUrl: url.toString(), useCodexEndpoint: false };
@@ -93,7 +97,9 @@ function resolveCurrentModelSearchTarget(model: CurrentModel): CurrentModelSearc
 
 // The active model draws on a ChatGPT subscription: openai-codex, or openai signed in
 // through Pi's "Sign in with ChatGPT" OAuth rather than an API key.
-export function isOpenAISubscriptionModelSelected(ctx?: Pick<ExtensionContext, "model"> & { modelRegistry?: Pick<ExtensionContext["modelRegistry"], "isUsingOAuth"> }): boolean {
+export function isOpenAISubscriptionModelSelected(
+	ctx?: Pick<ExtensionContext, "model"> & { modelRegistry?: Pick<ExtensionContext["modelRegistry"], "isUsingOAuth"> },
+): boolean {
 	const model = ctx?.model;
 	if (model?.provider === "openai-codex") return true;
 	return model?.provider === "openai" && ctx?.modelRegistry?.isUsingOAuth?.(model) === true;
@@ -148,9 +154,9 @@ function normalizeDomainFilters(domainFilter: string[] | undefined): NormalizedD
 
 	return allowedDomains.length > 0 || blockedDomains.length > 0
 		? {
-			...(allowedDomains.length > 0 ? { allowedDomains: allowedDomains.slice(0, 100) } : {}),
-			...(blockedDomains.length > 0 ? { blockedDomains: blockedDomains.slice(0, 100) } : {}),
-		}
+				...(allowedDomains.length > 0 ? { allowedDomains: allowedDomains.slice(0, 100) } : {}),
+				...(blockedDomains.length > 0 ? { blockedDomains: blockedDomains.slice(0, 100) } : {}),
+			}
 		: null;
 }
 
@@ -158,9 +164,12 @@ function decodeJwtPayload(token: string): Record<string, unknown> | null {
 	const parts = token.split(".");
 	if (parts.length !== 3 || !parts[1]) return null;
 	try {
-		const padded = parts[1].replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(parts[1].length / 4) * 4, "=");
+		const padded = parts[1]
+			.replace(/-/g, "+")
+			.replace(/_/g, "/")
+			.padEnd(Math.ceil(parts[1].length / 4) * 4, "=");
 		const parsed = JSON.parse(Buffer.from(padded, "base64").toString("utf8"));
-		return parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : null;
+		return parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>) : null;
 	} catch {
 		return null;
 	}
@@ -225,7 +234,9 @@ function resolveProviderResponsesUrl(baseUrl: unknown, useCodexEndpoint: boolean
 		url = new URL(baseUrl.trim());
 		if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error();
 	} catch {
-		throw new CustomOpenAIBaseUrlError("OpenAI search configuration: openaiUseProviderBaseUrl requires an absolute http(s) provider baseUrl");
+		throw new CustomOpenAIBaseUrlError(
+			"OpenAI search configuration: openaiUseProviderBaseUrl requires an absolute http(s) provider baseUrl",
+		);
 	}
 	if (url.hostname === "opencode.ai" && url.protocol !== "https:") {
 		throw new CustomOpenAIBaseUrlError("OpenAI search configuration: opencode.ai provider baseUrl must use HTTPS");
@@ -265,7 +276,11 @@ function toRequestHeaders(headers: ProviderHeaders): Record<string, string> {
 	return requestHeaders;
 }
 
-function applyOpenCodeDestinationHeaders(headers: HeadersInit, requestUrl: string, ctx?: Pick<ExtensionContext, "sessionManager">): Headers {
+function applyOpenCodeDestinationHeaders(
+	headers: HeadersInit,
+	requestUrl: string,
+	ctx?: Pick<ExtensionContext, "sessionManager">,
+): Headers {
 	const requestHeaders = new Headers(headers);
 	requestHeaders.delete("x-opencode-session");
 	requestHeaders.delete("x-opencode-client");
@@ -278,7 +293,14 @@ function applyOpenCodeDestinationHeaders(headers: HeadersInit, requestUrl: strin
 	return requestHeaders;
 }
 
-async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, providers: readonly string[], modelOverride?: string, hasExplicitResponsesUrl = false, useProviderBaseUrl = false): Promise<OpenAIAuth | undefined> {
+async function resolvePiAuth(
+	ctx: ExtensionContext,
+	responsesUrl: string,
+	providers: readonly string[],
+	modelOverride?: string,
+	hasExplicitResponsesUrl = false,
+	useProviderBaseUrl = false,
+): Promise<OpenAIAuth | undefined> {
 	let models: ReturnType<typeof ctx.modelRegistry.getAll>;
 	let invalidProviderUrlError: CustomOpenAIBaseUrlError | undefined;
 	try {
@@ -303,8 +325,16 @@ async function resolvePiAuth(ctx: ExtensionContext, responsesUrl: string, provid
 		// Pi sends credentials for the official API base directly to api.openai.com, including
 		// "Sign in with ChatGPT" access tokens, which are ChatGPT JWTs but not Codex credentials.
 		const useCodexEndpoint = provider === "openai-codex" || (!isOfficialBaseUrl && isCodexJwt(resolved.apiKey));
-		if (!hasExplicitResponsesUrl && !useProviderBaseUrl && !useCodexEndpoint && baseUrl !== undefined && !isOfficialBaseUrl) {
-			throw new CustomOpenAIBaseUrlError(`OpenAI web search cannot reuse Pi credentials with a custom baseUrl by default. Set openaiResponsesUrl in ${CONFIG_PATH} to the full Responses endpoint for this credential.`);
+		if (
+			!hasExplicitResponsesUrl &&
+			!useProviderBaseUrl &&
+			!useCodexEndpoint &&
+			baseUrl !== undefined &&
+			!isOfficialBaseUrl
+		) {
+			throw new CustomOpenAIBaseUrlError(
+				`OpenAI web search cannot reuse Pi credentials with a custom baseUrl by default. Set openaiResponsesUrl in ${CONFIG_PATH} to the full Responses endpoint for this credential.`,
+			);
 		}
 		let providerResponsesUrl = responsesUrl;
 		if (useProviderBaseUrl) {
@@ -337,11 +367,20 @@ export async function resolveOpenAIAuth(ctx?: ExtensionContext, signal?: AbortSi
 	const modelOverride = resolveConfiguredSearchModel(config.openaiSearchModel);
 	const providers = resolveConfiguredSearchProviders(config.openaiSearchProviders);
 	if (ctx) {
-		const auth = await resolvePiAuth(ctx, responsesUrl, providers, modelOverride, config.openaiResponsesUrl !== undefined, useProviderBaseUrl);
+		const auth = await resolvePiAuth(
+			ctx,
+			responsesUrl,
+			providers,
+			modelOverride,
+			config.openaiResponsesUrl !== undefined,
+			useProviderBaseUrl,
+		);
 		if (auth) return auth;
 	}
 	if (useProviderBaseUrl) {
-		throw new CustomOpenAIBaseUrlError("OpenAI search configuration: openaiUseProviderBaseUrl requires selected Pi provider credentials and a baseUrl; set openaiResponsesUrl for standalone API keys");
+		throw new CustomOpenAIBaseUrlError(
+			"OpenAI search configuration: openaiUseProviderBaseUrl requires selected Pi provider credentials and a baseUrl; set openaiResponsesUrl for standalone API keys",
+		);
 	}
 
 	const hasSource = hasCredentialSource({
@@ -367,7 +406,18 @@ export async function isOpenAISearchAvailable(ctx?: ExtensionContext): Promise<b
 	const useProviderBaseUrl = resolveUseProviderBaseUrl(config);
 	const providers = resolveConfiguredSearchProviders(config.openaiSearchProviders);
 	try {
-		if (ctx && await resolvePiAuth(ctx, responsesUrl, providers, undefined, config.openaiResponsesUrl !== undefined, useProviderBaseUrl)) return true;
+		if (
+			ctx &&
+			(await resolvePiAuth(
+				ctx,
+				responsesUrl,
+				providers,
+				undefined,
+				config.openaiResponsesUrl !== undefined,
+				useProviderBaseUrl,
+			))
+		)
+			return true;
 	} catch (err) {
 		if (err instanceof CustomOpenAIBaseUrlError) return false;
 		throw err;
@@ -388,7 +438,7 @@ async function resolveCurrentModelAuth(ctx: ExtensionContext, signal?: AbortSign
 	const target = resolveCurrentModelSearchTarget(model);
 	const resolved = await ctx.modelRegistry.getApiKeyAndHeaders(model);
 	if (signal?.aborted) signal.throwIfAborted();
-	if (!resolved.ok) throw new Error(`OpenAI current model authentication failed: ${resolved.error}`);
+	if (resolved.ok === false) throw new Error(`OpenAI current model authentication failed: ${resolved.error}`);
 	if (!resolved.apiKey) throw new Error("OpenAI current model authentication failed: API key unavailable");
 	return {
 		provider: "openai",
@@ -456,7 +506,9 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 			const parsed = JSON.parse(trimmed);
 			const payload = Array.isArray(parsed)
 				? { output: parsed }
-				: parsed && typeof parsed === "object" ? parsed as Record<string, unknown> : { output: [] };
+				: parsed && typeof parsed === "object"
+					? (parsed as Record<string, unknown>)
+					: { output: [] };
 			const output = Array.isArray(payload.output) ? payload.output : [];
 			return { payload, webSearchCallSeen: output.some(isWebSearchCall) };
 		} catch (err) {
@@ -482,16 +534,29 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 			// error deliberately takes precedence over any output parsed afterwards.
 			if (parsed.type === "error") {
 				const err = parsed.error;
-				streamError ??= err && typeof err === "object"
-					? err as { code?: unknown; type?: unknown; message?: unknown }
-					: { code: parsed.code, message: typeof err === "string" ? err : (typeof parsed.message === "string" ? parsed.message : undefined) };
+				streamError ??=
+					err && typeof err === "object"
+						? (err as { code?: unknown; type?: unknown; message?: unknown })
+						: {
+								code: parsed.code,
+								message:
+									typeof err === "string" ? err : typeof parsed.message === "string" ? parsed.message : undefined,
+							};
 			}
-			if (typeof parsed.type === "string" && parsed.type.startsWith("response.web_search_call")) webSearchCallSeen = true;
+			if (typeof parsed.type === "string" && parsed.type.startsWith("response.web_search_call"))
+				webSearchCallSeen = true;
 			if (parsed.type === "response.output_item.done" && parsed.item) {
 				outputItems.push(parsed.item);
 				webSearchCallSeen ||= isWebSearchCall(parsed.item);
 			}
-			if ((parsed.type === "response.failed" || parsed.type === "response.incomplete" || parsed.type === "response.done" || parsed.type === "response.completed") && parsed.response && typeof parsed.response === "object") {
+			if (
+				(parsed.type === "response.failed" ||
+					parsed.type === "response.incomplete" ||
+					parsed.type === "response.done" ||
+					parsed.type === "response.completed") &&
+				parsed.response &&
+				typeof parsed.response === "object"
+			) {
 				completedResponse = parsed.response as Record<string, unknown>;
 				const responseError = (completedResponse as { error?: unknown }).error;
 				if (responseError && typeof responseError === "object") {
@@ -505,16 +570,16 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 					streamError ??= { message: "response stream failed with no error payload (invalid response)" };
 				}
 			}
-		} catch {
-		}
+		} catch {}
 	}
 
 	if (streamError) {
 		const code = typeof streamError.code === "string" ? streamError.code : undefined;
 		const type = typeof streamError.type === "string" ? streamError.type : undefined;
-		const message = typeof streamError.message === "string" && streamError.message.trim().length > 0
-			? streamError.message
-			: "OpenAI API stream failed";
+		const message =
+			typeof streamError.message === "string" && streamError.message.trim().length > 0
+				? streamError.message
+				: "OpenAI API stream failed";
 		const detail = [type, code].filter(Boolean).join("/");
 		throw new Error(`OpenAI API stream error${detail ? ` (${detail})` : ""}: ${message}`);
 	}
@@ -524,7 +589,11 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 		const payload = output.length > 0 ? completedResponse : { ...completedResponse, output: outputItems };
 		return { payload, webSearchCallSeen: webSearchCallSeen || output.some(isWebSearchCall) };
 	}
-	if (outputItems.length > 0) return { payload: { output: outputItems }, webSearchCallSeen: webSearchCallSeen || outputItems.some(isWebSearchCall) };
+	if (outputItems.length > 0)
+		return {
+			payload: { output: outputItems },
+			webSearchCallSeen: webSearchCallSeen || outputItems.some(isWebSearchCall),
+		};
 	throw new Error("OpenAI API returned no parseable response output");
 }
 
@@ -542,7 +611,10 @@ function extractSnippetAround(text: string, start: unknown, end: unknown): strin
 	if (typeof start !== "number" || typeof end !== "number" || !text) return "";
 	const before = Math.max(0, start - 100);
 	const after = Math.min(text.length, end + 100);
-	const snippet = text.slice(before, after).replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").trim();
+	const snippet = text
+		.slice(before, after)
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.trim();
 	return snippet.length > 300 ? `${snippet.slice(0, 297)}...` : snippet;
 }
 
@@ -572,13 +644,18 @@ function extractSearchResults(output: unknown[], numResults: number | undefined)
 			const annotations = (part as { annotations?: unknown }).annotations;
 			if (!Array.isArray(annotations)) continue;
 			for (const annotation of annotations) {
-				if (!annotation || typeof annotation !== "object" || (annotation as { type?: unknown }).type !== "url_citation") continue;
+				if (!annotation || typeof annotation !== "object" || (annotation as { type?: unknown }).type !== "url_citation")
+					continue;
 				addResult(
 					results,
 					seenUrls,
 					(annotation as { url?: unknown }).url,
 					(annotation as { title?: unknown }).title,
-					extractSnippetAround(text, (annotation as { start_index?: unknown }).start_index, (annotation as { end_index?: unknown }).end_index),
+					extractSnippetAround(
+						text,
+						(annotation as { start_index?: unknown }).start_index,
+						(annotation as { end_index?: unknown }).end_index,
+					),
 				);
 			}
 		}
@@ -587,9 +664,8 @@ function extractSearchResults(output: unknown[], numResults: number | undefined)
 	for (const item of output) {
 		if (!item || typeof item !== "object" || (item as { type?: unknown }).type !== "web_search_call") continue;
 		const value = item as { action?: unknown; sources?: unknown; results?: unknown };
-		const actionSources = value.action && typeof value.action === "object"
-			? (value.action as { sources?: unknown }).sources
-			: undefined;
+		const actionSources =
+			value.action && typeof value.action === "object" ? (value.action as { sources?: unknown }).sources : undefined;
 		const sourceGroups = [actionSources, value.sources, value.results];
 		for (const group of sourceGroups) {
 			if (!Array.isArray(group)) continue;
@@ -644,25 +720,36 @@ function resolveAlphaSearchUrl(responsesUrl: string): string {
 function buildAlphaSearchBody(query: string, options: SearchOptions, model: string): Record<string, unknown> {
 	const filters = normalizeDomainFilters(options.domainFilter);
 	if (filters?.blockedDomains?.length) {
-		throw new OpenAIAlphaSearchUnsupportedError("OpenAI alpha/search: unsupported excluded domains; use another search provider or disable openaiUseAlphaSearch");
+		throw new OpenAIAlphaSearchUnsupportedError(
+			"OpenAI alpha/search: unsupported excluded domains; use another search provider or disable openaiUseAlphaSearch",
+		);
 	}
 	const recencyDays = { day: 1, week: 7, month: 30, year: 365 };
 	return {
 		id: randomUUID(),
 		model,
 		commands: {
-			search_query: [{
-				q: query,
-				...(options.recencyFilter ? { recency: recencyDays[options.recencyFilter] } : {}),
-				...(filters?.allowedDomains ? { domains: filters.allowedDomains } : {}),
-			}],
+			search_query: [
+				{
+					q: query,
+					...(options.recencyFilter ? { recency: recencyDays[options.recencyFilter] } : {}),
+					...(filters?.allowedDomains ? { domains: filters.allowedDomains } : {}),
+				},
+			],
 		},
 	};
 }
 
 function buildAlphaSearchHeaders(headers: Record<string, string>, apiKey: string): Headers {
 	const result = new Headers(headers);
-	for (const name of ["OpenAI-Beta", "Session_ID", "Conversation_ID", "X-Codex-Beta-Features", "X-Codex-Turn-State", "x-openai-internal-codex-responses-lite"]) {
+	for (const name of [
+		"OpenAI-Beta",
+		"Session_ID",
+		"Conversation_ID",
+		"X-Codex-Beta-Features",
+		"X-Codex-Turn-State",
+		"x-openai-internal-codex-responses-lite",
+	]) {
 		result.delete(name);
 	}
 	result.set("Authorization", `Bearer ${apiKey}`);
@@ -702,9 +789,10 @@ async function parseAlphaSearchResponse(response: Response, numResults = 5): Pro
 	}
 	return {
 		answer,
-		results: typeof numResults === "number" && Number.isFinite(numResults) && numResults > 0
-			? results.slice(0, Math.min(Math.floor(numResults), 20))
-			: results,
+		results:
+			typeof numResults === "number" && Number.isFinite(numResults) && numResults > 0
+				? results.slice(0, Math.min(Math.floor(numResults), 20))
+				: results,
 	};
 }
 
@@ -719,17 +807,19 @@ async function runOpenAISearch(
 	const useCodexEndpoint = auth.useCodexEndpoint ?? (auth.provider === "openai-codex" || isCodexJwt(auth.apiKey));
 	const responsesUrl = useCodexEndpoint && !auth.useProviderBaseUrl ? CODEX_RESPONSES_URL : auth.responsesUrl;
 	const requestUrl = useAlphaSearch ? resolveAlphaSearchUrl(responsesUrl) : responsesUrl;
-	const body = useAlphaSearch ? buildAlphaSearchBody(query, options, auth.model) : {
-		model: auth.model,
-		instructions: buildInstructions(options),
-		input: [{ role: "user", content: [{ type: "input_text", text: query }] }],
-		tools: [buildWebSearchTool(options)],
-		include: ["web_search_call.action.sources"],
-		store: false,
-		stream: true,
-		tool_choice: "required" as const,
-		parallel_tool_calls: true,
-	};
+	const body = useAlphaSearch
+		? buildAlphaSearchBody(query, options, auth.model)
+		: {
+				model: auth.model,
+				instructions: buildInstructions(options),
+				input: [{ role: "user", content: [{ type: "input_text", text: query }] }],
+				tools: [buildWebSearchTool(options)],
+				include: ["web_search_call.action.sources"],
+				store: false,
+				stream: true,
+				tool_choice: "required" as const,
+				parallel_tool_calls: true,
+			};
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const headers: Record<string, string> = {
 		...toRequestHeaders(auth.headers),
@@ -749,22 +839,27 @@ async function runOpenAISearch(
 	);
 
 	try {
-		const response = await fetchWithCredentialRedirects(requestUrl, {
-			method: "POST",
-			headers: requestHeaders,
-			body: JSON.stringify(body),
-			signal: options.signal
-				? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
-				: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
-		}, ["Authorization", "x-opencode-session", "x-opencode-client", "chatgpt-account-id", ...Object.keys(auth.headers)]);
+		const response = await fetchWithCredentialRedirects(
+			requestUrl,
+			{
+				method: "POST",
+				headers: requestHeaders,
+				body: JSON.stringify(body),
+				signal: options.signal
+					? AbortSignal.any([AbortSignal.timeout(SEARCH_TIMEOUT_MS), options.signal])
+					: AbortSignal.timeout(SEARCH_TIMEOUT_MS),
+			},
+			["Authorization", "x-opencode-session", "x-opencode-client", "chatgpt-account-id", ...Object.keys(auth.headers)],
+		);
 
 		if (!response.ok) {
 			activityMonitor.logError(activityId, `HTTP ${response.status}`);
 			const errorText = redactCredential(await response.text(), auth.apiKey);
-			const ErrorType = useAlphaSearch && [404, 405, 501].includes(response.status)
-				? OpenAIAlphaSearchUnsupportedError
-				: Error;
-			throw new ErrorType(`OpenAI ${useAlphaSearch ? "alpha/search " : ""}API error ${response.status}: ${errorText.slice(0, 300)}`);
+			const ErrorType =
+				useAlphaSearch && [404, 405, 501].includes(response.status) ? OpenAIAlphaSearchUnsupportedError : Error;
+			throw new ErrorType(
+				`OpenAI ${useAlphaSearch ? "alpha/search " : ""}API error ${response.status}: ${errorText.slice(0, 300)}`,
+			);
 		}
 
 		if (useAlphaSearch) {
@@ -808,9 +903,9 @@ export async function searchWithOpenAI(
 	if (!auth) {
 		throw new Error(
 			"OpenAI web search unavailable. Either:\n" +
-			"  1. Use /login to sign in with a Codex subscription\n" +
-			`  2. Create ${CONFIG_PATH} with { "openaiApiKey": "your-key" }\n` +
-			"  3. Set OPENAI_API_KEY environment variable",
+				"  1. Use /login to sign in with a Codex subscription\n" +
+				`  2. Create ${CONFIG_PATH} with { "openaiApiKey": "your-key" }\n` +
+				"  3. Set OPENAI_API_KEY environment variable",
 		);
 	}
 	return runOpenAISearch(query, options, auth, ctx);
