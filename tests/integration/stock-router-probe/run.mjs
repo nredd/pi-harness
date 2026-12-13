@@ -3,31 +3,15 @@
 // only inside the verified disposable boundary described in README.md, with a synthetic home.
 // Usage: node run.mjs /absolute/path/to/pi
 import { fork } from "node:child_process";
-import { accessSync, constants, mkdirSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, mkdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { makeOwnedTempDir } from "../../lib/src/temp-dir.ts";
-import { counts, render } from "./report.mjs";
+import { print, readReport } from "../probes/stock-router-report.mjs";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const supervisor = join(here, "..", "upstream-smoke", "supervise.mjs");
 const fixture = join(here, "fixture.mjs");
-
-/** Parse the probe's report, or return undefined when it is absent or truncated. */
-export function readReport(path) {
-	try {
-		return JSON.parse(readFileSync(path, "utf8"));
-	} catch {
-		return undefined;
-	}
-}
-
-/** Print verdicts, counts and the raw record, the only evidence that leaves a disposable host. */
-export function print(report, log = console.log) {
-	log(render(report));
-	log(`counts ${JSON.stringify(counts(report))}`);
-	log(`raw ${JSON.stringify(report)}`);
-}
 
 async function main(executable) {
 	accessSync(executable, constants.X_OK);

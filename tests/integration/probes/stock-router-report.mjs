@@ -4,6 +4,8 @@
 // `inconclusive`. The statements are inferences from reading the upstream source, NOT measurements,
 // until a report produced by a real stock run says otherwise.
 
+import { readFileSync } from "node:fs";
+
 const IDENTITY_KEYS = ["session", "sessionId", "sessionManager", "requester", "appendEntry", "owner"];
 
 /** Thrown when a scenario has no data to judge, so the verdict becomes `inconclusive`. */
@@ -302,4 +304,20 @@ export function counts(report) {
 				: { error: result.error },
 		]),
 	);
+}
+
+/** Parse the probe's report, or return undefined when it is absent or truncated. */
+export function readReport(path) {
+	try {
+		return JSON.parse(readFileSync(path, "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+/** Print verdicts, counts and the raw record, the only evidence that leaves a disposable host. */
+export function print(report, log = console.log) {
+	log(render(report));
+	log(`counts ${JSON.stringify(counts(report))}`);
+	log(`raw ${JSON.stringify(report)}`);
 }

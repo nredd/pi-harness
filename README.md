@@ -96,11 +96,11 @@ The router redesign probe (#1720) reuses that boundary. `tests/integration/stock
 observations in `router-probe.json`: which context `route()` receives and where core writes `state` (requester vs last
 registrant, including after the registrant is disposed), abort during `agent_before_settle` (handlers that ignore or honor
 `ctx.signal`, abort inside the handler, abort at the `context_edit` `entry_appended` event), `request.failed` after a synthetic
-429 with auto-retry on and off, and provider denial (text replaced before retry, raw text, `route()` throwing). `report.mjs`
+429 with auto-retry on and off, and provider denial (text replaced before retry, raw text, `route()` throwing). `tests/integration/probes/stock-router-report.mjs`
 judges each recorded count and transcript row against a hypothesis read from the upstream source and prints `confirmed`,
 `refuted` or `inconclusive`, plus the raw JSON, because a disposable host leaves only its log. Run it only behind the same
 verified boundary: `node tests/integration/stock-router-probe/run.mjs /absolute/path/to/upstream/pi`. The fake-only verdict
-tests run with `node --test tests/integration/stock-router-probe/report.test.mjs`. The hypotheses are source inferences until
+tests are measured by `make check-probes`. The hypotheses are source inferences until
 a stock report says otherwise.
 
 One stock run exists, as a one-time record rather than repository infrastructure: Actions run

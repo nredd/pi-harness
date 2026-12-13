@@ -1,11 +1,16 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { counts, evaluate, HYPOTHESES, render } from "./report.mjs";
-import { print, readReport } from "./run.mjs";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { test, vi } from "vitest";
 
-const row = (role, extra = {}) => ({ type: "message", role, ...extra });
-const assistant = (stopReason, errorMessage) => row("assistant", { stopReason, errorMessage });
-const route = (extra = {}) => ({
+// The module is plain JS shared with `run.mjs`; a URL import keeps its observations untyped.
+const MODULE = new URL("./stock-router-report.mjs", import.meta.url).href;
+const { counts, evaluate, HYPOTHESES, print, readReport, render } = await import(MODULE);
+
+const row = (role: string, extra: object = {}) => ({ type: "message", role, ...extra });
+const assistant = (stopReason: string, errorMessage?: string) => row("assistant", { stopReason, errorMessage });
+const route = (extra: object = {}) => ({
 	registrant: "A",
 	reason: "user",
 	requestKeys: ["messages", "model", "reason", "signal", "thinkingLevel"],
@@ -13,15 +18,21 @@ const route = (extra = {}) => ({
 	lastUser: "",
 	...extra,
 });
-const state = (data) => ({ type: "custom", customType: "pi.virtual-model-state", data });
+const state = (data: object) => ({ type: "custom", customType: "pi.virtual-model-state", data });
 
 /** Observations shaped like the ones the fixture records when every hypothesis holds. */
-function holding() {
-	const settle = (writes, edits, dispatch, observe = {}, abortFired = true) => ({
+function build() {
+	const settle = (writes: number, edits: number, dispatch: number, observe: object = {}, abortFired = true) => ({
 		ok: true,
 		data: { settleWrites: writes, contextEdits: edits, afterRun: { dispatchCount: dispatch }, observe, abortFired },
 	});
-	const snapshot = (name, aStates, bStates, dispatchCount, routes) => ({
+	const snapshot = (
+		name: string,
+		aStates: object[],
+		bStates: object[] | undefined,
+		dispatchCount: number,
+		routes: number,
+	) => ({
 		name,
 		requester: "A",
 		dispatchCount,
@@ -92,7 +103,14 @@ function holding() {
 	};
 }
 
-const statuses = (report) => Object.fromEntries(evaluate(report).map((verdict) => [verdict.id, verdict.status]));
+/** A fresh, untyped copy so each test can mutate it freely. */
+function holding() {
+	return JSON.parse(JSON.stringify(build()));
+}
+type Report = ReturnType<typeof holding>;
+
+const statuses = (report: Report) =>
+	Object.fromEntries(evaluate(report).map((verdict: { id: string; status: string }) => [verdict.id, verdict.status]));
 
 test("every hypothesis is confirmed by observations that satisfy it", () => {
 	const result = statuses(holding());
@@ -102,50 +120,50 @@ test("every hypothesis is confirmed by observations that satisfy it", () => {
 
 test("each hypothesis is refuted by contrary observations", () => {
 	const mutations = {
-		"H1-route-ctx-is-registrant": (r) => {
+		"H1-route-ctx-is-registrant": (r: Report) => {
 			r.scenarios.ownership.data.routes[0].ctxSessionId = "id-A";
 		},
-		"H2-request-carries-no-requester-identity": (r) => {
+		"H2-request-carries-no-requester-identity": (r: Report) => {
 			r.scenarios.ownership.data.routes[0].requestKeys.push("session");
 		},
-		"H3-core-writes-state-to-requester-branch": (r) => {
+		"H3-core-writes-state-to-requester-branch": (r: Report) => {
 			r.scenarios.ownership.data.steps[1].sessions[1].states.push(state({}));
 		},
-		"H4-disposed-registrant-stale-ctx-fails-closed": (r) => {
+		"H4-disposed-registrant-stale-ctx-fails-closed": (r: Report) => {
 			r.scenarios.ownership.data.steps[3].dispatchCount = 4;
 		},
-		"H5-ignoring-handler-commits-after-abort": (r) => {
+		"H5-ignoring-handler-commits-after-abort": (r: Report) => {
 			r.scenarios["settle-abort-ignoring-signal"].data.settleWrites = 0;
 		},
-		"H6-honoring-handler-writes-nothing-after-abort": (r) => {
+		"H6-honoring-handler-writes-nothing-after-abort": (r: Report) => {
 			r.scenarios["settle-abort-honoring-signal"].data.observe.settleSignalAborted = false;
 		},
-		"H7-sync-abort-in-handler-still-commits": (r) => {
+		"H7-sync-abort-in-handler-still-commits": (r: Report) => {
 			r.scenarios["settle-abort-sync-in-handler"].data.afterRun.dispatchCount = 2;
 		},
-		"H8-abort-while-context-edit-commits-suppresses-continuation": (r) => {
+		"H8-abort-while-context-edit-commits-suppresses-continuation": (r: Report) => {
 			r.scenarios["settle-abort-on-context-edit"].data.contextEdits = 0;
 		},
-		"H9-control-settle-recovers-once": (r) => {
+		"H9-control-settle-recovers-once": (r: Report) => {
 			r.scenarios["settle-control"].data.afterRun.dispatchCount = 1;
 		},
-		"H10-429-retry-reaches-route-with-failed": (r) => {
+		"H10-429-retry-reaches-route-with-failed": (r: Report) => {
 			r.scenarios["failed-429-retry"].data.routes[1].failedModel = "b";
 		},
-		"H11-429-without-retry-needs-settle": (r) => {
+		"H11-429-without-retry-needs-settle": (r: Report) => {
 			r.scenarios["failed-429-no-retry"].data.dispatchCount = 2;
 		},
-		"H12-replaced-denial-is-not-retried": (r) => {
+		"H12-replaced-denial-is-not-retried": (r: Report) => {
 			r.scenarios["denial-replaced-before-retry"].data.branch[0].errorMessage = "403";
 		},
-		"H13-raw-denial-text-can-trigger-retry": (r) => {
+		"H13-raw-denial-text-can-trigger-retry": (r: Report) => {
 			r.scenarios["denial-raw-text-retries"].data.dispatchCount = 1;
 		},
-		"H14-route-throw-on-denial-blocks-fallback": (r) => {
+		"H14-route-throw-on-denial-blocks-fallback": (r: Report) => {
 			r.scenarios["denial-route-throws"].data.dispatchCount = 2;
 		},
 	};
-	assert.deepEqual(Object.keys(mutations).sort(), HYPOTHESES.map((h) => h.id).sort());
+	assert.deepEqual(Object.keys(mutations).sort(), HYPOTHESES.map((h: { id: string }) => h.id).sort());
 	for (const [id, mutate] of Object.entries(mutations)) {
 		const report = holding();
 		mutate(report);
@@ -195,7 +213,7 @@ test("errored, absent and malformed scenarios are inconclusive, never confirmed"
 	report.scenarios["denial-route-throws"] = { ok: true, data: { dispatchCount: 1, routes: [], branch: [] } };
 	report.scenarios["failed-429-no-retry"] = { ok: true, data: {} };
 	const result = evaluate(report);
-	const byId = Object.fromEntries(result.map((verdict) => [verdict.id, verdict]));
+	const byId = Object.fromEntries(result.map((verdict: { id: string; status: string }) => [verdict.id, verdict]));
 	assert.equal(byId["H9-control-settle-recovers-once"].status, "inconclusive");
 	assert.match(byId["H9-control-settle-recovers-once"].evidence, /timed out/);
 	assert.equal(byId["H10-429-retry-reaches-route-with-failed"].status, "inconclusive");
@@ -224,11 +242,56 @@ test("render and counts summarize without hiding refutations", () => {
 	assert.deepEqual(counts(report)["settle-control"], { error: "boom" });
 });
 
-test("readReport tolerates a missing file and print emits verdicts, counts and the raw record", () => {
-	assert.equal(readReport("/nonexistent/router-probe.json"), undefined);
-	const lines = [];
-	print(holding(), (line) => lines.push(line));
+test("readReport returns the record, and undefined for a missing or truncated file", ({ onTestFinished }) => {
+	const dir = makeTestTempDir("router-report-", onTestFinished);
+	const good = join(dir, "good.json");
+	writeFileSync(good, JSON.stringify(holding()));
+	const cut = join(dir, "cut.json");
+	writeFileSync(cut, '{"scenarios": {');
+	assert.equal(readReport(good).stockVersion, "1.9.0");
+	assert.equal(readReport(cut), undefined);
+	assert.equal(readReport(join(dir, "absent.json")), undefined);
+});
+
+test("print emits verdicts, counts and the raw record, to the console by default", () => {
+	const lines: string[] = [];
+	print(holding(), (line: string) => lines.push(line));
 	assert.equal(lines.length, 3);
-	assert.match(lines[1], /^counts \{/);
-	assert.match(lines[2], /^raw \{"stockVersion":"1\.9\.0"/);
+	assert.match(lines[1] ?? "", /^counts \{/);
+	assert.match(lines[2] ?? "", /^raw \{"stockVersion":"1\.9\.0"/);
+	const logged: string[] = [];
+	const spy = vi.spyOn(console, "log").mockImplementation((line: string) => {
+		logged.push(line);
+	});
+	try {
+		print(holding());
+	} finally {
+		spy.mockRestore();
+	}
+	assert.equal(logged.length, 3);
+});
+
+test("a judge that fails for a reason other than missing data is not swallowed", () => {
+	HYPOTHESES.push({
+		id: "HX",
+		scenario: "ownership",
+		statement: "x",
+		judge() {
+			throw new RangeError("boom");
+		},
+	});
+	try {
+		assert.throws(() => evaluate(holding()), RangeError);
+	} finally {
+		HYPOTHESES.pop();
+	}
+});
+
+test("rows without error text refute the text-matching hypotheses", () => {
+	const report = holding();
+	delete report.scenarios["failed-429-retry"].data.routes[1].failedError;
+	delete report.scenarios["denial-route-throws"].data.branch[0].errorMessage;
+	const result = statuses(report);
+	assert.equal(result["H10-429-retry-reaches-route-with-failed"], "refuted");
+	assert.equal(result["H14-route-throw-on-denial-blocks-fallback"], "refuted");
 });

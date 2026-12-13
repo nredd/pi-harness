@@ -13,6 +13,7 @@ const config = definePackageConfig("probes", {
 			"render.test.ts",
 			"session-kit-child-scope.test.ts",
 			"stack-resources.test.ts",
+			"stock-router-report.test.ts",
 			"transcript-types.test.ts",
 		],
 		pool: "forks",
