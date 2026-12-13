@@ -78,12 +78,38 @@ it.each([
 		expect(outcomes(h, name).map((r) => r.isError)).toEqual([false]);
 		const screen = host.viewport();
 		expect(screen.join("\n")).toContain(`${name} ${name === "write" ? "new.txt" : "notes.txt"}`);
-		const text = screen.join("\n");
-		// Stock-visible content per built-in (the base's fork one-line summaries and entry rules are an approved cut).
-		if (name === "read") for (const line of ["alpha", "beta"]) expect(text).toContain(line);
-		// Edit shows a line-numbered diff ("-N beta" / "+N gamma" per stock's diff component format).
-		if (name === "edit") for (const diff of [/-\s*\d+\s+beta/, /\+\s*\d+\s+gamma/]) expect(text).toMatch(diff);
-		if (name === "write") for (const line of ["one", "two"]) expect(text).toContain(line);
+		// Rows between a built-in's header and the next entry, mirroring the base's logical-row checks without
+		// fork one-line formatting. Expectations come from stock renderer source and are unverified at runtime.
+		const body = () => {
+			const rows = host.viewport();
+			const out: string[] = [];
+			for (const raw of rows.slice(
+				rowOf(host, new RegExp(`^\\s*${name} ${name === "write" ? "new" : "notes"}\\.txt`)) + 1,
+			)) {
+				const line = raw.trim();
+				if (line === FINAL) break;
+				if (line) out.push(line);
+			}
+			return out;
+		};
+		if (name === "read") {
+			// Stock's read renderer paints nothing for a collapsed success: no spilled file rows.
+			expect(body()).toEqual([]);
+			host.input("\x0f");
+			await host.settle();
+			expect(body()).toEqual(["alpha", "beta"]);
+			host.input("\x0f");
+			await host.settle();
+			expect(body()).toEqual([]);
+		}
+		// Edit: exactly one deletion and one addition, in stock's "-N text" / "+N text" diff rows.
+		if (name === "edit") {
+			const diff = body();
+			expect(diff.flatMap((line) => line.match(/^-\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["beta"]);
+			expect(diff.flatMap((line) => line.match(/^\+\s*\d+\s+(.*)$/)?.slice(1) ?? [])).toEqual(["gamma"]);
+		}
+		// Write: the two distinct content lines, once each, in order.
+		if (name === "write") expect(body()).toEqual(["one", "two"]);
 		expect(host.wrappedRows()).toEqual([]);
 		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
