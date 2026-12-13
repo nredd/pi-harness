@@ -5,7 +5,9 @@ its nested `pi-agent-core`, `pi-ai` and `pi-tui` with the release tgzs, and prun
 prebuilds.
 
 `--verify-root-overrides` gates the root `package.json` overrides the same way before any
-`npm ci`: this module and `pi_release.paths` are standard library only, so it runs under a bare
+`npm ci`. Fork release URL overrides are checked against the release; exact-version overrides are
+checked offline against the reviewed `release/upstream/pi-<version>.json` pin. This module and
+`pi_release.paths` are standard library only, so it runs under a bare
 `PYTHONPATH=release python3 -m pi_release.release` with no `uv sync`.
 
 References:
@@ -32,7 +34,7 @@ import tempfile
 import time
 import traceback
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -41,7 +43,7 @@ from pathlib import Path
 from socket import gaierror
 from ssl import SSLError
 from types import MappingProxyType
-from typing import IO, override
+from typing import IO, cast, override
 from urllib import request as urllib_request
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit
@@ -60,6 +62,11 @@ CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=
 TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+)-nredd\.\d+$")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 SRI_SHA512 = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
+SHA512_HEX = re.compile(r"[0-9a-f]{128}")
+STOCK_VERSION = re.compile(r"\d+\.\d+\.\d+")
+NPM_REGISTRY = "https://registry.npmjs.org/"
+# Lock entry tables whose values are dependency specs; any may carry an `npm:<name>@` alias.
+SPEC_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides")
 CODING_AGENT_TARBALL = "earendil-works-pi-coding-agent-1.3.0.tgz"
 TUI_TARBALL = "earendil-works-pi-tui-1.3.0.tgz"
 AGENT_CORE_TARBALL = "earendil-works-pi-agent-core-1.3.0.tgz"
@@ -1315,6 +1322,163 @@ def _root_override_pins(manifest: dict[str, object]) -> dict[str, tuple[str, str
     return pins
 
 
+def _locked_packages(root: Path) -> dict[str, object]:
+    """Return the root lockfile's `packages` object.
+
+    Parameters:
+        root (Path): repository root holding `package-lock.json`.
+
+    Returns:
+        dict[str, object]: the lockfile `packages` metadata.
+
+    Raises:
+        ValueError: the lockfile is unreadable or has no `packages` object.
+    """
+    packages = _read_json_object(root / "package-lock.json").get("packages")
+    if not isinstance(packages, dict):
+        raise ValueError(f"Lockfile '{root / 'package-lock.json'}' has no `packages` metadata")
+    return packages
+
+
+def _stock_override_version(manifest: dict[str, object]) -> str | None:
+    """Return the exact stock version when all four core overrides pin the same plain `x.y.z`.
+
+    Parameters:
+        manifest (dict[str, object]): root `package.json`.
+
+    Returns:
+        str | None: the shared version, or `None` so the fork URL verification reports the shape error.
+    """
+    overrides = manifest.get("overrides")
+    if not isinstance(overrides, dict):
+        return None
+    versions = [overrides.get(f"{ROOT_OVERRIDE_SCOPE}{package}") for package in RELEASE_PACKAGES]
+    version = versions[0]
+    if (
+        isinstance(version, str)
+        and STOCK_VERSION.fullmatch(version)
+        and versions.count(version) == len(versions)
+    ):
+        return version
+    return None
+
+
+def _mentions_fork_release(value: object) -> bool:
+    """Report whether any string nested in a lock entry names a fork release asset URL.
+
+    Parameters:
+        value (object): a lock entry or any JSON value inside it.
+
+    Returns:
+        bool: a `resolved`, dependency spec or override anywhere in `value` uses `RELEASE_URL_PREFIX`.
+    """
+    if isinstance(value, str):
+        return RELEASE_URL_PREFIX in value
+    if isinstance(value, dict):
+        return any(_mentions_fork_release(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_mentions_fork_release(item) for item in value)
+    return False
+
+
+def _spec_strings(value: object) -> list[str]:
+    """Return the string values of a dependency table, or nothing for any other shape.
+
+    Parameters:
+        value (object): a lock dependency table.
+
+    Returns:
+        list[str]: dependency spec strings.
+    """
+    return [item for item in value.values() if isinstance(item, str)] if isinstance(value, dict) else []
+
+
+def _is_aliased_copy(path: str, entry: object, reviewed: Iterable[str]) -> bool:
+    """Report whether a lock entry is a non-canonical copy of a reviewed package, by identity not path.
+
+    Parameters:
+        path (str): the lock `packages` key.
+        entry (object): the lock entry.
+        reviewed (Iterable[str]): reviewed package names.
+
+    Returns:
+        bool: the entry names a reviewed package (npm alias `name`, or `npm:<name>@` spec) at a path
+            other than its canonical top-level one.
+    """
+    if not isinstance(entry, dict):
+        return False
+    specs = [spec for table in SPEC_TABLES for spec in _spec_strings(entry.get(table))]
+    for name in reviewed:
+        if path == f"node_modules/{name}":
+            continue
+        if entry.get("name") == name or any(f"npm:{name}@" in spec for spec in specs):
+            return True
+    return False
+
+
+def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], version: str) -> None:
+    """Verify the lock pins every reviewed stock package to the registry tarball and reviewed SHA-512.
+
+    Offline: the reviewed `release/upstream/pi-<version>.json` is the only trust input. Attestation
+    and byte checks of the tarballs stay with `pi_release.upstream_inputs`.
+
+    Parameters:
+        root (Path): repository root holding `package.json`, `package-lock.json` and `release/upstream`.
+        manifest (dict[str, object]): root `package.json`, whose core overrides all equal `version`.
+        version (str): exact stock version.
+
+    Raises:
+        ValueError: extra scoped overrides, no reviewed pin, a missing, nested, foreign or mismatched
+            lock entry, a fork release URL in any string of a `packages` entry (`resolved`, dependency
+            specs, overrides), an aliased copy of a reviewed package, or an override the pin does not review.
+    """
+    overrides = manifest["overrides"]  # `_stock_override_version` selected this path only for a dict
+    required_overrides = {f"{ROOT_OVERRIDE_SCOPE}{package}" for package in RELEASE_PACKAGES}
+    scoped = {name for name in cast("dict[str, object]", overrides) if name.startswith(ROOT_OVERRIDE_SCOPE)}
+    if scoped != required_overrides:
+        raise ValueError(
+            f"Root `{ROOT_OVERRIDE_SCOPE}*` overrides must be exactly {sorted(required_overrides)}, "
+            f"found {sorted(scoped)}"
+        )
+    pin = _read_json_object(root / "release" / "upstream" / f"pi-{version}.json")
+    npm, siblings = pin.get("npm"), pin.get("siblings")
+    if pin.get("tag") != f"v{version}" or not isinstance(npm, dict) or not isinstance(siblings, dict):
+        raise ValueError(
+            f"Reviewed pin 'pi-{version}.json' is not a `v{version}` pin with `npm` and `siblings`"
+        )
+    reviewed = {f"{ROOT_OVERRIDE_SCOPE}pi-coding-agent": npm} | {
+        key.removeprefix("node_modules/"): value for key, value in siblings.items()
+    }
+    unreviewed = sorted(required_overrides - reviewed.keys())
+    if unreviewed:
+        raise ValueError(f"Reviewed pin 'pi-{version}.json' does not review overrides {unreviewed}")
+    packages = _locked_packages(root)
+    forked = sorted(path for path, entry in packages.items() if _mentions_fork_release(entry))
+    if forked:
+        raise ValueError(f"Lockfile entries {forked} still reference fork release assets")
+    aliased = sorted(
+        path for path, entry in packages.items() if _is_aliased_copy(path, entry, reviewed.keys())
+    )
+    if aliased:
+        raise ValueError(f"Lockfile entries {aliased} alias or duplicate a reviewed Pi package")
+    for name, identity in sorted(reviewed.items()):
+        digest = identity.get("sha512") if isinstance(identity, dict) else None
+        if not isinstance(digest, str) or SHA512_HEX.fullmatch(digest) is None:
+            raise ValueError(f"Reviewed pin for '{name}' has no SHA-512")
+        short = name.removeprefix(ROOT_OVERRIDE_SCOPE)
+        url = f"{NPM_REGISTRY}{name}/-/{short}-{version}.tgz"
+        integrity = _locked_integrity(packages, name, url)
+        reviewed_integrity = "sha512-" + base64.b64encode(bytes.fromhex(digest)).decode("ascii")
+        if integrity != reviewed_integrity:
+            raise ValueError(
+                f"Lockfile `integrity` for '{name}' is '{integrity}', reviewed '{reviewed_integrity}'"
+            )
+        entry = cast("dict[str, object]", packages[f"node_modules/{name}"])  # `_locked_integrity` checked it
+        if entry.get("version") != version:
+            raise ValueError(f"Lockfile `version` for '{name}' is not '{version}'")
+        LOGGER.info(f"Root stock package '{name}' matches reviewed pin '{version}'")
+
+
 def _locked_integrity(packages: dict[str, object], name: str, url: str) -> str:
     """Return the lockfile sha512 SRI of one override, requiring the lock to resolve exactly `url`.
 
@@ -1346,6 +1510,10 @@ def _locked_integrity(packages: dict[str, object], name: str, url: str) -> str:
 def verify_root_overrides(root: Path) -> None:
     """Verify every root core override against the lockfile and the recorded release, before `npm ci`.
 
+    Exact-version overrides select the stock path (`_verify_stock_root_overrides`, offline, against
+    the reviewed upstream pin). Fork URL overrides, as at the immutable baseline commit recorded in
+    `docs/releases.md`, take the checks below.
+
     For each of the four `@earendil-works` overrides: the lockfile `resolved` equals the override
     URL, its `integrity` is sha512 SRI, the downloaded tarball matches the tag's recorded sha256
     (frozen `LEGACY_CHECKSUMS` for legacy tags, a published `SHA256SUMS` covering all of
@@ -1361,10 +1529,13 @@ def verify_root_overrides(root: Path) -> None:
         FileNotFoundError: a non-legacy tag needs `gh`, which is unavailable.
         OSError: an asset download (including `URLError`) or scratch write failed.
     """
-    pins = _root_override_pins(_read_json_object(root / "package.json"))
-    packages = _read_json_object(root / "package-lock.json").get("packages")
-    if not isinstance(packages, dict):
-        raise ValueError(f"Lockfile '{root / 'package-lock.json'}' has no `packages` metadata")
+    manifest = _read_json_object(root / "package.json")
+    stock_version = _stock_override_version(manifest)
+    if stock_version is not None:
+        _verify_stock_root_overrides(root, manifest, stock_version)
+        return
+    pins = _root_override_pins(manifest)
+    packages = _locked_packages(root)
     integrities = {name: _locked_integrity(packages, name, url) for name, (_tag, url) in pins.items()}
     checksums_by_tag: dict[str, dict[str, str]] = {}
     with tempfile.TemporaryDirectory(prefix="root-overrides-") as scratch:

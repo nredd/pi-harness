@@ -1,8 +1,7 @@
 /**
  * In-process harness: a real `AgentSession` around a scripted faux provider, built from the public
  * `@earendil-works/pi-coding-agent` root export plus the public `pi-ai` / `pi-agent-core` packages.
- * Runs against the fork release and upstream releases alike. The interactive host stays on the
- * fork's `/testing/interactive`.
+ * The stock interactive host shares one scratch directory across session replacements.
  */
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -39,6 +38,7 @@ import {
 	Theme,
 } from "@earendil-works/pi-coding-agent";
 import { createTestExtensionsResult, createTestResourceLoader } from "./resources.ts";
+import { activeAgentDir, type sandboxAgentDir } from "./sandbox.ts";
 
 export {
 	type FauxModelDefinition,
@@ -61,9 +61,6 @@ export {
 } from "./resources.ts";
 
 type Settings = NonNullable<Parameters<typeof SettingsManager.inMemory>[0]>;
-
-/** Share restoration and cleanup ownership across harnesses using the same faux registration. */
-const fauxRegistrations = new WeakMap<FauxProviderRegistration, () => void>();
 
 type MessageTextPart = { type: "text"; text: string };
 
@@ -209,7 +206,7 @@ export function createTestUiContext(overrides: Partial<ExtensionUIContext> = {})
 }
 
 export interface HarnessOptions {
-	/** Caller-owned faux registration, shared across runtime replacements. Cleanup does not unregister it. */
+	/** Caller-owned faux registration, shared across runtime replacements. The caller handles reload and cleanup. */
 	fauxProvider?: FauxProviderRegistration;
 	models?: FauxModelDefinition[];
 	settings?: Partial<Settings>;
@@ -232,6 +229,8 @@ export interface HarnessOptions {
 	sessionStartEvent?: SessionStartEvent;
 	/** Working directory of the session and its extensions, owned by the caller. Default: `tempDir`. */
 	cwd?: string;
+	/** Live, active handle from sandboxAgentDir() shared across /new. The caller must restore it after disposal. */
+	agentSandbox?: ReturnType<typeof sandboxAgentDir>;
 	/** Outer request preparation that the session composes with its own. */
 	prepareRequest?: ConstructorParameters<typeof Agent>[0]["prepareRequest"];
 }
@@ -253,7 +252,7 @@ export interface Harness {
 	eventsOfType<T extends AgentSessionEvent["type"]>(type: T): Extract<AgentSessionEvent, { type: T }>[];
 	/** The session's working directory: `options.cwd`, else `tempDir`. */
 	cwd: string;
-	/** Scratch directory the harness creates and `cleanup` removes. */
+	/** Scratch directory. Only allocated and removed here when not supplied. */
 	tempDir: string;
 	cleanup: () => void;
 }
@@ -262,30 +261,6 @@ function createTempDir(): string {
 	const tempDir = join(tmpdir(), `pi-suite-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 	mkdirSync(tempDir, { recursive: true });
 	return tempDir;
-}
-
-/**
- * A function that re-registers `fauxProvider`'s transport when a session reload reset the API
- * registry and dropped it; one per registration. The owner's `unregister` also drops the restored source.
- */
-function restorerFor(fauxProvider: FauxProviderRegistration): () => void {
-	const existing = fauxRegistrations.get(fauxProvider);
-	if (existing) return existing;
-	const provider = getApiProvider(fauxProvider.api);
-	if (!provider) throw new Error(`Faux transport missing: ${fauxProvider.api}`);
-	const sourceId = `harness-faux-${randomUUID()}`;
-	const restore = () => {
-		if (!getApiProvider(fauxProvider.api)) registerApiProvider(provider, sourceId);
-	};
-	// pi-ai does not expose the original source ID. Extend the owner's unregister callback
-	// to remove restored registrations too; borrowed harnesses never invoke it on cleanup.
-	const unregister = fauxProvider.unregister;
-	fauxProvider.unregister = () => {
-		unregisterApiProviders(sourceId);
-		unregister();
-	};
-	fauxRegistrations.set(fauxProvider, restore);
-	return restore;
 }
 
 /**
@@ -301,8 +276,9 @@ function restorerFor(fauxProvider: FauxProviderRegistration): () => void {
  *   release step that itself throws is reported as a process warning and the next step still runs.
  */
 export async function createHarness(options: HarnessOptions = {}): Promise<Harness> {
-	const tempDir = createTempDir();
-	const releases = [() => rmSync(tempDir, { recursive: true, force: true })];
+	const tempDir = options.agentSandbox === undefined ? createTempDir() : activeAgentDir(options.agentSandbox);
+	const releases: Array<() => void> =
+		options.agentSandbox === undefined ? [() => rmSync(tempDir, { recursive: true, force: true })] : [];
 	// Everything after the allocation runs inside the protected region, provider setup included.
 	try {
 		const owned = options.fauxProvider === undefined;
@@ -344,7 +320,15 @@ async function buildHarness(
 	owned: boolean,
 ): Promise<Harness> {
 	const cwd = options.cwd ?? tempDir;
-	const restoreFauxProvider = restorerFor(fauxProvider);
+	const provider = getApiProvider(fauxProvider.api);
+	if (!provider) throw new Error(`Faux transport missing: ${fauxProvider.api}`);
+	const sourceId = `harness-faux-${randomUUID()}`;
+	let live = owned;
+	const unregister = () => {
+		live = false;
+		unregisterApiProviders(sourceId);
+		fauxProvider.unregister();
+	};
 	const model = fauxProvider.getModel();
 	const toolMap = options.tools ? Object.fromEntries(options.tools.map((tool) => [tool.name, tool])) : undefined;
 	const withConfiguredAuth = options.withConfiguredAuth ?? true;
@@ -418,9 +402,8 @@ async function buildHarness(
 		options.resourceLoader ??
 		createTestResourceLoader({
 			extensionsResult,
-			reloadExtensions: async () => {
-				// AgentSession.reload resets API providers before reloading extension resources.
-				restoreFauxProvider();
+			reloadExtensions: () => {
+				if (live && !getApiProvider(fauxProvider.api)) registerApiProvider(provider, sourceId);
 				return createTestExtensionsResult(options.extensionFactories ?? [], cwd);
 			},
 		});
@@ -451,7 +434,7 @@ async function buildHarness(
 		sessionManager,
 		settingsManager,
 		credentials,
-		faux: fauxProvider,
+		faux: owned ? { ...fauxProvider, unregister } : fauxProvider,
 		models: fauxProvider.models,
 		getModel: fauxProvider.getModel,
 		setResponses: fauxProvider.setResponses,
@@ -465,8 +448,8 @@ async function buildHarness(
 		tempDir,
 		cleanup() {
 			session.dispose();
-			if (owned) fauxProvider.unregister();
-			rmSync(tempDir, { recursive: true, force: true });
+			if (owned) unregister();
+			if (options.agentSandbox === undefined) rmSync(tempDir, { recursive: true, force: true });
 		},
 	};
 }

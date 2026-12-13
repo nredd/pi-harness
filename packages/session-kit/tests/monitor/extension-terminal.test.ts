@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { type Component, visibleWidth } from "@earendil-works/pi-tui";
 import { outcomes, toolCall } from "@nredd/pi-test-lib/faux";
+import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { register } from "../../src/monitor/index.ts";
 import { WIDGET_KEY } from "../../src/monitor/widget.ts";
