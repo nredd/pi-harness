@@ -1,5 +1,6 @@
 /** Stock interactive mode on the suite's AgentSession. The terminal is headless; the runtime is built by the fixture. */
 
+import { randomUUID } from "node:crypto";
 import { AgentSessionRuntime, InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent";
 import { getKeybindings, setKeybindings, type Terminal, type TUI } from "@earendil-works/pi-tui";
 import xterm from "@xterm/headless";
@@ -61,7 +62,8 @@ export async function createInteractiveHarness({
 			else process.env.PI_OFFLINE = offline;
 		},
 	];
-	function dispose() {
+	function dispose(children?: Promise<void>) {
+		if (!closing && children) cleanup.push(() => children);
 		closing ??= Promise.resolve().then(releaseHost);
 		return closing;
 	}
@@ -78,8 +80,7 @@ export async function createInteractiveHarness({
 	try {
 		process.env.PI_OFFLINE = "1";
 		chalk.level = 3;
-		const initialActiveToolNames =
-			options.initialActiveToolNames ?? options.allowedToolNames ?? options.tools?.map((tool) => tool.name) ?? [];
+		const initialActiveToolNames = options.initialActiveToolNames ?? options.allowedToolNames ?? [];
 		function open(overrides: Pick<HarnessOptions, "sessionManager" | "sessionStartEvent"> = {}) {
 			return createHarness({
 				...options,
@@ -282,11 +283,12 @@ export async function createInteractiveHarness({
 		await interactive.init();
 		// Capture the screen after binding so a caller-supplied resource loader stays in charge.
 		const ui = harness.session.extensionRunner.getUIContext();
-		ui.setWidget("test-frame", (screen) => {
+		const probe = randomUUID();
+		ui.setWidget(probe, (screen) => {
 			tui = screen;
 			return { render: () => [], invalidate() {} };
 		});
-		ui.setWidget("test-frame", undefined);
+		ui.setWidget(probe, undefined);
 		const showError = interactive.showError.bind(interactive);
 		interactive.showError = (message) => {
 			if (message.startsWith("Reload failed:")) commandFailure ??= new Error(message);
