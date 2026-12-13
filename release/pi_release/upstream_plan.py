@@ -11,6 +11,7 @@ import copy
 import json
 import os
 import platform
+import stat
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -583,11 +584,32 @@ def _stock_consent(plan: install.Plan, consent: Callable[[install.Plan], None]) 
         raise ValueError("Stock consent changed the approval plan")
 
 
+def _first_missing(path: Path) -> Path | None:
+    """Return the first absent entry below an existing parent without suppressing other errors."""
+    for entry in reversed((path, *path.parents)):
+        try:
+            entry.lstat()
+        except FileNotFoundError:
+            return entry
+    return None
+
+
+def _same_existing(left: Path, right: Path) -> bool:
+    """Compare filesystem identity; only absent entries are not comparable."""
+    try:
+        return os.path.samestat(left.stat(), right.stat())
+    except FileNotFoundError:
+        return False
+
+
 def _launcher_traverses(launcher: Path, trees: tuple[Path, ...]) -> bool:
     """Follow every launcher path component, refusing replacement-tree hops and symlink loops."""
     launcher = launcher.absolute()
     current = Path(launcher.anchor)
     pending = list(launcher.parts[1:])
+    agent = trees[0].parent
+    missing_agent = _first_missing(agent)
+    missing_tree = any(_first_missing(tree) is not None for tree in trees)
     links = 0
     while pending:
         part = pending.pop(0)
@@ -603,7 +625,15 @@ def _launcher_traverses(launcher: Path, trees: tuple[Path, ...]) -> bool:
                     return True
             except FileNotFoundError:
                 continue
-        if current.is_symlink():
+        try:
+            entry = current.lstat()
+        except FileNotFoundError:
+            entry = None
+            if missing_tree and _same_existing(current.parent, agent):
+                return True
+            if missing_agent is not None and pending and _same_existing(current.parent, missing_agent.parent):
+                return True
+        if entry is not None and stat.S_ISLNK(entry.st_mode):
             links += 1
             if links > 40:
                 raise ValueError("Stock launcher has too many symbolic links")
@@ -616,7 +646,15 @@ def _launcher_traverses(launcher: Path, trees: tuple[Path, ...]) -> bool:
 def _stock_layout_guard(layout: Layout) -> None:
     """Refuse overlapping installer roots or a launcher inside a replaced tree."""
     root, agent = layout.root.resolve(), layout.agent_dir.resolve()
-    if root.is_relative_to(agent) or agent.is_relative_to(root):
+    if (
+        root.is_relative_to(agent)
+        or agent.is_relative_to(root)
+        or any(
+            _same_existing(endpoint, ancestor)
+            for endpoint, other in ((root, agent), (agent, root))
+            for ancestor in (other, *other.parents)
+        )
+    ):
         raise ValueError("Stock installer and agent roots overlap")
     trees = tuple(layout.agent_dir / name for name in install.PACKAGE_TREES)
     if _launcher_traverses(layout.link, (*trees, *(tree.resolve() for tree in trees))):

@@ -99,7 +99,11 @@ agent graph with the packages-only journal, leaves settings and caller-owned lin
 refuses existing managed core state, directories or links rather than orphaning them. Linux ARM full
 install remains refused. Both modes reject mismatched journal namespaces, overlapping installer and
 agent roots, launcher paths or any symlink-resolution hop inside replaced package trees (including
-filesystem aliases of existing tree roots), and changes to the consent preview. This mode is not connected to the installer CLI or release eligibility.
+filesystem aliases of existing tree roots), and changes to the consent preview. When a package tree
+or agent directory is absent, ambiguous missing launcher paths sharing its existing parent are refused,
+including some unrelated paths on case-sensitive volumes. These checks run under the caller's lock and
+are rechecked before placement; they are not atomic protection from concurrent leaf changes. This mode
+is not connected to the installer CLI or release eligibility.
 `test_upstream_candidate_qualification.py` exercises a
 synthetic independently pinned candidate, selection rejection and interrupted upgrade recovery.
 Its attestation is stubbed: it is not authentication, a hosted platform receipt, or release evidence.

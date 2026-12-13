@@ -6,6 +6,7 @@ These local tests are not hosted platform receipts or evidence of upstream authe
 from __future__ import annotations
 
 import json
+import os
 import pickle
 import subprocess
 import sys
@@ -18,7 +19,6 @@ import pytest
 from pi_release import install, upstream_plan
 
 if TYPE_CHECKING:
-    import os
     from collections.abc import Callable
 
     from pi_release.runtime_lock import NpmGraph
@@ -103,6 +103,8 @@ def test_stock_rejects_mutated_consent(
         "indirect-git",
         "alias-npm",
         "alias-git",
+        "missing-alias",
+        "missing-relative",
     ],
 )
 def test_stock_rejects_unsafe_layout_before_staging(
@@ -122,6 +124,13 @@ def test_stock_rejects_unsafe_layout_before_staging(
     elif case == "target":
         layout.bin_dir.mkdir(parents=True)
         layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
+    elif case in {"missing-alias", "missing-relative"}:
+        layout.agent_dir.mkdir(parents=True)
+        layout.bin_dir.mkdir(parents=True)
+        target = layout.agent_dir / "NPM/bin/pi"
+        layout.link.symlink_to(
+            os.path.relpath(target, layout.bin_dir) if case == "missing-relative" else target
+        )
     elif case.startswith(("indirect-", "alias-")):
         tree = layout.agent_dir / case.split("-", 1)[1]
         tree.mkdir(parents=True)
@@ -157,6 +166,71 @@ def test_stock_rejects_unsafe_layout_before_staging(
             )
     assert not (layout.root / "staging/test").exists()
     assert not layout.journal.exists()
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_stock_layout_rejects_alias_ancestor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reverse: bool
+) -> None:
+    """Compare endpoint identity against an aliased ancestor in both directions."""
+    existing = tmp_path / "root"
+    existing.mkdir()
+    alias = tmp_path / "ROOT"
+    original_stat = Path.stat
+
+    def fake_stat(path: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        return original_stat(existing if path == alias else path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", fake_stat)
+    layout = install.Layout(
+        root=alias / "missing" if reverse else existing,
+        agent_dir=existing if reverse else alias / "missing",
+        bin_dir=tmp_path / "bin",
+    )
+    with pytest.raises(ValueError, match="roots overlap"):
+        upstream_plan._stock_layout_guard(layout)
+
+
+def test_stock_layout_allows_existing_siblings(tmp_path: Path) -> None:
+    """Do not mistake a shared ancestor for overlapping endpoints."""
+    root, agent = tmp_path / "root", tmp_path / "agent"
+    root.mkdir()
+    agent.mkdir()
+    upstream_plan._stock_layout_guard(install.Layout(root, agent, tmp_path / "bin"))
+
+
+@pytest.mark.parametrize("case", ["missing-tree", "missing-agent", "unrelated", "existing-child"])
+def test_stock_launcher_missing_path_policy(tmp_path: Path, case: str) -> None:
+    """Refuse local ambiguity while allowing unrelated paths and existing distinct children."""
+    agent = tmp_path / "agent"
+    if case != "missing-agent":
+        agent.mkdir()
+    trees = (agent / "npm", agent / "git")
+    if case == "missing-tree":
+        launcher = agent / "NPM/bin/pi"
+    elif case == "missing-agent":
+        launcher = tmp_path / "AGENT/npm/bin/pi"
+    elif case == "existing-child":
+        (agent / "bin").mkdir()
+        launcher = agent / "bin/pi"
+    else:
+        launcher = tmp_path / "unrelated/bin/pi"
+    assert upstream_plan._launcher_traverses(launcher, trees) == (case not in {"existing-child", "unrelated"})
+
+
+def test_stock_launcher_propagates_inspection_error(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An unreadable tree is not treated as absent or safe."""
+    tree = tmp_path / "npm"
+    original = Path.lstat
+
+    def denied(path: Path) -> os.stat_result:
+        if path == tree:
+            raise PermissionError("fixture denied")
+        return original(path)
+
+    monkeypatch.setattr(Path, "lstat", denied)
+    with pytest.raises(PermissionError, match="fixture denied"):
+        upstream_plan._launcher_traverses(tmp_path / "bin/pi", (tree,))
 
 
 def test_stock_launcher_rejects_symlink_loop(tmp_path: Path) -> None:
@@ -347,7 +421,7 @@ def test_stock_packages_only_failure_paths(
     assert not layout.journal.exists()
 
 
-@pytest.mark.parametrize("case", ["core", "launcher", "indirect", "alias"])
+@pytest.mark.parametrize("case", ["core", "launcher", "indirect", "alias", "missing-alias"])
 def test_stock_packages_only_rechecks_ownership(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -359,6 +433,8 @@ def test_stock_packages_only_rechecks_ownership(
     monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "aarch64")
     snapshot, pin = stock_bytes(document, "a")
     original_install = upstream_plan.install_graph
+    if case == "missing-alias":
+        layout.agent_dir.mkdir(parents=True)
     if case in {"indirect", "alias"}:
         tree = layout.agent_dir / "npm"
         tree.mkdir(parents=True)
@@ -378,8 +454,10 @@ def test_stock_packages_only_rechecks_ownership(
             (layout.root / "core/old").touch()
         else:
             layout.bin_dir.mkdir(parents=True, exist_ok=True)
-            if case in {"indirect", "alias"}:
-                layout.link.symlink_to(layout.agent_dir / ("NPM" if case == "alias" else "npm") / "forward")
+            if case in {"indirect", "alias", "missing-alias"}:
+                layout.link.symlink_to(
+                    layout.agent_dir / ("NPM" if case != "indirect" else "npm") / "forward"
+                )
             else:
                 layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
 
