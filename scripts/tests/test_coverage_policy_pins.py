@@ -633,7 +633,7 @@ def test_unaudited_languages_are_owned_pending_or_tracked_unmeasured() -> None:
     assert "scripts/merge-pr.sh" in covered
     assert cfg.packages["shell-scripts"].status == "pending"
     assert "#695" in cfg.packages["shell-scripts"].note
-    assert [(t.path, t.issue) for t in cfg.unmeasured_trees] == [("forks", 693)]
+    assert [(t.path, t.issue) for t in cfg.unmeasured_trees] == []
 
 
 INERT_BY_DECISION = {
@@ -665,8 +665,7 @@ def test_makefiles_and_yaml_are_inert_by_decision_until_695() -> None:
     found = {
         file
         for file in repository_files(ROOT)
-        if not file.startswith("forks/")
-        and (Path(file).name == "Makefile" or Path(file).suffix in {".yml", ".yaml"})
+        if Path(file).name == "Makefile" or Path(file).suffix in {".yml", ".yaml"}
     }
     assert found == INERT_BY_DECISION
     doc = (ROOT / "docs/coverage.md").read_text()
