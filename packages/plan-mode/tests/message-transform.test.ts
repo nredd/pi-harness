@@ -61,4 +61,5 @@ test("stripping completion calls leaves string assistant content untouched", () 
 test("stripping plan blocks leaves non-text assistant content untouched", () => {
 	const message = { role: "assistant", content: { kind: "opaque" } };
 	assert.equal(stripProposedPlanBlocksFromMessage(message), message);
+	assert.equal(stripProposedPlanBlocksFromMessage(null), null);
 });

@@ -341,7 +341,9 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Implement here** retains the Plan dialogue, structured questions, tool calls, completion evidence, and `Implement the plan.` kickoff in order.
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
-The `context` hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
+Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
+After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
+The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.
 An inactive legacy state entry does not inject a Normal contract, so sessions that never entered Plan mode keep their ordinary context after resume or reload.
@@ -631,7 +633,7 @@ Custom tools and overrides of built-in names still require explicit Plan-policy 
 
 #### Plan reinjection
 
-The stable JSON field `implementationPlanRetention` controls whether and how long the `context` hook restores the exact approved plan when ordinary model context no longer contains it.
+The stable JSON field `implementationPlanRetention` controls whether and how long the `context_with_system` hook restores the exact approved plan when ordinary model context no longer contains it.
 Omit it or use `clear-on-start` for **Off — conversation history only**, the default Codex-like behavior with no active-plan state or hidden context injection.
 In the planning session, this policy sends `Implement the plan.` and relies on the accepted plan already present in ordinary conversation history.
 A fresh session or saved-plan implementation instead places the complete plan in one ordinary kickoff prompt because its planning history is unavailable or intentionally excluded.

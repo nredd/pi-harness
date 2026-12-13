@@ -1392,7 +1392,7 @@ test("inactive context discards completed-plan tool results", async () => {
 	const mock = createPlanPi({ activeTools: ["read"] });
 	planMode(mock.pi);
 	const context = createPlanContext();
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const assistantWithCalls = {
 		role: "assistant",
