@@ -597,6 +597,12 @@ def _launcher_traverses(launcher: Path, trees: tuple[Path, ...]) -> bool:
         current /= part
         if any(current.is_relative_to(tree) for tree in trees):
             return True
+        for tree in trees:
+            try:
+                if os.path.samestat(current.lstat(), tree.lstat()):
+                    return True
+            except FileNotFoundError:
+                continue
         if current.is_symlink():
             links += 1
             if links > 40:

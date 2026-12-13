@@ -10,6 +10,7 @@ import pickle
 import subprocess
 import sys
 from dataclasses import replace
+from pathlib import Path
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 
@@ -17,8 +18,8 @@ import pytest
 from pi_release import install, upstream_plan
 
 if TYPE_CHECKING:
+    import os
     from collections.abc import Callable
-    from pathlib import Path
 
     from pi_release.runtime_lock import NpmGraph
 
@@ -100,6 +101,8 @@ def test_stock_rejects_mutated_consent(
         "target",
         "indirect-npm",
         "indirect-git",
+        "alias-npm",
+        "alias-git",
     ],
 )
 def test_stock_rejects_unsafe_layout_before_staging(
@@ -119,12 +122,22 @@ def test_stock_rejects_unsafe_layout_before_staging(
     elif case == "target":
         layout.bin_dir.mkdir(parents=True)
         layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
-    elif case.startswith("indirect-"):
-        tree = layout.agent_dir / case.removeprefix("indirect-")
+    elif case.startswith(("indirect-", "alias-")):
+        tree = layout.agent_dir / case.split("-", 1)[1]
         tree.mkdir(parents=True)
         (tree / "forward").symlink_to(tmp_path / "external-pi")
         layout.bin_dir.mkdir(parents=True)
-        layout.link.symlink_to(tree / "forward")
+        if case.startswith("alias-"):
+            alias = tree.with_name(tree.name.upper())
+            original_lstat = Path.lstat
+
+            def lstat(path: Path) -> os.stat_result:
+                return original_lstat(tree if path == alias else path)
+
+            monkeypatch.setattr(Path, "lstat", lstat)
+            layout.link.symlink_to(alias / "forward")
+        else:
+            layout.link.symlink_to(tree / "forward")
     kwargs["layout"] = layout
     snapshot, pin = stock_bytes(document, "a")
     with install.locked(layout) as anchors:
@@ -334,7 +347,7 @@ def test_stock_packages_only_failure_paths(
     assert not layout.journal.exists()
 
 
-@pytest.mark.parametrize("case", ["core", "launcher", "indirect"])
+@pytest.mark.parametrize("case", ["core", "launcher", "indirect", "alias"])
 def test_stock_packages_only_rechecks_ownership(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -346,10 +359,17 @@ def test_stock_packages_only_rechecks_ownership(
     monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "aarch64")
     snapshot, pin = stock_bytes(document, "a")
     original_install = upstream_plan.install_graph
-    if case == "indirect":
+    if case in {"indirect", "alias"}:
         tree = layout.agent_dir / "npm"
         tree.mkdir(parents=True)
         (tree / "forward").symlink_to(tmp_path / "external-pi")
+        if case == "alias":
+            original_lstat = Path.lstat
+
+            def lstat(path: Path) -> os.stat_result:
+                return original_lstat(tree if path == tree.with_name("NPM") else path)
+
+            monkeypatch.setattr(Path, "lstat", lstat)
 
     def mutate(*args: Any, **extra: Any) -> None:
         original_install(*args, **extra)
@@ -358,8 +378,8 @@ def test_stock_packages_only_rechecks_ownership(
             (layout.root / "core/old").touch()
         else:
             layout.bin_dir.mkdir(parents=True, exist_ok=True)
-            if case == "indirect":
-                layout.link.symlink_to(layout.agent_dir / "npm/forward")
+            if case in {"indirect", "alias"}:
+                layout.link.symlink_to(layout.agent_dir / ("NPM" if case == "alias" else "npm") / "forward")
             else:
                 layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
 
