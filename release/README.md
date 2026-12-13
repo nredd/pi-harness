@@ -199,9 +199,9 @@ node ../dev-bundle/core/node_modules/@earendil-works/pi-coding-agent/dist/bundle
 
 The destination must not exist and must be outside the source checkout. The command builds
 all owned packages, including the computer-use `make bridge` target (both macOS architectures;
-explicit no-op elsewhere). Core must be clean and match the `forks/pi` Gitlink. Like `Fork release`,
-it installs core dependencies with scripts disabled, restores model data from the matching
-published `pi-ai` version, runs `build:offline`, and packs coding-agent, tui, agent and ai.
+explicit no-op elsewhere). Core is stock Pi: the root `overrides` pin an exact `@earendil-works/pi-coding-agent`
+version, and the command runs `npm pack` for that version of coding-agent, tui, agent-core and ai from the registry
+(the only network use).
 The release-only daemon build and isolated core test suite are deliberately not run: the daemon
 is not shipped in these four tarballs. It does not run the release gate, attest, publish, tag,
 pin or activate anything. Package scripts
@@ -214,7 +214,7 @@ succeeds; failures discard staging output. Its contract is:
   Manifests whose package records lack them are refused with a "rebuild with `pi-dev-bundle`"
   error, checked before model validation. The dotfiles consumer reads `schema_version` 1 and
   only `tarball` and `core_bin`, so it ignores the additive fields. Fixtures must write the new fields
-- `source_sha` and `core_sha`: checkout HEAD and verified core Gitlink commit
+- `source_sha` and `core_sha`: checkout HEAD and the exact stock Pi version packed (the field name predates the fork removal; schema stays 1)
 - `source.sha`: the built harness commit, full 40-hex SHA
 - `stack_sha256`: canonical digest (`stack_digest`) of `release/stacks/personal.json`
 - `packages`: package-name keyed object, including all `@nredd/` packages and the four core packages
@@ -248,7 +248,7 @@ check exits 1 and leaves no output directory or manifest. After exit 0 a consume
 - Every tarball is non-empty, its `integrity` and `sha256` match its bytes, and its packed
   `name` and `version` match the manifest key and `version`
 - `stack_sha256` matches the bundled `release/stacks/personal.json`, and `source.sha` equals
-  `source_sha`, the built checkout HEAD. `core_sha` equals the core Gitlink HEAD
+  `source_sha`, the built checkout HEAD. `core_sha` equals the packed coding-agent version and, with `--root`, the checkout's root stock pin
 - `core_bin` is never `core/pi` (the consumer's launcher path), `core/node_modules/.bin/pi` exists
   (npm creates it from the installed coding-agent), and `node <core_bin> --version` prints the
   packed coding-agent `version`
