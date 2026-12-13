@@ -124,7 +124,7 @@ async function postPerplexity(
 	activityMonitor.updateRateLimit({
 		used: requestTimestamps.length,
 		max: RATE_LIMIT.maxRequests,
-		oldestTimestamp: requestTimestamps[0] ?? null,
+		oldestTimestamp: requestTimestamps[0],
 		windowMs: RATE_LIMIT.windowMs,
 	});
 

@@ -186,7 +186,7 @@ export async function searchWithBrave(query: string, options: SearchOptions = {}
 		const searchDeadline = AbortSignal.timeout(SEARCH_TIMEOUT_MS);
 		const searchSignal = options.signal ? AbortSignal.any([searchDeadline, options.signal]) : searchDeadline;
 		const response = await braveRateLimit.run(async () => {
-			for (let attempt = 0; attempt < 2; attempt++) {
+			for (let attempt = 0; ; attempt++) {
 				const current = await fetchWithCredentialRedirects(
 					`${apiUrl}?${params.toString()}`,
 					{
@@ -209,7 +209,6 @@ export async function searchWithBrave(query: string, options: SearchOptions = {}
 				await current.body?.cancel().catch(() => undefined);
 				await braveRateLimit.waitForRecordedCooldown(searchSignal);
 			}
-			throw new Error("Brave Search retry loop exited unexpectedly");
 		}, searchSignal);
 
 		if (!response.ok) {
