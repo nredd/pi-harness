@@ -118,6 +118,10 @@ tiebreak in `packages/dev-tools/src/resource/index.ts`, and `stop_hostile_child(
 `scripts/package_contracts.py` (whether the marker's exit status was collected before cleanup). Fixture
 tests now pin all three. Caps are references, not waivers: they never rise, and `target.branches` is 0.
 
+Pending entries may inventory an explicitly named test file; test globs still exclude tests, and measured
+entries cannot claim tests as owned source. The compaction probe's Vitest configuration is measured by
+`import-audit`, while the probe itself remains a pending test, not a coverage producer.
+
 `coverage/policy.json` is the reviewed inventory and the only threshold policy. Its target is
 zero uncovered lines, functions, branches and statements. Schema version 2 keys each signal's `max_uncovered`
 integer budgets (or report-only reference numbers) by runner OS: `darwin` (`macos-14`),

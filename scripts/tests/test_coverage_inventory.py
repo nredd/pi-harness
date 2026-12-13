@@ -242,6 +242,30 @@ def test_generated_artifact_exclusions_need_not_be_owned_source(tmp_path: Path) 
     assert not account(tmp_path, Policy.model_validate(data))[1]
 
 
+def test_pending_explicit_test_inventory_does_not_expand_test_globs(tmp_path: Path) -> None:
+    """Inventory an explicitly named pending test without treating test globs as source.
+
+    Parameters:
+        tmp_path (Path): Disposable source and report root.
+    Returns:
+        None: Only a literal pending test is included.
+    Raises:
+        AssertionError: Globs or measured packages include test paths.
+    """
+    setup_report(tmp_path)
+    (tmp_path / "packages/example/src/probe.test.ts").write_text("export {};\n")
+    package = policy().packages["example"]
+    package.status = "pending"
+    package.owned = ["src/probe.test.ts"]
+    assert inventory(tmp_path, package) == {"src/probe.test.ts"}
+    package.owned = ["src/*.ts"]
+    assert inventory(tmp_path, package) == {"src/index.ts"}
+    package.status = "measured"
+    package.owned = ["src/probe.test.ts"]
+    with pytest.raises(ValueError, match="Owned pattern matches no files"):
+        inventory(tmp_path, package)
+
+
 def test_test_helper_cannot_overlap_owned_inventory(tmp_path: Path) -> None:
     """Reject overlap between explicit helper and production declarations.
 
@@ -415,6 +439,45 @@ def test_reclassification_replacement_may_live_in_another_package(tmp_path: Path
         )
     ]
     check_inventory_ratchet(tmp_path, current, base, "HEAD")
+
+
+@pytest.mark.parametrize("rust", [False, True])
+def test_pending_test_cannot_replace_owned_source(tmp_path: Path, rust: bool) -> None:
+    """Reject an unmeasured test as the replacement for a lost source file.
+
+    Parameters:
+        tmp_path (Path): Disposable repository root.
+        rust (bool): Use a Rust test under a package rooted within `src`.
+    Returns:
+        None: A pending test cannot satisfy the inventory ratchet.
+    Raises:
+        AssertionError: The source-to-test replacement is accepted.
+    """
+    base = scope_fixture(tmp_path)
+    current = base.model_copy(deep=True)
+    package_root = "packages/other/src" if rust else "packages/other"
+    test_path = "tests/probe.rs" if rust else "src/probe.test.ts"
+    replacement = f"{package_root}/{test_path}"
+    (tmp_path / replacement).parent.mkdir(parents=True)
+    (tmp_path / "packages/example/src/index.ts").rename(tmp_path / replacement)
+    current.packages["other"] = Package(
+        root=package_root,
+        owned=[test_path],
+        exclusions=[],
+        status="pending",
+        note="Test.",
+        signals={},
+    )
+    current.reclassifications = [
+        Reclassification(
+            package="example",
+            path="packages/example/src/index.ts",
+            replacement=replacement,
+            reason="Attempted replacement with a pending test.",
+        )
+    ]
+    with pytest.raises(ValueError, match="Replacement is outside current inventory"):
+        check_inventory_ratchet(tmp_path, current, base, "HEAD")
 
 
 @pytest.mark.parametrize("invalid", ["duplicate", "stale", "replacement"])

@@ -675,6 +675,7 @@
         "packages/*/vitest*.config.ts",
         "tests/inprocess/vitest.config.ts",
         "tests/integration/probes/vitest.config.ts",
+        "tests/integration/probes/vitest.compaction.config.ts",
         "tests/integration/providers/vitest.config.ts",
         "tests/lib/vitest.config.ts"
       ],

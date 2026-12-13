@@ -765,7 +765,7 @@ def owned_matches(package: Package, files: set[str]) -> set[str]:
         package (Package): Source patterns.
         files (set[str]): Repository-relative paths from one specific tree.
     Returns:
-        set[str]: Package-relative non-test paths matched by `owned`.
+        set[str]: Package-relative paths matched by `owned`, including explicitly named pending tests.
     Raises:
         ValueError: An owned pattern matches no files.
     """
@@ -777,7 +777,10 @@ def owned_matches(package: Package, files: set[str]) -> set[str]:
     owned: set[str] = set()
     for pattern in package.owned:
         matches = {
-            file for file in available if Path(file).full_match(pattern) and not is_test_path(Path(file))
+            file
+            for file in available
+            if Path(file).full_match(pattern)
+            and (not is_test_path(Path(file)) or (package.status == "pending" and file == pattern))
         }
         if not matches:
             raise ValueError(f"Owned pattern matches no files: '{package.root}/{pattern}'")
@@ -1027,7 +1030,11 @@ def check_inventory_ratchet(root: Path, current: Policy, base: Policy, revision:
         # same signal can hold the replacement.
         replacement = entry.replacement
         if replacement is not None and not any(
-            replacement in files for (_, signal), files in after.items() if signal == key[1]
+            replacement in files
+            and not is_test_path(Path(replacement).relative_to(current.packages[name].root))
+            and not is_test_path(Path(replacement))
+            for (name, signal), files in after.items()
+            if signal == key[1]
         ):
             raise ValueError(f"Replacement is outside current inventory: '{entry.replacement}'")
         declarations[key] = entry
