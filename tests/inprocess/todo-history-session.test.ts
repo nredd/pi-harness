@@ -4,7 +4,7 @@ import { stripVTControlCharacters } from "node:util";
 import { expect, it, vi } from "vitest";
 import { TodoFixture, todo, turn } from "./todo-support.ts";
 
-it("core reload and resize retain historical row subjects", async () => {
+it("stock reload and resize retain historical row subjects", async () => {
 	const fixture = await TodoFixture.create();
 	const records: { args: unknown; subject: string | undefined; rendered: string }[] = [];
 	let loads = 0;

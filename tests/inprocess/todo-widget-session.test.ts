@@ -1,4 +1,4 @@
-/** The real todo widget receives heading clicks and wheel input from core's interactive host. */
+/** The real todo widget receives heading clicks and wheel input from the stock interactive host. */
 import { expect, it } from "vitest";
 import { rowOf, wheel } from "./interactive.ts";
 import { TodoFixture, todo, turn } from "./todo-support.ts";

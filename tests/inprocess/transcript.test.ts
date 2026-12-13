@@ -1,4 +1,4 @@
-/** Real stock renderers on a headless terminal. */
+/** Stock renderers driven through the headless-terminal fixture. */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
@@ -39,7 +39,7 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 	return host.harness;
 }
 
-/** Exceed the stock five-line bash preview so disclosure changes real output. */
+/** Exceed the assumed (unverified) five-line stock bash preview so disclosure should change real output. */
 function builtins() {
 	return [
 		tool("bash", { command: "printf 'row-%s\\n' 1 2 3 4 5 6 7 8" }),
@@ -154,7 +154,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		fauxAssistantMessage("DONE"),
 	]);
 	await host.submit("go");
-	// Stock retains multiline previews. Inspect the full transcript, not only its last viewport.
+	// Assumes stock retains multiline previews (unverified). Inspect the full transcript, not only its last viewport.
 	host.resize(140, 200);
 	await host.settle();
 	const screen = host.viewport().join("\n");
@@ -198,7 +198,7 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 	await host.settle();
 	expect(host.viewport().join("\n")).toContain("earlier lines");
 });
-// Stock records instants on messages, not in fork-specific separator labels.
+// Assumes instants live on messages; displayed labels are not asserted.
 it.each([
 	[80, 24],
 	[120, 40],

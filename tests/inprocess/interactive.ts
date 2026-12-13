@@ -1,4 +1,4 @@
-/** Stock interactive mode on the suite's AgentSession. Only the terminal device is headless. */
+/** Stock interactive mode on the suite's AgentSession. The terminal is headless; the runtime is built by the fixture. */
 import { mkdirSync } from "node:fs";
 import { AgentSessionRuntime, getAgentDir, InteractiveMode, initTheme } from "@earendil-works/pi-coding-agent";
 import type { Terminal, TUI } from "@earendil-works/pi-tui";
@@ -10,7 +10,7 @@ import { expect, vi } from "vitest";
 /** Input and viewport of one isolated interactive session. */
 export type InteractiveHost = Awaited<ReturnType<typeof startInteractive>>;
 
-/** Use init rather than run: no CLI update checks, infinite input loop or process exit. */
+/** Use init rather than run, which is expected to avoid the CLI update checks (input loop and process exit unverified). */
 export async function startInteractive({
 	columns,
 	rows,
@@ -35,7 +35,7 @@ export async function startInteractive({
 			...extensionFactories,
 			(pi) => {
 				pi.on("session_start", (_, ctx) => {
-					// Reuse the first repaint handle across reloads. Remove the temporary widget before layout.
+					// Reuse the first repaint handle across reloads. Remove the temporary widget right away so it adds no rows.
 					if (tui) return;
 					ctx.ui.setWidget("test-frame", (screen) => {
 						tui = screen;
@@ -122,7 +122,7 @@ export async function startInteractive({
 	}
 	async function settle() {
 		if (!tui) throw new Error("Interactive session did not bind its UI");
-		// Positive timers are frozen in GoalStack. Force stock's nextTick frame, then fence xterm's write queue.
+		// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
 		tui.requestRender(true);
 		await new Promise<void>((resolve) => process.nextTick(() => emulator.write("", resolve)));
 	}
@@ -195,8 +195,6 @@ export async function startInteractive({
 			},
 			/** Submit only the scenarios' idle editor lines. Propagate prompt errors instead of printing them. */
 			async submit(text: "go" | "/plan start" | "/plan exit") {
-				if (text !== "go" && text !== "/plan start" && text !== "/plan exit")
-					throw new Error("Unsupported editor submission");
 				const submitted = interactive.getUserInput();
 				input(text);
 				input("\r");
