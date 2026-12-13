@@ -5,8 +5,8 @@ not a submodule checkout. Published checksums remain a separate network check. T
 contract pins the UTF-8 scripts.check value from the same fork commit. The settings schema fixtures
 are byte copies of packages/coding-agent/schemas/settings.schema.json (adjacent MIT licenses):
 
-- Fork: nredd/pi@a40a2ced6d919edb46b7b640ddc21f095efb6ef9, selected by both shipped stacks.
-- Stock: earendil-works/pi@1a6ac0bd5f435e21e35f1f9314ac24765664820d, the reviewed 1.9.0 root.
+- Fork: the [manifest's fork commit](../../release/manifests/2026-11-18-core-nredd.13.json), selected by both shipped stacks.
+- Stock: the [reviewed root pin](../../release/upstream/pi-1.9.0.json).
 
 The doctor checks setting keys against both. This does not prove runtime behavior or switch stack identity.
 

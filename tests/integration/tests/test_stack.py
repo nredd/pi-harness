@@ -317,7 +317,8 @@ def test_shipped_stack_settings_match_both_schemas(name: str, source: str, diges
     root = Path(__file__).resolve().parents[3]
     stack = load_stack(root / "release/stacks" / f"{name}.json")
     assert stack.core.tag == "v1.3.0-nredd.13"
-    schema = Path(__file__).parent / "fixtures" / f"{source}-settings.schema.json"
+    schema = Path(__file__).resolve().parent / "fixtures" / f"{source}-settings.schema.json"
+    assert schema.is_file(), schema
     assert hashlib.sha256(schema.read_bytes()).hexdigest() == digest
     checked = check_settings_keys(stack.settings, schema)
     assert checked.status == "pass", f"{name} ({source}): {checked.reason}"
@@ -335,6 +336,7 @@ def test_shipped_stack_is_semantically_valid_and_matches_the_core_gitlink() -> N
     entry = subprocess.check_output(
         ["/usr/bin/git", "--no-replace-objects", "-C", str(root.parents[1]), "ls-tree", "HEAD", "forks/pi"],
         env={key: value for key, value in os.environ.items() if not key.startswith("GIT_")},
+        stderr=subprocess.STDOUT,
         text=True,
     )
     baseline = (root.parents[1] / "release/manifests/2026-11-18-core-nredd.13.json").read_bytes()
