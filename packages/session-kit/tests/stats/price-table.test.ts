@@ -1,5 +1,5 @@
 /** The curated first-party table: exact identities, exact rates, and every refusal stays unknown. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateTokenCost, type TokenCounts } from "../../src/stats/estimate.ts";
 import {
 	curatedCost,
@@ -147,7 +147,10 @@ describe("withCuratedPricing", () => {
 		expect(withCuratedPricing(stock("openai", "gpt-6.2-sol")).cost).toMatchObject({ input: 2, output: 10 });
 	});
 
+	afterEach(() => vi.useRealTimers());
 	it("flows through the valuer with a labeled basis and leaves unlisted models unpriced", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(`${AS_OF}T12:00:00Z`);
 		const value = createValuer([stock("anthropic", "claude-opus-5-5"), stock("anthropic", "claude-unknown-9")]);
 		const priced = value({ ...call("2026-12-13", "anthropic", "claude-opus-5-5", 1_000_000), output: 0 });
 		expect(priced.cost).toBeCloseTo(4, 9);

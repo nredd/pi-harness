@@ -5,7 +5,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { STATUS, WIDTHS } from "@nredd/pi-test-lib/terminal";
 import { afterEach, expect, it } from "vitest";
 import { configFor } from "../fixtures/session.ts";
-import { RESIZES, TerminalFixture } from "../fixtures/terminal.ts";
+import { CONTEXT_FOOTER, RESIZES, TerminalFixture } from "../fixtures/terminal.ts";
 
 const TITLE = /^ \/diff \S+\s+\d+ files?\s+\+\d+ -\d+/;
 const POSITION = /(\d+)\/(\d+)\s+(\d+)-(\d+)\/(\d+)\s*$/;
@@ -82,7 +82,7 @@ function footer(): void {
 		rows.some((row) => TITLE.test(row) || POSITION.test(row)),
 		shown,
 	).toBe(false);
-	const stats = rows.flatMap((row, i) => (/\b(?:ctx )?\d+(\.\d+)?%\/\S+(?: \(auto\))?/.test(row) ? [i] : []));
+	const stats = rows.flatMap((row, i) => (CONTEXT_FOOTER.test(row) ? [i] : []));
 	expect(stats, shown).toHaveLength(1);
 	const at = stats[0] ?? -1;
 	expect(rows.slice(at + 1).join("\n"), shown).toContain(STATUS);

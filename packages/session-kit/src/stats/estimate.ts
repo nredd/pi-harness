@@ -25,6 +25,7 @@ export interface TokenCounts {
 	shortCacheWrites?: boolean;
 }
 
+/** Estimated total, or an explanation when the price is unknown. */
 export type TokenEstimate = { cost: { total: number } | null; reason?: string };
 
 interface Rates {
@@ -95,38 +96,83 @@ function costRates(cost: Cost, inputTokens: number): Rates {
 
 const unknown = (reason: string): TokenEstimate => ({ cost: null, reason });
 
+/** Validate host-supplied pricing metadata before treating it as a cost. */
+function readCost(value: unknown, invalid: (field: string) => void): Cost | undefined {
+	const object = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+	const fail = (field: string): false => {
+		invalid(field);
+		return false;
+	};
+	const rates = (v: Record<string, unknown>, path: string): v is Record<string, unknown> & Rates => {
+		for (const key of CATEGORIES) {
+			const rate = v[key];
+			if (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0) return fail(`${path}.${key}`);
+		}
+		for (const key of ["cacheWrite1h", "cacheWrite12h"]) {
+			const rate = v[key];
+			if (rate !== undefined && (typeof rate !== "number" || !Number.isFinite(rate) || rate < 0))
+				return fail(`${path}.${key}`);
+		}
+		return true;
+	};
+	const assessment = (v: unknown): v is Assessment => {
+		if (!object(v)) return fail("assessment");
+		for (const key of ["status", "reason", "unit", "source", "conditions", "checkedAt", "retiredOn"]) {
+			if (v[key] !== undefined && typeof v[key] !== "string") return fail(`assessment.${key}`);
+		}
+		for (const key of ["maxContextTokens", "maxOutputTokens"]) {
+			if (v[key] !== undefined && typeof v[key] !== "number") return fail(`assessment.${key}`);
+		}
+		if (
+			v.unavailable !== undefined &&
+			(!Array.isArray(v.unavailable) || v.unavailable.some((x) => typeof x !== "string"))
+		)
+			return fail("assessment.unavailable");
+		return true;
+	};
+	const cost = (v: unknown): v is Cost => {
+		if (!object(v)) return fail("cost");
+		if (!rates(v, "cost")) return false;
+		if (v.assessment !== undefined && !assessment(v.assessment)) return false;
+		if (v.tiers !== undefined) {
+			if (!Array.isArray(v.tiers)) return fail("cost.tiers");
+			for (const tier of v.tiers) {
+				if (!object(tier)) return fail("cost.tiers");
+				if (!rates(tier, "cost.tiers")) return false;
+				if (typeof tier.inputTokensAbove !== "number") return fail("cost.tiers.inputTokensAbove");
+			}
+		}
+		return true;
+	};
+	return cost(value) ? value : undefined;
+}
+
 /** Offline current-list-price estimate; `null` cost plus a reason means unknown, never zero. */
 export function estimateTokenCost(
 	model: PricingModel | undefined,
 	tokens: TokenCounts,
 	asOf: string = pricingToday(),
 ): TokenEstimate {
-	const cost = model?.cost as Cost | undefined;
-	if (!model || !cost) return unknown("Model or exact alias mapping is unavailable.");
+	if (!model || model.cost === undefined) return unknown("Model or exact alias mapping is unavailable.");
+	let invalidField = "cost";
+	const cost = readCost(model.cost, (field) => {
+		invalidField = field;
+	});
+	if (!cost) return unknown(`Invalid pricing metadata: ${invalidField}.`);
 	if (model.type === "image") return unknown("Non-token image accounting is unsupported.");
 	const assessment = cost.assessment;
 	if (!assessment || assessment.status === "unknown")
 		return unknown(assessment?.reason ?? "Rates have not been verified.");
-	if (
-		(assessment.status !== "verified" && assessment.status !== "free") ||
-		assessment.unit !== "usd-per-million-tokens" ||
-		typeof assessment.source !== "string" ||
-		!assessment.source ||
-		typeof assessment.conditions !== "string" ||
-		!assessment.conditions ||
-		typeof assessment.checkedAt !== "string" ||
-		!validDate(assessment.checkedAt)
-	)
-		return unknown("Invalid pricing assessment.");
-	if (
-		(assessment.unavailable !== undefined &&
-			(!Array.isArray(assessment.unavailable) ||
-				assessment.unavailable.some((field) => !(CATEGORIES as readonly string[]).includes(field)))) ||
-		(cost.tiers !== undefined &&
-			(!Array.isArray(cost.tiers) ||
-				cost.tiers.some((tier) => !tier || !Number.isSafeInteger(tier.inputTokensAbove) || tier.inputTokensAbove < 0)))
-	)
-		return unknown("Invalid pricing metadata.");
+	const invalid = (field: string): TokenEstimate => unknown(`Invalid pricing metadata: ${field}.`);
+	if (assessment.status !== "verified" && assessment.status !== "free") return invalid("assessment.status");
+	if (assessment.unit !== "usd-per-million-tokens") return invalid("assessment.unit");
+	if (!assessment.source) return invalid("assessment.source");
+	if (!assessment.conditions) return invalid("assessment.conditions");
+	if (!assessment.checkedAt || !validDate(assessment.checkedAt)) return invalid("assessment.checkedAt");
+	if (assessment.unavailable?.some((field) => !(CATEGORIES as readonly string[]).includes(field)))
+		return invalid("assessment.unavailable");
+	if (cost.tiers?.some((tier) => !Number.isSafeInteger(tier.inputTokensAbove) || tier.inputTokensAbove < 0))
+		return invalid("cost.tiers.inputTokensAbove");
 	if (assessment.unavailable?.some((field) => tokens[field as (typeof CATEGORIES)[number]] > 0))
 		return unknown("A consumed token category has no applicable token rate.");
 	const oneHour = tokens.cacheWrite1h ?? 0;
@@ -141,13 +187,11 @@ export function estimateTokenCost(
 	if (asOf < assessment.checkedAt) return unknown("Evaluation date precedes the verified price check.");
 	if (ageDays(assessment.checkedAt, asOf) > MAX_ASSESSMENT_AGE_DAYS)
 		return unknown(`Price check is older than ${MAX_ASSESSMENT_AGE_DAYS} days; list prices may have changed.`);
-	for (const limit of [assessment.maxContextTokens, assessment.maxOutputTokens])
-		if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) return unknown("Invalid pricing metadata.");
-	if (
-		assessment.retiredOn !== undefined &&
-		(typeof assessment.retiredOn !== "string" || !validDate(assessment.retiredOn))
-	)
-		return unknown("Invalid pricing metadata.");
+	for (const key of ["maxContextTokens", "maxOutputTokens"] as const) {
+		const limit = assessment[key];
+		if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) return invalid(`assessment.${key}`);
+	}
+	if (assessment.retiredOn !== undefined && !validDate(assessment.retiredOn)) return invalid("assessment.retiredOn");
 	if (assessment.retiredOn && asOf >= assessment.retiredOn) return unknown("Model contract is retired.");
 	if (assessment.maxOutputTokens !== undefined && tokens.output > assessment.maxOutputTokens)
 		return unknown("Output exceeds the verified contract.");
@@ -170,11 +214,8 @@ export function estimateTokenCost(
 		rate.cacheWrite1h ?? 0,
 		rate.cacheWrite12h ?? 0,
 	]);
-	if (
-		values.some((rate) => !Number.isFinite(rate) || rate < 0) ||
-		(assessment.status === "free" && values.some((rate) => rate !== 0))
-	)
-		return unknown("Invalid or inconsistent price metadata.");
+	if (assessment.status === "free" && values.some((rate) => rate !== 0))
+		return invalid("assessment.status (free with nonzero rates)");
 	const short = tokens.cacheWrite - oneHour - twelveHour;
 	// Same component order and rounding as the fork, so totals match it bit for bit.
 	const input = (rates.input / PER_MILLION) * tokens.input;
