@@ -34,7 +34,7 @@ import tempfile
 import time
 import traceback
 import unicodedata
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from http import HTTPStatus
@@ -62,6 +62,7 @@ CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=
 TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+)-nredd\.\d+$")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 SRI_SHA512 = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
+_SPEC_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 SHA512_HEX = re.compile(r"[0-9a-f]{128}")
 CODING_AGENT_TARBALL = "earendil-works-pi-coding-agent-1.3.0.tgz"
 TUI_TARBALL = "earendil-works-pi-tui-1.3.0.tgz"
@@ -1361,6 +1362,59 @@ def _stock_override_version(manifest: dict[str, object]) -> str | None:
     return None
 
 
+def _mentions_fork_release(value: object) -> bool:
+    """Report whether any string nested in a lock entry names a fork release asset URL.
+
+    Parameters:
+        value (object): a lock entry or any JSON value inside it.
+
+    Returns:
+        bool: a `resolved`, dependency spec or override anywhere in `value` uses `RELEASE_URL_PREFIX`.
+    """
+    if isinstance(value, str):
+        return RELEASE_URL_PREFIX in value
+    if isinstance(value, dict):
+        return any(_mentions_fork_release(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_mentions_fork_release(item) for item in value)
+    return False
+
+
+def _is_aliased_copy(path: str, entry: object, reviewed: Iterable[str]) -> bool:
+    """Report whether a lock entry is a non-canonical copy of a reviewed package, by identity not path.
+
+    Parameters:
+        path (str): the lock `packages` key.
+        entry (object): the lock entry.
+        reviewed (Iterable[str]): reviewed package names.
+
+    Returns:
+        bool: the entry names a reviewed package (npm alias `name`, or `npm:<name>@` spec) at a path
+            other than its canonical top-level one.
+    """
+    if not isinstance(entry, dict):
+        return False
+    for name in reviewed:
+        if path == f"node_modules/{name}":
+            continue
+        specs = [spec for field in _SPEC_FIELDS for spec in _dict_values(entry.get(field))]
+        if entry.get("name") == name or any(f"npm:{name}@" in spec for spec in specs):
+            return True
+    return False
+
+
+def _dict_values(value: object) -> list[str]:
+    """Return the string values of a dependency table, or nothing for any other shape.
+
+    Parameters:
+        value (object): a lock dependency table.
+
+    Returns:
+        list[str]: dependency spec strings.
+    """
+    return [item for item in value.values() if isinstance(item, str)] if isinstance(value, dict) else []
+
+
 def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], version: str) -> None:
     """Verify the lock pins every reviewed stock package to the registry tarball and reviewed SHA-512.
 
@@ -1374,18 +1428,19 @@ def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], versio
 
     Raises:
         ValueError: extra scoped overrides, no reviewed pin, a missing, nested, foreign or mismatched
-            lock entry, a fork URL anywhere in the lock, or an override the pin does not review.
+            lock entry, a fork release URL in any string of a `packages` entry (`resolved`, dependency
+            specs, overrides), an aliased copy of a reviewed package, or an override the pin does not review.
     """
     overrides = manifest.get("overrides")
-    expected = {f"{ROOT_OVERRIDE_SCOPE}{package}" for package in RELEASE_PACKAGES}
+    required_overrides = {f"{ROOT_OVERRIDE_SCOPE}{package}" for package in RELEASE_PACKAGES}
     scoped = (
         {name for name in overrides if name.startswith(ROOT_OVERRIDE_SCOPE)}
         if isinstance(overrides, dict)
         else set()
     )
-    if scoped != expected:
+    if scoped != required_overrides:
         raise ValueError(
-            f"Root `{ROOT_OVERRIDE_SCOPE}*` overrides must be exactly {sorted(expected)}, "
+            f"Root `{ROOT_OVERRIDE_SCOPE}*` overrides must be exactly {sorted(required_overrides)}, "
             f"found {sorted(scoped)}"
         )
     pin = _read_json_object(root / "release" / "upstream" / f"pi-{version}.json")
@@ -1397,17 +1452,18 @@ def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], versio
     reviewed = {f"{ROOT_OVERRIDE_SCOPE}pi-coding-agent": npm} | {
         key.removeprefix("node_modules/"): value for key, value in siblings.items()
     }
-    unreviewed = sorted(expected - reviewed.keys())
+    unreviewed = sorted(required_overrides - reviewed.keys())
     if unreviewed:
         raise ValueError(f"Reviewed pin 'pi-{version}.json' does not review overrides {unreviewed}")
     packages = _locked_packages(root)
-    forked = sorted(
-        path
-        for path, entry in packages.items()
-        if isinstance(entry, dict) and str(entry.get("resolved", "")).startswith(RELEASE_URL_PREFIX)
-    )
+    forked = sorted(path for path, entry in packages.items() if _mentions_fork_release(entry))
     if forked:
-        raise ValueError(f"Lockfile entries {forked} still resolve fork release assets")
+        raise ValueError(f"Lockfile entries {forked} still reference fork release assets")
+    aliased = sorted(
+        path for path, entry in packages.items() if _is_aliased_copy(path, entry, reviewed.keys())
+    )
+    if aliased:
+        raise ValueError(f"Lockfile entries {aliased} alias or duplicate a reviewed Pi package")
     for name, identity in sorted(reviewed.items()):
         digest = identity.get("sha512") if isinstance(identity, dict) else None
         if not isinstance(digest, str) or SHA512_HEX.fullmatch(digest) is None:
@@ -1415,9 +1471,11 @@ def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], versio
         short = name.removeprefix(ROOT_OVERRIDE_SCOPE)
         url = f"{NPM_REGISTRY}{name}/-/{short}-{version}.tgz"
         integrity = _locked_integrity(packages, name, url)
-        expected = "sha512-" + base64.b64encode(bytes.fromhex(digest)).decode("ascii")
-        if integrity != expected:
-            raise ValueError(f"Lockfile `integrity` for '{name}' is '{integrity}', reviewed '{expected}'")
+        reviewed_integrity = "sha512-" + base64.b64encode(bytes.fromhex(digest)).decode("ascii")
+        if integrity != reviewed_integrity:
+            raise ValueError(
+                f"Lockfile `integrity` for '{name}' is '{integrity}', reviewed '{reviewed_integrity}'"
+            )
         entry = packages[f"node_modules/{name}"]  # `_locked_integrity` proved it is an object
         if not isinstance(entry, dict) or entry.get("version") != version:
             raise ValueError(f"Lockfile `version` for '{name}' is not '{version}'")

@@ -115,6 +115,7 @@ make check-package-contracts # packed tarballs through exact stock Pi; not part 
 make help                    # every target
 ```
 
+- `make install` first runs the root override preflight. The graph pins stock Pi `1.9.0`, so it checks lock metadata offline against `release/upstream/pi-1.9.0.json`; it does not verify provenance and is not `make check`. The fork-backed baseline is commit `3a0df3a9` (see [releases](docs/releases.md#root-override-gate))
 - `make check` never rewrites files and never modifies `forks/`
 - `PI_TIMEOUT_SCALE` scales package-contract npm and native lint subprocess deadlines. The default
   deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
