@@ -1,23 +1,24 @@
-/** #751: genuine subagent sessions share candidate core policy, not parent settings state. */
+/** #751: genuine subagent sessions compact on their own `reserveTokens`, not parent settings state. */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { test } from "node:test";
-import {
-	createHarness,
-	fauxAssistantMessage,
-	fauxToolCall,
-	getMessageText,
-} from "@earendil-works/pi-coding-agent/testing";
+import { createHarness, fauxAssistantMessage, fauxToolCall, getMessageText } from "@nredd/pi-test-lib/harness";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { test } from "vitest";
 import { loadFactory } from "../../inprocess/support.ts";
-import { makeTestTempDir } from "../../lib/src/temp-dir.ts";
 
 const subagents = await loadFactory(new URL("../../../packages/subagents/dist/index.ts", import.meta.url));
 
+const PARENT_RESERVE = 3000;
+const COMPACT_RESERVE = 19000;
+const KEEP_RESERVE = 2000;
+
 for (const routed of [false, true]) {
-	test(`candidate core compacts ${routed ? "routed" : "direct"} children with child-local settings`, async (context) => {
+	test(`stock core compacts ${routed ? "routed" : "direct"} children with child-local settings`, async ({
+		onTestFinished,
+	}) => {
 		const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-		const root = makeTestTempDir("pi-policy-child-", (cleanup) => context.after(cleanup));
+		const root = makeTestTempDir("pi-policy-child-", onTestFinished);
 		try {
 			const agentDir = join(root, "agent");
 			mkdirSync(join(agentDir, "agents"), { recursive: true });
@@ -43,19 +44,17 @@ for (const routed of [false, true]) {
 			const fixture = join(root, "large.txt");
 			writeFileSync(fixture, "fixture payload ".repeat(3000));
 			const settingsPath = join(agentDir, "settings.json");
-			const childSettings = (targetTokens: number | "auto") =>
-				writeFileSync(
-					settingsPath,
-					JSON.stringify({ compaction: { targetTokens, reserveTokens: 2000, keepRecentTokens: 1 } }),
-				);
-			childSettings("auto");
+			const childSettings = (reserveTokens: number) =>
+				writeFileSync(settingsPath, JSON.stringify({ compaction: { reserveTokens, keepRecentTokens: 1 } }));
+			// The physical window is 20000 and the fixture is ~12000 tokens, so 19000 compacts and 2000 does not.
+			childSettings(COMPACT_RESERVE);
 			const h = await createHarness({
 				cwd: root,
 				models: [
 					{ id: "parent", contextWindow: 1000000 },
 					{ id: "physical", contextWindow: 20000 },
 				],
-				settings: { compaction: { targetTokens: 70000, reserveTokens: 2000, keepRecentTokens: 20000 } },
+				settings: { compaction: { reserveTokens: PARENT_RESERVE, keepRecentTokens: 20000 } },
 				extensionFactories: [
 					subagents,
 					(pi) => {
@@ -74,9 +73,9 @@ for (const routed of [false, true]) {
 			});
 			try {
 				await h.session.bindExtensions({ mode: "print" });
-				assert.equal(h.settingsManager.getCompactionTargetTokens(), 70000);
+				assert.equal(h.settingsManager.getCompactionSettings().reserveTokens, PARENT_RESERVE);
 				for (const compacted of [true, false]) {
-					childSettings(compacted ? "auto" : 70000);
+					childSettings(compacted ? COMPACT_RESERVE : KEEP_RESERVE);
 					const model = routed ? "router/policy" : "faux/physical";
 					h.setResponses([
 						fauxAssistantMessage(
@@ -92,7 +91,7 @@ for (const routed of [false, true]) {
 						fauxAssistantMessage(fauxToolCall("read", { path: fixture }), { stopReason: "toolUse" }),
 						(context) => {
 							const checkpoint = JSON.stringify(context.messages).includes("CHILD CHECKPOINT");
-							assert.equal(checkpoint, compacted, "child must use its own target, even on a shared runtime");
+							assert.equal(checkpoint, compacted, "child must use its own reserve, even on a shared runtime");
 							return fauxAssistantMessage(checkpoint ? "COMPACTED" : "UNCHANGED");
 						},
 						fauxAssistantMessage("PARENT DONE"),
@@ -106,7 +105,7 @@ for (const routed of [false, true]) {
 					assert.equal(result.isError, false, getMessageText(result.result));
 					assert.match(getMessageText(result.result), compacted ? /COMPACTED/ : /UNCHANGED/);
 					assert.equal(h.getPendingResponseCount(), 0);
-					assert.equal(h.settingsManager.getCompactionTargetTokens(), 70000);
+					assert.equal(h.settingsManager.getCompactionSettings().reserveTokens, PARENT_RESERVE);
 					assert.equal(h.eventsOfType("compaction_start").length, 0, "child policy must not mutate parent policy");
 				}
 			} finally {

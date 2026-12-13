@@ -91,12 +91,12 @@ from pi_release import process_group
 LOGGER = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_STOCK_PREFIX = Path.home() / "code" / "pi-harness-builds" / "tools" / "pi-stock-1.3.0"
 
 STOCK_PI_PACKAGE = "@earendil-works/pi-coding-agent"
-STOCK_PI_VERSION = "1.3.0"
+STOCK_PI_VERSION = "1.9.0"
+DEFAULT_STOCK_PREFIX = Path.home() / "code" / "pi-harness-builds" / "tools" / f"pi-stock-{STOCK_PI_VERSION}"
 STOCK_PI_INTEGRITY = (
-    "sha512-V/WoCjA2hQSe3QLWIUB24cTRdtEdeLiIzkDqU5RMXV6VWuD+KGZnzVBMhglwdnQTySkehZsjt8a3g6Jd2g4nnw=="
+    "sha512-ktE3RzkYPjKoxJAOU6cthRjE9BtRmEvhEB9LCPCyQBjZfQgflcBLCHV6bf+d+Ng2Rxm5rg+bkYuRkmDcgBH4oA=="
 )
 
 # Modules Pi supplies to extensions; they must be peers and never bundled or depended on.
@@ -5555,10 +5555,10 @@ def run_audit_gate(
                 textwrap.dedent("""\
                     import assert from 'node:assert/strict';
                     import { pathToFileURL } from 'node:url';
-                    const [sdk, installed, cwd, agentDir] = process.argv.slice(1);
+                    const [sdk, installed, cwd, agentDir, expectedVersion] = process.argv.slice(1);
                     const { DefaultResourceLoader, SettingsManager, VERSION } =
                         await import(pathToFileURL(sdk));
-                    assert.equal(VERSION, '1.3.0');
+                    assert.equal(VERSION, expectedVersion);
                     const settingsManager = SettingsManager.inMemory({ packages: [installed] });
                     const loader = new DefaultResourceLoader({
                         cwd, agentDir, settingsManager, noContextFiles: true,
@@ -5578,6 +5578,7 @@ def run_audit_gate(
                 str(installed),
                 str(work / "install"),
                 str(sandbox.agent_dir),
+                STOCK_PI_VERSION,
             ],
             env=sandbox.env(),
             cwd=work / "install",

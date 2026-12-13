@@ -41,6 +41,15 @@ export function sandboxTmpdir(): { sandbox: string; realTmp: string; restore: ()
 	};
 }
 
+const agentSandboxes = new WeakSet<object>();
+/** Resolve only a live handle allocated by sandboxAgentDir, never an ambient path. */
+export function activeAgentDir(handle: ReturnType<typeof sandboxAgentDir>): string {
+	if (!agentSandboxes.has(handle)) throw new Error("Cannot resolve agent directory: unknown or restored sandbox");
+	if (handle.dir !== process.env.PI_CODING_AGENT_DIR)
+		throw new Error(`Cannot resolve agent directory: inactive sandbox ${JSON.stringify(handle.dir)}`);
+	return handle.dir;
+}
+
 /**
  * Point `PI_CODING_AGENT_DIR` at a fresh directory under `parent`. `restore` puts back whatever the
  * variable held (a parent sandbox's directory, when nested) and removes the directory.
@@ -49,13 +58,16 @@ export function sandboxAgentDir(parent = tmpdir()): { dir: string; restore: () =
 	const previous = process.env.PI_CODING_AGENT_DIR;
 	const { dir, remove } = makeOwnedTempDir("pi-test-agent-", { baseDir: parent });
 	process.env.PI_CODING_AGENT_DIR = dir;
-	return {
+	const handle = Object.freeze({
 		dir,
 		restore() {
+			if (!agentSandboxes.delete(handle)) return;
 			setEnv("PI_CODING_AGENT_DIR", previous);
 			remove();
 		},
-	};
+	});
+	agentSandboxes.add(handle);
+	return handle;
 }
 
 /**

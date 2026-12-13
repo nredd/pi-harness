@@ -110,8 +110,8 @@ hermetic verification gate. Without that opt-in, `test:e2e` runs the scripted fa
 `npm run check` runs Biome, TypeScript, the full Vitest suite and `test:bun`, the same full suite on Bun 1.4.4 through
 `scripts/run-vitest.ts bun` (no native `bun test` subset). The four session scenario
 files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tests/scenarios/worktree-isolation-e2e.test.ts`) run under
-both engines on core `v1.3.0-nredd.10` release tarballs. They use exported `createHarness`
-and `createInteractiveHarness`/`VirtualTerminal`, real child sessions and git, one injected extension
+both engines. They target stock Pi 1.9 via the shared test workspace’s `createHarness`
+and `createInteractiveHarness`/`@xterm/headless`, real child sessions and git, one injected extension
 clock, promise-held tools/streams and raw SGR mouse input. Homes, settings and provider credentials
 are fixtures; no installed pi or real-clock sleeps are needed. Existing old-host strict-mode
 coverage explicitly removes the optional SDK export; the shared faux runtime uses the host's real
@@ -2539,7 +2539,7 @@ The full workspace check builds the runtime and runs Biome, strict TypeScript an
 suite on Node and Bun. `test:e2e` defaults to scripted faux providers;
 `PI_E2E_LIVE=1 npm run test:e2e` uses the operator's login (optional `PI_PROVIDER` /
 `PI_MODEL`), not an isolated gate. Benchmarks are opt-in and separate from ordinary performance
-tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the fork's interactive host. The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing and stale-context recovery (`tests/stale-ctx-*.test.ts`), terminal/workflow rendering, credential-command retries, detached-session reload, fatal startup and injected-home discovery remain fork contracts, with their existing assertions retained in the full fork suite. Stock tests do not manufacture `ctx.session`, resource-loader `homeDir` or `ExtensionStartupError`.
+tests, which assert operation counts. The benchmark entry points and sampling behavior remain unchanged. `ScenarioSession` uses `@nredd/pi-test-lib/harness`; only an explicit `terminal: true` loads `tests/fixtures/scenario-terminal.ts` and the [stock Pi 1.9 terminal fixture](../../tests/lib/src/interactive.ts). The fixed stock Pi `1.5.2` headless scope is `tests/{scenario-session-headless,session-scenarios,steer-resume-scenarios,stop-subagent-scenarios}.test.ts` (29 cases on Node and Bun), including a native subprocess that observes the import boundary, persists a real physical child session and removes its temporary roots. Injected eager testing imports and a terminal request are negative controls. This is not full upstream compatibility: requester-bound routing and stale-context recovery (`tests/stale-ctx-*.test.ts`), credential-command retries, detached-session reload, fatal startup and injected-home discovery remain fork contracts, with their existing assertions retained in the full fork suite. Stock tests do not manufacture `ctx.session`, resource-loader `homeDir` or `ExtensionStartupError`.
 
 `tests/{restart-lifecycle-diagnosis,stale-ctx-captured,stale-ctx-recovery}.test.ts` import
 `createHarness` and the faux builders from `@nredd/pi-test-lib/harness`, not the fork's `/testing`
@@ -2554,11 +2554,14 @@ imports and `import()`/`require()` with a literal specifier. It does not see com
 condition. `ScenarioSession`'s on-demand `./scenario-terminal.ts` edge is external in that graph;
 only the test's control case and `scenario-session-headless.test.ts` check it.
 
-Still open under #916: `tests/integration/probes/compaction-children.test.ts`,
-`packages/session-kit/tests/{monitor/extension-terminal,scenarios/titles}.test.ts` and
-`packages/todo/tests/fixtures/settled-row.ts` still import the fork's headless `/testing` root.
-The interactive hosts (`/testing/interactive`, `pi-tui/testing`) stay on the fork by design. The
-list of core internals the interactive harness needs is not written yet.
+Still open under #916: `packages/todo/tests/fixtures/settled-row.ts` still imports fork testing
+exports in this branch. Terminal and workflow rendering remain unverified on stock. Fleet and
+viewer terminal scenarios share their owned settings sandbox with Pi and opt into `Agent` and
+`get_subagent_result`. They retain real child lifecycle, raw editor reload, mouse and disk resume
+checks.
+
+The terminal graph control follows the adapter into `@nredd/pi-test-lib/harness`. It does
+not verify runtime rendering, child discovery or reload behavior.
 
 Read affected modules completely and check installed SDK types before changing APIs. Keep changes
 small, avoid unnecessary `any` and abstractions, and follow root Biome/type rules. Use

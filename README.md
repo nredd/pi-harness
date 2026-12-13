@@ -19,7 +19,7 @@ put the why in the commit.
   - `dev-tools`, `session-kit`, `subscription-router`, `preset`: own extensions and the optional preset
   - `resource-sampler`: Pi-independent ESM library used by session-kit
 - `forks/pi`: the only Gitlink, the `nredd/pi` core fork
-- `tests/lib/`: private `@nredd/pi-test-lib` workspace, the one copy of shared test helpers: `FakeClock`, `deferred`, faux tool-call turns (`toolCall`, `settled`, `outcomes`, `nextEvent`), terminal constants, the disposable git fixture, temp/agent-dir/config-home sandboxes, the HOME guard, the recording `ExtensionAPI` / context doubles for tests that load an extension factory directly (`createRecordingPi`, `createRecordingContext`; typed against the public SDK types, so they compile on stock releases too) and the non-interactive in-process session harness (`createHarness`, `createTestUiContext`, `createTestExtensionsResult`; public `@earendil-works/pi-coding-agent` root export only, so it typechecks and runs on the fork and on stock releases; the interactive harness stays on the fork's `/testing/interactive`, which needs fork-only `InteractiveModeOptions.{keybindings,footerDataProvider,prepareTools,onInput,onEditorSubmit}`, `InteractiveMode.flushRender()` -> `TUI.flushRender()`, the `FooterDataProvider` and `KeybindingsManager` classes (stock exports only types) and `@earendil-works/pi-tui/testing` `VirtualTerminal`). It imports nothing under `packages/` and is measured at 0/0/0/0 by its own tests (`test-lib` in `coverage/policy.json`). Packages take it as an exact-pinned devDependency; package-specific fixtures stay in the package under its `fixtures/` directory (today `test/fixtures/`; the `test/` -> `tests/` rename is left to the package issues)
+- `tests/lib/`: private `@nredd/pi-test-lib` workspace, the one copy of shared test helpers: `FakeClock`, `deferred`, faux tool-call turns (`toolCall`, `settled`, `outcomes`, `nextEvent`), terminal constants, the disposable git fixture, temp/agent-dir/config-home sandboxes, the HOME guard, the recording `ExtensionAPI` / context doubles for tests that load an extension factory directly (`createRecordingPi`, `createRecordingContext`; typed against the public SDK types, so they compile on stock releases too) and the non-interactive in-process session harness (`createHarness`, `createTestUiContext`, `createTestExtensionsResult`; public `@earendil-works/pi-coding-agent` root export only; the default loader restores only an active harness-owned faux transport before rerunning extension factories. Callers supplying `fauxProvider` or `resourceLoader` must restore transports themselves after a registry reset. Requests never restore them; the interactive harness stays on the fork's `/testing/interactive`, which needs fork-only `InteractiveModeOptions.{keybindings,footerDataProvider,prepareTools,onInput,onEditorSubmit}`, `InteractiveMode.flushRender()` -> `TUI.flushRender()`, the `FooterDataProvider` and `KeybindingsManager` classes (stock exports only types) and `@earendil-works/pi-tui/testing` `VirtualTerminal`). It imports nothing under `packages/` and is measured at 0/0/0/0 by its own tests (`test-lib` in `coverage/policy.json`). Packages take it as an exact-pinned devDependency; package-specific fixtures stay in the package under its `fixtures/` directory (today `test/fixtures/`; the `test/` -> `tests/` rename is left to the package issues)
 - `release/`: independent measured uv project, `pi_release/` product implementation and the
   `pi-stack-install` entry point; `release/stacks/personal.json` is the maintained package selection;
   `release/manifests/` holds the generated release manifest records
@@ -111,10 +111,11 @@ Node `26.12.0` (`.node-version`), npm `11.20.0` (`packageManager`), Python `3.13
 ```sh
 make install                 # install-owned (verify core overrides, npm ci --ignore-scripts, uv sync --locked)
 make check                   # owned-code gate: check-commits check-ts check-scripts check-integration
-make check-package-contracts # packed tarballs through exact stock Pi; not part of `make check`
+make check-package-contracts # packed tarballs through stock Pi 1.9.0 (npm SHA-512 pinned); not part of `make check`
 make help                    # every target
 ```
 
+- `make install` first runs the root override preflight. The graph pins stock Pi `1.9.0`, so it checks lock metadata offline against `release/upstream/pi-1.9.0.json`; it does not verify provenance and is not `make check`. The fork-backed baseline is commit `3a0df3a9` (see [releases](docs/releases.md#root-override-gate))
 - `make check` never rewrites files and never modifies `forks/`
 - `PI_TIMEOUT_SCALE` scales package-contract npm and native lint subprocess deadlines. The default
   deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
@@ -419,8 +420,11 @@ See [releases](docs/releases.md) for the artifact and provenance details.
 - `make check` is not the core gate. `forks.yml` runs the core suite at the exact Gitlink and
   the ordinary `tests/integration/scenarios/candidate/test_core_compaction.py` pytest scenario runs the
   assembled direct/routed child probes after authenticated root installation and `make build`.
-  It type-checks `compaction-children.test.ts` against the Gitlink source via `forks/pi/tsconfig.json`
-  before running the Node tests. It requires the built candidate core, fails rather than skips when
+  That scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
+  (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`; the stock run
+  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds (approved cut 1), and the
+  fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately
+  approved cut 2); see `tests/integration/README.md`. The scenario requires the built `packages/subagents`, fails rather than skips when
   missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
   `make check-probes` still lints the whole probe directory and type-checks the other probes against
   the released host. The fork gate's non-rewriting

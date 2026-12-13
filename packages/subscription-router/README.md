@@ -104,7 +104,7 @@ because any tool rewrite would violate the byte pins.
 
 ## Standalone use
 
-The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. Verified by installing the tarball alone and running it in exact stock Pi 1.3.0 (`make check-package-contracts`). Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
+The packed tarball is self-contained: Pi host modules (`@earendil-works/pi-*`, `typebox`) are `*` peers supplied by Pi, there are no runtime dependencies and no sibling plugin is required. `make check-package-contracts` installs the tarball alone and runs it in exact stock Pi 1.9.0. Optional fork integrations (subagents, Plan mode) are absent in that setup; the exercised behavior does not need them.
 
 `router/<profile>` virtual models for pi (>= 0.99) that route across included subscription quota.
 Each profile has a chain of physical models and an optional routing strategy. Ordered routing

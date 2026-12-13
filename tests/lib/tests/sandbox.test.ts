@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test } from "vitest";
-import { SANDBOX_PREFIX, sandboxAgentDir, sandboxConfigHome, sandboxTmpdir } from "../src/sandbox.ts";
+import { activeAgentDir, SANDBOX_PREFIX, sandboxAgentDir, sandboxConfigHome, sandboxTmpdir } from "../src/sandbox.ts";
 import { makeTestTempDir } from "../src/temp-dir.ts";
 
 const NAMES = ["TMPDIR", "PI_TEST_REAL_TMPDIR", "PI_CODING_AGENT_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME"] as const;
@@ -48,9 +48,14 @@ test("agent dir sandbox sets, nests and restores PI_CODING_AGENT_DIR", () => {
 	delete process.env.PI_CODING_AGENT_DIR;
 	const outer = sandboxAgentDir();
 	expect(process.env.PI_CODING_AGENT_DIR).toBe(outer.dir);
+	expect(activeAgentDir(outer)).toBe(outer.dir);
+	expect(() => activeAgentDir({ ...outer })).toThrow("unknown or restored sandbox");
 	const inner = sandboxAgentDir(outer.dir);
+	expect(() => activeAgentDir(outer)).toThrow(`inactive sandbox ${JSON.stringify(outer.dir)}`);
 	expect(inner.dir.startsWith(outer.dir)).toBe(true);
 	inner.restore();
+	inner.restore();
+	expect(() => activeAgentDir(inner)).toThrow("unknown or restored sandbox");
 	expect(process.env.PI_CODING_AGENT_DIR).toBe(outer.dir);
 	expect(existsSync(inner.dir)).toBe(false);
 	outer.restore();

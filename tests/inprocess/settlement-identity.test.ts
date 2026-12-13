@@ -24,16 +24,15 @@ it("binds the fixture's core imports to the exact lockfile artifacts, not a same
 		const wanted = expected.packages[key];
 		const actual = installed.packages[key];
 		expect(wanted?.integrity).toMatch(/^sha512-/);
-		expect(wanted?.resolved).toMatch(/^https:\/\/github\.com\/nredd\/pi\/releases\/download\/v[\w.-]+\//);
 		expect(actual?.integrity).toBe(wanted?.integrity);
 		expect(actual?.resolved).toBe(wanted?.resolved);
 		const entry = resolveHost(`@earendil-works/${name}`, new URL(import.meta.url));
 		expect(entry).toBe(realpathSync(fileURLToPath(new URL(`${key}/dist/index.js`, root))));
 		// Metadata and barrels cannot see a stale nested module: every packaged file must equal the tarball.
-		const content = verifyInstalledPackage(
-			realpathSync(fileURLToPath(new URL(key, root))),
-			pinnedCoreTarball(name).tarball,
-		);
+		const artifact = pinnedCoreTarball(name);
+		expect(artifact.resolved).toBe(wanted?.resolved);
+		expect(artifact.integrity).toBe(wanted?.integrity);
+		const content = verifyInstalledPackage(realpathSync(fileURLToPath(new URL(key, root))), artifact.tarball);
 		receipts.push({
 			...content,
 			package: `@earendil-works/${name}`,

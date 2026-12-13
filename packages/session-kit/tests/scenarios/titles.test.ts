@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
-import { type FauxResponseFactory, fauxAssistantMessage } from "@earendil-works/pi-coding-agent/testing";
 import { nextEvent } from "@nredd/pi-test-lib/faux";
+import { type FauxResponseFactory, fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
 import { configFor, ScenarioFixture, sessionFile, spoken } from "../fixtures/session.ts";
 import { TerminalFixture } from "../fixtures/terminal.ts";
@@ -71,8 +71,7 @@ it("configured unavailable title model does not stream through a registered defa
 		},
 	]);
 	const settled = nextEvent(host.harness, "agent_settled");
-	await terminal.key("Inspect the title fallback");
-	await terminal.key("\r");
+	await host.submit("Inspect the title fallback");
 	await settled;
 	await host.settle();
 	expect(requested).toEqual(["main"]);
@@ -112,8 +111,7 @@ it("streams through a configured virtual title model", async () => {
 		},
 	]);
 	const settled = nextEvent(host.harness, "agent_settled");
-	await terminal.key("Inspect the virtual title model");
-	await terminal.key("\r");
+	await host.submit("Inspect the virtual title model");
 	await settled;
 	await host.settle();
 	expect(requested).toEqual(["main", "title"]);
@@ -162,8 +160,7 @@ it.each([undefined, "My Manual Review Name"])(
 			expect(host.viewport().join("\n")).toContain(manual);
 		}
 		const first = nextEvent(host.harness, "agent_settled");
-		await terminal.key("Inspect the code-reviewer capabilities");
-		await terminal.key("\r");
+		await host.submit("Inspect the code-reviewer capabilities");
 		await first;
 		await host.settle();
 		const expected = manual ?? "Inspect Reviewer Capabilities";
@@ -173,8 +170,7 @@ it.each([undefined, "My Manual Review Name"])(
 		await terminal.key("\r");
 		expect(host.viewport().join("\n")).toContain(expected);
 		const second = nextEvent(host.harness, "agent_settled");
-		await terminal.key("Continue reviewing");
-		await terminal.key("\r");
+		await host.submit("Continue reviewing");
 		await second;
 		await host.settle();
 		expect(host.viewport().join("\n")).toContain("SECOND TURN FINISHED");
