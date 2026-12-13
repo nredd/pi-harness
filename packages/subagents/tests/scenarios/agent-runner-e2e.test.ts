@@ -69,6 +69,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });
 	});
 	afterEach(() => {
+		vi.unstubAllEnvs();
 		faux.unregister();
 	});
 
@@ -500,6 +501,9 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 				]),
 			);
 			const parent = faux.getModel();
+			// The child resolves the inherited parent model from the agent dir it runs under.
+			vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
+			writeFauxModels([faux], join(cwd, "agent"));
 			const modelRegistry: any = {
 				find: (provider: string, id: string) => (provider === parent.provider && id === parent.id ? parent : undefined),
 				getAll: () => [parent],
