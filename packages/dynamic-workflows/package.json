@@ -1,103 +1,84 @@
 {
-  "name": "@quintinshaw/pi-dynamic-workflows",
+  "name": "@nredd/pi-dynamic-workflows",
   "version": "3.14.0",
-  "description": "Claude-Code-style dynamic workflows for Pi — fan a task out across 100s of subagents with real model routing, token/cost accounting, resume, git-worktree isolation, an interactive /workflows TUI, and a real /deep-research.",
-  "type": "module",
-  "main": "./dist/index.js",
-  "types": "./dist/index.d.ts",
-  "publishConfig": {
-    "access": "public"
-  },
-  "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
-  },
-  "files": [
-    "dist/",
-    "extensions/",
-    "skills/",
-    "src/",
-    "assets/readme/",
-    "README.md"
-  ],
-  "scripts": {
-    "test": "npm run check && npm run release:check",
-    "test:unit": "tsx --test tests/**/*.test.ts",
-    "release:check": "npm run build && npm run docs:check && npm run context:check && npm run test:unit && npm run release:verify",
-    "release:verify": "tsx scripts/check-workflow-release.ts",
-    "check": "biome check . && npm run check:scripts",
-    "check:scripts": "tsc -p tsconfig.scripts.json",
-    "format": "biome format --write .",
-    "lint": "biome lint .",
-    "build": "tsc",
-    "docs:generate": "tsx scripts/generate-workflow-capabilities.ts",
-    "docs:check": "tsx scripts/generate-workflow-capabilities.ts --check",
-    "context:generate": "tsx scripts/generate-workflow-context-measurement.ts",
-    "context:check": "tsx scripts/generate-workflow-context-measurement.ts --check",
-    "guidance:generate": "tsx scripts/generate-workflow-guidance-baseline.ts",
-    "guidance:check": "tsx scripts/generate-workflow-guidance-baseline.ts --check",
-    "guidance:accept": "tsx scripts/accept-workflow-guidance.ts",
-    "comprehension": "tsx scripts/run-workflow-comprehension.ts",
-    "delivery-choice": "tsx scripts/run-workflow-delivery-choice.ts",
-    "dev": "tsx src/index.ts",
-    "prepublishOnly": "npm run release:check"
-  },
+  "description": "Dynamic workflows for Pi: fan a task out across subagents with model routing, token and cost accounting, resume, git-worktree isolation, an interactive /workflows TUI and built-in review and research workflows.",
   "keywords": [
     "pi-package",
-    "pi",
-    "pi-coding-agent",
+    "pi-extension",
     "workflow",
     "workflows",
-    "dynamic-workflows",
     "orchestration",
     "subagents",
     "multi-agent",
-    "agents",
-    "ai-agents",
-    "parallel",
-    "fan-out",
-    "claude-code",
     "deep-research",
-    "code-review",
-    "llm"
+    "code-review"
   ],
-  "pi": {
-    "extensions": [
-      "extensions/workflow.ts"
-    ],
-    "skills": [
-      "skills/workflow-authoring",
-      "skills/workflow-patterns"
-    ],
-    "image": "https://raw.githubusercontent.com/QuintinShaw/pi-dynamic-workflows/main/assets/readme/package-cover.png"
-  },
+  "type": "module",
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/QuintinShaw/pi-dynamic-workflows.git"
+    "url": "git+https://github.com/nredd/pi-harness.git",
+    "directory": "packages/dynamic-workflows"
   },
-  "author": "QuintinShaw",
-  "contributors": [
-    "michaelliv (original author)"
+  "homepage": "https://github.com/nredd/pi-harness/tree/main/packages/dynamic-workflows#readme",
+  "bugs": {
+    "url": "https://github.com/nredd/pi-harness/issues"
+  },
+  "upstream": {
+    "repository": "https://github.com/QuintinShaw/pi-dynamic-workflows",
+    "tag": "v3.14.0",
+    "commit": "3a52f19ab1f01e09535b6b3e1d8200b6f3bcb63a",
+    "tarballIntegrity": "sha512-ZZtTD0r+60cfzjLk3Xq3OOz7x8RL9Mer2t2l0zY5CX0l93q74TTlj2GULFKp/z14lY0nXLAL0kco5KwMqLdnGg=="
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node ../../scripts/run-vitest.ts node --coverage",
+    "lint": "biome check --error-on-warnings .",
+    "typecheck": "tsc --noEmit",
+    "check": "uv run --locked --project ../../tests/integration python ../../scripts/package_contracts.py --packed-files-only --package dynamic-workflows && npm run lint && npm run typecheck && npm test && npm run test:bun",
+    "test:bun": "node ../../scripts/run-vitest.ts bun"
+  },
+  "files": [
+    "src",
+    "skills",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
   ],
-  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "skills": [
+      "./skills"
+    ]
+  },
   "dependencies": {
     "acorn": "^8.16.0"
   },
   "peerDependencies": {
-    "@earendil-works/pi-coding-agent": ">=0.80.8",
-    "@earendil-works/pi-tui": ">=0.80.6",
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.4.16",
-    "@earendil-works/pi-ai": "latest",
-    "@earendil-works/pi-coding-agent": "latest",
-    "@earendil-works/pi-tui": "latest",
-    "fast-check": "^4.8.0",
-    "tsx": "latest",
-    "typebox": "latest",
-    "typescript": "latest"
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-tui": "1.9.0",
+    "@nredd/pi-test-lib": "0.0.0",
+    "fast-check": "4.8.0",
+    "typebox": "1.3.36"
+  },
+  "overrides": {
+    "@earendil-works/pi-ai": "$@earendil-works/pi-ai",
+    "@earendil-works/pi-coding-agent": "$@earendil-works/pi-coding-agent",
+    "@earendil-works/pi-tui": "$@earendil-works/pi-tui",
+    "@earendil-works/pi-agent-core": "1.9.0"
   }
 }

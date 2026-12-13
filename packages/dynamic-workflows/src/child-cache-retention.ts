@@ -17,7 +17,7 @@ type StreamLike = (model: never, context: never, options?: { env?: Record<string
  * behaviour before this setting existed.
  */
 export function childCacheRetention(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  return env.PI_WORKFLOW_AGENT_CACHE_RETENTION || undefined;
+	return env.PI_WORKFLOW_AGENT_CACHE_RETENTION || undefined;
 }
 
 /**
@@ -27,14 +27,14 @@ export function childCacheRetention(env: NodeJS.ProcessEnv = process.env): strin
  * race against the parent session streaming concurrently in the same process.
  */
 export function pinChildCacheRetention(agent: { streamFunction: unknown } | undefined, env?: NodeJS.ProcessEnv): void {
-  if (!agent?.streamFunction) return;
-  const retention = childCacheRetention(env);
-  if (!retention) return;
-  const base = agent.streamFunction as StreamLike;
-  const wrapped: StreamLike = (model, context, options) =>
-    base(model, context, {
-      ...options,
-      env: { ...(options?.env ?? {}), PI_CACHE_RETENTION: retention },
-    });
-  agent.streamFunction = wrapped;
+	if (!agent?.streamFunction) return;
+	const retention = childCacheRetention(env);
+	if (!retention) return;
+	const base = agent.streamFunction as StreamLike;
+	const wrapped: StreamLike = (model, context, options) =>
+		base(model, context, {
+			...options,
+			env: { ...(options?.env ?? {}), PI_CACHE_RETENTION: retention },
+		});
+	agent.streamFunction = wrapped;
 }

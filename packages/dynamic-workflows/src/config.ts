@@ -37,10 +37,10 @@ export const DEFAULT_KEYWORD_TRIGGER_WORD = "workflow";
 
 /** Normalize a user-configured keyword trigger word. */
 export function normalizeKeywordTriggerWord(value: unknown): string | undefined {
-  if (typeof value !== "string") return undefined;
-  const word = value.trim();
-  if (!word || word.startsWith("/") || /\s/.test(word)) return undefined;
-  return word;
+	if (typeof value !== "string") return undefined;
+	const word = value.trim();
+	if (!word || word.startsWith("/") || /\s/.test(word)) return undefined;
+	return word;
 }
 
 /**

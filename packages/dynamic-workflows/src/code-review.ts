@@ -26,7 +26,7 @@ export const MAX_DIFF_CHARS = 200_000;
  *   Synthesis     → big
  */
 export function generateCodeReviewWorkflow(): string {
-  return `export const meta = {
+	return `export const meta = {
   name: 'code_review',
   description: 'Multi-angle parallel code review: 7 finder angles + verify pass → ranked findings',
   phases: [

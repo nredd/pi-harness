@@ -28,17 +28,17 @@ import { workflowHomeDir, workflowProjectPaths } from "./workflow-paths.js";
  * or "openai-codex/gpt-5.5:xhigh").
  */
 export interface ModelTierConfig {
-  tiers: Record<string, string>;
+	tiers: Record<string, string>;
 }
 
 /** Options for loading the global file, a project overlay, or an explicit test path. */
 export interface ModelTierConfigOptions {
-  /** Explicit global (or single-file) path; primarily for tests. */
-  configPath?: string;
-  /** Project cwd whose project-level tiers overlay the global file. */
-  cwd?: string;
-  /** Explicit project tiers path; primarily for tests. */
-  projectConfigPath?: string;
+	/** Explicit global (or single-file) path; primarily for tests. */
+	configPath?: string;
+	/** Project cwd whose project-level tiers overlay the global file. */
+	cwd?: string;
+	/** Explicit project tiers path; primarily for tests. */
+	projectConfigPath?: string;
 }
 
 /**
@@ -49,12 +49,12 @@ export interface ModelTierConfigOptions {
  * `listAvailableModels()` produces these from the live registry.
  */
 export interface RankableModel {
-  /** Canonical "provider/id" spec string. */
-  spec: string;
-  /** Per-token output price, if the registry reports one. Missing or 0 = unknown. */
-  costOutput?: number;
-  /** Context window size, if the registry reports one. */
-  contextWindow?: number;
+	/** Canonical "provider/id" spec string. */
+	spec: string;
+	/** Per-token output price, if the registry reports one. Missing or 0 = unknown. */
+	costOutput?: number;
+	/** Context window size, if the registry reports one. */
+	contextWindow?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -63,12 +63,12 @@ export interface RankableModel {
 
 /** Path to the model tiers JSON config file under the active workflow home. */
 export function getModelTierConfigPath(): string {
-  return join(workflowHomeDir(), "model-tiers.json");
+	return join(workflowHomeDir(), "model-tiers.json");
 }
 
 /** Path to this project's optional model-tiers overlay. */
 export function getProjectModelTierConfigPath(cwd: string): string {
-  return workflowProjectPaths(cwd).modelTiersPath;
+	return workflowProjectPaths(cwd).modelTiersPath;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,10 +96,10 @@ export const BIG_MODEL_HINTS = ["opus", "pro", "ultra", "large", "plus"] as cons
  * "mimo") that match no hint and would otherwise all score 0.
  */
 export function hintScore(spec: string): number {
-  const lower = spec.toLowerCase();
-  if (SMALL_MODEL_HINTS.some((hint) => lower.includes(hint))) return -1;
-  if (BIG_MODEL_HINTS.some((hint) => lower.includes(hint))) return 1;
-  return 0;
+	const lower = spec.toLowerCase();
+	if (SMALL_MODEL_HINTS.some((hint) => lower.includes(hint))) return -1;
+	if (BIG_MODEL_HINTS.some((hint) => lower.includes(hint))) return 1;
+	return 0;
 }
 
 /**
@@ -120,34 +120,34 @@ export function hintScore(spec: string): number {
  * → stable registry index), so the sort is transitive and stable.
  */
 export function rankByCapability(models: readonly RankableModel[]): RankableModel[] {
-  const knownCosts = models
-    .map((m) => m.costOutput)
-    .filter((c): c is number => typeof c === "number" && c > 0)
-    .sort((a, b) => a - b);
-  const hasPriceSignal = knownCosts.length > 0;
-  const min = knownCosts[0];
-  const max = knownCosts[knownCosts.length - 1];
-  const median = knownCosts[Math.floor(knownCosts.length / 2)];
+	const knownCosts = models
+		.map((m) => m.costOutput)
+		.filter((c): c is number => typeof c === "number" && c > 0)
+		.sort((a, b) => a - b);
+	const hasPriceSignal = knownCosts.length > 0;
+	const min = knownCosts[0];
+	const max = knownCosts[knownCosts.length - 1];
+	const median = knownCosts[Math.floor(knownCosts.length / 2)];
 
-  // Project every model onto the price axis. Undefined only when there is no
-  // price signal anywhere (all models unpriced) — then the sort falls through
-  // to the hint comparison below.
-  const costKey = (m: RankableModel): number | undefined => {
-    if (typeof m.costOutput === "number" && m.costOutput > 0) return m.costOutput;
-    if (!hasPriceSignal) return undefined;
-    const hint = hintScore(m.spec);
-    return hint > 0 ? max : hint < 0 ? min : median;
-  };
+	// Project every model onto the price axis. Undefined only when there is no
+	// price signal anywhere (all models unpriced) — then the sort falls through
+	// to the hint comparison below.
+	const costKey = (m: RankableModel): number | undefined => {
+		if (typeof m.costOutput === "number" && m.costOutput > 0) return m.costOutput;
+		if (!hasPriceSignal) return undefined;
+		const hint = hintScore(m.spec);
+		return hint > 0 ? max : hint < 0 ? min : median;
+	};
 
-  return models
-    .map((m, index) => ({ m, index, cost: costKey(m), hint: hintScore(m.spec), ctx: m.contextWindow ?? 0 }))
-    .sort((a, b) => {
-      if (a.cost !== undefined && b.cost !== undefined && a.cost !== b.cost) return a.cost - b.cost;
-      if (a.hint !== b.hint) return a.hint - b.hint;
-      if (a.ctx !== b.ctx) return a.ctx - b.ctx;
-      return a.index - b.index;
-    })
-    .map((entry) => entry.m);
+	return models
+		.map((m, index) => ({ m, index, cost: costKey(m), hint: hintScore(m.spec), ctx: m.contextWindow ?? 0 }))
+		.sort((a, b) => {
+			if (a.cost !== undefined && b.cost !== undefined && a.cost !== b.cost) return a.cost - b.cost;
+			if (a.hint !== b.hint) return a.hint - b.hint;
+			if (a.ctx !== b.ctx) return a.ctx - b.ctx;
+			return a.index - b.index;
+		})
+		.map((entry) => entry.m);
 }
 
 // ---------------------------------------------------------------------------
@@ -181,30 +181,30 @@ export function rankByCapability(models: readonly RankableModel[]): RankableMode
  * fetched the registry. When omitted, this reads from the live registry.
  */
 export function buildDefaultTierConfig(
-  currentModelSpec?: string,
-  availableModels?: readonly RankableModel[],
+	currentModelSpec?: string,
+	availableModels?: readonly RankableModel[],
 ): ModelTierConfig {
-  const models = availableModels ?? listAvailableModels();
-  const ranked = rankByCapability(models).map((m) => m.spec);
+	const models = availableModels ?? listAvailableModels();
+	const ranked = rankByCapability(models).map((m) => m.spec);
 
-  if (ranked.length >= 3) {
-    const small = ranked[0];
-    const big = ranked[ranked.length - 1];
-    const medium = ranked[Math.floor(ranked.length / 2)];
-    return { tiers: { small, medium, big } };
-  }
-  if (ranked.length === 2) {
-    const [weaker, stronger] = ranked;
-    return { tiers: { small: weaker, medium: stronger, big: stronger } };
-  }
-  const fallback = ranked[0] ?? currentModelSpec ?? "";
-  return {
-    tiers: {
-      small: fallback,
-      medium: fallback,
-      big: fallback,
-    },
-  };
+	if (ranked.length >= 3) {
+		const small = ranked[0];
+		const big = ranked[ranked.length - 1];
+		const medium = ranked[Math.floor(ranked.length / 2)];
+		return { tiers: { small, medium, big } };
+	}
+	if (ranked.length === 2) {
+		const [weaker, stronger] = ranked;
+		return { tiers: { small: weaker, medium: stronger, big: stronger } };
+	}
+	const fallback = ranked[0] ?? currentModelSpec ?? "";
+	return {
+		tiers: {
+			small: fallback,
+			medium: fallback,
+			big: fallback,
+		},
+	};
 }
 
 /**
@@ -216,19 +216,19 @@ export function buildDefaultTierConfig(
  * actionable. Pure/string-only so the caller owns how it's emitted.
  */
 export function formatTierFallbackNotice(
-  mainModel: string | undefined,
-  availableModels: readonly RankableModel[],
+	mainModel: string | undefined,
+	availableModels: readonly RankableModel[],
 ): string {
-  const fallback = mainModel ?? "the session default model";
-  const suggested = buildDefaultTierConfig(mainModel, availableModels);
-  const mapping = sortedTierNames(suggested)
-    .map((tier) => `${tier}=${suggested.tiers[tier] || "?"}`)
-    .join("  ");
-  return (
-    `[workflow] An agent requested opts.tier but no model-tiers.json is configured, so tiers currently ` +
-    `fall back to ${fallback}. Run /workflows-models to configure them` +
-    (mapping ? `. Suggested mapping from your available models: ${mapping}` : ".")
-  );
+	const fallback = mainModel ?? "the session default model";
+	const suggested = buildDefaultTierConfig(mainModel, availableModels);
+	const mapping = sortedTierNames(suggested)
+		.map((tier) => `${tier}=${suggested.tiers[tier] || "?"}`)
+		.join("  ");
+	return (
+		`[workflow] An agent requested opts.tier but no model-tiers.json is configured, so tiers currently ` +
+		`fall back to ${fallback}. Run /workflows-models to configure them` +
+		(mapping ? `. Suggested mapping from your available models: ${mapping}` : ".")
+	);
 }
 
 // ---------------------------------------------------------------------------
@@ -244,27 +244,27 @@ export function formatTierFallbackNotice(
  * configured" warning only fires on an exactly-null config.
  */
 function isValidTiersMap(value: unknown): value is Record<string, string> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const entries = Object.entries(value as Record<string, unknown>);
-  if (entries.length === 0) return false;
-  return entries.every(([key, val]) => key.trim().length > 0 && typeof val === "string" && val.trim().length > 0);
+	if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+	const entries = Object.entries(value as Record<string, unknown>);
+	if (entries.length === 0) return false;
+	return entries.every(([key, val]) => key.trim().length > 0 && typeof val === "string" && val.trim().length > 0);
 }
 
 function readTierConfig(path: string): ModelTierConfig | null {
-  if (!existsSync(path)) return null;
-  try {
-    const raw = readFileSync(path, "utf-8");
-    const parsed = JSON.parse(raw);
-    if (!parsed || typeof parsed !== "object") return null;
-    if (!isValidTiersMap((parsed as { tiers?: unknown }).tiers)) return null;
-    return parsed as ModelTierConfig;
-  } catch {
-    return null;
-  }
+	if (!existsSync(path)) return null;
+	try {
+		const raw = readFileSync(path, "utf-8");
+		const parsed = JSON.parse(raw);
+		if (!parsed || typeof parsed !== "object") return null;
+		if (!isValidTiersMap((parsed as { tiers?: unknown }).tiers)) return null;
+		return parsed as ModelTierConfig;
+	} catch {
+		return null;
+	}
 }
 
 function normalizeLoadOptions(configPathOrOptions?: string | ModelTierConfigOptions): ModelTierConfigOptions {
-  return typeof configPathOrOptions === "string" ? { configPath: configPathOrOptions } : (configPathOrOptions ?? {});
+	return typeof configPathOrOptions === "string" ? { configPath: configPathOrOptions } : (configPathOrOptions ?? {});
 }
 
 /**
@@ -277,20 +277,20 @@ function normalizeLoadOptions(configPathOrOptions?: string | ModelTierConfigOpti
  * on the global file; project keys win. Missing project file = global-only.
  */
 export function loadModelTierConfig(configPathOrOptions?: string | ModelTierConfigOptions): ModelTierConfig | null {
-  const options = normalizeLoadOptions(configPathOrOptions);
-  const globalPath = options.configPath ?? getModelTierConfigPath();
-  const global = readTierConfig(globalPath);
-  const overlayRequested = options.cwd !== undefined || options.projectConfigPath !== undefined;
-  if (!overlayRequested) return global;
+	const options = normalizeLoadOptions(configPathOrOptions);
+	const globalPath = options.configPath ?? getModelTierConfigPath();
+	const global = readTierConfig(globalPath);
+	const overlayRequested = options.cwd !== undefined || options.projectConfigPath !== undefined;
+	if (!overlayRequested) return global;
 
-  const projectPath =
-    options.projectConfigPath ?? (options.cwd ? getProjectModelTierConfigPath(options.cwd) : undefined);
-  if (!projectPath) return global;
-  const project = readTierConfig(projectPath);
-  if (!project) return global;
-  if (!global) return project;
-  const merged = { tiers: { ...global.tiers, ...project.tiers } };
-  return isValidTiersMap(merged.tiers) ? merged : null;
+	const projectPath =
+		options.projectConfigPath ?? (options.cwd ? getProjectModelTierConfigPath(options.cwd) : undefined);
+	if (!projectPath) return global;
+	const project = readTierConfig(projectPath);
+	if (!project) return global;
+	if (!global) return project;
+	const merged = { tiers: { ...global.tiers, ...project.tiers } };
+	return isValidTiersMap(merged.tiers) ? merged : null;
 }
 
 /**
@@ -302,17 +302,17 @@ export function loadModelTierConfig(configPathOrOptions?: string | ModelTierConf
  * now rejects on the next read, silently discarding the "saved" config.
  */
 export function saveModelTierConfig(config: ModelTierConfig, configPath?: string): void {
-  if (!isValidTiersMap(config?.tiers)) {
-    throw new Error(
-      "Refusing to save a degenerate model tier config: tiers must be a non-empty map of tier name to a non-empty model spec string.",
-    );
-  }
-  const path = configPath ?? getModelTierConfigPath();
-  const dir = dirname(path);
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
-  }
-  writeFileSync(path, JSON.stringify(config, null, 2), "utf-8");
+	if (!isValidTiersMap(config?.tiers)) {
+		throw new Error(
+			"Refusing to save a degenerate model tier config: tiers must be a non-empty map of tier name to a non-empty model spec string.",
+		);
+	}
+	const path = configPath ?? getModelTierConfigPath();
+	const dir = dirname(path);
+	if (!existsSync(dir)) {
+		mkdirSync(dir, { recursive: true });
+	}
+	writeFileSync(path, JSON.stringify(config, null, 2), "utf-8");
 }
 
 // ---------------------------------------------------------------------------
@@ -324,12 +324,12 @@ export function saveModelTierConfig(config: ModelTierConfig, configPath?: string
  * is not configured.
  */
 export function resolveTierModel(tier: string, config: ModelTierConfig): string | undefined {
-  return config.tiers[tier];
+	return config.tiers[tier];
 }
 
 /** Return all tier names sorted: small < medium < big, then alphabetically. */
 export function sortedTierNames(config: ModelTierConfig): string[] {
-  const names = Object.keys(config.tiers);
-  const rank: Record<string, number> = { small: 0, medium: 1, big: 2 };
-  return names.sort((a, b) => (rank[a] ?? 99) - (rank[b] ?? 99) || a.localeCompare(b));
+	const names = Object.keys(config.tiers);
+	const rank: Record<string, number> = { small: 0, medium: 1, big: 2 };
+	return names.sort((a, b) => (rank[a] ?? 99) - (rank[b] ?? 99) || a.localeCompare(b));
 }

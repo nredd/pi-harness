@@ -54,6 +54,8 @@
       "includes": [
         "packages/subagents/src/**/*.ts",
         "packages/subagents/tests/**/*.ts",
+        "packages/dynamic-workflows/src/**/*.ts",
+        "packages/dynamic-workflows/tests/**/*.ts",
         "packages/todo/src/**/*.ts",
         "packages/todo/tests/**/*.ts"
       ],
@@ -67,6 +69,12 @@
           }
         }
       }
+    },
+    {
+      "includes": ["packages/dynamic-workflows/skills/**/examples/*.js"],
+      "formatter": { "enabled": false },
+      "linter": { "enabled": false },
+      "assist": { "enabled": false }
     },
     {
       "includes": ["packages/subscription-router/tests/fixtures/legacy-oracle/**"],

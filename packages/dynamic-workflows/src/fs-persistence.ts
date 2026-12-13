@@ -20,66 +20,66 @@
  */
 
 import {
-  closeSync,
-  existsSync,
-  linkSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  renameSync,
-  statSync,
-  truncateSync,
-  unlinkSync,
-  writeFileSync,
+	closeSync,
+	existsSync,
+	linkSync,
+	mkdirSync,
+	openSync,
+	readdirSync,
+	readFileSync,
+	readSync,
+	renameSync,
+	statSync,
+	truncateSync,
+	unlinkSync,
+	writeFileSync,
 } from "node:fs";
 
 /** Filesystem operations used by JSON persistence. Exposed for testing. */
 export type PersistenceFsLayer = {
-  linkSync: typeof linkSync;
-  openSync: typeof openSync;
-  readSync: typeof readSync;
-  closeSync: typeof closeSync;
-  truncateSync: typeof truncateSync;
-  existsSync: typeof existsSync;
-  mkdirSync: typeof mkdirSync;
-  readdirSync: typeof readdirSync;
-  readFileSync: typeof readFileSync;
-  renameSync: typeof renameSync;
-  statSync: typeof statSync;
-  unlinkSync: typeof unlinkSync;
-  writeFileSync: typeof writeFileSync;
+	linkSync: typeof linkSync;
+	openSync: typeof openSync;
+	readSync: typeof readSync;
+	closeSync: typeof closeSync;
+	truncateSync: typeof truncateSync;
+	existsSync: typeof existsSync;
+	mkdirSync: typeof mkdirSync;
+	readdirSync: typeof readdirSync;
+	readFileSync: typeof readFileSync;
+	renameSync: typeof renameSync;
+	statSync: typeof statSync;
+	unlinkSync: typeof unlinkSync;
+	writeFileSync: typeof writeFileSync;
 };
 
 /** The real node:fs implementations. */
 export function defaultPersistenceFs(): PersistenceFsLayer {
-  return {
-    linkSync,
-    openSync,
-    readSync,
-    closeSync,
-    truncateSync,
-    existsSync,
-    mkdirSync,
-    readdirSync,
-    readFileSync,
-    renameSync,
-    statSync,
-    unlinkSync,
-    writeFileSync,
-  };
+	return {
+		linkSync,
+		openSync,
+		readSync,
+		closeSync,
+		truncateSync,
+		existsSync,
+		mkdirSync,
+		readdirSync,
+		readFileSync,
+		renameSync,
+		statSync,
+		unlinkSync,
+		writeFileSync,
+	};
 }
 
 /** Merge a partial test override on top of the real node:fs implementations. */
 export function resolvePersistenceFs(overrides?: Partial<PersistenceFsLayer>): PersistenceFsLayer {
-  const base = defaultPersistenceFs();
-  return overrides ? { ...base, ...overrides } : base;
+	const base = defaultPersistenceFs();
+	return overrides ? { ...base, ...overrides } : base;
 }
 
 /** Ensure `dir` exists (recursive mkdir), idempotent. */
 export function ensureDir(fs: PersistenceFsLayer, dir: string): void {
-  if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
 /**
@@ -91,7 +91,7 @@ export function ensureDir(fs: PersistenceFsLayer, dir: string): void {
  * power loss on a filesystem/OS combination where rename isn't fully atomic).
  */
 export function writeJsonAtomicWithBackup(fs: PersistenceFsLayer, path: string, data: unknown): void {
-  writeJsonAtomic(fs, path, data, false);
+	writeJsonAtomic(fs, path, data, false);
 }
 
 /**
@@ -100,22 +100,22 @@ export function writeJsonAtomicWithBackup(fs: PersistenceFsLayer, path: string, 
  * fully recoverable (notably saved-workflow rename) use this stricter variant.
  */
 export function writeJsonAtomicWithBackupStrict(fs: PersistenceFsLayer, path: string, data: unknown): void {
-  writeJsonAtomic(fs, path, data, true);
+	writeJsonAtomic(fs, path, data, true);
 }
 
 function writeJsonAtomic(fs: PersistenceFsLayer, path: string, data: unknown, strictBackup: boolean): void {
-  const json = JSON.stringify(data, null, 2);
-  fs.writeFileSync(`${path}.tmp`, json);
-  fs.renameSync(`${path}.tmp`, path);
-  if (strictBackup) {
-    fs.writeFileSync(`${path}.bak`, json);
-    return;
-  }
-  try {
-    fs.writeFileSync(`${path}.bak`, json);
-  } catch {
-    // Backup is best-effort; the primary write already succeeded.
-  }
+	const json = JSON.stringify(data, null, 2);
+	fs.writeFileSync(`${path}.tmp`, json);
+	fs.renameSync(`${path}.tmp`, path);
+	if (strictBackup) {
+		fs.writeFileSync(`${path}.bak`, json);
+		return;
+	}
+	try {
+		fs.writeFileSync(`${path}.bak`, json);
+	} catch {
+		// Backup is best-effort; the primary write already succeeded.
+	}
 }
 
 /**
@@ -133,34 +133,34 @@ function writeJsonAtomic(fs: PersistenceFsLayer, path: string, data: unknown, st
  * if it still parses, else replaced with the new content.
  */
 export function writeJsonAtomicPreservingPreviousBackup(fs: PersistenceFsLayer, path: string, data: unknown): void {
-  let previous: string | undefined;
-  try {
-    if (fs.existsSync(path)) {
-      const raw = fs.readFileSync(path, "utf8");
-      JSON.parse(raw); // validate — corrupt bytes are not a recoverable version
-      previous = raw;
-    }
-  } catch {
-    previous = undefined; // preserve the existing .bak instead of copying garbage
-  }
-  const json = JSON.stringify(data, null, 2);
-  fs.writeFileSync(`${path}.tmp`, json);
-  fs.renameSync(`${path}.tmp`, path);
-  if (previous === undefined && fs.existsSync(`${path}.bak`)) {
-    // Keep the existing backup only when it still parses — a corrupt .bak is
-    // not a recovery source, and the new content is strictly better (r2 NIT).
-    try {
-      JSON.parse(fs.readFileSync(`${path}.bak`, "utf8"));
-      return; // keep the last good backup
-    } catch {
-      // fall through and mirror the new content
-    }
-  }
-  try {
-    fs.writeFileSync(`${path}.bak`, previous ?? json);
-  } catch {
-    // Backup is best-effort; the primary write already succeeded.
-  }
+	let previous: string | undefined;
+	try {
+		if (fs.existsSync(path)) {
+			const raw = fs.readFileSync(path, "utf8");
+			JSON.parse(raw); // validate — corrupt bytes are not a recoverable version
+			previous = raw;
+		}
+	} catch {
+		previous = undefined; // preserve the existing .bak instead of copying garbage
+	}
+	const json = JSON.stringify(data, null, 2);
+	fs.writeFileSync(`${path}.tmp`, json);
+	fs.renameSync(`${path}.tmp`, path);
+	if (previous === undefined && fs.existsSync(`${path}.bak`)) {
+		// Keep the existing backup only when it still parses — a corrupt .bak is
+		// not a recovery source, and the new content is strictly better (r2 NIT).
+		try {
+			JSON.parse(fs.readFileSync(`${path}.bak`, "utf8"));
+			return; // keep the last good backup
+		} catch {
+			// fall through and mirror the new content
+		}
+	}
+	try {
+		fs.writeFileSync(`${path}.bak`, previous ?? json);
+	} catch {
+		// Backup is best-effort; the primary write already succeeded.
+	}
 }
 
 /**
@@ -168,15 +168,15 @@ export function writeJsonAtomicPreservingPreviousBackup(fs: PersistenceFsLayer, 
  * missing or fails to parse. Returns null if neither candidate parses.
  */
 export function readJsonWithBackupRecovery<T>(fs: PersistenceFsLayer, path: string): T | null {
-  for (const candidate of [path, `${path}.bak`]) {
-    try {
-      if (!fs.existsSync(candidate)) continue;
-      return JSON.parse(fs.readFileSync(candidate, "utf-8")) as T;
-    } catch {
-      // Corrupt candidate -> fall through to the next candidate.
-    }
-  }
-  return null;
+	for (const candidate of [path, `${path}.bak`]) {
+		try {
+			if (!fs.existsSync(candidate)) continue;
+			return JSON.parse(fs.readFileSync(candidate, "utf-8")) as T;
+		} catch {
+			// Corrupt candidate -> fall through to the next candidate.
+		}
+	}
+	return null;
 }
 
 /**
@@ -188,23 +188,23 @@ export function readJsonWithBackupRecovery<T>(fs: PersistenceFsLayer, path: stri
  * temporarily inaccessible.
  */
 export function listJsonFilesSafe(fs: PersistenceFsLayer, dir: string): string[] {
-  try {
-    if (!fs.existsSync(dir)) return [];
-    return fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
-  } catch {
-    return [];
-  }
+	try {
+		if (!fs.existsSync(dir)) return [];
+		return fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
+	} catch {
+		return [];
+	}
 }
 
 /** Best-effort unlink; ignores missing-file/permission errors, reports whether it deleted anything. */
 export function unlinkIfExistsSafe(fs: PersistenceFsLayer, path: string): boolean {
-  try {
-    if (fs.existsSync(path)) {
-      fs.unlinkSync(path);
-      return true;
-    }
-  } catch {
-    // ignore
-  }
-  return false;
+	try {
+		if (fs.existsSync(path)) {
+			fs.unlinkSync(path);
+			return true;
+		}
+	} catch {
+		// ignore
+	}
+	return false;
 }

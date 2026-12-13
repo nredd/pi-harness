@@ -21,21 +21,21 @@ import type { WorkflowManager } from "./workflow-manager.js";
 export const WORKFLOW_EXTENSION_VERSION = packageJson.version;
 
 export interface WorkflowReloadRuntime {
-  cwd: string;
-  /** Package version that created this manager. Only an exact match is retained. */
-  extensionVersion: string;
-  manager: WorkflowManager;
-  effort: EffortState;
+	cwd: string;
+	/** Package version that created this manager. Only an exact match is retained. */
+	extensionVersion: string;
+	manager: WorkflowManager;
+	effort: EffortState;
 }
 
 export interface WorkflowRuntimeClaim {
-  compatible?: WorkflowReloadRuntime;
-  versionMismatch?: WorkflowReloadRuntime;
+	compatible?: WorkflowReloadRuntime;
+	versionMismatch?: WorkflowReloadRuntime;
 }
 
 interface HandoffSlot {
-  runtime: WorkflowReloadRuntime;
-  timer: ReturnType<typeof setTimeout>;
+	runtime: WorkflowReloadRuntime;
+	timer: ReturnType<typeof setTimeout>;
 }
 
 const RELOAD_HANDOFF_KEY = Symbol.for("@quintinshaw/pi-dynamic-workflows:reload-handoff-slot");
@@ -44,18 +44,18 @@ const RELOAD_HANDOFF_TTL_MS = 30_000;
 type HandoffRoot = typeof globalThis & { [RELOAD_HANDOFF_KEY]?: HandoffSlot | null };
 
 function getSlot(): HandoffSlot | null {
-  return (globalThis as HandoffRoot)[RELOAD_HANDOFF_KEY] ?? null;
+	return (globalThis as HandoffRoot)[RELOAD_HANDOFF_KEY] ?? null;
 }
 
 function setSlot(slot: HandoffSlot | null): void {
-  (globalThis as HandoffRoot)[RELOAD_HANDOFF_KEY] = slot;
+	(globalThis as HandoffRoot)[RELOAD_HANDOFF_KEY] = slot;
 }
 
 function clearSlot(expected?: HandoffSlot | null): void {
-  const current = getSlot();
-  if (expected && current !== expected) return;
-  if (current) clearTimeout(current.timer);
-  setSlot(null);
+	const current = getSlot();
+	if (expected && current !== expected) return;
+	if (current) clearTimeout(current.timer);
+	setSlot(null);
 }
 
 /**
@@ -73,28 +73,28 @@ function clearSlot(expected?: HandoffSlot | null): void {
  * default so a slow/failed replacement doesn't strand a staged runtime forever.
  */
 export function handoffWorkflowRuntime(runtime: WorkflowReloadRuntime, ttlMs: number = RELOAD_HANDOFF_TTL_MS): void {
-  const previous = getSlot();
-  if (previous && previous.runtime !== runtime) {
-    // Overwriting a different staged runtime: pause its live runs now. clearSlot
-    // alone would cancel the TTL without pausing (the expiry path is the only
-    // other pause trigger, and we are about to clearTimeout it).
-    pauseStrandedWorkflowRuntime(previous.runtime);
-  }
-  clearSlot();
-  const slot: HandoffSlot = {
-    runtime,
-    timer: setTimeout(() => {
-      if (getSlot() !== slot) return;
-      // No new extension generation ever claimed this runtime. Anything still
-      // "running" in it would otherwise burn tokens to completion and try to
-      // deliver into a manager nobody can reach anymore, so pause it onto the
-      // same journal-recovery path a version-mismatch reload uses.
-      pauseStrandedWorkflowRuntime(runtime);
-      setSlot(null);
-    }, ttlMs),
-  };
-  slot.timer.unref?.();
-  setSlot(slot);
+	const previous = getSlot();
+	if (previous && previous.runtime !== runtime) {
+		// Overwriting a different staged runtime: pause its live runs now. clearSlot
+		// alone would cancel the TTL without pausing (the expiry path is the only
+		// other pause trigger, and we are about to clearTimeout it).
+		pauseStrandedWorkflowRuntime(previous.runtime);
+	}
+	clearSlot();
+	const slot: HandoffSlot = {
+		runtime,
+		timer: setTimeout(() => {
+			if (getSlot() !== slot) return;
+			// No new extension generation ever claimed this runtime. Anything still
+			// "running" in it would otherwise burn tokens to completion and try to
+			// deliver into a manager nobody can reach anymore, so pause it onto the
+			// same journal-recovery path a version-mismatch reload uses.
+			pauseStrandedWorkflowRuntime(runtime);
+			setSlot(null);
+		}, ttlMs),
+	};
+	slot.timer.unref?.();
+	setSlot(slot);
 }
 
 /**
@@ -108,28 +108,28 @@ export function handoffWorkflowRuntime(runtime: WorkflowReloadRuntime, ttlMs: nu
  * Prefer {@link claimWorkflowRuntime} for version-aware claiming.
  */
 export function takeWorkflowRuntime(cwd?: string): WorkflowReloadRuntime | undefined {
-  const slot = getSlot();
-  if (!slot) return undefined;
-  // Optional cwd filter used by tests that stage multiple logical projects in
-  // sequence and take by identity. When cwd is omitted, take whatever is pending.
-  if (cwd !== undefined) {
-    const want = resolve(cwd);
-    const stagedCwd = resolve(slot.runtime.cwd);
-    let managerCwd = stagedCwd;
-    try {
-      managerCwd = resolve(slot.runtime.manager.getCwd());
-    } catch {
-      // no getCwd
-    }
-    // Match if the caller asks for the staged project OR the process launch
-    // dir (factory claim path) OR the manager's own project path.
-    const launch = resolve(process.cwd());
-    if (want !== stagedCwd && want !== managerCwd && want !== launch) {
-      return undefined;
-    }
-  }
-  clearSlot(slot);
-  return slot.runtime;
+	const slot = getSlot();
+	if (!slot) return undefined;
+	// Optional cwd filter used by tests that stage multiple logical projects in
+	// sequence and take by identity. When cwd is omitted, take whatever is pending.
+	if (cwd !== undefined) {
+		const want = resolve(cwd);
+		const stagedCwd = resolve(slot.runtime.cwd);
+		let managerCwd = stagedCwd;
+		try {
+			managerCwd = resolve(slot.runtime.manager.getCwd());
+		} catch {
+			// no getCwd
+		}
+		// Match if the caller asks for the staged project OR the process launch
+		// dir (factory claim path) OR the manager's own project path.
+		const launch = resolve(process.cwd());
+		if (want !== stagedCwd && want !== managerCwd && want !== launch) {
+			return undefined;
+		}
+	}
+	clearSlot(slot);
+	return slot.runtime;
 }
 
 /**
@@ -143,11 +143,11 @@ export function takeWorkflowRuntime(cwd?: string): WorkflowReloadRuntime | undef
  * checked after the claim by the extension (manager.getCwd() vs ctx.cwd).
  */
 export function claimWorkflowRuntime(_cwd?: string): WorkflowRuntimeClaim {
-  const runtime = takeWorkflowRuntime(); // process-wide slot
-  if (!runtime) return {};
-  return runtime.extensionVersion === WORKFLOW_EXTENSION_VERSION
-    ? { compatible: runtime }
-    : { versionMismatch: runtime };
+	const runtime = takeWorkflowRuntime(); // process-wide slot
+	if (!runtime) return {};
+	return runtime.extensionVersion === WORKFLOW_EXTENSION_VERSION
+		? { compatible: runtime }
+		: { versionMismatch: runtime };
 }
 
 /**
@@ -162,26 +162,26 @@ export function claimWorkflowRuntime(_cwd?: string): WorkflowRuntimeClaim {
  * would silently leave them burning tokens.
  */
 export function pauseStrandedWorkflowRuntime(runtime: WorkflowReloadRuntime): number {
-  let paused = 0;
-  let live: Array<{ runId: string; status: string }> = [];
-  try {
-    if (typeof runtime.manager.listLiveRuns === "function") {
-      live = runtime.manager.listLiveRuns();
-    } else if (typeof runtime.manager.listRuns === "function") {
-      // Defensive: older managers handed across a package-version edge case.
-      live = runtime.manager.listRuns().flatMap((r) => {
-        const liveRun = runtime.manager.getRun(r.runId);
-        return liveRun ? [liveRun] : [];
-      });
-    }
-  } catch {
-    // Stubs in tests / partially constructed managers — nothing to pause.
-    return 0;
-  }
-  for (const run of live) {
-    if (run.status === "running" && runtime.manager.pause(run.runId)) paused++;
-  }
-  return paused;
+	let paused = 0;
+	let live: Array<{ runId: string; status: string }> = [];
+	try {
+		if (typeof runtime.manager.listLiveRuns === "function") {
+			live = runtime.manager.listLiveRuns();
+		} else if (typeof runtime.manager.listRuns === "function") {
+			// Defensive: older managers handed across a package-version edge case.
+			live = runtime.manager.listRuns().flatMap((r) => {
+				const liveRun = runtime.manager.getRun(r.runId);
+				return liveRun ? [liveRun] : [];
+			});
+		}
+	} catch {
+		// Stubs in tests / partially constructed managers — nothing to pause.
+		return 0;
+	}
+	for (const run of live) {
+		if (run.status === "running" && runtime.manager.pause(run.runId)) paused++;
+	}
+	return paused;
 }
 
 /**
@@ -197,8 +197,8 @@ export const SESSION_REPLACEMENT_REASONS = new Set(["reload", "new", "resume", "
  * staged. `cwd` is ignored for the slot model (kept for call-site compatibility).
  */
 export function discardWorkflowRuntime(_cwd?: string, runtime?: WorkflowReloadRuntime): void {
-  const slot = getSlot();
-  if (!slot) return;
-  if (runtime && slot.runtime !== runtime) return;
-  clearSlot(slot);
+	const slot = getSlot();
+	if (!slot) return;
+	if (runtime && slot.runtime !== runtime) return;
+	clearSlot(slot);
 }

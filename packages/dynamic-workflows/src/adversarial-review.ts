@@ -4,12 +4,12 @@
  */
 
 export interface AdversarialReviewConfig {
-  /** Number of independent reviewers per finding. */
-  reviewerCount: number;
-  /** Whether to filter out findings that don't survive cross-checking. */
-  filterContested: boolean;
-  /** Minimum agreement threshold (0-1). */
-  agreementThreshold: number;
+	/** Number of independent reviewers per finding. */
+	reviewerCount: number;
+	/** Whether to filter out findings that don't survive cross-checking. */
+	filterContested: boolean;
+	/** Minimum agreement threshold (0-1). */
+	agreementThreshold: number;
 }
 
 /**
@@ -21,7 +21,7 @@ export interface AdversarialReviewConfig {
  * agreement threshold.
  */
 export function generateAdversarialReviewWorkflow(): string {
-  return `export const meta = {
+	return `export const meta = {
   name: 'adversarial_review',
   description: 'Adversarial review: findings cross-checked by independent skeptics',
   phases: [
@@ -81,19 +81,19 @@ return { total: findings.length, survivors, report }`;
  * a quote, backslash, or backtick in the value.
  */
 export function generateMultiPerspectiveWorkflow(topic: string, perspectives: string[]): string {
-  const perspectiveAgents = perspectives
-    .map((p, i) => {
-      const label =
-        p
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, "-")
-          .replace(/^-+|-+$/g, "")
-          .slice(0, 20) || `perspective-${i + 1}`;
-      return `  () => agent(${JSON.stringify(`Analyze from ${p} perspective: `)} + topic, { label: ${JSON.stringify(label)} }),`;
-    })
-    .join("\n");
+	const perspectiveAgents = perspectives
+		.map((p, i) => {
+			const label =
+				p
+					.toLowerCase()
+					.replace(/[^a-z0-9]+/g, "-")
+					.replace(/^-+|-+$/g, "")
+					.slice(0, 20) || `perspective-${i + 1}`;
+			return `  () => agent(${JSON.stringify(`Analyze from ${p} perspective: `)} + topic, { label: ${JSON.stringify(label)} }),`;
+		})
+		.join("\n");
 
-  return `export const meta = {
+	return `export const meta = {
   name: 'multi_perspective_analysis',
   description: ${JSON.stringify(`Analyze from ${perspectives.length} different perspectives`)},
   phases: [

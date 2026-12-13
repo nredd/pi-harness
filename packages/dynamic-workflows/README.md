@@ -1,18 +1,31 @@
-<p align="center">
-  <img src="https://raw.githubusercontent.com/QuintinShaw/pi-dynamic-workflows/main/assets/readme/hero.png" width="100%" alt="pi-dynamic-workflows turns one prompt into a routed, resumable, cross-checked fleet of Pi subagents">
-</p>
+# @nredd/pi-dynamic-workflows
 
-<p align="center">
-  <a href="https://www.npmjs.com/package/@quintinshaw/pi-dynamic-workflows"><img src="https://img.shields.io/npm/v/@quintinshaw/pi-dynamic-workflows?color=cb3837&logo=npm" alt="npm version"></a>
-  <a href="#license"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
-  <a href="https://pi.dev"><img src="https://img.shields.io/badge/for-Pi-7c3aed" alt="Built for Pi"></a>
-</p>
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](#license)
 
-<p align="center">
-  <a href="https://quintinshaw.github.io/pi-dynamic-workflows/">Documentation</a> ·
-  <a href="https://www.npmjs.com/package/@quintinshaw/pi-dynamic-workflows">npm</a> ·
-  <a href="https://pi.dev/packages/@quintinshaw/pi-dynamic-workflows">Pi package</a>
-</p>
+## Fork changes
+
+Imported from [`QuintinShaw/pi-dynamic-workflows`](https://github.com/QuintinShaw/pi-dynamic-workflows)
+tag `v3.14.0` (`3a52f19ab1f01e09535b6b3e1d8200b6f3bcb63a`), published as
+`@quintinshaw/pi-dynamic-workflows@3.14.0` (npm tarball integrity
+`sha512-ZZtTD0r+60cfzjLk3Xq3OOz7x8RL9Mer2t2l0zY5CX0l93q74TTlj2GULFKp/z14lY0nXLAL0kco5KwMqLdnGg==`).
+The source, skills and tests are that snapshot, ported to stock Pi `1.9.0`. Retained deltas:
+
+- Renamed to `@nredd/pi-dynamic-workflows`; `repository`, `homepage` and `bugs` point at `nredd/pi-harness`.
+  The retained upstream MIT `LICENSE` carries attribution
+- Owned package layout: the extension loads from `src/index.ts` (no `extensions/workflow.ts` shim, no `dist/`
+  build), the skills live in `skills/` (`pi.skills` is `["./skills"]`), tests are Vitest suites under `tests/` on
+  Node and Bun, and the upstream `node:test` files keep their assertions
+- `src/index.ts` also exports the extension's default factory next to the library API; `export *` is replaced by
+  named exports
+- The command line tools moved from `scripts/` to `src/cli/` and run with `npx tsx src/cli/<name>.ts`
+  (`accept-workflow-guidance`, `check-workflow-release`, `generate-workflow-capabilities`,
+  `generate-workflow-context-measurement`, `generate-workflow-guidance-baseline`, `run-workflow-comprehension`,
+  `run-workflow-delivery-choice`); the generated measurement and guidance baselines live in `src/generated/`
+- The upstream website docs, `docs/*.md`, media and npm release scripts are not carried; the documents are at
+  [upstream `v3.14.0`](https://github.com/QuintinShaw/pi-dynamic-workflows/tree/v3.14.0/docs)
+- `before_agent_start` keyword arming reads the prompt only from user-started events (stock Pi 1.9.0 event union)
+- The `Symbol.for("@quintinshaw/pi-dynamic-workflows.preSpawnModelResolver")` host slot keeps its upstream name
+  so existing hosts and embedders keep working
 
 Turn one request into a JavaScript orchestration script that fans work out across isolated subagents, routes each task to the right model, cross-checks the results, and returns one synthesized answer. Intermediate work stays in script variables instead of filling your chat context.
 
@@ -23,7 +36,7 @@ Built for **codebase-wide audits, multi-perspective review, large refactors, and
 ## Start in 30 seconds
 
 ```bash
-pi install npm:@quintinshaw/pi-dynamic-workflows
+pi install npm:@nredd/pi-dynamic-workflows
 ```
 
 Run `/reload` in Pi, then ask naturally:
@@ -86,7 +99,7 @@ return await agent(
 
 ## Supported workflow capabilities
 
-The installed extension generates this compact index from its executable capability contract. Read the [workflow authoring guide](docs/workflow-authoring.md) or use the packaged `workflow-authoring` skill for constraints, lifecycle guidance, and adaptable examples; configured route and agent-type values remain environment-specific.
+The installed extension generates this compact index from its executable capability contract. Read the [workflow authoring guide](https://github.com/QuintinShaw/pi-dynamic-workflows/blob/v3.14.0/docs/workflow-authoring.md) or use the packaged `workflow-authoring` skill for constraints, lifecycle guidance, and adaptable examples; configured route and agent-type values remain environment-specific.
 
 <!-- BEGIN GENERATED SUPPORTED WORKFLOW CAPABILITIES -->
 | Name | Classification | Signature | Options and defaults |
@@ -218,7 +231,7 @@ function parseOrFlag(text, requiredKeys) {
 
 Prefer `schema` (JSON Schema validation with bounded repair) over ad hoc parsing whenever the result's shape matters downstream.
 
-The [full documentation](https://quintinshaw.github.io/pi-dynamic-workflows/) covers every option, structured output, determinism, saved workflows, and operational control.
+The [full upstream documentation](https://quintinshaw.github.io/pi-dynamic-workflows/) covers every option, structured output, determinism, saved workflows, and operational control.
 
 <details>
 <summary><strong>Model tiers and run controls</strong></summary>
@@ -279,11 +292,11 @@ Subagents are in-memory by default. Set `persistAgentSessions: true` to retain f
 
 `PI_WORKFLOW_AGENT_CACHE_RETENTION` sets the prompt-cache retention tier for agent sessions, overriding `PI_CACHE_RETENTION` for them only. Anthropic charges more per cache write on the 1h tier than the 5m one; a long-lived parent conversation earns that back by surviving idle gaps, but agent sessions are short-lived and rarely idle long enough to claim the longer window, so a wide fan-out pays the higher write price without the benefit. Set `PI_CACHE_RETENTION=long PI_WORKFLOW_AGENT_CACHE_RETENTION=short` to keep the longer window for your own conversation only. Unset by default, so agents inherit the parent's retention and behaviour is unchanged unless you opt in. The override is applied to each agent session's own stream function rather than to `process.env`, so a background run cannot change retention for a parent turn streaming at the same time.
 
-Run storage uses a small versioned `<runId>.json` index head plus an append-only `<runId>.json.events.jsonl` change log. Only bytes committed by the head participate in replay. Existing full-JSON run files remain readable and migrate on their next write; read-only scans never migrate them. Older releases cannot read the new format, so retain a pre-upgrade backup if you need to downgrade. See [the storage protocol](docs/run-storage.md) for recovery and compatibility details and [the Pi Durable alignment note](docs/durable-alignment.md) for why run storage stays extension-owned.
+Run storage uses a small versioned `<runId>.json` index head plus an append-only `<runId>.json.events.jsonl` change log. Only bytes committed by the head participate in replay. Existing full-JSON run files remain readable and migrate on their next write; read-only scans never migrate them. Older releases cannot read the new format, so retain a pre-upgrade backup if you need to downgrade. See [the storage protocol](https://github.com/QuintinShaw/pi-dynamic-workflows/blob/v3.14.0/docs/run-storage.md) for recovery and compatibility details and [the Pi Durable alignment note](https://github.com/QuintinShaw/pi-dynamic-workflows/blob/v3.14.0/docs/durable-alignment.md) for why run storage stays extension-owned.
 
 Completed background runs retain their full result in run storage. Conversation delivery also creates an immutable JSON result artifact (`<runId>.json.result-<content-hash>`) and links to it, so a shortened summary still has a directly readable full result. These artifacts are removed with the run. Other Pi extensions can subscribe to the exported `WORKFLOW_LIFECYCLE_EVENT` through `pi.events`. Background workflows emit `{ status, runId, name }` and include `sessionId` when the originating Pi session is known, where `status` is `started`, `resumed`, `paused`, `completed`, `failed`, or `stopped`.
 
-In Pi RPC mode, workflow and subagent progress is also published as structured session entries. Hosts can show each workflow with its child agents, current phase, model, token usage, and bounded result previews, including while the parent conversation is idle. Progress entries stay out of the model context; updates are coalesced and unchanged agent rows are omitted. A host adapter is required to render these entries, such as the Paseo Subagents adapter. Hosts can restore the display from the session after reconnecting. See the [RPC progress contract](docs/workflow-progress.md) for integration details. Full child transcripts still require `persistAgentSessions`; progress previews do not.
+In Pi RPC mode, workflow and subagent progress is also published as structured session entries. Hosts can show each workflow with its child agents, current phase, model, token usage, and bounded result previews, including while the parent conversation is idle. Progress entries stay out of the model context; updates are coalesced and unchanged agent rows are omitted. A host adapter is required to render these entries, such as the Paseo Subagents adapter. Hosts can restore the display from the session after reconnecting. See the [RPC progress contract](https://github.com/QuintinShaw/pi-dynamic-workflows/blob/v3.14.0/docs/workflow-progress.md) for integration details. Full child transcripts still require `persistAgentSessions`; progress previews do not.
 
 In-process session replacements (`/reload`, `/new`, resume, fork) keep the live workflow manager when the installed extension version has not changed. Active background runs therefore continue streaming progress, remain controllable, and deliver their result into the replacement session; session-local `/effort` also survives. If the package version changes, or the process is exiting, active runs are paused onto the journal recovery path instead of mixing extension versions or burning tokens after teardown. A process restart uses the same durable journal path, recovering an interrupted running workflow as paused so it can be resumed safely.
 
@@ -354,7 +367,7 @@ Two behavior changes to know about:
 An independent Pi extension (or embedder) can register one process-wide policy that runs **after** Dynamic Workflows resolves `model` / `tier` / phase intent and **before** `createAgentSession`. The policy may leave routing unchanged, override the concrete model, or reject the spawn. With no policy registered, routing is unchanged.
 
 ```ts
-import { setPreSpawnModelResolver } from "@quintinshaw/pi-dynamic-workflows";
+import { setPreSpawnModelResolver } from "@nredd/pi-dynamic-workflows";
 
 export default function (_pi) {
   // Example host policy — not required DW behavior.
@@ -381,8 +394,9 @@ The separate agent `thinking` option is passed to policy as `ctx.requestedThinki
 ## Development
 
 ```bash
-npm install
-npm test     # Biome, TypeScript, unit tests, and release checks
+make install
+npm test --workspace @nredd/pi-dynamic-workflows   # Vitest on Node with coverage
+npm run check --workspace @nredd/pi-dynamic-workflows  # contract, Biome, tsc, Node and Bun
 ```
 
 ### Optional model-comprehension evidence
@@ -390,15 +404,15 @@ npm test     # Biome, TypeScript, unit tests, and release checks
 The comprehension harness is manual and never runs in normal CI, `npm test`, or the release gate. Select an available model explicitly; the harness never embeds or chooses from a static model or agent-type catalogue.
 
 ```bash
-npm run comprehension -- --model provider/model                    # quick writing scenario
-npm run comprehension -- --model provider/model --suite full       # write, edit, review, and debug
-npm run comprehension -- --model provider/model --output runs/a.json
-npm run delivery-choice -- --model provider/model                  # timing and token-budget choices
+npx tsx src/cli/run-workflow-comprehension.ts --model provider/model                    # quick writing scenario
+npx tsx src/cli/run-workflow-comprehension.ts --model provider/model --suite full       # write, edit, review, and debug
+npx tsx src/cli/run-workflow-comprehension.ts --model provider/model --output runs/a.json
+npx tsx src/cli/run-workflow-delivery-choice.ts --model provider/model                  # timing and token-budget choices
 ```
 
 By default, evidence is written under ignored `.pi/model-comprehension/`. Each JSON run records the exact prompts and versions, generated workflows, skill reads, provider token usage, deterministic runtime calls/topology/results, assertions, and failure details. The delivery-choice harness also checks that ordinary requests omit `tokenBudget` and explicit user caps are preserved exactly. Scenario failures are retained as non-blocking evidence and do not produce a failing exit status; argument, model-selection, and setup errors do.
 
-Features are also verified end-to-end against real Pi subagent sessions before release. See [CONTRIBUTING.md](./CONTRIBUTING.md) to contribute.
+Features are also verified end-to-end against real Pi subagent sessions before release. 
 
 ## Credits
 
