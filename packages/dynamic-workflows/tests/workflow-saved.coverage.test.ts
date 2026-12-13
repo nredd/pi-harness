@@ -216,6 +216,23 @@ describe("removal edge cases", () => {
 			assert.deepEqual([result.code, result.message].length, 2);
 		}));
 
+	it("leaves a record without a backup alone when its removal fails", () =>
+		sandbox((cwd) => {
+			let locked = false;
+			const storage = createWorkflowStorage(cwd, {
+				unlinkSync: ((path: string) => {
+					if (locked) throw new Error("primary locked");
+					return unlinkSync(path);
+				}) as never,
+			});
+			const row = save(storage, "solo");
+			rmSync(`${row.path}.bak`, { force: true });
+			locked = true;
+			assert.equal((storage.delete(row) as { code: string }).code, "io-error");
+			assert.ok(existsSync(row.path));
+			assert.equal(existsSync(`${row.path}.bak`), false);
+		}));
+
 	it("removes a backup that appeared while a failed removal was being restored", () =>
 		sandbox((cwd) => {
 			let racing = false;
