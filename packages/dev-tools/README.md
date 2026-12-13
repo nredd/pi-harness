@@ -419,13 +419,11 @@ make check-ts WORKSPACES="tests/lib packages/dev-tools"  # biome, tsc, coverage 
 ```
 
 The session fixtures use the canonical `@nredd/pi-test-lib/harness` and its resource loader,
-built from the public Pi root SDK and `pi-ai`/`compat`, not the fork's `/testing` export.
-They exercise the same real session on the locked fork release and stock Pi `1.5.2`.
+built from the public Pi root SDK and `pi-ai`/`compat`, not a `/testing` export.
+They exercise a real session on stock Pi `1.9.0` (typebox `1.3.36`, the pinned devDependencies).
 For stock-host verification, copy the test workspaces into a disposable dependency tree,
-install matching stock `@earendil-works/pi-*` packages and the SDK's `typebox` version
-(`1.3.27` for Pi `1.5.2`), then run the same checks. Do not change shipped pins or the lockfile.
-The interactive test host elsewhere in the monorepo remains fork-only; this does not establish
-stock compatibility for every package or interactive internals.
+install matching stock `@earendil-works/pi-*` packages and the SDK's `typebox` version,
+then run the same checks. Do not change shipped pins or the lockfile.
 
 Before a tag, run the monorepo gates and the matching stack checks described in
 [the root README](../../README.md#frozen-release-verification).
