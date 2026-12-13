@@ -1,6 +1,8 @@
-"""Tests for the digest-pinned stock snapshot contract and its `pi-stack` and doctor consumers.
+"""Tests for the local, development-only, UNVERIFIED stock snapshot and its isolation.
 
-Stock installer, reviewed-pin and graph identities are declared claims here, not authenticated.
+Stock identities are declared claims: no producer identity or input binding exists. These
+tests pin that only `pi-stack show --stock-dev` reads schema 2 and that every production pin,
+sync, repin and doctor consumer rejects it.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1715
@@ -15,7 +17,6 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 from pi_release.doctor import npm_root, run_doctor
-from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF
 from pi_release.stack import PackageSource
 from pi_release.stack_cli import (
     CACHE_MISS_EXIT_CODE,
@@ -23,26 +24,19 @@ from pi_release.stack_cli import (
     StackCliError,
     load_cached_snapshot,
     load_cached_stack,
+    load_dev_stock,
     main,
     parse_cached_snapshot,
+    record_pin,
     sync_stack,
 )
-from pi_release.stock_snapshot import (
-    StockSnapshot,
-    bind_stock_inputs,
-    is_stock_snapshot,
-    load_stock_snapshot,
-    selection_sha256,
-)
+from pi_release.stock_snapshot import StockSnapshot, selection_sha256
 from pydantic import ValidationError
 
 from tests.stack_fixtures import (
     INSTALLER_SHA,
     INTEGRITY_A,
-    INTEGRITY_B,
-    REVIEWED_PIN,
     SOURCE_SHA,
-    make_snapshot_bytes,
     make_stock_bytes,
     make_stock_document,
     refresh_stock_digest,
@@ -51,6 +45,8 @@ from tests.stack_fixtures import (
 
 if TYPE_CHECKING:
     from pathlib import Path
+
+DEEP = b"[" * 200_000 + b"]" * 200_000
 
 
 def mutate(path: str, value: object) -> dict[str, object]:
@@ -71,8 +67,7 @@ def mutate(path: str, value: object) -> dict[str, object]:
 
 def test_valid_document_round_trips_filters_and_order() -> None:
     """Order, omitted-versus-empty filters and owned evidence survive parse and digest binding."""
-    raw, pin = make_stock_bytes()
-    snapshot = load_stock_snapshot(raw, pin.source_sha, pin.snapshot_sha256)
+    snapshot = StockSnapshot.model_validate_json(make_stock_bytes()[0])
     assert [item if isinstance(item, str) else item.source for item in snapshot.sources] == [
         "npm:@nredd/pi-subagents@0.22.0-nredd.10",
         "npm:@nredd/pi-preset@1.0.0",
@@ -156,55 +151,28 @@ def test_disabled_extension_and_duplicate_owned_evidence() -> None:
         StockSnapshot.model_validate_json(json.dumps(make_stock_document(owned_packages=[*owned, owned[0]])))
 
 
-@pytest.mark.parametrize(
-    ("contents", "expected"),
-    [
-        (make_stock_bytes()[0], True),
-        (make_snapshot_bytes()[0], False),
-        (b"not json", False),
-        (b"[2]", False),
-        (b'{"schema_version":"2"}', False),
-        (b'{"schema_version":true}', False),
-        (b'{"schema_version":2.0}', False),
-        (b"{}", False),
-        (b"[" * 200_000, False),
-    ],
-)
-def test_schema_dispatch(contents: bytes, expected: bool) -> None:
-    """Only an explicit integer schema 2 selects the stock path."""
-    assert is_stock_snapshot(contents) is expected
+def write_stock(tmp_path: Path, raw: bytes | None = None, name: str = "stock.json") -> Path:
+    """Write stock snapshot bytes to a local file and return its path."""
+    path = tmp_path / name
+    path.write_bytes(make_stock_bytes()[0] if raw is None else raw)
+    return path
 
 
-def test_load_requires_pinned_digest_and_source() -> None:
-    """Both the pinned bytes and the pinned commit must match."""
-    raw, pin = make_stock_bytes()
-    with pytest.raises(ValueError, match="pinned digest"):
-        load_stock_snapshot(raw, pin.source_sha, "0" * 64)
-    with pytest.raises(ValueError, match="another source"):
-        load_stock_snapshot(raw, "f" * 40, pin.snapshot_sha256)
-
-
-def test_bind_inputs_requires_installer_and_reviewed_pin() -> None:
-    """Caller-supplied installer commit and reviewed-pin bytes must match the declared values."""
-    raw, pin = make_stock_bytes()
-    snapshot = load_stock_snapshot(raw, pin.source_sha, pin.snapshot_sha256)
-    bind_stock_inputs(snapshot, installer_sha=INSTALLER_SHA, reviewed_pin_bytes=REVIEWED_PIN)
-    with pytest.raises(ValueError, match="installer"):
-        bind_stock_inputs(snapshot, installer_sha="0" * 40, reviewed_pin_bytes=REVIEWED_PIN)
-    with pytest.raises(ValueError, match="reviewed pin"):
-        bind_stock_inputs(snapshot, installer_sha=INSTALLER_SHA, reviewed_pin_bytes=REVIEWED_PIN + b" ")
-
-
-def test_summary_has_no_core_identity_and_preserves_selection() -> None:
-    """Stock summaries keep ordered declarations and filters and never invent a fork core."""
-    raw, pin = make_stock_bytes()
-    summary = parse_cached_snapshot(raw, pin)
+def test_dev_stock_is_labelled_unverified_and_keeps_the_selection(tmp_path: Path) -> None:
+    """The dev summary is unverified, has no core or owned evidence, and keeps claims under `declared`."""
+    raw = make_stock_bytes()[0]
+    summary = load_dev_stock(write_stock(tmp_path, raw))
+    assert summary["mode"] == "dev-stock"
+    assert summary["verified"] is False
+    assert summary["source_sha"] is None
+    assert summary["snapshot_sha256"] == hashlib.sha256(raw).hexdigest()
     assert "core" not in summary
-    assert summary["mode"] == "stock"
-    assert summary["source_sha"] == SOURCE_SHA
-    assert summary["snapshot_sha256"] == pin.snapshot_sha256
-    assert summary["declared"]["installer_sha"] == INSTALLER_SHA
+    assert summary["owned_packages"] == []
     assert "installer_sha" not in summary
+    assert summary["declared"]["source_sha"] == SOURCE_SHA
+    assert summary["declared"]["installer_sha"] == INSTALLER_SHA
+    assert set(summary["declared"]["graph_sha256"]) == {"darwin-arm64", "linux-x64", "linux-arm64"}
+    assert summary["declared"]["owned_packages"][0]["package"] == "@nredd/pi-subagents@0.22.0-nredd.10"
     assert summary["declarations"] == [
         "npm:@nredd/pi-subagents@0.22.0-nredd.10",
         {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]},
@@ -213,201 +181,130 @@ def test_summary_has_no_core_identity_and_preserves_selection() -> None:
     ]
     assert summary["package_agents"] is False
     assert summary["pins"]["npm:@nredd/pi-todo"] == "npm:@nredd/pi-todo@1.0.0"
-    assert summary["owned_packages"][0]["package"] == "@nredd/pi-subagents@0.22.0-nredd.10"
-    assert set(summary["declared"]["graph_sha256"]) == {"darwin-arm64", "linux-x64", "linux-arm64"}
 
 
-def test_unfiltered_stock_has_no_package_agents_policy() -> None:
-    """Without filtered sources the package-agent policy stays absent, as for promoted stacks."""
-    document = make_stock_document(
+def test_dev_stock_unfiltered_and_disabled_extension(tmp_path: Path) -> None:
+    """Unfiltered selections have no package-agent policy; exclusions declare `extensions: []`."""
+    plain = make_stock_document(sources=["npm:example@1.0.0"], owned_packages=[])
+    summary = load_dev_stock(write_stock(tmp_path, json.dumps(plain).encode()))
+    assert "package_agents" not in summary
+    disabled = make_stock_document(
         sources=["npm:example@1.0.0"],
         owned_packages=[],
+        disabled_extensions={"npm:example@1.0.0": "headless"},
     )
-    raw = json.dumps(document, sort_keys=True, separators=(",", ":")).encode()
-    summary = parse_cached_snapshot(
-        raw, make_stock_bytes()[1].model_copy(update={"snapshot_sha256": hashlib.sha256(raw).hexdigest()})
-    )
-    assert "package_agents" not in summary
-    assert summary["declarations"] == ["npm:example@1.0.0"]
+    summary = load_dev_stock(write_stock(tmp_path, json.dumps(disabled).encode()))
+    assert summary["declarations"] == [{"source": "npm:example@1.0.0", "extensions": []}]
 
 
-def test_disabled_extension_declared_with_empty_extensions() -> None:
-    """Exclusions keep the package installed and declared, with `extensions: []`."""
-    raw, pin = make_stock_bytes(disabled_extensions={"npm:example@1.0.0": "headless"})
-    summary = parse_cached_snapshot(raw, pin)
-    assert summary["declarations"][-1] == {"source": "npm:example@1.0.0", "extensions": []}
-    assert summary["disabled_extensions"] == {"npm:example@1.0.0": "headless"}
+def test_dev_stock_fails_closed_on_bad_input(tmp_path: Path) -> None:
+    """Missing, nonregular, symlinked, malformed, invalid and hostile files are all refused."""
+    good = write_stock(tmp_path)
+    link = tmp_path / "link.json"
+    link.symlink_to(good)
+    invalid = json.dumps(make_stock_document(stack_sha256="0" * 64)).encode()
+    for path in (
+        tmp_path / "missing.json",
+        tmp_path,
+        link,
+        write_stock(tmp_path, b"not json", "malformed.json"),
+        write_stock(tmp_path, DEEP, "deep.json"),
+        write_stock(tmp_path, invalid, "invalid.json"),
+    ):
+        with pytest.raises(StackCliError, match="Invalid dev stock snapshot"):
+            load_dev_stock(path)
 
 
-def test_consumer_rejects_digest_pin_and_does_not_fall_back() -> None:
-    """Digest and source pins bind stock bytes; schema 2 errors never reach the promoted parser."""
-    raw, pin = make_stock_bytes()
-    with pytest.raises(StackCliError, match="digest differs"):
-        parse_cached_snapshot(raw, pin.model_copy(update={"snapshot_sha256": "0" * 64}))
-    with pytest.raises(StackCliError, match="Invalid stock snapshot"):
-        parse_cached_snapshot(raw, pin.model_copy(update={"source_sha": "f" * 40}))
-    bad, bad_pin = make_stock_bytes(stack_sha256="0" * 64)
-    with pytest.raises(StackCliError, match="Invalid stock snapshot"):
-        parse_cached_snapshot(bad, bad_pin)
-    promoted, promoted_pin = make_snapshot_bytes()
-    broken = promoted.replace(b'"schema_version":1,"source_sha"', b'"schema_version":3,"source_sha"')
-    assert broken != promoted
-    with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
-        parse_cached_snapshot(
-            broken, promoted_pin.model_copy(update={"snapshot_sha256": hashlib.sha256(broken).hexdigest()})
-        )
+def test_show_stock_dev_cli(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`show --stock-dev` prints the labelled summary, refuses bad files, and excludes other sources."""
+    path = write_stock(tmp_path)
+    assert main(["show", "--stock-dev", str(path)], {}) == 0
+    assert json.loads(capsys.readouterr().out)["mode"] == "dev-stock"
+    path.write_bytes(DEEP)
+    assert main(["show", "--stock-dev", str(path)], {}) == 1
+    assert "Invalid dev stock snapshot" in capsys.readouterr().err
+    pin_path = write_pin(tmp_path / "pin.json", make_stock_bytes()[1])
+    with pytest.raises(SystemExit):
+        main(["show", "--stock-dev", str(path), "--pin", str(pin_path)], {})
 
 
-def test_promoted_snapshot_is_unchanged() -> None:
-    """Historical snapshots keep their core identity and summary."""
-    raw, pin = make_snapshot_bytes()
-    summary = parse_cached_snapshot(raw, pin)
-    assert summary["core"]["tag"] == "v1.0.0-nredd.1"
-    assert "mode" not in summary
-    assert list(summary)[:3] == ["source_sha", "snapshot_sha256", "core"]
-
-
-def test_cache_show_repin_and_doctor_seam(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Cached stock pins serve `show`, `repin` and the typed doctor loader."""
+def stock_cache(tmp_path: Path) -> tuple[bytes, Path, dict[str, str], Any]:
+    """Put stock bytes at their digest-keyed cache path behind a matching pin."""
     raw, pin = make_stock_bytes()
     pin_path = write_pin(tmp_path / "pin.json", pin)
-    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
-    with pytest.raises(CacheMissError, match="not cached"):
-        load_cached_stack(pin_path, env)
-    cache_file = tmp_path / "cache" / f"{pin.snapshot_sha256}.json"
-    cache_file.parent.mkdir()
-    cache_file.write_bytes(raw.replace(b"header", b"HEADER"))
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    return raw, pin_path, {"PI_STACK_CACHE": str(cache)}, pin
+
+
+def test_production_pin_consumers_reject_schema_2(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Even with a matching digest pin and a populated cache, no pin consumer accepts stock."""
+    raw, pin_path, env, pin = stock_cache(tmp_path)
+    with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
+        parse_cached_snapshot(raw, pin)
     with pytest.raises(CacheMissError, match="Cached stack rejected"):
         load_cached_stack(pin_path, env)
-    cache_file.write_bytes(raw)
+    with pytest.raises(CacheMissError, match="Cached stack rejected"):
+        load_cached_snapshot(pin_path, env)
+    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    assert main(["repin", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
+    capsys.readouterr()
 
-    assert main(["show", "--pin", str(pin_path)], env) == 0
-    assert json.loads(capsys.readouterr().out)["mode"] == "stock"
+    attested: list[Path] = []
+    empty = {"PI_STACK_CACHE": str(tmp_path / "empty")}
+    with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
+        sync_stack(pin_path, empty, fetch=lambda _url: raw, verify=lambda path, *_a: attested.append(path))
+    assert not (tmp_path / "empty").exists()
+    new_pin = tmp_path / "new-pin.json"
+    with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
+        record_pin(new_pin, SOURCE_SHA, empty, fetch=lambda _url: raw, verify=lambda *_a: None)
+    assert not new_pin.exists()
+    assert attested == []
 
-    monkeypatch.setattr("sys.stdin", __import__("io").StringIO(json.dumps(["npm:@nredd/pi-todo@0.1.0"])))
-    assert main(["repin", "--pin", str(pin_path)], env) == 0
-    assert json.loads(capsys.readouterr().out) == ["npm:@nredd/pi-todo@1.0.0"]
 
-    assert isinstance(load_cached_snapshot(pin_path, env), StockSnapshot)
-
-
-def test_sync_attests_stock_bytes_with_the_snapshot_producer_identity(tmp_path: Path) -> None:
-    """Download verifies the same repository, workflow and ref, caches, and reuses a valid cache."""
-    raw, pin = make_stock_bytes()
-    pin_path = write_pin(tmp_path / "pin.json", pin)
-    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
-    verified: list[tuple[str, str, str, bytes]] = []
-
-    def verify(path: Path, repo: str, workflow: str, ref: str) -> None:
-        verified.append((repo, workflow, ref, path.read_bytes()))
-
-    assert sync_stack(pin_path, env, fetch=lambda _url: raw, verify=verify) == "fetched"
-    assert verified == [(SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF, raw)]
-    assert sync_stack(pin_path, env, fetch=lambda _url: b"unused", verify=verify) == "cached"
-
-    other = tmp_path / "other"
-    env_other = {"PI_STACK_CACHE": str(other)}
-
-    def reject(_path: Path, _repo: str, _workflow: str, _ref: str) -> None:
-        raise RuntimeError("untrusted")
-
-    with pytest.raises(StackCliError, match="attestation verification failed"):
-        sync_stack(pin_path, env_other, fetch=lambda _url: raw, verify=reject)
-    assert not other.exists()
+def test_production_pin_consumers_reject_hostile_bytes(tmp_path: Path) -> None:
+    """Deep JSON fails on the pinned digest, or as an invalid promoted snapshot when pinned."""
+    _raw, pin = make_stock_bytes()
     with pytest.raises(StackCliError, match="digest differs"):
-        sync_stack(pin_path, env_other, fetch=lambda _url: raw + b" ", verify=verify)
+        parse_cached_snapshot(DEEP, pin)
+    pinned = pin.model_copy(update={"snapshot_sha256": hashlib.sha256(DEEP).hexdigest()})
+    with pytest.raises(StackCliError, match="Invalid promoted snapshot"):
+        parse_cached_snapshot(DEEP, pinned)
+
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(DEEP)
+    env = {"PI_STACK_CACHE": str(cache)}
+    with pytest.raises(CacheMissError, match="Cached stack rejected"):
+        load_cached_stack(pin_path, env)
+    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
 
 
-PRESET = {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]}
-TODO = {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []}
-
-
-def stock_doctor_agent(
-    tmp_path: Path, *, todo_integrity: str = INTEGRITY_A
-) -> tuple[Path, Path, dict[str, str]]:
-    """Build an agent directory installed from the stock fixture, with its pin and cache."""
+def test_doctor_does_not_verify_a_stock_pin(tmp_path: Path) -> None:
+    """Doctor fails `stack-pin`, never passes the snapshot checks, and fails strict."""
     raw, pin = make_stock_bytes()
-    tmp_path.mkdir(parents=True, exist_ok=True)
     pin_path = write_pin(tmp_path / "pin.json", pin)
     cache = tmp_path / "cache"
     cache.mkdir()
     (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
     agent = tmp_path / "agent"
     agent.mkdir()
-    packages = ["npm:@nredd/pi-subagents@0.22.0-nredd.10", PRESET, TODO]
-    (agent / "settings.json").write_text(json.dumps({"packages": packages}), encoding="utf-8")
-    (agent / "subagents.json").write_text(json.dumps({"packageAgents": False}), encoding="utf-8")
+    (agent / "settings.json").write_text(
+        json.dumps({"packages": ["npm:@nredd/pi-todo@1.0.0"]}), encoding="utf-8"
+    )
     lock = npm_root(agent) / ".package-lock.json"
     lock.parent.mkdir(parents=True)
-    entries = {
-        "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A},
-        "node_modules/@nredd/pi-preset": {"version": "1.0.0", "integrity": INTEGRITY_B},
-        "node_modules/@nredd/pi-todo": {"version": "1.0.0", "integrity": todo_integrity},
-    }
-    lock.write_text(json.dumps({"packages": entries}), encoding="utf-8")
-    return agent, pin_path, {"PI_STACK_CACHE": str(cache)}
-
-
-def test_doctor_verifies_stock_pin_declarations_and_owned_integrity(tmp_path: Path) -> None:
-    """The doctor consumes a stock pin: no `stack-pin` failure, and both snapshot checks run."""
-    agent, pin_path, env = stock_doctor_agent(tmp_path)
-    rows = {row.name: row for row in run_doctor(agent, pin_path=pin_path, env=env)}
-    assert "stack-pin" not in rows
-    assert rows["stack-shape"].status == "pass"
-    assert rows["owned-integrity"].status == "pass"
-    assert rows["owned-integrity"].verified == 3
-
-
-def test_doctor_fails_closed_on_stock_mismatches(tmp_path: Path) -> None:
-    """Integrity, filter, policy and cache mismatches each fail their own row."""
-    agent, pin_path, env = stock_doctor_agent(tmp_path / "integrity", todo_integrity=INTEGRITY_B)
-    rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}
-    assert rows["owned-integrity"] == "fail"
-
-    agent, pin_path, env = stock_doctor_agent(tmp_path / "filter")
-    settings = json.loads((agent / "settings.json").read_text())
-    settings["packages"][1] = {**PRESET, "extensions": []}
-    (agent / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
-    assert {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}[
-        "stack-shape"
-    ] == "fail"
-
-    (agent / "settings.json").write_text(json.dumps({"packages": [PRESET, TODO]}), encoding="utf-8")
-    (agent / "subagents.json").write_text(json.dumps({"packageAgents": True}), encoding="utf-8")
-    assert {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}[
-        "stack-shape"
-    ] == "fail"
-
-    cached = next((tmp_path / "filter" / "cache").iterdir())
-    cached.write_bytes(cached.read_bytes().replace(b"header", b"HEADER"))
-    rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}
-    assert rows["stack-pin"] == "fail"
-    assert rows["stack-shape"] == "skip"
-
-
-DEEP = b"[" * 200_000 + b"]" * 200_000
-
-
-@pytest.mark.parametrize("pinned", [make_stock_bytes, make_snapshot_bytes])
-def test_hostile_bytes_fail_on_digest_before_any_parse(pinned: Any) -> None:
-    """Deeply nested bytes that are not the pinned ones never reach a JSON parser."""
-    _raw, pin = pinned()
-    with pytest.raises(StackCliError, match="digest differs"):
-        parse_cached_snapshot(DEEP, pin)
-
-
-def test_tampered_deep_cache_is_a_cache_miss_and_sync_recovers(tmp_path: Path) -> None:
-    """A hostile cache entry is rejected as a miss, so `sync` refetches the same pinned identity."""
-    raw, pin = make_stock_bytes()
-    pin_path = write_pin(tmp_path / "pin.json", pin)
-    env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
-    cache_file = tmp_path / "cache" / f"{pin.snapshot_sha256}.json"
-    cache_file.parent.mkdir()
-    cache_file.write_bytes(DEEP)
-    with pytest.raises(CacheMissError, match="Cached stack rejected"):
-        load_cached_stack(pin_path, env)
-    assert main(["show", "--pin", str(pin_path)], env) == CACHE_MISS_EXIT_CODE
-    assert sync_stack(pin_path, env, fetch=lambda _url: raw, verify=lambda *_args: None) == "fetched"
-    assert load_cached_stack(pin_path, env)["mode"] == "stock"
+    lock.write_text(
+        json.dumps(
+            {"packages": {"node_modules/@nredd/pi-todo": {"version": "1.0.0", "integrity": INTEGRITY_A}}}
+        ),
+        encoding="utf-8",
+    )
+    env = {"PI_STACK_CACHE": str(cache)}
+    for strict in (False, True):
+        rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env, strict=strict)}
+        assert rows["stack-pin"] == "fail"
+        assert rows["stack-shape"] != "pass"
+        assert rows["owned-integrity"] != "pass"

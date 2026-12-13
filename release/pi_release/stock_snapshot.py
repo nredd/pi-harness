@@ -1,18 +1,14 @@
-"""Stock snapshot contract: the stock-Pi sibling of the promoted `StackSnapshot`.
+"""Local, development-only stock snapshot document. UNVERIFIED.
 
 A stock snapshot carries no fork core identity. It DECLARES one selection (ordered exact npm
 sources with their resource filters, harness settings, disabled extensions and owned-package
 integrity) and the installer, reviewed upstream pin and per-platform graph digests it claims to
-be for. Those identities are claims until a consumer binds them (`bind_stock_inputs`) to
-independently authenticated values; no production consumer does yet, and no stock producer
-identity is established. It is a distinct schema (`schema_version` 2): the promoted schema 1 parser is
-unchanged and never falls back to this one.
-
-Trust boundary: `load_stock_snapshot` only proves the bytes are the ones the consumer pinned
-and that the pinned source commit is the one the snapshot names. The pinned digest is checked
-before any parsing. Attestation reuses the promoted snapshot signer identity, which is not a
-stock producer identity. The installer and reviewed-pin bindings (`bind_stock_inputs`) are
-separate, caller-driven and currently unused in production.
+be for. All of that is a claim. No producer identity is established, nothing binds the declared
+identities to authenticated installer, reviewed-pin or graph inputs, and no digest pin or
+attestation applies. Only `pi-stack show --stock-dev` reads it. Pins, `sync`, `repin`,
+`pi-doctor`, the installer and promotion never accept it. Authenticated producer and input
+binding are deferred, tracked work. It is a distinct schema (`schema_version` 2); the promoted
+schema 1 parser is unchanged.
 
 References:
 - https://github.com/nredd/pi-harness/issues/1715
@@ -38,7 +34,6 @@ from pi_release.stack import (
     source_string,
 )
 
-STOCK_SCHEMA_VERSION = 2
 GRAPH_ROOTS = frozenset({"core", "agent"})
 OWNED_NPM_PREFIX = "npm:@nredd/"
 SHA256_PATTERN = re.compile(rf"[0-9a-f]{{{SHA256_HEX_LENGTH}}}")
@@ -158,64 +153,3 @@ def selection_sha256(
         "disabled_extensions": disabled_extensions,
     }
     return hashlib.sha256(json.dumps(document, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
-def is_stock_snapshot(contents: bytes) -> bool:
-    """Return whether bytes declare the stock schema, without validating them.
-
-    Anything unparsable or otherwise versioned is not stock, so it stays on the promoted parser.
-
-    Parameters:
-        contents (bytes): raw snapshot bytes.
-
-    Returns:
-        bool: `True` only for a JSON object whose `schema_version` is the integer 2.
-    """
-    try:
-        document = json.loads(contents)
-    except (ValueError, RecursionError):
-        return False
-    version = document.get("schema_version") if isinstance(document, dict) else None
-    return isinstance(version, int) and not isinstance(version, bool) and version == STOCK_SCHEMA_VERSION
-
-
-def load_stock_snapshot(contents: bytes, pinned_sha: str, pinned_digest: str) -> StockSnapshot:
-    """Validate stock snapshot bytes against the consumer's pin.
-
-    Parameters:
-        contents (bytes): `stack-snapshot.json` bytes.
-        pinned_sha (str): `source_sha` the consumer pinned.
-        pinned_digest (str): SHA-256 the consumer pinned for `contents`.
-
-    Returns:
-        StockSnapshot: the validated snapshot.
-
-    Raises:
-        ValueError: the digest differs, the bytes are invalid, or another commit is promoted.
-    """
-    if hashlib.sha256(contents).hexdigest() != pinned_digest:
-        raise ValueError("Stock snapshot differs from the pinned digest")
-    snapshot = StockSnapshot.model_validate_json(contents)
-    if snapshot.source_sha != pinned_sha:
-        raise ValueError("Stock snapshot names another source than the pinned one")
-    return snapshot
-
-
-def bind_stock_inputs(snapshot: StockSnapshot, *, installer_sha: str, reviewed_pin_bytes: bytes) -> None:
-    """Require caller-supplied installer and reviewed-pin identities to match the declared ones.
-
-    This only compares. The caller must have authenticated both values independently; nothing
-    here does, and no production consumer calls this yet.
-
-    Parameters:
-        snapshot (StockSnapshot): validated snapshot.
-        installer_sha (str): installer commit the caller authenticated independently.
-        reviewed_pin_bytes (bytes): exact reviewed upstream pin bytes.
-
-    Raises:
-        ValueError: either identity differs from the snapshot's.
-    """
-    if snapshot.installer_sha != installer_sha:
-        raise ValueError("Stock snapshot installer differs from the supplied installer")
-    if hashlib.sha256(reviewed_pin_bytes).hexdigest() != snapshot.reviewed_pin_sha256:
-        raise ValueError("Stock snapshot reviewed pin differs from the supplied pin")

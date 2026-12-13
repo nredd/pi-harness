@@ -374,17 +374,17 @@ world-readable files fail closed.
   `trusted-roots`, `plan-prefixes`, `deferred-pins`, `managed-settings`, `workflow-keyword`,
   `subagent-models`, `quiet-startup`, and the personal `retired-settings` checks.
 
-`pi_release.stock_snapshot.StockSnapshot` is the stock sibling of the promoted `StackSnapshot`: a
-distinct `schema_version` 2 document with no fork core identity. It declares the exact ordered npm
-`sources` (an omitted filter inherits, `[]` disables), `settings`, `disabled_extensions`, owned
-package integrity, the installer commit, the reviewed upstream pin digest and every platform's
-core and agent graph digest. `stack_sha256` is the digest of the canonical ordered selection, so
-declarations and the package-agent policy derive from one digest-covered selection. `pi-stack show`, `sync`,
-`repin` and `record_pin` dispatch on an explicit integer schema 2 and otherwise use the unchanged
-promoted parser; a malformed schema 2 document never falls back, and the pin shape is unchanged.
-Stock summaries carry `"mode": "stock"` and no `core`. The pinned digest is checked before any parsing, so hostile cached bytes are a digest mismatch (a cache miss `sync` repairs), never a parser error. The installer, reviewed-pin and graph identities are reported only under `declared`: they are claims of the pinned bytes, not authenticated values. `load_stock_snapshot` proves only the
-pinned bytes and source commit; `bind_stock_inputs` only compares caller-supplied installer and reviewed-pin values; the caller
-must authenticate them. Download reuses the existing snapshot
-attestation identity, which is not a stock producer identity: nothing publishes schema 2 documents, and `bind_stock_inputs` has no production caller yet. The
-doctor loads the cached snapshot through `load_cached_snapshot`, so stock pins are verified the same way and drive its `stack-shape` and `owned-integrity` checks. The private `_StockSnapshot` in
-`upstream_plan.py` is untouched (held with #1751) and still needs to adopt this schema.
+`pi_release.stock_snapshot.StockSnapshot` is a local, DEVELOPMENT-ONLY, UNVERIFIED `schema_version` 2
+document with no fork core identity. It declares ordered exact npm `sources` (an omitted filter
+inherits, `[]` disables), `settings`, `disabled_extensions`, owned package integrity, an installer
+commit, a reviewed upstream pin digest and per-platform graph digests, with `stack_sha256` covering
+the canonical selection. Every one of those is a claim: no stock producer identity exists, nothing
+binds the declared installer, reviewed pin or graphs to authenticated inputs, and no digest pin or
+attestation applies. Authenticated producer identity and input binding are deferred work.
+
+`pi-stack show --stock-dev FILE` is the only reader. It prints `"mode": "dev-stock"` and
+`"verified": false`, an empty `owned_packages` and no `core`, with every claimed identity under
+`declared`, like `--stack` for dev stacks. It is not a source for pins, `sync`, `pin`, `repin`,
+`pi-doctor`, the installer or promotion: all of those parse only promoted schema 1 and reject
+schema 2 as an invalid promoted snapshot, so a stock document behind a `StackPin` is never verified.
+The private `_StockSnapshot` in `upstream_plan.py` is a separate, untouched schema.

@@ -1,7 +1,7 @@
 """Read-only harness health checks for an installed Pi agent directory.
 
 Absorbs the harness-owned checks (settings schema validation, owned npm integrity against a
-digest-pinned promoted or stock stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
+verified promoted stack snapshot, `@nredd/pi-subagents` model-tier and tier-runtime validation, and
 `@nredd/pi-subscription-router` config and startup-order checks, and memory-pins) without touching
 credentials, network resources, or dotfiles-specific state. This doctor is POSIX-only.
 
@@ -48,13 +48,11 @@ from pi_release.stack_cli import (
     read_dev_stack,
     source_identity,
 )
-from pi_release.stock_snapshot import StockSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
     from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
-    from pi_release.stack import SourceSelection
     from pi_release.stack import Stack
 
 Status = Literal["pass", "warn", "fail", "skip"]
@@ -714,7 +712,7 @@ def check_owned_integrity(
     dev_bundle: bool = False,
     pin_supplied: bool = False,
 ) -> CheckResult:
-    """Verify installed `@nredd/*` npm packages match the promoted or stock snapshot's SHA-512 evidence.
+    """Verify installed `@nredd/*` npm packages match the promoted snapshot's SHA-512 evidence.
 
     The exact-pin shape of every owned `packages` entry needs no snapshot and is checked
     (fail closed) even when `owned_evidence` is `None`; only the evidence comparison is skipped.
@@ -1381,16 +1379,16 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
 def check_stack_shape(
     agent_dir: Path,
     settings: Mapping[str, Any],
-    snapshot: StackSnapshot | StockSnapshot | None,
+    snapshot: StackSnapshot | None,
     overlay_path: Path | None = None,
 ) -> CheckResult:
-    """Compare filtered installed declarations with the verified promoted or stock snapshot."""
+    """Compare filtered installed declarations with the verified snapshot."""
     if snapshot is None:
         return CheckResult("stack-shape", "skip", "no verified stack snapshot supplied")
     try:
         packages = settings.get("packages", [])
         _require(isinstance(packages, list), "`packages` must be an array")
-        stack: SourceSelection = snapshot if isinstance(snapshot, StockSnapshot) else snapshot.stack
+        stack = snapshot.stack
         declarations = package_declarations(stack, [source_string(entry) for entry in stack.sources])
         filtered = [item for item in declarations if isinstance(item, dict)]
         for expected in filtered:
@@ -1534,15 +1532,11 @@ def run_doctor(
 
     results: list[CheckResult] = []
     owned_evidence: Sequence[OwnedPackageEvidence] | None = None
-    snapshot: StackSnapshot | StockSnapshot | None = None
+    snapshot: StackSnapshot | None = None
     if pin_path is not None:
         try:
             snapshot = load_cached_snapshot(pin_path, env)
-            owned_evidence = (
-                snapshot.owned_packages
-                if isinstance(snapshot, StockSnapshot)
-                else snapshot.gates.owned_packages
-            )
+            owned_evidence = snapshot.gates.owned_packages
         except (StackCliError, OSError, ValueError):
             results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
 
@@ -1652,9 +1646,7 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
         "--agent-dir", help="Pi agent directory (default: $PI_CODING_AGENT_DIR or ~/.pi/agent)"
     )
     source = parser.add_mutually_exclusive_group()
-    source.add_argument(
-        "--pin", type=Path, help="Promoted or stock stack pin JSON file for owned integrity checks"
-    )
+    source.add_argument("--pin", type=Path, help="Promoted stack pin JSON file for owned integrity checks")
     source.add_argument("--dev-bundle", action="store_true", help="Allow unattested dev-bundle package paths")
     parser.add_argument("--schema", type=Path, help="Path to Pi settings.schema.json")
     parser.add_argument(
