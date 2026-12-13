@@ -157,9 +157,10 @@ export function buildSearchErrorPlan(details: SearchErrorDetails | undefined | n
 	}
 
 	// --- expand hint ---
-	const hiddenLines = Math.max(0, expanded.length - (1 + collapsed.length)); // headline + preview shown when collapsed
-	const expandHint =
-		hiddenLines > 0 ? `... (${hiddenLines} more lines, ${expanded.length} total, ctrl+o to expand)` : null;
+	// The headline and preview are shown when collapsed. A rich plan always hides lines: a blank spacer plus
+	// at least one diagnostic or detail line sit below them.
+	const hiddenLines = expanded.length - (1 + collapsed.length);
+	const expandHint = `... (${hiddenLines} more lines, ${expanded.length} total, ctrl+o to expand)`;
 
 	return { expanded, collapsed, expandHint };
 }
