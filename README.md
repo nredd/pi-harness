@@ -91,6 +91,18 @@ the version check. This is not a security sandbox: the executable has the caller
 permissions, so the external isolation above is required even for `--version`. The fake-only
 boundary tests run with `node --test tests/integration/upstream-smoke/run.test.mjs`.
 
+The router redesign probe (#1720) reuses that boundary. `tests/integration/stock-router-probe/fixture.mjs` registers
+`/router-probe`, which opens real stock `AgentSession`s over one shared `ModelRuntime` with a synthetic provider and records
+observations in `router-probe.json`: which context `route()` receives and where core writes `state` (requester vs last
+registrant, including after the registrant is disposed), abort during `agent_before_settle` (handlers that ignore or honor
+`ctx.signal`, abort inside the handler, abort at the `context_edit` `entry_appended` event), `request.failed` after a synthetic
+429 with auto-retry on and off, and provider denial (text replaced before retry, raw text, `route()` throwing). `report.mjs`
+judges each recorded count and transcript row against a hypothesis read from the upstream source and prints `confirmed`,
+`refuted` or `inconclusive`, plus the raw JSON, because a disposable host leaves only its log. Run it only behind the same
+verified boundary: `node tests/integration/stock-router-probe/run.mjs /absolute/path/to/upstream/pi`. The fake-only verdict
+tests run with `node --test tests/integration/stock-router-probe/report.test.mjs`. The hypotheses are source inferences until
+a stock report says otherwise.
+
 One stock run exists, as a one-time record rather than repository infrastructure: Actions run
 [48913911072](https://github.com/nredd/pi-harness/actions/runs/48913911072) for #1716, from a
 since-removed PR workflow at `bdeb540fa2e99a4924540536b691f3a91e5e6332`, on a disposable hosted

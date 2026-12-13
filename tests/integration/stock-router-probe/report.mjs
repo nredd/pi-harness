@@ -1,0 +1,281 @@
+// Turns the raw observations of `fixture.mjs` into one verdict per source-reading hypothesis about
+// stock Pi 1.9.0 (#1720). Plain Node, no stock imports. A hypothesis is only ever `confirmed` or
+// `refuted` by recorded counts and transcript rows; a scenario that errored or lacks the data is
+// `inconclusive`. The statements are inferences from reading the upstream source, NOT measurements,
+// until a report produced by a real stock run says otherwise.
+
+const IDENTITY_KEYS = ["session", "sessionId", "sessionManager", "requester", "appendEntry", "owner"];
+
+/** Thrown when a scenario has no data to judge, so the verdict becomes `inconclusive`. */
+class Missing extends Error {}
+
+const need = (value, what) => {
+	if (value === undefined || value === null) throw new Missing(what);
+	return value;
+};
+
+const reasons = (data) => data.routes.map((route) => route.reason);
+
+/** Hypotheses, each with the scenarios it needs and a judge returning `{ holds, evidence }`. */
+export const HYPOTHESES = [
+	{
+		id: "H1-route-ctx-is-registrant",
+		scenario: "ownership",
+		statement: "route() receives the context of the LAST registrant, not of the session that made the request",
+		judge(data) {
+			const step = need(
+				data.steps.find((entry) => entry.name === "A-requests-after-B-registered"),
+				"step",
+			);
+			const seen = need(
+				data.routes.find((route) => route.lastUser === "from-A-1"),
+				"route for from-A-1",
+			);
+			return {
+				holds: seen.registrant === "B" && seen.ctxSessionId === data.ids.B && seen.ctxSessionId !== data.ids.A,
+				evidence: `requester=${step.requester} registrant=${seen.registrant} ctxSession=${seen.ctxSessionId} A=${data.ids.A} B=${data.ids.B}`,
+			};
+		},
+	},
+	{
+		id: "H2-request-carries-no-requester-identity",
+		scenario: "ownership",
+		statement: "the route request has no session or requester field, so ownership cannot be established inside route()",
+		judge(data) {
+			const keys = [...new Set(need(data.routes, "routes").flatMap((route) => route.requestKeys))];
+			const leaked = keys.filter((key) => IDENTITY_KEYS.includes(key));
+			return { holds: leaked.length === 0, evidence: `request keys: ${keys.join(",")}` };
+		},
+	},
+	{
+		id: "H3-core-writes-state-to-requester-branch",
+		scenario: "ownership",
+		statement: "the returned route `state` is stored on the REQUESTER's branch by core, never on the registrant's",
+		judge(data) {
+			const step = need(
+				data.steps.find((entry) => entry.name === "A-requests-after-B-registered"),
+				"step",
+			);
+			const before = need(
+				data.steps.find((entry) => entry.name === "A-alone"),
+				"prior step",
+			);
+			// A session that is not open yet has no state; an open one must have reported its states.
+			const count = (snapshot, label, opened) => {
+				const entry = snapshot.sessions.find((candidate) => candidate.label === label);
+				return entry || opened ? need(entry?.states, `${label} states`).length : 0;
+			};
+			const aGain = count(step, "A", true) - count(before, "A", true);
+			const bGain = count(step, "B", true) - count(before, "B", false);
+			return { holds: aGain === 1 && bGain === 0, evidence: `state entries gained: A=${aGain} B=${bGain}` };
+		},
+	},
+	{
+		id: "H4-disposed-registrant-fails-closed",
+		scenario: "ownership",
+		statement:
+			"once the last registrant is disposed, a surviving sibling's request errors before any provider dispatch",
+		judge(data) {
+			const step = need(
+				data.steps.find((entry) => entry.name === "A-requests-after-registrant-disposed"),
+				"step",
+			);
+			const previous = need(
+				data.steps.find((entry) => entry.name === "B-requests"),
+				"prior step",
+			);
+			const last = need(data.branchA.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			return {
+				holds: step.dispatchCount === previous.dispatchCount && last.stopReason === "error",
+				evidence: `dispatch ${previous.dispatchCount}->${step.dispatchCount} lastStop=${last.stopReason} error=${last.errorMessage} routeCalls=${previous.routes}->${step.routes}`,
+			};
+		},
+	},
+	{
+		id: "H5-ignoring-handler-commits-after-abort",
+		scenario: "settle-abort-ignoring-signal",
+		statement:
+			"abort during agent_before_settle: drafts from a handler that ignores ctx.signal are still committed, with no further dispatch",
+		judge(data) {
+			const writes = need(data.settleWrites, "writes");
+			return {
+				holds: writes === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 1,
+				evidence: `settleWrites=${writes} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount} signalAborted=${data.observe.settleSignalAborted}`,
+			};
+		},
+	},
+	{
+		id: "H6-honoring-handler-writes-nothing-after-abort",
+		scenario: "settle-abort-honoring-signal",
+		statement:
+			"abort during agent_before_settle: a handler that checks ctx.signal writes nothing and nothing dispatches",
+		judge(data) {
+			return {
+				holds:
+					need(data.settleWrites, "writes") === 0 &&
+					data.contextEdits === 0 &&
+					data.afterRun.dispatchCount === 1 &&
+					data.observe.settleSignalAborted === true,
+				evidence: `settleWrites=${data.settleWrites} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount} signalAborted=${data.observe.settleSignalAborted}`,
+			};
+		},
+	},
+	{
+		id: "H7-sync-abort-in-handler-still-commits",
+		scenario: "settle-abort-sync-in-handler",
+		statement:
+			"abort() called inside the settle handler itself does not stop the returned drafts committing, but suppresses continuation",
+		judge(data) {
+			return {
+				holds: need(data.settleWrites, "writes") === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 1,
+				evidence: `settleWrites=${data.settleWrites} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount}`,
+			};
+		},
+	},
+	{
+		id: "H8-abort-while-context-edit-commits-suppresses-continuation",
+		scenario: "settle-abort-on-context-edit",
+		statement:
+			"abort at the context_edit entry_appended event leaves the edit committed and suppresses the continuation request",
+		judge(data) {
+			return {
+				holds: need(data.contextEdits, "edits") === 1 && data.afterRun.dispatchCount === 1,
+				evidence: `contextEdits=${data.contextEdits} settleWrites=${data.settleWrites} dispatchAfterRun=${data.afterRun.dispatchCount}`,
+			};
+		},
+	},
+	{
+		id: "H9-control-settle-recovers-once",
+		scenario: "settle-control",
+		statement: "without abort the settle drafts are committed and exactly one continuation dispatches",
+		judge(data) {
+			return {
+				holds: need(data.settleWrites, "writes") === 1 && data.contextEdits === 1 && data.afterRun.dispatchCount === 2,
+				evidence: `settleWrites=${data.settleWrites} contextEdits=${data.contextEdits} dispatchAfterRun=${data.afterRun.dispatchCount}`,
+			};
+		},
+	},
+	{
+		id: "H10-429-retry-reaches-route-with-failed",
+		scenario: "failed-429-retry",
+		statement:
+			"a synthetic 429 is auto-retried: route runs again with reason=retry and request.failed, and fails over to model b",
+		judge(data) {
+			const retry = need(
+				data.routes.find((route) => route.reason === "retry"),
+				"retry route",
+			);
+			const dispatched = data.providerCalls.map((call) => call.model);
+			return {
+				holds:
+					/429/.test(retry.failedError ?? "") &&
+					retry.failedModel === "a" &&
+					dispatched.join() === "a,b" &&
+					data.dispatchCount === 2,
+				evidence: `reasons=${reasons(data)} failedModel=${retry.failedModel} dispatched=${dispatched} failedError=${retry.failedError}`,
+			};
+		},
+	},
+	{
+		id: "H11-429-without-retry-needs-settle",
+		scenario: "failed-429-no-retry",
+		statement:
+			"with auto-retry disabled a 429 never reaches route() again; one dispatch, an error row, and recovery would need agent_before_settle",
+		judge(data) {
+			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			return {
+				holds: data.dispatchCount === 1 && reasons(data).join() === "user" && last.stopReason === "error",
+				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} lastStop=${last.stopReason}`,
+			};
+		},
+	},
+	{
+		id: "H12-replaced-denial-is-not-retried",
+		scenario: "denial-replaced-before-retry",
+		statement:
+			"replacing a denial's errorMessage in message_end stops core retrying it: one dispatch, one route call, no fallback",
+		judge(data) {
+			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			return {
+				holds:
+					data.dispatchCount === 1 &&
+					reasons(data).join() === "user" &&
+					last.errorMessage === "Provider request stopped.",
+				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} error=${last.errorMessage}`,
+			};
+		},
+	},
+	{
+		id: "H13-raw-denial-text-can-trigger-retry",
+		scenario: "denial-raw-text-retries",
+		statement:
+			"an unreplaced denial whose text matches core's retry pattern is retried and fails over, i.e. the replacement is load-bearing",
+		judge(data) {
+			return {
+				holds: data.dispatchCount === 2 && reasons(data).includes("retry"),
+				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} dispatched=${data.providerCalls.map((call) => call.model)}`,
+			};
+		},
+	},
+	{
+		id: "H14-route-throw-on-denial-blocks-fallback",
+		scenario: "denial-route-throws",
+		statement:
+			"route() throwing on a retry after denial ends the request with an error row and no second provider dispatch",
+		judge(data) {
+			const last = need(data.branch.filter((row) => row.role === "assistant").at(-1), "assistant row");
+			return {
+				holds: data.dispatchCount === 1 && last.stopReason === "error",
+				evidence: `reasons=${reasons(data)} dispatch=${data.dispatchCount} lastStop=${last.stopReason} error=${last.errorMessage}`,
+			};
+		},
+	},
+];
+
+/** One verdict per hypothesis: `confirmed`, `refuted` or `inconclusive` (with the reason). */
+export function evaluate(report) {
+	if (!report || typeof report !== "object" || typeof report.scenarios !== "object") {
+		throw new Error("Not a router probe report: missing `scenarios`");
+	}
+	return HYPOTHESES.map(({ id, scenario, statement, judge }) => {
+		const result = report.scenarios[scenario];
+		if (!result) return { id, statement, status: "inconclusive", evidence: `scenario ${scenario} absent` };
+		if (!result.ok)
+			return { id, statement, status: "inconclusive", evidence: `scenario ${scenario} errored: ${result.error}` };
+		try {
+			const { holds, evidence } = judge(result.data);
+			return { id, statement, status: holds ? "confirmed" : "refuted", evidence };
+		} catch (error) {
+			if (!(error instanceof Missing) && !(error instanceof TypeError)) throw error;
+			return { id, statement, status: "inconclusive", evidence: `missing data: ${error.message}` };
+		}
+	});
+}
+
+/** Plain-text verdict table; the raw JSON stays the record of what was measured. */
+export function render(report, verdicts = evaluate(report)) {
+	const lines = [`stock version: ${report.stockVersion ?? "unknown"}`];
+	for (const verdict of verdicts) {
+		lines.push(
+			`${verdict.status.toUpperCase().padEnd(12)} ${verdict.id}`,
+			`  hypothesis: ${verdict.statement}`,
+			`  evidence: ${verdict.evidence}`,
+		);
+	}
+	return lines.join("\n");
+}
+
+/** Read the counts a reader needs without trusting a verdict: scenario id -> dispatch and route reasons. */
+export function counts(report) {
+	return Object.fromEntries(
+		Object.entries(report.scenarios).map(([id, result]) => [
+			id,
+			result.ok
+				? {
+						dispatches: result.data.dispatchCount ?? result.data.steps?.at(-1)?.dispatchCount,
+						routeReasons: (result.data.routes ?? []).map((route) => route.reason),
+					}
+				: { error: result.error },
+		]),
+	);
+}
