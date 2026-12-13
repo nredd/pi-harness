@@ -42,9 +42,8 @@ afterEach(() => {
 
 /** Fresh module with a config and a home directory that holds no ADC file. */
 async function setup(config?: unknown, env: Record<string, string | undefined> = {}) {
-	const home = tempDir("pi-adc-home-");
-	withConfig(config, { ...CLEAN_ENV, HOME: home, ...env });
-	return { home, mod: await freshImport<Mod>("gemini-adc.ts") };
+	withConfig(config, { ...CLEAN_ENV, ...env });
+	return { mod: await freshImport<Mod>("gemini-adc.ts") };
 }
 
 function adcFile(content: unknown): string {
@@ -243,7 +242,8 @@ test("credential files are validated", async () => {
 });
 
 test("the default credential path lives under the home directory", async () => {
-	const { home, mod } = await setup(ADC_CONFIG);
+	const { mod } = await setup(ADC_CONFIG);
+	const home = process.env.HOME as string;
 	await assert.rejects(mod.getAdcAccessToken(), (error: Error) =>
 		error.message.includes(join(home, ".config", "gcloud")),
 	);

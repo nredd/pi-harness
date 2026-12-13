@@ -20,7 +20,7 @@ const CLEAN_ENV = {
 const GATEWAY = "https://gateway.ai.cloudflare.com/v1/acct/gw/google-ai-studio";
 
 async function setup(config?: unknown, env: Record<string, string | undefined> = {}) {
-	withConfig(config, { ...CLEAN_ENV, HOME: tempDir("pi-gemini-api-home-"), ...env });
+	withConfig(config, { ...CLEAN_ENV, ...env });
 	return freshImport<Mod>("gemini-api.ts");
 }
 
