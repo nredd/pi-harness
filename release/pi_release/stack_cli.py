@@ -50,6 +50,7 @@ from pi_release.stack import (
     source_string,
     validate_shipped_stack,
 )
+from pi_release.stock_snapshot import StockSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
 FetchFn = Callable[[str], bytes]
 VerifyFn = Callable[[Path, str, str, str], None]
 CACHE_MISS_EXIT_CODE = 3
+MAX_DEV_STOCK_BYTES = 1024 * 1024
 OWNED_MARKER = "nredd"
 OWNED_NPM_SCOPE = f"@{OWNED_MARKER}/"
 NPM_SCHEME = "npm:"
@@ -307,6 +309,57 @@ def load_dev_stack(stack_path: Path) -> dict[str, Any]:
     stack = read_dev_stack(stack_path)
     digest = hashlib.sha256(canonical_stack_bytes(stack)).hexdigest()
     return {"mode": "dev", **_summarize_stack(stack, None, digest, [])}
+
+
+def load_dev_stock(stock_path: Path) -> dict[str, Any]:
+    """Summarize a local stock snapshot file for development ONLY. UNVERIFIED.
+
+    Nothing here is verified; see `pi_release.stock_snapshot` for the trust statement. The
+    summary is labelled `"mode": "dev-stock"` with `owned_packages` empty, and every claimed
+    identity is reported only under `declared`. No pin, sync, repin or doctor path accepts a
+    stock snapshot.
+
+    Parameters:
+        stock_path (Path): local schema 2 snapshot of at most `MAX_DEV_STOCK_BYTES`. The final
+            path component must be a regular file, not a symlink; parent directories are not
+            checked.
+
+    Returns:
+        dict[str, Any]: the labelled development summary.
+
+    Raises:
+        StackCliError: the file is not regular, is too large, or the document is invalid.
+    """
+    try:
+        contents = read_regular_bytes(stock_path, limit=MAX_DEV_STOCK_BYTES)
+        snapshot = StockSnapshot.model_validate_json(contents)
+    except (OSError, ValueError, RecursionError) as exc:
+        raise StackCliError(
+            f"Invalid dev stock snapshot '{stock_path}': {type(exc).__name__} (details withheld)"
+        ) from exc
+    sources = [source_string(entry) for entry in snapshot.sources]
+    policy = package_agents_policy(snapshot)
+    return {
+        "mode": "dev-stock",
+        "verified": False,
+        "source_sha": None,
+        "snapshot_sha256": hashlib.sha256(contents).hexdigest(),
+        "sources": [
+            entry if isinstance(entry, str) else entry.model_dump(mode="json", exclude_unset=True)
+            for entry in snapshot.sources
+        ],
+        "pins": {source_identity(source): source for source in sources},
+        "settings": snapshot.settings,
+        "disabled_extensions": snapshot.disabled_extensions,
+        "declarations": package_declarations(snapshot, sources),
+        **({"package_agents": policy["packageAgents"]} if policy else {}),
+        "owned_packages": [],
+        "declared": snapshot.model_dump(
+            mode="json",
+            exclude_unset=True,
+            include={"source_sha", "installer_sha", "reviewed_pin_sha256", "owned_packages", "graph_sha256"},
+        ),
+    }
 
 
 def parse_cached_snapshot(contents: bytes, pin: StackPin) -> dict[str, Any]:
@@ -742,9 +795,19 @@ def _parser() -> argparse.ArgumentParser:
         description="Sync, verify, cache and inspect promoted Pi stack snapshots.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
-    show_parser = sub.add_parser("show", help="Print the verified cached stack snapshot as JSON")
+    show_parser = sub.add_parser(
+        "show",
+        help="Print a stack summary as JSON: `--pin` prints the verified cached snapshot; "
+        "`--stack` and `--stock-dev` are DEV ONLY and UNVERIFIED",
+    )
     show_source = show_parser.add_mutually_exclusive_group(required=True)
     show_source.add_argument("--pin", type=Path, help="Path to stack pin JSON file")
+    show_source.add_argument(
+        "--stock-dev",
+        type=Path,
+        help='DEV ONLY, UNVERIFIED: summarize a local stock snapshot file (`"mode": "dev-stock"`). '
+        "No producer identity or input binding exists; never for pins, installs or promotion",
+    )
     show_source.add_argument(
         "--stack",
         type=Path,
@@ -806,7 +869,12 @@ def main(argv: Sequence[str] | None = None, env: Mapping[str, str] | None = None
             )
             sys.stdout.write(json.dumps(section) + "\n")
         elif args.command == "show":
-            summary = load_dev_stack(args.stack) if args.pin is None else load_cached_stack(args.pin, env)
+            if args.stock_dev is not None:
+                summary = load_dev_stock(args.stock_dev)
+            elif args.pin is None:
+                summary = load_dev_stack(args.stack)
+            else:
+                summary = load_cached_stack(args.pin, env)
             sys.stdout.write(json.dumps(summary) + "\n")
         elif args.command == "sync":
             status = sync_stack(args.pin, env)
