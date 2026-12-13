@@ -70,7 +70,6 @@ function addDeclaredLink(
 		if (!existing.type) existing.type = normalizeMetadata(candidate.type);
 		return;
 	}
-	if (links.size >= MAX_DECLARED_LINKS) return;
 	const type = normalizeMetadata(candidate.type);
 	links.set(candidate.url, {
 		url: candidate.url,
@@ -158,7 +157,7 @@ function normalizeMetadata(value: string | null | undefined): string | undefined
 function formatDeclaredLink(link: DeclaredWebLink): string {
 	const relation = link.relations.map(inlineCode).join(", ");
 	const type = link.type ? `; ${inlineCode(link.type)}` : "";
-	const label = RELATION_LABELS[link.relations[0]] ?? "Declared link";
+	const label = RELATION_LABELS[link.relations[0]];
 	return `- ${label} (${relation}${type}): <${link.url}>`;
 }
 
