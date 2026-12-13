@@ -65,6 +65,8 @@ export class ScenarioSession {
 	pi?: ExtensionAPI;
 	private releases: (() => void)[] = [];
 	private readonly globals: string[] = [];
+	/** `models.json` `apiKey` per provider (e.g. a `!command`), read by parent and child alike. Set before `start()`. */
+	readonly apiKeys: Record<string, string> = {};
 	private readonly transports = new Map<string, NonNullable<ReturnType<typeof getApiProvider>>>();
 
 	constructor(settings: Record<string, unknown> = {}) {
@@ -204,7 +206,7 @@ export class ScenarioSession {
 		const mainTransport = getApiProvider(this.main.api);
 		if (!mainTransport) throw new Error(`Missing transport ${this.main.api}`);
 		this.transports.set(this.main.api, mainTransport);
-		const modelsJson = fauxModelsJson(this.providers);
+		const modelsJson = fauxModelsJson(this.providers, this.apiKeys);
 		writeFileSync(join(this.agentDir, "models.json"), JSON.stringify(modelsJson));
 		const observer: ExtensionFactory = (pi) => {
 			this.pi = pi;

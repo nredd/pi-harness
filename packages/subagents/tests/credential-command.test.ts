@@ -69,6 +69,9 @@ function settled() {
 async function startChild(fails: number, responses: ReturnType<typeof answer>[]) {
 	fixture = new ScenarioSession();
 	const physical = fixture.physical("credphys", "physical", responses);
+	const key = helper(fails);
+	// The `!command` key is configured the way `models.json` would, so parent and child both resolve it.
+	fixture.apiKeys.credphys = key.command;
 	const h = await fixture.start();
 	const keys: (string | undefined)[] = [];
 	/** User prompts each request carried, to tell a resumed transcript from a fresh one. */
@@ -81,14 +84,6 @@ async function startChild(fails: number, responses: ReturnType<typeof answer>[])
 		return delegate.streamSimple(model, context, options);
 	};
 	registerApiProvider({ ...delegate, stream, streamSimple: stream }, fixture.root);
-	const key = helper(fails);
-	// Replace the fixture's literal key with the helper, the way `models.json` would.
-	h.session.modelRuntime.registerProvider("credphys", {
-		baseUrl: physical.getModel().baseUrl,
-		apiKey: key.command,
-		api: physical.api,
-		models: physical.models,
-	});
 	h.setResponses([
 		toolCalls(spawn("credential child", { model: "credphys/physical" })),
 		answer("SPAWNED"),

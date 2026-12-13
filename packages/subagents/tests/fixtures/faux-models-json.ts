@@ -9,14 +9,17 @@ import { InMemoryModelsStore } from "@earendil-works/pi-ai";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
 import { getAgentDir, ModelRegistry, ModelRuntime } from "@earendil-works/pi-coding-agent";
 
-/** One `models.json` provider entry per registration, keyed by provider id. */
-export function fauxModelsJson(providers: readonly FauxProviderRegistration[]): { providers: Record<string, unknown> } {
+/** One `models.json` provider entry per registration, keyed by provider id; `apiKeys` overrides a literal key. */
+export function fauxModelsJson(
+	providers: readonly FauxProviderRegistration[],
+	apiKeys: Readonly<Record<string, string>> = {},
+): { providers: Record<string, unknown> } {
 	const entries: Record<string, { baseUrl: string; apiKey: string; api: string; models: unknown[] }> = {};
 	for (const registration of providers) {
 		for (const model of registration.models) {
 			const entry = entries[model.provider] ?? {
 				baseUrl: model.baseUrl,
-				apiKey: "faux",
+				apiKey: apiKeys[model.provider] ?? "faux",
 				api: registration.api,
 				models: [],
 			};
