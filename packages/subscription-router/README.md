@@ -47,16 +47,16 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 What changed for stock (#1720). Everything about stock below is read from the pinned 1.9.0 declarations and source; none of it has been
 executed on stock, and the existing settle-cancellation case has not been run first (a hosted stock run is pending).
 
-**Owner-approved production cuts.** Each was approved by the owner in the #1720 working session (no issue comment records them, so they are
-named here) and applies only where stated:
+**Approved cuts R1-R4 (production feature, owner-approved, #1720).** Each was approved by the owner in the #1720 working session (no issue
+comment records them, so they are named here), in the same form as the numbered cuts in `tests/integration/README.md`, and applies only where stated:
 
-- Terminal quota errors are never recovered at settle: the router registers no `agent_before_settle` handler, so there is no confirmation, edit,
+- R1: terminal quota errors are never recovered at settle: the router registers no `agent_before_settle` handler, so there is no confirmation, edit,
   continuation, mark or notice, the original error stands and only a fresh request retries. Settle-time partial marking and per-turn terminal
   recovery caps went with it. It does not depend on `ctx.signal`, whose presence does not prove cancellation safety.
-- For a retry without a requester (stock passes `route()` the registering session's context and no requester, and the router cannot tell a
+- R2: for a retry without a requester (stock passes `route()` the registering session's context and no requester, and the router cannot tell a
   private runtime from one shared by several sessions): no failure-inferred block and no switch of the physical model.
-- For such a retry: no read-confirmed mark, because the credential domain of the request cannot be established.
-- For such a retry: no policy trace; the retained model is still visible in the route.
+- R3: for such a retry, no read-confirmed mark, because the credential domain of the request cannot be established.
+- R4: for such a retry, no policy trace; the retained model is still visible in the route.
 
 **Requirement, not a cut.** #1720 requires session evidence to be written only for an established requester, so a route without one writes no
 `router:decision` entry (never through a registrant). On stock the history lives in the branch's route state instead (see "Decision history").
