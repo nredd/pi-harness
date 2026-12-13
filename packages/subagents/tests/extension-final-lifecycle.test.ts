@@ -6,7 +6,7 @@ import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import type { FauxProviderRegistration } from "@earendil-works/pi-ai/compat";
-import { registerFauxProvider } from "@earendil-works/pi-ai/compat";
+import { type FauxResponseStep, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { initTheme, type ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
@@ -890,7 +890,17 @@ describe("index retained defensive guards", () => {
 	});
 
 	it("skips only the unformattable group member and delivers its healthy sibling", async () => {
-		provider.setResponses([answer("bad member result"), answer("healthy member result")]);
+		// Children start in any order: every step answers the member its own prompt names.
+		const results: Record<string, string> = {
+			"bad member": "bad member result",
+			"good member": "healthy member result",
+		};
+		const step: FauxResponseStep = (context) => {
+			const prompt = JSON.stringify(context.messages.filter((m) => m.role === "user"));
+			const member = Object.keys(results).find((name) => prompt.includes(name));
+			return answer(member ? results[member]! : "unmatched");
+		};
+		provider.setResponses([step, step]);
 		const bound = await bind();
 		const bad = await spawn(bound, "bad member");
 		const good = await spawn(bound, "good member");
