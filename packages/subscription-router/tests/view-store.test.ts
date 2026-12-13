@@ -253,7 +253,7 @@ it("matches the stale alias writer fixture with a mark, meter and pool", async (
 	register("source", "Producing collector");
 	const alias = { ...model, provider: "alias" };
 	usage.configureCollectors({ alias: { collector: { id: "source" } } });
-	tracker.mark(alias, { ...decision, evidence: "observed" });
+	tracker.mark(alias, decision);
 	await store.flush();
 	expect((await readRouterQuota(root, NOW)).map(({ label }) => label)).toEqual(["alias daily"]);
 	expect((await usage.get(ctx, alias.provider)).status).toBe("available");
@@ -261,7 +261,14 @@ it("matches the stale alias writer fixture with a mark, meter and pool", async (
 	expect((await usage.get(ctx, alias.provider, { force: true })).status).toBe("stale");
 	await store.flush();
 	const raw = await readFile(join(statePath(root), "view.json"), "utf8");
-	expect(JSON.parse(raw)).toEqual((await fixtureViews()).filter(({ provider }) => provider === alias.provider));
+	// The shared fixture keeps `evidence` on its mark for readers; the writer no longer produces it (cut D3, #1715).
+	const withoutEvidence = (view: { provider: string; marks?: object[] }) => ({
+		...view,
+		marks: view.marks?.map(({ evidence: _evidence, ...mark }: { evidence?: unknown }) => mark),
+	});
+	expect(JSON.parse(raw)).toEqual(
+		(await fixtureViews()).filter(({ provider }) => provider === alias.provider).map(withoutEvidence),
+	);
 });
 
 it("omits unused Codex balance text and stale diagnostic messages", async ({ onTestFinished }) => {

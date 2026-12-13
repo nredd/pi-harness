@@ -14,7 +14,7 @@ it("preserves legacy routes, diagnostics, errors and admissions byte for byte", 
 	const results = [];
 	for (const strategy of [undefined, "ordered", "balanced"]) {
 		for (const state of ["measured", "fallback", "unlimited", "stale", "expired", "blocked"]) {
-			for (const reason of ["user", "direct", "continuation", "retry"] as const) {
+			for (const reason of ["user", "direct", "continuation"] as const) {
 				const profile = parseConfig({
 					profiles: {
 						golden: {

@@ -135,6 +135,7 @@ check-subagents-package-contract:  ## Packed @nredd/pi-subagents (+ croner/nanoi
 
 check-todo-package-contract:  ## Packed @nredd/pi-todo through exact stock Pi 1.9.0
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-todo $(if $(REPORT),--report $(REPORT))
+
 check-dev-tools-package-contract:  ## Packed @nredd/pi-dev-tools through exact stock Pi 1.9.0, incl. real git_status/resource_snapshot calls
 	cd scripts && uv run --locked --project ../tests/integration python stock_package_contract.py --package @nredd/pi-dev-tools $(if $(REPORT),--report $(REPORT))
 

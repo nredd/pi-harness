@@ -307,8 +307,8 @@ def lint(root: Path, prefix: Path) -> None:
     """
     tools = verify(prefix)
     files = run(["/usr/bin/git", "ls-files", "-z"], root).split("\0")
-    # The core Gitlink is independently gated. Everything else is checked, including fixtures.
-    owned = [root / file for file in files if file and not file.startswith("forks/")]
+    # Everything tracked is checked, including fixtures.
+    owned = [root / file for file in files if file]
     shells = [path for path in owned if path.suffix in {".sh", ".bash"}]
     powershell = [path for path in owned if path.suffix in {".ps1", ".psm1", ".psd1"}]
     workflows = [

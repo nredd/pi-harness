@@ -1651,6 +1651,7 @@ def test_all_original_cases_and_new_applicable_gates_share_the_boundary() -> Non
         "check-plan-mode-package-contract",
         "check-subagents-package-contract",
         "check-todo-package-contract",
+        "check-dev-tools-package-contract",
         "check-computer-use-package-contract",
     ):
         assert any(command.startswith(f"make {target} REPORT=") for command in contracts)

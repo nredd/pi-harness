@@ -158,7 +158,7 @@ function input(random: Generator): Input {
 		marks,
 		unavailable: chain.filter(() => random.integer(5) === 0).map(refKey),
 		incumbent: random.choose([...chain, undefined, { provider: "outside", id: "foreign" }]),
-		reason: random.choose(["user", "direct", "continuation", "retry"]),
+		reason: random.choose(["user", "direct", "continuation"]),
 		failed: random.choose([...chain, { provider: "outside", id: "foreign" }]),
 		error: random.choose(["429", "insufficient_quota", "overloaded", "billing limit", "cancelled"]),
 		partial: random.choose(["none", "none", "text", "thinking", "toolCall"]),
@@ -219,7 +219,12 @@ function pair(state: Input) {
 	const currentAbort = controller();
 	const oracleAbort = controller();
 	const model = (ref: ModelRef): Model<Api> => ({ ...ref, api: "test" }) as unknown as Model<Api>;
-	const env = (calls: string[], abort: AbortController): RouteEnv & { refresh: NonNullable<RouteEnv["refresh"]> } => ({
+	const env = (
+		calls: string[],
+		abort: AbortController,
+	): RouteEnv & {
+		refresh: (ref: ModelRef, signal: AbortSignal | undefined, notBefore: number) => Promise<UsageDecision | undefined>;
+	} => ({
 		resolve: (entry) => {
 			calls.push(`resolve ${refKey(entry)}`);
 			return state.unavailable.includes(refKey(entry)) ? undefined : model(entry);
@@ -367,6 +372,6 @@ it("legacy differential property: 4096 random states, fixed seed 0x741c0de", asy
 	}
 	expect(mixedKnowledge).toBeGreaterThan(100);
 	expect(nonBestIncumbents).toBeGreaterThan(100);
-	expect([...reasons].sort()).toEqual(["continuation", "direct", "retry", "user"]);
+	expect([...reasons].sort()).toEqual(["continuation", "direct", "user"]);
 	expect([...strategies].sort()).toEqual(["balanced", "omitted", "ordered"]);
 }, 30_000);

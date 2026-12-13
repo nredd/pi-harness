@@ -2,9 +2,7 @@
   "version": 2,
   "target": { "lines": 0, "functions": 0, "branches": 0, "statements": 0 },
   "enforce_target": true,
-  "unmeasured_trees": [
-    { "path": "forks", "issue": 693, "reason": "Carried core fork patches have no coverage producer; diff coverage vs explicit exclusion is an open owner decision." }
-  ],
+  "unmeasured_trees": [],
   "reclassifications": [
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_runner_smoke.py", "reason": "Delete the smoke probe when self-hosted runner workflows are removed (#1728)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/runner_pools.py", "reason": "Delete pool admission and census because CI uses only hosted runners (#1728)." },

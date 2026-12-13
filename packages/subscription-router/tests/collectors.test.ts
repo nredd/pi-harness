@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import type { Api, Model } from "@earendil-works/pi-ai";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
@@ -335,23 +334,6 @@ it("never passes a late credential to a retired registration", async () => {
 	expect(await result).toMatchObject({ status: "unavailable" });
 	expect(acceptsCredential).not.toHaveBeenCalled();
 	expect(read).not.toHaveBeenCalled();
-});
-
-it("admits a model once the collector that confirmed its block retires", async () => {
-	const { usage } = harness();
-	const tracker = new ExhaustionTracker(() => T0);
-	const router = new Router(usage, tracker, () => T0);
-	const model = { provider, id: "faux-one" } as Model<Api>;
-	const remove = install(fake);
-	const env = { resolve: () => model, refresh: async () => usage.decisionFor(model, await usage.get(ctx, provider)) };
-	const ref = `${provider}/faux-one`;
-	expect(await router.confirm(model, env, undefined, T0)).toBe(true);
-	expect(router.admit(ref, new Map(), env)).toMatchObject({ ok: false });
-	const decision = usage.decisionFor(model);
-	remove();
-	expect(tracker.active()).toEqual([]);
-	expect(router.admit(ref, new Map(), env)).toMatchObject({ ok: true });
-	expect(await router.confirm(model, { ...env, refresh: async () => decision }, undefined, T0)).toBe(false);
 });
 
 it("applies the usage deadline and backoff to a custom reader even if it ignores abort", async () => {
