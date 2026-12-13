@@ -459,6 +459,7 @@ ENFORCED_BUN_PACKAGES = {
     "subscription-router",
     "test-lib",
     "todo",
+    "web-access",
     "workflow-examples",
 }
 

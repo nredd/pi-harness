@@ -151,8 +151,8 @@ def test_web_access_page_server_serves_the_fixture_and_stops() -> None:
         with urllib.request.urlopen(f"{base}/article", timeout=5) as response:
             assert response.headers["content-type"].startswith("text/html")
             assert b"Stock Contract Article" in response.read()
-    with pytest.raises(urllib.error.URLError), urllib.request.urlopen(f"{base}/article", timeout=1):
-        pass
+    with pytest.raises(urllib.error.URLError):
+        urllib.request.urlopen(f"{base}/article", timeout=1)  # noqa: S310 -- fixed loopback http URL
 
 
 def test_web_access_scenario_passes_and_records_both_outcomes(

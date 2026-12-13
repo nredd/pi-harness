@@ -442,7 +442,7 @@
       "owned": ["src/**/*.ts"],
       "exclusions": [],
       "status": "measured",
-      "note": "Branch cap 0 on primary and bun: Imported fork of nicobailon/pi-web-access (#1715); darwin measurement pending",
+      "note": "Branch cap 0 on primary and bun: imported fork of nicobailon/pi-web-access (#1715); 100% measured on darwin locally; Linux to be confirmed by hosted CI",
       "signals": {
         "primary": {
           "report": "coverage/primary/lcov.info",
