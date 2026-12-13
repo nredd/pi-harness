@@ -7,8 +7,7 @@ Do not claim a prerequisite, platform, gate, or live check passed without record
   behavior. Do not add plan, coverage, closure or investigation Markdown; the commit body carries the why.
   `docs/` holds only the references listed in `README.md`.
 - Keep owned TypeScript in npm workspaces and Python environments under uv.
-- `forks/pi` is the only Gitlink. Publish core commits before referencing them. Parent worktrees do
-  not isolate submodule edits; never change a dirty core checkout.
+- Pi is stock (no fork, no Gitlinks): root `overrides` pin the exact version, reviewed under `release/upstream/`.
 - Preserve retained integration baselines, source attribution, and invalid-run annotations.
 - Run format checks, lint, type checks, tests, and relevant real-input/failure-path checks before review.
 - Do not regenerate baselines or relax thresholds to make a failing gate pass.

@@ -135,7 +135,7 @@ class CoreRelease(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, frozen=True)
     tag: str = Field(
         pattern=CORE_TAG.pattern,
-        description="Exact `forks/pi` release tag, independent of a machine's Homebrew installation",
+        description="Exact core release tag, independent of a machine's Homebrew installation",
     )
     integrity: dict[str, str] = Field(
         min_length=1,
@@ -349,19 +349,19 @@ def validate_shipped_stack(stack: Stack) -> None:
         raise ValueError(f"Shipped stack cannot declare local path '{local_sources[0]}'")
 
 
-def validate_release_identity(stack: Stack, gitlink_tag: str, checksums: dict[str, str]) -> None:
+def validate_release_identity(stack: Stack, tag: str, checksums: dict[str, str]) -> None:
     """Require the stack core identity and recorded artifact integrity to agree.
 
     Parameters:
         stack (Stack): canonical personal stack.
-        gitlink_tag (str): exact tag on the `forks/pi` Gitlink.
+        tag (str): exact core release tag the caller verified.
         checksums (dict[str, str]): release URL -> SHA-256 map from the release verifier.
 
     Raises:
-        ValueError: the Gitlink tag or recorded core artifact integrity disagrees.
+        ValueError: the tag or recorded core artifact integrity disagrees.
     """
-    if stack.core.tag != gitlink_tag:
-        raise ValueError(f"Stack core tag '{stack.core.tag}' does not match Gitlink tag '{gitlink_tag}'")
+    if stack.core.tag != tag:
+        raise ValueError(f"Stack core tag '{stack.core.tag}' does not match release tag '{tag}'")
     for name, digest in stack.core.integrity.items():
         if checksums.get(release_asset_url(stack.core.tag, name)) != digest:
             raise ValueError(f"Stack core integrity does not match release asset '{name}'")

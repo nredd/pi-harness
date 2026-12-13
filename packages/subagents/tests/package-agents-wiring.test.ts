@@ -8,10 +8,6 @@
 // trust answer that decides whether a project's `packages[]` is visible arrives
 // afterwards.
 //
-// MOCK SCOPE: the strict-activation case below needs a host that exports
-// `ExtensionStartupError`; the installed SDK (1.1.0) lacks it, so the SDK module
-// gets a stand-in class here. Nothing else in this file depends on it.
-
 import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -20,16 +16,6 @@ import subagentsExtension from "../src/index.ts";
 import { packageNameForPath, resetPackageState } from "../src/package-resources.ts";
 import { listSavedWorkflows, readSavedWorkflow } from "../src/workflow/saved.ts";
 import { type BootedPi, bootPi, ctx, type Hermetic, hermeticDir } from "./fixtures/boot-extension.ts";
-
-vi.mock("@earendil-works/pi-coding-agent", async (importOriginal) => {
-	class ExtensionStartupError extends Error {
-		constructor(message: string, options?: ErrorOptions) {
-			super(message, options);
-			this.name = "ExtensionStartupError";
-		}
-	}
-	return { ...(await importOriginal<object>()), ExtensionStartupError };
-});
 
 const AGENT = "---\nname: pkg-researcher\ndescription: From a package\ntools: read, grep\n---\nYou research.\n";
 
@@ -206,23 +192,6 @@ describe("package-provided agents, wired through the extension", () => {
 
 			await activate();
 			expect(getAllTypes()).not.toContain("pkg-researcher");
-		});
-
-		it("does not abort a strict startup over a package file it was told to ignore", async () => {
-			// `strictAgentFiles` makes an unparseable agent file fail startup,
-			// by design — a checked-in `.pi/agents/` should fail loudly. A package the
-			// user switched off is not theirs to fix, so it must not be read at all.
-			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-			try {
-				env = hermeticDir({ settings: { strictAgentFiles: true, packageAgents: false } });
-				const root = makePackage();
-				writeFileSync(join(root, "agents", "broken.md"), "---\nname: [unclosed\n---\nBody.");
-				writePiSettings("user", [root]);
-
-				await expect(boot(false)).resolves.toBeUndefined();
-			} finally {
-				warn.mockRestore();
-			}
 		});
 	});
 

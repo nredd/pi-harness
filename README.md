@@ -1,6 +1,6 @@
 # Pi harness
 
-Development home for the `@nredd/pi-*` Pi plugins, the Pi core fork, their integration tests and
+Development home for the `@nredd/pi-*` Pi plugins (on stock Pi 1.9.0), their integration tests and
 the exact-stack release tooling.
 
 Documentation lives in this file, each package's `README.md` and git history. `docs/` holds only
@@ -18,7 +18,7 @@ put the why in the commit.
   - `computer-use`, `plan-mode`, `subagents`, `todo`: forks, upstream noted in each README
   - `dev-tools`, `session-kit`, `subscription-router`, `preset`: own extensions and the optional preset
   - `resource-sampler`: Pi-independent ESM library used by session-kit
-- `forks/pi`: the only Gitlink, the `nredd/pi` core fork
+- No Gitlinks: Pi is stock, pinned in root `overrides`
 - `tests/lib/`: private `@nredd/pi-test-lib` workspace, the one copy of shared test helpers: `FakeClock`, `deferred`, faux tool-call turns (`toolCall`, `settled`, `outcomes`, `nextEvent`), terminal constants, the disposable git fixture, temp/agent-dir/config-home sandboxes, the HOME guard, the recording `ExtensionAPI` / context doubles for tests that load an extension factory directly (`createRecordingPi`, `createRecordingContext`; typed against the public SDK types, so they compile on stock releases too) and the non-interactive in-process session harness (`createHarness`, `createTestUiContext`, `createTestExtensionsResult`; public `@earendil-works/pi-coding-agent` root export only; the default loader restores only an active harness-owned faux transport before rerunning extension factories. Callers supplying `fauxProvider` or `resourceLoader` must restore transports themselves after a registry reset. Requests never restore them; the interactive harness stays on the fork's `/testing/interactive`, which needs fork-only `InteractiveModeOptions.{keybindings,footerDataProvider,prepareTools,onInput,onEditorSubmit}`, `InteractiveMode.flushRender()` -> `TUI.flushRender()`, the `FooterDataProvider` and `KeybindingsManager` classes (stock exports only types) and `@earendil-works/pi-tui/testing` `VirtualTerminal`). It imports nothing under `packages/` and is measured at 0/0/0/0 by its own tests (`test-lib` in `coverage/policy.json`). Packages take it as an exact-pinned devDependency; package-specific fixtures stay in the package under its `fixtures/` directory (today `test/fixtures/`; the `test/` -> `tests/` rename is left to the package issues)
 - `release/`: independent measured uv project, `pi_release/` product implementation and the
   `pi-stack-install` entry point; `release/stacks/personal.json` is the maintained package selection;
@@ -118,7 +118,7 @@ make help                    # every target
 ```
 
 - `make install` first runs the root override preflight. The graph pins stock Pi `1.9.0`, so it checks lock metadata offline against `release/upstream/pi-1.9.0.json`; it does not verify provenance and is not `make check`. The fork-backed baseline is commit `3a0df3a9` (see [releases](docs/releases.md#root-override-gate))
-- `make check` never rewrites files and never modifies `forks/`
+- `make check` never rewrites files
 - `PI_TIMEOUT_SCALE` scales package-contract npm and native lint subprocess deadlines. The default
   deadline is 300s, except for the `computer-use` package-contract build, which gets 900s for native
   compilation. The multiplier defaults to `1`, requires a finite number `>= 1`, and caps at `10`; e.g.
@@ -132,13 +132,12 @@ make help                    # every target
   the deadline does not discard bytes already captured. If scratch cleanup fails after a timeout,
   the error adds a fixed notice. CI loses the private log with the job.
   Other package-contract commands report their deadline without including partial output.
-- `check-integration` needs the `forks/pi` Gitlink initialized
 - `check-changelog-fragments` and explicit `fold-changelog` use the managed `tests/integration` uv project;
   folding edits source fragments only, never publishes or releases. Edits to enrolled packages'
   `CHANGELOG.md` files run the scripts gate, including fragment validation, rather than bypassing CI as docs-only
 - `check-commits` validates repository commit subjects independently of workspace selection; set `COMMIT_RANGE=<base>..<head>` locally. CI runs it before path classification on every PR and push
 - `check-ts` takes `WORKSPACES=<paths>` and always checks literal `mkdtemp` and `mkdtempSync`
-  references in owned JS/TS test sources only. Python and the `forks/pi` Gitlink are not scanned.
+  references in owned JS/TS test sources only. Python is not scanned.
   The regex counts comments and strings as well as code (including aliased imports), but misses
   computed spellings assembled from fragments. Use `makeTestTempDir(prefix, onTestFinished)` from
   `@nredd/pi-test-lib/temp-dir` for scratch paths that should live until a test finishes.
@@ -157,7 +156,7 @@ make help                    # every target
   Keep any fixture symlinks and config reset paths inside managed roots.
   `scripts/test-tempdirs-baseline.json` is empty: no owned JS/TS test source outside the
   `tests/lib/src/temp-dir.ts` helper references `mkdtemp`. That is all the scanner proves: Python
-  test helpers, `forks/pi`, and leaks through other APIs (runtime caches, child tools) are not
+  test helpers and leaks through other APIs (runtime caches, child tools) are not
   checked. The baseline may only shrink against the merge base of `HEAD` and `BASE`
   (unset or empty means `origin/main`), like the package layout allowlist. A missing baseline at
   the merge base is allowed for its initial introduction only.
@@ -259,7 +258,7 @@ make help                    # every target
   `maxWorkers: 1` (`computer-use`, `resource-sampler`, `subagents` runtime-build), pinned in `scripts/coverage-configs.test.ts` (#934).
   CI never sets `VITEST_MAX_WORKERS`; locally the `heavy` wrapper sets 2, so these packages now run serially and `computer-use` takes about twice as long locally; CI timings are unchanged.
   A suite that shares state beyond serial files (HOME, ports, global tools) isolates it per file; it does not lean on serialization
-- Packages build and test against the core fork's release tarballs pinned in root `overrides`.
+- Packages build and test against stock Pi 1.9.0 pinned in root `overrides`.
   Stock Pi compatibility is `make check-package-contracts`' job. Its preset audit installs the packed
   preset and loads its footer and skills with the stock resource loader, so a separate preset target
   would duplicate that check. Agent behavior is covered by the in-process suite.
@@ -294,7 +293,7 @@ make help                    # every target
   the native build deadline is still 120 seconds, not a claim that a cold-build cause is proven.
 - CI expands only Ubuntu cells on PRs; macOS runs on `main` and full dispatches, including frozen release verification. See `macOS PR skip` in the PR CI summary. WSL2 is not a CI target.
 - Shared tool and cache setup: [setup-ci-tools](.github/actions/setup-ci-tools/action.yml).
-- Other workflow policy: [installer](.github/workflows/installer.yml), [runtime graph](.github/workflows/runtime-graph.yml), [core forks](.github/workflows/forks.yml),
+- Other workflow policy: [installer](.github/workflows/installer.yml), [runtime graph](.github/workflows/runtime-graph.yml),
   [publishing](.github/workflows/publish.yml). Review policy stays [here](#review-and-merge-evidence); flakes follow the comments in `ci.yml`
 - The path-filtered `Installer` workflow is not required. Its default promotion includes an attested
   dependency graph, so it exercises packages-only, fresh install and rerun, existing-config consent,
@@ -363,7 +362,7 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   `~/code/pi-harness-builds/merge-pr.sh` is a distribution copy, not source. Only after this PR is
   reviewed and merged may the parent copy **all three** scripts together from the merged revision into
   that directory. Do not activate an unreviewed copy or change managed Pi config
-- The helper gates **all** reported checks, including optional fork jobs, not just required contexts.
+- The helper gates **all** reported checks, including optional jobs, not just required contexts.
   It independently verifies every ruleset context against its bound app and reviewed SHA. Missing,
   pending, failed and current cancelled checks refuse. `SKIPPED` remains accepted for non-required
   conditional jobs
@@ -408,42 +407,14 @@ The four Ubuntu jobs are the configured required checks of ruleset `main require
   Any actual conflict resolution or other HEAD change invalidates both reviews; unrelated base advancement does not. Refresh the distribution copy
   only after that reviewed merge. This procedure does not authorize merging router PR135,
   publishing packages, or activating live configuration
-- `forks.yml` is path-filtered and not a required protection check; when triggered, the remaining core Gitlink job must pass before merging
 
-## Core fork
+## Core
 
-The selected core is `v1.3.0-nredd.13`, with GPT-6.2 Sol/Astra in its model catalog.
-See [releases](docs/releases.md) for the artifact and provenance details.
+Pi is no longer forked: the root `overrides` pin stock Pi `1.9.0` (see [releases](docs/releases.md)). The removed fork
+automations, scripts and tests are recorded under "Fork removal cuts (#1715)" there.
 
-- `forks/pi` is `nredd/pi` (integration branch `main`), a patch queue on an `earendil-works/pi` release tag. Inspect it
-  with `git submodule status`; add the `upstream` remote by hand when rebasing the queue
-- A parent worktree does NOT isolate the submodule. Never `--force`, clean or discard inside it
-- Order: core fork PR with its native gate and both reviews, publish the reviewed commit and
-  release, then a parent PR that moves the Gitlink, root `overrides`, `release/stacks/personal.json`
-  and the lockfiles together
-- `make check` is not the core gate. `forks.yml` runs the core suite at the exact Gitlink and
-  the ordinary `tests/integration/scenarios/candidate/test_core_compaction.py` pytest scenario runs the
-  assembled direct/routed child probes after authenticated root installation and `make build`.
-  That scenario no longer uses the fork: it runs `compaction-children.test.ts` through Vitest
-  (`vitest.compaction.config.ts`) against stock Pi and the built `packages/subagents`; the stock run
-  is unverified. The old `targetTokens` test assertion became `reserveTokens` thresholds (approved cut 1), and the
-  fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately
-  approved cut 2); see `tests/integration/README.md`. The scenario requires the built `packages/subagents`, fails rather than skips when
-  missing, and owns its private HOME/auth/tmp and offline environment through `harness.sandbox`.
-  `make check-probes` still lints the whole probe directory and type-checks the other probes against
-  the released host. The fork gate's non-rewriting
-  check runs through measured `scripts/ci_fork_check.py`. It refuses drift from the selected core
-  check list before running any checks, drops Biome's `--write`, and invokes `tsc` through `npx`.
-  It resolves the `setup-node` toolchain once and relies on the job deadline. Unlike Bash command
-  substitution, it rejects NUL bytes rather than stripping them with a version-dependent warning.
-- The Forks system dependency step always installs the upstream packages. It tries the Ubuntu mirrors in
-  turn: Azure first, then the Ubuntu archive if the index or package download
-  fails. Each apt command has its own deadline inside the five-minute step and prints its captured
-  output on completion or timeout. The script writes a scratch sources file, points apt's
-  `Dir::Etc::sourcelist` at it, and disables list cleanup so the runner's configured sources and
-  other repositories' indexes stay in place. An unsupported sources layout fails the step; if both
-  mirrors fail, the log names each one. The script installs the downloaded packages without another
-  network fetch.
+- Child compaction: the `candidate/test_core_compaction.py` scenario and `compaction-children.test.ts` probe were dropped (owner-approved test-only cut, #1715). The old `targetTokens` assertion became `reserveTokens` thresholds (approved cut 1) before that, and the fork-only production `compaction.targetTokens` setting is dropped in favor of stock `reserveTokens` (separately approved cut 2); see `tests/integration/README.md`
+- `make check-probes` lints the whole probe directory and type-checks the probes against the released host
 - The extension forks are imported workspaces, not submodules. They are not kept in sync with
   upstream; each README records where it came from
 
@@ -465,10 +436,9 @@ the moving current main tip. Required checks and reviews remain tied to the unch
 Before publication or promotion, freeze one combined `main` candidate and run the complete CI
 lane for that exact commit. `ci.yml` manual dispatch disables PR shortcuts, executes every owned
 and contracts cell plus the three stack cells that run a stack
-(`ubuntu-24.04` personal and local, `macos-14` local), and calls the existing complete core fork
-gate. It reuses the native checks, packed contracts, Node D/E and standalone D/E producers.
+(`ubuntu-24.04` personal and local, `macos-14` local), and reuses the native checks, packed contracts and Node D/E producers.
 It does not make bench F, live-provider G, linux-arm64 runtime, native desktop or the documented
-standalone auth-interception exclusions into passes.
+Bun standalone D/E (removed with the fork) into passes.
 
 Dispatch it on the frozen candidate:
 

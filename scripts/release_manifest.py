@@ -1,12 +1,11 @@
 """Generate a schema-versioned release manifest from repository identities.
 
-The manifest is generated from Gitlinks and package manifests, never from hand-edited fork pins.
+The manifest is generated from package manifests and lockfiles. The retired `forks` list is always
+empty for new manifests; historical manifests still validate against it.
 `--profile` is deliberately absent: profiles do not exist yet. Runtime-tree archives and third-party
 resolution locks are also outside this first, minimal manifest slice.
 
 References:
-    https://git-scm.com/docs/git-submodule
-    https://git-scm.com/docs/gitmodules
     https://docs.pydantic.dev/latest/concepts/models/
 """
 
@@ -16,7 +15,6 @@ import argparse
 import hashlib
 import json
 import logging
-import re
 import shutil
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -44,10 +42,6 @@ ReleaseId = Annotated[str, StringConstraints(min_length=1)]
 
 class ManifestError(RuntimeError):
     """The release manifest could not be generated from the repository state."""
-
-
-SUBMODULE_STATUS = re.compile(r"(?P<state>[- +U])(?P<commit>[0-9a-f]{40}) (?P<path>[^ ]+)(?: .*)?")
-INDEX_GITLINK = re.compile(r"160000 (?P<commit>[0-9a-f]{40}) \d+\t(?P<path>.+)")
 
 
 class ReleaseInfo(BaseModel):
@@ -105,7 +99,9 @@ class ReleaseManifest(BaseModel):
     model_config = STRICT_MODEL
     schema_version: int = Field(ge=1, le=1, description="Manifest schema version, exactly 1")
     release: ReleaseInfo = Field(description="Release source identity")
-    forks: list[ForkIdentity] = Field(description="Every Gitlink reported by `git submodule status`")
+    forks: list[ForkIdentity] = Field(
+        default_factory=list, description="Retired: Gitlinks of historical manifests; always empty now"
+    )
     owned_packages: list[OwnedPackage] = Field(description="The four owned package manifests")
     third_party: ThirdPartyIdentity = Field(description="Existing repository lockfile identities")
     artifacts: list[Artifact] = Field(description="Explicitly supplied release artifacts")
@@ -194,132 +190,6 @@ def parse_pairs(values: Sequence[str], option: str) -> dict[str, str]:
             raise ManifestError(f"`{option}` repeats name '{name}'")
         pairs[name] = item
     return pairs
-
-
-def submodule_urls(repo_root: Path) -> dict[str, str]:
-    """Read Gitlink paths and URLs from `.gitmodules`.
-
-    Parameters:
-        repo_root (Path): Monorepo root.
-
-    Returns:
-        dict[str, str]: URL by submodule path.
-
-    Raises:
-        ManifestError: If `.gitmodules` declares an incomplete or duplicate path.
-    """
-    gitmodules = repo_root / ".gitmodules"
-    if not gitmodules.is_file():
-        return {}
-    done = run_git(
-        repo_root, "config", "--file", str(gitmodules), "--get-regexp", r"^submodule\..*\.(path|url)$"
-    )
-    fields: dict[str, dict[str, str]] = {}
-    for line in done.stdout.splitlines():
-        key, separator, value = line.partition(" ")
-        if not separator:
-            raise ManifestError(f"Malformed `.gitmodules` entry: '{line}'")
-        prefix, field = key.rsplit(".", 1)
-        fields.setdefault(prefix, {})[field] = value
-    urls: dict[str, str] = {}
-    for values in fields.values():
-        path = values.get("path")
-        url = values.get("url")
-        if not path or not url:
-            raise ManifestError("Each `.gitmodules` submodule requires both `path` and `url`")
-        if path in urls:
-            raise ManifestError(f"Duplicate `.gitmodules` path '{path}'")
-        urls[path] = url
-    return urls
-
-
-def gitlinks(repo_root: Path) -> list[ForkIdentity]:
-    """Describe every Gitlink that `git submodule status` reports.
-
-    Parameters:
-        repo_root (Path): Monorepo root.
-
-    Returns:
-        list[ForkIdentity]: Gitlink identities in Git's status order.
-
-    Raises:
-        ManifestError: If Git status or `.gitmodules` data is malformed.
-    """
-    urls = submodule_urls(repo_root)
-    indexed = indexed_gitlinks(repo_root)
-    done = run_git(repo_root, "submodule", "status")
-    forks: list[ForkIdentity] = []
-    for line in done.stdout.splitlines():
-        match = SUBMODULE_STATUS.fullmatch(line)
-        if match is None:
-            raise ManifestError(f"Malformed `git submodule status` entry: '{line}'")
-        state = match.group("state")
-        path = match.group("path")
-        if path not in urls:
-            raise ManifestError(f"Gitlink '{path}' has no URL in `.gitmodules`")
-        if path not in indexed:
-            raise ManifestError(
-                f"`git submodule status` reports '{path}' but the index has no Gitlink for it"
-            )
-        # The identity is the INDEXED Gitlink. A `+` entry carries the checkout's HEAD instead,
-        # which is a different commit when the fork was moved by hand (allowed only with
-        # `--allow-dirty`); recording that would misidentify the selected source.
-        commit = indexed[path]
-        checkout = repo_root / path
-        initialized = state[0] != "-" and (checkout / ".git").exists()
-        tag = exact_tag(checkout, commit) if initialized else None
-        forks.append(
-            ForkIdentity(
-                path=path,
-                commit=commit,
-                remote_url=urls[path],
-                initialized=initialized,
-                tag=tag,
-                fetched_tag_object=None,
-            )
-        )
-    return forks
-
-
-def indexed_gitlinks(repo_root: Path) -> dict[str, str]:
-    """Read every Gitlink (mode 160000) from the monorepo index.
-
-    Parameters:
-        repo_root (Path): Monorepo root.
-
-    Returns:
-        dict[str, str]: Gitlink path -> commit, from `git ls-files -s`.
-
-    Raises:
-        ManifestError: If an index line cannot be parsed.
-    """
-    done = run_git(repo_root, "ls-files", "-s")
-    links: dict[str, str] = {}
-    for line in done.stdout.splitlines():
-        if not line.startswith("160000 "):
-            continue
-        match = INDEX_GITLINK.fullmatch(line)
-        if match is None:
-            raise ManifestError(f"Malformed index Gitlink entry: '{line}'")
-        links[match.group("path")] = match.group("commit")
-    return links
-
-
-def exact_tag(checkout: Path, commit: str) -> str | None:
-    """Return an exact local tag for one commit of a submodule checkout, if Git has one.
-
-    Parameters:
-        checkout (Path): Initialized submodule checkout.
-        commit (str): The indexed Gitlink commit to describe (not the checkout's HEAD).
-
-    Returns:
-        str | None: Exact tag name, or `None` when no local exact tag points at `commit`.
-    """
-    try:
-        done = run_git(checkout, "describe", "--tags", "--exact-match", commit)
-    except ManifestError:
-        return None
-    return done.stdout.strip() or None
 
 
 def owned_packages(repo_root: Path) -> list[OwnedPackage]:
@@ -459,7 +329,7 @@ def build_manifest(
         raw = {
             "schema_version": 1,
             "release": {"id": release_id, "created_at": timestamp, "commit": commit, "dirty": dirty},
-            "forks": [fork.model_dump() for fork in gitlinks(repo_root)],
+            "forks": [],
             "owned_packages": [package.model_dump() for package in owned_packages(repo_root)],
             "third_party": third_party_identity(repo_root).model_dump(),
             "artifacts": [artifact.model_dump() for artifact in artifacts(artifact_specs, artifact_urls)],

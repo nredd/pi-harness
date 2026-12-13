@@ -101,7 +101,7 @@ describe("home injection without real-home filesystem access", () => {
 	it("loads and locates custom agents from the injected home", () => {
 		const file = join(home, ".pi", "agent", "agents", "injected.md");
 		write(file, "---\ndescription: isolated\n---\nISOLATED AGENT");
-		const agents = loadCustomAgents(cwd, false, { homeDir: home });
+		const agents = loadCustomAgents(cwd, { homeDir: home });
 		expect([...agents.keys()]).toEqual(["injected"]);
 		expect(findAgentFile("injected", cwd, home)?.path).toBe(file);
 	});

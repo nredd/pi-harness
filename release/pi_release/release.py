@@ -1,14 +1,9 @@
-"""Install the released core into a private prefix using the tap formula's npm/resource steps.
+"""Verify the root stock Pi overrides and fetch, verify and attest release assets for the installer.
 
-No tap is read at runtime. The copied recipe installs the coding-agent tgz globally, replaces
-its nested `pi-agent-core`, `pi-ai` and `pi-tui` with the release tgzs, and prunes foreign native
-prebuilds.
-
-`--verify-root-overrides` gates the root `package.json` overrides the same way before any
-`npm ci`. Fork release URL overrides are checked against the release; exact-version overrides are
-checked offline against the reviewed `release/upstream/pi-<version>.json` pin. This module and
-`pi_release.paths` are standard library only, so it runs under a bare
-`PYTHONPATH=release python3 -m pi_release.release` with no `uv sync`.
+`--verify-root-overrides` gates the root `package.json` overrides before any `npm ci`: exact-version
+overrides are checked offline against the reviewed `release/upstream/pi-<version>.json` pin. This module
+and `pi_release.paths` are standard library only, so it runs under a bare
+`PYTHONPATH=release python3 -m pi_release.release --verify-root-overrides` with no `uv sync`.
 
 References:
 - https://github.com/nredd/homebrew-tap/blob/main/Formula/pi-coding-agent.rb
@@ -24,13 +19,9 @@ import hashlib
 import json
 import logging
 import os
-import platform
 import re
-import shutil
 import ssl
 import subprocess
-import tarfile
-import tempfile
 import time
 import traceback
 import unicodedata
@@ -55,7 +46,7 @@ from urllib.request import (
     build_opener,
 )
 
-from pi_release.paths import GH_BIN, NPM_BIN, REPO_ROOT
+from pi_release.paths import GH_BIN, REPO_ROOT
 
 LOGGER = logging.getLogger(__name__)
 CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=None)
@@ -112,17 +103,6 @@ LEGACY_CHECKSUMS = MappingProxyType(
     }
 )
 LEGACY_RELEASE_TAGS = frozenset(LEGACY_CHECKSUMS)
-# Fork packages swapped into the nested `node_modules`, each with a (file, token) that exists only in
-# the fork build. A skipped or registry-copy stage fails the token check. Legacy tags predate them.
-STAGED_PACKAGES = MappingProxyType(
-    {
-        "pi-agent-core": ("dist/agent.js", "beforeProviderRequest"),
-        "pi-ai": ("dist/api/openai-responses-shared.js", "DEFAULT_REASONING_SUMMARY"),
-        "pi-tui": ("dist/index.js", "copyGutterEndMarker"),
-    }
-)
-# Every asset the harness consumes, coding-agent first: it is the one npm installs. The other
-# three replace the registry copies npm nests under it (see `STAGED_PACKAGES`).
 RELEASE_PACKAGES = ("pi-coding-agent", "pi-tui", "pi-agent-core", "pi-ai")
 CORE_REPO = "nredd/pi"
 ATTESTATION_WORKFLOW = f"{CORE_REPO}/.github/workflows/fork-release.yml"
@@ -1178,52 +1158,6 @@ def verify_asset(path: Path, url: str, checksums: Mapping[str, str]) -> None:
     LOGGER.info(f"Release asset '{url}' sha256={actual}")
 
 
-def download_verified_asset(
-    url: str,
-    tag: str,
-    checksums: Mapping[str, str],
-    destination: Path,
-    provenance: ProvenanceCheck | None = None,
-) -> Path:
-    """Download one release asset, then require its recorded sha256 and, for new tags, provenance.
-
-    Parameters:
-        url (str): canonical release URL.
-        tag (str): exact core tag the URL belongs to.
-        checksums (Mapping[str, str]): the tag's recorded assets.
-        destination (Path): file to write.
-        provenance (ProvenanceCheck | None): per-asset verifier taking the asset and tag;
-            defaults to `verify_provenance` (the caller's `gh` login).
-
-    Returns:
-        Path: `destination`, whose bytes are verified.
-
-    Raises:
-        ValueError: no recorded checksum or the bytes disagree.
-        RuntimeError: a non-legacy asset lacks the required provenance.
-        FileNotFoundError: a non-legacy asset needs `gh`, which is unavailable.
-        FetchError: the public download failed with a normalized URL/reason diagnostic.
-        OSError: writing the downloaded bytes to `destination` failed.
-    """
-    destination.write_bytes(fetch_bytes(url))
-    verify_asset(destination, url, checksums)
-    if tag not in LEGACY_RELEASE_TAGS:
-        (provenance or verify_provenance)(destination, tag)
-    return destination
-
-
-def _npm_integrity(path: Path) -> str:
-    """Return the npm SRI string (`sha512-<base64>`) of a file's bytes.
-
-    Parameters:
-        path (Path): file to digest.
-
-    Returns:
-        str: SRI integrity value as written in `package-lock.json`.
-    """
-    return "sha512-" + base64.b64encode(hashlib.sha512(path.read_bytes()).digest()).decode("ascii")
-
-
 def _read_json_object(path: Path) -> dict[str, object]:
     """Read a JSON file that must hold an object.
 
@@ -1243,41 +1177,6 @@ def _read_json_object(path: Path) -> dict[str, object]:
     if not isinstance(data, dict):
         raise ValueError(f"Expected a JSON object in '{path}'")
     return data
-
-
-def _root_override_pins(manifest: dict[str, object]) -> dict[str, tuple[str, str]]:
-    """Parse the four required core overrides into exact `(tag, url)` pins.
-
-    Parameters:
-        manifest (dict[str, object]): root `package.json`.
-
-    Returns:
-        dict[str, tuple[str, str]]: package name -> (release tag, asset URL), in `RELEASE_PACKAGES` order.
-
-    Raises:
-        ValueError: a core override is missing, extra, not a plain release URL, or names a foreign asset.
-    """
-    overrides = manifest.get("overrides")
-    if not isinstance(overrides, dict):
-        raise ValueError("Root `package.json` has no `overrides` object")
-    expected = [f"{ROOT_OVERRIDE_SCOPE}{package}" for package in RELEASE_PACKAGES]
-    scoped = sorted(name for name in overrides if name.startswith(ROOT_OVERRIDE_SCOPE))
-    if scoped != sorted(expected):
-        raise ValueError(
-            f"Root `{ROOT_OVERRIDE_SCOPE}*` overrides must be exactly {expected}, found {scoped}"
-        )
-    pins: dict[str, tuple[str, str]] = {}
-    for package, name in zip(RELEASE_PACKAGES, expected, strict=True):
-        url = overrides[name]
-        if not isinstance(url, str) or not url.startswith(RELEASE_URL_PREFIX):
-            raise ValueError(f"Override '{name}' must be a `{RELEASE_URL_PREFIX}` URL, found '{url}'")
-        tag = url.removeprefix(RELEASE_URL_PREFIX).partition("/")[0]
-        if TAG.fullmatch(tag) is None or url != release_package_urls(tag)[package]:
-            raise ValueError(
-                f"Override '{name}' is not the canonical '{package}' asset of a core tag: '{url}'"
-            )
-        pins[name] = (tag, url)
-    return pins
 
 
 def _locked_packages(root: Path) -> dict[str, object]:
@@ -1466,274 +1365,53 @@ def _locked_integrity(packages: dict[str, object], name: str, url: str) -> str:
 
 
 def verify_root_overrides(root: Path) -> None:
-    """Verify every root core override against the lockfile and the recorded release, before `npm ci`.
+    """Verify every root core override against the lockfile and the reviewed stock pin, before `npm ci`.
 
-    Exact-version overrides select the stock path (`_verify_stock_root_overrides`, offline, against
-    the reviewed upstream pin). Fork URL overrides, as at the immutable baseline commit recorded in
-    `docs/releases.md`, take the checks below.
-
-    For each of the four `@earendil-works` overrides: the lockfile `resolved` equals the override
-    URL, its `integrity` is sha512 SRI, the downloaded tarball matches the tag's recorded sha256
-    (frozen `LEGACY_CHECKSUMS` for legacy tags, a published `SHA256SUMS` covering all of
-    `RELEASE_PACKAGES` otherwise) and the lockfile sha512, and non-legacy tags also pass
-    `verify_provenance` at the exact tag. Tags come only from `package.json`, never a Gitlink.
+    Exact-version overrides are checked offline against the reviewed `release/upstream/pi-<version>.json`
+    pin (`_verify_stock_root_overrides`). Fork release URL overrides are retired and refused.
 
     Parameters:
         root (Path): repository root holding `package.json` and `package-lock.json`.
 
     Raises:
-        ValueError: any override, lock entry, checksum or integrity disagrees.
-        RuntimeError: a non-legacy asset lacks the required provenance.
-        FileNotFoundError: a non-legacy tag needs `gh`, which is unavailable.
-        OSError: an asset download (including `URLError`) or scratch write failed.
+        ValueError: any override or lock entry disagrees with the reviewed pin, or an override is not an
+            exact stock version.
+        OSError: a manifest, lockfile or pin cannot be read.
     """
     manifest = _read_json_object(root / "package.json")
     stock_version = _stock_override_version(manifest)
     if stock_version is not None:
         _verify_stock_root_overrides(root, manifest, stock_version)
         return
-    pins = _root_override_pins(manifest)
-    packages = _locked_packages(root)
-    integrities = {name: _locked_integrity(packages, name, url) for name, (_tag, url) in pins.items()}
-    checksums_by_tag: dict[str, dict[str, str]] = {}
-    with tempfile.TemporaryDirectory(prefix="root-overrides-") as scratch:
-        for name, (tag, url) in pins.items():
-            if tag not in checksums_by_tag:
-                checksums_by_tag[tag] = release_checksums(tag)
-                missing = [u for u in release_package_urls(tag).values() if u not in checksums_by_tag[tag]]
-                if missing and tag not in LEGACY_RELEASE_TAGS:
-                    raise ValueError(f"Release '{tag}' does not publish checksums for {missing}")
-            asset = Path(scratch) / name.removeprefix(ROOT_OVERRIDE_SCOPE)
-            download_verified_asset(url, tag, checksums_by_tag[tag], asset)
-            actual = _npm_integrity(asset)
-            if actual != integrities[name]:
-                raise ValueError(
-                    f"Lockfile `integrity` mismatch for '{name}': '{actual}', expected '{integrities[name]}'"
-                )
-            LOGGER.info(f"Root override '{name}' verified at '{tag}'")
-
-
-def prune_native(node_modules: Path, system: str, arch: str) -> None:
-    """Keep only host-native prebuild directories, matching the formula.
-
-    Parameters:
-        node_modules (Path): coding-agent's nested dependencies.
-        system (str): node OS name.
-        arch (str): node architecture name.
-    """
-    for pattern, wanted in (
-        ("koffi/build/koffi/*", f"{system}_{arch}"),
-        ("@earendil-works/pi-tui/native/**/prebuilds/*", f"{system}-{arch}"),
-    ):
-        for directory in node_modules.glob(pattern):
-            if directory.is_dir() and directory.name != wanted:
-                shutil.rmtree(directory)
-
-
-def release_tarballs(tag: str) -> list[str]:
-    """Return the release tarball filenames of `RELEASE_PACKAGES` for one core tag, in order.
-
-    Parameters:
-        tag (str): core fork release tag.
-
-    Returns:
-        list[str]: filenames; the first is the one npm installs, the rest are staged over its nested deps.
-
-    Raises:
-        ValueError: not a core fork release tag.
-    """
-    return [url.rsplit("/", 1)[1] for url in release_package_urls(tag).values()]
-
-
-def stage_package(package: str, asset: Path, modules: Path, unpack_root: Path, tag: str) -> Path:
-    """Replace the nested registry copy of a fork package with its verified release tgz.
-
-    Parameters:
-        package (str): `STAGED_PACKAGES` key, e.g. `pi-ai`.
-        asset (Path): verified release tarball.
-        modules (Path): nested `node_modules` of the installed coding-agent.
-        unpack_root (Path): scratch directory for the extracted tarball.
-        tag (str): released core tag, for the log line only.
-
-    Returns:
-        Path: the staged package directory.
-    """
-    destination = modules / "@earendil-works" / package
-    if destination.exists():
-        shutil.rmtree(destination)
-    unpack = unpack_root / package
-    with tarfile.open(asset) as archive:
-        archive.extractall(unpack, filter="data")
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(unpack / "package"), destination)
-    LOGGER.info(f"Staged '{package}' from '{tag}'")
-    return destination
-
-
-def assert_fork_markers(modules: Path, tag: str) -> None:
-    """Fail unless every nested staged package carries its fork-only token (skipped stage = registry copy).
-
-    Parameters:
-        modules (Path): nested `node_modules` of the installed coding-agent.
-        tag (str): released core tag; legacy tags predate the markers and are not checked.
-
-    Raises:
-        RuntimeError: a `STAGED_PACKAGES` package is missing or lacks its marker.
-    """
-    if tag in LEGACY_RELEASE_TAGS:
-        return
-    for package, (relative, token) in STAGED_PACKAGES.items():
-        marker = modules / "@earendil-works" / package / relative
-        if not marker.is_file() or token not in marker.read_text(encoding="utf-8", errors="replace"):
-            raise RuntimeError(f"Installed `{package}` lacks fork marker `{token}` in '{relative}'")
-
-
-def fetch_release(
-    tag: str,
-    prefix: Path,
-    provenance: ProvenanceCheck | None = None,
-    checksums: Mapping[str, str] | None = None,
-    *,
-    npm_bin: str | None = None,
-) -> Path:
-    """Verify every consumed release asset, then install into a new private prefix, never the live one.
-
-    New tags must publish all of `RELEASE_PACKAGES`. Legacy tags are verified for exactly the assets
-    in `LEGACY_CHECKSUMS`. The coding-agent tgz is installed by npm; the verified `pi-agent-core`,
-    `pi-ai` and `pi-tui` tgzs then replace the registry copies nested under it, like the formula. For
-    non-legacy tags each staged package must contain its fork-only `STAGED_PACKAGES` token.
-
-    Parameters:
-        tag (str): released core tag.
-        prefix (Path): empty installation prefix.
-        provenance (ProvenanceCheck | None): per-asset verifier taking the asset and tag;
-            defaults to `verify_provenance` (the caller's `gh` login).
-        checksums (Mapping[str, str] | None): release URL -> SHA-256 the downloaded bytes must
-            match; defaults to `release_checksums(tag)`.
-        npm_bin (str | None): preflight-selected dispatcher path, default `NPM_BIN`.
-
-    Returns:
-        Path: private pi executable.
-
-    Raises:
-        ValueError: invalid tag, nonempty prefix, or missing/mismatched recorded checksums.
-        RuntimeError: provenance or npm installation failed, or a staged package lacks its fork marker.
-        FileNotFoundError: npm is unavailable.
-    """
-    package_urls = release_package_urls(tag)
-    urls = list(package_urls.values())
-    if prefix.exists() and any(prefix.iterdir()):
-        raise ValueError(f"Release prefix must be empty: '{prefix}'")
-    checksums = dict(release_checksums(tag) if checksums is None else checksums)
-    if tag in LEGACY_RELEASE_TAGS:
-        urls = [url for url in urls if url in checksums]
-    for url in urls:
-        if url not in checksums:
-            raise ValueError(f"No recorded release checksum for '{url}'")
-    npm_bin = str(Path(npm_bin or NPM_BIN).absolute())
-    if not Path(npm_bin).is_file():
-        raise FileNotFoundError(f"Release installation requires `npm` at '{npm_bin}'")
-    prefix.mkdir(parents=True, exist_ok=True)
-    home = prefix / "fetch-home"
-    home.mkdir()
-    for name in ("npmrc-user", "npmrc-global"):
-        (prefix / name).touch()
-    env = {
-        "PATH": os.environ.get("PATH", os.defpath),
-        "HOME": str(home),
-        "npm_config_userconfig": str(prefix / "npmrc-user"),
-        "npm_config_globalconfig": str(prefix / "npmrc-global"),
-        "npm_config_cache": str(prefix / "npm-cache"),
-        "PI_SKIP_VERSION_CHECK": "1",
-    }
-    assets = {}
-    for package, url in package_urls.items():
-        if url in urls:
-            asset = prefix / url.rsplit("/", 1)[1]
-            assets[package] = download_verified_asset(url, tag, checksums, asset, provenance)
-    try:
-        subprocess.check_output(
-            [
-                npm_bin,
-                "install",
-                "--global",
-                "--prefix",
-                str(prefix),
-                "--min-release-age=0",
-                "--build-from-source",
-                "--ignore-scripts",
-                "--loglevel=silly",
-                str(assets["pi-coding-agent"]),
-            ],
-            cwd=prefix,
-            env=child_environment(os.environ, overrides=env),
-            text=True,
-            stderr=subprocess.STDOUT,
-            timeout=600,
-        )
-    except (OSError, subprocess.SubprocessError) as error:
-        detail = (
-            _error_tail(error)
-            if isinstance(error, (subprocess.CalledProcessError, subprocess.TimeoutExpired))
-            else str(error)
-        )
-        failure = detached_exception(RuntimeError(f"Core release npm installation failed: {detail}"), error)
-    else:
-        failure = None
-    if failure is not None:
-        raise failure from failure.__cause__
-    modules = prefix / "lib/node_modules/@earendil-works/pi-coding-agent/node_modules"
-    for package in STAGED_PACKAGES:
-        if package in assets:
-            stage_package(package, assets[package], modules, prefix / "release-resources", tag)
-    assert_fork_markers(modules, tag)
-    system = "darwin" if platform.system() == "Darwin" else "linux"
-    arch = "arm64" if platform.machine() in {"arm64", "aarch64"} else "x64"
-    prune_native(modules, system, arch)
-    binary = prefix / "bin/pi"
-    LOGGER.info(f"Resolved binary '{binary}' from '{tag}'")
-    return binary
+    raise ValueError("Root core overrides must be exact stock versions; fork release URLs are retired")
 
 
 def main() -> None:
-    """Fetch a supplied tag, or verify the root overrides before `npm ci`.
+    """Verify the root core overrides before `npm ci`.
 
     Returns:
-        None: the requested installation or verification completed.
+        None: the verification completed.
 
     Raises:
-        SystemExit: invalid CLI arguments or failed root override verification.
-        OSError | ValueError | RuntimeError: release resolution, verification or installation failed.
+        SystemExit: failed root override verification.
     """
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0] if __doc__ else None)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--tag")
-    source.add_argument(
+    parser.add_argument(
         "--verify-root-overrides",
         action="store_true",
-        help="verify the root `package.json` core overrides against the lockfile and release",
+        required=True,
+        help="verify the root `package.json` core overrides against the lockfile and the reviewed pin",
     )
-    parser.add_argument("--prefix", type=Path, help="empty install prefix (with --tag)")
-    parser.add_argument(
-        "--root", type=Path, default=REPO_ROOT, help="repository root for --verify-root-overrides"
-    )
+    parser.add_argument("--root", type=Path, default=REPO_ROOT, help="repository root")
     args = parser.parse_args()
-    if args.verify_root_overrides:
-        if args.prefix is not None:
-            parser.error("`--prefix` does not apply to `--verify-root-overrides`")
-        try:
-            verify_root_overrides(args.root.resolve())
-        except (ValueError, RuntimeError, OSError) as error:
-            failure = detached_exception(
-                SystemExit(f"Root core override verification failed: {error}"), error
-            )
-        else:
-            return
-        raise failure from failure.__cause__
-    if args.prefix is None:
-        parser.error("`--prefix` is required with `--tag`")
-    fetch_release(args.tag, args.prefix.resolve())
+    try:
+        verify_root_overrides(args.root.resolve())
+    except (ValueError, RuntimeError, OSError) as error:
+        failure = detached_exception(SystemExit(f"Root core override verification failed: {error}"), error)
+    else:
+        return
+    raise failure from failure.__cause__
 
 
 if __name__ == "__main__":

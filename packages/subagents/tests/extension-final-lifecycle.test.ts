@@ -34,7 +34,6 @@ import {
 	startSession,
 } from "./fixtures/boot-extension.ts";
 import { fauxModelRegistry } from "./fixtures/faux-models-json.ts";
-import { provideHostStartupError } from "./fixtures/host-startup-error.ts";
 import { answer } from "./fixtures/scenario-session.ts";
 
 interface Registry {
@@ -467,7 +466,7 @@ describe("index menu and branch races", () => {
 });
 
 describe("index scheduler and file errors", () => {
-	it("rethrows a non-strict canonical load error instead of binding a partially loaded registry", async () => {
+	it("rethrows a canonical load error instead of binding a partially loaded registry", async () => {
 		const dir = join(env.dir, ".pi", "agents");
 		mkdirSync(dir);
 		// Valid YAML, invalid tools shape: String(fm.tools) cannot invoke a string
@@ -483,16 +482,6 @@ describe("index scheduler and file errors", () => {
 		rmSync(join(dir, "broken-tools.md"));
 		await startSession(bound.boot.lifecycle, true, bound.context);
 		expect(bound.boot.pi.events.emit).toHaveBeenCalledWith("subagents:ready", {});
-	});
-
-	it("fails the canonical strict bind on malformed project frontmatter without starting a child", async () => {
-		provideHostStartupError();
-		configure({ strictAgentFiles: true });
-		const dir = join(env.dir, ".pi", "agents");
-		mkdirSync(dir);
-		writeFileSync(join(dir, "broken.md"), "---\ndescription: [unterminated\n---\nPrivate prompt.");
-		await expect(bind()).rejects.toMatchObject({ name: "ExtensionStartupError" });
-		expect(provider.state.callCount).toBe(0);
 	});
 
 	it("refuses resuming a real startup failure that never acquired a session", async () => {

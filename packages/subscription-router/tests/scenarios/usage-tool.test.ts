@@ -117,7 +117,6 @@ describe("subscription_usage tool", () => {
 			};
 			expect(result.details).toMatchObject({
 				snapshots: [{ provider: "anthropic", status: statuses[mode as keyof typeof statuses] }],
-				blocks: [],
 			});
 			if (mode === "invalid-reset") {
 				expect(usage.decisionFor({ provider: "anthropic", id: "sonnet" })).toMatchObject({

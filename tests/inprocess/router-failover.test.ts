@@ -2,7 +2,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
@@ -22,7 +21,7 @@ afterEach(async () => {
 	Reflect.deleteProperty(globalThis, "__routerMutation");
 });
 
-it("a routed @deep child mutates once and retains its result and identity when A exhausts and B answers", async () => {
+it("a routed @deep child retains its mutation and identity when the failed member retries", async () => {
 	fixture = new ScenarioSession({
 		modelTiers: { deep: ["router/deep"] },
 		modelResolution: { onUnmapped: "error", onUnavailable: "error" },
@@ -31,14 +30,7 @@ it("a routed @deep child mutates once and retains its result and identity when A
 	const usage = new CachedUsage(clock);
 	usage.set("child-a", 0);
 	usage.set("child-b", 0);
-	const entered = deferred();
-	const release = deferred();
-	usage.onRefresh = async (provider) => {
-		entered.resolve();
-		await release.promise;
-		usage.set(provider, 100);
-	};
-	const tracker = new ExhaustionTracker(clock.now);
+	const tracker = new ExhaustionTracker();
 	const options: SubscriptionRouterOptions = {
 		config: {
 			ok: true,
@@ -62,7 +54,7 @@ it("a routed @deep child mutates once and retains its result and identity when A
 		join(fixture.agentDir, "settings.json"),
 		JSON.stringify({
 			extensions: [fileURLToPath(new URL("./fixtures/tier-router.ts", import.meta.url))],
-			// Retryable error below: the retry route fails over (a terminal error is no longer recovered at settle, cut R1, #1720).
+			// Retry remains on the failed member (cuts R2-R6, #1715).
 			retry: { enabled: true, maxRetries: 1, baseDelayMs: 0 },
 		}),
 	);
@@ -86,6 +78,10 @@ it("a routed @deep child mutates once and retains its result and identity when A
 			errorMessage: "429 Too Many Requests: rate_limit_error",
 			timestamp: clock.now(),
 		}),
+		(context) => {
+			expect(context.messages).toContainEqual(expect.objectContaining({ role: "toolResult", toolName: "mutate" }));
+			return answer("A retained the result");
+		},
 	]);
 	const b = fixture.physical(
 		"child-b",
@@ -107,7 +103,6 @@ it("a routed @deep child mutates once and retains its result and identity when A
 	const h = await fixture.start({ noRouter: true, factories: [createSubscriptionRouter(options)] });
 	h.setResponses([toolCalls(spawn("routed child", { model: "@deep" })), answer("SPAWNED"), answer("NOTED")]);
 	await h.session.prompt("start one routed child");
-	await entered.promise;
 	const result = h.session.messages.find((message) => message.role === "toolResult" && message.toolName === "Agent");
 	const id =
 		result?.role === "toolResult"
@@ -115,35 +110,30 @@ it("a routed @deep child mutates once and retains its result and identity when A
 			: undefined;
 	if (!id) throw new Error("Missing real child ID");
 	const record = fixture.record(id);
+	await record.promise;
 	const session = record.session;
 	if (!session) throw new Error("Missing active child session");
 	const sessionId = session.sessionId;
 	const active = session.getActiveToolNames();
 	expect(active).toContain("mutate");
-	try {
-		release.resolve();
-		await record.promise;
-		expect(fixture.record(id)).toBe(record);
-		expect(record.session).toBe(session);
-		expect(session.sessionId).toBe(sessionId);
-		expect(session.model).toMatchObject({ provider: "router", id: "deep" });
-		expect(session.getActiveToolNames()).toEqual(active);
-		expect(record).toMatchObject({
-			status: "completed",
-			result: "B retained the result",
-			invocation: { modelId: "child-b/second", thinking: "high" },
-		});
-		expect(effects).toBe(1);
-		expect(readFileSync(target, "utf8")).toBe("effect-1");
-		expect([a.state.callCount, b.state.callCount]).toEqual([2, 1]);
-		expect(session.messages.at(-1)).toMatchObject({
-			role: "assistant",
-			provider: "child-b",
-			model: "second",
-			thinkingLevel: "high",
-		});
-		expect(session.sessionManager.getBranch().filter((entry) => entry.type === "model_change")).toHaveLength(1);
-	} finally {
-		release.resolve();
-	}
+	await record.promise;
+	expect(fixture.record(id)).toBe(record);
+	expect(record.session).toBe(session);
+	expect(session.sessionId).toBe(sessionId);
+	expect(session.model).toMatchObject({ provider: "router", id: "deep" });
+	expect(session.getActiveToolNames()).toEqual(active);
+	expect(record).toMatchObject({
+		status: "completed",
+		result: "A retained the result",
+		invocation: { modelId: "child-a/first" },
+	});
+	expect(effects).toBe(1);
+	expect(readFileSync(target, "utf8")).toBe("effect-1");
+	expect([a.state.callCount, b.state.callCount]).toEqual([3, 0]);
+	expect(session.messages.at(-1)).toMatchObject({
+		role: "assistant",
+		provider: "child-a",
+		model: "first",
+	});
+	expect(session.sessionManager.getBranch().filter((entry) => entry.type === "model_change")).toHaveLength(1);
 });

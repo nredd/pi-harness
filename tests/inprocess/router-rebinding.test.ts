@@ -7,10 +7,9 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { AgentSession, DefaultResourceLoader, SessionManager } from "@earendil-works/pi-coding-agent";
+import { AgentSession, SessionManager } from "@earendil-works/pi-coding-agent";
 import { deferred } from "@nredd/pi-test-lib/deferred";
 import { toolCalls } from "@nredd/pi-test-lib/faux";
-import { createHarness } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it, vi } from "vitest";
 import { AgentManager } from "../../packages/subagents/src/agent-manager.ts";
 import { answer, ScenarioSession, spawn } from "../../packages/subagents/tests/fixtures/scenario-session.ts";
@@ -125,45 +124,6 @@ it("control: with the last-registered child alive a sibling routes on unmodified
 	expect(a.result).toBe("A DONE");
 });
 
-it("#581: a sibling and parent route after an unstarted disk-loaded child is disposed", {
-	timeout: 30_000,
-}, async () => {
-	const fleet = await startFleet([toolCalls({ name: "hold", args: {} }), answer("PARENT ROUTED"), answer("A DONE")]);
-	const a = await startChild(fleet, "child a");
-	await fleet.hold.entered;
-	await registerAndDisposeUnstarted(fleet);
-	const parent = await routeParent(fleet);
-	fleet.hold.release();
-	await a.promise;
-	expectRouted(parent);
-	expect(fleet.h.session.sessionManager.getBranch()).toContainEqual(
-		expect.objectContaining({
-			type: "custom",
-			customType: "router:decision",
-			data: expect.objectContaining({ chosen: "fauxphys/physical" }),
-		}),
-	);
-	expect(a.error).toBeUndefined();
-	expect(a.result).toBe("A DONE");
-});
-
-/** Register the router in a new, never-started session on the shared runtime (the newest registrant), then dispose it. */
-async function registerAndDisposeUnstarted(fleet: Fleet) {
-	const loader = new DefaultResourceLoader({
-		cwd: fixture.cwd,
-		agentDir: fixture.agentDir,
-		additionalExtensionPaths: [ROUTER_SOURCE],
-	});
-	await loader.reload();
-	const unstarted = await createHarness({
-		cwd: fixture.cwd,
-		resourceLoader: loader,
-		modelRuntime: fleet.h.session.modelRuntime,
-		useModelRuntimeStream: true,
-	});
-	unstarted.cleanup();
-}
-
 /** #581: cancel the real manager run after SDK construction but before session_start. */
 async function cancelBeforeStart(fleet: Fleet) {
 	const entered = deferred();
@@ -213,18 +173,6 @@ it("#581: manager cancellation before session_start, disposal, and all-child cle
 	const fleet = await startFleet([answer("PARENT ROUTED")]);
 	const { record } = await cancelBeforeStart(fleet);
 	await sweepAllowing(["stopped"], record);
-	expectRouted(await routeParent(fleet));
-});
-
-it("#581: a manager-owned cancelled child resumes and routes after the newest registrant is disposed", async () => {
-	const fleet = await startFleet([answer("RESUMED"), answer("PARENT ROUTED")]);
-	const { manager, record } = await cancelBeforeStart(fleet);
-	await registerAndDisposeUnstarted(fleet);
-	const resumed = await manager.resume(record.id, "resume work");
-	expect(resumed?.status).toBe("completed");
-	expect(resumed?.error).toBeUndefined();
-	expect(resumed?.result).toBe("RESUMED");
-	await sweep(record);
 	expectRouted(await routeParent(fleet));
 });
 

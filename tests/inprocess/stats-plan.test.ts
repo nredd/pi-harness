@@ -63,11 +63,10 @@ it("combined snapshots remain available in Plan mode", async () => {
 	const host = await fixture.startTerminal(configFor("stats"), {
 		columns: 160,
 		rows: 50,
+		allowedToolNames: ["read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
 		extensionFactories: [await loadFork("pi-plan-mode")],
 	});
-	host.input("/plan start");
-	host.input("\r");
-	await host.settle();
+	await host.submit("/plan start");
 	expect(host.viewport().join("\n")).toMatch(/plan/i);
 	await fixture.open("/stats", true);
 	const shown = layout(fixture);

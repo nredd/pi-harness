@@ -170,7 +170,7 @@ describe("UsageService", () => {
 		const snapshot = await service.get(ctx, "anthropic");
 		snapshot.credits = { available: true, unlimited: true };
 		vi.resetModules();
-		const [usageB, selectionB, policyB, exhaustionB] = await Promise.all([
+		const [usageB, selectionB, policyB, _exhaustionB] = await Promise.all([
 			import("../src/usage.ts"),
 			import("../src/selection.ts"),
 			import("../src/policy.ts"),
@@ -194,13 +194,6 @@ describe("UsageService", () => {
 		expect(row?.legacyScore).toEqual({ kind: "unlimited" });
 		expect(row?.metric).toEqual({ kind: "unlimited" });
 		expect(selectionB.scoreQuota(SONNET, snapshot, clock.now, fresh)).toEqual({ kind: "unlimited" });
-		const tracker = new exhaustionB.ExhaustionTracker(
-			() => clock.now,
-			() => elapsed,
-		);
-		tracker.mark(SONNET, { block: true, window: "five_hour" });
-		tracker.reconcile(snapshot);
-		expect(tracker.active()).toEqual([]);
 		elapsed = 5 * MINUTE;
 		expect(usageB.isFreshReading(snapshot, clock.now)).toBe(false);
 	});
@@ -1028,7 +1021,7 @@ describe("Anthropic snapshots without a 5h window", () => {
 			now: () => wall,
 			getAccessToken: async () => "synthetic",
 		});
-		const router = new Router(usage, new ExhaustionTracker(() => wall), () => wall);
+		const router = new Router(usage, new ExhaustionTracker(), () => wall);
 		const env: RouteEnv = { resolve: () => undefined };
 		const ref = `${SONNET.provider}/${SONNET.id}`;
 		const admit = () => router.admit(ref, new Map(), env);
@@ -1053,7 +1046,7 @@ describe("Anthropic snapshots without a 5h window", () => {
 			{ body: { seven_day: SEVEN_DAY } },
 		]);
 		// End to end through the router: the same admission subagent dispatches go through.
-		const router = new Router(service, new ExhaustionTracker(() => clock.now), () => clock.now);
+		const router = new Router(service, new ExhaustionTracker(), () => clock.now);
 		// A physical ref never resolves chain entries or refreshes, so the env is inert.
 		const env: RouteEnv = { resolve: () => undefined };
 		const admit = () => router.admit(`${SONNET.provider}/${SONNET.id}`, new Map(), env);

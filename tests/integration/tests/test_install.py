@@ -7220,7 +7220,6 @@ def relative_tool_install(
     write_tool_shims(harness, commands, log)
     configure_tool_interpreters(tmp_path, monkeypatch, commands, shebang, different_node)
     # Stale relative import-time globals must NOT win over this run's preflight paths.
-    monkeypatch.setattr(release, "NPM_BIN", "./bin/npm")
     monkeypatch.setattr(release, "GH_BIN", "./bin/gh")
 
     def selected(system: str, machine: str) -> dict[str, str]:
@@ -7638,7 +7637,7 @@ def test_proxy_redaction_before_tail_truncation(monkeypatch: pytest.MonkeyPatch,
     assert release._error_tail(error) == (expected + "x" * 5995)[-6000:]
 
 
-@pytest.mark.parametrize("tool", ["node", "pi", "runtime-npm", "npm", "gh"])
+@pytest.mark.parametrize("tool", ["node", "pi", "runtime-npm", "gh"])
 def test_child_diagnostics_redact_proxy_credentials(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str
 ) -> None:
@@ -7683,17 +7682,6 @@ def test_child_diagnostics_redact_proxy_credentials(
             with pytest.raises(RuntimeError) as caught:
                 release.verify_attestation(
                     tmp_path / "asset", "nredd/pi", "workflow", "ref", gh_bin=str(child)
-                )
-        else:
-            tarball = shim_core_tarball()
-            monkeypatch.setattr(release, "fetch_bytes", lambda request: tarball)
-            checksums = {
-                url: hashlib.sha256(tarball).hexdigest()
-                for url in release.release_package_urls("v1.3.0-nredd.7").values()
-            }
-            with pytest.raises(RuntimeError) as caught:
-                release.fetch_release(
-                    "v1.3.0-nredd.7", tmp_path / "prefix", checksums=checksums, npm_bin=str(child)
                 )
         text = str(caught.value)
     assert "echo-user" not in text

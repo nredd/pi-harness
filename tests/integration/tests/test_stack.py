@@ -468,7 +468,7 @@ def test_semantic_validators_reject_tampered_stack_documents() -> None:
         validate_shipped_stack(Stack.model_validate(stack_document(name="personal")))
     with pytest.raises(ValueError, match=r"^Shipped stack must be named 'personal'$"):
         validate_shipped_stack(Stack.model_validate(stack_document(sources=["npm:@nredd/pi-preset@0.2.0"])))
-    with pytest.raises(ValueError, match="does not match Gitlink tag"):
+    with pytest.raises(ValueError, match="does not match release tag"):
         validate_release_identity(personal, "v1.3.0-nredd.6", {})
     wrong = {release_asset_url("v1.3.0-nredd.7", "good.tgz"): "0" * 64}
     with pytest.raises(ValueError, match="integrity does not match"):

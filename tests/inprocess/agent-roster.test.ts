@@ -1,6 +1,7 @@
 /** Slice 1 on real, headless parent/child sessions and credential-free faux transports. */
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { outcomes, settled, text, toolCall, toolCalls } from "@nredd/pi-test-lib/faux";
@@ -403,7 +404,7 @@ it("isolates two real roots even when they share a process and model runtime", a
 		cwd: fixture.cwd,
 		modelRuntime: first.session.modelRuntime,
 		extensionFactories: [
-			createSubagentsExtension({ clock: fixture.clock, homeDir: fixture.root }),
+			createSubagentsExtension({ clock: fixture.clock, homeDir: homedir() }),
 			(pi) => {
 				pi.events.on("router:rpc:admit", (raw) => {
 					const { requestId } = raw as { requestId: string };

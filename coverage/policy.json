@@ -4,6 +4,8 @@
   "enforce_target": true,
   "unmeasured_trees": [],
   "reclassifications": [
+    { "package": "subagents", "signal": "owned", "path": "packages/subagents/src/startup-error.ts", "reason": "Delete the fork-only startup-error feature (ExtensionStartupError, strictAgentFiles) that stock Pi 1.9.0 lacks; owner approved the cut (#1715)." },
+    { "package": "subagents", "signal": "bun", "path": "packages/subagents/src/startup-error.ts", "reason": "Delete the fork-only startup-error feature (ExtensionStartupError, strictAgentFiles) that stock Pi 1.9.0 lacks; owner approved the cut (#1715)." },
     { "package": "python-harness", "signal": "owned", "path": "tests/integration/harness/standalone_diagnostics.py", "reason": "Delete diagnostics for the retired fork standalone build (#1715)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_fork_check.py", "reason": "Delete the retired fork check automation (#1715)." },
     { "package": "python-scripts", "signal": "owned", "path": "scripts/ci_standalone.py", "reason": "Delete the retired fork standalone build automation (#1715)." },
@@ -684,7 +686,6 @@
         "packages/*/vitest*.config.ts",
         "tests/inprocess/vitest.config.ts",
         "tests/integration/probes/vitest.config.ts",
-        "tests/integration/probes/vitest.compaction.config.ts",
         "tests/integration/providers/vitest.config.ts",
         "tests/lib/vitest.config.ts"
       ],
@@ -724,16 +725,6 @@
           "reporters": ["text", "lcov", "json-summary"]
         }
       }
-    },
-    "probes-compaction": {
-      "root": "tests/integration/probes",
-      "owned": ["compaction-children.test.ts"],
-      "exclusions": [],
-      "status": "pending",
-      "goal": "excluded",
-      "goal_reason": "Test file, not owned source: it is run only by the pytest scenario `candidate/test_core_compaction.py` (needs `make build`) and never with coverage. Inventory stays visible, with no coverage claim.",
-      "note": "Not measured: the probe has no executable owned source. `vitest.compaction.config.ts` only supplies the Vitest wiring for `definePackageConfig`. Stock runtime execution is unverified.",
-      "signals": {}
     },
     "inprocess": {
       "root": "tests/inprocess",

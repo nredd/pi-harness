@@ -21,7 +21,7 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 import pytest
 from pi_release.install import SUPPORTED_PLATFORMS
@@ -46,8 +46,7 @@ INSTALLER_PLAN_SKIPS = [
     ),
 ]
 
-VERSION = "1.3.0"
-MODEL_PACKAGE = "@earendil-works/pi-ai"
+VERSION = "1.9.0"
 # Synthetic core CLI. Without `--mode` it reports its version (the bundle self-check). With the host
 # smoke's argv it checks the wiring (faux extension, model, script), runs the scripted `bash`
 # command with the shell like the real tool, and prints the `--mode json` tool events.
@@ -142,19 +141,14 @@ def isolated_env(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def write_core(core: Path, env: dict[str, str]) -> None:
-    """Create the nested `git init` fixture core with four synthetic packages.
+def write_core(core: Path) -> None:
+    """Create four synthetic stock-named core packages to publish on the loopback registry.
 
     Parameters:
-        core (Path): directory to create, committed in its own repository.
-        env (dict[str, str]): isolated environment.
+        core: directory to create, with one subdirectory per package.
     """
-    core.mkdir(parents=True)
-    run(core, env, "git", "init", "-q")
-    write_package_json(core / "package.json", {"private": True, "scripts": {"build:offline": 'node -e ""'}})
-    run(core, env, "npm", "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund")
     for directory, name in PACKAGES:
-        package_dir = core / "packages" / directory
+        package_dir = core / directory
         manifest: dict[str, object] = {"name": f"@earendil-works/{name}", "version": VERSION}
         if directory == "coding-agent":
             manifest["bin"] = {"pi": "dist/bundle/cli.js"}
@@ -162,8 +156,6 @@ def write_core(core: Path, env: dict[str, str]) -> None:
             cli.parent.mkdir(parents=True)
             cli.write_text(CORE_CLI.replace("__VERSION__", VERSION))
         write_package_json(package_dir / "package.json", manifest)
-    run(core, env, "git", "add", ".")
-    run(core, env, "git", "commit", "-qm", "Fixture core")
 
 
 def write_owned_package(checkout: Path) -> None:
@@ -172,7 +164,14 @@ def write_owned_package(checkout: Path) -> None:
     Parameters:
         checkout (Path): checkout root receiving the root manifest and package.
     """
-    write_package_json(checkout / "package.json", {"private": True, "scripts": {"build": 'node -e ""'}})
+    write_package_json(
+        checkout / "package.json",
+        {
+            "private": True,
+            "scripts": {"build": 'node -e ""'},
+            "overrides": {"@earendil-works/pi-coding-agent": VERSION},
+        },
+    )
     package_dir = checkout / "packages/computer-use"
     write_package_json(
         package_dir / "package.json",
@@ -262,7 +261,6 @@ def fixture_checkout(tmp_path: Path, *, root_lockfile: bool = False) -> tuple[Pa
     """
     env = isolated_env(tmp_path)
     checkout = tmp_path / "checkout"
-    write_core(checkout / "forks/pi", env)
     write_owned_package(checkout)
     if root_lockfile:
         run(
@@ -283,37 +281,34 @@ def fixture_checkout(tmp_path: Path, *, root_lockfile: bool = False) -> tuple[Pa
 
 
 class Registry(BaseHTTPRequestHandler):
-    """Serve only the synthetic model-data package on loopback."""
+    """Serve only the synthetic stock core packages on loopback."""
 
-    archive = b""
-    integrity = ""
+    archives: ClassVar[dict[str, tuple[bytes, str]]] = {}
 
     def do_GET(self) -> None:
-        """Return fixture metadata or its actual npm tarball.
+        """Return fixture metadata or an actual npm tarball.
 
         Returns:
             None: the response is written to the socket, unknown paths get a 404.
         """
-        if self.path.startswith("/" + MODEL_PACKAGE.replace("/", "%2f")):
-            port = cast("ThreadingHTTPServer", self.server).server_port
-            body = json.dumps(
-                {
-                    "name": MODEL_PACKAGE,
-                    "versions": {
-                        VERSION: {
-                            "name": MODEL_PACKAGE,
-                            "version": VERSION,
-                            "dist": {
-                                "tarball": f"http://127.0.0.1:{port}/model.tgz",
-                                "integrity": self.integrity,
-                            },
-                        }
-                    },
+        port = cast("ThreadingHTTPServer", self.server).server_port
+        body = b""
+        for name, (archive, integrity) in self.archives.items():
+            if self.path.startswith("/" + name.replace("/", "%2f")):
+                versions = {
+                    VERSION: {
+                        "name": name,
+                        "version": VERSION,
+                        "dist": {
+                            "tarball": f"http://127.0.0.1:{port}/{name[1:]}.tgz",
+                            "integrity": integrity,
+                        },
+                    }
                 }
-            ).encode()
-        elif self.path == "/model.tgz":
-            body = self.archive
-        else:
+                body = json.dumps({"name": name, "versions": versions}).encode()
+            elif self.path == f"/{name[1:]}.tgz":
+                body = archive
+        if not body:
             self.send_error(404)
             return
         self.send_response(200)
@@ -331,31 +326,26 @@ class Registry(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def model_registry(tmp_path: Path, env: dict[str, str]) -> Iterator[str]:
-    """Serve the synthetic model-data package on loopback for the duration of the block.
+def core_registry(tmp_path: Path, env: dict[str, str]) -> Iterator[str]:
+    """Serve the four synthetic stock core packages on loopback for the duration of the block.
 
     Parameters:
-        tmp_path (Path): test-owned directory that holds the packed model package.
+        tmp_path (Path): test-owned directory that holds the packed core packages.
         env (dict[str, str]): isolated environment used to run `npm pack`.
 
     Yields:
         str: registry URL, with a trailing slash.
     """
-    model = tmp_path / "model"
-    write_package_json(model / "package.json", {"name": MODEL_PACKAGE, "version": VERSION})
-    data_dir = model / "dist/providers/data"
-    data_dir.mkdir(parents=True)
-    (data_dir / "models.json").write_text("{}\n")
-    packed = json.loads(run(model, env, "npm", "pack", "--ignore-scripts", "--json"))
-    archive = (model / packed[0]["filename"]).read_bytes()
-    handler = type(
-        "FixtureRegistry",
-        (Registry,),
-        {
-            "archive": archive,
-            "integrity": "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode(),
-        },
-    )
+    core = tmp_path / "core-packages"
+    write_core(core)
+    archives: dict[str, tuple[bytes, str]] = {}
+    for directory, name in PACKAGES:
+        package = core / directory
+        packed = json.loads(run(package, env, "npm", "pack", "--ignore-scripts", "--json"))
+        archive = (package / packed[0]["filename"]).read_bytes()
+        integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode()
+        archives[f"@earendil-works/{name}"] = (archive, integrity)
+    handler = type("FixtureRegistry", (Registry,), {"archives": archives})
     with ThreadingHTTPServer(("127.0.0.1", 0), handler) as server:
         server.timeout = 1
         thread = Thread(target=server.serve_forever, daemon=True)

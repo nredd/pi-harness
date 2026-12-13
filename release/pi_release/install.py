@@ -348,6 +348,8 @@ class DevSnapshot:
     owned: list[OwnedPackageEvidence]
     # Every owned bundle package -> its checked tarball, so owned dependencies resolve to it too.
     tarballs: dict[str, Path]
+    # Exact stock Pi version the bundle packs, which the caller's `pi` must report.
+    core_version: str = ""
 
 
 @dataclass(frozen=True)
@@ -558,8 +560,8 @@ def core_base_version(tag: str) -> str:
     return ".".join(match.groups())
 
 
-def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
-    """Refuse unless the caller-owned `pi` reports the stack core's base version.
+def require_core_compat(pi: str, layout: Layout, stack: Stack, wanted: str | None = None) -> str:
+    """Refuse unless the caller-owned `pi` reports the stack core's base version, or `wanted`.
 
     `pi --version` omits the `-nredd.N` suffix, so exact fork identity stays the core owner's check.
 
@@ -567,6 +569,8 @@ def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
         pi (str): absolute `pi` path.
         layout (Layout): installer paths, for the agent directory the child sees.
         stack (Stack): verified stack.
+        wanted (str | None): exact version to require instead of the stack core's; a dev bundle passes
+            the stock version it packs.
 
     Returns:
         str: the reported version.
@@ -574,7 +578,7 @@ def require_core_compat(pi: str, layout: Layout, stack: Stack) -> str:
     Raises:
         UnsupportedError: `pi` does not run or reports another version; nothing was changed.
     """
-    wanted = core_base_version(stack.core.tag)
+    wanted = wanted or core_base_version(stack.core.tag)
     try:
         output = run_pi_version(pi, layout, "Caller-owned")
     except InstallError as error:
@@ -791,7 +795,7 @@ def verify_dev_bundle(directory: Path) -> Verified:
         failure = None
     if failure is not None:
         raise failure from failure.__cause__
-    snapshot = DevSnapshot(bundle.source.sha, bundle.stack_sha256, stack, owned, tarballs)
+    snapshot = DevSnapshot(bundle.source.sha, bundle.stack_sha256, stack, owned, tarballs, bundle.core_sha)
     LOGGER.warning(
         f"DEV bundle '{root}' built from `{snapshot.source_sha}`: UNATTESTED, for local developer "
         "machines only. No release gate, attestation or registry evidence stands behind it"
@@ -3780,7 +3784,10 @@ def run_verified(
     Raises:
         InstallError: planning, consent, staging, recovery or executable checks fail.
     """
-    core_version = require_core_compat(tools["pi"], layout, verified.stack) if opts.packages_only else None
+    dev_core = verified.snapshot.core_version if isinstance(verified.snapshot, DevSnapshot) else None
+    core_version = (
+        require_core_compat(tools["pi"], layout, verified.stack, dev_core) if opts.packages_only else None
+    )
     if opts.plan_only:
         report_plan(
             plan_install(

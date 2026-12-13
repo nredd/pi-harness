@@ -21,7 +21,7 @@ export interface ReplayFrame {
 export class FairnessSimulation {
 	readonly clock = new Clock();
 	readonly usage = new CachedUsage(this.clock);
-	readonly router = new Router(this.usage, new ExhaustionTracker(this.clock.now), this.clock.now);
+	readonly router = new Router(this.usage, new ExhaustionTracker(), this.clock.now);
 	readonly profile: Profile;
 	readonly env: RouteEnv;
 	readonly debits: number[];

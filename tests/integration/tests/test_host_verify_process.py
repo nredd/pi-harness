@@ -19,7 +19,7 @@ import pytest
 from pi_release import host_verify
 from pi_release.host_verify import Stage, is_receipt_line
 
-from tests.dev_bundle_fixture import INSTALLER_PLAN_SKIPS, fixture_checkout, model_registry, run
+from tests.dev_bundle_fixture import INSTALLER_PLAN_SKIPS, core_registry, fixture_checkout, run
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,7 +88,7 @@ def test_host_verify_process(tmp_path: Path) -> None:
     checkout, base = fixture_checkout(tmp_path, root_lockfile=True)
     env, markers = hostile_env(tmp_path, base)
     # The fixture's own commands must not see the hostile variables, only the command under test.
-    with model_registry(tmp_path, base) as registry:
+    with core_registry(tmp_path, base) as registry:
         done = command(checkout, "--registry", registry, env=env)
         digest = command(checkout, "--inputs-only", env=env)
     lines = done.stdout.splitlines()
@@ -139,7 +139,7 @@ def test_doctor_reads_the_live_install_read_only(tmp_path: Path) -> None:
     (agent / "settings.json").write_text('{"packages": ["npm:canary-package-7c1e@1.0.0"]}\n')
     (agent / "auth.json").write_text('{"canary-credential-3b8d": "x"}\n')
     before = snapshot(agent)
-    with model_registry(tmp_path, base) as registry:
+    with core_registry(tmp_path, base) as registry:
         done = command(checkout, "--registry", registry, env=base)
     lines = done.stdout.splitlines()
     assert done.returncode == 0, done.stderr
@@ -165,7 +165,7 @@ def test_a_failing_doctor_fails_the_run_by_name(tmp_path: Path) -> None:
     agent = tmp_path / "home/.pi/agent"
     agent.mkdir(parents=True)
     (agent / "settings.json").write_text("{not json canary-settings-5d2f")
-    with model_registry(tmp_path, base) as registry:
+    with core_registry(tmp_path, base) as registry:
         done = command(checkout, "--registry", registry, env=base)
     lines = done.stdout.splitlines()
     assert done.returncode == 1

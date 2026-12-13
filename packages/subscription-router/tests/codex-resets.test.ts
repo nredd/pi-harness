@@ -44,7 +44,7 @@ function setup() {
 			),
 	);
 	const usage = new UsageService({ now: () => now, getAccessToken: getToken, fetch });
-	const tracker = new ExhaustionTracker(() => now);
+	const tracker = new ExhaustionTracker();
 	const open = vi.fn(
 		async (): Promise<CodexSession> => ({
 			identity: codexIdentity(current),
@@ -125,10 +125,8 @@ describe("account-bound confirmed FREE redemption", () => {
 		expect(h.getToken).toHaveBeenCalled();
 		expect((await service.inspect(h.ctx)).usedGrants).toEqual(["fixture-grant"]);
 	});
-	it("revalidates, journals before dispatch, invalidates only Codex cache and reconciles exact confirmed windows", async () => {
+	it("revalidates, journals before dispatch and invalidates only the Codex cache", async () => {
 		const h = setup();
-		h.tracker.mark({ provider: "openai-codex", id: "sample" }, { block: true, window: "7d" });
-		h.tracker.mark({ provider: "other", id: "sample" }, { block: true, window: "7d" });
 		h.consume(async (params) => {
 			const entries = await stored().entries();
 			expect(entries).toHaveLength(1);
@@ -142,7 +140,6 @@ describe("account-bound confirmed FREE redemption", () => {
 			"account/rateLimitResetCredit/consume",
 			"account/rateLimits/read",
 		]);
-		expect(h.tracker.active().map((mark) => mark.provider)).toEqual(["other"]);
 		expect(h.fetch).toHaveBeenCalledOnce();
 	});
 	it("distinguishes refusal, confirmed success and failed/cancelled post-success quota refresh", async () => {
@@ -265,7 +262,6 @@ describe("account-bound confirmed FREE redemption", () => {
 				),
 			);
 			await h.usage.get(h.ctx, "openai-codex");
-			h.tracker.mark({ provider: "openai-codex", id: "sample" }, { block: true, window: "7d" });
 			const invalidate = vi.spyOn(h.usage, "invalidate");
 			h.consume(async () => ({ outcome }));
 			vi.spyOn(ResetJournal.prototype, "settle").mockRejectedValueOnce(new Error("synthetic write failure"));
@@ -279,7 +275,6 @@ describe("account-bound confirmed FREE redemption", () => {
 			} else {
 				expect(invalidate).toHaveBeenCalledWith("openai-codex");
 				expect(h.usage.peek("openai-codex")?.windows[0]?.usedPercent).toBe(10);
-				expect(h.tracker.active().some((mark) => mark.provider === "openai-codex")).toBe(false);
 				expect(h.requests.at(-1)?.method).toBe("account/rateLimits/read");
 			}
 			vi.restoreAllMocks();

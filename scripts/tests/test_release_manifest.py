@@ -8,8 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -83,13 +81,6 @@ def make_repo(tmp_path: Path) -> Path:
     Returns:
         Path: Clean parent repository whose fake submodule resolves an exact local tag.
     """
-    source = init_repo(tmp_path / "source")
-    (source / "source.txt").write_text("source\n", encoding="utf-8")
-    git(source, "add", "source.txt")
-    git(source, "commit", "-q", "-m", "source")
-    git(source, "tag", "v0.1.0")
-    commit = git(source, "rev-parse", "HEAD")
-
     parent = init_repo(tmp_path / "parent")
     write_packages(parent)
     (parent / "package-lock.json").write_text('{"lockfileVersion":3}\n', encoding="utf-8")
@@ -97,23 +88,15 @@ def make_repo(tmp_path: Path) -> Path:
     (parent / "release").mkdir()
     (parent / "release/uv.lock").write_text("version = 1\n", encoding="utf-8")
     (parent / "tests/integration" / "uv.lock").write_text("version = 1\n", encoding="utf-8")
-    (parent / ".gitmodules").write_text(
-        f'[submodule "forks/fake"]\n\tpath = forks/fake\n\turl = {source}\n',
-        encoding="utf-8",
-    )
-    subprocess.run([GIT, "clone", "-q", str(source), str(parent / "forks" / "fake")], check=True)
-    git(parent, "update-index", "--add", "--cacheinfo", f"160000,{commit},forks/fake")
     git(
         parent,
         "add",
-        ".gitmodules",
         "packages",
         "package-lock.json",
         "tests/integration/uv.lock",
         "release/uv.lock",
     )
     git(parent, "commit", "-q", "-m", "parent")
-    git(parent, "submodule", "update", "--init", "--quiet", "forks/fake")
     return parent
 
 
@@ -122,7 +105,7 @@ def test_clean_refusal_and_allow_dirty(tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     clean = rm.build_manifest(repo, "clean", {}, {}, {})
     assert clean.release.dirty is False
-    assert clean.forks[0].tag == "v0.1.0"
+    assert clean.forks == []
 
     (repo / "dirty.txt").write_text("dirty\n", encoding="utf-8")
     with pytest.raises(rm.ManifestError, match="worktree is dirty"):
@@ -154,29 +137,6 @@ def test_artifact_hash_and_evidence(tmp_path: Path) -> None:
         )
     ]
     assert manifest.evidence == {"gate": "logs/gate.log", "review": "https://example.invalid/review"}
-
-
-def test_moved_submodule_records_the_indexed_gitlink(tmp_path: Path) -> None:
-    """A fork checked out past its Gitlink (`+` status) is identified by the INDEXED commit."""
-    repo = make_repo(tmp_path)
-    fork = repo / "forks" / "fake"
-    for key, value in (
-        ("user.email", "x@example.invalid"),
-        ("user.name", "X"),
-        ("commit.gpgsign", "false"),
-        ("tag.gpgSign", "false"),
-    ):
-        git(fork, "config", key, value)
-    pinned = git(fork, "rev-parse", "HEAD")
-    (fork / "later.txt").write_text("later\n", encoding="utf-8")
-    git(fork, "add", "later.txt")
-    git(fork, "commit", "-q", "-m", "later")
-    git(fork, "tag", "v0.2.0")
-    assert git(repo, "submodule", "status").startswith("+")
-
-    manifest = rm.build_manifest(repo, "moved", {}, {}, {}, allow_dirty=True)
-    assert manifest.forks[0].commit == pinned
-    assert manifest.forks[0].tag == "v0.1.0"
 
 
 def test_absent_private_is_publishable_and_non_boolean_is_rejected(tmp_path: Path) -> None:
@@ -247,37 +207,6 @@ def test_schema_rejects_each_constraint(tmp_path: Path, mutation: dict[str, obje
         rm.ReleaseManifest.model_validate({**document, **mutation})
 
 
-def stub_git_output(monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], stdout: str) -> None:
-    """Replace one Git command's output with a line real Git never emits, keeping every other call real.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): Restores `run_git` after the test.
-        command (tuple[str, ...]): Exact Git arguments to intercept.
-        stdout (str): Replacement standard output.
-
-    Returns:
-        None: `rm.run_git` is patched for the test.
-    """
-    real = rm.run_git
-
-    def run_git(repo_root: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
-        """Return the stubbed output for the intercepted command, delegating every other call to real Git.
-
-        Parameters:
-            repo_root (Path): Repository worktree.
-            *args (str): Arguments after `git -C <repo_root>`.
-            check (bool): Raise on a nonzero Git exit status.
-
-        Returns:
-            subprocess.CompletedProcess[str]: Stubbed or real captured Git output.
-        """
-        if args == command:
-            return subprocess.CompletedProcess([GIT, *args], 0, stdout, "")
-        return real(repo_root, *args, check=check)
-
-    monkeypatch.setattr(rm, "run_git", run_git)
-
-
 def test_git_must_be_on_path_and_startable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A missing or unstartable Git executable is a `ManifestError`, not a raw OS error."""
     rm.locate_git.cache_clear()
@@ -298,59 +227,13 @@ def test_sha256_refuses_a_directory(tmp_path: Path) -> None:
         rm.sha256_file(tmp_path)
 
 
-def test_repository_without_gitmodules_has_no_forks(tmp_path: Path) -> None:
-    """A parent without `.gitmodules` records no Gitlinks rather than failing."""
+def test_repository_without_a_root_lockfile_records_none(tmp_path: Path) -> None:
+    """A checkout without `package-lock.json` records no lockfile version rather than failing."""
     repo = make_repo(tmp_path)
-    git(repo, "rm", "-q", "--cached", "forks/fake")
-    git(repo, "rm", "-q", ".gitmodules")
-    git(repo, "commit", "-q", "-m", "drop fork")
-    shutil.rmtree(repo / "forks")
-    assert rm.build_manifest(repo, "no-forks", {}, {}, {}).forks == []
-
-
-def test_untagged_fork_commit_records_no_tag(tmp_path: Path) -> None:
-    """An initialized fork whose indexed commit has no exact local tag records `tag: null`."""
-    repo = make_repo(tmp_path)
-    git(repo / "forks" / "fake", "tag", "-d", "v0.1.0")
-    assert rm.build_manifest(repo, "untagged", {}, {}, {}).forks[0].tag is None
-
-
-@pytest.mark.parametrize(
-    ("gitmodules", "message"),
-    [
-        ('[submodule "a"]\n\tpath\n', "Malformed `.gitmodules` entry: 'submodule.a.path'"),
-        ('[submodule "a"]\n\tpath = forks/a\n', "requires both `path` and `url`"),
-        (
-            '[submodule "a"]\n\tpath = forks/a\n\turl = u\n[submodule "b"]\n\tpath = forks/a\n\turl = u\n',
-            "Duplicate `.gitmodules` path 'forks/a'",
-        ),
-    ],
-)
-def test_malformed_gitmodules_are_refused(tmp_path: Path, gitmodules: str, message: str) -> None:
-    """Incomplete, valueless or duplicate `.gitmodules` declarations fail loudly."""
-    repo = init_repo(tmp_path / "repo")
-    (repo / ".gitmodules").write_text(gitmodules, encoding="utf-8")
-    with pytest.raises(rm.ManifestError, match=re.escape(message)):
-        rm.submodule_urls(repo)
-
-
-@pytest.mark.parametrize(
-    ("command", "stdout", "message"),
-    [
-        (("submodule", "status"), "garbage\n", "Malformed `git submodule status` entry: 'garbage'"),
-        (("submodule", "status"), f" {'1' * 40} forks/other\n", "Gitlink 'forks/other' has no URL"),
-        (("ls-files", "-s"), "", "reports 'forks/fake' but the index has no Gitlink for it"),
-        (("ls-files", "-s"), "160000 short 0\tforks/fake\n", "Malformed index Gitlink entry"),
-    ],
-)
-def test_inconsistent_git_output_is_refused(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: tuple[str, ...], stdout: str, message: str
-) -> None:
-    """Status and index output that disagree with `.gitmodules` or each other fail closed."""
-    repo = make_repo(tmp_path)
-    stub_git_output(monkeypatch, command, stdout)
-    with pytest.raises(rm.ManifestError, match=message):
-        rm.gitlinks(repo)
+    git(repo, "rm", "-q", "package-lock.json")
+    git(repo, "commit", "-q", "-m", "drop lockfile")
+    manifest = rm.build_manifest(repo, "no-lock", {}, {}, {})
+    assert manifest.third_party.package_lock_lockfile_version is None
 
 
 @pytest.mark.parametrize(

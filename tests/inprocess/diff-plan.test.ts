@@ -30,12 +30,13 @@ it("Plan permits diff command overlay", async () => {
 	unlinkSync(join(repo, "gone.txt"));
 	const host = await fixture.startTerminal(configFor("diff"), {
 		cwd: repo,
+		allowedToolNames: ["read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
 		extensionFactories: [await loadFork("pi-plan-mode")],
 	});
-	host.input("/plan start");
-	host.input("\r");
-	await host.settle();
-	expect(host.viewport().join("\n")).toMatch(/plan/i);
+	await host.submit("/plan start");
+	expect(host.harness.sessionManager.getBranch(), host.viewport().join("\n")).toContainEqual(
+		expect.objectContaining({ customType: "plan-mode-state" }),
+	);
 	await fixture.open("/diff", true);
 	const rows = host.viewport();
 	const shown = rows.join("\n");

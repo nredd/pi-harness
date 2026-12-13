@@ -113,7 +113,7 @@ async function active(config, type = "Explore") {
 	return { active: session.getActiveToolNames(), registered: session.getAllTools().map((tool) => tool.name), session };
 }
 try {
-	const explore = loadCustomAgents(project, true, { projectTrusted: true }).get("Explore");
+	const explore = loadCustomAgents(project, { projectTrusted: true }).get("Explore");
 	assert.ok(explore, "the Explore-shaped artifact must load");
 	const enabled = await active({ ...explore, extensions: true });
 	assert.ok(enabled.active.includes("global_file_writer"));
@@ -130,11 +130,10 @@ try {
 		json(join(agent, "subagents.json"), {
 			maxSubagentDepth: 2,
 			scopeModels: true,
-			strictAgentFiles: true,
 			packageAgents: false,
 			workflowsEnabled: true,
 		});
-		const architect = loadCustomAgents(project, true, { projectTrusted: true }).get("architect");
+		const architect = loadCustomAgents(project, { projectTrusted: true }).get("architect");
 		assert.ok(architect);
 		const actual = await active(architect, "architect");
 		const expected = [

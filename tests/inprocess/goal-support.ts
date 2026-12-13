@@ -113,7 +113,7 @@ export class GoalStack {
 	readonly nativeTimers = freezeNativeTimers();
 	readonly clock = new FakeClock();
 	readonly usage = new StackUsage(this.clock);
-	readonly tracker = new ExhaustionTracker(() => this.clock.now());
+	readonly tracker = new ExhaustionTracker();
 	readonly notifications: string[] = [];
 	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];

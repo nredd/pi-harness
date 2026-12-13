@@ -155,7 +155,7 @@ def env(scratch: Path) -> dict[str, str]:
 
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
-    """Create a disposable repo shaped like a checkout: core Gitlink, `packages/`, `release/`, manifest.
+    """Create a disposable repo shaped like a checkout: `packages/`, `release/`, manifest.
 
     Parameters:
         tmp_path (Path): test-owned directory.
@@ -171,7 +171,6 @@ def repo(tmp_path: Path) -> Path:
     (root / "other.txt").write_text("o")
     run(root, base, "git", "init", "-q")
     run(root, base, "git", "add", ".")
-    run(root, base, "git", "update-index", "--add", "--cacheinfo", f"160000,{SHA},forks/pi")
     commit(root, base, "fixture")
     return root
 
@@ -262,7 +261,7 @@ def test_inputs_digest_matches_a_hand_computation(repo: Path, runner: Runner, en
     """
     oids = {
         path: run(repo, env, "git", "rev-parse", f"HEAD:{path}").strip()
-        for path in ("forks/pi", "packages", "release", "package.json")
+        for path in ("packages", "release", "package.json")
     }
     payload = "".join(f"{path}\0{oids.get(path, '-')}\n" for path in host_verify.INPUT_PATHS)
     assert inputs_digest(runner, env, repo, "HEAD") == hashlib.sha256(payload.encode()).hexdigest()
@@ -286,20 +285,6 @@ def test_inputs_digest_tracks_inputs_only(repo: Path, runner: Runner, env: dict[
     commit(repo, env, "input")
     assert inputs_digest(runner, env, repo, "HEAD") != before
     assert inputs_digest(runner, env, repo, "HEAD~1") == before
-
-
-def test_inputs_digest_requires_the_core_gitlink(repo: Path, runner: Runner, env: dict[str, str]) -> None:
-    """Refuse a revision without `forks/pi` as a Gitlink.
-
-    Parameters:
-        repo (Path): disposable checkout.
-        runner (Runner): child runner.
-        env (dict[str, str]): child environment.
-    """
-    run(repo, env, "git", "rm", "-q", "--cached", "forks/pi")
-    commit(repo, env, "drop core")
-    with pytest.raises(StageError, match="Gitlink"):
-        inputs_digest(runner, env, repo, "HEAD")
 
 
 def test_print_inputs_and_main_inputs_only(
@@ -738,11 +723,11 @@ def test_host_facts_stage_prints_closed_lines(tmp_path: Path, repo: Path) -> Non
 
 
 def test_source_stage_and_candidate(tmp_path: Path, repo: Path, env: dict[str, str]) -> None:
-    """Refuse a dirty tree or core, print commit and inputs when clean, then copy both repositories.
+    """Refuse a dirty tree, print commit and inputs when clean, then copy the repository.
 
     Parameters:
         tmp_path (Path): test-owned directory.
-        repo (Path): disposable checkout, whose Gitlink has no nested repository.
+        repo (Path): disposable checkout.
         env (dict[str, str]): child environment.
     """
     out: list[str] = []
@@ -751,26 +736,10 @@ def test_source_stage_and_candidate(tmp_path: Path, repo: Path, env: dict[str, s
     with pytest.raises(StageError, match="not clean"):
         run_state.source()
     (repo / "dirty.txt").unlink()
-    core = repo / "forks/pi"
-    core.mkdir(parents=True)
-    run(core, env, "git", "init", "-q")
-    (core / "f").write_text("f")
-    run(core, env, "git", "add", ".")
-    commit(core, env, "core")
-    with pytest.raises(StageError, match="not clean"):  # core HEAD is not the Gitlink
-        run_state.source()
-    head = run(core, env, "git", "rev-parse", "HEAD").strip()
-    run(repo, env, "git", "update-index", "--cacheinfo", f"160000,{head},forks/pi")
-    commit(repo, env, "pin core")
-    (core / "f").write_text("dirty")
-    with pytest.raises(StageError, match="not clean"):
-        run_state.source()
-    (core / "f").write_text("f")
     run_state.source()
     assert [line.split(":")[0] for line in out] == ["commit", "inputs"]
     assert run_state.commit in out[0]
     run_state.candidate_stage()
-    assert (run_state.candidate / "forks/pi/f").read_text() == "f"
     assert run(run_state.candidate, env, "git", "rev-parse", "HEAD").strip() == run_state.commit
     with pytest.raises(StageError, match="differs"):
         run_state.clone(repo, tmp_path / "again", "0" * 40)
@@ -1005,8 +974,8 @@ def test_verify_reports_a_stage_error_and_a_cleanup_failure(
         monkeypatch (pytest.MonkeyPatch): attribute patcher.
     """
     out: list[str] = []
-    assert not verify(Config(repo, "r", 60), out.append)  # clean tree, but no nested core
-    assert out[-3:] == ["FAIL: source", "PASS: cleanup", "result: FAIL"]
+    assert not verify(Config(repo, "r", 60), out.append)  # clean tree, but no lockfile for `npm ci`
+    assert out[-3:] == ["FAIL: dev-bundle", "PASS: cleanup", "result: FAIL"]
     stages = (
         "tools",
         "host_facts",
@@ -1128,8 +1097,8 @@ def test_scratch_is_under_the_home_cache_checked_and_removed(
     assert host_verify.remove_scratch(scratch)
     assert list(cache.iterdir()) == []
     out: list[str] = []
-    assert not verify(cfg, out.append)  # no nested core in the disposable repo: fails at `source`
-    assert out[-3:] == ["FAIL: source", "PASS: cleanup", "result: FAIL"]
+    assert not verify(cfg, out.append)  # the disposable repo has no lockfile: fails at `dev-bundle`
+    assert out[-3:] == ["FAIL: dev-bundle", "PASS: cleanup", "result: FAIL"]
     assert list(cache.iterdir()) == []
 
 

@@ -34,26 +34,6 @@
 					}
 				},
 				"quotaGroup": { "$ref": "#/definitions/nonBlank" },
-				"evidence": { "type": "array", "uniqueItems": true, "items": { "enum": ["read", "failure", "observed"] } },
-				"fallbackOnReadError": { "type": "boolean" },
-				"failure": {
-					"type": "object",
-					"additionalProperties": false,
-					"properties": {
-						"parser": { "enum": ["generic", "google-rpc"] },
-						"minHintSeconds": { "type": "number", "minimum": 0 },
-						"maxBlockMinutes": { "type": "number", "exclusiveMinimum": 0, "maximum": 1440 },
-						"repeat": {
-							"type": "object",
-							"additionalProperties": false,
-							"required": ["count", "withinMinutes"],
-							"properties": {
-								"count": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
-								"withinMinutes": { "$ref": "#/definitions/positive" }
-							}
-						}
-					}
-				},
 				"windows": { "type": "array", "items": { "$ref": "#/definitions/declaredWindow" } },
 				"collector": {
 					"type": "object",

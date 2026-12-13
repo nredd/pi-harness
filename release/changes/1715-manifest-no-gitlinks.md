@@ -1,0 +1,1 @@
+- Stop recording Gitlinks in generated release manifests (`forks` is always empty) and remove `gitlinks()` and `.gitmodules` parsing from `scripts/release_manifest.py`: owner approved (#1715).

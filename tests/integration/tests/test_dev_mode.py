@@ -212,7 +212,7 @@ def make_bundle(
     bundle = Bundle(
         source_sha=SOURCE_SHA,
         source=BuiltSource(sha=SOURCE_SHA),
-        core_sha="e" * 40,
+        core_sha="1.3.0",
         stack_sha256=stack_digest(stack),
         packages=packages,
         core_bin="core.tgz",

@@ -74,15 +74,6 @@ export interface Profile {
 	exhaustion?: Exhaustion;
 }
 
-type EvidenceSource = "read" | "failure" | "observed";
-
-interface FailureConfig {
-	parser?: "generic" | "google-rpc";
-	minHintSeconds?: number;
-	repeat?: { count: number; withinMinutes: number };
-	maxBlockMinutes?: number;
-}
-
 /** Locally declared quota, not a collector reading. An absent limit is unknown. */
 export type WindowConfig = { name: string; unit: "requests" | "tokens" | "usd" } & (
 	| { scope: "model"; limits?: Readonly<Record<string, number>> }
@@ -97,9 +88,6 @@ export type WindowConfig = { name: string; unit: "requests" | "tokens" | "usd" }
 export interface ProviderConfig {
 	label?: { full: string; compact: string };
 	quotaGroup?: string;
-	evidence?: EvidenceSource[];
-	fallbackOnReadError?: boolean;
-	failure?: FailureConfig;
 	windows?: WindowConfig[];
 	collector?: { id?: string; options?: Record<string, unknown> };
 }
@@ -119,7 +107,6 @@ const NON_BLANK = /\S/;
 const RESET_TIME = /^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/;
 // Exclude ambiguous bare abbreviations, but retain UTC, GMT and Intl-recognized regional aliases.
 const ZONE_NAME = /^(?!(?!(?:UTC|GMT)$)[A-Za-z]{2,5}$)[A-Za-z][A-Za-z0-9_+-]*(?:\/[A-Za-z0-9_+-]+)*$/;
-const EVIDENCE = ["read", "failure", "observed"] as const;
 
 function object(value: unknown, where: string, keys?: readonly string[]): Record<string, unknown> {
 	if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`${where}: expected an object`);
@@ -144,31 +131,6 @@ function positive(value: unknown, where: string): asserts value is number {
 function oneOf(value: unknown, choices: readonly string[], where: string): void {
 	if (!(choices as readonly unknown[]).includes(value))
 		throw new Error(`${where}: expected one of ${choices.join(", ")}`);
-}
-
-function validateFailure(raw: unknown, where: string): void {
-	const { parser, minHintSeconds, repeat, maxBlockMinutes } = object(raw, where, [
-		"parser",
-		"minHintSeconds",
-		"repeat",
-		"maxBlockMinutes",
-	]);
-	if (parser !== undefined) oneOf(parser, ["generic", "google-rpc"], `${where}.parser`);
-	if (minHintSeconds !== undefined) {
-		if (typeof minHintSeconds !== "number" || !Number.isFinite(minHintSeconds) || minHintSeconds < 0) {
-			throw new Error(`${where}.minHintSeconds: expected a finite non-negative number`);
-		}
-	}
-	if (maxBlockMinutes !== undefined) {
-		positive(maxBlockMinutes, `${where}.maxBlockMinutes`);
-		if (maxBlockMinutes > 1440) throw new Error(`${where}.maxBlockMinutes: must not exceed 1440`);
-	}
-	if (repeat !== undefined) {
-		const { count, withinMinutes } = object(repeat, `${where}.repeat`, ["count", "withinMinutes"]);
-		positive(count, `${where}.repeat.count`);
-		if (!Number.isSafeInteger(count)) throw new Error(`${where}.repeat.count: expected a safe integer`);
-		positive(withinMinutes, `${where}.repeat.withinMinutes`);
-	}
 }
 
 function validateReset(raw: unknown, where: string): void {
@@ -215,31 +177,14 @@ function parseWindow(raw: unknown, where: string): WindowConfig {
 }
 
 function parseProvider(raw: unknown, where: string): ProviderConfig {
-	const provider = object(raw, where, [
-		"label",
-		"quotaGroup",
-		"evidence",
-		"fallbackOnReadError",
-		"failure",
-		"windows",
-		"collector",
-	]);
-	const { label, quotaGroup, evidence, fallbackOnReadError, failure, windows, collector } = provider;
+	const provider = object(raw, where, ["label", "quotaGroup", "windows", "collector"]);
+	const { label, quotaGroup, windows, collector } = provider;
 	if (label !== undefined) {
 		const { full, compact } = object(label, `${where}.label`, ["full", "compact"]);
 		textField(full, NON_BLANK, `${where}.label.full`, "a non-blank string");
 		textField(compact, NON_BLANK, `${where}.label.compact`, "a non-blank string");
 	}
 	if (quotaGroup !== undefined) textField(quotaGroup, NON_BLANK, `${where}.quotaGroup`, "a non-blank string");
-	if (evidence !== undefined) {
-		if (!Array.isArray(evidence)) throw new Error(`${where}.evidence: expected an array`);
-		for (const [index, source] of evidence.entries()) oneOf(source, EVIDENCE, `${where}.evidence[${index}]`);
-		if (new Set(evidence).size !== evidence.length) throw new Error(`${where}.evidence: duplicate source`);
-	}
-	if (fallbackOnReadError !== undefined && typeof fallbackOnReadError !== "boolean") {
-		throw new Error(`${where}.fallbackOnReadError: expected a boolean`);
-	}
-	if (failure !== undefined) validateFailure(failure, `${where}.failure`);
 	if (collector !== undefined) {
 		const { id, options } = object(collector, `${where}.collector`, ["id", "options"]);
 		if (id !== undefined)

@@ -618,21 +618,30 @@ def test_legacy_name_reads_darwin_ps_comm(
 
 
 def monitor_run(
-    *, started: str = "started m1", start_error: bool = False, read: str = "kit-contract-line"
+    *,
+    started: str = "started m1",
+    start_error: bool = False,
+    read: str = "kit-contract-line",
+    empty_reads: int = 0,
+    reads: bool = True,
 ) -> pc.PiRun:
     """Build the monitor run.
 
     Parameters:
         started (str): `monitor_start` text.
         start_error (bool): Make `monitor_start` an error result.
-        read (str): `monitor_read` text.
+        read (str): Text of the final `monitor_read` line.
+        empty_reads (int): Polls that came back before the child's line was readable.
+        reads (bool): Whether `monitor_read` ran at all.
 
     Returns:
         pc.PiRun: The run.
     """
-    return pi_run(
-        tool_event("monitor_start", started, is_error=start_error), tool_event("monitor_read", f"1: {read}")
-    )
+    events = [tool_event("monitor_start", started, is_error=start_error)]
+    if reads:
+        events += [tool_event("monitor_read", "(no new output)")] * empty_reads
+        events.append(tool_event("monitor_read", f"m1 running\n1: {read}"))
+    return pi_run(*events)
 
 
 def drive_session_kit(
@@ -666,6 +675,14 @@ def drive_session_kit(
     assert providers.scripts[0][0] == fp.ToolStep(
         "monitor_start", {"name": "contract", "argv": [node, "-e", "console.log('kit-contract-line')"]}
     )
+    # The read is re-issued until the real result shows the line, with a bound: no fixed sleep.
+    assert providers.scripts[0][1] == fp.PollStep(
+        "monitor_read",
+        {"id": "contract"},
+        until="1: kit-contract-line",
+        interval_s=pc.MONITOR_POLL_INTERVAL_S,
+        max_polls=pc.MONITOR_MAX_POLLS,
+    )
     assert exercised == [(ctx.sandbox.tools.node, b"// packed stats\n", ctx.sandbox.agent_dir, ctx.work)]
     return evidence
 
@@ -686,15 +703,28 @@ def test_session_kit_scenario_runs_monitor_then_stats(
     }
 
 
+def test_session_kit_scenario_judges_the_last_poll(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Polls that ran before the line was readable do not fail the run; the final read decides.
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+    """
+    evidence = drive_session_kit(tmp_path, monkeypatch, monitor_run(empty_reads=3))
+    assert evidence["monitor_line"] == "kit-contract-line"
+
+
 @pytest.mark.parametrize(
     ("run", "message"),
     [
         (monitor_run(start_error=True), "monitor_start: started m1"),
         (monitor_run(started="started m2"), "monitor_start: started m2"),
-        (monitor_run(read="other"), "monitor_read missed 'kit-contract-line'"),
+        (monitor_run(read="other"), "monitor_read missed 'kit-contract-line' after 1 read"),
+        (monitor_run(read="other", empty_reads=2), "after 3 read"),
+        (monitor_run(reads=False), "monitor_read never ran"),
         (pi_run(stderr="extension failed"), "session-kit monitor: unexpected stderr"),
     ],
-    ids=["start-error", "wrong-id", "missed-line", "stderr"],
+    ids=["start-error", "wrong-id", "missed-line", "gave-up", "no-read", "stderr"],
 )
 def test_session_kit_scenario_rejects(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: pc.PiRun, message: str
@@ -760,6 +790,7 @@ def drive_router(
         return [f"{mode}/m"]
 
     monkeypatch.setattr(pc, "exercise_packed_router", exercise)
+    monkeypatch.setattr(pc, "exercise_packed_router_retry", exercise)
     pi, _providers = install(monkeypatch, runs, provider or StubProvider(["subscription_usage"]))
     evidence = pc.scenario_router(ctx)
     project = ctx.work / "project"
@@ -770,7 +801,13 @@ def drive_router(
     ]
     rejected_config = json.loads((ctx.sandbox.agent_dir / "subscription-router.json").read_text())
     assert rejected_config == {"profiles": {"Bad Id": {"chain": []}}}
-    assert packed == [(project, "balanced"), (project, "fallback"), (project, "recovery")]
+    assert packed == [
+        (project, "balanced"),
+        (project, "fallback"),
+        (project, "recovery"),
+        (project, "retry-keep"),
+        (project, "retry-unknown"),
+    ]
     return evidence
 
 
@@ -789,6 +826,8 @@ def test_router_scenario_dispatches_and_rejects_a_bad_config(
         "balanced": ["balanced/m"],
         "fallback": ["fallback/m"],
         "recovery": ["recovery/m"],
+        "retry_kept": ["retry-keep/m"],
+        "retry_refused": ["retry-unknown/m"],
     }
 
 
@@ -1028,6 +1067,182 @@ def test_packed_router_rejects_recovery_past_a_terminal_error(
         )
     with pytest.raises(pc.ContractError, match="context_edit entry event after a terminal error"):
         drive_packed_router(tmp_path / "edited", monkeypatch, "recovery", edited=True)
+
+
+RetryMode = Literal["retry-keep", "retry-unknown"]
+QUOTA_FAILURE = f"{pc.QUOTA_RETRY_ERROR} (retrying)"
+
+
+def drive_retry_router(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: RetryMode,
+    *,
+    attempts: Sequence[dict[str, Any]] | None = None,
+    requests: Sequence[int] | None = None,
+    reads: dict[str, int] | None = None,
+    returncode: int = 0,
+    tools: Sequence[str] = ("subscription_usage",),
+) -> list[str]:
+    """Run `exercise_packed_router_retry` against three recording providers and a Pi double.
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+        mode (RetryMode): Retry scenario.
+        attempts (Sequence[dict[str, Any]] | None): Assistant `message_end` events; defaults to the contract.
+        requests (Sequence[int] | None): Requests each provider saw (anthropic, openai-codex, local);
+            defaults to the contract's.
+        reads (dict[str, int] | None): Usage reads the wrapper recorded; defaults to the two prewarm reads.
+        returncode (int): Pi exit code.
+        tools (Sequence[str]): Tools each recorded request declared.
+
+    Returns:
+        list[str]: The physical attempts.
+    """
+    ctx = make_context(tmp_path, ROUTER, "1.0.0")
+    project = ctx.work / "project"
+    project.mkdir()
+    monkeypatch.setattr(RecordingProvider, "created", [], raising=False)
+    monkeypatch.setattr(pc, "FauxProvider", RecordingProvider)
+    kept = mode == "retry-keep"
+    if attempts is None:
+        attempts = (
+            [
+                assistant_event("anthropic", "m-a", "error", QUOTA_FAILURE),
+                assistant_event("anthropic", "m-a"),
+            ]
+            if kept
+            else [
+                assistant_event("router", "default", "error", "503 synthetic routing outage"),
+                assistant_event("router", "default", "error", f"x {pc.RETRY_UNKNOWN_REFUSAL}; y"),
+            ]
+        )
+    seen = [2, 0, 0] if kept else [0, 0, 0]
+    counts = seen if requests is None else list(requests)
+
+    def run(
+        _pi_bin: Path, _sandbox: pc.Sandbox, wrapper: Path, cwd: Path, extra: Sequence[str], **_kwargs: object
+    ) -> pc.PiRun:
+        """Record requests at each provider and answer with `attempts`."""
+        assert (cwd, list(extra)) == (project, ["--model", "router/default", "--mode", "json", "go"])
+        assert f'const mode = "{mode}";' in wrapper.read_text()
+        for server, count in zip(RecordingProvider.created, counts, strict=True):
+            server.requests += [fp.RecordedRequest("m", ("user",), tuple(tools), "", route=None)] * count
+        recorded = {"anthropic": 1, "openai-codex": 1} if reads is None else reads
+        (ctx.work / f"router-{mode}-reads.json").write_text(json.dumps(recorded))
+        return pi_run(*attempts, returncode=returncode)
+
+    monkeypatch.setattr(pc, "run_pi", run)
+    physical = pc.exercise_packed_router_retry(ctx, project, mode)
+    first = RecordingProvider.created[0].script
+    assert (len(first), isinstance(first[0], fp.ErrorStep)) == ((2, True) if kept else (1, False))
+    if kept:
+        assert first[0] == fp.ErrorStep(pc.QUOTA_RETRY_ERROR, code="rate_limit_exceeded", failures=1)
+    assert json.loads((ctx.sandbox.agent_dir / "settings.json").read_text()) == pc.RETRY_SETTINGS
+    return physical
+
+
+def test_packed_router_retry_keeps_the_failed_model(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A quota-shaped failure is retried on the same model, with no switch and no extra usage read.
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+    """
+    assert drive_retry_router(tmp_path, monkeypatch, "retry-keep") == ["anthropic/m-a", "anthropic/m-a"]
+
+
+def test_packed_router_retry_refuses_an_unidentified_failed_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no failed physical model the retry ends in the refusal and no provider is asked.
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+    """
+    assert drive_retry_router(tmp_path, monkeypatch, "retry-unknown", returncode=1) == [
+        "router/default",
+        "router/default",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "changes", "message"),
+    [
+        ("retry-keep", {"reads": {"anthropic": 2, "openai-codex": 1}}, "a retry must read nothing"),
+        (
+            "retry-keep",
+            {"attempts": [assistant_event("anthropic", "m-a", "error", QUOTA_FAILURE)] * 2},
+            "expected one failed attempt then a settled retry",
+        ),
+        (
+            "retry-keep",
+            {
+                "attempts": [
+                    assistant_event("anthropic", "m-a", "error", QUOTA_FAILURE),
+                    assistant_event("openai-codex", "m-b"),
+                ]
+            },
+            "the retry must keep the failed model",
+        ),
+        ("retry-keep", {"requests": [1, 1, 0]}, r"provider requests \[1, 1, 0\]"),
+        (
+            "retry-keep",
+            {
+                "attempts": [
+                    assistant_event("anthropic", "m-a", "error", "other failure"),
+                    assistant_event("anthropic", "m-a"),
+                ]
+            },
+            "did not fail with the quota error",
+        ),
+        ("retry-keep", {"tools": ()}, "none of \\['subscription_usage'\\] declared"),
+        ("retry-keep", {"returncode": 1}, "pi exited 1"),
+        ("retry-unknown", {"returncode": 2}, "pi exited 2"),
+        ("retry-unknown", {"requests": [0, 1, 0]}, "a model was substituted"),
+        ("retry-unknown", {"attempts": []}, "no assistant message"),
+        (
+            "retry-unknown",
+            {"attempts": [assistant_event("local", "m-c")]},
+            "expected the RETRY_TARGET_UNKNOWN refusal",
+        ),
+        (
+            "retry-unknown",
+            {"attempts": [assistant_event("router", "default", "error", "503 outage")]},
+            "expected the RETRY_TARGET_UNKNOWN refusal",
+        ),
+    ],
+    ids=[
+        "reads",
+        "no-retry",
+        "switched",
+        "requests",
+        "wrong-error",
+        "no-tools",
+        "unclean",
+        "refused-crash",
+        "substituted",
+        "silent",
+        "answered",
+        "other-error",
+    ],
+)
+def test_packed_router_retry_rejects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: RetryMode, changes: dict[str, Any], message: str
+) -> None:
+    """A switch, a stray read or request, a wrong failure and a missing refusal each fail with a reason.
+
+    Parameters:
+        tmp_path (Path): Scratch root.
+        monkeypatch (pytest.MonkeyPatch): Substitutions.
+        mode (RetryMode): Retry scenario.
+        changes (dict[str, Any]): `drive_retry_router` overrides carrying one violation.
+        message (str): Expected failure.
+    """
+    with pytest.raises(pc.ContractError, match=message):
+        drive_retry_router(tmp_path, monkeypatch, mode, **changes)
 
 
 @pytest.mark.parametrize(

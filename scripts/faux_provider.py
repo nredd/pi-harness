@@ -15,9 +15,11 @@ References:
 
 from __future__ import annotations
 
+import itertools
 import json
 import logging
 import threading
+import time
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,6 +48,38 @@ class ToolStep:
     arguments: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, kw_only=True)
+class PollStep(ToolStep):
+    """A tool call repeated until its own result shows a condition, within a bounded number of polls.
+
+    Synchronizes a scripted conversation with a side effect that completes on its own schedule (e.g. a
+    spawned process whose output must reach a reader) without a fixed sleep: each answer is sent only after
+    waiting `interval_s`, the next turn is chosen from the real tool result, and the wait is bounded by
+    `max_polls`. When the bound is reached the script moves on, so the caller's assertion fails with the
+    last observed result instead of hanging. It must not be the final step.
+
+    Parameters:
+        until (str): Non-empty text whose presence in a tool result ends the polling.
+        interval_s (float): Seconds to wait before each repeat call; never before the first.
+        max_polls (int): Most calls made before giving up.
+    """
+
+    until: str
+    interval_s: float = 0.1
+    max_polls: int = 100
+
+    def __post_init__(self) -> None:
+        """Reject a poll that could never end or never wait correctly.
+
+        Raises:
+            ValueError: If `until` is empty, `interval_s` is negative or `max_polls` is below one.
+        """
+        if not self.until:
+            raise ValueError("`until` must not be empty")
+        if self.interval_s < 0 or self.max_polls < 1:
+            raise ValueError("`interval_s` must be >= 0 and `max_polls` >= 1")
+
+
 @dataclass(frozen=True)
 class TextStep:
     """One scripted final assistant turn.
@@ -63,12 +97,45 @@ class ErrorStep:
 
     Parameters:
         message (str): Synthetic error message delivered by the provider SDK.
+        code (str): Provider error `type` and `code`.
+        failures (int | None): When set, only the first `failures` requests answered by this step fail; later
+            ones get the next step's turn, which must exist. A retry that Pi omits from the next request's
+            history is invisible to turn indexing, so this is the only way to script "fail, then succeed".
     """
 
     message: str
+    code: str = "insufficient_quota"
+    failures: int | None = None
+
+    def __post_init__(self) -> None:
+        """Reject a failure budget that could not fail.
+
+        Raises:
+            ValueError: If `failures` is set below one.
+        """
+        if self.failures is not None and self.failures < 1:
+            raise ValueError("`failures` must be at least 1")
 
 
-Step = ToolStep | TextStep | ErrorStep
+Step = ToolStep | PollStep | TextStep | ErrorStep
+
+
+def check_script(script: Sequence[Step], what: str) -> None:
+    """Reject steps that hand over to a following step in a way the turn indexing cannot follow.
+
+    Parameters:
+        script (Sequence[Step]): Non-empty scripted turns.
+        what (str): Name of the script for the message.
+
+    Raises:
+        ValueError: If the last step is a `PollStep`, or a bounded `ErrorStep` is not the second-to-last
+            step (the turn after it is answered from its own assistant count, so it must end the script).
+    """
+    if isinstance(script[-1], PollStep):
+        raise ValueError(f"{what} must not end with a `PollStep`")
+    for position, step in enumerate(script):
+        if isinstance(step, ErrorStep) and step.failures is not None and position != len(script) - 2:
+            raise ValueError(f"{what}: an `ErrorStep` with `failures` must be the second-to-last step")
 
 
 @dataclass(frozen=True)
@@ -93,6 +160,7 @@ class Route:
             raise ValueError("`marker` must not be empty")
         if not self.script:
             raise ValueError(f"route '{self.marker}' needs at least one step")
+        check_script(self.script, f"route '{self.marker}'")
 
 
 @dataclass(frozen=True)
@@ -184,6 +252,38 @@ def _chunk(delta: dict[str, Any], finish_reason: str | None) -> bytes:
     return b"data: " + json.dumps(body).encode() + b"\n\n"
 
 
+def select_step(script: Sequence[Step], messages: Sequence[ChatMessage]) -> tuple[int, int]:
+    """Choose the turn answering a conversation: one step per assistant message, except polls.
+
+    A `PollStep` consumes assistant messages until the tool result following one contains its `until`
+    text or `max_polls` calls were made. Past the end the final step repeats.
+
+    Parameters:
+        script (Sequence[Step]): The scripted turns.
+        messages (Sequence[ChatMessage]): The conversation so far.
+
+    Returns:
+        tuple[int, int]: Index of the step to answer with, and how many times that step was already
+            answered in this conversation (always 0 unless it is a `PollStep`).
+    """
+    cursor = 0
+    polls = 0
+    for position, message in enumerate(messages):
+        if message.role != "assistant":
+            continue
+        step = script[min(cursor, len(script) - 1)]
+        if isinstance(step, PollStep):
+            following = itertools.takewhile(lambda m: m.role != "assistant", messages[position + 1 :])
+            result = "\n".join(m.text() for m in following if m.role == "tool")
+            polls += 1
+            if step.until in result or polls >= step.max_polls:
+                cursor += 1
+                polls = 0
+        else:
+            cursor += 1
+    return min(cursor, len(script) - 1), polls
+
+
 def encode_step(step: Step, index: int) -> bytes:
     """Encode a scripted turn as a complete SSE response body.
 
@@ -195,9 +295,7 @@ def encode_step(step: Step, index: int) -> bytes:
         bytes: SSE frames ending with `[DONE]`.
     """
     if isinstance(step, ErrorStep):
-        error = {
-            "error": {"message": step.message, "type": "insufficient_quota", "code": "insufficient_quota"}
-        }
+        error = {"error": {"message": step.message, "type": step.code, "code": step.code}}
         return b"data: " + json.dumps(error).encode() + b"\n\ndata: [DONE]\n\n"
     if isinstance(step, ToolStep):
         call = {
@@ -232,12 +330,14 @@ class FauxProvider:
         """
         if not script:
             raise ValueError("`script` must contain at least one step")
+        check_script(script, "`script`")
         markers = [route.marker for route in routes]
         if len(set(markers)) != len(markers):
             raise ValueError(f"duplicate route markers: {markers}")
         self.script = tuple(script)
         self.routes = tuple(routes)
         self.requests: list[RecordedRequest] = []
+        self._served: dict[tuple[str | None, int], int] = {}
         self._lock = threading.Lock()
         provider = self
 
@@ -317,8 +417,19 @@ class FauxProvider:
                     request.model, roles, tools, system, route.marker if route else None, tool_results
                 )
             )
-        index = min(roles.count("assistant"), len(script) - 1)
-        return encode_step(script[index], index)
+        index, polls = select_step(script, request.messages)
+        step = script[index]
+        if isinstance(step, ErrorStep) and step.failures is not None:
+            with self._lock:
+                key = (route.marker if route else None, index)
+                served = self._served.get(key, 0)
+                self._served[key] = served + 1
+            if served >= step.failures:
+                index += 1
+                step = script[index]
+        if isinstance(step, PollStep) and polls:
+            time.sleep(step.interval_s)
+        return encode_step(step, roles.count("assistant"))
 
     def __enter__(self) -> Self:
         """Start serving.

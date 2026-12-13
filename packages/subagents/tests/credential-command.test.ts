@@ -107,17 +107,7 @@ async function startChild(fails: number, responses: ReturnType<typeof answer>[])
 	return { h, key, keys, prompts, completed, record: fixture.record(id) };
 }
 
-it("a helper that fails twice is retried inside the run and the child completes", { timeout: 30_000 }, async () => {
-	const { key, keys, record } = await startChild(2, [answer("CHILD DONE")]);
-	await record.promise;
-	expect(record.error).toBeUndefined();
-	expect(record.status).toBe("completed");
-	expect(record.result).toBe("CHILD DONE");
-	expect(key.runs()).toBe(3);
-	expect(keys).toEqual([KEY]);
-});
-
-it("a dead helper fails the child with a bounded, redacted error and leaves it resumable", {
+it("a failing helper is tried once, fails the child with a redacted error and leaves it resumable", {
 	timeout: 30_000,
 }, async () => {
 	const { h, key, keys, prompts, completed, record } = await startChild(-1, [answer("RESUMED DONE")]);
@@ -135,12 +125,11 @@ it("a dead helper fails the child with a bounded, redacted error and leaves it r
 		await new Promise((resolve) => setImmediate(resolve));
 	}
 	expect(record.status).toBe("error");
-	// Bounded: core's `resolveConfigValueOrThrowWithRetry` makes 3 attempts (200 ms and 800 ms of real
-	// time between them, which is why these tests take about a second), and the model never saw a request.
-	expect(key.runs()).toBe(3);
+	// Stock Pi resolves a `!command` key once per request (no in-run retry), and the model never saw a request.
+	expect(key.runs()).toBe(1);
 	expect(keys).toEqual([]);
-	// Diagnostics survive redaction: the exit code is named, and no key-shaped text reaches the error or the stored transcript.
-	expect(record.error ?? "").toContain("exited with code 1");
+	// The diagnostic names the provider, and no key-shaped text reaches the error or the stored transcript.
+	expect(record.error ?? "").toContain("Failed to resolve API key for provider");
 	expect(record.error).not.toContain(LEAK);
 	expect(record.error).not.toContain(KEY);
 	expect(JSON.stringify(record.session?.messages)).not.toContain(LEAK);

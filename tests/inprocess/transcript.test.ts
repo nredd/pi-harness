@@ -34,6 +34,7 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 		withConfiguredAuth: true,
 		useModelRuntimeStream: true,
 		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
+		allowedToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "todo", "Agent", "get_subagent_result"],
 		extensionFactories: factories,
 	});
 	return host.harness;
@@ -139,7 +140,7 @@ it.each([
 	});
 	ctx.setWidget("wrap-control", undefined);
 	if (!ui) throw new Error("Widget factory did not receive the TUI");
-	ui.terminal.write("x".repeat(columns + 5));
+	ui.terminal.write(`\x1b[?7h\x1b[H${"x".repeat(columns + 5)}`);
 	await host.drain();
 	expect(host.wrappedRows().length).toBeGreaterThan(0);
 });

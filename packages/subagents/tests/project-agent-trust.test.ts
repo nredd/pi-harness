@@ -48,8 +48,7 @@ describe("project agent trust", () => {
 		return path;
 	}
 
-	const load = (opts: { projectTrusted?: boolean } = {}, strict = false) =>
-		loadCustomAgents(cwd, strict, { packageDirs: [pkgDir], ...opts });
+	const load = (opts: { projectTrusted?: boolean } = {}) => loadCustomAgents(cwd, { packageDirs: [pkgDir], ...opts });
 
 	describe("untrusted", () => {
 		it("does not let a .pi/agents file override a global agent", () => {
@@ -103,11 +102,9 @@ describe("project agent trust", () => {
 			write(".pi", "reviewer", "---\nname: [unclosed\n---\nBody.");
 			write(".agents", "broken", "---\nname: [unclosed\n---\nBody.");
 
-			for (const strict of [false, true]) {
-				const loaded = load({ projectTrusted: false }, strict);
-				expect(loaded.get("reviewer")?.description).toBe("global");
-				expect(loaded.has("broken")).toBe(false);
-			}
+			const loaded = load({ projectTrusted: false });
+			expect(loaded.get("reviewer")?.description).toBe("global");
+			expect(loaded.has("broken")).toBe(false);
 			expect(warn).not.toHaveBeenCalled();
 		});
 
@@ -115,7 +112,7 @@ describe("project agent trust", () => {
 			const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 			mkdirSync(join(cwd, ".pi", "agents", "dir.md"), { recursive: true });
 
-			expect(() => load({ projectTrusted: false }, true)).not.toThrow();
+			expect(() => load({ projectTrusted: false })).not.toThrow();
 			expect(warn).not.toHaveBeenCalled();
 		});
 	});
@@ -145,12 +142,6 @@ describe("project agent trust", () => {
 			expect(loaded.has("ws-only")).toBe(true);
 			expect(loaded.has("pi-only")).toBe(true);
 		});
-
-		it("still fails a strict load on a malformed project file", () => {
-			write(".pi", "broken", "---\nname: [unclosed\n---\nBody.");
-
-			expect(() => load({ projectTrusted: true }, true)).toThrow(/broken\.md/);
-		});
 	});
 
 	describe("project-scoped packages", () => {
@@ -177,14 +168,14 @@ describe("project agent trust", () => {
 				configureProjectPackage(declared);
 				setProjectTrusted(true);
 
-				expect(loadCustomAgents(cwd, false, { projectTrusted: false }).has("from-pkg")).toBe(false);
+				expect(loadCustomAgents(cwd, { projectTrusted: false }).has("from-pkg")).toBe(false);
 			});
 
 			it("loads the package's agents on explicit true while the session state is untrusted", () => {
 				configureProjectPackage(declared);
 				setProjectTrusted(false);
 
-				const loaded = loadCustomAgents(cwd, false, { projectTrusted: true }).get("from-pkg");
+				const loaded = loadCustomAgents(cwd, { projectTrusted: true }).get("from-pkg");
 				expect(loaded?.description).toBe("project package");
 				expect(loaded?.source).toBe("package");
 			});
@@ -201,7 +192,7 @@ describe("project agent trust", () => {
 			configureProjectPackage("dir-with-exclusion");
 			setProjectTrusted(false);
 
-			const loaded = loadCustomAgents(cwd, false, { projectTrusted: true });
+			const loaded = loadCustomAgents(cwd, { projectTrusted: true });
 			expect(loaded.has("from-pkg")).toBe(true);
 			expect(loaded.has("wip")).toBe(false);
 		});
@@ -210,10 +201,10 @@ describe("project agent trust", () => {
 			configureProjectPackage();
 			write(".pi", "from-file", agent("project file"));
 			setProjectTrusted(true);
-			expect([...loadCustomAgents(cwd, false, { projectTrusted: false }).keys()]).toEqual([]);
+			expect([...loadCustomAgents(cwd, { projectTrusted: false }).keys()]).toEqual([]);
 
 			setProjectTrusted(false);
-			expect([...loadCustomAgents(cwd, false, { projectTrusted: true }).keys()].sort()).toEqual([
+			expect([...loadCustomAgents(cwd, { projectTrusted: true }).keys()].sort()).toEqual([
 				"from-file",
 				"from-pkg",
 				"wip",
