@@ -27,7 +27,7 @@ import * as path from "node:path";
 // Config
 // ---------------------------------------------------------------------------
 
-const EXTENSION_PATH = path.resolve(import.meta.dirname ?? __dirname, "..", "index.ts");
+const EXTENSION_PATH = path.resolve(import.meta.dirname ?? __dirname, "..", "..", "src", "index.ts");
 const MEMORY_DIR = path.join(process.env.HOME ?? "~", ".pi", "agent", "memory");
 const MEMORY_FILE = path.join(MEMORY_DIR, "MEMORY.md");
 const SCRATCHPAD_FILE = path.join(MEMORY_DIR, "SCRATCHPAD.md");
@@ -329,7 +329,7 @@ interface PiResult {
 	exitCode: number;
 	stdout: string;
 	textOutput: string;
-	events: any[];
+	events: Loose[];
 	toolCalls: string[];
 }
 
@@ -354,12 +354,13 @@ function runPi(prompt: string, env?: Record<string, string>): PiResult {
 			stdio: ["pipe", "pipe", "pipe"],
 			env: envVars,
 		});
-	} catch (err: any) {
+	} catch (caught: unknown) {
+		const err = caught as Loose;
 		stdout = err.stdout ?? "";
 		exitCode = err.status ?? 1;
 	}
 
-	const events: any[] = [];
+	const events: Loose[] = [];
 	let textOutput = "";
 	const toolCalls: string[] = [];
 
@@ -512,10 +513,11 @@ function printResults(allRuns: QuestionResult[][]) {
 					runsB: 0,
 				};
 			}
-			aggregated[r.questionId].runsA++;
-			aggregated[r.questionId].runsB++;
-			if (r.withSearch.hit) aggregated[r.questionId].hitsA++;
-			if (r.withoutSearch.hit) aggregated[r.questionId].hitsB++;
+			const entry = aggregated[r.questionId] as NonNullable<(typeof aggregated)[string]>;
+			entry.runsA++;
+			entry.runsB++;
+			if (r.withSearch.hit) entry.hitsA++;
+			if (r.withoutSearch.hit) entry.hitsB++;
 		}
 	}
 
@@ -555,10 +557,11 @@ function printResults(allRuns: QuestionResult[][]) {
 		totalB += data.hitsB;
 		totalRuns += data.runsA;
 
-		if (!bySource[data.source]) bySource[data.source] = { hitsA: 0, hitsB: 0, total: 0 };
-		bySource[data.source].hitsA += data.hitsA;
-		bySource[data.source].hitsB += data.hitsB;
-		bySource[data.source].total += data.runsA;
+		const bucket = bySource[data.source] ?? { hitsA: 0, hitsB: 0, total: 0 };
+		bySource[data.source] = bucket;
+		bucket.hitsA += data.hitsA;
+		bucket.hitsB += data.hitsB;
+		bucket.total += data.runsA;
 	}
 
 	console.log("-".repeat(70));
@@ -669,3 +672,6 @@ function main() {
 }
 
 main();
+
+// biome-ignore lint/suspicious/noExplicitAny: live-session JSON events and the mock Pi API are intentionally loose
+type Loose = any;

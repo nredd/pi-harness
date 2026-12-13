@@ -6,8 +6,10 @@
  * Uses temp directories for all file I/O — does not touch real memory files.
  */
 
-import { afterEach, beforeEach, describe, expect, vi, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+
 const mock = vi.fn;
+
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -58,6 +60,9 @@ import {
 	yesterdayStr,
 } from "../src/index.ts";
 
+// biome-ignore lint/suspicious/noExplicitAny: the mock Pi API and qmd execFile stubs are intentionally loose
+type Loose = any;
+
 // ---------------------------------------------------------------------------
 // Test helpers
 // ---------------------------------------------------------------------------
@@ -78,14 +83,14 @@ function cleanupTmpDir() {
 
 /** Create a mock ExtensionAPI and capture registered tools/hooks. */
 function createMockPi() {
-	const tools: Record<string, any> = {};
-	const hooks: Record<string, (...args: unknown[]) => unknown> = {};
+	const tools: Record<string, Loose> = {};
+	const hooks: Record<string, Loose> = {};
 
 	const pi = {
-		registerTool(toolDef: any) {
+		registerTool(toolDef: Loose) {
 			tools[toolDef.name] = toolDef;
 		},
-		on(event: string, handler: (...args: unknown[]) => unknown) {
+		on(event: string, handler: Loose) {
 			hooks[event] = handler;
 		},
 	};
@@ -108,7 +113,7 @@ function createMockCtx(sessionId = "abcdef1234567890") {
 
 function createShutdownCtx(options?: {
 	sessionId?: string;
-	branch?: any[];
+	branch?: Loose[];
 	model?: { provider: string; id: string };
 	modelRegistry?: Record<string, unknown>;
 }) {
@@ -455,31 +460,31 @@ describe("parseScratchpad", () => {
 	test("parses checked items", () => {
 		const items = parseScratchpad("- [x] Done task\n- [X] Also done\n");
 		expect(items).toHaveLength(2);
-		expect(items[0].done).toBe(true);
-		expect(items[1].done).toBe(true);
+		expect(items[0]?.done).toBe(true);
+		expect(items[1]?.done).toBe(true);
 	});
 
 	test("parses mixed items", () => {
 		const items = parseScratchpad("- [ ] Open\n- [x] Done\n- [ ] Also open\n");
 		expect(items).toHaveLength(3);
-		expect(items[0].done).toBe(false);
-		expect(items[1].done).toBe(true);
-		expect(items[2].done).toBe(false);
+		expect(items[0]?.done).toBe(false);
+		expect(items[1]?.done).toBe(true);
+		expect(items[2]?.done).toBe(false);
 	});
 
 	test("captures metadata comment from preceding line", () => {
 		const content = "<!-- 2026-02-15 10:00:00 [abc12345] -->\n- [ ] Task with meta\n";
 		const items = parseScratchpad(content);
 		expect(items).toHaveLength(1);
-		expect(items[0].meta).toBe("<!-- 2026-02-15 10:00:00 [abc12345] -->");
-		expect(items[0].text).toBe("Task with meta");
+		expect(items[0]?.meta).toBe("<!-- 2026-02-15 10:00:00 [abc12345] -->");
+		expect(items[0]?.text).toBe("Task with meta");
 	});
 
 	test("ignores non-checklist lines", () => {
 		const content = "# Scratchpad\n\nSome text\n- [ ] Real item\n- Not a checkbox\n";
 		const items = parseScratchpad(content);
 		expect(items).toHaveLength(1);
-		expect(items[0].text).toBe("Real item");
+		expect(items[0]?.text).toBe("Real item");
 	});
 
 	test("handles empty content", () => {
@@ -492,19 +497,19 @@ describe("parseScratchpad", () => {
 
 	test("handles items without metadata", () => {
 		const items = parseScratchpad("- [ ] No meta item\n");
-		expect(items[0].meta).toBe("");
+		expect(items[0]?.meta).toBe("");
 	});
 
 	test("does not pick up non-comment lines as metadata", () => {
 		const content = "some random line\n- [ ] Task\n";
 		const items = parseScratchpad(content);
-		expect(items[0].meta).toBe("");
+		expect(items[0]?.meta).toBe("");
 	});
 
 	test("handles item at first line (no preceding line for meta)", () => {
 		const items = parseScratchpad("- [ ] First line item\n");
 		expect(items).toHaveLength(1);
-		expect(items[0].meta).toBe("");
+		expect(items[0]?.meta).toBe("");
 	});
 });
 
@@ -691,10 +696,10 @@ describe("scheduleQmdUpdate", () => {
 	test("chains qmd embed after the debounced update", async () => {
 		_setQmdAvailable(true);
 		const calls: string[][] = [];
-		_setExecFileForTest(((_file: string, args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, args: string[], _opts: Loose, cb: Loose) => {
 			calls.push(args);
 			cb(null, "", "");
-		}) as any);
+		}) as Loose);
 		try {
 			scheduleQmdUpdate();
 			await new Promise((r) => setTimeout(r, 700));
@@ -728,11 +733,11 @@ describe("ensureQmdEmbed", () => {
 	test("spawns qmd embed and clears the in-flight flag when it finishes", () => {
 		_setQmdAvailable(true);
 		const calls: string[][] = [];
-		let finish: (() => void) | null = null;
-		_setExecFileForTest(((_file: string, args: string[], _opts: any, cb: any) => {
+		let finish = null as (() => void) | null;
+		_setExecFileForTest(((_file: string, args: string[], _opts: Loose, cb: Loose) => {
 			calls.push(args);
 			finish = () => cb(null, "", "");
-		}) as any);
+		}) as Loose);
 
 		expect(ensureQmdEmbed()).toBe(true);
 		expect(calls).toEqual([["embed"]]);
@@ -746,10 +751,10 @@ describe("ensureQmdEmbed", () => {
 		_setQmdAvailable(true);
 		const calls: string[][] = [];
 		const finishers: (() => void)[] = [];
-		_setExecFileForTest(((_file: string, args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, args: string[], _opts: Loose, cb: Loose) => {
 			calls.push(args);
 			finishers.push(() => cb(null, "", ""));
-		}) as any);
+		}) as Loose);
 
 		expect(ensureQmdEmbed()).toBe(true);
 		expect(calls).toEqual([["embed"]]);
@@ -773,7 +778,7 @@ describe("ensureQmdEmbed", () => {
 // ==========================================================================
 
 describe("memory_write tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
@@ -781,7 +786,7 @@ describe("memory_write tool", () => {
 		_setQmdAvailable(false);
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -887,13 +892,7 @@ describe("memory_write tool", () => {
 	test("default mode is append", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Old", "utf-8");
 		const ctx = createMockCtx();
-		const result = await tools.memory_write.execute(
-			"call1",
-			{ target: "long_term", content: "New" },
-			null,
-			null,
-			ctx,
-		);
+		const result = await tools.memory_write.execute("call1", { target: "long_term", content: "New" }, null, null, ctx);
 		const content = fs.readFileSync(path.join(tmpDir, "MEMORY.md"), "utf-8");
 		expect(content).toContain("Old");
 		expect(content).toContain("New");
@@ -906,7 +905,7 @@ describe("memory_write tool", () => {
 // ==========================================================================
 
 describe("scratchpad tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
@@ -914,7 +913,7 @@ describe("scratchpad tool", () => {
 		_setQmdAvailable(false);
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -1047,8 +1046,8 @@ describe("scratchpad tool", () => {
 		const content = fs.readFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "utf-8");
 		// Only first match should be done
 		const items = parseScratchpad(content);
-		expect(items[0].done).toBe(true);
-		expect(items[1].done).toBe(false);
+		expect(items[0]?.done).toBe(true);
+		expect(items[1]?.done).toBe(false);
 	});
 });
 
@@ -1057,7 +1056,7 @@ describe("scratchpad tool", () => {
 // ==========================================================================
 
 describe("memory_read tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
@@ -1065,7 +1064,7 @@ describe("memory_read tool", () => {
 		_setQmdAvailable(false);
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -1196,13 +1195,13 @@ describe("runQmdSearch qmd diagnostics", () => {
 	});
 
 	test("strips qmd spinner control sequences from stderr failures", async () => {
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			cb(
 				new Error("Command failed: qmd vsearch"),
 				"",
 				"\u001b[?25l\u001b[?25h\u001b[2K\u001b[1A\u001b[Greal diagnostic",
 			);
-		}) as any);
+		}) as Loose);
 
 		await expect(runQmdSearch("semantic", "query", 5)).rejects.toThrow("real diagnostic");
 		await expect(runQmdSearch("semantic", "query", 5)).rejects.not.toThrow("[?25");
@@ -1211,9 +1210,9 @@ describe("runQmdSearch qmd diagnostics", () => {
 	test("strips qmd spinner control sequences from the fallback error message", async () => {
 		const spinner = "\u001b[?25l\u001b[?25h";
 		const commandError = new Error(`Command failed: qmd vsearch\n${spinner}`);
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			cb(commandError, "", spinner);
-		}) as any);
+		}) as Loose);
 
 		let failure: unknown;
 		try {
@@ -1233,10 +1232,10 @@ describe("runQmdSearch qmd diagnostics", () => {
 		let observedTimeout: number | undefined;
 		try {
 			const timeoutErr = Object.assign(new Error("Command failed: qmd vsearch"), { killed: true });
-			_setExecFileForTest(((_file: string, _args: string[], opts: any, cb: any) => {
+			_setExecFileForTest(((_file: string, _args: string[], opts: Loose, cb: Loose) => {
 				observedTimeout = opts.timeout;
 				cb(timeoutErr, "", "\u001b[?25l\u001b[?25h");
-			}) as any);
+			}) as Loose);
 
 			await expect(runQmdSearch("semantic", "query", 5)).rejects.toThrow("qmd timed out after 90s");
 			expect(observedTimeout).toBe(90_000);
@@ -1265,14 +1264,14 @@ describe("getQmdSearchTimeoutMs", () => {
 });
 
 describe("memory_search tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
 		ensureDirs();
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -1283,10 +1282,10 @@ describe("memory_search tool", () => {
 	});
 
 	test("returns error with setup instructions when qmd not fully configured", async () => {
-		const execStub = ((...args: any[]) => {
+		const execStub = ((...args: Loose[]) => {
 			const callback = args[args.length - 1] as (err: Error | null, stdout: string, stderr: string) => void;
 			callback(new Error("qmd not found"), "", "");
-		}) as any;
+		}) as Loose;
 
 		_setExecFileForTest(execStub);
 		_setQmdAvailable(false);
@@ -1310,14 +1309,14 @@ describe("memory_search tool", () => {
 });
 
 describe("memory_status tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
 		ensureDirs();
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(() => {
@@ -1331,10 +1330,10 @@ describe("memory_status tool", () => {
 	});
 
 	test("reports file inventory and qmd-unavailable state without throwing", async () => {
-		const execStub = ((...args: any[]) => {
+		const execStub = ((...args: Loose[]) => {
 			const callback = args[args.length - 1] as (err: Error | null, stdout: string, stderr: string) => void;
 			callback(new Error("qmd not found"), "", "");
-		}) as any;
+		}) as Loose;
 		_setExecFileForTest(execStub);
 		_setQmdAvailable(false);
 
@@ -1354,7 +1353,7 @@ describe("memory_status tool", () => {
 // ==========================================================================
 
 describe("lifecycle hooks", () => {
-	let hooks: Record<string, (...args: unknown[]) => unknown>;
+	let hooks: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
@@ -1363,7 +1362,7 @@ describe("lifecycle hooks", () => {
 		_resetMemorySnapshot();
 		const mockPi = createMockPi();
 		hooks = mockPi.hooks;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -1855,8 +1854,8 @@ describe("lifecycle hooks", () => {
 // ==========================================================================
 
 describe("KV cache stability: memory snapshot", () => {
-	let hooks: Record<string, (...args: unknown[]) => unknown>;
-	let tools: Record<string, any>;
+	let hooks: Record<string, Loose>;
+	let tools: Record<string, Loose>;
 	const prevSnapshotEnv = process.env.PI_MEMORY_SNAPSHOT;
 	const prevNoSearchEnv = process.env.PI_MEMORY_NO_SEARCH;
 
@@ -1872,7 +1871,7 @@ describe("KV cache stability: memory snapshot", () => {
 		const mockPi = createMockPi();
 		hooks = mockPi.hooks;
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(() => {
@@ -1885,11 +1884,7 @@ describe("KV cache stability: memory snapshot", () => {
 
 	test("byte-stable systemPrompt across turns despite mid-session file mutations", async () => {
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Initial long-term content", "utf-8");
-		fs.writeFileSync(
-			path.join(tmpDir, "SCRATCHPAD.md"),
-			"# Scratchpad\n\n<!-- ts -->\n- [ ] initial item\n",
-			"utf-8",
-		);
+		fs.writeFileSync(path.join(tmpDir, "SCRATCHPAD.md"), "# Scratchpad\n\n<!-- ts -->\n- [ ] initial item\n", "utf-8");
 
 		const event1 = { systemPrompt: "base prompt", prompt: "first user query" };
 		const result1 = await hooks.before_agent_start(event1, {});
@@ -2051,9 +2046,9 @@ describe("KV cache stability: memory snapshot", () => {
 
 		// Simulate a new session: file changes, then session_start fires before next turn.
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "session-2 content", "utf-8");
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			cb(new Error("not available"), "", "");
-		}) as any);
+		}) as Loose);
 		try {
 			await hooks.session_start(
 				{},
@@ -2090,7 +2085,7 @@ describe("KV cache stability: memory snapshot", () => {
 describe("extension registration", () => {
 	test("registers all 7 tools", () => {
 		const mockPi = createMockPi();
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 		expect(Object.keys(mockPi.tools)).toHaveLength(7);
 		expect(mockPi.tools.memory_write).toBeDefined();
 		expect(mockPi.tools.memory_forget).toBeDefined();
@@ -2103,7 +2098,7 @@ describe("extension registration", () => {
 
 	test("registers all 4 lifecycle hooks", () => {
 		const mockPi = createMockPi();
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 		expect(mockPi.hooks.session_start).toBeDefined();
 		expect(mockPi.hooks.session_shutdown).toBeDefined();
 		expect(mockPi.hooks.before_agent_start).toBeDefined();
@@ -2112,7 +2107,7 @@ describe("extension registration", () => {
 
 	test("tools have labels and descriptions", () => {
 		const mockPi = createMockPi();
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 		for (const name of [
 			"memory_write",
 			"memory_forget",
@@ -2356,13 +2351,13 @@ describe("forgetBlocks", () => {
 });
 
 describe("memory_forget tool", () => {
-	let tools: Record<string, any>;
+	let tools: Record<string, Loose>;
 
 	beforeEach(() => {
 		setupTmpDir();
 		const mockPi = createMockPi();
 		tools = mockPi.tools;
-		registerExtension(mockPi.pi as any);
+		registerExtension(mockPi.pi as Loose);
 	});
 
 	afterEach(cleanupTmpDir);
@@ -2518,24 +2513,24 @@ describe("probeEmbeddings", () => {
 	});
 
 	test("reports ready when qmd answers without an embeddings warning", async () => {
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			cb(null, "[]", "");
-		}) as any);
+		}) as Loose);
 		expect(await probeEmbeddings()).toBe("ready");
 	});
 
 	test("reports missing when qmd warns that embeddings are needed", async () => {
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			cb(null, "[]", "warning: need embeddings for vector search");
-		}) as any);
+		}) as Loose);
 		expect(await probeEmbeddings()).toBe("missing");
 	});
 
 	test("survives a slow probe that would trip the old hardcoded 4s race", async () => {
 		process.env[ENV_KEY] = "20000";
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			setTimeout(() => cb(null, "[]", ""), 4_200);
-		}) as any);
+		}) as Loose);
 		expect(await probeEmbeddings()).toBe("ready");
 	}, 30_000);
 
@@ -2544,10 +2539,10 @@ describe("probeEmbeddings", () => {
 		process.env.PI_MEMORY_QMD_SEARCH_TIMEOUT_MS = "60000";
 		let observedTimeout: number | undefined;
 		try {
-			_setExecFileForTest(((_file: string, _args: string[], opts: any, cb: any) => {
+			_setExecFileForTest(((_file: string, _args: string[], opts: Loose, cb: Loose) => {
 				observedTimeout = opts.timeout;
 				cb(null, "[]", "");
-			}) as any);
+			}) as Loose);
 			await probeEmbeddings();
 			expect(observedTimeout).toBe(15_000);
 		} finally {
@@ -2557,9 +2552,9 @@ describe("probeEmbeddings", () => {
 
 	test("still reports unknown when the probe genuinely times out", async () => {
 		process.env[ENV_KEY] = "150";
-		_setExecFileForTest(((_file: string, _args: string[], _opts: any, cb: any) => {
+		_setExecFileForTest(((_file: string, _args: string[], _opts: Loose, cb: Loose) => {
 			setTimeout(() => cb(null, "[]", ""), 2_000);
-		}) as any);
+		}) as Loose);
 		expect(await probeEmbeddings()).toBe("unknown");
 	}, 10_000);
 });

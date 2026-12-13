@@ -130,7 +130,7 @@ const DAILY_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 
 export function isValidDailyDate(date: string): boolean {
 	if (!DAILY_DATE_REGEX.test(date)) return false;
-	const [year, month, day] = date.split("-").map(Number);
+	const [year, month, day] = date.split("-").map(Number) as [number, number, number];
 	const parsed = new Date(Date.UTC(year, month - 1, day));
 	return parsed.getUTCFullYear() === year && parsed.getUTCMonth() === month - 1 && parsed.getUTCDate() === day;
 }
@@ -406,10 +406,7 @@ function resolveExitSummaryModel(ctx: ExtensionContext): ExtensionContext["model
 
 	if (ctx.hasUI) {
 		try {
-			ctx.ui.notify(
-				`pi-memory: PI_MEMORY_EXIT_SUMMARY_MODEL "${spec}" not resolved; using session model`,
-				"warning",
-			);
+			ctx.ui.notify(`pi-memory: PI_MEMORY_EXIT_SUMMARY_MODEL "${spec}" not resolved; using session model`, "warning");
 		} catch {
 			/* UI may already be tearing down during shutdown */
 		}
@@ -584,16 +581,16 @@ export function parseScratchpad(content: string): ScratchpadItem[] {
 	const items: ScratchpadItem[] = [];
 	const lines = content.split("\n");
 	for (let i = 0; i < lines.length; i++) {
-		const line = lines[i];
+		const line = lines[i] as string;
 		const match = line.match(/^- \[([ xX])\] (.+)$/);
 		if (match) {
 			let meta = "";
-			if (i > 0 && lines[i - 1].match(/^<!--.*-->$/)) {
-				meta = lines[i - 1];
+			if (i > 0 && (lines[i - 1] as string).match(/^<!--.*-->$/)) {
+				meta = lines[i - 1] as string;
 			}
 			items.push({
-				done: match[1].toLowerCase() === "x",
-				text: match[2],
+				done: (match[1] as string).toLowerCase() === "x",
+				text: match[2] as string,
 				meta,
 			});
 		}
@@ -652,11 +649,13 @@ export function scratchpadToggle(
 	const lines = content.split("\n");
 	const lower = needle.toLowerCase();
 	for (let i = 0; i < lines.length; i++) {
-		const m = lines[i].match(SCRATCHPAD_ITEM_REGEX);
+		const m = (lines[i] as string).match(SCRATCHPAD_ITEM_REGEX);
 		if (!m) continue;
-		if ((m[1].toLowerCase() === "x") === done) continue;
-		if (!m[2].toLowerCase().includes(lower)) continue;
-		lines[i] = `- [${done ? "x" : " "}] ${m[2]}`;
+		const mark = m[1] as string;
+		const itemText = m[2] as string;
+		if ((mark.toLowerCase() === "x") === done) continue;
+		if (!itemText.toLowerCase().includes(lower)) continue;
+		lines[i] = `- [${done ? "x" : " "}] ${itemText}`;
 		return { content: lines.join("\n"), matched: true };
 	}
 	return { content, matched: false };
@@ -668,10 +667,10 @@ export function scratchpadClearDone(content: string): { content: string; removed
 	let removed = 0;
 	for (const line of lines) {
 		const m = line.match(SCRATCHPAD_ITEM_REGEX);
-		if (m && m[1].toLowerCase() === "x") {
+		if (m && (m[1] as string).toLowerCase() === "x") {
 			removed++;
 			// Drop the item's timestamp comment directly above it, if any.
-			if (out.length > 0 && SCRATCHPAD_META_COMMENT_REGEX.test(out[out.length - 1])) {
+			if (out.length > 0 && SCRATCHPAD_META_COMMENT_REGEX.test(out[out.length - 1] as string)) {
 				out.pop();
 			}
 			continue;
@@ -957,12 +956,12 @@ const execFileWithQmdOptions: ExecFileFn = ((
 	file: string,
 	args: readonly string[],
 	options: ExecFileOptions,
-	callback: (...args: any[]) => void,
+	callback: (...args: unknown[]) => void,
 ) => {
 	const qmdJs = process.platform === "win32" && isQmdCommand(file) ? resolveQmdJsPath() : null;
 	const spawn = buildQmdSpawn(file, args ?? [], process.platform, qmdJs);
 	const execOptions = isQmdCommand(file) ? { ...options, env: buildQmdEnv(options.env ?? process.env) } : options;
-	return execFile(spawn.file, spawn.args, execOptions, callback as any);
+	return execFile(spawn.file, spawn.args, execOptions, callback as Parameters<typeof execFile>[3]);
 }) as ExecFileFn;
 
 let execFileFn: ExecFileFn = execFileWithQmdOptions;
@@ -1314,8 +1313,10 @@ function parseQmdJson(stdout: string): unknown {
 	return JSON.parse(jsonText);
 }
 
+export type QmdSearchMode = "keyword" | "semantic" | "deep";
+
 export function runQmdSearch(
-	mode: "keyword" | "semantic" | "deep",
+	mode: QmdSearchMode,
 	query: string,
 	limit: number,
 	timeoutOverrideMs?: number,
@@ -1338,7 +1339,8 @@ export function runQmdSearch(
 			}
 			try {
 				const parsed = parseQmdJson(stdout);
-				const results = Array.isArray(parsed) ? parsed : ((parsed as any).results ?? (parsed as any).hits ?? []);
+				const envelope = parsed as { results?: unknown[]; hits?: unknown[] };
+				const results = Array.isArray(parsed) ? parsed : (envelope.results ?? envelope.hits ?? []);
 				resolve({ results, stderr: stderr ?? "" });
 			} catch (parseErr) {
 				if (parseErr instanceof Error) {
@@ -1413,7 +1415,7 @@ export function getMemoryInventory(): {
 		scratchpadOpen: items.filter((i) => !i.done).length,
 		scratchpadTotal: items.length,
 		dailyCount: dailyFiles.length,
-		latestDaily: dailyFiles.length ? dailyFiles[dailyFiles.length - 1].replace(/\.md$/, "") : null,
+		latestDaily: dailyFiles.length ? (dailyFiles[dailyFiles.length - 1] as string).replace(/\.md$/, "") : null,
 	};
 }
 
@@ -1583,7 +1585,13 @@ export default function (pi: ExtensionAPI) {
 		if (mode === "per-turn") {
 			const skipSearch = process.env.PI_MEMORY_NO_SEARCH === "1";
 			const content = event.messageType === "user" ? event.prompt : event.message.content;
-			const prompt = typeof content === "string" ? content : content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+			const prompt =
+				typeof content === "string"
+					? content
+					: content
+							.filter((block) => block.type === "text")
+							.map((block) => block.text)
+							.join("\n");
 			const searchResults = skipSearch ? "" : await searchRelevantMemories(prompt);
 			memoryContext = buildMemoryContext(searchResults);
 		} else {
@@ -2123,7 +2131,7 @@ export default function (pi: ExtensionAPI) {
 		}),
 		async execute(_toolCallId, params, _signal, _onUpdate, _ctx) {
 			ensureDirs();
-			const target: MemoryTarget = params.target ?? "long_term";
+			const target = (params.target ?? "long_term") as MemoryTarget;
 			if (!params.match.trim()) {
 				return {
 					content: [{ type: "text", text: "Error: 'match' must not be empty." }],
@@ -2330,7 +2338,7 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
-			const mode = params.mode ?? "keyword";
+			const mode = (params.mode ?? "keyword") as QmdSearchMode;
 			const limit = clampSearchLimit(params.limit);
 
 			try {

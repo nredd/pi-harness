@@ -23,13 +23,13 @@
 import { execSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import registerExtension, { _clearUpdateTimer } from "../index.js";
+import registerExtension, { _clearUpdateTimer } from "../../src/index.ts";
 
 // ---------------------------------------------------------------------------
 // Config
 // ---------------------------------------------------------------------------
 
-const EXTENSION_PATH = path.resolve(import.meta.dirname ?? __dirname, "..", "index.ts");
+const EXTENSION_PATH = path.resolve(import.meta.dirname ?? __dirname, "..", "..", "src", "index.ts");
 const MEMORY_DIR = path.join(process.env.HOME ?? "~", ".pi", "agent", "memory");
 const MEMORY_FILE = path.join(MEMORY_DIR, "MEMORY.md");
 const SCRATCHPAD_FILE = path.join(MEMORY_DIR, "SCRATCHPAD.md");
@@ -54,12 +54,12 @@ interface PiResult {
 	stderr: string;
 	errorMessage: string;
 	signal?: string;
-	events: any[];
+	events: Loose[];
 	textOutput: string;
 }
 
-function registeredTools(): Record<string, any> {
-	const tools: Record<string, any> = {};
+function registeredTools(): Record<string, Loose> {
+	const tools: Record<string, Loose> = {};
 	const pi = {
 		registerTool(tool: { name?: unknown }) {
 			if (typeof tool.name === "string") {
@@ -71,7 +71,7 @@ function registeredTools(): Record<string, any> {
 		},
 	};
 
-	registerExtension(pi as any);
+	registerExtension(pi as Loose);
 	return tools;
 }
 
@@ -98,8 +98,8 @@ async function runTool(name: string, params: Record<string, unknown>) {
 	return await tool.execute(`e2e-${name}`, params, null, null, toolExecutionContext());
 }
 
-function toolResultText(result: any): string {
-	return (result.content ?? []).map((part: any) => (part.type === "text" ? part.text : "")).join("\n");
+function toolResultText(result: Loose): string {
+	return (result.content ?? []).map((part: Loose) => (part.type === "text" ? part.text : "")).join("\n");
 }
 
 /** Run pi in print+json mode with the extension loaded. */
@@ -128,7 +128,8 @@ function runPi(prompt: string, opts?: { timeout?: number; textMode?: boolean }):
 			maxBuffer: 10 * 1024 * 1024, // 10MB
 			stdio: ["pipe", "pipe", "pipe"],
 		});
-	} catch (err: any) {
+	} catch (caught: unknown) {
+		const err = caught as Loose;
 		stdout = err.stdout ?? "";
 		stderr = err.stderr ?? "";
 		errorMessage = err.message ?? "";
@@ -136,7 +137,7 @@ function runPi(prompt: string, opts?: { timeout?: number; textMode?: boolean }):
 		exitCode = err.status ?? 1;
 	}
 
-	const events: any[] = [];
+	const events: Loose[] = [];
 	let textOutput = "";
 
 	if (mode === "json") {
@@ -264,7 +265,7 @@ function checkQmdCollection(name: string): boolean {
 		});
 		const parsed = JSON.parse(stdout);
 		if (Array.isArray(parsed)) {
-			return parsed.some((c: any) => c.name === name || c === name);
+			return parsed.some((c: Loose) => c.name === name || c === name);
 		}
 		return stdout.includes(name);
 	} catch {
@@ -651,3 +652,6 @@ main().catch((err) => {
 	console.error(err instanceof Error ? err.message : String(err));
 	process.exit(1);
 });
+
+// biome-ignore lint/suspicious/noExplicitAny: live-session JSON events and the mock Pi API are intentionally loose
+type Loose = any;
