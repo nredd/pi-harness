@@ -34,6 +34,12 @@ function collect(context: object): void {
  * merged into the primary Istanbul report after the script settles.
  */
 export function measureSkillExamples(): void {
+	// Report every example with zero counters up front: Vitest cannot parse these bodies (a top-level `return`),
+	// so a file left out of the report would crash the "uncovered files" pass instead of showing as uncovered.
+	for (const [body, path] of bodies) {
+		instrumenter.instrumentSync(body, path);
+		collect({ __coverage__: { [path]: instrumenter.lastFileCoverage() } });
+	}
 	const NativeScript = vm.Script;
 	class MeasuredScript extends NativeScript {
 		private measured = false;
