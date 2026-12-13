@@ -9,13 +9,15 @@ import { createHarness, type HarnessOptions } from "./harness.ts";
 import { sandboxAgentDir } from "./sandbox.ts";
 
 /** Stock session options plus the terminal dimensions and explicit /new opt-in. */
-export interface InteractiveHarnessOptions extends Omit<HarnessOptions, "scratchDir"> {
+export interface InteractiveHarnessOptions extends Omit<HarnessOptions, "resourceLoader"> {
 	columns?: number;
 	rows?: number;
 	allowNewSession?: boolean;
 }
 /** The live stock session and its painted xterm viewport. */
 export type InteractiveHarness = Awaited<ReturnType<typeof createInteractiveHarness>>;
+
+let active = false;
 
 /** Mount the owned offline session in InteractiveMode, without entering the CLI's process loop. */
 export async function createInteractiveHarness({
@@ -30,9 +32,20 @@ export async function createInteractiveHarness({
 	const offline = process.env.PI_OFFLINE;
 	const level = chalk.level;
 	const keys = getKeybindings();
-	const scratch = sandboxAgentDir();
+	if (active) throw new Error("Dispose the current interactive host before starting another");
+	if ("resourceLoader" in options && options.resourceLoader !== undefined)
+		throw new Error("Interactive tests require extensionFactories, not a custom resourceLoader");
+	// ScenarioSession already owns an isolated agent directory with its subagents.json.
+	if (options.scratchDir !== undefined && options.scratchDir !== process.env.PI_CODING_AGENT_DIR)
+		throw new Error("Caller-owned scratchDir must be the fixture's active agent directory");
+	const scratch = options.scratchDir === undefined ? sandboxAgentDir() : undefined;
+	active = true;
+	let closing = false;
 	const cleanup: Array<() => void | Promise<void>> = [
-		scratch.restore,
+		() => {
+			active = false;
+		},
+		() => scratch?.restore(),
 		() => {
 			chalk.level = level;
 			setKeybindings(keys);
@@ -41,6 +54,7 @@ export async function createInteractiveHarness({
 		},
 	];
 	async function dispose() {
+		closing = true;
 		const failures: unknown[] = [];
 		for (const release of cleanup.splice(0).reverse())
 			try {
@@ -54,11 +68,11 @@ export async function createInteractiveHarness({
 		process.env.PI_OFFLINE = "1";
 		chalk.level = 3;
 		let tui: TUI | undefined;
-		function open(overrides: HarnessOptions = {}) {
+		function open(overrides: Pick<HarnessOptions, "sessionManager" | "sessionStartEvent"> = {}) {
 			return createHarness({
 				...options,
 				...overrides,
-				scratchDir: scratch.dir,
+				scratchDir: scratch?.dir ?? options.scratchDir,
 				settings: {
 					theme: "dark",
 					quietStartup: true,
@@ -83,7 +97,20 @@ export async function createInteractiveHarness({
 				],
 			});
 		}
+		let commandFailure: Error | undefined;
+		let reload: Promise<void> | undefined;
+		function observeReload({ session }: Awaited<ReturnType<typeof open>>) {
+			const run = session.reload.bind(session);
+			session.reload = (options) => {
+				const result = run(options);
+				reload = result.catch((cause) => {
+					commandFailure = new Error("Stock session reload failed", { cause });
+				});
+				return result;
+			};
+		}
 		let harness = await open();
+		observeReload(harness);
 		let released = false;
 		cleanup.push(() => {
 			if (!released) harness.cleanup();
@@ -109,6 +136,7 @@ export async function createInteractiveHarness({
 				harness.cleanup();
 				harness = await open({ sessionManager, sessionStartEvent });
 				released = false;
+				observeReload(harness);
 				return {
 					session: harness.session,
 					services: services(),
@@ -118,17 +146,27 @@ export async function createInteractiveHarness({
 			},
 		);
 		cleanup.push(() => runtime.dispose());
-		let commandFailure: Error | undefined;
-		// Stock exits the process on replacement failure. Preserve the error for settle instead.
+		// Stock treats thrown switch failures as fatal. Cancel before teardown and surface failures in settle.
+		async function refuse() {
+			commandFailure = new Error("Unexpected session replacement");
+			return { cancelled: true };
+		}
+		runtime.switchSession = refuse;
+		runtime.importFromJsonl = refuse;
+		runtime.fork = refuse;
+		let replacing: ReturnType<typeof runtime.newSession> | undefined;
 		const replace = runtime.newSession.bind(runtime);
-		runtime.newSession = async (options) => {
-			try {
-				if (!allowNewSession) throw new Error("Unexpected session replacement");
-				return await replace(options);
-			} catch (error) {
-				commandFailure = error instanceof Error ? error : new Error(String(error));
-				return { cancelled: true };
-			}
+		runtime.newSession = (options) => {
+			if (!allowNewSession || closing || replacing) return refuse();
+			replacing = replace(options)
+				.catch((cause) => {
+					commandFailure = new Error("Stock /new failed", { cause });
+					return { cancelled: true };
+				})
+				.finally(() => {
+					replacing = undefined;
+				});
+			return replacing;
 		};
 		const emulator = new xterm.Terminal({ cols: columns, rows, allowProposedApi: true });
 		cleanup.push(() => emulator.dispose());
@@ -214,10 +252,13 @@ export async function createInteractiveHarness({
 		function drain() {
 			return new Promise<void>((resolve) => emulator.write("", resolve));
 		}
-		let submission: Promise<void> | undefined;
+
 		async function settle() {
 			await new Promise<void>((resolve) => process.nextTick(resolve));
-			await submission;
+			// The stock editor resumes after the public command promise. Fence its continuation before rendering.
+			await replacing;
+			await reload;
+			await new Promise<void>((resolve) => process.nextTick(resolve));
 			if (commandFailure) throw commandFailure;
 			if (!tui) throw new Error("Interactive session did not bind its UI");
 			// Force a frame (positive timers may be frozen by GoalStack, so do not wait for a native one), then fence xterm's write queue.
@@ -229,25 +270,16 @@ export async function createInteractiveHarness({
 		cleanup.push(
 			() => interactive.stop(),
 			async () => {
+				await replacing;
 				if (!released) await harness.session.abort();
+				await reload;
 			},
 		);
 		await interactive.init();
-		// Pi 1.9 exposes no completion event for built-ins. Observe the real editor callback,
-		// including the async work after session.reload(), rather than matching a status string.
-		// biome-ignore lint/complexity/useLiteralKeys: stock declares the active editor private.
-		const editor = interactive["editor"];
-		const submit = editor.onSubmit;
-		if (!submit) throw new Error("Stock editor has no submit handler");
 		const showError = interactive.showError.bind(interactive);
 		interactive.showError = (message) => {
 			if (message.startsWith("Reload failed:")) commandFailure = new Error(message);
 			showError(message);
-		};
-		editor.onSubmit = (text) => {
-			submission = Promise.resolve(submit.call(editor, text)).catch((error: unknown) => {
-				commandFailure = error instanceof Error ? error : new Error(String(error));
-			});
 		};
 		await settle();
 		return {
