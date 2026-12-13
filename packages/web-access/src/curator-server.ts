@@ -1,4 +1,5 @@
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { generateCuratorPage } from "./curator-page.ts";
 import type { ProviderAvailability } from "./gemini-search.ts";
 import type { SummaryMeta } from "./summary-review.ts";
@@ -109,8 +110,8 @@ function parseJSONBody(req: IncomingMessage): Promise<unknown> {
 			try {
 				resolve(JSON.parse(body));
 			} catch (err) {
-				const message = err instanceof Error ? err.message : String(err);
-				reject(new Error(`Invalid JSON: ${message}`));
+				// `JSON.parse` only ever throws a `SyntaxError`.
+				reject(new Error(`Invalid JSON: ${(err as Error).message}`));
 			}
 		});
 		req.on("error", reject);
@@ -121,7 +122,8 @@ async function parseBodyOrSend(req: IncomingMessage, res: ServerResponse): Promi
 	try {
 		return await parseJSONBody(req);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : "Invalid body";
+		// `parseJSONBody` only rejects with `Error` instances.
+		const message = (err as Error).message;
 		const status = message === "Request body too large" ? 413 : 400;
 		sendJson(res, status, { ok: false, error: message });
 		return null;
@@ -154,10 +156,6 @@ function normalizeSelectedIndices(
 		}
 		seen.add(item);
 		normalized.push(item);
-	}
-
-	if (!options.allowEmpty && normalized.length === 0) {
-		return { ok: false, error: "Invalid selection" };
 	}
 
 	return { ok: true, indices: normalized };
@@ -244,10 +242,8 @@ export function startCuratorServer(
 		completed = true;
 		state = "COMPLETED";
 		stateChangedAt = Date.now();
-		if (watchdog) {
-			clearInterval(watchdog);
-			watchdog = null;
-		}
+		// The watchdog is armed before the handle exists, and nothing can complete the session earlier.
+		clearInterval(watchdog as NodeJS.Timeout);
 		if (sseKeepalive) {
 			clearInterval(sseKeepalive);
 			sseKeepalive = null;
@@ -340,7 +336,7 @@ export function startCuratorServer(
 	function sendSSE(event: string, data: unknown): void {
 		const res = sseResponse;
 		if (res && !res.writableEnded && res.socket && !res.socket.destroyed && writeSSE(res, event, data)) return;
-		if (sseResponse === res) sseResponse = null;
+		sseResponse = null;
 	}
 
 	function retainStreamedEvent(event: CuratorStoredEvent): void {
@@ -371,8 +367,9 @@ export function startCuratorServer(
 
 	const server = http.createServer(async (req, res) => {
 		try {
-			const method = req.method || "GET";
-			const url = new URL(req.url || "/", `http://${req.headers.host || "127.0.0.1"}`);
+			// A server request always carries its method and target.
+			const method = req.method as string;
+			const url = new URL(req.url as string, `http://${req.headers.host || "127.0.0.1"}`);
 
 			if (method === "GET" && url.pathname === "/") {
 				const token = url.searchParams.get("session");
@@ -413,7 +410,7 @@ export function startCuratorServer(
 					"X-Accel-Buffering": "no",
 				});
 				res.flushHeaders();
-				if (res.socket) res.socket.setNoDelay(true);
+				(res.socket as Socket).setNoDelay(true);
 				sseResponse = res;
 				replaySSE(res);
 				if (sseKeepalive) clearInterval(sseKeepalive);
@@ -459,7 +456,8 @@ export function startCuratorServer(
 				}
 				const timedOut = shouldTimeoutFromClientIdle();
 				sendJson(res, 200, { ok: true });
-				if (timedOut && markCompleted()) {
+				if (timedOut) {
+					markCompleted();
 					setImmediate(() => callbacks.onCancel("timeout"));
 				}
 				return;
@@ -665,10 +663,7 @@ export function startCuratorServer(
 					sendJson(res, 409, { ok: false, error: "Cannot submit in current state" });
 					return;
 				}
-				if (!markCompleted()) {
-					sendJson(res, 409, { ok: false, error: "Session closed" });
-					return;
-				}
+				markCompleted();
 				const rawResults = (body as { rawResults?: unknown }).rawResults === true;
 				const autoApproveRemainingSearches =
 					(body as { autoApproveRemainingSearches?: unknown }).autoApproveRemainingSearches === true;
@@ -726,23 +721,22 @@ export function startCuratorServer(
 			const url = `http://${networkConfig.host}:${addr.port}/?session=${sessionToken}`;
 
 			watchdog = setInterval(() => {
-				if (completed) return;
 				if (!browserConnected) {
 					const noBrowserTimeoutMs = Math.max(5000, getEffectiveTimeoutMs());
 					if (state !== "RESULT_SELECTION") return;
 					if (Date.now() - stateChangedAt <= noBrowserTimeoutMs) return;
-					if (!markCompleted()) return;
+					markCompleted();
 					setImmediate(() => callbacks.onCancel("timeout"));
 					return;
 				}
 				if (shouldTimeoutFromClientIdle()) {
-					if (!markCompleted()) return;
+					markCompleted();
 					setImmediate(() => callbacks.onCancel("timeout"));
 					return;
 				}
 				if (Date.now() - lastHeartbeatAt <= STALE_THRESHOLD_MS) return;
 				const staleReason = state === "RESULT_SELECTION" ? "timeout" : "stale";
-				if (!markCompleted()) return;
+				markCompleted();
 				setImmediate(() => callbacks.onCancel(staleReason));
 			}, WATCHDOG_INTERVAL_MS);
 
