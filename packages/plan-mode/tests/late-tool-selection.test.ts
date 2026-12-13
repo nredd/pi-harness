@@ -162,8 +162,8 @@ test("registration after first context waits for the next workflow", async () =>
 });
 
 test("tool calls stay fail-closed when context_with_system never fires", async () => {
-	// A core that never emits the hook (or a handler error swallowed by the host) skips policy
-	// resolution and contract reconciliation, but `tool_call` enforcement is independent of it.
+	// A core that never emits the hook skips policy resolution and contract reconciliation,
+	// but `tool_call` enforcement is independent of it.
 	const fixture = await startPlan({
 		configured: [LATE_TOOL],
 		allTools: [builtinTool("read"), builtinTool("write")],
