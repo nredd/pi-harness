@@ -227,7 +227,7 @@ it("a parent reload still leaves a running child and the parent routing", { time
 	const child = await startChild(fleet, "child a");
 	await fleet.hold.entered;
 	await fleet.h.session.reload();
-	fixture.restoreProviders(fleet.h);
+	fixture.restoreProviders();
 	fleet.hold.release();
 	await child.promise;
 	expect(child.error).toBeUndefined();
