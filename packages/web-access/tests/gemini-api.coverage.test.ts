@@ -112,7 +112,10 @@ test("availability predicates", async () => {
 test("fetchGeminiApi rejects credential query parameters", async () => {
 	const mod = await setup({ geminiApiKey: "k" });
 	for (const name of ["key", "API_KEY"]) {
-		await assert.rejects(mod.fetchGeminiApi(`https://generativelanguage.googleapis.com/x?${name}=z`), /query parameters/);
+		await assert.rejects(
+			mod.fetchGeminiApi(`https://generativelanguage.googleapis.com/x?${name}=z`),
+			/query parameters/,
+		);
 	}
 });
 
@@ -150,8 +153,8 @@ test("authenticated requests to other hosts are refused", async () => {
 
 test("ADC mode sends a bearer token to the Vertex host", async () => {
 	const mod = await adcSetup();
-	const calls = stubFetch(
-		(url) => (url.startsWith("https://oauth2") ? json({ access_token: "adc-token" }) : json({ ok: true })),
+	const calls = stubFetch((url) =>
+		url.startsWith("https://oauth2") ? json({ access_token: "adc-token" }) : json({ ok: true }),
 	);
 	const signal = new AbortController().signal;
 	const res = await mod.fetchGeminiApi("https://aiplatform.googleapis.com/v1/x", { signal }, "ignored");
@@ -264,7 +267,10 @@ test("video queries need a key or gateway, surface errors and reject empty answe
 	await assert.rejects(none.queryGeminiApiWithVideo("p", "u"), /Gemini API not configured/);
 	const mod = await setup({ geminiApiKey: "k" });
 	stubFetch(new Response("nope k", { status: 500 }));
-	await assert.rejects(mod.queryGeminiApiWithVideo("p", "u", { signal: new AbortController().signal }), /error 500: nope \[redacted\]/);
+	await assert.rejects(
+		mod.queryGeminiApiWithVideo("p", "u", { signal: new AbortController().signal }),
+		/error 500: nope \[redacted\]/,
+	);
 	stubFetch(json({}));
 	await assert.rejects(mod.queryGeminiApiWithVideo("p", "u"), /returned empty response/);
 	stubFetch(json({ candidates: [{ content: { parts: [{ text: "" }] } }] }));

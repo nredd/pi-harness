@@ -120,8 +120,7 @@ function filesApi(states: string[] = ["ACTIVE"], overrides: Record<string, () =>
 	world.fetch = (url: string, init: any) => {
 		if (url === "https://up.test/upload/v1/files") {
 			return (
-				overrides.init?.() ??
-				new Response("", { headers: { "x-goog-upload-url": "https://direct.test/upload?id=1" } })
+				overrides.init?.() ?? new Response("", { headers: { "x-goog-upload-url": "https://direct.test/upload?id=1" } })
 			);
 		}
 		if (url.startsWith("https://gw.test/upload")) {
@@ -205,7 +204,9 @@ test("a file that cannot be stat'ed is not a video", async () => {
 
 test("oversized videos return an explanatory error without touching providers", async () => {
 	const { extractVideo } = await load();
-	const result = await extractVideo(info("/x/big.mp4", { withinUploadLimit: false, sizeBytes: 3 * 1048576, maxSizeBytes: 1048576 }));
+	const result = await extractVideo(
+		info("/x/big.mp4", { withinUploadLimit: false, sizeBytes: 3 * 1048576, maxSizeBytes: 1048576 }),
+	);
 	assert.equal(result?.title, "big.mp4");
 	assert.match(result?.error ?? "", /big\.mp4 is 3\.0 MiB, above configured video\.maxSizeMB \(1\.0 MiB\)/);
 	assert.equal(result?.content, result?.error);
@@ -326,7 +327,10 @@ test("upload failures are reported by stage", async () => {
 	}
 	filesApi(["ACTIVE"], { init: () => new Response("", {}) });
 	assert.equal(await extractVideo(info(path)), null);
-	assert.equal(world.fetchCalls.some((c: any) => c.init?.method === "DELETE"), false);
+	assert.equal(
+		world.fetchCalls.some((c: any) => c.init?.method === "DELETE"),
+		false,
+	);
 });
 
 test("file state polling handles failure, errors, aborts and timeouts", async () => {
@@ -384,7 +388,10 @@ test("a failed cleanup request is logged, not thrown", async () => {
 test("extractVideoFrame runs ffmpeg and reports its failures", async () => {
 	const { extractVideoFrame } = await load();
 	world.exec = () => Buffer.from("jpeg");
-	assert.deepEqual(await extractVideoFrame("/v.mp4"), { data: Buffer.from("jpeg").toString("base64"), mimeType: "image/jpeg" });
+	assert.deepEqual(await extractVideoFrame("/v.mp4"), {
+		data: Buffer.from("jpeg").toString("base64"),
+		mimeType: "image/jpeg",
+	});
 	assert.deepEqual(world.execCalls[0][1].slice(0, 4), ["-ss", "1", "-i", "/v.mp4"]);
 	await extractVideoFrame("/v.mp4", 9);
 	assert.equal(world.execCalls[1][1][1], "9");

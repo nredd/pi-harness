@@ -110,26 +110,28 @@ test("isGeminiAdcAvailable requires adc selection, project and location, and yie
 	assert.equal((await setup({ ...ADC_CONFIG, geminiApiKey: " k " }, env)).mod.isGeminiAdcAvailable(), false);
 	assert.equal((await setup({ ...ADC_CONFIG, geminiApiKey: " " }, env)).mod.isGeminiAdcAvailable(), true);
 	assert.equal((await setup(ADC_CONFIG, { ...env, GEMINI_API_KEY: "k" })).mod.isGeminiAdcAvailable(), false);
-	assert.equal((await setup(ADC_CONFIG, { ...env, GOOGLE_GEMINI_BASE_URL: "https://x" })).mod.isGeminiAdcAvailable(), false);
+	assert.equal(
+		(await setup(ADC_CONFIG, { ...env, GOOGLE_GEMINI_BASE_URL: "https://x" })).mod.isGeminiAdcAvailable(),
+		false,
+	);
 	assert.equal((await setup({ ...ADC_CONFIG, geminiBaseUrl: "https://x" }, env)).mod.isGeminiAdcAvailable(), false);
 	assert.equal((await setup({ ...ADC_CONFIG, geminiBaseUrl: " " }, env)).mod.isGeminiAdcAvailable(), true);
 	assert.equal((await setup({ ...ADC_CONFIG, geminiBaseUrl: 3 }, env)).mod.isGeminiAdcAvailable(), true);
-	assert.equal(
-		(await setup({ geminiAuth: "adc", geminiLocation: "l" }, env)).mod.isGeminiAdcAvailable(),
-		false,
-	);
-	assert.equal(
-		(await setup({ geminiAuth: "adc", geminiProject: "p" }, env)).mod.isGeminiAdcAvailable(),
-		false,
-	);
+	assert.equal((await setup({ geminiAuth: "adc", geminiLocation: "l" }, env)).mod.isGeminiAdcAvailable(), false);
+	assert.equal((await setup({ geminiAuth: "adc", geminiProject: "p" }, env)).mod.isGeminiAdcAvailable(), false);
 });
 
 test("isGeminiAdcAvailable falls back to the metadata server only without an explicit credential path", async () => {
 	const missing = join(tempDir("pi-adc-none-"), "nope.json");
-	assert.equal((await setup(ADC_CONFIG, { GOOGLE_APPLICATION_CREDENTIALS: missing })).mod.isGeminiAdcAvailable(), false);
+	assert.equal(
+		(await setup(ADC_CONFIG, { GOOGLE_APPLICATION_CREDENTIALS: missing })).mod.isGeminiAdcAvailable(),
+		false,
+	);
 	assert.equal((await setup(ADC_CONFIG)).mod.isGeminiAdcAvailable(), false);
 	assert.equal(
-		(await setup(ADC_CONFIG, { METADATA_SERVER_DETECTION: undefined, GCE_METADATA_HOST: "meta" })).mod.isGeminiAdcAvailable(),
+		(
+			await setup(ADC_CONFIG, { METADATA_SERVER_DETECTION: undefined, GCE_METADATA_HOST: "meta" })
+		).mod.isGeminiAdcAvailable(),
 		true,
 	);
 	world.biosVendor = "Google";
@@ -242,7 +244,9 @@ test("credential files are validated", async () => {
 
 test("the default credential path lives under the home directory", async () => {
 	const { home, mod } = await setup(ADC_CONFIG);
-	await assert.rejects(mod.getAdcAccessToken(), (error: Error) => error.message.includes(join(home, ".config", "gcloud")));
+	await assert.rejects(mod.getAdcAccessToken(), (error: Error) =>
+		error.message.includes(join(home, ".config", "gcloud")),
+	);
 });
 
 test("token exchange failures separate rejected credentials from transient errors", async () => {
@@ -276,7 +280,10 @@ test("token responses are validated", async () => {
 });
 
 test("on GCP without a credential file the metadata server supplies the token", async () => {
-	const { mod } = await setup(ADC_CONFIG, { METADATA_SERVER_DETECTION: undefined, GCE_METADATA_HOST: "http://meta.test///" });
+	const { mod } = await setup(ADC_CONFIG, {
+		METADATA_SERVER_DETECTION: undefined,
+		GCE_METADATA_HOST: "http://meta.test///",
+	});
 	const calls = stubFetch(token("meta-token"));
 	assert.equal(await mod.getAdcAccessToken(), "meta-token");
 	assert.equal(calls[0].url, "http://meta.test/computeMetadata/v1/instance/service-accounts/default/token");

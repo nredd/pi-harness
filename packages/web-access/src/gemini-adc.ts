@@ -179,7 +179,9 @@ async function loadAdcFile(): Promise<AdcFile> {
 		return parseAdcFile(raw);
 	} catch (err) {
 		// `parseAdcFile` throws only `SyntaxError` (from `JSON.parse`) and `Error`.
-		throw new Error(`Failed to parse Google Application Default Credentials file at ${path}: ${(err as Error).message}`);
+		throw new Error(
+			`Failed to parse Google Application Default Credentials file at ${path}: ${(err as Error).message}`,
+		);
 	}
 }
 

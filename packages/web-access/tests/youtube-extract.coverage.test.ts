@@ -170,10 +170,10 @@ test("a thumbnail failure leaves the result intact, and a non-video url has no t
 	const result = await extractYouTube("https://example.com/not-youtube");
 	assert.equal(result?.thumbnail, undefined);
 	assert.equal(calls.length, 0);
-	assert.deepEqual(world.events.find((e) => e[0] === "start" && (e[1] as any).url === "youtube.com/video"), [
-		"start",
-		{ type: "fetch", url: "youtube.com/video" },
-	]);
+	assert.deepEqual(
+		world.events.find((e) => e[0] === "start" && (e[1] as any).url === "youtube.com/video"),
+		["start", { type: "fetch", url: "youtube.com/video" }],
+	);
 });
 
 test("fetchYouTubeThumbnail returns image data directly", async () => {
@@ -339,18 +339,29 @@ test("yt-dlp failures are mapped to guidance", async () => {
 test("frame extraction uses supplied or fetched stream info and maps ffmpeg failures", async () => {
 	const { extractYouTubeFrame } = await load();
 	world.exec = (cmd: string) => (cmd === "yt-dlp" ? "30\nhttps://stream/f" : Buffer.from("jpeg"));
-	assert.deepEqual(await extractYouTubeFrame(ID, 7), { data: Buffer.from("jpeg").toString("base64"), mimeType: "image/jpeg" });
+	assert.deepEqual(await extractYouTubeFrame(ID, 7), {
+		data: Buffer.from("jpeg").toString("base64"),
+		mimeType: "image/jpeg",
+	});
 	const ffmpeg = world.execCalls.find((c: unknown[]) => c[0] === "ffmpeg");
 	assert.deepEqual(ffmpeg?.[1].slice(0, 4), ["-ss", "7", "-i", "https://stream/f"]);
 	world.execCalls.length = 0;
 	await extractYouTubeFrame(ID, 1, { streamUrl: "https://stream/given", duration: null });
-	assert.deepEqual(world.execCalls.map((c: unknown[]) => c[0]), ["ffmpeg"]);
+	assert.deepEqual(
+		world.execCalls.map((c: unknown[]) => c[0]),
+		["ffmpeg"],
+	);
 	world.exec = () => Buffer.alloc(0);
-	assert.deepEqual(await extractYouTubeFrame(ID, 1, { streamUrl: "u", duration: 1 }), { error: "ffmpeg failed: empty output" });
+	assert.deepEqual(await extractYouTubeFrame(ID, 1, { streamUrl: "u", duration: 1 }), {
+		error: "ffmpeg failed: empty output",
+	});
 	world.exec = () => {
 		throw execError({ code: "ENOENT" });
 	};
-	assert.match((await extractYouTubeFrame(ID, 1, { streamUrl: "u", duration: 1 }) as any).error, /ffmpeg is not installed/);
+	assert.match(
+		((await extractYouTubeFrame(ID, 1, { streamUrl: "u", duration: 1 })) as any).error,
+		/ffmpeg is not installed/,
+	);
 	world.exec = () => {
 		throw execError({ stderr: "boom" });
 	};
@@ -364,7 +375,10 @@ test("frame batches report partial success, total failure and stream errors", as
 	const ok = await extractYouTubeFrames(ID, [5, 3661], info);
 	assert.equal(ok.error, null);
 	assert.equal(ok.duration, 3700);
-	assert.deepEqual(ok.frames.map((f) => f.timestamp), ["0:05", "1:01:01"]);
+	assert.deepEqual(
+		ok.frames.map((f) => f.timestamp),
+		["0:05", "1:01:01"],
+	);
 	let calls = 0;
 	world.exec = () => {
 		if (calls++ === 0) throw execError({ stderr: "first failed" });
