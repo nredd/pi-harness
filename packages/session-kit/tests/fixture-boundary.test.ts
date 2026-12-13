@@ -9,7 +9,9 @@ const require = createRequire(import.meta.url);
 /** Follow owned helper modules while treating the public host packages as external SDK boundaries. */
 async function fixtureGraph(name: string) {
 	return build({
-		entryPoints: [fileURLToPath(new URL(`./fixtures/${name}.ts`, import.meta.url))],
+		...(name
+			? { entryPoints: [fileURLToPath(new URL(`./fixtures/${name}.ts`, import.meta.url))] }
+			: { stdin: { contents: `import "@earendil-works/pi-coding-agent/testing/interactive"` } }),
 		bundle: true,
 		platform: "node",
 		format: "esm",
@@ -41,8 +43,15 @@ it("headless fixtures traverse real shared helpers without importing fork testin
 	expect(inputs.some((path) => path.endsWith("fixtures/terminal.ts"))).toBe(false);
 });
 
-it("the same graph guard rejects the real terminal fixture's fork-only dependency", async () => {
-	await expect(fixtureGraph("terminal")).rejects.toThrow(
+it("rejects an injected fork terminal import", async () => {
+	await expect(fixtureGraph("")).rejects.toThrow(
 		"fork-only testing export: @earendil-works/pi-coding-agent/testing/interactive",
 	);
+});
+
+it("terminal fixtures reach the shared harness without fork testing exports", async () => {
+	const { metafile } = await fixtureGraph("terminal");
+	const inputs = Object.keys(metafile.inputs);
+	expect(inputs.some((path) => path.endsWith("tests/fixtures/session-terminal.ts"))).toBe(true);
+	expect(inputs.some((path) => path.endsWith("tests/lib/src/harness.ts"))).toBe(true);
 });
