@@ -2,7 +2,7 @@ import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-a
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { describe, expect, it, vi } from "vitest";
 import type { ChainEntry, Profile } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { refKey } from "../src/model-ref.ts";
 import {
 	ChainExhaustedError,
@@ -49,7 +49,7 @@ function harness(options: { live?: Record<string, UsageDecision>; unknown?: stri
 			return applies ? decision : { block: false };
 		},
 	};
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const env: RouteEnv = {
 		resolve: (entry) => (options.unknown?.includes(entry.id) ? undefined : model(entry)),
 	};

@@ -7,7 +7,7 @@ import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { createRecordingPi } from "@nredd/pi-test-lib/pi";
 import { describe, expect, it, vi } from "vitest";
 import { parseConfig } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { createSubscriptionRouter } from "../src/index.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
@@ -22,7 +22,7 @@ async function setup() {
 	usage.set("a", 50);
 	usage.set("b", 40);
 	usage.onRefresh = (provider) => usage.set(provider, 100);
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const recording = createRecordingPi({ overrides: { registerVirtualModel: vi.fn() } });
 	await createSubscriptionRouter({ config: { ok: true, profiles: [profile] }, usage, tracker, now: clock.now })(
 		recording.pi,
@@ -50,6 +50,13 @@ describe("requesterless retry through the extension", () => {
 		expect(route.model).toMatchObject({ provider: "a", id: "sonnet" });
 		expect(s.usage.reads).toEqual([]);
 		expect(s.pi.appendEntry).not.toHaveBeenCalled();
+	});
+
+	it("retains the failed model on malformed balanced JSON", async () => {
+		const s = await setup();
+		const route = await s.route(s.retry("a", '403: {"error":true false}'));
+		expect(route.model).toMatchObject({ provider: "a", id: "sonnet" });
+		expect(s.tracker.isDenied("a")).toBe(false);
 	});
 
 	it("refuses partial output after a quota failure and a model outside the profile", async () => {
