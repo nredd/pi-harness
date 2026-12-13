@@ -205,13 +205,10 @@ router configuration files, `cacheWarming`, or the persisted compaction setting.
 Runtime TypeScript lives in `src/`. Tests live in `tests/`, with helper code in
 `tests/fixtures/`. Headless helpers use `@nredd/pi-test-lib/harness`; the neutral
 `tests/fixtures/usage.ts` keeps the router bus independent of the interactive host.
-The same three `footer-headless.test.ts` cases (RPC, print and JSON bindings) run on
-stock Pi `1.5.2` under Node and Bun. This is not a stock full-suite or typecheck claim:
-`tests/fixtures/footer.ts` still imports `createInteractiveHarness`, `InteractiveHarness`
-and `InteractiveHarnessOptions` from the fork's `/testing/interactive`, and
-`tests/scenarios/footer-model.test.ts` still imports its `InteractiveHarness` type.
-Those hosts depend on private `InteractiveMode` and TUI render flushing; private model-route
-and interactive behavior are unchanged. Run `npm run check` for lint, types, Node and Bun tests plus the
+Interactive footer scenarios mount the shared stock `InteractiveMode` host from
+`@nredd/pi-test-lib/interactive` (sandboxed agent directory, xterm cells, `/new` opt-in);
+`tests/fixtures/footer.ts` only seeds history and the git branch and carries no host of its own.
+Run `npm run check` for lint, types, Node and Bun tests plus the
 packed-file contract. `CHANGELOG.md` records releases from `0.5.0` on, with unreleased changes under `[Unreleased]` and
 [changelog fragments](#changelog-fragments);
 earlier history remains in the root `docs/releases.md`. Pi resource directories and license texts keep their names.

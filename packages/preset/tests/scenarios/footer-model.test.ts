@@ -6,8 +6,7 @@ import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { WIDTHS } from "@nredd/pi-test-lib/terminal";
 import { Type } from "typebox";
 import { afterEach, expect, it } from "vitest";
-import { FooterFixture } from "../fixtures/footer.ts";
-import type { InteractiveHarness } from "../fixtures/footer-host.ts";
+import { FooterFixture, type InteractiveHarness } from "../fixtures/footer.ts";
 
 let fixture: FooterFixture;
 afterEach(async () => fixture?.dispose());
