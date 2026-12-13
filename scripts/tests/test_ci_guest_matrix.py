@@ -1314,7 +1314,7 @@ def test_toolchain_pins_and_token_lifetime_follow_shared_steps() -> None:
             assert [step["name"] for step in token_steps] == ["Verify root core overrides before install"]
             commands = "\n".join(step.get("run", "") for step in steps)
             assert commands.index("--verify-root-overrides") < commands.index("npm ci --ignore-scripts")
-            assert 'PI_BIN=$GITHUB_WORKSPACE/node_modules/.bin/pi' in commands
+            assert "PI_BIN=$GITHUB_WORKSPACE/node_modules/.bin/pi" in commands
             assert "forks/pi" not in commands
         elif name == "computer-use-windows":
             assert [step["name"] for step in token_steps] == [

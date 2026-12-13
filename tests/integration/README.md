@@ -1,7 +1,6 @@
 # Assembled-stack gate
 
-Owned stack units read the committed Gitlink and the frozen 2026-11-18-core-nredd.13.json manifest,
-not a submodule checkout. Published checksums remain a separate network check. The commit-named fixture
+Owned stack units read the frozen 2026-11-18-core-nredd.13.json manifest. Published checksums remain a separate network check. The commit-named fixture
 preserves the fork’s `package.json` `scripts.check` value (UTF-8 without a newline). The workflow
 unit checks wiring; `scripts/ci_fork_check.py` checks the selected checkout. The settings schema fixtures
 are byte copies of packages/coding-agent/schemas/settings.schema.json (adjacent MIT licenses):
@@ -79,17 +78,17 @@ Boundary inventory:
 - `F`: `scenarios/bench/`, serial and quiet-runner only. Existing baselines are historical, not re-recorded on hosted runners. CI visibly reports NOT RUN until a quiet runner and one evidenced rebaseline exist. `make bench RUNTIME=bun-standalone STACK=../../release/stacks/personal.json` passes the runtime selection explicitly (default `node`).
 - `G`: `scenarios/live/`, never CI, opt-in with `HARNESS_LIVE=1` and explicit `HARNESS_AUTH_FILE=/absolute/auth.json`. Credentials are linked only from that supplied path; refresh writes through. The shared cost cap remains $0.50. The ledger records unpriced calls separately from its priced subtotal and refuses further spend when either events or child-session files contain unknown spend, since the cap cannot then be enforced
 - `D`: `scenarios/test_extension_coverage.py` adds installed memory write/read/path rejection, workflow registry/search/list/missing-run handling, raw web fetch refused-loopback tool error and a surviving faux reply. A test-only registry observer checks registered tools/commands separately from the active-schema golden. Computer-use must have installed extension entries and an evidenced `extensions: []` exclusion, no desktop tools and no GUI app. Sources/pins come only from the selected stack. qmd is a failing fixture shim; web requests use only loopback, not live providers
-- No unported non-boundary functions remain in the Python stack scenarios. Stack CI selects the root `stack` files with `-m stack`; `Forks` separately selects `candidate/test_core_compaction.py` (the job still sets up the fork, but the scenario now runs on stock Pi and the built owned `subagents` package). Bench/live remain explicitly excluded
+- No unported non-boundary functions remain in the Python stack scenarios. Stack CI selects the root `stack` files with `-m stack`; `candidate/test_core_compaction.py` is selected by no CI job since `forks.yml` was removed (owner decision pending). Bench/live remain explicitly excluded
 - Thirteen machine-specific static rows and their schema/pin/Brew parser/discovery units are removed.
   Owner-local install and render checks belong to the consumer, not this repository.
 
-Excluded scenario files (paths below are relative to `scenarios/`; the `stack` files above are selected by stack CI, while `Forks` separately selects `candidate/test_core_compaction.py`, which no longer needs the fork):
+Excluded scenario files (paths below are relative to `scenarios/`; the `stack` files above are selected by stack CI, while `candidate/test_core_compaction.py` is currently selected by no CI job):
 
 | Files | Reason excluded from `stack` |
 | --- | --- |
 | `bench/test_fanout.py`, `bench/test_startup.py`, `bench/test_typed_vs_bash.py` | `F` measurements/instrumentation require a quiet runner and explicit baseline; hosted CI reports bench as not run. |
 | `bench/test_throttled_pty.py` | Synthetic PTY backpressure measurement, run serially on a quiet runner. Driver and calibration behavior are tested by `make check-integration`. |
-| `candidate/test_core_compaction.py` | Child compaction needs the built owned `packages/subagents` (`make build`) on stock Pi, not an installed stack, and no fork; runs only in the `core (forks/pi)` job of `.github/workflows/forks.yml` (`pytest tests/integration/scenarios/candidate/test_core_compaction.py`), never in `stack` or `make check-integration` |
+| `candidate/test_core_compaction.py` | Child compaction needs the built owned `packages/subagents` (`make build`) on stock Pi, not an installed stack, and no fork; has no CI job since `forks.yml` was removed (run `pytest tests/integration/scenarios/candidate/test_core_compaction.py` by hand), never in `stack` or `make check-integration` |
 | `live/test_live.py` | `G` requires explicit credentials and opt-in; never CI |
 | `installer/test_installer.py` | Real one-shot installer against a published `stack/<sha>` (network, real `gh`/npm, throwaway HOMEs); runs in `.github/workflows/installer.yml` and `make installer`, never in `stack` |
 
