@@ -48,11 +48,13 @@ from pi_release.stack_cli import (
     read_dev_stack,
     source_identity,
 )
+from pi_release.stock_snapshot import StockSnapshot
 
 if TYPE_CHECKING:
     from collections.abc import Iterator, Mapping, Sequence
 
     from pi_release.promotion import OwnedPackageEvidence, StackSnapshot
+    from pi_release.stack import SourceSelection
     from pi_release.stack import Stack
 
 Status = Literal["pass", "warn", "fail", "skip"]
@@ -1379,16 +1381,16 @@ def check_enterprise_manifest(agent_dir: Path) -> CheckResult:
 def check_stack_shape(
     agent_dir: Path,
     settings: Mapping[str, Any],
-    snapshot: StackSnapshot | None,
+    snapshot: StackSnapshot | StockSnapshot | None,
     overlay_path: Path | None = None,
 ) -> CheckResult:
-    """Compare filtered installed declarations with the verified snapshot."""
+    """Compare filtered installed declarations with the verified promoted or stock snapshot."""
     if snapshot is None:
         return CheckResult("stack-shape", "skip", "no verified stack snapshot supplied")
     try:
         packages = settings.get("packages", [])
         _require(isinstance(packages, list), "`packages` must be an array")
-        stack = snapshot.stack
+        stack: SourceSelection = snapshot if isinstance(snapshot, StockSnapshot) else snapshot.stack
         declarations = package_declarations(stack, [source_string(entry) for entry in stack.sources])
         filtered = [item for item in declarations if isinstance(item, dict)]
         for expected in filtered:
@@ -1532,11 +1534,15 @@ def run_doctor(
 
     results: list[CheckResult] = []
     owned_evidence: Sequence[OwnedPackageEvidence] | None = None
-    snapshot: StackSnapshot | None = None
+    snapshot: StackSnapshot | StockSnapshot | None = None
     if pin_path is not None:
         try:
             snapshot = load_cached_snapshot(pin_path, env)
-            owned_evidence = snapshot.gates.owned_packages
+            owned_evidence = (
+                snapshot.owned_packages
+                if isinstance(snapshot, StockSnapshot)
+                else snapshot.gates.owned_packages
+            )
         except (StackCliError, OSError, ValueError):
             results.append(CheckResult("stack-pin", "fail", str(_path_failure())))
 

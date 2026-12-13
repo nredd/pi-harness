@@ -12,6 +12,7 @@ import json
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from pi_release.doctor import npm_root, run_doctor
 from pi_release.promotion import SNAPSHOT_REPO, SNAPSHOT_SIGNER_WORKFLOW, SNAPSHOT_SOURCE_REF
 from pi_release.stack import PackageSource
 from pi_release.stack_cli import (
@@ -34,6 +35,8 @@ from pydantic import ValidationError
 
 from tests.stack_fixtures import (
     INSTALLER_SHA,
+    INTEGRITY_A,
+    INTEGRITY_B,
     REVIEWED_PIN,
     SOURCE_SHA,
     make_snapshot_bytes,
@@ -262,7 +265,7 @@ def test_promoted_snapshot_is_unchanged() -> None:
 def test_cache_show_repin_and_doctor_seam(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Cached stock pins serve `show` and `repin`; the promoted-only doctor loader refuses them."""
+    """Cached stock pins serve `show`, `repin` and the typed doctor loader."""
     raw, pin = make_stock_bytes()
     pin_path = write_pin(tmp_path / "pin.json", pin)
     env = {"PI_STACK_CACHE": str(tmp_path / "cache")}
@@ -282,8 +285,7 @@ def test_cache_show_repin_and_doctor_seam(
     assert main(["repin", "--pin", str(pin_path)], env) == 0
     assert json.loads(capsys.readouterr().out) == ["npm:@nredd/pi-todo@1.0.0"]
 
-    with pytest.raises(StackCliError, match="stock snapshot"):
-        load_cached_snapshot(pin_path, env)
+    assert isinstance(load_cached_snapshot(pin_path, env), StockSnapshot)
 
 
 def test_sync_attests_stock_bytes_with_the_snapshot_producer_identity(tmp_path: Path) -> None:
@@ -311,3 +313,69 @@ def test_sync_attests_stock_bytes_with_the_snapshot_producer_identity(tmp_path: 
     assert not other.exists()
     with pytest.raises(StackCliError, match="Invalid stock snapshot"):
         sync_stack(pin_path, env_other, fetch=lambda _url: raw + b" ", verify=verify)
+
+
+PRESET = {"source": "npm:@nredd/pi-preset@1.0.0", "extensions": ["src/index.ts"]}
+TODO = {"source": "npm:@nredd/pi-todo@1.0.0", "skills": []}
+
+
+def stock_doctor_agent(
+    tmp_path: Path, *, todo_integrity: str = INTEGRITY_A
+) -> tuple[Path, Path, dict[str, str]]:
+    """Build an agent directory installed from the stock fixture, with its pin and cache."""
+    raw, pin = make_stock_bytes()
+    pin_path = write_pin(tmp_path / "pin.json", pin)
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    (cache / f"{pin.snapshot_sha256}.json").write_bytes(raw)
+    agent = tmp_path / "agent"
+    agent.mkdir()
+    packages = ["npm:@nredd/pi-subagents@0.22.0-nredd.10", PRESET, TODO]
+    (agent / "settings.json").write_text(json.dumps({"packages": packages}), encoding="utf-8")
+    (agent / "subagents.json").write_text(json.dumps({"packageAgents": False}), encoding="utf-8")
+    lock = npm_root(agent) / ".package-lock.json"
+    lock.parent.mkdir(parents=True)
+    entries = {
+        "node_modules/@nredd/pi-subagents": {"version": "0.22.0-nredd.10", "integrity": INTEGRITY_A},
+        "node_modules/@nredd/pi-preset": {"version": "1.0.0", "integrity": INTEGRITY_B},
+        "node_modules/@nredd/pi-todo": {"version": "1.0.0", "integrity": todo_integrity},
+    }
+    lock.write_text(json.dumps({"packages": entries}), encoding="utf-8")
+    return agent, pin_path, {"PI_STACK_CACHE": str(cache)}
+
+
+def test_doctor_verifies_stock_pin_declarations_and_owned_integrity(tmp_path: Path) -> None:
+    """The doctor consumes a stock pin: no `stack-pin` failure, and both snapshot checks run."""
+    agent, pin_path, env = stock_doctor_agent(tmp_path)
+    rows = {row.name: row for row in run_doctor(agent, pin_path=pin_path, env=env)}
+    assert "stack-pin" not in rows
+    assert rows["stack-shape"].status == "pass"
+    assert rows["owned-integrity"].status == "pass"
+    assert rows["owned-integrity"].verified == 3
+
+
+def test_doctor_fails_closed_on_stock_mismatches(tmp_path: Path) -> None:
+    """Integrity, filter, policy and cache mismatches each fail their own row."""
+    agent, pin_path, env = stock_doctor_agent(tmp_path / "integrity", todo_integrity=INTEGRITY_B)
+    rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}
+    assert rows["owned-integrity"] == "fail"
+
+    agent, pin_path, env = stock_doctor_agent(tmp_path / "filter")
+    settings = json.loads((agent / "settings.json").read_text())
+    settings["packages"][1] = {**PRESET, "extensions": []}
+    (agent / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+    assert {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}[
+        "stack-shape"
+    ] == "fail"
+
+    (agent / "settings.json").write_text(json.dumps({"packages": [PRESET, TODO]}), encoding="utf-8")
+    (agent / "subagents.json").write_text(json.dumps({"packageAgents": True}), encoding="utf-8")
+    assert {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}[
+        "stack-shape"
+    ] == "fail"
+
+    cached = next((tmp_path / "filter" / "cache").iterdir())
+    cached.write_bytes(cached.read_bytes().replace(b"header", b"HEADER"))
+    rows = {row.name: row.status for row in run_doctor(agent, pin_path=pin_path, env=env)}
+    assert rows["stack-pin"] == "fail"
+    assert rows["stack-shape"] == "skip"

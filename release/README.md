@@ -386,5 +386,5 @@ Stock summaries carry `"mode": "stock"` and no `core`. `load_stock_snapshot` pro
 pinned bytes and source commit; `bind_stock_inputs` separately checks an independently
 authenticated installer commit and the reviewed pin bytes. Download reuses the existing snapshot
 attestation identity, which is not yet a stock producer: nothing publishes schema 2 documents. The
-doctor loader (`load_cached_snapshot`) refuses stock pins, and the private `_StockSnapshot` in
+doctor loads the cached snapshot through `load_cached_snapshot`, so stock pins are verified the same way and drive its `stack-shape` and `owned-integrity` checks. The private `_StockSnapshot` in
 `upstream_plan.py` is untouched (held with #1751) and still needs to adopt this schema.

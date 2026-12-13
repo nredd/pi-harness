@@ -409,7 +409,9 @@ def _load_cached(pin: StackPin, env: Mapping[str, str] | None) -> StackSnapshot 
         raise CacheMissError(f"Cached stack rejected: {exc}") from exc
 
 
-def load_cached_snapshot(pin_path: Path, env: Mapping[str, str] | None = None) -> StackSnapshot:
+def load_cached_snapshot(
+    pin_path: Path, env: Mapping[str, str] | None = None
+) -> StackSnapshot | StockSnapshot:
     """Return the typed, re-verified cached snapshot for `pin_path`.
 
     Parameters:
@@ -417,17 +419,14 @@ def load_cached_snapshot(pin_path: Path, env: Mapping[str, str] | None = None) -
         env (Mapping[str, str] | None): process environment, or `None` for `os.environ`.
 
     Returns:
-        StackSnapshot: validated promoted snapshot.
+        StackSnapshot | StockSnapshot: validated promoted or stock snapshot, dispatched on the
+            declared schema.
 
     Raises:
-        StackCliError: the pin is invalid, the cache file cannot be read, or the pinned snapshot
-            is a stock snapshot, which has no promoted stack for this consumer.
+        StackCliError: the pin is invalid or the cache file cannot be read.
         CacheMissError: the cached snapshot is missing or rejected.
     """
-    snapshot = _load_cached(read_pin(pin_path), env)
-    if isinstance(snapshot, StockSnapshot):
-        raise StackCliError("Pinned snapshot is a stock snapshot, not a promoted stack")
-    return snapshot
+    return _load_cached(read_pin(pin_path), env)
 
 
 def load_cached_stack(pin_path: Path, env: Mapping[str, str] | None = None) -> dict[str, Any]:
