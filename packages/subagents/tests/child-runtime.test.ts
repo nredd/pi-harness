@@ -41,6 +41,25 @@ it("checks the exact runtime override before accepting a stored child credential
 	await expect(resolve()).rejects.toThrow("unavailable");
 });
 
+it("names the missing registrant when a virtual route is not in the child runtime", async () => {
+	const route = { provider: "router", id: "default", api: "pi-virtual", baseUrl: "" };
+	const parent = {
+		getRegisteredProviderConfig: () => undefined,
+		getRegisteredNativeProvider: () => undefined,
+		hasConfiguredAuth: () => true,
+		getProviderAuthStatus: () => ({ source: "stored" }),
+	};
+	const resolve = (found: unknown) =>
+		childModelFor(parent as never, { getModel: () => found, hasConfiguredAuth: () => true } as never, route as never);
+	await expect(resolve(undefined)).rejects.toThrow("`extensions:`");
+	await expect(resolve({ ...route, baseUrl: "other" })).rejects.toThrow("virtual route");
+	await expect(resolve(route)).resolves.toBe(route);
+	// A physical selection keeps the plain message.
+	await expect(
+		childModelFor(parent as never, { getModel: () => undefined } as never, { ...route, api: "x" } as never),
+	).rejects.not.toThrow("virtual route");
+});
+
 it.each(["selection", "catalog", "registration", "reload", "duplicate", "native", "configured"])(
 	"latches %s conflicts per child",
 	(kind) => {

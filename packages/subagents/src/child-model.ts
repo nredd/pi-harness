@@ -4,6 +4,7 @@ import type {
 	LoadExtensionsResult,
 	ModelRuntime,
 } from "@earendil-works/pi-coding-agent";
+import { isVirtualModel } from "./model-resolver.ts";
 
 type Selection = ExtensionContext["model"];
 
@@ -73,8 +74,17 @@ export async function childModelFor(
 	child: ModelRuntime,
 	selected: ExtensionContext["model"],
 ) {
+	// A virtual route is code owned by the extension that registered it, and stock exposes no
+	// parent getter for that registrant. The child only has it when a selected extension (an
+	// explicit `extensions:` entry, never an implicit autoload) registers it again.
 	const unavailable = () =>
-		new Error(`Child model '${selected?.provider ?? "unknown"}/${selected?.id ?? "unknown"}' is unavailable.`);
+		new Error(
+			`Child model '${selected?.provider ?? "unknown"}/${selected?.id ?? "unknown"}' is unavailable.${
+				isVirtualModel(selected)
+					? " It is a virtual route: select the extension that registers it with `extensions:`; the child does not inherit parent routes."
+					: ""
+			}`,
+		);
 	if (!selected) throw unavailable();
 	const { provider, id } = selected;
 	const model = child.getModel(provider, id);
