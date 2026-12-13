@@ -389,6 +389,15 @@ export class Router {
 			if (!request.failed) throw new Error(RETRY_TARGET_UNKNOWN);
 			return this.retain(profile, request.failed, request);
 		}
+		return this.routeSelection(profile, { ...request, reason: request.reason }, env, onDecision);
+	}
+
+	private routeSelection(
+		profile: Profile,
+		request: Omit<ModelRouteRequest, "reason"> & { reason: Exclude<ModelRouteRequest["reason"], "retry"> },
+		env: RouteEnv,
+		onDecision: typeof this.onDecision,
+	): ModelRoute {
 		const { reason, previous } = request;
 		if (
 			!profile.policy &&
