@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { Profile } from "../src/config.ts";
 import { ExhaustionTracker, PROVIDER_DENIED } from "../src/exhaustion.ts";
 import { PROVIDER_BLOCKED } from "../src/failure.ts";
-import { Router } from "../src/router.ts";
+import { PARTIAL_REPLAY_REFUSED, Router } from "../src/router.ts";
 
 const T0 = 1_700_000_000_000;
 const profile: Profile = {
@@ -33,50 +33,56 @@ function setup() {
 	const onDecision = vi.fn();
 	return { router: new Router(untouched as never, tracker, () => T0, onDecision), tracker, onDecision };
 }
-const failedOn = (provider: string, id: string, errorMessage = "insufficient_quota") => ({
+const failedOn = (provider: string, id: string, errorMessage = "insufficient_quota", content: unknown[] = []) => ({
 	model: { provider, id, api: "test" },
-	message: { role: "assistant", content: [], stopReason: "error", errorMessage, timestamp: T0 },
+	message: { role: "assistant", content, stopReason: "error", errorMessage, timestamp: T0 },
 });
-const request = (failed: unknown, extra: object = {}) => ({ failed, thinkingLevel: "low", ...extra }) as never;
+const PARTIAL = [{ type: "text", text: "already visible" }];
+const retain = (router: Router, failed: unknown, extra: object = {}) =>
+	router.retain(profile, failed as never, { thinkingLevel: "low", ...extra } as never);
 
 describe("Router.retain", () => {
 	it("keeps the failed model of the profile, with its own thinking level, and touches no usage or decision hook", () => {
 		const { router, onDecision } = setup();
-		const kept = router.retain(profile, request(failedOn("anthropic", "sonnet")));
+		const kept = retain(router, failedOn("anthropic", "sonnet"));
 		expect(kept.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 		expect(kept.thinkingLevel).toBe("high");
-		expect(router.retain(profile, request(failedOn("openai-codex", "terra"))).thinkingLevel).toBe("low");
+		expect(retain(router, failedOn("openai-codex", "terra")).thinkingLevel).toBe("low");
 		expect(onDecision).not.toHaveBeenCalled();
-	});
-
-	it("refuses a retry with no failed model, naming the profile", () => {
-		expect(() => setup().router.retain(profile, request(undefined))).toThrow(
-			"retry refused, no failed model to keep for profile 'owned'",
-		);
 	});
 
 	it("refuses a failed model outside the profile, naming the rejected model, even when it shares a provider", () => {
 		const { router } = setup();
-		expect(() => router.retain(profile, request(failedOn("synthetic", "other")))).toThrow(
+		expect(() => retain(router, failedOn("synthetic", "other"))).toThrow(
 			"failed model synthetic/other is not in profile 'owned'",
 		);
-		expect(() => router.retain(profile, request(failedOn("anthropic", "opus")))).toThrow(
+		expect(() => retain(router, failedOn("anthropic", "opus"))).toThrow(
 			"failed model anthropic/opus is not in profile 'owned'",
 		);
 	});
 
 	it("latches and refuses a provider denial, then refuses the latched provider, without any dispatch", () => {
 		const { router, tracker } = setup();
-		expect(() => router.retain(profile, request(failedOn("anthropic", "sonnet", DENIAL)))).toThrow(PROVIDER_DENIED);
+		expect(() => retain(router, failedOn("anthropic", "sonnet", DENIAL))).toThrow(PROVIDER_DENIED);
 		expect(tracker.isDenied("anthropic")).toBe(true);
-		expect(() => router.retain(profile, request(failedOn("anthropic", "sonnet")))).toThrow(PROVIDER_BLOCKED);
+		expect(() => retain(router, failedOn("anthropic", "sonnet"))).toThrow(PROVIDER_BLOCKED);
+	});
+
+	it("refuses a quota failure that already emitted output, and keeps other failures with output on the same model", () => {
+		const { router } = setup();
+		for (const errorMessage of ["insufficient_quota", "429 Too Many Requests"])
+			expect(() => retain(router, failedOn("anthropic", "sonnet", errorMessage, PARTIAL))).toThrow(
+				PARTIAL_REPLAY_REFUSED,
+			);
+		const kept = retain(router, failedOn("anthropic", "sonnet", "overloaded_error", PARTIAL));
+		expect(kept.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 	});
 
 	it("refuses an aborted request", () => {
 		const controller = new AbortController();
 		controller.abort(new Error("synthetic cancel"));
-		expect(() =>
-			setup().router.retain(profile, request(failedOn("anthropic", "sonnet"), { signal: controller.signal })),
-		).toThrow("synthetic cancel");
+		expect(() => retain(setup().router, failedOn("anthropic", "sonnet"), { signal: controller.signal })).toThrow(
+			"synthetic cancel",
+		);
 	});
 });

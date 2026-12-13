@@ -33,8 +33,19 @@ export interface RouteHistory {
 	decisions: StoredDecision[];
 }
 
-const STRATEGIES: readonly string[] = ["ordered", "balanced", "strict-priority", "remaining-balanced", "lexicographic"];
-const REASONS: readonly string[] = ["user", "continuation", "retry", "direct"];
+const STRATEGIES: readonly string[] = [
+	"ordered",
+	"balanced",
+	"strict-priority",
+	"remaining-balanced",
+	"lexicographic",
+] satisfies readonly RouteDecision["strategy"][];
+const REASONS: readonly string[] = [
+	"user",
+	"continuation",
+	"retry",
+	"direct",
+] satisfies readonly RouteDecision["reason"][];
 
 const isText = (value: unknown): value is string => typeof value === "string";
 const isNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
@@ -73,11 +84,33 @@ const isDecision = (value: unknown): value is StoredDecision =>
 	Array.isArray(value.blocked) &&
 	value.blocked.every(isBlocked);
 
-/** The decisions of a stored state, or none when it is not ours or any element is malformed (diagnostics only). */
+/** Only the stored fields, so nothing else a state carried (or a decision gains later) is kept forward. */
+const statusFields = ({
+	at,
+	profile,
+	strategy,
+	reason,
+	chosen,
+	candidates,
+	blocked,
+}: StoredDecision): StoredDecision => ({
+	at,
+	profile,
+	strategy,
+	reason,
+	chosen,
+	candidates,
+	blocked,
+});
+
+/**
+ * The decisions of a stored state, reduced to the stored fields and capped, or none when it is not ours or any
+ * element is malformed (diagnostics only).
+ */
 const decisionsOf = (state: unknown): StoredDecision[] => {
 	const candidate = state as Partial<RouteHistory> | null | undefined;
 	return candidate?.v === 1 && Array.isArray(candidate.decisions) && candidate.decisions.every(isDecision)
-		? candidate.decisions
+		? candidate.decisions.map(statusFields).slice(-HISTORY_LIMIT)
 		: [];
 };
 
@@ -89,9 +122,7 @@ const decisionsOf = (state: unknown): StoredDecision[] => {
 export function nextHistory(prior: unknown, made: readonly RouteDecision[]): RouteHistory | undefined {
 	const decisions = [...decisionsOf(prior)];
 	const before = decisions.length;
-	for (const { at, profile, strategy, reason, chosen, candidates, blocked } of made)
-		if (decisions.at(-1)?.chosen !== chosen)
-			decisions.push({ at, profile, strategy, reason, chosen, candidates, blocked });
+	for (const decision of made) if (decisions.at(-1)?.chosen !== decision.chosen) decisions.push(statusFields(decision));
 	return decisions.length === before ? undefined : { v: 1, decisions: decisions.slice(-HISTORY_LIMIT) };
 }
 

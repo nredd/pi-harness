@@ -693,13 +693,17 @@ describe("router usage RPC", () => {
 			);
 			expect(route?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 		}
-		// Partial output stays on the model that produced it: no switch, so nothing is replayed elsewhere.
+		// Visible output is never replayed after a quota-looking failure (no read can confirm it here); another failure
+		// with output stays on the model that produced it, and nothing is replayed elsewhere.
+		const visible = [{ type: "text", text: "so far" }];
+		await expect(
+			registration?.route(
+				{ reason: "retry", thinkingLevel: "off", failed: failed("insufficient_quota", visible) } as never,
+				ctx as never,
+			),
+		).rejects.toThrow("refusing to replay a partial response");
 		const partial = await registration?.route(
-			{
-				reason: "retry",
-				thinkingLevel: "off",
-				failed: failed("insufficient_quota", [{ type: "text", text: "so far" }]),
-			} as never,
+			{ reason: "retry", thinkingLevel: "off", failed: failed("overloaded_error", visible) } as never,
 			ctx as never,
 		);
 		expect(partial?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
@@ -720,12 +724,14 @@ describe("router usage RPC", () => {
 		expect(exhausted?.model).toMatchObject({ provider: "anthropic", id: "sonnet" });
 		expect(h.fetch.mock.calls.length).toBe(before);
 		expect(h.tracker.active()).toEqual([]);
-		// A retry that names no failed model, or one outside the profile, is refused, never re-picked.
+		// A failed model outside the profile is refused, never re-picked.
 		const outside = { ...failed("insufficient_quota"), model: { provider: "x", id: "y", api: "test" } };
-		for (const failedModel of [undefined, outside])
-			await expect(
-				registration?.route({ reason: "retry", thinkingLevel: "off", failed: failedModel } as never, ctx as never),
-			).rejects.toThrow("retry refused");
+		await expect(
+			registration?.route({ reason: "retry", thinkingLevel: "off", failed: outside } as never, ctx as never),
+		).rejects.toThrow("retry refused");
+		// A retry with no failed model means the router itself failed: it is an ordinary route, nothing is substituted.
+		const rerouted = await registration?.route({ reason: "retry", thinkingLevel: "off" } as never, ctx as never);
+		expect(rerouted?.model).toBeDefined();
 		// Provider denial still throws: no route, so no second dispatch, and the latch is shared.
 		const denial = '{"error":{"code":403,"message":"Access to the service has been denied for your credential."}}';
 		await expect(

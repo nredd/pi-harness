@@ -394,11 +394,11 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 					if (!session || !appendEntry || !("sessionManager" in session)) {
 						// No requester in the context: stock builds `ctx` per request for the session that REGISTERED the route,
 						// which may not be the one asking, so ownership is unproven and the registrant is never treated as the requester.
-						// A retry here therefore keeps the model that just failed (`Router.retain`), or is refused when it names none of
-						// the profile's models: no evidence read, no cached-quota evaluation and no mark of any kind (which credential a
-						// request used is unknown, so no usage can be attributed to it), and no switch. Denial still throws. A partial
-						// failure is replayed on the same model by the host's ordinary retry.
-						if (request.reason === "retry") return router.retain(profile, request);
+						// A retry carrying a failed model therefore keeps it (`Router.retain`) or is refused: no usage read, no cached-quota
+						// evaluation, no mark, no switch (which credential a request used is unknown). Denial and a quota failure with
+						// partial output are refused too; other partial failures replay on the same model by the host's ordinary retry. A
+						// retry with no failed model is an ordinary route: the router itself failed, so nothing is substituted.
+						if (request.reason === "retry" && request.failed) return router.retain(profile, request.failed, request);
 						const env = routeEnv(registry ?? ctx, usage, confirmation);
 						const onDecision = (decision: RouteDecision): void => {
 							record(decision);
@@ -431,7 +431,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			selectionEpoch(ctx.sessionManager).generation++;
 			registry = { modelRegistry: ctx.modelRegistry };
 			// A new or resumed session has no durable decision yet; its first pick must persist.
-			registrantState.persisted.clear();
 			sessionDecisions(ctx.sessionManager).persisted.clear();
 			if (!config.ok) ctx.ui.notify(`subscription-router: ignoring config. ${config.error}`, "error");
 			warm(ctx, usage, sessionProviders(ctx, profiles, declarations));

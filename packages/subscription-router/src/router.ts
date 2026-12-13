@@ -110,6 +110,9 @@ export function isoSeconds(ms: number): string {
 	return new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 }
 
+/** Why a quota failure that already emitted output is not retried. */
+export const PARTIAL_REPLAY_REFUSED = "subscription-router: refusing to replay a partial response; retry explicitly.";
+
 /** Eligible candidates, including the diagnostics used by selection. */
 export interface Candidate {
 	entry: ChainEntry;
@@ -425,22 +428,26 @@ export class Router {
 	}
 
 	/**
-	 * A retry whose requester is unknown can only keep the model that failed. This returns it, after the denial and abort
+	 * A retry whose requester is unknown can only keep the model that failed. This returns it, after the abort and denial
 	 * checks, without reading any usage, evidence or cached quota and without picking: a fresh pick would be a silent
-	 * substitution and would evaluate quota that belongs to another credential domain. A retry with no `failed`, or one
-	 * naming no model of `profile`, has nothing to keep and is refused.
+	 * substitution and would evaluate quota that belongs to another credential domain. A failed model outside `profile`
+	 * has nothing to keep and is refused. A quota-looking failure that already emitted output is refused too: no read can
+	 * confirm it here, and visible output is never replayed on a model that may be exhausted. Callers pass retries that
+	 * carry a failed model; one without it is an ordinary route.
 	 */
-	retain(profile: Profile, request: Pick<ModelRouteRequest, "failed" | "signal" | "thinkingLevel">): ModelRoute {
+	retain(
+		profile: Profile,
+		failed: NonNullable<ModelRouteRequest["failed"]>,
+		request: Pick<ModelRouteRequest, "signal" | "thinkingLevel">,
+	): ModelRoute {
 		request.signal?.throwIfAborted();
-		const { failed } = request;
-		if (!failed)
-			throw new Error(`subscription-router: retry refused, no failed model to keep for profile '${profile.id}'`);
 		this.refuseDenied(failed);
 		const entry = profile.chain.find((item) => sameModel(item, failed.model));
 		if (!entry)
 			throw new Error(
 				`subscription-router: retry refused, failed model ${refKey(failed.model)} is not in profile '${profile.id}'`,
 			);
+		if (isQuotaError(failed.message) && hasPartialOutput(failed.message)) throw new Error(PARTIAL_REPLAY_REFUSED);
 		return this.toRoute(entry, failed.model, request.thinkingLevel);
 	}
 
@@ -479,7 +486,7 @@ export class Router {
 					return this.toRoute(entry, failed.model, request.thinkingLevel);
 				}
 				if (hasPartialOutput(failed.message)) {
-					throw new Error("subscription-router: refusing to replay a partial response; retry explicitly.");
+					throw new Error(PARTIAL_REPLAY_REFUSED);
 				}
 			}
 		}

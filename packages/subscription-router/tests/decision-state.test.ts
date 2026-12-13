@@ -40,6 +40,15 @@ describe("nextHistory", () => {
 		expect(stored).not.toHaveProperty("version");
 	});
 
+	it("drops stale fields from earlier state and keeps at most five decisions forward", () => {
+		const old = (n: number) => ({ ...decision(`m${n}`, n), version: 1, evaluation: { members: [n] }, extra: true });
+		const prior = { v: 1, decisions: Array.from({ length: 7 }, (_v, i) => old(i)) };
+		const next = nextHistory(prior, [decision("fresh", 99)]);
+		expect(next?.decisions.map((d) => d.chosen)).toEqual(["m3", "m4", "m5", "m6", "fresh"]);
+		for (const kept of next?.decisions ?? [])
+			expect(Object.keys(kept).sort()).toEqual(Object.keys(decision("x")).sort());
+	});
+
 	it("returns nothing when no decision was made, so no state entry is appended", () => {
 		expect(nextHistory(undefined, [])).toBeUndefined();
 		expect(nextHistory({ v: 1, decisions: [decision("a/one")] }, [])).toBeUndefined();
@@ -97,6 +106,17 @@ describe("historyFromBranch", () => {
 			entry("bad", "not a history"),
 		];
 		expect(historyFromBranch(branch, "router").map((d) => d.chosen)).toEqual(["a", "c", "d", "b"]);
+	});
+
+	it("ignores entries with no data, a non-string model id or another provider", () => {
+		const good = { v: 1, decisions: [decision("a", 1)] };
+		const branch = [
+			{ type: "custom", customType: ROUTE_STATE_ENTRY },
+			entry("fast", good, "other"),
+			{ type: "custom", customType: ROUTE_STATE_ENTRY, data: { provider: "router", modelId: 7, state: good } },
+			entry("deep", good),
+		];
+		expect(historyFromBranch(branch, "router").map((d) => d.chosen)).toEqual(["a"]);
 	});
 
 	it("caps at the last five and is empty without a branch", () => {

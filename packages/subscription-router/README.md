@@ -44,57 +44,71 @@ and the interactive option hooks (`keybindings`, `footerDataProvider`, `prepareT
 
 ### Cancellation ownership
 
-What changed for stock (#1720), and why each part is there. Stock behavior below is read from the pinned 1.9.0 declarations and
-source; none of it has been measured, and the existing settle-cancellation case has not been run first (hosted stock run pending).
+What changed for stock (#1720). Everything about stock below is read from the pinned 1.9.0 declarations and source; none of it has been
+executed on stock, and the existing settle-cancellation case has not been run first (a hosted stock run is pending).
 
-**Owner-approved: terminal errors fail closed.** The router registers no `agent_before_settle` handler: it never confirms a quota
-error at the settle boundary, omits a failed message or requests a continuation, so the original error stands and only a fresh user
-request retries. A route without a requester writes no `router:decision` entry. Neither depends on `ctx.signal`, whose presence does
-not prove cancellation safety. The legacy golden test and snapshot are archived unchanged at immutable commit
-`3a0df3a9e71f987bf27d410bd514933a44078e9f`, as are the removed handler and `src/recovery.ts`. (The approval is recorded in the body
-of the commit that made this change, not in an issue comment.) Re-enabling needs a host measurement of abort, requester-ownership and
-late-confirmation behavior.
+**Approved production cuts.** Each was approved by the owner in the #1720 working session; no issue comment records it, so it is stated here.
 
-**Retries without a requester (stock).** Stock passes `route()` the registering session's context and no requester, and the router cannot
-tell a private runtime from one shared by several sessions, so it never treats the registrant as the requester. The owner approved these
-cuts for such a retry: no failure-inferred quota blocks, no switching of the physical model, and no read-confirmed marking, because the
-credential domain of the request cannot be established. A retry therefore keeps the model that just failed (`Router.retain`: ordinary transient retries
-are unchanged, and a partial failure is replayed on that same model by the host's ordinary retry), and is refused when `request.failed`
-is absent or names a model outside the profile (the error names the rejected model), since there is nothing to keep and a fresh pick would be
-a silent substitution. It does not pick at all, so it reads no usage, evaluates no cached quota, produces no policy trace and records no mark of any kind. Provider denial still latches the provider and throws, so there is no second dispatch;
-`route()` re-checks abort and denial after any await. What stock therefore loses until it supplies the requester or a host measurement
-proves otherwise:
+- Terminal quota errors are never recovered at settle: the router registers no `agent_before_settle` handler, so there is no confirmation,
+  edit, continuation, mark or notice, the original error stands and only a fresh request retries. It does not depend on `ctx.signal`,
+  whose presence does not prove cancellation safety.
+- A route without a requester writes no session entry (`router:decision` is not written through a registrant); on stock the history
+  lives in the branch's route state instead (see "Decision history").
+- A retry without a requester (stock passes `route()` the registering session's context and no requester, and the router cannot tell a
+  private runtime from one shared by several sessions) records no failure-inferred block, never switches the physical model, records no
+  read-confirmed mark (the credential domain of the request cannot be established) and emits no policy trace. It does not pick: it keeps the
+  model that failed (`Router.retain`), with that model visible in the route. Provider denial still latches the provider and throws, so there
+  is no second dispatch. A quota-looking failure that already emitted output is refused, since nothing can confirm it and visible output is
+  not replayed; other failures with output (overloaded, length, overflow) replay on the same model by the host's ordinary retry. A failed model
+  outside the profile is refused, naming it. A retry with no failed model means the router itself failed; it is an ordinary route.
 
-- no read-confirmed or failure-inferred quota block is recorded and failure counts do not grow, so a provider is never avoided because
-  of a retry failure;
-- no failover through the retry route and no settle recovery;
-- no persisted `router:decision` session entries (see below for the replacement).
+What stock therefore loses until it supplies the requester or a host measurement proves otherwise: no quota block of any kind is recorded
+from a retry failure, failure counts do not grow, so a provider is never avoided because of one; no failover through the retry route; no settle
+recovery; no persisted `router:decision` session entries. Requester-carrying contexts (the retired fork host) keep the full retry behavior and
+its selection guard.
 
-Unchanged, and not made safe by this change: the usage cache, in-flight read coalescing and the provider denial latch are process-wide and
-keyed by provider (and quota family for marks), never by credential. Another session's usage snapshot or a denial seen under one
-credential can therefore still steer later picks for requests under another. That predates #1720 and needs its own owner decision.
+**Unchanged and not made safe by this change.** The usage cache, in-flight read coalescing and the provider denial latch are process-wide and
+keyed by provider (and quota family for marks), never by credential. Another session's usage snapshot or a denial seen under one credential can
+still steer later picks for requests under another, and ordinary requesterless routes still score from that cache and store the scores they used
+in the branch history. That predates #1720 and awaits its own owner decision.
 
-Requester-carrying contexts (the retired fork host) keep the full retry behavior and its selection guard; the scenario files under
-`tests/scenarios/` run on that host and therefore exercise that path, not stock's. Stock's path is covered only by synthetic unit
-cases (`tests/usage-rpc.test.ts`, `tests/retry-target.test.ts`) until a stock-host scenario exists.
+**Test-coverage cuts.**
+- The extension-level boundary and settle-recovery receipts of `tests/policy-compatibility-edges.test.ts` are no longer live (tests 1 and 3 of
+  the original, archived at `3a0df3a9e71f987bf27d410bd514933a44078e9f`). Test 2 (overlapping confirmations) is live again with the snapshot
+  byte-identical, and the boundary and retry states are compared with the merge-base oracle in `tests/policy-edge-boundaries.test.ts`.
+- `src/recovery.ts` and `tests/recovery.test.ts` are deleted (kept at `3a0df3a9`).
+- Terminal-error scenarios assert inertness instead of failover, marking or evidence-wait cancellation: the old S9/K3 switch,
+  terminal-recovers-to-B, the C9 evidence-wait cancellation, the C10 terminal-partial mark and the terminal rows of the policies, ownership and
+  failover-budget cases.
+- The scenario files under `tests/scenarios/` run on the fork host and exercise the requester path only. Stock's requesterless path has synthetic
+  unit cases only (`tests/usage-rpc.test.ts`, `tests/retry-target.test.ts`, `tests/decision-state.test.ts`).
 
-**Decision history.** A route returns `state: { v: 1, decisions }` (a profile's first decision and each change of chosen model, last 5).
-Per the declarations stock stores it on the requesting branch and hands it back as `request.state`, so it should survive reload and
-resume. The tests build branch entries by hand and exercise only `src/decision-state.ts`; they do not show that stock stores or returns
-the state. Stored state with any malformed decision is ignored. `/router status` shows a session its own live log, else only the history
-stored on its branch (model changes only, so it can omit newer repeats); it never shows the registrant's log of other routes. Only a
-context with no session manager at all falls back to that log.
+**Behavior changes not listed as owner-approved cuts, pending confirmation.** `/router status` shows a session only its own live log or its
+branch history, never the registrant's log of other routes (only a context with no session manager falls back to it). Stored history keeps only the
+fields status prints and ignores malformed state.
+
+**Unmeasured on stock, so none of the above is verified there:** that stock passes `route()` no requester; route call order and `request.failed`
+on retry; when the retry route runs relative to the host's backoff; that stock stores a returned `state` on the requesting branch and hands it back
+as `request.state`; that `ctx.sessionManager.getBranch()` exists in the status command context. The reload test builds a branch entry by hand.
+
+**Open work, not cuts.** `tests/scenarios/concurrent-confirmation.test.ts` and the `tests/inprocess/router-*` and settlement files still describe
+the retired behavior and have not been reconciled.
+
+**Decision history.** A route returns `state: { v: 1, decisions }` (a profile's first decision and each change of chosen model, last 5, only the
+fields status prints: no policy `version` or `evaluation`). Stock should store it on the requesting branch and hand it back as `request.state`, so it
+survives reload and resume. Stored state with any malformed decision is ignored. `/router status` shows a session its own live log, else the history
+stored on its branch (model changes only, so it can omit newer repeats).
 
 ### Legacy routing receipts
 
-**Archived fork baseline.** `tests/policy-compatibility-edges.test.ts` and its snapshot pinned the fork-era
-registrant `router:decision` writes and settle recovery, which the router no longer does. Both were removed
-unchanged from the live tree, not regenerated. The bytes are preserved at immutable commit
-`3a0df3a9e71f987bf27d410bd514933a44078e9f` (`packages/subscription-router/tests/`): test blob
-`7d355a210ba77b788b457d5c7c8bb43b17e1ed49` (sha256 `b69fe4edee713948e341b35cd1e31778405cfab21d5107cbb0452f6fa755f75b`), snapshot blob
-`479f159bf047de014f1ede6e4181188791d3caae` (sha256 `182e2d8c55c97a042d67ea373e51e4b03fb6e7a6fa781845060aef6c23800959`, unchanged). They are executable only against the router
-source of that commit, on a fork host, through the standard baseline: a detached worktree at that SHA, the same
-`npx vitest run tests/policy-compatibility-edges.test.ts` without `-u`. The live decision-content goldens
+**Archived fork baseline.** Tests 1 (boundary receipts through the extension) and 3 (settle recovery) of
+`tests/policy-compatibility-edges.test.ts` pinned fork-era registrant `router:decision` writes, requesterless retry switching and settle
+recovery, which the router no longer does. They are archived unchanged at immutable commit `3a0df3a9e71f987bf27d410bd514933a44078e9f`
+(original test blob `7d355a210ba77b788b457d5c7c8bb43b17e1ed49`, sha256 `b69fe4edee713948e341b35cd1e31778405cfab21d5107cbb0452f6fa755f75b`).
+The snapshot file is byte-identical to that commit (blob `479f159bf047de014f1ede6e4181188791d3caae`, sha256 below), so its entries for those
+two tests are obsolete and stay as the record. The live file keeps only test 2. Archived tests run only against the router source of that commit,
+on a fork host, through the standard baseline (a detached worktree at that SHA and the same `npx vitest run
+tests/policy-compatibility-edges.test.ts` without `-u`). This change has not executed the baseline. The live decision-content goldens
 (`policy-compatibility.test.ts`, its snapshot and the differential oracle) are unchanged and compare no write sink.
 This change has not executed the baseline.
 
@@ -134,6 +148,9 @@ legacy strategies. Edge cases include numeric hysteresis/roundoff, missing timin
 stale-grace boundaries, family/provider overlap, all-blocked multi-window hints, overlapping exact
 confirmations in both completion orders, partial output and cancellation. Do not update these against
 a refactored selector to make a regression pass.
+Since #1720 only the overlapping-confirmation receipts of the extended suite are live as a snapshot; its extension-level boundary and settle
+receipts are archived (see "Archived fork baseline"), and the same boundary, retry, partial-output, cancellation and credential states are
+compared with the oracle in `tests/policy-edge-boundaries.test.ts`.
 
 ### Immutable legacy oracle
 
@@ -306,7 +323,7 @@ issue is named:
 - Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below
 - Balanced `direct`: stays on the eligible previous model when supplied, otherwise uses the balanced pick
 - `continuation`: stays on the model that last answered, unless unavailable or quota-blocked; balancing applies only when it must leave
-- `retry` (upstream auto-retry, e.g. a 429): runs the provider's [evidence chain](#confirming-evidence). Confirmed -> mark and advance. Otherwise retry the same model
+- `retry` (upstream auto-retry, e.g. a 429): runs the provider's [evidence chain](#confirming-evidence). Confirmed -> mark and advance (on a requester-carrying host; without a requester see "Cancellation ownership"). Otherwise retry the same model
 - All blocked: the request fails with the earliest known reset
 
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):
@@ -314,7 +331,7 @@ Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-f
 - For each applicable provider/family window, `remaining = 1 - usedPercent / 100`, `timeLeft = clamp((resetAt - now) / durationMs, 0.05, 1)`, `score = remaining / timeLeft`. The tightest (minimum-score) window limits the model. Past/equal reset windows are ignored; missing usable reset/duration uses `timeLeft = 1`
 - Fresh unlimited ranks above measured, then missing/failed/empty/non-applicable usage. Ties retain chain order. Usage whose snapshot is at most `STALE_GRACE_MS` (15 min, `src/selection.ts`) old, measured from retrieval (about 10 min past the 5 min TTL), still scores as measured, flagged `stale` in status and the decision log, so a child's first route is not biased to `chain[0]` by a racing background refresh; older stale usage is fallback. Stale unlimited is never unlimited
 - New prompts keep an eligible measured incumbent unless the challenger is *strictly* more than 20% better (floating-point normalization and boundary roundoff are treated as a tie, including near-exhausted windows). A measured challenger promotes an unmeasured incumbent; if all are unmeasured, the incumbent stays. Fresh unlimited promotes measured and remains sticky
-- The same pure scoring and cached selection feed routing, recovery, admission and status. Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
+- The same pure scoring and cached selection feed routing, admission and status (and recovery where a requester exists). Scores never block quota, fetch data, or enter the system prompt. Adding a provider needs only a normalized collector and chain entry, not another algorithm
 
 Eligibility never hits the network. An entry is skipped when a confirmed block covers it, when
 cached usage already shows its window exhausted, or when it has no credentials. Stale or failed
@@ -815,7 +832,7 @@ The `lint` and `format` commands run Biome on the package directory using the sh
 bounded retries, direct `subscription_usage` execution, all six balanced cases and inferred-evidence
 failover (faux `google`, `google-vertex` and API-key `anthropic`) through the real router factory and
 core session harness, under Vitest and Bun. Policy tests add pre-calculus golden
-receipts (including full status, numeric/timing boundaries, confirmation races, cancellation and partial
+receipts (the extension-level extended ones are archived; see "Legacy routing receipts"; including full status, numeric/timing boundaries, confirmation races, cancellation and partial
 output), a Git-blob-pinned merge-base oracle with 4,096 seeded differential cases, deterministic
 exhaustive properties, offline normalized replay, strict failback, raw-remaining
 family caps, confirmed recovery and shared-runtime isolation.
