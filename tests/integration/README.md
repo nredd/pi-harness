@@ -1,5 +1,15 @@
 # Assembled-stack gate
 
+Owned stack units read the committed Gitlink and the frozen 2026-11-18-core-nredd.13.json manifest,
+not a submodule checkout. Published checksums remain a separate network check. The workflow
+contract pins the UTF-8 scripts.check value from the same fork commit. The settings schema fixtures
+are byte copies of packages/coding-agent/schemas/settings.schema.json (adjacent MIT licenses):
+
+- Fork: nredd/pi@a40a2ced6d919edb46b7b640ddc21f095efb6ef9, selected by both shipped stacks.
+- Stock: earendil-works/pi@1a6ac0bd5f435e21e35f1f9314ac24765664820d, the reviewed 1.9.0 root.
+
+The doctor checks setting keys against both. This does not prove runtime behavior or switch stack identity.
+
 - `release/stacks/personal.json` is promoted only through the attested `stack/<sha>` snapshot release contract in ["Stack promotion"](../../README.md#stack-promotion); this gate supplies its registry-byte personal-stack evidence.
 
 - CI is the gate for tap and profile pin bumps. `pi-harness-e2e`'s local `make verify` is retired by this gate, not a prerequisite for it. Owner-local installation/render checks belong to the consumer of a promoted stack (the machine owner's own setup), not to this repository.
