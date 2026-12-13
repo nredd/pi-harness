@@ -413,7 +413,7 @@ test("cache write and rename failures degrade without leaving temp files", async
 	// @ts-expect-error -- untyped upstream test double
 	const failed = storeFetchedContentResult("unwritable", unwritable);
 	assert.equal(failed.fetchCache, undefined);
-	assert.match(failed.fetchCacheError, /circular/i);
+	assert.match(failed.fetchCacheError, /circular|cyclic/i);
 	assert.equal(readdirSync(dirname(getFetchCacheDir())).includes("web-search-cache"), false);
 
 	// @ts-expect-error -- untyped upstream test double

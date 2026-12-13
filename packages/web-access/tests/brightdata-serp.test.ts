@@ -1141,7 +1141,7 @@ test("an unparseable config file throws without echoing its contents", async () 
 	const positionalOutput = JSON.parse(positionalChild.stdout.trim());
 	assert.match(
 		positionalOutput.error,
-		/Failed to parse .*web-search\.json: not valid JSON, at position 35 \(line 1 column 36\)$/,
+		/Failed to parse .*web-search\.json: not valid JSON(?:, at position 35 \(line 1 column 36\))?$/,
 	);
 	assert.doesNotMatch(positionalOutput.error, /bd-test-key/);
 

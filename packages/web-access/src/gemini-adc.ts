@@ -1,12 +1,11 @@
 import { createSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { CredentialResolutionError, redactCredential } from "./credential-source.ts";
-import { getWebSearchConfigPath } from "./utils.ts";
+import { getWebSearchConfigPath, userHome } from "./utils.ts";
 
 const CONFIG_PATH = getWebSearchConfigPath();
-const DEFAULT_ADC_PATH = join(homedir(), ".config", "gcloud", "application_default_credentials.json");
+const defaultAdcPath = (): string => join(userHome(), ".config", "gcloud", "application_default_credentials.json");
 const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const DEFAULT_METADATA_HOST = "metadata.google.internal";
 const VERTEX_HOST = "https://aiplatform.googleapis.com";
@@ -68,7 +67,7 @@ export function getAdcLocation(): string | null {
 }
 
 function getAdcPath(): string {
-	return process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || DEFAULT_ADC_PATH;
+	return process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim() || defaultAdcPath();
 }
 
 function hasExplicitAdcPath(): boolean {
@@ -298,7 +297,7 @@ export async function getAdcAccessToken(signal?: AbortSignal): Promise<string> {
 	if (cachedToken && cachedToken.expiresAt > Date.now()) {
 		return cachedToken.token;
 	}
-	if (!hasExplicitAdcPath() && !existsSync(DEFAULT_ADC_PATH) && isOnGcp()) {
+	if (!hasExplicitAdcPath() && !existsSync(defaultAdcPath()) && isOnGcp()) {
 		cachedToken = await fetchMetadataToken(signal);
 		return cachedToken.token;
 	}

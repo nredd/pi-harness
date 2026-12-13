@@ -12,30 +12,19 @@ const realPiUrl = import.meta.resolve("@earendil-works/pi-coding-agent");
 // bundled copy, so neither a Pi `package.json` nor pi-ai subpaths resolve from the extension.
 // Issue #444: the redirected module also reports a stale VERSION, like an old Pi peer installed
 // beside the extension, which must not decide activation.
+// Module mocks stand in for the host redirect: Pi is the real module with a stale VERSION, and the pi-ai
+// transcript subpath does not resolve.
 const hostRedirectHook = `
-		import { registerHooks } from "node:module";
 		const realPi = ${JSON.stringify(realPiUrl)};
-		registerHooks({
-			resolve(specifier, context, nextResolve) {
-				if (specifier === "@earendil-works/pi-coding-agent") {
-					return { url: "host:pi-coding-agent", shortCircuit: true };
-				}
-				if (specifier.startsWith("@earendil-works/pi-ai/utils/transcript")) {
-					throw Object.assign(new Error("Cannot find module '" + specifier + "'"), { code: "ERR_MODULE_NOT_FOUND" });
-				}
-				return nextResolve(specifier, context);
-			},
-			load(url, context, nextLoad) {
-				if (url === "host:pi-coding-agent") {
-					return {
-						format: "module",
-						shortCircuit: true,
-						source: 'export * from ' + JSON.stringify(realPi) + '; export const VERSION = "0.85.1";',
-					};
-				}
-				return nextLoad(url, context);
-			},
-		});
+		vi.doMock("@earendil-works/pi-coding-agent", async () => ({
+			...(await vi.importActual(realPi)),
+			VERSION: "0.85.1",
+		}));
+		for (const specifier of ["@earendil-works/pi-ai/utils/transcript", "@earendil-works/pi-ai/utils/transcript.js"]) {
+			vi.doMock(specifier, () => {
+				throw Object.assign(new Error("Cannot find module '" + specifier + "'"), { code: "ERR_MODULE_NOT_FOUND" });
+			});
+		}
 	`;
 
 async function run({ messages = [], hook = "", legacyHost = false } = {}) {

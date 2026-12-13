@@ -58,8 +58,11 @@ async function writeControlledGh(binDir) {
 	);
 }
 
+// These scenarios need real processes (cross-process cache races). Bun cannot run `--input-type=module`, so use Node there.
+const NODE = process.versions.bun ? "node" : process.execPath;
+
 function spawnModule(source, env) {
-	const child = spawn(process.execPath, ["--input-type=module"], {
+	const child = spawn(NODE, ["--input-type=module"], {
 		stdio: ["pipe", "pipe", "pipe"],
 		env,
 	});

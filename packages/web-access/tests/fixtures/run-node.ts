@@ -123,12 +123,15 @@ export function toFunctionBody(source: string): string {
 	return `${hoisted.join("\n")}\n${body}`;
 }
 
+/** Globals owned by the test runner and the coverage instrumenter; a script run must never remove them. */
+const RUNNER_OWNED = /^__(coverage__|VITEST|vitest|vite)/;
+
 /** Snapshot the property descriptors of an object so they can be put back exactly. */
 function snapshot(target: object): () => void {
 	const before = Object.getOwnPropertyDescriptors(target);
 	return () => {
 		for (const key of Reflect.ownKeys(target)) {
-			if (!(key in before)) Reflect.deleteProperty(target, key);
+			if (!(key in before) && !(typeof key === "string" && RUNNER_OWNED.test(key))) Reflect.deleteProperty(target, key);
 		}
 		for (const [key, descriptor] of Object.entries(before)) {
 			const current = Object.getOwnPropertyDescriptor(target, key);

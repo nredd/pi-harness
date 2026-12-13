@@ -83,13 +83,19 @@ export function createGeminiFetch(undiciImpl: typeof import("undici")): typeof f
 		) as unknown as Promise<Response>;
 }
 
-export async function resolveGeminiFetch(): Promise<typeof fetch> {
+/**
+ * @param loadUndici Loads undici; injectable because Bun serves `undici` natively, so a module mock cannot make it
+ *   unresolvable there.
+ */
+export async function resolveGeminiFetch(
+	loadUndici: () => Promise<typeof import("undici")> = () => import("undici"),
+): Promise<typeof fetch> {
 	if (geminiFetchOverride) return geminiFetchOverride;
 	if (geminiFetchImpl) return geminiFetchImpl;
 
 	let undici: typeof import("undici");
 	try {
-		undici = await import("undici");
+		undici = await loadUndici();
 	} catch {
 		geminiFetchImpl = fetch;
 		return geminiFetchImpl;

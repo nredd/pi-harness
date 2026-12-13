@@ -1,9 +1,10 @@
 import { execFile } from "node:child_process";
 import { createDecipheriv, pbkdf2Sync } from "node:crypto";
 import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { isAbsolute, join, sep } from "node:path";
 import { type BrowserCookiePreset, isBrowserCookieAccessAllowed } from "./gemini-web-config.ts";
+import { userHome } from "./utils.ts";
 
 export type CookieMap = Record<string, string>;
 
@@ -216,7 +217,7 @@ export async function getBrowserCookiesForHosts(options: {
 		return null;
 	}
 	const attempts: BrowserCookieAttemptDiagnostic[] = [];
-	const home = currentPlatform === "win32" ? process.env.USERPROFILE || homedir() : homedir();
+	const home = userHome(currentPlatform);
 	let sawCookieDatabase = false;
 	let sawRequiredCookies = false;
 	let sawAnyHostCookie = false;

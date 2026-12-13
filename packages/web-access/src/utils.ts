@@ -8,6 +8,14 @@ import { join } from "node:path";
 
 let cachedWebSearchConfigDir: string | undefined;
 
+/**
+ * The user's home directory, read from the environment on every call. `os.homedir()` is cached at process start by
+ * Bun, so a caller that redirects `HOME` (or `USERPROFILE` on Windows) would otherwise be ignored there.
+ */
+export function userHome(platform: NodeJS.Platform = process.platform): string {
+	return (platform === "win32" ? process.env.USERPROFILE : process.env.HOME) || homedir();
+}
+
 export function getWebSearchConfigDir(): string {
 	if (cachedWebSearchConfigDir) return cachedWebSearchConfigDir;
 
@@ -19,14 +27,14 @@ export function getWebSearchConfigDir(): string {
 		const xdgDir = join(xdgConfigHome, "pi");
 		if (existsSync(join(xdgDir, "web-search.json"))) return (cachedWebSearchConfigDir = xdgDir);
 
-		const legacyDir = join(homedir(), ".pi");
+		const legacyDir = join(userHome(), ".pi");
 		if (existsSync(join(legacyDir, "web-search.json"))) return (cachedWebSearchConfigDir = legacyDir);
 		return (cachedWebSearchConfigDir = xdgDir);
 	}
-	const agentDir = join(homedir(), ".pi", "agent");
+	const agentDir = join(userHome(), ".pi", "agent");
 	if (existsSync(join(agentDir, "web-search.json"))) return (cachedWebSearchConfigDir = agentDir);
 
-	const legacyDir = join(homedir(), ".pi");
+	const legacyDir = join(userHome(), ".pi");
 	if (existsSync(join(legacyDir, "web-search.json"))) return (cachedWebSearchConfigDir = legacyDir);
 
 	return (cachedWebSearchConfigDir = agentDir);
