@@ -134,7 +134,8 @@ function extractRelevantSpans(content: string, hint: string): Span[] {
 		const raw = match[0];
 		const text = raw.trim();
 		if (text.length > 0 && text.length <= 400) {
-			const start = (match.index ?? 0) + raw.indexOf(text);
+			// matchAll always sets `index`.
+			const start = (match.index as number) + raw.indexOf(text);
 			sentences.push({ text, start, end: start + text.length });
 		}
 	}
