@@ -11,7 +11,7 @@ import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { ControlledProcesses, configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
 import extensionInventory from "../integration/providers/extension_inventory.ts";
 import { jsonFile } from "./agents-support.ts";
-import { isolateResearchPackages, isolateStackHome, loadThirdParty, startStack } from "./support.ts";
+import { isolateResearchPackages, isolateStackHome, loadOwned, startStack } from "./support.ts";
 
 let home: Awaited<ReturnType<typeof isolateStackHome>>;
 let restore: () => void;
@@ -21,6 +21,8 @@ const processes = new ControlledProcesses(clock);
 beforeAll(async () => {
 	home = await isolateStackHome();
 	restore = isolateResearchPackages(home.root);
+	// The default `stable` snapshot never re-renders on a write; this test covers the opt-in `refresh` checkpoint.
+	vi.stubEnv("PI_MEMORY_SNAPSHOT", "refresh");
 	vi.spyOn(globalThis, "fetch").mockImplementation(async () => {
 		throw new Error("Memory/deferred stack must stay offline");
 	});
@@ -39,8 +41,8 @@ beforeAll(async () => {
 				clock,
 				spawnMonitor: processes.spawn,
 			}),
-			await loadThirdParty("memory"),
-			await loadThirdParty("deferred"),
+			await loadOwned("@nredd/pi-memory"),
+			await loadOwned("@nredd/pi-deferred-context-engine"),
 		],
 	});
 });
@@ -52,6 +54,7 @@ afterAll(async () => {
 		}
 	} finally {
 		vi.restoreAllMocks();
+		vi.unstubAllEnvs();
 		restore?.();
 		await home.cleanup();
 	}

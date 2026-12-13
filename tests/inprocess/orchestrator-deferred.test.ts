@@ -15,7 +15,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
 import { reconcileTurn } from "../../packages/session-kit/tests/fixtures/watchdog.ts";
-import { isolateStackHome, loadThirdParty } from "./support.ts";
+import { isolateStackHome, loadOwned } from "./support.ts";
 
 const PINNED_TOOLS = ["search_tools", "orchestrator_checkpoint"];
 
@@ -59,7 +59,7 @@ async function start(blockedTools: string[] = []) {
 		noContextFiles: true,
 		extensionFactories: [
 			createSessionKit({ config: configFor("watchdog"), agentDir, clock: new FakeClock() }),
-			await loadThirdParty("deferred"),
+			await loadOwned("@nredd/pi-deferred-context-engine"),
 		],
 	});
 	await loader.reload();
