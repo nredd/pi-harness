@@ -71,9 +71,9 @@ export interface RouteEnv {
 	/**
 	 * Confirming evidence for the failure at `notBefore`: a block decision, or undefined when
 	 * nothing confirms it. `failed` is the failed message, for failure-inferred evidence.
-	 * Must not reject.
+	 * Must not reject. Absent when the host never confirms (stock retries keep the failed model), which confirms nothing.
 	 */
-	refresh(
+	refresh?(
 		model: ModelRef,
 		signal: AbortSignal | undefined,
 		notBefore: number,
@@ -402,7 +402,7 @@ export class Router {
 		failed?: Pick<AssistantMessage, "errorMessage" | "stopReason" | "timestamp">,
 	): Promise<boolean> {
 		if (this.tracker.isDenied(model.provider)) return false;
-		const decision = await env.refresh(model, signal, failedAt, failed);
+		const decision = await env.refresh?.(model, signal, failedAt, failed);
 		if (
 			!decision?.block ||
 			signal?.aborted ||
