@@ -259,7 +259,7 @@ function parseArgs(args: string[]): CliOptions {
 			output = resolve(value);
 			index++;
 		} else {
-			throw new Error(`Unknown or incomplete argument: ${flag ?? ""}`);
+			throw new Error(`Unknown or incomplete argument: ${flag}`);
 		}
 	}
 	if (suiteWasSet && scenario) throw new Error("--suite and --scenario are mutually exclusive");

@@ -153,7 +153,10 @@ test("release gate requires explicit acceptance for mixed guidance files with pa
 	assert.match(drift.message, /skills\/workflow-authoring\/references\/pattern-selection\.md/);
 	assert.match(drift.message, /SHA-256.*explicit review checkpoint.*partial behavioral coverage/i);
 	assert.match(drift.message, /Revert accidental changes/i);
-	assert.match(drift.message, /intentional change.*npx tsx src\/cli\/accept-workflow-guidance\.ts.*pattern-selection\.md/is);
+	assert.match(
+		drift.message,
+		/intentional change.*npx tsx src\/cli\/accept-workflow-guidance\.ts.*pattern-selection\.md/is,
+	);
 	assert.doesNotMatch(drift.message, /anti-overfitting|autoresearch|manually update/i);
 	assert.match(drift.message, /WORKFLOW_AUTHORING_FROZEN_FILES/);
 	assert.match(drift.message, /src\/workflow-authoring-coverage\.ts/);

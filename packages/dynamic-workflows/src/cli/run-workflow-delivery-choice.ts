@@ -169,7 +169,7 @@ function parseArgs(args: string[]): CliOptions {
 			output = resolve(value);
 			index++;
 		} else {
-			throw new Error(`Unknown or incomplete argument: ${flag ?? ""}`);
+			throw new Error(`Unknown or incomplete argument: ${flag}`);
 		}
 	}
 	if (!model) {
