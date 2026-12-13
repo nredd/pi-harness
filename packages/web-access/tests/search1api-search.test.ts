@@ -87,15 +87,23 @@ test("outer failures are redacted and the caller's abort is not logged as an err
 		mod.searchWithSearch1API("q", { signal: new AbortController().signal }),
 		/unexpected response shape/,
 	);
-	stubFetch(new Response(`${KEY} not json`, { status: 200 }));
-	await assert.rejects(
-		mod.searchWithSearch1API("q"),
-		(error: Error) => /returned invalid JSON/.test(error.message) && !error.message.includes(KEY),
-	);
 	stubFetch(new Response(`denied ${KEY}`, { status: 500 }));
 	await assert.rejects(
 		mod.searchWithSearch1API("q"),
 		(error: Error) => !error.message.includes(KEY) && /Search API error 500/.test(error.message),
+	);
+	// A short key can appear in the parser's own snippet of the body, so the outer catch redacts it too.
+	withConfig({}, { SEARCH1API_KEY: "abc" });
+	const short = await freshImport("search1api.ts");
+	stubFetch(new Response("abc not json", { status: 200 }));
+	await assert.rejects(
+		short.searchWithSearch1API("q"),
+		(error: Error) => /returned invalid JSON/.test(error.message) && !error.message.includes("abc"),
+	);
+	stubFetch(new Response("abc not json", { status: 200 }));
+	await assert.rejects(
+		short.extractWithSearch1API("https://p.test/page"),
+		(error: Error) => /returned invalid JSON/.test(error.message) && !error.message.includes("abc"),
 	);
 });
 
