@@ -4,9 +4,9 @@ import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync } from 
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type ExtensionFactory, ExtensionStartupError } from "@earendil-works/pi-coding-agent";
+import { AgentSession } from "@earendil-works/pi-coding-agent";
 import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
-import { afterAll, beforeAll, expect, it } from "vitest";
+import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import {
 	assertHostIdentity,
 	type Deadline,
@@ -370,17 +370,16 @@ it("refuses a memory entry missing a reset seam", async () => {
 	await expect(loadFactory(url, true)).rejects.toThrow(`Memory isolation requires _resetBaseDir in '${url.href}'`);
 });
 
-it("disposes a stack whose extension fails startup", async () => {
+it("disposes a stack whose startup fails", async () => {
 	let cwd: string | undefined;
 	let existed = false;
-	const failing: ExtensionFactory = (pi) => {
-		pi.on("session_start", (_event, ctx) => {
-			cwd = ctx.cwd;
-			existed = existsSync(ctx.cwd);
-			throw new ExtensionStartupError("refused on purpose");
-		});
-	};
-	await expect(startStack({ factories: [failing] })).rejects.toThrow("refused on purpose");
+	// Stock Pi reports a throwing extension handler instead of failing the bind, so fail the bind itself.
+	vi.spyOn(AgentSession.prototype, "bindExtensions").mockImplementationOnce(async function (this: AgentSession) {
+		cwd = this.sessionManager.getCwd();
+		existed = existsSync(cwd);
+		throw new Error("refused on purpose");
+	});
+	await expect(startStack({ factories: [] })).rejects.toThrow("refused on purpose");
 	expect(existed).toBe(true);
 	expect(cwd && existsSync(cwd)).toBe(false);
 });

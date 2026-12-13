@@ -925,7 +925,6 @@ SUBAGENTS_CONTRACT = PackageContract(
         "src/settings.ts",
         "src/skill-loader.ts",
         "src/stale-ctx.ts",
-        "src/startup-error.ts",
         "src/status-note.ts",
         "src/structured-output.ts",
         "src/transcript-claim.ts",
