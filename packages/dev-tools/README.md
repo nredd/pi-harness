@@ -420,7 +420,7 @@ make check-ts WORKSPACES="tests/lib packages/dev-tools"  # biome, tsc, coverage 
 
 The session fixtures use the canonical `@nredd/pi-test-lib/harness` and its resource loader,
 built from the public Pi root SDK and `pi-ai`/`compat`, not a `/testing` export.
-They exercise a real session on stock Pi `1.9.0` (typebox `1.3.36`, the pinned devDependencies).
+They are configured to exercise a real session on stock Pi `1.9.0` (typebox `1.3.36`, the pinned devDependencies); this is unverified until run on a disposable stock host.
 For stock-host verification, copy the test workspaces into a disposable dependency tree,
 install matching stock `@earendil-works/pi-*` packages and the SDK's `typebox` version,
 then run the same checks. Do not change shipped pins or the lockfile.
