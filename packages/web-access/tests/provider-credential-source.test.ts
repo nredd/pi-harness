@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const braveModuleUrl = new URL("../src/brave.ts", import.meta.url).href;
@@ -14,7 +14,7 @@ const perplexityModuleUrl = new URL("../src/perplexity.ts", import.meta.url).hre
 const tavilyModuleUrl = new URL("../src/tavily.ts", import.meta.url).href;
 
 async function createHome(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-credential-source-"));
+	const home = tempDir("pi-web-access-credential-source-");
 	const agentDir = join(home, "agent");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
@@ -51,8 +51,8 @@ async function runChild(script, env) {
 }
 
 test("previously unsupported providers resolve explicit env and command sources lazily", async () => {
-	const tavilyMarker = join(await mkdtemp(join(tmpdir(), "pi-web-access-credential-marker-")), "tavily-ran");
-	const openaiMarker = join(await mkdtemp(join(tmpdir(), "pi-web-access-credential-marker-")), "openai-ran");
+	const tavilyMarker = join(tempDir("pi-web-access-credential-marker-"), "tavily-ran");
+	const openaiMarker = join(tempDir("pi-web-access-credential-marker-"), "openai-ran");
 	const { home, agentDir } = await createHome({
 		braveApiKey: "${BRAVE_SCOPED_KEY}",
 		openaiApiKey: `!touch ${openaiMarker} && printf openai-command-key`,
@@ -124,7 +124,7 @@ test("previously unsupported providers resolve explicit env and command sources 
 });
 
 test("provider requests can resolve credentials through an inherited 1Password service-account token", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-fake-op-"));
+	const root = tempDir("pi-web-access-fake-op-");
 	const fakeOp = join(root, "fake-op.mjs");
 	await writeFile(
 		fakeOp,
@@ -228,7 +228,7 @@ test("provider API errors redact resolved credential-source values", async () =>
 });
 
 test("Cloudflare gateway response redacts the credential used by the request", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-cloudflare-redaction-"));
+	const root = tempDir("pi-web-access-cloudflare-redaction-");
 	const countPath = join(root, "count");
 	const resolverPath = join(root, "cloudflare-key.mjs");
 	await writeFile(

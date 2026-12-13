@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -14,7 +14,7 @@ async function createConfig(
 		tavilyApiKey: "tavily-test-key",
 	},
 ) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-provider-precedence-"));
+	const root = tempDir("pi-web-access-provider-precedence-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	if (config) {
@@ -209,7 +209,7 @@ test("legacy Gemini Web profile config does not block unrelated configured provi
 });
 
 test("malformed config root fails with an explicit object-shape error", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-invalid-config-root-"));
+	const root = tempDir("pi-web-access-invalid-config-root-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), "null\n", "utf8");

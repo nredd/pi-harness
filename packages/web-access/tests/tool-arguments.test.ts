@@ -1,10 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "vitest";
 
 import { parseStringifiedArrays } from "../src/tool-arguments.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -30,7 +29,7 @@ test("JSON-string arrays become arrays; other values are untouched", () => {
 });
 
 test("web_search repairs a stringified provider array before validation", async () => {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-args-"));
+	const home = tempDir("pi-web-access-args-");
 	const result = await runNode(["--input-type=module"], {
 		input: `
 			const tools = [];

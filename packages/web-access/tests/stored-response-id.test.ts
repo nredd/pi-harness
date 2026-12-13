@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeEach, onTestFinished, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const previousEnv = { ...process.env };
 const originalFetch = globalThis.fetch;
-const root = await mkdtemp(join(tmpdir(), "pi-stored-response-id-"));
+const root = tempDir("pi-stored-response-id-");
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.PI_WEB_ACCESS_CACHE_ROOT = root;
 process.env.BRAVE_API_KEY = "fixture-key";

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const utilsUrl = new URL("../src/utils.ts", import.meta.url).href;
@@ -31,7 +31,7 @@ async function runChild(script, env) {
 }
 
 test("web-search config path uses PI_CODING_AGENT_DIR before XDG_CONFIG_HOME", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-config-path-"));
+	const root = tempDir("pi-web-access-config-path-");
 	const agentDir = join(root, "agent-dir");
 	const xdgDir = join(root, "xdg");
 	const home = join(root, "home");
@@ -77,7 +77,7 @@ test("web-search config path uses PI_CODING_AGENT_DIR before XDG_CONFIG_HOME", a
 });
 
 test("web-search config path prefers the Pi agent directory over legacy config", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-agent-config-path-"));
+	const root = tempDir("pi-web-access-agent-config-path-");
 	const home = join(root, "home");
 	const agentDir = join(home, ".pi", "agent");
 	await mkdir(agentDir, { recursive: true });
@@ -119,7 +119,7 @@ test("web-search config path prefers the Pi agent directory over legacy config",
 });
 
 test("web-search config path falls back to legacy ~/.pi when agent config is absent", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-legacy-fallback-"));
+	const root = tempDir("pi-web-access-legacy-fallback-");
 	const home = join(root, "home");
 	await mkdir(join(home, ".pi"), { recursive: true });
 	await writeFile(
@@ -155,7 +155,7 @@ test("web-search config path falls back to legacy ~/.pi when agent config is abs
 });
 
 test("web-search config path defaults to the Pi agent directory when both files are absent", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-absent-config-"));
+	const root = tempDir("pi-web-access-absent-config-");
 	const home = join(root, "home");
 
 	const child = await runChild(
@@ -182,7 +182,7 @@ test("web-search config path defaults to the Pi agent directory when both files 
 });
 
 test("web-search config path uses XDG_CONFIG_HOME pi directory when agent dir is unset", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-xdg-config-"));
+	const root = tempDir("pi-web-access-xdg-config-");
 	const home = join(root, "home");
 	const xdgDir = join(root, "xdg");
 	await mkdir(join(home, ".pi"), { recursive: true });
@@ -225,7 +225,7 @@ test("web-search config path uses XDG_CONFIG_HOME pi directory when agent dir is
 });
 
 test("web-search config path keeps the legacy fallback stable after XDG config is created", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-stable-config-"));
+	const root = tempDir("pi-web-access-stable-config-");
 	const home = join(root, "home");
 	const xdgDir = join(root, "xdg");
 	const xdgConfigPath = join(xdgDir, "pi", "web-search.json");
@@ -271,7 +271,7 @@ test("web-search config path keeps the legacy fallback stable after XDG config i
 });
 
 test("web-search config path keeps XDG_CONFIG_HOME as the new-config target when both files are absent", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-xdg-new-config-"));
+	const root = tempDir("pi-web-access-xdg-new-config-");
 	const home = join(root, "home");
 	const xdgDir = join(root, "xdg");
 	await mkdir(join(xdgDir, "pi"), { recursive: true });
@@ -300,7 +300,7 @@ test("web-search config path keeps XDG_CONFIG_HOME as the new-config target when
 });
 
 test("Gemini base URL and Cloudflare auth use env before config", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-base-url-"));
+	const root = tempDir("pi-web-access-gemini-base-url-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
@@ -347,7 +347,7 @@ test("Gemini base URL and Cloudflare auth use env before config", async () => {
 });
 
 test("Gemini command source is lazy, overrides stale env, rotates, and uses header auth", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-command-"));
+	const root = tempDir("pi-web-access-gemini-command-");
 	const agentDir = join(root, "agent-dir");
 	const commandPath = join(root, "read-key.sh");
 	const counterPath = join(root, "counter");
@@ -411,7 +411,7 @@ test("Gemini command source is lazy, overrides stale env, rotates, and uses head
 });
 
 test("Gemini API helper rejects credential query parameters before fetch", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-query-reject-"));
+	const root = tempDir("pi-web-access-gemini-query-reject-");
 	const child = await runChild(
 		`
 		let fetchCalls = 0;
@@ -440,7 +440,7 @@ test("Gemini API helper rejects credential query parameters before fetch", async
 });
 
 test("Gemini provider and transport errors redact the resolved credential", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-redaction-"));
+	const root = tempDir("pi-web-access-gemini-redaction-");
 	const secret = "SYNTHETIC_GEMINI_SECRET_MUST_NOT_ESCAPE";
 	const child = await runChild(
 		`
@@ -476,7 +476,7 @@ test("Gemini provider and transport errors redact the resolved credential", asyn
 });
 
 test("Gemini API requests include role and gateway auth headers", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-request-"));
+	const root = tempDir("pi-web-access-gemini-request-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";

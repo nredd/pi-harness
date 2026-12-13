@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = (name) => new URL(`../src/${name}.ts`, import.meta.url).href;
@@ -16,7 +16,7 @@ const result = (url = "https://example.com/page", content = "Page content") => (
 const response = (entries) => `new Response(${JSON.stringify(JSON.stringify({ results: entries }))})`;
 
 async function child(config, script, extraEnv = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-linkup-"));
+	const home = tempDir("pi-web-access-linkup-");
 	try {
 		await writeFile(join(home, "web-search.json"), typeof config === "string" ? config : JSON.stringify(config));
 		const env = { ...process.env };

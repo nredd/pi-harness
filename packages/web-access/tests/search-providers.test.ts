@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const braveModuleUrl = new URL("../src/brave.ts", import.meta.url).href;
@@ -50,7 +50,7 @@ async function runChild(script, env) {
 }
 
 test("Brave search applies domain filters and strips markup from results", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-"));
+	const home = tempDir("pi-web-access-brave-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -103,7 +103,7 @@ test("Brave search applies domain filters and strips markup from results", async
 });
 
 test("Perplexity searches through the Search API and maps result snippets", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-perplexity-search-"));
+	const home = tempDir("pi-web-access-perplexity-search-");
 	const child = await runChild(
 		`
 		const requests = [];
@@ -172,7 +172,7 @@ test("Perplexity searches through the Search API and maps result snippets", asyn
 });
 
 test("Perplexity prose answers use Sonar chat completions", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-perplexity-answer-"));
+	const home = tempDir("pi-web-access-perplexity-answer-");
 	const child = await runChild(
 		`
 		let request = null;
@@ -204,7 +204,7 @@ test("Perplexity prose answers use Sonar chat completions", async () => {
 });
 
 test("Tavily search uses bearer auth and maps filters/content", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tavily-"));
+	const home = tempDir("pi-web-access-tavily-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -270,7 +270,7 @@ test("Tavily search uses bearer auth and maps filters/content", async () => {
 });
 
 test("Brave, keyed Exa, and Tavily honor base URL overrides without leaking credentials across origins", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-provider-base-url-"));
+	const home = tempDir("pi-web-access-provider-base-url-");
 	await writeFile(
 		join(home, "web-search.json"),
 		`${JSON.stringify({
@@ -395,7 +395,7 @@ test("Brave, keyed Exa, and Tavily honor base URL overrides without leaking cred
 });
 
 test("provider base URLs allow HTTP only on exact loopback hosts", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-loopback-base-url-"));
+	const home = tempDir("pi-web-access-loopback-base-url-");
 	const child = await runChild(
 		`
 		const calls = [];
@@ -493,7 +493,7 @@ test("provider base URLs allow HTTP only on exact loopback hosts", async () => {
 });
 
 test("SearXNG search is SSRF-guarded and preferred first when configured", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-"));
+	const home = tempDir("pi-web-access-searxng-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -541,7 +541,7 @@ test("SearXNG search is SSRF-guarded and preferred first when configured", async
 
 test("SearXNG base URL allows configured loopback without global SSRF allow ranges", async () => {
 	for (const searxngBaseUrl of ["http://localhost:8888", "http://127.0.0.1:8888", "http://[::1]:8888"]) {
-		const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-loopback-"));
+		const home = tempDir("pi-web-access-searxng-loopback-");
 		const child = await runChild(
 			`
 			const { writeFileSync } = await import("node:fs");
@@ -569,7 +569,7 @@ test("SearXNG base URL allows configured loopback without global SSRF allow rang
 });
 
 test("SearXNG keeps the loopback exemption on the configured origin and blocks a pivot to another loopback service", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-pivot-"));
+	const home = tempDir("pi-web-access-searxng-pivot-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -603,7 +603,7 @@ test("SearXNG keeps the loopback exemption on the configured origin and blocks a
 });
 
 test("SearXNG keeps the loopback exemption off another port on the same loopback host", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-port-"));
+	const home = tempDir("pi-web-access-searxng-port-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -633,7 +633,7 @@ test("SearXNG keeps the loopback exemption off another port on the same loopback
 });
 
 test("SearXNG search merges configured custom headers", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-"));
+	const home = tempDir("pi-web-access-searxng-headers-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -674,7 +674,7 @@ test("SearXNG search merges configured custom headers", async () => {
 		"CF-Access-Client-Secret": "client-secret",
 	});
 
-	const overrideHome = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-override-"));
+	const overrideHome = tempDir("pi-web-access-searxng-headers-override-");
 	const overrideChild = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -704,7 +704,7 @@ test("SearXNG search merges configured custom headers", async () => {
 });
 
 test("SearXNG search strips configured headers on cross-origin redirects", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-headers-redirect-"));
+	const home = tempDir("pi-web-access-searxng-headers-redirect-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -748,7 +748,7 @@ test("SearXNG search strips configured headers on cross-origin redirects", async
 });
 
 test("SearXNG redirect validation rejects an unapproved private target", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-redirect-"));
+	const home = tempDir("pi-web-access-searxng-redirect-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -782,7 +782,7 @@ test("SearXNG redirect validation rejects an unapproved private target", async (
 });
 
 test("malformed SearXNG SSRF config fails before hosted auto fallback", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-searxng-config-"));
+	const home = tempDir("pi-web-access-searxng-config-");
 	const child = await runChild(
 		`
 		const { writeFileSync } = await import("node:fs");
@@ -816,7 +816,7 @@ test("malformed SearXNG SSRF config fails before hosted auto fallback", async ()
 });
 
 test("auto provider falls through to Tavily after unavailable earlier providers", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tavily-auto-"));
+	const home = tempDir("pi-web-access-tavily-auto-");
 	const child = await runChild(
 		`
 		const calls = [];
@@ -855,7 +855,7 @@ test("auto provider falls through to Tavily after unavailable earlier providers"
 });
 
 test("Exa direct API key ignores full legacy usage counter", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-paid-"));
+	const home = tempDir("pi-web-access-exa-paid-");
 	const child = await runChild(
 		`
 		const dir = ${JSON.stringify(home)};
@@ -914,7 +914,7 @@ test("Exa direct API key ignores full legacy usage counter", async () => {
 });
 
 test("Exa command source is lazy, overrides stale env, and rotates per request", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-command-"));
+	const home = tempDir("pi-web-access-exa-command-");
 	const commandPath = join(home, "read-key.sh");
 	const counterPath = join(home, "counter");
 	await writeFile(
@@ -966,7 +966,7 @@ test("Exa command source is lazy, overrides stale env, and rotates per request",
 });
 
 test("failed Exa command source is redacted and blocks MCP or provider fallback", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-command-failure-"));
+	const home = tempDir("pi-web-access-exa-command-failure-");
 	const commandPath = join(home, "fail-key.sh");
 	await writeFile(commandPath, "#!/bin/sh\nprintf 'SYNTHETIC_SECRET_MUST_NOT_ESCAPE\\n' >&2\nexit 9\n", "utf8");
 	await chmod(commandPath, 0o700);
@@ -1009,7 +1009,7 @@ test("failed Exa command source is redacted and blocks MCP or provider fallback"
 });
 
 test("Exa provider errors redact the resolved credential", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-redaction-"));
+	const home = tempDir("pi-web-access-exa-redaction-");
 	const secret = "SYNTHETIC_EXA_SECRET_MUST_NOT_ESCAPE";
 	const child = await runChild(
 		`
@@ -1034,7 +1034,7 @@ test("Exa provider errors redact the resolved credential", async () => {
 });
 
 test("keyless Exa search sends filters to the advanced MCP tool as parameters", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-mcp-advanced-"));
+	const home = tempDir("pi-web-access-exa-mcp-advanced-");
 	const child = await runChild(
 		`
 		let captured = null;
@@ -1100,7 +1100,7 @@ test("keyless Exa search sends filters to the advanced MCP tool as parameters", 
 });
 
 test("keyless Exa search falls back to the default MCP tool when the advanced tool is missing", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-mcp-fallback-"));
+	const home = tempDir("pi-web-access-exa-mcp-fallback-");
 	const child = await runChild(
 		`
 		const tools = [];
@@ -1142,7 +1142,7 @@ test("keyless Exa search falls back to the default MCP tool when the advanced to
 });
 
 test("failed Gemini command source is redacted and blocks browser fallback", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-command-failure-"));
+	const home = tempDir("pi-web-access-gemini-command-failure-");
 	const commandPath = join(home, "fail-key.sh");
 	await writeFile(commandPath, "#!/bin/sh\nprintf 'SYNTHETIC_GEMINI_SECRET_MUST_NOT_ESCAPE\\n' >&2\nexit 9\n", "utf8");
 	await chmod(commandPath, 0o700);
@@ -1184,7 +1184,7 @@ test("failed Gemini command source is redacted and blocks browser fallback", asy
 });
 
 test("OpenAI search requires web_search and maps domain filters", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-"));
+	const home = tempDir("pi-web-access-openai-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -1256,7 +1256,7 @@ test("OpenAI search requires web_search and maps domain filters", async () => {
 });
 
 test("OpenAI search uses configured Responses endpoint", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-url-"));
+	const home = tempDir("pi-web-access-openai-url-");
 	await writeFile(
 		join(home, "web-search.json"),
 		`${JSON.stringify({
@@ -1345,7 +1345,7 @@ test("curator auto default follows the active model provider", async () => {
 });
 
 test("auto search prefers Codex-backed OpenAI search when the selected model is openai-codex", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-selected-"));
+	const home = tempDir("pi-web-access-auto-codex-selected-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -1388,7 +1388,7 @@ test("auto search prefers Codex-backed OpenAI search when the selected model is 
 });
 
 test("auto search keeps selected Codex-backed OpenAI for result counts and recency filters", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-options-"));
+	const home = tempDir("pi-web-access-auto-codex-options-");
 	const child = await runChild(
 		`
 		globalThis.fetch = async (url) => {
@@ -1441,7 +1441,7 @@ test("auto search keeps selected Codex-backed OpenAI for result counts and recen
 });
 
 test("auto search falls through to Exa when selected Codex-backed OpenAI fails", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-codex-failure-"));
+	const home = tempDir("pi-web-access-auto-codex-failure-");
 	const child = await runChild(
 		`
 		const calls = [];
@@ -1493,7 +1493,7 @@ test("auto search falls through to Exa when selected Codex-backed OpenAI fails",
 });
 
 test("auto search prefers official OpenAI search when the selected openai model uses ChatGPT sign-in", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-openai-oauth-selected-"));
+	const home = tempDir("pi-web-access-auto-openai-oauth-selected-");
 	const child = await runChild(
 		`
 		const requests = [];
@@ -1538,7 +1538,7 @@ test("auto search prefers official OpenAI search when the selected openai model 
 });
 
 test("auto search uses Exa before OpenAI when the selected model is not openai-codex", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-auto-non-codex-selected-"));
+	const home = tempDir("pi-web-access-auto-non-codex-selected-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -1582,7 +1582,7 @@ test("auto search uses Exa before OpenAI when the selected model is not openai-c
 });
 
 test("OpenAI search falls back to API key when model registry cannot enumerate", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-partial-registry-"));
+	const home = tempDir("pi-web-access-openai-partial-registry-");
 	const child = await runChild(
 		`
 		let capturedBody = null;
@@ -1614,7 +1614,7 @@ test("OpenAI search falls back to API key when model registry cannot enumerate",
 });
 
 test("OpenAI search uses configured model with selected registry auth", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-model-"));
+	const home = tempDir("pi-web-access-openai-model-");
 	await writeFile(
 		join(home, "web-search.json"),
 		`${JSON.stringify({
@@ -1669,7 +1669,7 @@ test("OpenAI search uses configured model with selected registry auth", async ()
 });
 
 test("OpenAI search picks the newest Luna model from the registry", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-luna-"));
+	const home = tempDir("pi-web-access-openai-luna-");
 	const child = await runChild(
 		`
 		let capturedBody = null;
@@ -1709,7 +1709,7 @@ test("OpenAI search picks the newest Luna model from the registry", async () => 
 });
 
 test("OpenAI search honors configured provider priority", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-providers-"));
+	const home = tempDir("pi-web-access-openai-providers-");
 	await writeFile(
 		join(home, "web-search.json"),
 		`${JSON.stringify({
@@ -1758,7 +1758,7 @@ test("OpenAI search honors configured provider priority", async () => {
 });
 
 test("OpenAI search rejects invalid openaiSearchProviders", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-providers-invalid-"));
+	const home = tempDir("pi-web-access-openai-providers-invalid-");
 	await writeFile(
 		join(home, "web-search.json"),
 		`${JSON.stringify({
@@ -1810,7 +1810,7 @@ test("OpenAI search rejects invalid openaiSearchProviders", async () => {
 });
 
 test("Gemini API search uses its search-only default model", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-default-"));
+	const home = tempDir("pi-web-access-gemini-default-");
 	const child = await runChild(
 		`
 		let capturedUrl = "";
@@ -1849,7 +1849,7 @@ test("Gemini API search uses its search-only default model", async () => {
 });
 
 test("Gemini API search preserves the configured searchModel", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-configured-"));
+	const home = tempDir("pi-web-access-gemini-configured-");
 	const child = await runChild(
 		`
 		const { writeFile } = await import("node:fs/promises");

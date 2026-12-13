@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -48,7 +48,7 @@ async function runChild(script, env = {}) {
 }
 
 test('provider "all" starts every eligible provider together, excludes AnySearch, and deduplicates sources', async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-"));
+	const home = tempDir("pi-web-access-all-");
 	const child = await runChild(
 		`
 		const started = [];
@@ -141,7 +141,7 @@ test('provider "all" starts every eligible provider together, excludes AnySearch
 });
 
 test("provider array searches only the selected providers concurrently and preserves their order", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-selected-"));
+	const home = tempDir("pi-web-access-selected-");
 	const child = await runChild(
 		`
 		const started = [];
@@ -203,7 +203,7 @@ test("provider array searches only the selected providers concurrently and prese
 });
 
 test("provider array reports an unavailable selection without discarding successful providers", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-selected-unavailable-"));
+	const home = tempDir("pi-web-access-selected-unavailable-");
 	const child = await runChild(
 		`
 		globalThis.fetch = async (url) => {
@@ -242,7 +242,7 @@ test("provider array reports an unavailable selection without discarding success
 });
 
 test('provider "all" uses Gemini API without falling back to Gemini Web', async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-gemini-api-"));
+	const home = tempDir("pi-web-access-all-gemini-api-");
 	const child = await runChild(
 		`
 		globalThis.fetch = async (url) => {
@@ -291,7 +291,7 @@ test('provider "all" uses Gemini API without falling back to Gemini Web', async 
 });
 
 test('provider "all" keeps successful providers when another available provider fails', async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-partial-"));
+	const home = tempDir("pi-web-access-all-partial-");
 	const child = await runChild(
 		`
 		globalThis.fetch = async (url) => {
@@ -419,7 +419,7 @@ test('"all" is a Curator provider but remains invalid inside sequential searchRo
 	assert.doesNotMatch(geminiWebOnlyPage, /data-provider="all"/);
 	assert.match(geminiWebOnlyPage, /data-provider="gemini"/);
 
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-all-routing-"));
+	const home = tempDir("pi-web-access-all-routing-");
 	await writeFile(
 		join(home, "web-search.json"),
 		JSON.stringify({

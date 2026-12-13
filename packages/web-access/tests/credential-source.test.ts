@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
 
@@ -10,6 +9,7 @@ import {
 	hasCredentialSource,
 	resolveCredential,
 } from "../src/credential-source.ts";
+import { tempDir } from "./fixtures/harness.ts";
 
 const fake = (value) => async () => ({ stdout: value });
 
@@ -136,7 +136,7 @@ test("Windows bash resolves like Pi: Git Bash installs, then PATH, never the WSL
 });
 
 test("a real resolver child can authenticate with an inherited service-account token", async () => {
-	const directory = await mkdtemp(join(tmpdir(), "pi-web-access-fake-op-"));
+	const directory = tempDir("pi-web-access-fake-op-");
 	const fakeOp = join(directory, "fake-op.mjs");
 	await writeFile(
 		fakeOp,

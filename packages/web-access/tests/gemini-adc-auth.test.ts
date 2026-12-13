@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const geminiApiModuleUrl = new URL("../src/gemini-api.ts", import.meta.url).href;
@@ -57,7 +57,7 @@ function writeAdc(root, extra = {}) {
 }
 
 test("Gemini search uses Vertex AI + ADC bearer auth when geminiAuth is adc", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-"));
+	const root = tempDir("pi-web-access-gemini-adc-");
 	await writeAdc(root);
 	await writeFile(
 		join(root, "web-search.json"),
@@ -125,7 +125,7 @@ test("Gemini search uses Vertex AI + ADC bearer auth when geminiAuth is adc", as
 });
 
 test("Gemini ADC availability requires geminiAuth adc, project, location, and an ADC file", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-avail-"));
+	const root = tempDir("pi-web-access-gemini-adc-avail-");
 	await writeFile(
 		join(root, "web-search.json"),
 		`${JSON.stringify({ geminiAuth: "adc", geminiProject: "p", geminiLocation: "l" })}\n`,
@@ -171,7 +171,7 @@ test("Gemini ADC availability requires geminiAuth adc, project, location, and an
 });
 
 test("Gemini ADC config parse errors stay visible", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-config-"));
+	const root = tempDir("pi-web-access-gemini-adc-config-");
 	await writeFile(join(root, "web-search.json"), "not valid JSON", "utf8");
 
 	const child = await runChild(
@@ -199,7 +199,7 @@ test("Gemini ADC config parse errors stay visible", async () => {
 });
 
 test("Gemini ADC credential parse errors include the file path", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-file-"));
+	const root = tempDir("pi-web-access-gemini-adc-file-");
 	const adcPath = join(root, "adc.json");
 	await writeFile(adcPath, "not valid JSON", "utf8");
 
@@ -224,7 +224,7 @@ test("Gemini ADC credential parse errors include the file path", async () => {
 });
 
 test("Gemini ADC credential shape errors include the file path", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-shape-"));
+	const root = tempDir("pi-web-access-gemini-adc-shape-");
 	const adcPath = join(root, "adc.json");
 	await writeFile(
 		adcPath,
@@ -253,7 +253,7 @@ test("Gemini ADC credential shape errors include the file path", async () => {
 });
 
 test("Gemini ADC rejects malformed token success responses", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-token-shape-"));
+	const root = tempDir("pi-web-access-gemini-adc-token-shape-");
 	await writeAdc(root);
 	const env = {
 		HOME: root,
@@ -301,7 +301,7 @@ test("Gemini ADC rejects malformed token success responses", async () => {
 });
 
 test("Gemini ADC never leaks the access token in errors", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-redact-"));
+	const root = tempDir("pi-web-access-gemini-adc-redact-");
 	await writeAdc(root);
 	await writeFile(
 		join(root, "web-search.json"),
@@ -342,7 +342,7 @@ test("Gemini ADC never leaks the access token in errors", async () => {
 });
 
 test("Gemini ADC classifies only credential rejections as CredentialResolutionError", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-classify-"));
+	const root = tempDir("pi-web-access-gemini-adc-classify-");
 	await writeAdc(root);
 	const env = {
 		HOME: root,
@@ -389,7 +389,7 @@ test("Gemini ADC classifies only credential rejections as CredentialResolutionEr
 });
 
 test("Gemini ADC does not advertise the Files-API (YouTube/video) path", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-video-"));
+	const root = tempDir("pi-web-access-gemini-adc-video-");
 	await writeAdc(root);
 	await writeFile(
 		join(root, "web-search.json"),
@@ -449,7 +449,7 @@ test("Gemini ADC does not advertise the Files-API (YouTube/video) path", async (
 });
 
 test("Gemini ADC falls back to the GCE metadata server when no ADC file exists", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-metadata-"));
+	const root = tempDir("pi-web-access-gemini-adc-metadata-");
 	await writeFile(
 		join(root, "web-search.json"),
 		`${JSON.stringify({
@@ -526,7 +526,7 @@ test("Gemini ADC falls back to the GCE metadata server when no ADC file exists",
 });
 
 test("Gemini ADC does not fall back to the metadata server when GOOGLE_APPLICATION_CREDENTIALS is set to a missing path", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-missing-explicit-"));
+	const root = tempDir("pi-web-access-gemini-adc-missing-explicit-");
 	const missingPath = join(root, "missing-adc.json");
 	await writeFile(
 		join(root, "web-search.json"),
@@ -580,7 +580,7 @@ test("Gemini ADC does not fall back to the metadata server when GOOGLE_APPLICATI
 });
 
 test("Gemini ADC metadata server 500 surfaces as a transient Error without leaking credentials", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-adc-metadata-500-"));
+	const root = tempDir("pi-web-access-gemini-adc-metadata-500-");
 	await writeFile(
 		join(root, "web-search.json"),
 		`${JSON.stringify({

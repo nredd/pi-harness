@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const duckDuckGoModuleUrl = new URL("../src/duckduckgo.ts", import.meta.url).href;
@@ -21,7 +21,7 @@ async function runChild(script, env = {}) {
 }
 
 async function createConfig(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-duckduckgo-"));
+	const home = tempDir("pi-web-access-duckduckgo-");
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

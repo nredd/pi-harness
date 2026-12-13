@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const brightdataModuleUrl = new URL("../src/brightdata.ts", import.meta.url).href;
@@ -18,7 +17,7 @@ const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
 // their secret manager is invoked by `npm test`. Tests that need a config point
 // PI_CODING_AGENT_DIR at a temp dir; the two variables below only decide where
 // "no config at all" resolves to.
-const EMPTY_HOME = mkdtempSync(join(tmpdir(), "pi-web-access-brightdata-empty-"));
+const EMPTY_HOME = tempDir("pi-web-access-brightdata-empty-");
 
 async function runChild(script, env = {}) {
 	const childEnv = { ...process.env, HOME: EMPTY_HOME, USERPROFILE: EMPTY_HOME };
@@ -60,7 +59,7 @@ async function createHome(config) {
 
 // A config file that is not valid JSON cannot be produced by createHome().
 async function createRawHome(text) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
+	const home = tempDir("pi-web-access-brightdata-");
 	await writeFile(join(home, "web-search.json"), text, "utf8");
 	return home;
 }
@@ -710,7 +709,7 @@ test("aborting propagates instead of returning an empty answer", async () => {
 // with a filesystem marker: nothing runs at module load or during availability,
 // and the command resolves once per request so a rotated token is picked up.
 test("the key uses the shared credential-source path, resolved at request time", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-cred-"));
+	const home = tempDir("pi-web-access-brightdata-cred-");
 	const agentDir = join(home, "agent");
 	await mkdir(agentDir, { recursive: true });
 	const marker = join(home, "brightdata-resolver-ran");

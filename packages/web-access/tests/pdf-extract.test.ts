@@ -117,7 +117,7 @@ function buildChildScript(
 	endpointMode = "none",
 ) {
 	return `
-        import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+        import { readFile, writeFile } from "node:fs/promises";
         import { tmpdir } from "node:os";
         import { join } from "node:path";
         import { makePdf } from ${JSON.stringify(fixtureUrl)};
@@ -140,7 +140,7 @@ function buildChildScript(
         const datalabMode = ${JSON.stringify(datalabMode)};
         const provider = ${JSON.stringify(provider)};
         const endpointMode = ${JSON.stringify(endpointMode)};
-        const configDir = await mkdtemp(join(tmpdir(), "pi-web-access-pdf-config-"));
+        const configDir = tempDir("pi-web-access-pdf-config-");
         process.env.PI_CODING_AGENT_DIR = configDir;
 
         if (provider || endpointMode !== "none") {
@@ -250,7 +250,7 @@ function buildChildScript(
         }
 
         const { extractPDFToMarkdown } = await import(${JSON.stringify(moduleUrl)});
-        const outputDir = await mkdtemp(join(tmpdir(), "pi-web-access-pdf-"));
+        const outputDir = tempDir("pi-web-access-pdf-");
 
     if (geminiMode === "abort") {
       const controller = new AbortController();
@@ -418,10 +418,10 @@ test("extractPDFToMarkdown provider=endpoint falls back to unpdf when the parser
 test("extractPDFToMarkdown provider=endpoint without pdf.endpointUrl is a clear error", async () => {
 	const child = await runNode(["--input-type=module"], {
 		input: `
-			import { mkdtemp, writeFile } from "node:fs/promises";
+			import { writeFile } from "node:fs/promises";
 			import { tmpdir } from "node:os";
 			import { join } from "node:path";
-			process.env.PI_CODING_AGENT_DIR = await mkdtemp(join(tmpdir(), "pi-web-access-pdf-config-"));
+			process.env.PI_CODING_AGENT_DIR = tempDir("pi-web-access-pdf-config-");
 			delete process.env.PDF_ENDPOINT_URL;
 			await writeFile(
 				join(process.env.PI_CODING_AGENT_DIR, "web-search.json"),

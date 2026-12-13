@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const videoModuleUrl = new URL("../src/video-extract.ts", import.meta.url).href;
@@ -28,7 +28,7 @@ async function runChild(script, env) {
 }
 
 test("Gemini generate, upload, status, and delete use only shared header auth", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-transport-"));
+	const root = tempDir("pi-web-access-gemini-transport-");
 	const mediaPath = join(root, "synthetic.webm");
 	await writeFile(mediaPath, "synthetic media", "utf8");
 	await writeFile(
@@ -117,7 +117,7 @@ test("Gemini generate, upload, status, and delete use only shared header auth", 
 });
 
 test("Gemini video upload, status, and delete respect a configured geminiBaseUrl relay", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-relay-"));
+	const root = tempDir("pi-web-access-gemini-relay-");
 	const mediaPath = join(root, "synthetic.webm");
 	await writeFile(mediaPath, "synthetic media", "utf8");
 	await writeFile(
@@ -203,7 +203,7 @@ test("Gemini video upload, status, and delete respect a configured geminiBaseUrl
 // the bytes past the relay (unbilled but unlogged) and hands the relay credential to Google.
 // The gateway base URL also carries a path prefix (/genai_passthrough), which must survive.
 test("Gemini video upload re-origins a provider-returned upload URL at the gateway, prefix kept", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-upload-rewrite-"));
+	const root = tempDir("pi-web-access-gemini-upload-rewrite-");
 	const mediaPath = join(root, "synthetic.webm");
 	await writeFile(mediaPath, "synthetic media", "utf8");
 	await writeFile(

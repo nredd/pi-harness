@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
 
 async function runOversizeProbe(expression) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-oversize-video-"));
+	const root = tempDir("pi-web-access-oversize-video-");
 	const videoPath = join(root, "oversized.mp4");
 	await writeFile(videoPath, "");
 	await truncate(videoPath, 50 * 1024 * 1024 + 1);

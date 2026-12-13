@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterAll, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const originalFetch = globalThis.fetch;
 const originalUrl = process.env.PDF_ENDPOINT_URL;
@@ -10,7 +8,7 @@ const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 
 // Isolate before import: the module resolves its config path at import time,
 // so a developer machine's real web-search.json must not leak into any case.
-process.env.PI_CODING_AGENT_DIR = await mkdtemp(join(tmpdir(), "pi-endpoint-pdf-"));
+process.env.PI_CODING_AGENT_DIR = tempDir("pi-endpoint-pdf-");
 
 const { extractPDFViaEndpoint, getEndpointUrl, isEndpointApiAvailable } = await import(
 	"../src/endpoint-pdf-extract.ts"

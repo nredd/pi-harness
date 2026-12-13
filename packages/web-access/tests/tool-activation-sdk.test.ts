@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import {
 	createModels,
@@ -17,9 +16,10 @@ import {
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const extensionPath = new URL("../src/index.ts", import.meta.url).pathname;
-const root = mkdtempSync(join(tmpdir(), "pi-web-access-sdk-"));
+const root = tempDir("pi-web-access-sdk-");
 
 async function withNativeEnv(config, run) {
 	writeFileSync(join(root, "web-search.json"), JSON.stringify(config), "utf8");

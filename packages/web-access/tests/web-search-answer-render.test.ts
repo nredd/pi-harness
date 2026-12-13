@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -34,7 +32,7 @@ async function runChild(script, env) {
 }
 
 test("web_search preserves OpenAI answers even when no sources are returned", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-openai-answer-"));
+	const home = tempDir("pi-web-access-openai-answer-");
 	const child = await runChild(
 		`
 		globalThis.fetch = async () => new Response(JSON.stringify({

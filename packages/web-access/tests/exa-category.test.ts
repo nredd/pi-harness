@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const exaModuleUrl = new URL("../src/exa.ts", import.meta.url).href;
 
 async function requestBodyFor(args) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-category-"));
+	const home = tempDir("pi-web-access-exa-category-");
 	try {
 		const env = {
 			...process.env,
@@ -62,7 +61,7 @@ test("keyed Exa forwards category to /search when set, and omits it when unset",
 });
 
 async function keylessMcpRequestsFor(query, options, { advancedMissing = false } = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-category-mcp-"));
+	const home = tempDir("pi-web-access-exa-category-mcp-");
 	try {
 		const env = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home };
 		// @ts-expect-error -- untyped upstream test double

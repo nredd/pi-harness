@@ -1,13 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterAll, test } from "vitest";
 
 import { generateSummaryDraft } from "../src/summary-review.ts";
+import { tempDir } from "./fixtures/harness.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-access-provider-summary-"));
+const testAgentDir = tempDir("pi-web-access-provider-summary-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 
 afterAll(async () => {

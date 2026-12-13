@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
 
 import { findModelWithProviderRouting } from "../src/summary-model-scope.ts";
 import { generateSummaryDraft, SUMMARY_GENERATION_DEADLINE_MS } from "../src/summary-review.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -300,7 +300,7 @@ test("summary generation has a hard deadline and preserves caller cancellation",
 });
 
 async function summaryGenerationDeadline(config) {
-	const configDir = await mkdtemp(join(tmpdir(), "pi-web-access-summary-deadline-config-"));
+	const configDir = tempDir("pi-web-access-summary-deadline-config-");
 	try {
 		if (config !== undefined) await writeFile(join(configDir, "web-search.json"), JSON.stringify(config));
 		const child = await runNode(["--input-type=module"], {

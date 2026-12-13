@@ -1,16 +1,16 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseHTML } from "linkedom";
 import { test } from "vitest";
 import { appendDeclaredWebLinks, discoverDeclaredWebLinks } from "../src/declared-web-links.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 
 async function runChild(script) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-declared-links-"));
+	const home = tempDir("pi-web-access-declared-links-");
 	writeFileSync(
 		join(home, "web-search.json"),
 		`${JSON.stringify({ fetchRouting: { allowRemoteHostedProviders: true } })}\n`,

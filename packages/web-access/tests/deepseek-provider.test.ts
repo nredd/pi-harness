@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const deepseekModuleUrl = new URL("../src/deepseek.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href
 const curatorPageModuleUrl = new URL("../src/curator-page.ts", import.meta.url).href;
 
 async function withHome(config, run) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-deepseek-"));
+	const home = tempDir("pi-web-access-deepseek-");
 	try {
 		await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 		return await run(home);

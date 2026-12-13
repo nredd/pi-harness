@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const key = "synthetic-baizhi-credential";
@@ -24,7 +24,7 @@ const payload = {
 };
 
 beforeAll(async () => {
-	home = await mkdtemp(join(tmpdir(), "pi-web-baizhi-"));
+	home = tempDir("pi-web-baizhi-");
 	process.env.PI_CODING_AGENT_DIR = home;
 	process.env.BAIZHI_API_KEY = key;
 	await writeFile(join(home, "web-search.json"), JSON.stringify({ webSearch: { allowedProviders: ["baizhi"] } }));
@@ -370,7 +370,7 @@ test("real Pi resource loader, extension binding and agent prompt dispatch Baizh
 test("routing keeps safe HTTP/network classifications and never falls back after caller cancellation", async () => {
 	const moduleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 	for (const failure of ["http401", "http429", "http503", "network", "invalid-json", "abort"]) {
-		const dir = await mkdtemp(join(tmpdir(), "pi-baizhi-routing-"));
+		const dir = tempDir("pi-baizhi-routing-");
 		try {
 			await writeFile(
 				join(dir, "web-search.json"),

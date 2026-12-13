@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const kagiModuleUrl = new URL("../src/kagi.ts", import.meta.url).href;
@@ -13,7 +13,7 @@ const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href
 const serpbaseModuleUrl = new URL("../src/serpbase.ts", import.meta.url).href;
 
 async function createHome(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-new-providers-"));
+	const home = tempDir("pi-web-access-new-providers-");
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

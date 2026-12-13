@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -28,7 +28,7 @@ const hostRedirectHook = `
 	`;
 
 async function run({ messages = [], hook = "", legacyHost = false } = {}) {
-	const root = mkdtempSync(join(tmpdir(), "pi-web-access-version-"));
+	const root = tempDir("pi-web-access-version-");
 	writeFileSync(join(root, "web-search.json"), JSON.stringify({ toolActivation: "dynamic" }), "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `

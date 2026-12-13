@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const storageUrl = new URL("../src/storage.ts", import.meta.url).href;
 
 async function runScenario(maxInlineContentChars) {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
+	const agentDir = tempDir("pi-web-access-inline-content-");
 	if (maxInlineContentChars !== undefined) {
 		await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars })}\n`, "utf8");
 	}
@@ -75,7 +75,7 @@ test("maxInlineContentChars applies to direct and stored content slices", async 
 });
 
 test("stored content schema and execution keep one registered limit", async () => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
+	const agentDir = tempDir("pi-web-access-inline-content-");
 	await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars: 40_000 })}\n`, "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `
@@ -100,7 +100,7 @@ test("stored content schema and execution keep one registered limit", async () =
 });
 
 test("the first fetch_content page never ends inside a surrogate pair", async () => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-inline-content-"));
+	const agentDir = tempDir("pi-web-access-inline-content-");
 	await writeFile(join(agentDir, "web-search.json"), `${JSON.stringify({ maxInlineContentChars: 1000 })}\n`, "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `

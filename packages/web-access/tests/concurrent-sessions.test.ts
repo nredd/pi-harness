@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { afterAll, afterEach, onTestFinished, test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
 import { clearResults, getResult } from "../src/storage.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const originalFetch = globalThis.fetch;
@@ -130,7 +130,7 @@ test("sessions forked from one history each keep the results they share", async 
 });
 
 test("a session forked from history keeps the live session's fetched content when the disk cache is gone", async (_t) => {
-	const cacheRoot = await mkdtemp(join(tmpdir(), "pi-web-access-fork-cache-"));
+	const cacheRoot = tempDir("pi-web-access-fork-cache-");
 	process.env.PI_WEB_ACCESS_CACHE_ROOT = cacheRoot;
 	onTestFinished(async () => {
 		delete process.env.PI_WEB_ACCESS_CACHE_ROOT;
@@ -171,7 +171,7 @@ test("a session forked from history keeps the clones its results point at after 
 	skip: process.platform === "win32",
 }, async () => {
 	// Cloning runs a real child process, so the scenario runs in a child Node with a fake `git` on PATH.
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-forked-clone-"));
+	const root = tempDir("pi-web-access-forked-clone-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	await mkdir(agentDir, { recursive: true });

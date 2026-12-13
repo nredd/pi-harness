@@ -1,8 +1,32 @@
 /** Shared in-process helpers: a disposable agent directory, fresh module loads and a scripted `fetch`. */
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { onTestFinished, vi } from "vitest";
+import { makeTestTempDir } from "@nredd/pi-test-lib/temp-dir";
+import { afterAll, onTestFinished, vi } from "vitest";
+
+/**
+ * A scratch directory removed when the current test ends (or, at module level, when the file's tests end).
+ *
+ * @param prefix Name prefix inside the OS temp directory.
+ */
+export function tempDir(prefix: string): string {
+	return makeTestTempDir(prefix, (cleanup) => {
+		try {
+			onTestFinished(cleanup);
+		} catch {
+			afterAll(cleanup);
+		}
+	});
+}
+
+/**
+ * A scratch directory shared by every test in the file, removed after the last one.
+ *
+ * @param prefix Name prefix inside the OS temp directory.
+ */
+export function sharedTempDir(prefix: string): string {
+	return makeTestTempDir(prefix, afterAll);
+}
 
 /** Environment variables a provider reads credentials or routing from; every harness run starts without them. */
 let baseline: NodeJS.ProcessEnv | undefined;
@@ -16,7 +40,7 @@ const AMBIENT_KEYS = /(_API_KEY|_TOKEN|_ENDPOINT|_URL|_ZONE)$/;
  * @returns The agent directory.
  */
 export function withConfig(config?: unknown, env: Record<string, string | undefined> = {}): string {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-test-"));
+	const dir = tempDir("pi-web-access-test-");
 	// A test may call this more than once; every call starts from the environment the test began with.
 	const saved = baseline ?? { ...process.env };
 	if (baseline) {
@@ -42,7 +66,6 @@ export function withConfig(config?: unknown, env: Record<string, string | undefi
 	onTestFinished(() => {
 		for (const key of Object.keys(process.env)) delete process.env[key];
 		Object.assign(process.env, saved);
-		rmSync(dir, { recursive: true, force: true });
 	});
 	return dir;
 }

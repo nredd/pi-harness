@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { afterAll, beforeEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 // web_search calls a codemode script makes (tool_call with parentToolCallId) must not
 // curate or fetch in the background (issue #516). Only global fetch is mocked.
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
-const root = await mkdtemp(join(tmpdir(), "pi-codemode-nested-"));
+const root = tempDir("pi-codemode-nested-");
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.BRAVE_API_KEY = "codemode-nested-key";
 delete process.env.BRAVE_BASE_URL;

@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, stat, symlink, writeFile } from "node:fs/promises";
 import { delimiter, dirname, join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractModuleUrl = new URL("../src/github-extract.ts", import.meta.url).href;
@@ -172,7 +172,7 @@ test("parseGitHubUrl rejects malformed identifiers and preserves normal GitHub p
 });
 
 test("malformed GitHub identifiers cannot delete outside the clone cache", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-traversal-"));
+	const root = tempDir("pi-web-access-github-traversal-");
 	const agentDir = join(root, "agent-dir");
 	const victim = join(root, "victim", "repo");
 	await mkdir(agentDir, { recursive: true });
@@ -199,7 +199,7 @@ test("malformed GitHub identifiers cannot delete outside the clone cache", async
 });
 
 test("clearCloneCache removes only its runtime directory", { skip: process.platform === "win32" }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-cleanup-"));
+	const root = tempDir("pi-web-access-github-cleanup-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -265,7 +265,7 @@ test("clearCloneCache removes only its runtime directory", { skip: process.platf
 test("releaseClonesUnusedSince removes only clones no fetch returned since then", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-release-"));
+	const root = tempDir("pi-web-access-github-release-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	await mkdir(agentDir, { recursive: true });
@@ -317,7 +317,7 @@ test("releaseClonesUnusedSince removes only clones no fetch returned since then"
 test("clone cleanup unlinks a direct-child symlink without deleting its target", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-symlink-"));
+	const root = tempDir("pi-web-access-github-symlink-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -365,7 +365,7 @@ test("clone cleanup unlinks a direct-child symlink without deleting its target",
 test("a failed clone cannot clean up another process's in-flight destination", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-race-"));
+	const root = tempDir("pi-web-access-github-runtime-race-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -438,7 +438,7 @@ test("a failed clone cannot clean up another process's in-flight destination", {
 test("runtime cache reuse and cleanup stay isolated across processes", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-clear-"));
+	const root = tempDir("pi-web-access-github-runtime-clear-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -548,7 +548,7 @@ test("runtime cache reuse and cleanup stay isolated across processes", {
 test("clone runtime creation proceeds while background cleanup is gated", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-background-"));
+	const root = tempDir("pi-web-access-github-runtime-background-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -619,7 +619,7 @@ test("clone runtime creation proceeds while background cleanup is gated", {
 test("background cleanup removes dead runtimes after unrelated files and ownerless directories", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-background-late-"));
+	const root = tempDir("pi-web-access-github-runtime-background-late-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -710,7 +710,7 @@ test("background cleanup removes dead runtimes after unrelated files and ownerle
 test("oversized malformed owner metadata is preserved during extraction", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-owner-size-"));
+	const root = tempDir("pi-web-access-github-runtime-owner-size-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -771,7 +771,7 @@ test("oversized malformed owner metadata is preserved during extraction", {
 test("clone runtime initialization preserves live, unknown, and symlink runtimes", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-runtime-preserve-"));
+	const root = tempDir("pi-web-access-github-runtime-preserve-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -844,7 +844,7 @@ test("clone runtime initialization preserves live, unknown, and symlink runtimes
 });
 
 test("normalizeClonePath expands ~ to HOME", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-expand-"));
+	const root = tempDir("pi-web-access-github-expand-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
@@ -876,7 +876,7 @@ test("normalizeClonePath expands ~ to HOME", async () => {
 });
 
 test("normalizeClonePath expands $HOME and other env vars", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-expand-env-"));
+	const root = tempDir("pi-web-access-github-expand-env-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
@@ -902,7 +902,7 @@ test("normalizeClonePath expands $HOME and other env vars", async () => {
 });
 
 test("normalizeClonePath handles absolute paths without expansion", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-abs-"));
+	const root = tempDir("pi-web-access-github-abs-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(
@@ -928,7 +928,7 @@ test("normalizeClonePath handles absolute paths without expansion", async () => 
 });
 
 test("GitHub clones disable interactive credential prompts", { skip: process.platform === "win32" }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-noninteractive-"));
+	const root = tempDir("pi-web-access-github-noninteractive-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const clonePath = join(root, "repos");
@@ -990,7 +990,7 @@ test("GitHub clones disable interactive credential prompts", { skip: process.pla
 test("GitHub clone timeout force-kills the SIGTERM-resistant process group", {
 	skip: process.platform === "win32",
 }, async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-timeout-tree-"));
+	const root = tempDir("pi-web-access-github-timeout-tree-");
 	const agentDir = join(root, "agent-dir");
 	const binDir = join(root, "bin");
 	const processPidFile = join(root, "processes.json");
@@ -1058,7 +1058,7 @@ test("GitHub clone timeout force-kills the SIGTERM-resistant process group", {
 });
 
 test("githubClone.enabled false skips GitHub clone/API specialization", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-github-disabled-"));
+	const root = tempDir("pi-web-access-github-disabled-");
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify({ githubClone: { enabled: false } }), "utf8");

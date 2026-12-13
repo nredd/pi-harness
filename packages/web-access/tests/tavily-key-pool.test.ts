@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const tavilyModuleUrl = new URL("../src/tavily.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
 
 // Runs one search in a child process. Requests with `succeedWith` succeed; every other key gets `failStatus`.
 async function search({ config = {}, env, succeedWith, failStatus = 429 }) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-tavily-key-pool-"));
+	const home = tempDir("pi-web-access-tavily-key-pool-");
 	const agentDir = join(home, "agent");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config), "utf8");

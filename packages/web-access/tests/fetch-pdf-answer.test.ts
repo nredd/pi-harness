@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { makePdf } from "./fixtures/pdf-fixture.ts";
 
 const envNames = ["PI_CODING_AGENT_DIR", "TMPDIR", "TMP", "TEMP"];
 const previousEnv = new Map(envNames.map((name) => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
-const root = await mkdtemp(join(tmpdir(), "pi-fetch-pdf-answer-"));
+const root = tempDir("pi-fetch-pdf-answer-");
 for (const name of envNames) process.env[name] = root;
 const configPath = join(root, "web-search.json");
 const config = { pdf: { provider: "unpdf" }, fetchRouting: { providers: ["http"] } };

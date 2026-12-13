@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 // Codemode scripts receive a tool's structuredContent (issue #516). These tests
 // drive the registered Pi tools with only global fetch mocked.
 const originalFetch = globalThis.fetch;
 const originalEnv = { ...process.env };
-const root = await mkdtemp(join(tmpdir(), "pi-codemode-structured-"));
+const root = tempDir("pi-codemode-structured-");
 process.env.PI_CODING_AGENT_DIR = root;
 process.env.BRAVE_API_KEY = "codemode-structured-key";
 delete process.env.BRAVE_BASE_URL;

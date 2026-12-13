@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const indexModuleUrl = new URL("../src/index.ts", import.meta.url).href;
 const coreModuleUrl = new URL("../src/web-tool-core.ts", import.meta.url).href;
 
 async function createConfig(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-search-routing-"));
+	const home = tempDir("pi-web-access-search-routing-");
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }

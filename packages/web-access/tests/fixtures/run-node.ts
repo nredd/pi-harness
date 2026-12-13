@@ -9,6 +9,7 @@
 import { fileURLToPath } from "node:url";
 import { parse } from "acorn";
 import { vi } from "vitest";
+import { tempDir } from "./harness.ts";
 
 /** The spawn-like result the converted tests read. */
 export interface RunResult {
@@ -191,8 +192,8 @@ async function execute(args: string[], options: RunOptions): Promise<RunResult> 
 				};
 			},
 		});
-		const run = new AsyncFunction("__import", "__meta", "vi", toFunctionBody(source));
-		await run(importSpecifier, { url: import.meta.url }, scriptVi);
+		const run = new AsyncFunction("__import", "__meta", "vi", "tempDir", toFunctionBody(source));
+		await run(importSpecifier, { url: import.meta.url }, scriptVi, tempDir);
 	} catch (error) {
 		if (error instanceof ExitSignal) status = error.code;
 		else {

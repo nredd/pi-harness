@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
 
 async function runExtract(config, urls, optionsByUrl = []) {
-	const root = await mkdtemp(join(tmpdir(), "pi-domain-policy-extract-"));
+	const root = tempDir("pi-domain-policy-extract-");
 	await writeFile(join(root, "web-search.json"), JSON.stringify(config), "utf8");
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root };
 	for (const key of [
@@ -84,7 +84,7 @@ test("fetch_content domain policy blocks YouTube frame and timestamp branches be
 });
 
 test("fetch_content rejects chunked oversized text responses while reading", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-oversized-text-extract-"));
+	const root = tempDir("pi-oversized-text-extract-");
 	const childEnv = { ...process.env, PI_CODING_AGENT_DIR: root, HOME: root, USERPROFILE: root };
 	for (const key of [
 		"GEMINI_API_KEY",

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rmSync } from "node:fs";
 import { test } from "vitest";
 import { readPDFResponseBuffer } from "../src/extract.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const pdfModuleUrl = new URL("../src/pdf-extract.ts", import.meta.url).href;
@@ -88,7 +87,7 @@ async function readConfig(config) {
 }
 
 async function readConfigSequence(configs) {
-	const configDir = mkdtempSync(join(tmpdir(), "pi-web-access-pdf-config-"));
+	const configDir = tempDir("pi-web-access-pdf-config-");
 	try {
 		const child = await runNode(["--input-type=module"], {
 			input: `

@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const brightdataModuleUrl = new URL("../src/brightdata-unlocker.ts", import.meta.url).href;
@@ -15,7 +14,7 @@ const extractModuleUrl = new URL("../src/extract.ts", import.meta.url).href;
 // would resolve their own credential (and run their own resolver command)
 // inside these tests. Every child therefore starts from an empty home unless a
 // test hands it a purpose-built one.
-const EMPTY_HOME = mkdtempSync(join(tmpdir(), "pi-web-access-brightdata-empty-home-"));
+const EMPTY_HOME = tempDir("pi-web-access-brightdata-empty-home-");
 
 async function runChild(script, env = {}) {
 	const childEnv = {
@@ -50,7 +49,7 @@ async function runChild(script, env = {}) {
 const PUBLIC_LOOKUP = `async () => [{ address: "93.184.216.34", family: 4 }]`;
 
 async function configHome(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
+	const home = tempDir("pi-web-access-brightdata-");
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
@@ -398,7 +397,7 @@ test("Bright Data Web Unlocker availability needs both a zone and a credential s
 });
 
 test("Bright Data Web Unlocker resolves the credential at request time, after the SSRF guard", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
+	const home = tempDir("pi-web-access-brightdata-");
 	const marker = join(home, "resolver-ran");
 	await writeFile(
 		join(home, "web-search.json"),
@@ -745,7 +744,7 @@ test("Bright Data Web Unlocker rejects a malformed zone and a malformed config r
 		/Invalid Bright Data Unlocker zone: brightdataUnlockerZone in .*web-search\.json/,
 	);
 
-	const badRoot = await mkdtemp(join(tmpdir(), "pi-web-access-brightdata-"));
+	const badRoot = tempDir("pi-web-access-brightdata-");
 	await writeFile(join(badRoot, "web-search.json"), "[]\n", "utf8");
 	const badRootChild = await runChild(
 		`

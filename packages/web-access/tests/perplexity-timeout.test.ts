@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterAll, beforeAll, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const originalFetch = globalThis.fetch;
 const originalTimeout = AbortSignal.timeout;
@@ -11,7 +10,7 @@ let home;
 let searchWithPerplexity;
 
 beforeAll(async () => {
-	home = await mkdtemp(join(tmpdir(), "pi-web-perplexity-timeout-"));
+	home = tempDir("pi-web-perplexity-timeout-");
 	process.env.PI_CODING_AGENT_DIR = home;
 	process.env.PERPLEXITY_API_KEY = "test-key";
 	({ searchWithPerplexity } = await import("../src/perplexity.ts"));

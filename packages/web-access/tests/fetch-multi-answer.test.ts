@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -19,7 +19,7 @@ const answers = {
 
 // Three URLs with a 1,000-char inline cap: answer A fits, B is cut, C has no room left.
 async function runFixture({ mode = "answer", config = {} } = {}) {
-	const root = mkdtempSync(join(tmpdir(), "pi-fetch-multi-answer-"));
+	const root = tempDir("pi-fetch-multi-answer-");
 	const agent = join(root, "agent");
 	const cache = join(root, "cache");
 	mkdirSync(agent);

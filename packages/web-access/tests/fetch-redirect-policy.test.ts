@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -19,7 +19,7 @@ const HOSTED = {
 // Runs extractContent in a child process with a fresh config dir and a stubbed
 // fetch. `routes` maps request URL -> [status, location?]; anything else is 200 text.
 async function run({ config, url, options = {}, routes = {}, env = {} }) {
-	const root = await mkdtemp(join(tmpdir(), "pi-redirect-policy-"));
+	const root = tempDir("pi-redirect-policy-");
 	const agentDir = join(root, "agent");
 	await mkdir(agentDir, { recursive: true });
 	if (config) await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config), "utf8");
@@ -80,7 +80,7 @@ test("GitHub and YouTube routes are refused by name with no network request", as
 });
 
 test("scheme-less YouTube frame requests are refused before yt-dlp runs", async () => {
-	const binDir = await mkdtemp(join(tmpdir(), "pi-redirect-policy-bin-"));
+	const binDir = tempDir("pi-redirect-policy-bin-");
 	const marker = join(binDir, "yt-dlp-ran");
 	await writeFile(join(binDir, "yt-dlp"), `#!/bin/sh\ntouch "${marker}"\nexit 1\n`);
 	await chmod(join(binDir, "yt-dlp"), 0o755);
@@ -155,7 +155,7 @@ test("without the policy a cross-origin redirect is still followed", async () =>
 });
 
 test("fetch_content redirects parameter refuses one URL without affecting the others, storage, or the answer model", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-redirect-policy-tool-"));
+	const root = tempDir("pi-redirect-policy-tool-");
 	const agentDir = join(root, "agent");
 	const cacheDir = join(root, "cache");
 	await mkdir(agentDir, { recursive: true });

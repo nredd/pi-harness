@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -22,7 +22,7 @@ async function writeConfig(root, config) {
 }
 
 async function runResolver(config, options) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-timeout-resolver-"));
+	const root = tempDir("pi-fetch-timeout-resolver-");
 	await writeConfig(root, config);
 	const child = await runNode(["--input-type=module"], {
 		input: `
@@ -42,7 +42,7 @@ async function runResolver(config, options) {
 }
 
 async function runJina(config, options = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-timeout-jina-"));
+	const root = tempDir("pi-fetch-timeout-jina-");
 	await writeConfig(root, config);
 	const child = await runNode(["--input-type=module"], {
 		input: `

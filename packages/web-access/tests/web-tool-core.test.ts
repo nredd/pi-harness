@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const coreUrl = new URL("../src/web-tool-core.ts", import.meta.url).href;
@@ -70,7 +70,7 @@ globalThis.fetch = async (input) => {
 `;
 
 async function runStandalone(body, { config = {}, env = {} } = {}) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-core-"));
+	const dir = tempDir("pi-web-access-core-");
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify(config));
 		const logPath = join(dir, "modules.log");

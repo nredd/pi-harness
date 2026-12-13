@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 // web_search and get_search_content are exercised through the real tool
 // objects in a child process with an isolated config dir and a mocked fetch.
 async function runWebSearchThenRetrieve(config) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-response-id-"));
+	const dir = tempDir("pi-web-access-response-id-");
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify(config));
 		const child = await runNode(["--input-type=module"], {

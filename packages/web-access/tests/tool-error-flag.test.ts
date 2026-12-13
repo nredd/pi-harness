@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -26,7 +26,7 @@ globalThis.fetch = async (input) => {
 // Runs one registered Pi tool's execute with the given params in an isolated
 // Pi config dir and returns its result plus the mocked requests.
 async function runTool(toolName, params) {
-	const home = await mkdtemp(join(tmpdir(), "pi-tool-error-flag-"));
+	const home = tempDir("pi-tool-error-flag-");
 	try {
 		await writeFile(join(home, "web-search.json"), JSON.stringify({ workflow: "none" }));
 		const child = await runNode(["--input-type=module"], {

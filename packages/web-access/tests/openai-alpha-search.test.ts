@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { onTestFinished, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/openai-search.ts", import.meta.url).href;
@@ -24,7 +24,7 @@ const legacyPayload = {
 };
 
 async function runScenario(_t, scenario = {}) {
-	const dir = await mkdtemp(join(tmpdir(), "pi-openai-alpha-"));
+	const dir = tempDir("pi-openai-alpha-");
 	onTestFinished(() => rm(dir, { recursive: true, force: true }));
 	await writeFile(
 		join(dir, "web-search.json"),

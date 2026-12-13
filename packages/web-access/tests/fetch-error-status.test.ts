@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const originalFetch = globalThis.fetch;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
-const root = await mkdtemp(join(tmpdir(), "pi-fetch-error-status-"));
+const root = tempDir("pi-fetch-error-status-");
 process.env.PI_CODING_AGENT_DIR = root;
 // Direct node --test runs should not inherit the user's fetched-content cache.
 delete process.env.PI_WEB_ACCESS_CACHE_ROOT;

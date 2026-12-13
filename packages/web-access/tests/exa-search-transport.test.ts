@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const exaModuleUrl = new URL("../src/exa.ts", import.meta.url).href;
 
 async function runKeyedExa(calls) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-exa-transport-"));
+	const home = tempDir("pi-web-access-exa-transport-");
 	try {
 		const env = {
 			...process.env,

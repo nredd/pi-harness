@@ -1,19 +1,11 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createCipheriv, createHash, pbkdf2Sync } from "node:crypto";
-import {
-	chmodSync,
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readFileSync,
-	rmSync,
-	symlinkSync,
-	writeFileSync,
-} from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/chrome-cookies.ts", import.meta.url).href;
@@ -197,8 +189,8 @@ function skipWithoutPython(t) {
 
 test("cookie extraction remains opt-in even when a browser database exists", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-opt-out-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-opt-out-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Default", [["__Secure-1PSID", "one", ".google.com", null, 1]]);
 	const env = makeEnvironment(home, bin);
 	delete env.PI_ALLOW_BROWSER_COOKIES;
@@ -212,8 +204,8 @@ test("cookie extraction remains opt-in even when a browser database exists", asy
 
 test("auto-discovery finds a non-default Chromium profile", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-profile-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 2", [
 		["__Secure-1PSID", "one", ".google.com", null, 1],
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
@@ -234,8 +226,8 @@ for (const scenario of [
 ]) {
 	test(`KDE ${scenario.browser} decrypts v11 cookies with the KWallet safe-storage password`, async (t) => {
 		skipWithoutPython(t);
-		const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-"));
-		const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+		const home = tempDir("pi-cookie-kwallet-");
+		const bin = tempDir("pi-cookie-bin-");
 		const password = "synthetic-kwallet-password";
 		createFixture(home, "Default", googleLinuxRows(password), { browser: scenario.browser, targetPlatform: "linux" });
 		const secretCount = join(home, "secret-count");
@@ -267,8 +259,8 @@ for (const scenario of [
 
 test("KDE keeps Secret Service ahead of KWallet", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-precedence-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-kwallet-precedence-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Default", googleLinuxRows("peanuts"), { targetPlatform: "linux" });
 	const kwalletCount = join(home, "kwallet-count");
 	const env = makeEnvironment(home, bin, {
@@ -287,8 +279,8 @@ test("KDE keeps Secret Service ahead of KWallet", async (t) => {
 
 test("KDE caches both Secret Service and KWallet passwords", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-stale-secret-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-kwallet-stale-secret-");
+	const bin = tempDir("pi-cookie-bin-");
 	const password = "synthetic-kwallet-password";
 	const secretPassword = "synthetic-secret-service-password";
 	createFixture(home, "Profile 1", googleLinuxRows(password), { targetPlatform: "linux" });
@@ -325,8 +317,8 @@ test("KDE caches both Secret Service and KWallet passwords", async (t) => {
 
 test("failed KWallet reads retry and successful passwords are cached", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-kwallet-cache-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-kwallet-cache-");
+	const bin = tempDir("pi-cookie-bin-");
 	const password = "synthetic-kwallet-password";
 	createFixture(home, "Default", googleLinuxRows(password), { targetPlatform: "linux" });
 	const secretCount = join(home, "secret-count");
@@ -363,8 +355,8 @@ test("failed KWallet reads retry and successful passwords are cached", async (t)
 
 test("auto-discovery finds a Brave profile on macOS", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-brave-profile-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-brave-profile-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(
 		home,
 		"Default",
@@ -393,8 +385,8 @@ test("auto-discovery finds a Brave profile on macOS", async (t) => {
 
 test("browser selection checks only the requested preset", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-selected-browser-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-selected-browser-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(
 		home,
 		"Profile 1",
@@ -437,8 +429,8 @@ test("browser selection checks only the requested preset", async (t) => {
 
 test("Windows Chrome profiles decrypt v10 cookies with DPAPI keys", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-windows-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-windows-");
+	const bin = tempDir("pi-cookie-bin-");
 	const argsPath = join(home, "powershell-args");
 	const key = Buffer.alloc(32, 3);
 	createFixture(
@@ -470,8 +462,8 @@ test("Windows Chrome profiles decrypt v10 cookies with DPAPI keys", async (t) =>
 
 test("cookie queries keep high Chromium expiry values safe", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-high-expiry-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-high-expiry-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 2", [
 		["__Secure-1PSID", "expired", ".google.com", null, 1],
 		["__Secure-1PSID", "future", ".google.com", null, "9223372036854775807"],
@@ -492,8 +484,8 @@ test("cookie queries keep high Chromium expiry values safe", async (t) => {
 
 test("cookie expiry filtering preserves same-second validity", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-subsecond-expiry-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-subsecond-expiry-");
+	const bin = tempDir("pi-cookie-bin-");
 	const nowMs = 1_700_000_000_500;
 	const sameSecondFutureChromeMicros = (nowMs + 400 + 11644473600000) * 1000;
 	createFixture(home, "Profile 2", [
@@ -515,8 +507,8 @@ test("cookie expiry filtering preserves same-second validity", async (t) => {
 
 test("Windows Edge uses the USERPROFILE AppData fallback and reports unsupported v20 cookies", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-windows-edge-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-windows-edge-");
+	const bin = tempDir("pi-cookie-bin-");
 	const key = Buffer.alloc(32, 4);
 	createFixture(
 		home,
@@ -548,8 +540,8 @@ test("Windows Edge uses the USERPROFILE AppData fallback and reports unsupported
 
 test("required-cookie preflight avoids password invocation for unrelated profiles", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-preflight-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-preflight-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 1", [["NID", "unrelated", ".google.com", null, 1]], { targetPlatform: "linux" });
 	const countPath = join(home, "password-count");
 	const kwalletCount = join(home, "kwallet-count");
@@ -579,8 +571,8 @@ test("required-cookie preflight avoids password invocation for unrelated profile
 
 test("diagnostics report browser profile when password-store access fails", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-keychain-failure-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-keychain-failure-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(
 		home,
 		"Default",
@@ -607,8 +599,8 @@ test("diagnostics report browser profile when password-store access fails", asyn
 
 test("diagnostics distinguish required cookie decryption failure", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-decrypt-failure-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-decrypt-failure-");
+	const bin = tempDir("pi-cookie-bin-");
 	const encrypted = `hex:${Buffer.from("v10bad-ciphertext").toString("hex")}`;
 	createFixture(home, "Profile 2", [
 		["__Secure-1PSID", "", ".google.com", encrypted, 1],
@@ -635,8 +627,8 @@ test("diagnostics distinguish required cookie decryption failure", async (t) => 
 
 test("browser encryption password is cached within a process", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-cache-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-cache-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 2", [
 		["__Secure-1PSID", "one", ".google.com", null, 1],
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
@@ -659,8 +651,8 @@ test("browser encryption password is cached within a process", async (t) => {
 for (const targetPlatform of ["linux", "darwin"]) {
 	test(`failed password lookups are retried instead of cached (${targetPlatform})`, async (t) => {
 		skipWithoutPython(t);
-		const home = mkdtempSync(join(tmpdir(), "pi-cookie-cache-failure-"));
-		const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+		const home = tempDir("pi-cookie-cache-failure-");
+		const bin = tempDir("pi-cookie-bin-");
 		try {
 			createFixture(
 				home,
@@ -711,8 +703,8 @@ for (const targetPlatform of ["linux", "darwin"]) {
 
 test("configured profile names cannot escape the browser profile root", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-traversal-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-profile-traversal-");
+	const bin = tempDir("pi-cookie-bin-");
 	const env = makeEnvironment(home, bin);
 	// @ts-expect-error -- untyped upstream test double
 	const result = await runCookies(home, env, "{ profile: '../Profile 2', requiredCookies: ['__Secure-1PSID'] }");
@@ -724,9 +716,9 @@ test("configured profile names cannot escape the browser profile root", async (t
 
 test("explicit profile symlinks cannot escape the browser profile root", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-profile-symlink-"));
-	const outsideHome = mkdtempSync(join(tmpdir(), "pi-cookie-outside-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-profile-symlink-");
+	const outsideHome = tempDir("pi-cookie-outside-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(outsideHome, "Outside", [
 		["__Secure-1PSID", "one", ".google.com", null, 1],
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
@@ -759,8 +751,8 @@ test("explicit profile symlinks cannot escape the browser profile root", async (
 
 test("sqlite3 CLI fallback reads a copied database when node sqlite is unavailable", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-fallback-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-fallback-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 2", [
 		["__Secure-1PSID", "one", ".google.com", null, 1],
 		["__Secure-1PSIDTS", "two", ".google.com", null, 2],
@@ -777,8 +769,8 @@ test("sqlite3 CLI fallback reads a copied database when node sqlite is unavailab
 
 test("unavailable SQLite backends produce actionable sanitized diagnostics", async (t) => {
 	skipWithoutPython(t);
-	const home = mkdtempSync(join(tmpdir(), "pi-cookie-diagnostic-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-cookie-bin-"));
+	const home = tempDir("pi-cookie-diagnostic-");
+	const bin = tempDir("pi-cookie-bin-");
 	createFixture(home, "Profile 2", [["__Secure-1PSID", "one", ".google.com", null, 1]]);
 	const env = makeEnvironment(home, bin, { PI_WEB_ACCESS_DISABLE_NODE_SQLITE: "1", PATH: bin });
 	// @ts-expect-error -- untyped upstream test double

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/openai-search.ts", import.meta.url).href;
@@ -65,7 +65,7 @@ const cases = [
 
 for (const scenario of cases) {
 	test(`OpenAI origin: ${scenario.name}`, async () => {
-		const dir = await mkdtemp(join(tmpdir(), "pi-openai-origin-"));
+		const dir = tempDir("pi-openai-origin-");
 		try {
 			await writeFile(
 				join(dir, "web-search.json"),

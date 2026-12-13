@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, test } from "vitest";
 
 import { extractContent, fetchAllContent } from "../src/extract.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const originalFetch = globalThis.fetch;
@@ -31,7 +31,7 @@ test("local HTTP fetch sends the compatible User-Agent", async () => {
 // The config path is captured at module load, so configured cases run in a child
 // process with PI_CODING_AGENT_DIR pointed at a fresh temp dir.
 async function fetchWithConfig(config, mode) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-user-agent-"));
+	const root = tempDir("pi-fetch-user-agent-");
 	const agentDir = join(root, "agent");
 	await mkdir(agentDir, { recursive: true });
 	await writeFile(join(agentDir, "web-search.json"), JSON.stringify(config), "utf8");

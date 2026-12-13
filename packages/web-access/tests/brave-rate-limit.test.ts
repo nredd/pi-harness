@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const limiterModuleUrl = new URL("../src/brave-rate-limit.ts", import.meta.url).href;
@@ -246,7 +244,7 @@ test("a rejected long Retry-After remains recorded for the next queued call", as
 });
 
 test("Brave records cooldown and retries when cancelling the 429 body rejects", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-cancel-reject-"));
+	const home = tempDir("pi-web-access-brave-cancel-reject-");
 	const child = await runChild(
 		`
 		const calls = [];
@@ -273,7 +271,7 @@ test("Brave records cooldown and retries when cancelling the 429 body rejects", 
 });
 
 test("Brave cancels a retryable 429 body before retrying", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-retry-"));
+	const home = tempDir("pi-web-access-brave-retry-");
 	const child = await runChild(
 		`
 		const calls = [];
@@ -324,7 +322,7 @@ test("aborting a rate-limit wait rejects without running the operation", async (
 });
 
 test("Brave retries at most once", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-brave-retry-once-"));
+	const home = tempDir("pi-web-access-brave-retry-once-");
 	const child = await runChild(
 		`
 		let calls = 0;

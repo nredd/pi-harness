@@ -1,14 +1,12 @@
 import assert from "node:assert/strict";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractorUrl = new URL("../src/extract.ts", import.meta.url).href;
 
 test("YouTube extraction surfaces Gemini API errors", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-youtube-errors-"));
+	const home = tempDir("pi-web-access-youtube-errors-");
 	const env = {
 		...process.env,
 		HOME: home,

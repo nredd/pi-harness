@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-const agentDir = await mkdtemp(join(tmpdir(), "pi-page-query-"));
+const agentDir = tempDir("pi-page-query-");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 const configPath = join(agentDir, "web-search.json");
 afterAll(() => {

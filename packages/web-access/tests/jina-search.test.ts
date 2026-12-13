@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const jinaModuleUrl = new URL("../src/jina-search.ts", import.meta.url).href;
@@ -41,7 +41,7 @@ const PROVIDER_ENV_KEYS = [
 ];
 
 async function createHome(config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-jina-search-"));
+	const home = tempDir("pi-web-access-jina-search-");
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
 	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
@@ -95,7 +95,7 @@ test("Jina Search availability reads environment and config credentials", async 
 });
 
 test("Jina Search resolves command credentials only when a request starts", async () => {
-	const markerDir = await mkdtemp(join(tmpdir(), "pi-web-access-jina-marker-"));
+	const markerDir = tempDir("pi-web-access-jina-marker-");
 	const marker = join(markerDir, "ran");
 	const home = await createHome({
 		jinaApiKey: `!touch ${marker} && printf synthetic-jina-command-key`,

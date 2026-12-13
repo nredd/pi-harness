@@ -26,11 +26,11 @@ for (const scenario of ["import-timer", "import-elapsed", "html-processing", "im
 			input: `
 				import assert from "node:assert/strict";
 				import { mock } from "node:test";
-				import { mkdtemp, writeFile, rm } from "node:fs/promises";
+				import { writeFile, rm } from "node:fs/promises";
 				import { tmpdir } from "node:os";
 				import { join } from "node:path";
 				${mocks}
-				const root = await mkdtemp(join(tmpdir(), "extract-cold-deadline-"));
+				const root = tempDir("extract-cold-deadline-");
 				process.env.PI_CODING_AGENT_DIR = root;
 				await writeFile(join(root, "web-search.json"), JSON.stringify({ fetch: { timeout: 0.1 }, fetchRouting: { providers: ["http"] } }));
 				const scenario = ${JSON.stringify(scenario)};

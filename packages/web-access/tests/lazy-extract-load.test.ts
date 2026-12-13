@@ -20,16 +20,16 @@ function buildChildScript(moduleUrl) {
 	return `
 		import assert from "node:assert/strict";
 		import { appendFileSync, existsSync } from "node:fs";
-		import { mkdtemp, writeFile } from "node:fs/promises";
+		import { writeFile } from "node:fs/promises";
 		import { createServer } from "node:http";
 		import { tmpdir } from "node:os";
 		import { join } from "node:path";
 
-		const tempDir = await mkdtemp(join(tmpdir(), "pi-web-access-lazy-"));
-		const markerPath = join(tempDir, "extract-loaded");
-		process.env.PI_CODING_AGENT_DIR = tempDir;
+		const root = tempDir("pi-web-access-lazy-");
+		const markerPath = join(root, "extract-loaded");
+		process.env.PI_CODING_AGENT_DIR = root;
 		await writeFile(
-			join(tempDir, "web-search.json"),
+			join(root, "web-search.json"),
 			JSON.stringify({ ssrf: { allowRanges: ["127.0.0.0/8"] } }),
 		);
 

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/gemini-web-config.ts", import.meta.url).href;
@@ -109,7 +109,7 @@ test("Gemini Web rejects unsupported models instead of falling back to 2.5 Flash
 });
 
 test("Gemini Web file uploads read the file and reject automatic redirects", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-upload-"));
+	const dir = tempDir("pi-web-access-gemini-upload-");
 	const filePath = join(dir, "sample.txt");
 	await writeFile(filePath, "sample", "utf8");
 	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
@@ -142,7 +142,7 @@ test("Gemini Web file uploads read the file and reject automatic redirects", asy
 });
 
 test("Gemini Web file uploads send the file type and reference the file by name", async () => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-web-access-gemini-upload-"));
+	const dir = tempDir("pi-web-access-gemini-upload-");
 	const filePath = join(dir, "recording.mp4");
 	await writeFile(filePath, "fake-mp4-bytes", "utf8");
 	const { queryWithCookies, setGeminiFetchOverrideForTests } = await import(geminiWebUrl);
@@ -186,7 +186,7 @@ test("Gemini Web file uploads send the file type and reference the file by name"
 });
 
 test("browser cookie access is disabled unless explicitly allowed", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-cookie-opt-in-"));
+	const home = tempDir("pi-web-access-cookie-opt-in-");
 
 	let child = await runCookieAccessCheck(home);
 	assert.equal(child.status, 0, child.stderr);
@@ -203,14 +203,14 @@ test("browser cookie access is disabled unless explicitly allowed", async () => 
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 
-	const envHome = await mkdtemp(join(tmpdir(), "pi-web-access-cookie-env-"));
+	const envHome = tempDir("pi-web-access-cookie-env-");
 	child = await runCookieAccessCheck(envHome, { PI_ALLOW_BROWSER_COOKIES: "1" });
 	assert.equal(child.status, 0, child.stderr);
 	assert.equal(child.stdout.trim(), "true");
 });
 
 test("disabled browser cookie access does not validate legacy profile selection", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-cookie-legacy-disabled-"));
+	const home = tempDir("pi-web-access-cookie-legacy-disabled-");
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
 	await writeFile(
 		join(home, ".pi", "agent", "web-search.json"),
@@ -224,7 +224,7 @@ test("disabled browser cookie access does not validate legacy profile selection"
 });
 
 test("browser cookie config validates presets and rejects arbitrary profile paths", async () => {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-browser-cookie-config-"));
+	const home = tempDir("pi-web-access-browser-cookie-config-");
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
 	const configPath = join(home, ".pi", "agent", "web-search.json");
 	await writeFile(

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { onTestFinished, test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
 import { installGlobalProxyFetch, isProxyBypassedUrl, runWithProxy } from "../src/utils.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const originalFetch = globalThis.fetch;
@@ -31,7 +31,7 @@ async function runConfigProbe(dir, script) {
 }
 
 async function withFakeCurl(_t, routes, fn) {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-test-"));
+	const dir = tempDir("pi-proxy-test-");
 	const logPath = join(dir, "curl-args.jsonl");
 	const curlPath = join(dir, "curl");
 	await writeFile(
@@ -215,7 +215,7 @@ test("proxy curl redirects strip caller headers across origins", async (t) => {
 });
 
 test("configured proxy is scoped to web operations while empty string forces direct access", async (_t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-config-test-"));
+	const dir = tempDir("pi-proxy-config-test-");
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "http://global-proxy.example:8080" }));
 	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
@@ -239,7 +239,7 @@ test("configured proxy is scoped to web operations while empty string forces dir
 });
 
 test("omitted proxy preserves trusted environment proxy routing when no proxy is configured", async (_t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-env-trust-test-"));
+	const dir = tempDir("pi-proxy-env-trust-test-");
 	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
 	});
@@ -268,7 +268,7 @@ test("omitted proxy preserves trusted environment proxy routing when no proxy is
 });
 
 test("fetch_content lets a trusted configured proxy resolve hostnames that local DNS cannot", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-trusted-dns-test-"));
+	const dir = tempDir("pi-proxy-trusted-dns-test-");
 	await writeFile(
 		join(dir, "web-search.json"),
 		JSON.stringify({ proxy: "http://configured-proxy.example:3128", ssrf: { trustEnvProxy: true } }),
@@ -317,7 +317,7 @@ test("fetch_content lets a trusted configured proxy resolve hostnames that local
 });
 
 test("configured proxy DNS trust never extends to a different per-call proxy", async (_t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-trust-scope-test-"));
+	const dir = tempDir("pi-proxy-trust-scope-test-");
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "http://configured-proxy.example:3128" }));
 	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
@@ -348,7 +348,7 @@ test("configured proxy DNS trust never extends to a different per-call proxy", a
 });
 
 test("invalid configured proxy fails closed instead of direct fetching", async (_t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-invalid-config-test-"));
+	const dir = tempDir("pi-proxy-invalid-config-test-");
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "ftp://proxy.example:21" }));
 	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });
@@ -372,7 +372,7 @@ test("invalid configured proxy fails closed instead of direct fetching", async (
 });
 
 test("invalid configured proxy reaches background fetch rejection handling", async (_t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-background-config-test-"));
+	const dir = tempDir("pi-proxy-background-config-test-");
 	const configPath = join(dir, "web-search.json");
 	await writeFile(configPath, JSON.stringify({ provider: "openai" }));
 	onTestFinished(async () => {
@@ -721,7 +721,7 @@ test("websearch command scopes searches but not model callbacks to configured pr
 });
 
 test("configured socks5h proxy is accepted and routed to curl", async (t) => {
-	const dir = await mkdtemp(join(tmpdir(), "pi-proxy-socks-config-test-"));
+	const dir = tempDir("pi-proxy-socks-config-test-");
 	await writeFile(join(dir, "web-search.json"), JSON.stringify({ proxy: "socks5h://proxy.example:9050" }));
 	onTestFinished(async () => {
 		await rm(dir, { recursive: true, force: true });

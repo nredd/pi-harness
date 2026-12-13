@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const authFetchUrl = new URL("../src/auth-fetch.ts", import.meta.url).href;
@@ -62,7 +62,7 @@ async function runModule(root, script, extraEnv = {}) {
 }
 
 test("authFetch profiles resolve named, single true, and host policy", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-policy-"));
+	const root = tempDir("pi-auth-fetch-policy-");
 	try {
 		writeFileSync(
 			join(root, "web-search.json"),
@@ -94,7 +94,7 @@ test("authFetch profiles resolve named, single true, and host policy", async () 
 });
 
 test("authFetch true selects the only profile", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-single-"));
+	const root = tempDir("pi-auth-fetch-single-");
 	try {
 		writeFileSync(join(root, "web-search.json"), `${JSON.stringify({ authFetch: { work: ["example.com"] } })}\n`);
 		const output = await runModule(
@@ -113,8 +113,8 @@ test("authFetch true selects the only profile", async () => {
 
 test("authenticated fetch sends only browser-scoped cookies with raw values", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-cookie-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
+	const root = tempDir("pi-auth-fetch-cookie-");
+	const bin = tempDir("pi-auth-fetch-bin-");
 	try {
 		writePasswordCommand(bin);
 		createCookieFixture(root, [
@@ -179,8 +179,8 @@ test("authenticated fetch sends only browser-scoped cookies with raw values", as
 
 test("authenticated same-origin redirects recompute path-scoped cookies", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-redirect-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
+	const root = tempDir("pi-auth-fetch-redirect-");
+	const bin = tempDir("pi-auth-fetch-bin-");
 	try {
 		writePasswordCommand(bin);
 		createCookieFixture(root, [
@@ -221,7 +221,7 @@ test("authenticated same-origin redirects recompute path-scoped cookies", async 
 });
 
 test("authenticated fetch failure does not fall through to hosted providers", async () => {
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-no-fallback-"));
+	const root = tempDir("pi-auth-fetch-no-fallback-");
 	try {
 		writeFileSync(
 			join(root, "web-search.json"),
@@ -250,8 +250,8 @@ test("authenticated fetch failure does not fall through to hosted providers", as
 
 test("authenticated Cloudflare challenge stays direct-only", async (t) => {
 	if (!python) t.skip("fixture creation requires Python on macOS/Linux");
-	const root = mkdtempSync(join(tmpdir(), "pi-auth-fetch-challenge-"));
-	const bin = mkdtempSync(join(tmpdir(), "pi-auth-fetch-bin-"));
+	const root = tempDir("pi-auth-fetch-challenge-");
+	const bin = tempDir("pi-auth-fetch-bin-");
 	try {
 		writePasswordCommand(bin);
 		createCookieFixture(root, [["sid", "session", ".example.com", "/", null, "20000000000000000", ""]]);

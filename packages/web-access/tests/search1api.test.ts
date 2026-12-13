@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const search1apiModuleUrl = new URL("../src/search1api.ts", import.meta.url).href;
@@ -37,7 +37,7 @@ const PROVIDER_ENV_KEYS = [
 ];
 
 async function createHome(config = {}) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-search1api-"));
+	const home = tempDir("pi-web-access-search1api-");
 	await mkdir(join(home, ".pi", "agent"), { recursive: true });
 	await writeFile(join(home, ".pi", "agent", "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
@@ -98,7 +98,7 @@ test("Search1API availability reads environment and config credentials", async (
 });
 
 test("Search1API resolves command credentials only when a request starts", async () => {
-	const markerDir = await mkdtemp(join(tmpdir(), "pi-web-access-search1api-marker-"));
+	const markerDir = tempDir("pi-web-access-search1api-marker-");
 	const marker = join(markerDir, "ran");
 	const home = await createHome({
 		search1apiApiKey: `!touch ${marker} && printf synthetic-search1api-command-key`,

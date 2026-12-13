@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -34,7 +34,7 @@ function cleanProviderEnv(root) {
 }
 
 async function runExtract(config, { jinaFails = false } = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-"));
+	const root = tempDir("pi-fetch-routing-");
 	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const childEnv = cleanProviderEnv(root);
 
@@ -62,7 +62,7 @@ async function runExtract(config, { jinaFails = false } = {}) {
 }
 
 async function runTypedExtract(config, contentType) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-typed-"));
+	const root = tempDir("pi-fetch-routing-typed-");
 	await writeFile(
 		join(root, "web-search.json"),
 		typeof config === "string" ? config : `${JSON.stringify(config)}\n`,
@@ -183,7 +183,7 @@ test("malformed config returns a parse error without hosted fallback", async () 
 });
 
 test("image attachment gate suppresses malformed config", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-feature-config-"));
+	const root = tempDir("pi-feature-config-");
 	await writeFile(join(root, "web-search.json"), "{", "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `
@@ -203,7 +203,7 @@ test("image attachment gate suppresses malformed config", async () => {
 });
 
 test("Ollama Web Fetch is disabled for remote URLs without hosted-provider opt-in", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-ollama-"));
+	const root = tempDir("pi-fetch-routing-ollama-");
 	await writeFile(
 		join(root, "web-search.json"),
 		`${JSON.stringify({ ollamaApiKey: "test-key", fetchRouting: { providers: ["ollama", "http"] } })}\n`,
@@ -237,7 +237,7 @@ test("Ollama Web Fetch is disabled for remote URLs without hosted-provider opt-i
 });
 
 test("hosted providers cannot bypass redirect policy validation", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-redirect-"));
+	const root = tempDir("pi-fetch-routing-redirect-");
 	await writeFile(
 		join(root, "web-search.json"),
 		`${JSON.stringify({ fetchRouting: { providers: ["jina"], allowRemoteHostedProviders: true } })}\n`,
@@ -283,7 +283,7 @@ const cloudflareChallengePage = `<!DOCTYPE html><html lang="en-US"><head><title>
 
 // @ts-expect-error -- untyped upstream test double
 async function runChallengeExtract(config, { body, headers = {}, mode } = {}) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-challenge-"));
+	const root = tempDir("pi-fetch-routing-challenge-");
 	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `
@@ -386,7 +386,7 @@ test("raw mode returns Cloudflare challenge bodies verbatim without fallback", a
 });
 
 async function runDeepSeekFetch(config) {
-	const root = await mkdtemp(join(tmpdir(), "pi-fetch-routing-deepseek-"));
+	const root = tempDir("pi-fetch-routing-deepseek-");
 	await writeFile(join(root, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const child = await runNode(["--input-type=module"], {
 		input: `

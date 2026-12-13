@@ -44,13 +44,13 @@ function buildChildScript(mode, scenario) {
 	`;
 	return `
 		import assert from "node:assert/strict";
-		import { mkdtemp, rm } from "node:fs/promises";
+		import { rm } from "node:fs/promises";
 		import { tmpdir } from "node:os";
 		import { join } from "node:path";
 		import { mock } from "node:test";
 
 		${mocks}
-		const agentDir = await mkdtemp(join(tmpdir(), "summary-cold-deadline-"));
+		const agentDir = tempDir("summary-cold-deadline-");
 		process.env.PI_CODING_AGENT_DIR = agentDir;
 		const { generateSummaryDraft } = await import(${JSON.stringify(summaryUrl)});
 		const scenario = ${JSON.stringify(scenario)};

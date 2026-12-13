@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, vi } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const empty = { brave: { web: { results: [] } }, perplexity: { results: [] } };
 
@@ -17,7 +17,7 @@ async function autoSearch(responses) {
 		return new Response(JSON.stringify(responses[provider]), { status: 200 });
 	};
 	// Only these two providers, so the chain is exactly Brave, then Perplexity.
-	const configDir = mkdtempSync(join(tmpdir(), "web-search-"));
+	const configDir = tempDir("web-search-");
 	writeFileSync(
 		join(configDir, "web-search.json"),
 		JSON.stringify({ webSearch: { allowedProviders: ["brave", "perplexity"] } }),

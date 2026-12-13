@@ -20,11 +20,11 @@ for (const kind of ["page", "rewrite"]) {
 				timeout: 10_000,
 				input: `
 					import assert from "node:assert/strict";
-					import { mkdtemp, rm } from "node:fs/promises";
+					import { rm } from "node:fs/promises";
 					import { tmpdir } from "node:os";
 					import { join } from "node:path";
 					${mocks}
-					const root = await mkdtemp(join(tmpdir(), "query-cold-abort-"));
+					const root = tempDir("query-cold-abort-");
 					process.env.PI_CODING_AGENT_DIR = root;
 					try {
 						const api = await import(${JSON.stringify(moduleUrl)});

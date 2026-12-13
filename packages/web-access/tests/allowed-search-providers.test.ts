@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
 const searchUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
 function homeWith(config) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-allowed-"));
+	const home = tempDir("pi-web-access-allowed-");
 	if (config !== undefined) writeFileSync(join(home, "web-search.json"), `${JSON.stringify(config)}\n`);
 	return home;
 }

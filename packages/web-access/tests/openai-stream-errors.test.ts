@@ -1,8 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/openai-search.ts", import.meta.url).href;
@@ -190,7 +189,7 @@ const cases = [
 
 for (const scenario of cases) {
 	test(`OpenAI stream parse: ${scenario.name}`, async () => {
-		const dir = await mkdtemp(join(tmpdir(), "pi-openai-stream-"));
+		const dir = tempDir("pi-openai-stream-");
 		try {
 			const child = await runNode(["--input-type=module"], {
 				encoding: "utf8",

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const crawl4aiModuleUrl = new URL("../src/crawl4ai.ts", import.meta.url).href;
@@ -11,7 +11,7 @@ const activityModuleUrl = new URL("../src/activity.ts", import.meta.url).href;
 
 // Each child gets its own empty config home so a developer's real web-search.json never leaks into a test.
 async function runChild(script, env = {}, config = null) {
-	const home = mkdtempSync(join(tmpdir(), "pi-web-access-crawl4ai-"));
+	const home = tempDir("pi-web-access-crawl4ai-");
 	if (config) writeFileSync(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	const childEnv = { ...process.env, HOME: home, USERPROFILE: home, PI_CODING_AGENT_DIR: home };
 	for (const key of [

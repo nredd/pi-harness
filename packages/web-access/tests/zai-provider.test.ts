@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const key = "synthetic-zai-credential";
 const endpoints = {
@@ -37,7 +37,7 @@ async function writeConfig(config) {
 }
 
 beforeAll(async () => {
-	home = await mkdtemp(join(tmpdir(), "pi-web-zai-"));
+	home = tempDir("pi-web-zai-");
 	process.env.PI_CODING_AGENT_DIR = home;
 	process.env.ZAI_API_KEY = key;
 	await writeConfig({});

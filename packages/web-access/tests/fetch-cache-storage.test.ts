@@ -12,15 +12,14 @@ import {
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
-import { mkdtemp } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 const originalFetch = globalThis.fetch;
 const originalAgentDir = process.env.PI_CODING_AGENT_DIR;
 const originalDateNow = Date.now;
-const testAgentDir = await mkdtemp(join(tmpdir(), "pi-web-access-fetch-cache-"));
+const testAgentDir = tempDir("pi-web-access-fetch-cache-");
 process.env.PI_CODING_AGENT_DIR = testAgentDir;
 // Direct `node --test <file>` runs skip test/isolate-env.mjs.
 delete process.env.PI_WEB_ACCESS_CACHE_ROOT;
@@ -283,7 +282,7 @@ test("cache pruning reclaims expired inline payloads even without a disk cache",
 
 test("PI_WEB_ACCESS_CACHE_ROOT moves only the fetched-content cache, into a folder it owns", async () => {
 	await useTempAgentDir();
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-cache-root-"));
+	const root = tempDir("pi-web-access-cache-root-");
 	const userFile = join(root, "notes.json");
 	writeFileSync(userFile, "{}");
 	utimesSync(userFile, new Date(0), new Date(0));

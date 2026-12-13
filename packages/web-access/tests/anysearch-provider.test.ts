@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const anysearchModuleUrl = new URL("../src/anysearch.ts", import.meta.url).href;
 const searchModuleUrl = new URL("../src/gemini-search.ts", import.meta.url).href;
 
 async function createHome(config) {
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-anysearch-"));
+	const home = tempDir("pi-web-access-anysearch-");
 	await writeFile(join(home, "web-search.json"), `${JSON.stringify(config)}\n`, "utf8");
 	return home;
 }
@@ -126,7 +126,7 @@ test("AnySearch accepts missing or null result content", async () => {
 });
 
 test("AnySearch sends keyed auth and resolves command credentials lazily", async () => {
-	const marker = join(await mkdtemp(join(tmpdir(), "pi-web-access-anysearch-marker-")), "ran");
+	const marker = join(tempDir("pi-web-access-anysearch-marker-"), "ran");
 	const home = await createHome({ anysearchApiKey: `!touch ${marker} && printf anysearch-command-key` });
 	const child = await runChild(
 		`

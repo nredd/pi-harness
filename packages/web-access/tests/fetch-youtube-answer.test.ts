@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, rm, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { afterAll, beforeEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
 // A YouTube analysis succeeds as TEXT and attaches the video thumbnail as a
 // bonus. The answer-mode gate must key on the payload (mimeType / frames), not
@@ -10,7 +10,7 @@ import { afterAll, beforeEach, test } from "vitest";
 const envNames = ["PI_CODING_AGENT_DIR", "TMPDIR", "TMP", "TEMP", "GEMINI_API_KEY", "PATH"];
 const previousEnv = new Map(envNames.map((name) => [name, process.env[name]]));
 const originalFetch = globalThis.fetch;
-const root = await mkdtemp(join(tmpdir(), "pi-fetch-youtube-answer-"));
+const root = tempDir("pi-fetch-youtube-answer-");
 for (const name of ["PI_CODING_AGENT_DIR", "TMPDIR", "TMP", "TEMP"]) process.env[name] = root;
 delete process.env.GEMINI_API_KEY;
 const configPath = join(root, "web-search.json");

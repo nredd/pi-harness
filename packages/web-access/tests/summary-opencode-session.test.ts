@@ -1,14 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
 import { afterAll, test } from "vitest";
 
 import { generateSummaryDraft } from "../src/summary-review.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
-const agentDir = await mkdtemp(join(tmpdir(), "pi-summary-opencode-"));
+const agentDir = tempDir("pi-summary-opencode-");
 process.env.PI_CODING_AGENT_DIR = agentDir;
 
 afterAll(async () => {
@@ -115,15 +114,14 @@ test("thinking summary completion passes the session id", async () => {
 		timeout: 10_000,
 		input: `
 			import assert from "node:assert/strict";
-			import { mkdtemp } from "node:fs/promises";
-			import { tmpdir } from "node:os";
+						import { tmpdir } from "node:os";
 			import { join } from "node:path";
 			vi.doMock("@earendil-works/pi-ai/compat", () => ({
 				complete: () => { throw new Error("complete must not be used for a thinking request"); },
 				completeSimple: (...args) => globalThis.completeSimple(...args),
 			}));
 			vi.doMock("@earendil-works/pi-ai", () => ({ clampThinkingLevel: (_model, level) => level }));
-			const agentDir = await mkdtemp(join(tmpdir(), "summary-thinking-opencode-"));
+			const agentDir = tempDir("summary-thinking-opencode-");
 			process.env.PI_CODING_AGENT_DIR = agentDir;
 			let calls = 0;
 			globalThis.completeSimple = (_model, _request, options) => {

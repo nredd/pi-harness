@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const extractUrl = new URL("../src/extract.ts", import.meta.url).href;
@@ -62,7 +62,7 @@ async function runLoadConfig(env) {
 }
 
 async function makeConfigDir(prefix) {
-	const root = await mkdtemp(join(tmpdir(), prefix));
+	const root = tempDir(prefix);
 	const agentDir = join(root, "agent-dir");
 	await mkdir(agentDir, { recursive: true });
 	return { root, agentDir, configPath: join(agentDir, "web-search.json") };

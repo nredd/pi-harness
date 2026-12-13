@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -10,7 +10,7 @@ const DEFAULT_CAP = 30_000;
 const LARGE_ANSWER_LENGTH = 116_000;
 
 async function runBoundaryScenario(config = {}) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-output-boundary-"));
+	const dir = tempDir("pi-web-access-output-boundary-");
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider: "openai", ...config }));
 		const child = await runNode(["--input-type=module"], {
@@ -69,7 +69,7 @@ async function defaultBoundaryScenario() {
 }
 
 async function runIncludeContentScenario(mode) {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-output-guidance-"));
+	const dir = tempDir("pi-web-access-output-guidance-");
 	const provider = mode === "inline" ? "anysearch" : "openai";
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider, maxInlineContentChars: 1_000 }));
@@ -218,7 +218,7 @@ test("truncated background-fetch search retains state, fetchId, and search retri
 });
 
 test("background includeContent keeps provider page content and fetches only uncovered URLs", async () => {
-	const dir = mkdtempSync(join(tmpdir(), "pi-web-access-partial-inline-"));
+	const dir = tempDir("pi-web-access-partial-inline-");
 	try {
 		writeFileSync(join(dir, "web-search.json"), JSON.stringify({ provider: "anysearch" }));
 		const child = await runNode(["--input-type=module"], {

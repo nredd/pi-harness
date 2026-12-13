@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -14,7 +14,7 @@ const longSource = `ORIGINAL_PAGE_MARKER ${"p".repeat(2400)} SOURCE_END`;
 // Each registration gets its own process, agent config and cache, including renamed
 // and disabled tool settings. Only fixture HTTP and model completions are allowed.
 async function runFixture({ source = shortSource, mode = "answer", config = {} } = {}) {
-	const root = mkdtempSync(join(tmpdir(), "pi-fetch-answer-continuation-"));
+	const root = tempDir("pi-fetch-answer-continuation-");
 	const agent = join(root, "agent");
 	const cache = join(root, "cache");
 	mkdirSync(agent);

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Value } from "typebox/value";
 import { test } from "vitest";
 
 import initializeExtension from "../src/index.ts";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const indexUrl = new URL("../src/index.ts", import.meta.url).href;
@@ -18,7 +18,7 @@ async function runRegistration(config) {
 }
 
 async function runRegistrationWithConfig(configText) {
-	const root = mkdtempSync(join(tmpdir(), "pi-web-access-tool-names-"));
+	const root = tempDir("pi-web-access-tool-names-");
 	writeFileSync(join(root, "web-search.json"), configText, "utf8");
 	return await runNode(["--input-type=module"], {
 		input: `

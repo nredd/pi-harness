@@ -1,10 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 
-process.env.PI_CODING_AGENT_DIR = mkdtempSync(join(tmpdir(), "pi-web-access-exa-label-"));
+process.env.PI_CODING_AGENT_DIR = tempDir("pi-web-access-exa-label-");
 delete process.env.EXA_API_KEY;
 delete process.env.EXA_BASE_URL;
 

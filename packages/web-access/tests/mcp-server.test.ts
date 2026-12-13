@@ -1,15 +1,15 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterAll, onTestFinished, test } from "vitest";
+import { onTestFinished, test } from "vitest";
 
 import { createMcpServer } from "../src/mcp-server.ts";
+import { sharedTempDir, tempDir } from "./fixtures/harness.ts";
 
 const repoRoot = fileURLToPath(new URL("..", import.meta.url));
 const TOOL_NAMES = ["fetch_content", "get_search_content", "source_check", "web_search"];
@@ -214,7 +214,7 @@ async function builtBinDir() {
 		shell: process.platform === "win32",
 	});
 	assert.equal(build.status, 0, `${build.stdout}${build.stderr}`);
-	const dir = await mkdtemp(join(tmpdir(), "pi-web-access-mcp-bin-"));
+	const dir = sharedTempDir("pi-web-access-mcp-bin-");
 	await writeFile(join(dir, "package.json"), JSON.stringify({ type: "module" }));
 	await copyFile(join(repoRoot, "dist", "mcp-cli.js"), join(dir, "mcp-cli.js"));
 	await writeFile(join(dir, "mock-fetch.mjs"), fetchMock);
@@ -227,13 +227,10 @@ async function builtBinDir() {
 	binDir = dir;
 	return dir;
 }
-afterAll(async () => {
-	if (binDir) await rm(binDir, { recursive: true, force: true });
-});
 
 async function startBin(_t, config) {
 	const dir = await builtBinDir();
-	const home = await mkdtemp(join(tmpdir(), "pi-web-access-mcp-home-"));
+	const home = tempDir("pi-web-access-mcp-home-");
 	await writeFile(join(home, "web-search.json"), JSON.stringify(config));
 	const requestLog = join(home, "requests.log");
 	await writeFile(requestLog, "");

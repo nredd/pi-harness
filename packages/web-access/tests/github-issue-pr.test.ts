@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { delimiter, join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const moduleUrl = new URL("../src/github-issue-pr.ts", import.meta.url).href;
@@ -111,7 +111,7 @@ test("renderer orders sections, marks truncation, and forces anchored comments i
 });
 
 test("extractGitHubIssuePr retries gh view with core fields on unknown --json field", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-pr-"));
+	const root = tempDir("pi-web-access-gh-pr-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -151,7 +151,7 @@ test("extractGitHubIssuePr retries gh view with core fields on unknown --json fi
 });
 
 test("gh path fetches an anchored review comment beyond fetched pages", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-deep-review-anchor-"));
+	const root = tempDir("pi-web-access-gh-deep-review-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -198,7 +198,7 @@ test("gh path fetches an anchored review comment beyond fetched pages", async ()
 });
 
 test("gh path rejects anchored review comments from another pull request", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-cross-review-anchor-"));
+	const root = tempDir("pi-web-access-gh-cross-review-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -239,7 +239,7 @@ test("gh path rejects anchored review comments from another pull request", async
 });
 
 test("gh path still attempts an anchored review comment after page failure", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-page-fail-anchor-"));
+	const root = tempDir("pi-web-access-gh-page-fail-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -280,7 +280,7 @@ test("gh path still attempts an anchored review comment after page failure", asy
 });
 
 test("gh review thread page failure renders unavailable instead of none", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-review-unavailable-"));
+	const root = tempDir("pi-web-access-gh-review-unavailable-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -317,7 +317,7 @@ test("gh review thread page failure renders unavailable instead of none", async 
 });
 
 test("extractGitHubIssuePr aborts active gh work with the caller signal", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-abort-"));
+	const root = tempDir("pi-web-access-gh-abort-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -353,7 +353,7 @@ test("extractGitHubIssuePr aborts active gh work with the caller signal", async 
 });
 
 test("extractGitHubIssuePr aborts a hung gh availability probe", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-probe-abort-"));
+	const root = tempDir("pi-web-access-gh-probe-abort-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -380,7 +380,7 @@ test("extractGitHubIssuePr aborts a hung gh availability probe", async () => {
 });
 
 test("REST fallback preserves caller cancellation", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-rest-abort-"));
+	const root = tempDir("pi-web-access-gh-rest-abort-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -416,7 +416,7 @@ test("REST fallback preserves caller cancellation", async () => {
 });
 
 test("extractContent returns an actionable GitHub rate-limit result instead of HTML fall-through", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-rate-"));
+	const root = tempDir("pi-web-access-gh-rate-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -443,7 +443,7 @@ test("extractContent returns an actionable GitHub rate-limit result instead of H
 });
 
 test("REST fallback fetches an anchored issue comment outside the first page", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-issue-anchor-"));
+	const root = tempDir("pi-web-access-gh-issue-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -477,7 +477,7 @@ test("REST fallback fetches an anchored issue comment outside the first page", a
 });
 
 test("REST fallback rejects anchored issue comments from another work item", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-cross-issue-anchor-"));
+	const root = tempDir("pi-web-access-gh-cross-issue-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -509,7 +509,7 @@ test("REST fallback rejects anchored issue comments from another work item", asy
 });
 
 test("REST fallback fetches an anchored PR review comment outside the first page", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-review-anchor-"));
+	const root = tempDir("pi-web-access-gh-review-anchor-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -550,7 +550,7 @@ test("REST fallback fetches an anchored PR review comment outside the first page
 });
 
 test("REST fallback does not render positive changedFiles as none when files are missing", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-files-unavailable-"));
+	const root = tempDir("pi-web-access-gh-files-unavailable-");
 	const binDir = join(root, "bin");
 	const agentDir = join(root, "agent");
 	await mkdir(binDir, { recursive: true });
@@ -584,7 +584,7 @@ test("REST fallback does not render positive changedFiles as none when files are
 
 // Pi's registered fetch_content and the MCP core, over a fake gh, with the given web-search.json.
 async function fetchGitHubDocument(config) {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-retrieval-name-"));
+	const root = tempDir("pi-web-access-gh-retrieval-name-");
 	const binDir = join(root, "bin");
 	await mkdir(binDir, { recursive: true });
 	await writeFile(join(root, "web-search.json"), JSON.stringify(config));
@@ -668,7 +668,7 @@ test("GitHub document hints point only at gh when retrieval is disabled", async 
 });
 
 test("stored GitHub document holds each fetched item once, including tails and items past inline caps", async () => {
-	const root = await mkdtemp(join(tmpdir(), "pi-web-access-gh-stored-once-"));
+	const root = tempDir("pi-web-access-gh-stored-once-");
 	const fixture = {
 		url: "https://github.com/owner/repo/pull/7",
 		owner: "owner",

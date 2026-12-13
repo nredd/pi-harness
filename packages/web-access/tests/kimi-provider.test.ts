@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "vitest";
+import { tempDir } from "./fixtures/harness.ts";
 import { runNode } from "./fixtures/run-node.ts";
 
 const kimiModuleUrl = new URL("../src/kimi-search.ts", import.meta.url).href;
@@ -338,7 +338,7 @@ test("Kimi rejects invalid JSON and empty result envelopes", async () => {
 });
 
 test("explicit kimi routing dispatches through the Kimi Code search endpoint", async () => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-kimi-routing-"));
+	const agentDir = tempDir("pi-web-access-kimi-routing-");
 	await writeFile(join(agentDir, "web-search.json"), "{}\n", "utf8");
 	const previousAgentDir = process.env.PI_CODING_AGENT_DIR;
 	process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -368,7 +368,7 @@ test("explicit kimi routing dispatches through the Kimi Code search endpoint", a
 });
 
 test("configured routing falls back when Kimi hits its provider timeout", async () => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-kimi-timeout-routing-"));
+	const agentDir = tempDir("pi-web-access-kimi-timeout-routing-");
 	await writeFile(
 		join(agentDir, "web-search.json"),
 		`${JSON.stringify({
@@ -418,7 +418,7 @@ test("configured routing falls back when Kimi hits its provider timeout", async 
 });
 
 test("configured routing does not fall back when the caller cancels Kimi", async () => {
-	const agentDir = await mkdtemp(join(tmpdir(), "pi-web-access-kimi-cancel-routing-"));
+	const agentDir = tempDir("pi-web-access-kimi-cancel-routing-");
 	await writeFile(
 		join(agentDir, "web-search.json"),
 		`${JSON.stringify({
