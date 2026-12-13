@@ -161,6 +161,21 @@ test("registration after first context waits for the next workflow", async () =>
 	assert.equal(await callTool(fixture, LATE_TOOL), undefined);
 });
 
+test("tool calls stay fail-closed when context_with_system never fires", async () => {
+	// A core that never emits the hook (or a handler error swallowed by the host) skips policy
+	// resolution and contract reconciliation, but `tool_call` enforcement is independent of it.
+	const fixture = await startPlan({
+		configured: [LATE_TOOL],
+		allTools: [builtinTool("read"), builtinTool("write")],
+	});
+	registerLateTool(fixture);
+	await runBeforeAgentStart(fixture);
+
+	assert.equal((await callTool(fixture, LATE_TOOL))?.block, true, "unresolved late selection is not admitted");
+	assert.equal((await callTool(fixture, "write"))?.block, true, "mutating tools stay blocked");
+	assert.equal((await callTool(fixture, "unknown_tool"))?.block, true, "unlisted tools stay blocked");
+});
+
 test("a resolved allowlist stays frozen when its active workflow is restored", async () => {
 	const fixture = await startPlan({ configured: [LATE_TOOL] });
 	await runContext(fixture);

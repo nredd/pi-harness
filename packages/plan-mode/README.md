@@ -342,6 +342,8 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
 Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
+If a core never emits the hook (or the host swallows a handler error), Plan skips only that reconciliation: the mode-contract message and fallback, plan retention, and late tool-selection resolution or revalidation.
+`tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
 After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
 The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
