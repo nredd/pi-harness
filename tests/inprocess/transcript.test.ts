@@ -81,6 +81,19 @@ it.each([
 		expect(screen.join("\n")).toContain(["alpha", "gamma", "two"][index]);
 		for (const row of screen) expect(visibleWidth(row)).toBeLessThanOrEqual(columns);
 	}
+	// Positive control through stock's public widget factory: an overlong line written to the same terminal
+	// must set the xterm wrap flag that the `wrappedRows()` assertions above rely on.
+	let ui: { terminal: { write(data: string): void } } | undefined;
+	const ctx = h.session.extensionRunner.getUIContext();
+	ctx.setWidget("wrap-control", (screen) => {
+		ui = screen;
+		return { render: () => [], invalidate() {} };
+	});
+	ctx.setWidget("wrap-control", undefined);
+	if (!ui) throw new Error("Widget factory did not receive the TUI");
+	ui.terminal.write("x".repeat(columns + 5));
+	await host.drain();
+	expect(host.wrappedRows().length).toBeGreaterThan(0);
 });
 it("stock transcript composes real built-ins, errors, todo and held children", async () => {
 	stack = await GoalStack.create();
