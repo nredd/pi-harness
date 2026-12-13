@@ -116,7 +116,7 @@ test("plan save exits Plan mode, restores runtime state, and keeps the plan out 
 	assert.equal(latestState(mock.entries)?.latestPlan, undefined);
 	assert.equal(latestState(mock.entries)?.activeImplementation, undefined);
 
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const transformed = (await contextHook(
 		{

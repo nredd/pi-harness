@@ -197,8 +197,11 @@ test("issue 471: an active implementation plan is restored after compaction remo
 	await complete("complete", { plan: PLAN }, undefined, undefined, context.ctx);
 	await mock.commands.get("plan")?.handler("implement", context.ctx);
 
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
+	assert.equal(mock.handlers.has("context"), false);
+	const system = { role: "system", content: "prompt", tools: [{ name: "read" }] };
+	const update = { role: "system", content: "updated prompt" };
 	const compactedMessages = [
 		{
 			role: "compactionSummary",
@@ -218,6 +221,11 @@ test("issue 471: an active implementation plan is restored after compaction remo
 	assert.match(String(transformed.messages[2]?.content), /ACTIVE IMPLEMENTATION PLAN/);
 	assert.ok(String(transformed.messages[2]?.content).endsWith(PLAN));
 	assert.deepEqual(transformed.messages[3], compactedMessages[1]);
+
+	const replay = (await contextHook({ messages: [system, ...compactedMessages, update] }, context.ctx)) as {
+		messages: unknown[];
+	};
+	assert.deepEqual(replay.messages, [system, ...transformed.messages, update]);
 
 	const persisted = mock.entries.at(-1)?.data as {
 		enabled?: boolean;
@@ -353,7 +361,7 @@ test("active context avoids exact handoff duplication and replaces stale injecte
 	assert.ok(complete);
 	await complete("complete", { plan: PLAN }, undefined, undefined, context.ctx);
 	await mock.commands.get("plan")?.handler("implement", context.ctx);
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 
 	const handoff = { role: "user", content: mock.sentUserMessages.at(-1)?.content };
@@ -437,7 +445,7 @@ test("active plans can be shown and cleared through existing direct routes", asy
 	assert.equal(context.statuses.get("plan-mode"), undefined);
 	assert.equal(context.widgets.get("plan-mode-plan"), undefined);
 	assert.equal(latestState(mock.entries)?.activeImplementation, undefined);
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const transformed = (await contextHook(
 		{
@@ -670,7 +678,7 @@ test("starting a new Plan-mode workflow supersedes the active implementation", a
 	await mock.commands.get("plan")?.handler("design a replacement", context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan active");
 	assert.equal(latestState(mock.entries)?.activeImplementation, undefined);
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const transformed = (await contextHook(
 		{ messages: [oldHandoff, { role: "user", content: "design a replacement" }] },
@@ -691,7 +699,7 @@ test("a superseded session start cannot publish stale settings or UI state", asy
 		},
 	});
 	const sessionStart = mock.handlers.get("session_start")?.[0];
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(sessionStart);
 	assert.ok(contextHook);
 	const activeImplementation: ActiveImplementationPlan = {
@@ -750,7 +758,7 @@ test("resume and shutdown retain branch-local implementation state while clearin
 
 	await mock.handlers.get("session_start")?.[0]?.({}, context.ctx);
 	assert.equal(context.statuses.get("plan-mode"), "plan implementing");
-	const contextHook = mock.handlers.get("context")?.[0];
+	const contextHook = mock.handlers.get("context_with_system")?.[0];
 	assert.ok(contextHook);
 	const transformed = (await contextHook(
 		{ messages: [{ role: "branchSummary", summary: "continued branch" }] },

@@ -83,7 +83,8 @@ function findLatestContractArtifactIndex(messages: readonly unknown[]) {
 	return -1;
 }
 
-function leadingSummaryBoundary(messages: readonly unknown[]) {
+/** Keep the initial prompt, tool declarations and retained summaries ahead of Plan fallbacks. */
+export function leadingSummaryBoundary(messages: readonly unknown[]) {
 	let index = unwrapMessage(messages[0]).role === "system" ? 1 : 0;
 	while (index < messages.length) {
 		const role = unwrapMessage(messages[index]).role;

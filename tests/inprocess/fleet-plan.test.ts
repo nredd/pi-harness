@@ -2,21 +2,14 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionFactory } from "@earendil-works/pi-coding-agent";
-import { createInteractiveHarness, type InteractiveHarness } from "@earendil-works/pi-coding-agent/testing/interactive";
 import { fauxAssistantMessage } from "@nredd/pi-test-lib/harness";
+import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { expect, it } from "vitest";
-import { deferred, GoalStack, nextEvent, outcomes, tool } from "./goal-support.ts";
+import { deferred, GoalStack, nextEvent, outcomes, routePhysical, tool } from "./goal-support.ts";
 import { loadFork } from "./support.ts";
 
 const MAIN = /^\s+[●○] main\s*$/m;
 const CHILD = /^\s+[●○] general-purpose\s+probe child/m;
-
-/** Dispatch through the actual editor, awaiting command completion and the renderer. */
-async function command(host: InteractiveHarness, text: string): Promise<void> {
-	host.input(text);
-	host.input("\r");
-	await host.settle();
-}
 
 /** Persisted production state proves the command ran, not just an old transcript mention. */
 function planEnabled(host: InteractiveHarness): boolean | undefined {
@@ -74,17 +67,10 @@ it("Plan round trip preserves running fleet", async () => {
 			rows: 40,
 			withConfiguredAuth: true,
 			useModelRuntimeStream: true,
-			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 			extensionFactories: [await stack.subagents(), await loadFork("pi-plan-mode"), observe],
 		});
 		const h = host.harness;
-		const model = child.getModel();
-		h.session.modelRuntime.registerProvider(model.provider, {
-			baseUrl: model.baseUrl,
-			apiKey: "faux",
-			api: child.api,
-			models: child.models,
-		});
+		await routePhysical(h.session.modelRuntime, child);
 		h.setResponses([
 			tool("Agent", {
 				subagent_type: "general-purpose",
@@ -96,14 +82,15 @@ it("Plan round trip preserves running fleet", async () => {
 			fauxAssistantMessage("SPAWNED"),
 		]);
 		const settled = nextEvent(h, "agent_settled");
-		host.input("go");
-		host.input("\r");
-		await admission.promise;
+		const submitted = host.submit("go");
+		// Surface a rejected submit immediately instead of as a later wait timeout.
+		const unlessSubmitFails = <T>(wait: Promise<T>) => Promise.race([wait, submitted.then(() => wait)]);
+		await unlessSubmitFails(admission.promise);
 		// No router is installed. Run the production fail-open callback on the ONE injected clock.
 		stack.clock.advance(100);
-		await entered.promise;
-		await settled;
-		await h.session.waitForIdle();
+		await unlessSubmitFails(entered.promise);
+		await unlessSubmitFails(settled);
+		await submitted;
 		stack.clock.advance(200);
 		await host.settle();
 		expect(outcomes(h, "Agent").map((result) => result.isError)).toEqual([false]);
@@ -115,10 +102,10 @@ it("Plan round trip preserves running fleet", async () => {
 		expect(before).toMatch(CHILD);
 		expect(before).toMatch(MAIN);
 
-		await command(host, "/plan start");
+		await host.submit("/plan start");
 		expect(host.viewport().join("\n")).toMatch(/plan/i);
 		expect(planEnabled(host)).toBe(true);
-		await command(host, "/plan exit");
+		await host.submit("/plan exit");
 		expect(planEnabled(host)).toBe(false);
 		stack.clock.advance(200);
 		await host.settle();

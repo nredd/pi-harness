@@ -50,6 +50,7 @@ Use a Codex-like `/plan` mode to explore a codebase, resolve important questions
 ## 📦 Install
 
 This release requires Pi 0.80.6 or newer.
+That is the loading floor. The stock Pi changelog lists `context_with_system` under 0.87.0; earlier 0.8x sources are unchecked. On a core that does not emit it, the package still loads but the hook-dependent features below may not run.
 Native PowerShell tool support requires Pi 0.84.3 or newer on Windows; earlier Pi versions omit that optional tool and retain the existing Plan policy.
 
 ```bash
@@ -341,7 +342,12 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Implement here** retains the Plan dialogue, structured questions, tool calls, completion evidence, and `Implement the plan.` kickoff in order.
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
-The `context` hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
+Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
+If the hook is never emitted, Plan still sends its transition contract messages and keeps `tool_call` enforcement, but the request-time work below does not happen: inserting the effective contract (or a fallback when compaction removed the transition), the decline contract, plan retention, and late tool-selection resolution or revalidation.
+If the host swallows a handler error, any of that work done before the error may already have happened, and the rest is skipped for that request.
+`tool_call` enforcement does not depend on the hook, so tools outside the provisional allowlist stay blocked.
+After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
+The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.
 Repeated transforms leave that fallback in place instead of moving it to the newest turn.
 An inactive legacy state entry does not inject a Normal contract, so sessions that never entered Plan mode keep their ordinary context after resume or reload.
@@ -631,7 +637,7 @@ Custom tools and overrides of built-in names still require explicit Plan-policy 
 
 #### Plan reinjection
 
-The stable JSON field `implementationPlanRetention` controls whether and how long the `context` hook restores the exact approved plan when ordinary model context no longer contains it.
+The stable JSON field `implementationPlanRetention` controls whether and how long the `context_with_system` hook restores the exact approved plan when ordinary model context no longer contains it.
 Omit it or use `clear-on-start` for **Off — conversation history only**, the default Codex-like behavior with no active-plan state or hidden context injection.
 In the planning session, this policy sends `Implement the plan.` and relies on the accepted plan already present in ordinary conversation history.
 A fresh session or saved-plan implementation instead places the complete plan in one ordinary kickoff prompt because its planning history is unavailable or intentionally excluded.
