@@ -2,8 +2,7 @@
  * pi-subscription-router: `router/<profile>` virtual models that route across
  * included subscription quota.
  *
- * Wiring only; the logic lives in `router.ts` (chain routing), `recovery.ts`
- * (mid-run terminal quota errors), `evidence.ts` (what confirms a block),
+ * Wiring only; the logic lives in `router.ts` (chain routing), `evidence.ts` (what confirms a block),
  * `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
  * every session in the process, including in-process subagent children that
  * load their own copy of this module, sees the same confirmed blocks.
@@ -35,7 +34,6 @@ import { ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
 import { classify } from "./failure.ts";
 import { parseRef, refKey } from "./model-ref.ts";
 import { compilePolicy } from "./policy.ts";
-import { SettleRecovery } from "./recovery.ts";
 import { ResetView, refreshSchedules } from "./reset-view.ts";
 import { formatResets } from "./resets.ts";
 import { type Admission, formatDecision, type RouteDecision, type RouteEnv, Router } from "./router.ts";
@@ -338,7 +336,7 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		 */
 		const log = (
 			stateOf: () => SessionDecisions,
-			append: (type: string, data: RouteDecision) => void,
+			append: ((type: string, data: RouteDecision) => void) | undefined,
 			decision: RouteDecision,
 		): void => {
 			// Logging must never fail a route, including a stale requester whose state lookup throws.
@@ -348,21 +346,18 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 				if (state.recent.length > RECENT_DECISIONS) state.recent.shift();
 				if (state.persisted.get(decision.profile) === decision.chosen) return;
 				state.persisted.set(decision.profile, decision.chosen);
-				append(DECISION_ENTRY, decision);
+				append?.(DECISION_ENTRY, decision);
 			} catch {}
 		};
-		/** Older cores and raw runtime calls: the registrant logs, as before. */
-		const record = (decision: RouteDecision): void =>
-			log(
-				() => registrantState,
-				(type, data) => pi.appendEntry(type, data),
-				decision,
-			);
+		/**
+		 * A route with no requester context has no provable owner: the registrant may be disposed or serving
+		 * a sibling. Keep the decision in memory for `/router status` and write to no session (#1720).
+		 */
+		const record = (decision: RouteDecision): void => log(() => registrantState, undefined, decision);
 		/** Cores with request-owned routing log to the requester, never to a possibly disposed registrant. */
 		const recordFor = (requester: Required<RequesterContext>, decision: RouteDecision): void =>
 			log(() => sessionDecisions(requester.session.sessionManager), requester.appendEntry, decision);
 		const router = new Router(usage, tracker, now, record);
-		const recovery = new SettleRecovery(router);
 		const config = options?.config ?? (await loadConfig(getAgentDir()));
 		const profiles = config.ok ? config.profiles : [];
 		const declarations = (config.ok ? config.providers : undefined) ?? {};
@@ -376,10 +371,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		 * extension ctx dies with this session; the registry fronts the shared runtime and does not.
 		 */
 		let registry: RegistryContext | undefined;
-
-		/** The router profile behind the current selection, if it is one of ours. */
-		const selectedProfile = (ctx: ExtensionContext): Profile | undefined =>
-			ctx.model?.provider === ROUTER_PROVIDER ? profileById.get(ctx.model.id) : undefined;
 
 		for (const profile of profiles) {
 			compilePolicy(profile);
@@ -425,7 +416,6 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 		// Cached data only: a slow usage endpoint must not delay the turn. Coarse
 		// buckets keep the section stable so the prompt-cache prefix survives.
 		pi.on("before_agent_start", (event, ctx) => {
-			recovery.resetTurn();
 			const providers = sessionProviders(ctx, profiles, declarations);
 			warm(ctx, usage, providers);
 			if (providers.length === 0) return;
@@ -457,28 +447,10 @@ export function createSubscriptionRouter(options?: SubscriptionRouterOptions): E
 			await state.view?.flush();
 		});
 
-		pi.on("agent_before_settle", async (event, ctx) => {
-			const profile = selectedProfile(ctx);
-			if (!profile) return undefined;
-			const signal = ctx.signal;
-			const current = captureSelection(ctx, signal);
-			const assertCurrent = (): void => {
-				if (!current()) throw new Error("subscription-router: settle selection changed or was cancelled");
-			};
-			// Every confirmation below (partial mark, recovery) re-checks the selection before it commits.
-			const env = { ...routeEnv(ctx, usage, confirmation), assertCurrent };
-			// Partial output is marked for the next prompt but never omitted or continued.
-			if (await recovery.markPartial(event, profile, env, signal)) return undefined;
-			const outcome = await recovery.handle(event, profile, env, signal, current);
-			if (!current()) return undefined;
-			if (outcome.kind === "exhausted") {
-				ctx.ui.notify(outcome.error.message, "error");
-				return undefined;
-			}
-			if (outcome.kind !== "continue") return undefined;
-			ctx.ui.notify(`subscription-router: ${outcome.from} is out of quota, continuing on ${outcome.to}`, "warning");
-			return outcome.result;
-		});
+		// Fail closed (#1720): recovery would confirm quota asynchronously and then write drafts and request a
+		// continuation, which is only safe once cancellation and requester ownership are proven on the host.
+		// Until then no handler is registered: the original error stands and only a fresh user request retries.
+		// `recovery.ts` is kept for that follow-up; nothing here imports it.
 
 		pi.registerTool({
 			name: "subscription_usage",

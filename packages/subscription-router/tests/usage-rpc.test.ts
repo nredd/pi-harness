@@ -380,10 +380,15 @@ describe("router usage RPC", () => {
 		h.advance(6 * MINUTE);
 		vi.setSystemTime(Date.now() + 6 * MINUTE);
 		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
-		const route = await registration?.route({ reason: "user", thinkingLevel: "off" } as never, ctx);
+		const requester = requesterContext(ctx);
+		const route = await registration?.route(
+			{ reason: "user", thinkingLevel: "off" } as never,
+			requester.routeContext as never,
+		);
 		expect(route?.model).toMatchObject({ provider: "openai-codex", id: "terra" });
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
-		const [type, entry] = vi.mocked(h.pi.appendEntry).mock.calls[0] ?? [];
+		expect(requester.appendEntry).toHaveBeenCalledTimes(1);
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
+		const [type, entry] = requester.appendEntry.mock.calls[0] ?? [];
 		expect(type).toBe("router:decision");
 		expect(entry).toMatchObject({
 			at: 1_700_000_000_000 + 6 * MINUTE,
@@ -409,7 +414,7 @@ describe("router usage RPC", () => {
 		// Move well past the grace window: the forecast now says fallback, history must not change.
 		h.advance(30 * MINUTE);
 		vi.setSystemTime(Date.now() + 30 * MINUTE);
-		await h.status(ctx);
+		await h.status(requester.session);
 		const text: string = notify.mock.calls[1]?.[0];
 		const [forecast, history] = text.split("last decisions (newest last):");
 		expect(forecast).toContain("anthropic/sonnet: fallback: usage stale");
@@ -446,20 +451,24 @@ describe("router usage RPC", () => {
 			h.advance(ms);
 			vi.setSystemTime(Date.now() + ms);
 		};
+		const requester = requesterContext(ctx);
 		const route = async () => {
-			const result = await registration?.route({ reason: "user", thinkingLevel: "off" } as never, ctx);
+			const result = await registration?.route(
+				{ reason: "user", thinkingLevel: "off" } as never,
+				requester.routeContext as never,
+			);
 			return `${result?.model.provider}/${result?.model.id}`;
 		};
-		return { h, ctx, notify, tick, route };
+		return { h, ctx, notify, tick, route, requester };
 	}
 
 	it("status keeps only the last five decisions", async () => {
-		const { h, ctx, notify, tick, route } = await routed();
+		const { h, notify, tick, route, requester } = await routed();
 		for (let i = 0; i < 7; i++) {
 			tick(MINUTE);
 			await route();
 		}
-		await h.status(ctx);
+		await h.status(requester.session);
 		const history: string = notify.mock.calls[0]?.[0].split("last decisions (newest last):")[1];
 		const headers = history.split("\n").filter((line) => line.includes("router/default user ->"));
 		expect(headers).toHaveLength(5);
@@ -470,12 +479,12 @@ describe("router usage RPC", () => {
 	});
 
 	it("persists a profile's first decision and each change of chosen model, not every route", async () => {
-		const { h, ctx, tick, route } = await routed();
+		const { h, ctx, tick, route, requester } = await routed();
 		for (let i = 0; i < 3; i++) {
 			tick(MINUTE);
 			expect(await route()).toBe("openai-codex/terra");
 		}
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(1);
 		// Anthropic reports a nearly idle account on a forced refresh, so the pick flips.
 		tick(2 * MINUTE);
 		h.fetch.mockImplementation(
@@ -483,39 +492,39 @@ describe("router usage RPC", () => {
 		);
 		await h.usage.get(ctx, "anthropic", { force: true });
 		expect(await route()).toBe("anthropic/sonnet");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(2);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(2);
 		expect(await route()).toBe("anthropic/sonnet");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(2);
-		expect(vi.mocked(h.pi.appendEntry).mock.calls.map(([, entry]) => (entry as { chosen: string }).chosen)).toEqual([
+		expect(requester.appendEntry).toHaveBeenCalledTimes(2);
+		expect(requester.appendEntry.mock.calls.map(([, entry]) => (entry as { chosen: string }).chosen)).toEqual([
 			"openai-codex/terra",
 			"anthropic/sonnet",
 		]);
 	});
 
 	it("a new session persists its first decision even when it picks the previous session's model", async () => {
-		const { h, ctx, tick, route } = await routed();
+		const { h, tick, route, requester } = await routed();
 		tick(MINUTE);
 		expect(await route()).toBe("openai-codex/terra");
 		expect(await route()).toBe("openai-codex/terra");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(1);
 		// Session switch (new/resume): same extension instance, same chosen model.
-		h.handlers.get("session_start")?.({}, ctx as unknown as ExtensionContext);
+		h.handlers.get("session_start")?.({}, requester.session as unknown as ExtensionContext);
 		tick(MINUTE);
 		expect(await route()).toBe("openai-codex/terra");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(2);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(2);
 		expect(await route()).toBe("openai-codex/terra");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(2);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(2);
 	});
 
 	it("a throwing appendEntry neither fails the route nor drops the in-memory decision", async () => {
-		const { h, ctx, notify, tick, route } = await routed();
-		vi.mocked(h.pi.appendEntry).mockImplementation(() => {
+		const { h, notify, tick, route, requester } = await routed();
+		requester.appendEntry.mockImplementation(() => {
 			throw new Error("session write failed");
 		});
 		tick(MINUTE);
 		await expect(route()).resolves.toBe("openai-codex/terra");
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
-		await h.status(ctx);
+		expect(requester.appendEntry).toHaveBeenCalledTimes(1);
+		await h.status(requester.session);
 		expect(notify.mock.calls[0]?.[0]).toContain("router/default user -> openai-codex/terra");
 	});
 
@@ -658,42 +667,26 @@ describe("router usage RPC", () => {
 		expect(appendEntry).not.toHaveBeenCalled();
 	});
 
-	it("deduplicates through the registrant when the session has no sessionManager", async () => {
-		const { h, ctx, tick } = await routed();
-		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
-		const appendEntry = vi.fn();
-		const routeContext = { modelRegistry: ctx.modelRegistry, session: {}, appendEntry };
-		tick(MINUTE);
-		await registration?.route({ reason: "user", thinkingLevel: "off" } as never, routeContext as never);
-		await registration?.route({ reason: "user", thinkingLevel: "off" } as never, routeContext as never);
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
-		expect(appendEntry).not.toHaveBeenCalled();
-	});
-
-	it("falls back to the registrant when the host passes a session without appendEntry", async () => {
-		const { h, ctx, tick } = await routed();
+	it("writes no session entry for a route without a provable requester, but keeps it for status", async () => {
+		const { h, ctx, notify, tick } = await routed();
 		const registration = vi.mocked(h.pi.registerVirtualModel).mock.calls[0]?.[0];
 		const { session } = requesterContext(ctx);
-		tick(MINUTE);
-		await registration?.route(
-			{ reason: "user", thinkingLevel: "off" } as never,
-			{
-				modelRegistry: ctx.modelRegistry,
-				session,
-			} as never,
-		);
-		expect(h.pi.appendEntry).toHaveBeenCalledTimes(1);
-		// An `appendEntry` without a session is no requester either: nothing writes through it.
 		const stray = vi.fn();
-		tick(MINUTE);
-		await registration?.route(
-			{ reason: "user", thinkingLevel: "off" } as never,
-			{
-				modelRegistry: ctx.modelRegistry,
-				appendEntry: stray,
-			} as never,
-		);
+		const unowned = [
+			{ modelRegistry: ctx.modelRegistry },
+			// A session without `appendEntry`, or an `appendEntry` without a session, is no requester either.
+			{ modelRegistry: ctx.modelRegistry, session },
+			{ modelRegistry: ctx.modelRegistry, session: {}, appendEntry: stray },
+			{ modelRegistry: ctx.modelRegistry, appendEntry: stray },
+		];
+		for (const routeContext of unowned) {
+			tick(MINUTE);
+			await registration?.route({ reason: "user", thinkingLevel: "off" } as never, routeContext as never);
+		}
+		expect(h.pi.appendEntry).not.toHaveBeenCalled();
 		expect(stray).not.toHaveBeenCalled();
+		await h.status(ctx);
+		expect(notify.mock.calls[0]?.[0]).toContain("router/default user -> openai-codex/terra");
 	});
 
 	it("forecasts status from cached-only shared selection and shows scores/fallbacks", async () => {
@@ -799,64 +792,12 @@ describe("router usage RPC", () => {
 		expect(await h.rpc({ refresh: true })).toMatchObject({ success: false, error: "collector failed" });
 	});
 
-	it.each([false, true])(
-		"notifies terminal exhaustion only for an active requester (cancelled=%s)",
-		async (cancelled) => {
-			const profile: Profile = {
-				id: "default",
-				name: "Default",
-				chain: [{ provider: "anthropic", id: "sonnet" }],
-			};
-			const h = await harness(false, [profile]);
-			h.fetch.mockResolvedValue(
-				new Response(
-					JSON.stringify({ five_hour: { utilization: 100, resets_at: new Date(EXHAUSTED_RESET).toISOString() } }),
-				),
-			);
-			const notify = vi.fn();
-			const ctx = {
-				model: { provider: "router", id: "default" },
-				signal: cancelled ? AbortSignal.abort() : undefined,
-				scopedModels: [],
-				ui: { notify },
-				modelRegistry: { find: (provider: string, id: string) => ({ provider, id }), hasConfiguredAuth: () => true },
-			} as unknown as ExtensionContext;
-			await h.usage.get(ctx, "anthropic");
-			const onSettle = h.handlers.get("agent_before_settle");
-			if (!onSettle) throw new Error("agent_before_settle handler missing");
-			const outcome = await (onSettle as (event: unknown, context: ExtensionContext) => Promise<unknown>)(
-				{
-					entries: [],
-					context: {
-						contextEntries: [
-							{
-								sourceEntry: { id: "failed", type: "message", message: {} },
-								messages: [
-									{
-										role: "assistant",
-										content: [],
-										provider: "anthropic",
-										model: "sonnet",
-										stopReason: "error",
-										errorMessage: "insufficient_quota",
-										timestamp: T0,
-									},
-								],
-							},
-						],
-					},
-				},
-				ctx,
-			);
-			expect(outcome).toBeUndefined();
-			if (cancelled) expect(notify).not.toHaveBeenCalled();
-			else
-				expect(notify).toHaveBeenCalledWith(
-					expect.stringContaining("router/default: every model is unavailable"),
-					"error",
-				);
-		},
-	);
+	it("registers no settle handler: a terminal quota error is never recovered or continued (#1720)", async () => {
+		const h = await harness(false, [
+			{ id: "default", name: "Default", chain: [{ provider: "anthropic", id: "sonnet" }] },
+		]);
+		expect(h.handlers.get("agent_before_settle")).toBeUndefined();
+	});
 
 	it("runs the admission RPC only after session context exists", async () => {
 		const profile: Profile = {
