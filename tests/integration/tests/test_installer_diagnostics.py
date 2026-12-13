@@ -9,7 +9,6 @@ References:
 from __future__ import annotations
 
 import ast
-import hashlib
 import io
 import logging
 import subprocess
@@ -27,7 +26,7 @@ import pytest
 from pi_release import install, release, runtime_lock
 from pi_release.install import verify_release, verify_snapshot
 
-from tests.test_install import SHA, Harness, shim_core_tarball
+from tests.test_install import SHA, Harness
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -42,7 +41,6 @@ BOUNDARIES = (
     "runtime-npm",
     "post-check",
     "gh",
-    "npm-core",
     "snapshot",
     "core-verification",
     "core-stage",
@@ -193,12 +191,6 @@ def prepare_boundary(
         return FailureBoundary(harness.run, install.InstallError)
     monkeypatch.setattr(subprocess, "check_output", failed_child)
     monkeypatch.setattr(subprocess, "run", failed_child)
-    tarball = shim_core_tarball()
-    monkeypatch.setattr(release, "fetch_bytes", lambda request: tarball)
-    checksums = {
-        url: hashlib.sha256(tarball).hexdigest()
-        for url in release.release_package_urls("v1.3.0-nredd.7").values()
-    }
     direct = {
         "node": FailureBoundary(partial(install.node_version, str(tool)), install.UnsupportedError),
         "runtime-npm": FailureBoundary(
@@ -215,16 +207,6 @@ def prepare_boundary(
         "gh": FailureBoundary(
             partial(
                 release.verify_attestation, tmp_path / "asset", "repo", "workflow", "ref", gh_bin=str(tool)
-            ),
-            RuntimeError,
-        ),
-        "npm-core": FailureBoundary(
-            partial(
-                release.fetch_release,
-                "v1.3.0-nredd.7",
-                tmp_path / "prefix",
-                checksums=checksums,
-                npm_bin=str(tool),
             ),
             RuntimeError,
         ),
@@ -501,7 +483,7 @@ def test_new_test_classes_fixtures_and_nested_helpers_have_contracts(module: str
             "fetch_failure_reason __init__ fetch_retry_delay fetch_once fetch_bytes redact_diagnostic "
             "normalize_percent_escape_case "
             "redact_url_userinfo replace_diagnostic_token connectivity_environment child_environment "
-            "_error_tail verify_attestation verify_public_attestation fetch_release main",
+            "_error_tail verify_attestation verify_public_attestation main",
         ),
         (
             install,

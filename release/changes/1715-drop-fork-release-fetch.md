@@ -1,0 +1,1 @@
+- Remove `fetch_release`, fork asset staging, the `--tag`/`--prefix` CLI and the fork URL root override branch from `pi_release.release`; `--verify-root-overrides` is stock-only: owner approved (#1715).

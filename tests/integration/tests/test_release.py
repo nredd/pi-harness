@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import errno
-import gzip
 import hashlib
 import io
 import json
@@ -20,7 +19,6 @@ import shlex
 import shutil
 import subprocess
 import sys
-import tarfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -38,6 +36,7 @@ from urllib.request import HTTPSHandler, ProxyHandler, Request, build_opener
 
 import pytest
 from pi_release import install, promotion, release
+from pi_release.paths import NPM_BIN
 from pi_release.release import (
     ATTESTATION_VERIFY_ATTEMPTS,
     ATTESTATION_WORKFLOW,
@@ -46,15 +45,10 @@ from pi_release.release import (
     FETCH_RETRY_BACKOFF_SECONDS,
     GITHUB_TOKEN_VARIABLES,
     RELEASE_PACKAGES,
-    STAGED_PACKAGES,
     VERIFIER_INIT_FAILURE,
     AttestationRateLimitedError,
     attestation_bundle,
-    fetch_release,
-    prune_native,
     release_checksums,
-    release_package_urls,
-    release_tarballs,
     verify_asset,
     verify_attestation,
     verify_provenance,
@@ -211,336 +205,14 @@ def test_provenance_verification_pins_workflow_and_tag(
     ]
 
 
-@pytest.mark.parametrize("missing_gh", [True, False])
-def test_fetch_aborts_when_provenance_cannot_verify(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, missing_gh: bool
-) -> None:
-    """Stop new-release installation before npm when provenance verification fails.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): replace checksum, download, and CLI operations.
-        tmp_path (Path): isolated release prefix and binaries.
-        missing_gh (bool): simulate an absent CLI or a failed verification command.
-    """
-    tag = "v1.3.0-nredd.8"
-    contents = b"core release bytes"
-    checksums = checksums_for(tag, contents)
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
-    npm_calls: list[list[str]] = []
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
-    monkeypatch.setattr(release, "release_checksums", lambda *_: checksums)
-    monkeypatch.setattr(release, "urlopen", lambda *_args, **_kwargs: HTTPBody(contents))
-    if missing_gh:
-        monkeypatch.setattr(release, "GH_BIN", str(tmp_path / "missing-gh"))
-        error = FileNotFoundError
-    else:
-        gh_bin = tmp_path / "gh"
-        gh_bin.touch()
-        monkeypatch.setattr(release, "GH_BIN", str(gh_bin))
-
-        def gh_fails(argv: list[str], **_kwargs: Any) -> str:
-            """Fail provenance verification, recording any npm install that follows.
-
-            Parameters:
-                argv (list[str]): GitHub CLI or npm command.
-                **_kwargs (Any): subprocess options.
-
-            Raises:
-                subprocess.CalledProcessError: always.
-            """
-            if argv[0] == str(npm_bin):
-                npm_calls.append(argv)
-            raise subprocess.CalledProcessError(1, argv, output="bad provenance")
-
-        monkeypatch.setattr(subprocess, "check_output", gh_fails)
-        error = RuntimeError
-    prefix = tmp_path / "prefix"
-    with pytest.raises(error, match=r"provenance|requires `gh`"):
-        fetch_release(tag, prefix)
-    assert npm_calls == []
-    assert not (prefix / "lib").exists()
-    assert not (prefix / "bin").exists()
-
-
-def test_legacy_fetch_enforces_checksum_without_provenance(
+def test_subprocess_timeouts_become_chained_runtime_errors(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """Reject bad legacy bytes before attempting provenance verification.
+    """Turn a hung `gh` into a `RuntimeError` with a detached sanitized timeout cause.
 
     Parameters:
-        monkeypatch (pytest.MonkeyPatch): serve wrong release bytes and record provenance calls.
-        tmp_path (Path): isolated release prefix.
-    """
-    provenance: list[tuple[Path, str]] = []
-    monkeypatch.setattr(release, "urlopen", lambda *_args, **_kwargs: HTTPBody(b"wrong bytes"))
-    monkeypatch.setattr(release, "verify_provenance", lambda path, tag: provenance.append((path, tag)))
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        fetch_release("v1.3.0-nredd.7", tmp_path / "prefix")
-    assert provenance == []
-
-
-def test_prune_matches_formula_platform_spellings(tmp_path: Path) -> None:
-    """Retain only native prebuilds using each dependency's platform spelling.
-
-    Parameters:
-        tmp_path (Path): private fake nested node_modules tree.
-    """
-    for system, arch in (("darwin", "arm64"), ("linux", "x64")):
-        (tmp_path / f"koffi/build/koffi/{system}_{arch}").mkdir(parents=True)
-        (tmp_path / f"@earendil-works/pi-tui/native/tui/prebuilds/{system}-{arch}").mkdir(parents=True)
-    prune_native(tmp_path, "darwin", "arm64")
-    assert (tmp_path / "koffi/build/koffi/darwin_arm64").is_dir()
-    assert not (tmp_path / "koffi/build/koffi/linux_x64").exists()
-    assert (tmp_path / "@earendil-works/pi-tui/native/tui/prebuilds/darwin-arm64").is_dir()
-    assert not (tmp_path / "@earendil-works/pi-tui/native/tui/prebuilds/linux-x64").exists()
-
-
-def package_tarball(package: str, marker: str | None) -> bytes:
-    """Build a release-shaped tgz, optionally holding the package's fork-only token.
-
-    Parameters:
-        package (str): `STAGED_PACKAGES` key, or any other package name.
-        marker (str | None): text written to the fork marker file; `None` omits the file.
-
-    Returns:
-        bytes: gzip tarball with a `package/` root.
-    """
-    output = io.BytesIO()
-    # mtime=0 keeps the bytes (and so the recorded sha256) deterministic across calls.
-    with (
-        gzip.GzipFile(fileobj=output, mode="wb", mtime=0) as gz,
-        tarfile.open(fileobj=gz, mode="w") as archive,
-    ):
-        files = {"package/package.json": json.dumps({"name": f"@earendil-works/{package}"}).encode()}
-        if marker is not None and package in STAGED_PACKAGES:
-            files[f"package/{STAGED_PACKAGES[package][0]}"] = marker.encode()
-        for name, data in files.items():
-            member = tarfile.TarInfo(name)
-            member.size = len(data)
-            archive.addfile(member, io.BytesIO(data))
-    return output.getvalue()
-
-
-def run_fetch(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-    tag: str,
-    *,
-    registry_copy: bool = True,
-    marker_for: Callable[[str], str | None] = lambda package: (
-        STAGED_PACKAGES[package][1] if package in STAGED_PACKAGES else None
-    ),
-    checksums: dict[str, str] | None = None,
-) -> tuple[Path, Path, list[str]]:
-    """Run `fetch_release` against fake per-package downloads and a fake npm.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute network downloads, npm discovery and execution.
-        tmp_path (Path): private release prefix and fake npm.
-        tag (str): release tag to fetch.
-        registry_copy (bool): whether npm leaves stale registry copies of every staged package.
-        marker_for (Callable[[str], str | None]): per-package marker text served in the tgz.
-        checksums (dict[str, str] | None): override recorded checksums; default matches served bytes.
-
-    Returns:
-        tuple[Path, Path, list[str]]: prefix, nested `@earendil-works` directory, downloaded filenames.
-    """
-    served = {
-        release_package_urls(tag)[package]: package_tarball(package, marker_for(package))
-        for package in RELEASE_PACKAGES
-    }
-    names: list[str] = []
-    prefix = tmp_path / "prefix"
-    scope = prefix / "lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works"
-
-    def download(url: str, **kwargs: Any) -> io.BytesIO:
-        """Serve the per-package tarball instead of contacting GitHub.
-
-        Parameters:
-            url (str): canonical release asset URL.
-            **kwargs (Any): network timeout options.
-
-        Returns:
-            io.BytesIO: in-memory download stream.
-        """
-        names.append(url.rsplit("/", 1)[1])
-        assert kwargs["timeout"] == 120
-        return HTTPBody(served[url])
-
-    def npm(argv: list[str], **kwargs: Any) -> str:
-        """Write the formula's nested registry layout without executing npm.
-
-        Parameters:
-            argv (list[str]): npm install command.
-            **kwargs (Any): isolated subprocess environment and capture options.
-
-        Returns:
-            str: simulated npm output.
-        """
-        assert kwargs["stderr"] == subprocess.STDOUT
-        assert argv[-1] == str(prefix / "earendil-works-pi-coding-agent-1.3.0.tgz")
-        assert argv[1:6] == ["install", "--global", "--prefix", str(prefix), "--min-release-age=0"]
-        assert {"--build-from-source", "--ignore-scripts", "--loglevel=silly"} <= set(argv)
-        assert kwargs["env"]["HOME"] == str(prefix / "fetch-home")
-        assert kwargs["env"]["npm_config_userconfig"] == str(prefix / "npmrc-user")
-        assert kwargs["env"]["npm_config_globalconfig"] == str(prefix / "npmrc-global")
-        assert (prefix / "npmrc-user").read_text() == ""
-        assert (prefix / "npmrc-global").read_text() == ""
-        if registry_copy:
-            for package in STAGED_PACKAGES:
-                (scope / package).mkdir(parents=True)
-                (scope / package / "stale").write_text("registry copy must go away")
-        return "installed"
-
-    recorded = checksums or {url: hashlib.sha256(body).hexdigest() for url, body in served.items()}
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
-    provenance: list[tuple[str, str]] = []
-    monkeypatch.setattr(release, "urlopen", download)
-    monkeypatch.setattr(release, "release_checksums", lambda *_: recorded)
-    monkeypatch.setattr(
-        release, "verify_provenance", lambda path, release_tag: provenance.append((path.name, release_tag))
-    )
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
-    monkeypatch.setattr(subprocess, "check_output", npm)
-    fetch_release(tag, prefix)
-    # Legacy tags carry no attestations; their bytes are bound by the frozen checksum map.
-    expected = [] if tag in release.LEGACY_RELEASE_TAGS else [(name, tag) for name in names]
-    assert sorted(provenance) == sorted(expected)
-    return prefix, scope, names
-
-
-@pytest.mark.parametrize("registry_copy", [True, False])
-def test_fetch_stages_all_fork_packages_over_registry_copies(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, registry_copy: bool
-) -> None:
-    """Stage `pi-agent-core`, `pi-ai` and `pi-tui` from the verified assets, like the formula.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute network downloads, npm discovery and execution.
-        tmp_path (Path): private release prefix and recorded checksum directory.
-        registry_copy (bool): whether npm leaves registry copies that must be replaced.
-    """
-    prefix, scope, names = run_fetch(monkeypatch, tmp_path, "v1.3.0-nredd.8", registry_copy=registry_copy)
-    assert names == [f"earendil-works-{p}-1.3.0.tgz" for p in RELEASE_PACKAGES]
-    for package, (relative, token) in STAGED_PACKAGES.items():
-        assert not (scope / package / "stale").exists()
-        assert json.loads((scope / package / "package.json").read_text())["name"] == (
-            f"@earendil-works/{package}"
-        )
-        assert token in (scope / package / relative).read_text()
-    assert not (prefix / "release-resources" / "pi-ai" / "package").exists()
-
-
-def test_fetch_fails_when_a_stage_is_skipped(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """A stage that never replaces the registry copy leaves no fork marker and must fail.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute network downloads, npm discovery and execution.
-        tmp_path (Path): private release prefix.
-    """
-    real = release.stage_package
-
-    def skip_ai(package: str, *args: Any) -> Path:
-        """Skip staging `pi-ai` only.
-
-        Parameters:
-            package (str): package being staged.
-            *args (Any): remaining `stage_package` arguments.
-
-        Returns:
-            Path: staged directory, or the untouched registry copy when skipped.
-        """
-        if package == "pi-ai":
-            return args[1] / "@earendil-works" / package
-        return real(package, *args)
-
-    monkeypatch.setattr(release, "stage_package", skip_ai)
-    with pytest.raises(RuntimeError, match="`pi-ai` lacks fork marker `DEFAULT_REASONING_SUMMARY`"):
-        run_fetch(monkeypatch, tmp_path, "v1.3.0-nredd.8")
-
-
-@pytest.mark.parametrize("package", list(STAGED_PACKAGES))
-def test_fetch_fails_when_a_release_asset_lacks_its_marker(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, package: str
-) -> None:
-    """A registry-shaped asset (no fork-only token) for any one package fails the install.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute network downloads, npm discovery and execution.
-        tmp_path (Path): private release prefix.
-        package (str): package whose served asset is missing the token.
-    """
-
-    def marker(name: str) -> str | None:
-        """Serve every token except the chosen package's.
-
-        Parameters:
-            name (str): package name.
-
-        Returns:
-            str | None: token text or registry-like text.
-        """
-        return "registry build" if name == package else STAGED_PACKAGES[name][1]
-
-    with pytest.raises(RuntimeError, match=f"`{package}` lacks fork marker"):
-        run_fetch(
-            monkeypatch,
-            tmp_path,
-            "v1.3.0-nredd.8",
-            marker_for=lambda n: marker(n) if n in STAGED_PACKAGES else None,
-        )
-
-
-@pytest.mark.parametrize("tag", ["v1.3.0-nredd.4", "v1.3.0-nredd.7"])
-def test_fetch_legacy_tags_stage_present_assets_without_markers(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tag: str
-) -> None:
-    """Legacy tags stage the assets they published and are not held to the fork markers.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): substitute network downloads, npm discovery and execution.
-        tmp_path (Path): private release prefix.
-        tag (str): legacy tag with a recorded checksum set.
-    """
-    served = {
-        release_package_urls(tag)[package]: package_tarball(package, "registry build")
-        for package in RELEASE_PACKAGES
-    }
-    legacy = {url: hashlib.sha256(served[url]).hexdigest() for url in release_checksums(tag)}
-    _, scope, names = run_fetch(
-        monkeypatch, tmp_path, tag, marker_for=lambda _: "registry build", checksums=legacy
-    )
-    assert sorted(names) == sorted(url.rsplit("/", 1)[1] for url in legacy)
-    for package in STAGED_PACKAGES:
-        staged = (scope / package / "package.json").exists()
-        assert staged == (release_package_urls(tag)[package] in legacy)
-
-
-def test_fetch_refuses_bad_tag_or_reused_prefix_before_network(tmp_path: Path) -> None:
-    """Reject floating tags and nonempty destinations before touching network or npm.
-
-    Parameters:
-        tmp_path (Path): private prefix and sentinel file.
-    """
-    with pytest.raises(ValueError, match="release tag"):
-        fetch_release("main", tmp_path / "new")
-    (tmp_path / "sentinel").write_text("do not overwrite")
-    with pytest.raises(ValueError, match="must be empty"):
-        fetch_release("v1.3.0-nredd.4", tmp_path)
-
-
-@pytest.mark.parametrize("stage", ["provenance", "npm"])
-def test_subprocess_timeouts_become_chained_runtime_errors(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, stage: str
-) -> None:
-    """Turn hung `gh`/`npm` into a `RuntimeError` with a detached sanitized timeout cause.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): make the chosen subprocess time out.
-        tmp_path (Path): isolated prefix and fake binaries.
-        stage (str): which subprocess hangs.
+        monkeypatch (pytest.MonkeyPatch): make `gh` time out.
+        tmp_path (Path): isolated fake binary and asset.
 
     Returns:
         None: partial output is retained without chaining the original timeout object.
@@ -550,42 +222,29 @@ def test_subprocess_timeouts_become_chained_runtime_errors(
     """
     gh_bin = tmp_path / "gh"
     gh_bin.touch()
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
     monkeypatch.setattr(release, "GH_BIN", str(gh_bin))
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
 
     def hang(argv: list[str], **kwargs: Any) -> str:
-        """Time out the targeted command, succeeding for the other one.
+        """Time out the command with partial bytes output.
 
         Parameters:
-            argv (list[str]): GitHub CLI or npm command.
+            argv (list[str]): GitHub CLI command.
             **kwargs (Any): subprocess options.
 
-        Returns:
-            str: simulated success output.
-
         Raises:
-            subprocess.TimeoutExpired: the targeted command hung, with partial bytes output.
+            subprocess.TimeoutExpired: the command hung, with partial bytes output.
         """
-        if (argv[0] == str(gh_bin)) == (stage == "provenance"):
-            raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"partial \xff output")
-        return "ok"
+        raise subprocess.TimeoutExpired(argv, kwargs["timeout"], output=b"partial \xff output")
 
     monkeypatch.setattr(subprocess, "check_output", hang)
-    tag = "v1.3.0-nredd.8"
-    contents = b"core"
-    monkeypatch.setattr(release, "release_checksums", lambda *_: checksums_for(tag, contents))
-    monkeypatch.setattr(release, "urlopen", lambda *_args, **_kwargs: HTTPBody(contents))
+    asset = tmp_path / "asset.tgz"
+    asset.write_bytes(b"core")
     with pytest.raises(RuntimeError, match=r"partial .* output") as caught:
-        fetch_release(tag, tmp_path / "prefix")
+        release.verify_provenance(asset, "v1.3.0-nredd.8")
     assert isinstance(caught.value.__cause__, RuntimeError)
     assert "TimeoutExpired" in str(caught.value.__cause__)
     assert caught.value.__context__ is None
-    if stage == "provenance":
-        assert "provenance" in str(caught.value)
-    else:
-        assert "npm installation" in str(caught.value)
+    assert "provenance" in str(caught.value)
 
 
 def test_error_tail_keeps_last_6000_characters() -> None:
@@ -594,132 +253,6 @@ def test_error_tail_keeps_last_6000_characters() -> None:
     assert release._error_tail(subprocess.CalledProcessError(1, "gh", output=long)) == long[-6000:]
     assert release._error_tail(subprocess.TimeoutExpired("gh", 1, output=b"bytes")) == "bytes"
     assert release._error_tail(subprocess.TimeoutExpired("gh", 1)) == ""
-
-
-def test_new_release_must_publish_every_consumed_asset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Refuse a new release whose `SHA256SUMS` omits `pi-agent-core` or `pi-ai`.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): serve an incomplete checksum set.
-        tmp_path (Path): isolated prefix.
-    """
-    tag = "v1.3.0-nredd.8"
-    checksums = {url: digest for url, digest in checksums_for(tag, b"x").items() if "pi-ai" not in url}
-    monkeypatch.setattr(release, "release_checksums", lambda *_: checksums)
-    with pytest.raises(ValueError, match=r"No recorded release checksum.*pi-ai"):
-        fetch_release(tag, tmp_path / "prefix")
-
-
-@pytest.mark.parametrize("tag", sorted(release.LEGACY_RELEASE_TAGS))
-def test_legacy_fetch_verifies_exactly_the_recorded_assets(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tag: str
-) -> None:
-    """Download and checksum every recorded legacy asset, and nothing else.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): serve per-asset bytes and stub installation.
-        tmp_path (Path): isolated prefix.
-        tag (str): legacy release.
-    """
-    recorded = release_checksums(tag)
-    payloads = {url: url.encode() for url in recorded}
-    seen: list[str] = []
-
-    def download(url: str, **_kwargs: Any) -> io.BytesIO:
-        """Record the request and serve that asset's bytes.
-
-        Parameters:
-            url (str): asset URL.
-            **_kwargs (Any): network options.
-
-        Returns:
-            io.BytesIO: the asset's bytes.
-        """
-        seen.append(url)
-        return HTTPBody(payloads[url])
-
-    def install(*_args: Any, **_kwargs: Any) -> None:
-        """Stop after verification; installation is covered elsewhere.
-
-        Parameters:
-            *_args (Any): ignored.
-            **_kwargs (Any): ignored.
-
-        Raises:
-            _Installed: always.
-        """
-        raise _Installed
-
-    monkeypatch.setattr(
-        release,
-        "release_checksums",
-        lambda _tag: {url: hashlib.sha256(data).hexdigest() for url, data in payloads.items()},
-    )
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
-    monkeypatch.setattr(release, "urlopen", download)
-    monkeypatch.setattr(release.subprocess, "check_output", install)
-    with pytest.raises(_Installed):
-        fetch_release(tag, tmp_path / "prefix")
-    assert sorted(seen) == sorted(recorded)
-
-
-@pytest.mark.parametrize("tag", sorted(release.LEGACY_RELEASE_TAGS))
-def test_legacy_fetch_rejects_a_wrong_asset(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tag: str
-) -> None:
-    """Serve wrong bytes for the last recorded asset; `fetch_release` must abort before npm.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): serve per-asset bytes and trap installation.
-        tmp_path (Path): isolated prefix.
-        tag (str): legacy release.
-    """
-    recorded = list(release_checksums(tag))
-    payloads = {url: url.encode() for url in recorded}
-
-    def download(url: str, **_kwargs: Any) -> io.BytesIO:
-        """Serve the asset's bytes, corrupting the last one.
-
-        Parameters:
-            url (str): asset URL.
-            **_kwargs (Any): network options.
-
-        Returns:
-            io.BytesIO: the asset's bytes, or wrong bytes for the last asset.
-        """
-        return HTTPBody(b"wrong" if url == recorded[-1] else payloads[url])
-
-    def install(*_args: Any, **_kwargs: Any) -> None:
-        """Fail the test if installation is reached.
-
-        Parameters:
-            *_args (Any): ignored.
-            **_kwargs (Any): ignored.
-
-        Returns:
-            None: never returned.
-
-        Raises:
-            pytest.fail.Exception: npm installation was unexpectedly reached.
-        """
-        pytest.fail("npm install reached despite a checksum mismatch")
-
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
-    monkeypatch.setattr(
-        release,
-        "release_checksums",
-        lambda _tag: {url: hashlib.sha256(data).hexdigest() for url, data in payloads.items()},
-    )
-    monkeypatch.setattr(release, "urlopen", download)
-    monkeypatch.setattr(release.subprocess, "check_output", install)
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        fetch_release(tag, tmp_path / "prefix")
 
 
 class _Installed(Exception):
@@ -1026,34 +559,6 @@ def test_verifier_init_message_on_timeout_is_not_a_retry(
     assert no_backoff == []
 
 
-def test_fetch_release_binds_bytes_to_explicit_checksums(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Explicit digests (the installer's snapshot) win over a re-read `SHA256SUMS`, before npm runs."""
-    tag = "v1.3.0-nredd.8"
-    served = b"republished bytes"
-    monkeypatch.setattr(release, "urlopen", lambda *_args, **_kwargs: HTTPBody(served))
-    monkeypatch.setattr(release, "release_checksums", lambda *_: checksums_for(tag, served))
-    monkeypatch.setattr(release, "verify_provenance", lambda path, release_tag: None)
-    npm_bin = tmp_path / "npm"
-    npm_bin.touch()
-    monkeypatch.setattr(release, "NPM_BIN", str(npm_bin))
-    npm_calls: list[list[str]] = []
-    monkeypatch.setattr(subprocess, "check_output", lambda argv, **kwargs: npm_calls.append(argv) or "")
-    with pytest.raises(ValueError, match="checksum mismatch"):
-        fetch_release(tag, tmp_path / "prefix", checksums=checksums_for(tag, b"snapshot bytes"))
-    assert npm_calls == []
-
-
-def test_release_tarballs_names_installed_asset_first() -> None:
-    """The first name is the coding-agent tarball npm installs; the rest are staged over it."""
-    names = release_tarballs("v1.3.0-nredd.8")
-    assert names[0] == "earendil-works-pi-coding-agent-1.3.0.tgz"
-    assert {f"earendil-works-{p}-1.3.0.tgz" for p in STAGED_PACKAGES} == set(names[1:])
-    with pytest.raises(ValueError, match="Not a core fork release tag"):
-        release_tarballs("main")
-
-
 NEW_TAG = "v1.3.0-nredd.8"
 NEW_BYTES = b"new core release bytes"
 
@@ -1068,26 +573,6 @@ def sri(contents: bytes) -> str:
         str: `sha512-<base64>`.
     """
     return "sha512-" + base64.b64encode(hashlib.sha512(contents).digest()).decode("ascii")
-
-
-def write_root(root: Path, tag: str = NEW_TAG, contents: bytes = NEW_BYTES) -> dict[str, str]:
-    """Write a root `package.json` and lockfile pinning all four core overrides.
-
-    Parameters:
-        root (Path): repository root fixture.
-        tag (str): core tag every override names.
-        contents (bytes): bytes whose sha512 the lock records.
-
-    Returns:
-        dict[str, str]: override name -> URL.
-    """
-    urls = {f"@earendil-works/{package}": url for package, url in release.release_package_urls(tag).items()}
-    (root / "package.json").write_text(json.dumps({"overrides": urls}))
-    packages = {
-        f"node_modules/{name}": {"resolved": url, "integrity": sri(contents)} for name, url in urls.items()
-    }
-    (root / "package-lock.json").write_text(json.dumps({"packages": packages}))
-    return urls
 
 
 Edit = Callable[[dict[str, Any]], object]
@@ -1141,210 +626,6 @@ def rewrite(path: Path, edit: Edit) -> None:
     document = json.loads(path.read_text())
     edit(document)
     path.write_text(json.dumps(document))
-
-
-@pytest.fixture
-def new_release(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> tuple[Path, list[list[str]]]:
-    """Serve a non-legacy release offline, recording each `gh` invocation.
-
-    Parameters:
-        monkeypatch (pytest.MonkeyPatch): replace checksums, download and `gh`.
-        tmp_path (Path): root fixture parent.
-
-    Returns:
-        tuple[Path, list[list[str]]]: fixture root and recorded `gh` commands.
-    """
-    root = tmp_path / "root"
-    root.mkdir()
-    write_root(root)
-    gh_bin = tmp_path / "gh"
-    gh_bin.touch()
-    gh_calls: list[list[str]] = []
-    monkeypatch.setattr(release, "GH_BIN", str(gh_bin))
-    monkeypatch.setattr(release, "release_checksums", lambda tag: checksums_for(tag, NEW_BYTES))
-    monkeypatch.setattr(release, "urlopen", lambda *_a, **_k: HTTPBody(NEW_BYTES))
-    monkeypatch.setattr(subprocess, "check_output", lambda argv, **_k: gh_calls.append(argv) or "ok")
-    return root, gh_calls
-
-
-def test_root_override_gate_passes_all_four_with_exact_provenance(
-    new_release: tuple[Path, list[list[str]]],
-) -> None:
-    """Verify every override's checksum, lock sha512 and provenance at the exact tag."""
-    root, gh_calls = new_release
-    verify_root_overrides(root)
-    assert len(gh_calls) == len(RELEASE_PACKAGES)
-    for call in gh_calls:
-        assert call[1:3] == ["attestation", "verify"]
-        assert call[call.index("--signer-workflow") + 1] == ATTESTATION_WORKFLOW
-        assert call[call.index("--source-ref") + 1] == f"refs/tags/{NEW_TAG}"
-        assert "--deny-self-hosted-runners" in call
-
-
-def test_root_override_gate_rejects_resolved_url_mismatch_before_any_download(
-    monkeypatch: pytest.MonkeyPatch, new_release: tuple[Path, list[list[str]]]
-) -> None:
-    """A lock that resolves elsewhere than the override fails without touching the network."""
-    root, gh_calls = new_release
-
-    def forbidden(*_args: Any, **_kwargs: Any) -> None:
-        """Fail if the gate downloads anything.
-
-        Parameters:
-            *_args (Any): ignored positional arguments.
-            **_kwargs (Any): ignored keyword arguments.
-
-        Raises:
-            AssertionError: always.
-        """
-        raise AssertionError("downloaded before the lockfile agreed")
-
-    monkeypatch.setattr(release, "urlopen", forbidden)
-    rewrite(
-        root / "package-lock.json",
-        merge_at(
-            "packages",
-            "node_modules/@earendil-works/pi-ai",
-            values={"resolved": "https://registry.npmjs.org/@earendil-works/pi-ai/-/pi-ai-1.3.0.tgz"},
-        ),
-    )
-    with pytest.raises(ValueError, match=r"`resolved` for '@earendil-works/pi-ai'"):
-        verify_root_overrides(root)
-    assert gh_calls == []
-
-
-@pytest.mark.parametrize("breakage", ["missing_entry", "no_packages", "no_integrity", "weak_integrity"])
-def test_root_override_gate_rejects_missing_or_weak_lock_metadata(
-    new_release: tuple[Path, list[list[str]]], breakage: str
-) -> None:
-    """Missing `packages` metadata or a non-sha512 integrity can never pass."""
-    root, _ = new_release
-    lock = root / "package-lock.json"
-    key = "node_modules/@earendil-works/pi-tui"
-    edits: dict[str, Edit] = {
-        "missing_entry": lambda doc: doc["packages"].pop(key),
-        "no_packages": lambda doc: doc.pop("packages"),
-        "no_integrity": lambda doc: doc["packages"][key].pop("integrity"),
-        "weak_integrity": merge_at("packages", key, values={"integrity": "sha1-AAAA"}),
-    }
-    rewrite(lock, edits[breakage])
-    with pytest.raises(ValueError, match=r"packages|integrity"):
-        verify_root_overrides(root)
-
-
-def test_root_override_gate_rejects_sha512_mismatch_with_matching_sha256(
-    new_release: tuple[Path, list[list[str]]],
-) -> None:
-    """Bytes recorded by `SHA256SUMS` must also equal the lockfile's sha512."""
-    root, _ = new_release
-    rewrite(
-        root / "package-lock.json",
-        merge_at("packages", "node_modules/@earendil-works/pi-ai", values={"integrity": sri(b"other")}),
-    )
-    with pytest.raises(ValueError, match=r"integrity` mismatch for '@earendil-works/pi-ai'"):
-        verify_root_overrides(root)
-
-
-def test_root_override_gate_rejects_altered_tarball_bytes(
-    monkeypatch: pytest.MonkeyPatch, new_release: tuple[Path, list[list[str]]]
-) -> None:
-    """Served bytes that differ from the recorded sha256 fail before provenance."""
-    root, gh_calls = new_release
-    monkeypatch.setattr(release, "urlopen", lambda *_a, **_k: HTTPBody(NEW_BYTES + b"tampered"))
-    with pytest.raises(ValueError, match="Release checksum mismatch"):
-        verify_root_overrides(root)
-    assert gh_calls == []
-
-
-def test_root_override_gate_rejects_altered_legacy_bytes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """Frozen legacy sha256 values still bind the bytes; nothing is skipped for legacy tags."""
-    write_root(tmp_path, "v1.3.0-nredd.6")
-    monkeypatch.setattr(release, "urlopen", lambda *_a, **_k: HTTPBody(b"altered"))
-    monkeypatch.setattr(release, "verify_provenance", lambda *_a: pytest.fail("legacy has no provenance"))
-    with pytest.raises(ValueError, match="Release checksum mismatch"):
-        verify_root_overrides(tmp_path)
-
-
-@pytest.mark.parametrize("missing_gh", [True, False])
-def test_root_override_gate_fails_on_provenance_failure_or_missing_gh(
-    monkeypatch: pytest.MonkeyPatch,
-    new_release: tuple[Path, list[list[str]]],
-    tmp_path: Path,
-    missing_gh: bool,
-) -> None:
-    """A non-legacy tag without verifiable provenance, or without `gh`, is a hard failure."""
-    root, _ = new_release
-    if missing_gh:
-        monkeypatch.setattr(release, "GH_BIN", str(tmp_path / "absent-gh"))
-        with pytest.raises(FileNotFoundError, match="requires `gh`"):
-            verify_root_overrides(root)
-        return
-
-    def refuse(argv: list[str], **_kwargs: Any) -> str:
-        """Simulate `gh attestation verify` rejecting the artifact.
-
-        Parameters:
-            argv (list[str]): GitHub CLI command.
-            **_kwargs (Any): ignored subprocess options.
-
-        Raises:
-            subprocess.CalledProcessError: always.
-        """
-        raise subprocess.CalledProcessError(1, argv, output="no matching attestation")
-
-    monkeypatch.setattr(subprocess, "check_output", refuse)
-    with pytest.raises(RuntimeError, match=r"provenance verification failed.*no matching attestation"):
-        verify_root_overrides(root)
-
-
-def test_root_override_gate_requires_every_core_asset_in_sha256sums(
-    monkeypatch: pytest.MonkeyPatch, new_release: tuple[Path, list[list[str]]]
-) -> None:
-    """A new tag whose `SHA256SUMS` omits one of the four assets is rejected."""
-    root, _ = new_release
-    partial = dict(list(checksums_for(NEW_TAG, NEW_BYTES).items())[:-1])
-    monkeypatch.setattr(release, "release_checksums", lambda _tag: partial)
-    with pytest.raises(ValueError, match="does not publish checksums"):
-        verify_root_overrides(root)
-
-
-@pytest.mark.parametrize("breakage", ["extra", "missing", "blanket", "foreign_url", "wrong_asset", "nested"])
-def test_root_override_gate_rejects_unexpected_override_shapes(
-    new_release: tuple[Path, list[list[str]]], breakage: str
-) -> None:
-    """No extra, blanket, foreign or mismatched override and no nested lock copy is tolerated."""
-    root, _ = new_release
-    url = release.release_package_urls(NEW_TAG)["pi-tui"]
-    edits: dict[str, Edit] = {
-        "extra": merge_at("overrides", values={"@earendil-works/pi-mcp": url}),
-        "missing": lambda doc: doc["overrides"].pop("@earendil-works/pi-tui"),
-        "blanket": merge_at("overrides", values={"@earendil-works/pi-tui": {".": url}}),
-        "foreign_url": merge_at(
-            "overrides", values={"@earendil-works/pi-tui": "https://example.com/pi-tui.tgz"}
-        ),
-        "wrong_asset": merge_at(
-            "overrides",
-            values={"@earendil-works/pi-tui": release.release_package_urls(NEW_TAG)["pi-ai"]},
-        ),
-    }
-    if breakage == "nested":
-        rewrite(
-            root / "package-lock.json",
-            merge_at(
-                "packages",
-                values={
-                    "node_modules/x/node_modules/@earendil-works/pi-tui": {"resolved": "https://e/x.tgz"}
-                },
-            ),
-        )
-        match = "Nested lock entries"
-    else:
-        rewrite(root / "package.json", edits[breakage])
-        match = "overrides|Override"
-    with pytest.raises(ValueError, match=match):
-        verify_root_overrides(root)
 
 
 FIXTURE_STOCK_VERSION = "1.9.0"
@@ -1556,13 +837,37 @@ def test_stock_root_gate_requires_a_reviewed_pin_file(stock_root: Path) -> None:
         verify_root_overrides(stock_root)
 
 
-def test_mixed_or_blanket_overrides_fall_through_to_the_fork_shape_check(stock_root: Path) -> None:
-    """Mixed versions or non-string overrides are never stock; the fork verifier names the problem."""
+def test_a_lock_entry_without_sha512_integrity_is_refused(stock_root: Path) -> None:
+    """A weak lockfile `integrity` for a reviewed package fails the stock gate."""
+    rewrite(
+        stock_root / "package-lock.json",
+        merge_at("packages", "node_modules/@earendil-works/pi-ai", values={"integrity": "sha1-abc"}),
+    )
+    with pytest.raises(ValueError, match="not sha512 SRI"):
+        verify_root_overrides(stock_root)
+
+
+def test_release_urls_refuse_a_non_release_tag() -> None:
+    """Only `vX.Y.Z-nredd.N` tags name historical core release assets."""
+    with pytest.raises(ValueError, match="Not a core fork release tag"):
+        release.release_package_urls("main")
+
+
+def test_attestation_verification_requires_gh(tmp_path: Path) -> None:
+    """A missing `gh` fails closed before any child runs."""
+    asset = tmp_path / "asset.tgz"
+    asset.write_bytes(b"x")
+    with pytest.raises(FileNotFoundError, match="requires `gh`"):
+        release.verify_attestation(asset, "o/r", "workflow", "ref", gh_bin=str(tmp_path / "missing"))
+
+
+def test_mixed_or_blanket_overrides_are_refused_as_non_stock(stock_root: Path) -> None:
+    """Mixed versions or non-string overrides are never stock, and fork URL overrides are retired."""
     rewrite(stock_root / "package.json", merge_at("overrides", values={"@earendil-works/pi-tui": "1.8.0"}))
-    with pytest.raises(ValueError, match="Override '@earendil-works/pi-coding-agent' must be a"):
+    with pytest.raises(ValueError, match="exact stock versions"):
         verify_root_overrides(stock_root)
     rewrite(stock_root / "package.json", merge_at("overrides", values={"@earendil-works/pi-tui": "latest"}))
-    with pytest.raises(ValueError, match="must be a"):
+    with pytest.raises(ValueError, match="exact stock versions"):
         verify_root_overrides(stock_root)
 
 
@@ -1571,8 +876,9 @@ def test_root_override_gate_runs_before_install_and_blocks_it(tmp_path: Path) ->
     root = tmp_path / "root"
     root.mkdir()
     shutil.copy(Path(__file__).resolve().parents[3] / "Makefile", root / "Makefile")
-    (root / "release").symlink_to(Path(__file__).resolve().parents[3] / "release")
-    write_root(root, "v1.3.0-nredd.6")
+    (root / "release").mkdir()
+    (root / "release/pi_release").symlink_to(Path(__file__).resolve().parents[3] / "release/pi_release")
+    write_stock_root(root)
     rewrite(
         root / "package-lock.json",
         merge_at("packages", "node_modules/@earendil-works/pi-ai", values={"resolved": "https://e/x.tgz"}),
@@ -1656,7 +962,7 @@ def test_root_npmrc_bounds_npm_fetch_retries_for_every_workspace() -> None:
     env = {key: value for key, value in os.environ.items() if not key.lower().startswith("npm_config_")}
     seen = subprocess.run(
         [
-            release.NPM_BIN,
+            NPM_BIN,
             "exec",
             "--offline",
             "-c",
@@ -1675,7 +981,25 @@ def test_root_npmrc_bounds_npm_fetch_retries_for_every_workspace() -> None:
 def test_cli_verify_flag_reports_failure_and_rejects_prefix(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    """The CLI exits with the failure text and refuses the fetch-only `--prefix`."""
+    """A clean verification returns; a failure exits with its text and the retired `--prefix` is refused."""
+    calls: list[Path] = []
+
+    def record(root: Path) -> None:
+        """Record the verified root.
+
+        Parameters:
+            root (Path): repository root.
+
+        Returns:
+            None: the root is appended to `calls`.
+        """
+        calls.append(root)
+
+    monkeypatch.setattr(release, "verify_root_overrides", record)
+    monkeypatch.setattr(sys, "argv", ["release", "--verify-root-overrides", "--root", str(tmp_path)])
+    release.main()
+    assert calls == [tmp_path.resolve()]
+    monkeypatch.undo()
     monkeypatch.setattr(sys, "argv", ["release", "--verify-root-overrides", "--root", str(tmp_path)])
     with pytest.raises(SystemExit, match="Root core override verification failed"):
         release.main()
@@ -1685,7 +1009,7 @@ def test_cli_verify_flag_reports_failure_and_rejects_prefix(
     assert caught.value.code == 2
 
 
-@pytest.mark.parametrize("caller", ["fetch", "snapshot", "checksums", "asset", "promotion", "attestation"])
+@pytest.mark.parametrize("caller", ["fetch", "snapshot", "checksums", "promotion", "attestation"])
 @pytest.mark.parametrize(
     ("failure", "reason", "status"),
     [
@@ -1776,7 +1100,6 @@ def test_shared_fetch_diagnostics_are_stable(
         "fetch": partial(release.fetch_bytes, url),
         "snapshot": partial(install.download, url, destination),
         "checksums": partial(release.release_checksums, NEW_TAG),
-        "asset": partial(release.download_verified_asset, url, NEW_TAG, {}, destination),
         "promotion": partial(promotion._fetch_asset, url, destination),
         "attestation": partial(release.attestation_bundle, "o/r", artifact, destination),
     }
@@ -1784,7 +1107,6 @@ def test_shared_fetch_diagnostics_are_stable(
         "fetch": release.FetchError,
         "snapshot": install.VerificationError,
         "checksums": ValueError,
-        "asset": release.FetchError,
         "promotion": promotion.EvidenceError,
         "attestation": AttestationRateLimitedError if status in {403, 429} else RuntimeError,
     }
@@ -2165,10 +1487,19 @@ def test_integrity_refusals_are_never_retried(
     with scripted_http([reply, (200, {}, NEW_BYTES)]) as (url, opener, requests):
         monkeypatch.setattr(release, "urlopen", opener)
         checksums = {url: hashlib.sha256(NEW_BYTES).hexdigest()}
+        asset = tmp_path / "asset.tgz"
+
+        def fetch_and_verify() -> None:
+            """Download the asset and require its recorded sha256, as a verified fetch does.
+
+            Returns:
+                None: the asset was fetched and verified.
+            """
+            asset.write_bytes(release.fetch_bytes(url))
+            release.verify_asset(asset, url, checksums)
+
         with pytest.raises((release.FetchError, ValueError), match=match):
-            release.download_verified_asset(
-                url, NEW_TAG, checksums, tmp_path / "asset.tgz", provenance=lambda *_: None
-            )
+            fetch_and_verify()
     assert requests == ["/asset.tgz"]
     assert no_backoff == []
 
@@ -2500,7 +1831,7 @@ def test_release_checksums_refuse_unusable_files(
     ("manifest", "message"),
     [
         ("[]", "^Expected a JSON object in '.*package\\.json'$"),
-        ("{}", "^Root `package.json` has no `overrides` object$"),
+        ("{}", "^Root core overrides must be exact stock versions"),
     ],
 )
 def test_root_override_gate_refuses_a_manifest_without_overrides(
@@ -2518,52 +1849,13 @@ def test_root_override_gate_refuses_a_manifest_without_overrides(
         verify_root_overrides(tmp_path)
 
 
-def test_fetch_release_requires_the_selected_npm(tmp_path: Path) -> None:
-    """A missing npm dispatcher is refused after the offline legacy checksums, before the prefix exists."""
-    npm = tmp_path / "absent" / "npm"
-    with pytest.raises(
-        FileNotFoundError, match=f"^Release installation requires `npm` at '{re.escape(str(npm))}'$"
-    ):
-        fetch_release("v1.3.0-nredd.7", tmp_path / "prefix", npm_bin=str(npm))
-    assert not (tmp_path / "prefix").exists()
-
-
-def test_cli_verifies_root_overrides_or_fetches_the_selected_tag(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    """A clean verification returns; `--tag` needs `--prefix` and installs it."""
-    calls: list[tuple[str, Path]] = []
-    monkeypatch.setattr(release, "verify_root_overrides", lambda root: calls.append(("verify", root)))
-    monkeypatch.setattr(release, "fetch_release", lambda tag, prefix: calls.append((tag, prefix)))
-    for argv in (
-        ["--verify-root-overrides", "--root", str(tmp_path)],
-        ["--tag", "v1.3.0-nredd.8", "--prefix", str(tmp_path / "a")],
-    ):
-        monkeypatch.setattr(sys, "argv", ["release", *argv])
-        release.main()
-    assert calls == [
-        ("verify", tmp_path.resolve()),
-        ("v1.3.0-nredd.8", (tmp_path / "a").resolve()),
-    ]
-    monkeypatch.setattr(sys, "argv", ["release", "--tag", "v1.3.0-nredd.8"])
-    with pytest.raises(SystemExit) as caught:
-        release.main()
-    assert caught.value.code == 2
-    assert len(calls) == 2
-
-
-def test_module_entrypoint_rejects_a_fetch_without_prefix(
+def test_module_entrypoint_requires_the_verify_flag(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`python -m pi_release.release --tag` without `--prefix` is a usage error before any download."""
-    monkeypatch.setattr(sys, "argv", ["release", "--tag", "v1.3.0-nredd.8"])
+    """`python -m pi_release.release` without `--verify-root-overrides` is a usage error."""
+    monkeypatch.setattr(sys, "argv", ["release"])
     monkeypatch.delitem(sys.modules, "pi_release.release")
     with pytest.raises(SystemExit) as caught:
         runpy.run_module("pi_release.release", run_name="__main__")
     assert caught.value.code == 2
-    assert "`--prefix` is required with `--tag`" in capsys.readouterr().err
-
-
-def test_staged_packages_are_release_packages() -> None:
-    """Every staged package is a verified release asset, so the two tables cannot drift."""
-    assert set(STAGED_PACKAGES) <= set(RELEASE_PACKAGES)
+    assert "--verify-root-overrides" in capsys.readouterr().err
