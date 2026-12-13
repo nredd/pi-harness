@@ -241,7 +241,9 @@ export async function createInteractiveHarness({
 		}
 		function getStyledLine(row: number) {
 			const buffer = emulator.buffer.active;
-			const line = buffer.getLine(buffer.viewportY + row);
+			// The alternate buffer wraps out-of-range indexes instead of returning undefined, so bound the row ourselves.
+			const index = buffer.viewportY + row;
+			const line = index < buffer.length ? buffer.getLine(index) : undefined;
 			return Array.from({ length: terminal.columns }, (_, i) => {
 				const cell = line?.getCell(i);
 				if (!cell) throw new Error(`Missing xterm cell at row ${row}, column ${i}`);
@@ -305,6 +307,11 @@ export async function createInteractiveHarness({
 		return {
 			get harness() {
 				return harness;
+			},
+			/** The screen the stock host bound; tests may spy on its frame requests. */
+			get tui() {
+				if (!tui) throw new Error("Interactive session did not bind its UI");
+				return tui;
 			},
 			terminal: {
 				get columns() {
