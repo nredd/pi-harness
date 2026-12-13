@@ -1,6 +1,6 @@
 # @nredd/pi-subagents
 
-Child runtime (#1719): selected extensions are trusted code in the same process and trust domain as the child, with the child's credential and model configuration; nothing here is a sandbox. Children use separate session and model runtime state but one process home: a distinct `homeDir` is refused. A child starts only on a model its own runtime resolves from configuration (built-in catalog, `models.json`) with configured auth; otherwise startup fails with a message naming it, and the model is never substituted. Credentials: only a runtime-source key (e.g. `--api-key`) is copied to the child; stored credentials come from the shared process home. A model whose provider the parent registered at runtime (an extension or native provider) is refused with an error naming the provider: equal metadata in the child is not proof it is the same provider. A parent virtual route is not inherited either (stock exposes no parent registrant): it starts only when a selected `extensions:` entry registers the same route, and otherwise fails saying so. `extensions: true` and `"*"` pass every configured extension path explicitly to the child; stock autoload is never used. Conflicting selected-provider registrations and observed selection drift fail the run, including on resume; this does not undo a dispatched request. Reloads stay in child context. Tool scope and Plan are checked at execution on private arguments, not just at hook entry. If the Plan policy is unavailable, the read-only built-in exception requires the live winning owned definition; the existing SDK delegation exemptions still apply. A capped run without a complete report returns incomplete (see [Graceful Max Turns](#graceful-max-turns)): there is no forced final-report turn.
+Child runtime (#1719): selected extensions are trusted code in the same process and trust domain as the child, with the child's credential and model configuration; nothing here is a sandbox. Children use separate session and model runtime state; see [In-process factory, clock and home](#in-process-factory-clock-and-home) for home handling. A child starts only on a model its own runtime resolves from configuration (built-in catalog, `models.json`) with configured auth; otherwise startup fails with a message naming it, and the model is never substituted. Credentials: only a runtime-source key (e.g. `--api-key`) is copied to the child; stored credentials come from the shared process home. A model whose provider the parent registered at runtime (an extension or native provider) is refused with an error naming the provider: equal metadata in the child is not proof it is the same provider. A parent virtual route is not inherited either (stock exposes no parent registrant): it starts only when a selected `extensions:` entry registers the same route, and otherwise fails saying so. `extensions: true` and `"*"` pass every configured extension path explicitly to the child; stock autoload is never used. Conflicting selected-provider registrations and observed selection drift fail the run, including on resume; this does not undo a dispatched request. Reloads stay in child context. Tool scope and Plan are checked at execution on private arguments, not just at hook entry. If the Plan policy is unavailable, the read-only built-in exception requires the live winning owned definition; the existing SDK delegation exemptions still apply. See [Graceful Max Turns](#graceful-max-turns) for capped runs.
 
 `@nredd/pi-subagents` is maintained in [`nredd/pi-harness`](https://github.com/nredd/pi-harness/tree/main/packages/subagents). It was imported with history from [`nredd/pi-subagents`](https://github.com/nredd/pi-subagents) commit [`526fa2df76ba85df31bd14a843fae370e8efe78a`](https://github.com/nredd/pi-subagents/commit/526fa2df76ba85df31bd14a843fae370e8efe78a), tagged `v0.22.0-nredd.5`, which is rebased on [`tintinweb/pi-subagents`](https://github.com/tintinweb/pi-subagents) master commit `ca93a5247e72e7053fcd10bea7125d6c4205f949`. Original authorship and the MIT `LICENSE` are retained; subsequent local changes are maintained by nredd.
 
@@ -116,9 +116,7 @@ files (`tests/{session-scenarios,fleet-session,viewer-session}.test.ts` and `tes
 both engines. They target stock Pi 1.9 via the shared test workspace’s `createHarness`
 and `createInteractiveHarness`/`@xterm/headless`, real child sessions and git, one injected extension
 clock, promise-held tools/streams and raw SGR mouse input. Homes, settings and provider credentials
-are fixtures; no installed pi or real-clock sleeps are needed. Existing old-host strict-mode
-coverage explicitly removes the optional SDK export; the shared faux runtime uses the host's real
-`withBeforeProviderRequest` facade.
+are fixtures; no installed pi or real-clock sleeps are needed. The shared faux runtime uses the host's real `withBeforeProviderRequest` facade.
 
 ### Other hosts
 
@@ -1498,7 +1496,7 @@ Named preloads use Pi's configured-resource resolution and parser. Trusted proje
 
 **Name matching:** Pi matches a skill by its frontmatter `name:`. The compatibility lookup runs only when Pi finds no enabled or disabled skill of that name, and matches by file or directory name instead, so a `review/` directory declaring `name: other` answers both `other` and `review`. Per root, `foo` resolves to the first of `<root>/foo.md`, `<root>/foo/SKILL.md`, then `<root>/*/.../foo/SKILL.md` by recursive descent. Descent skips dotfile directories and `node_modules`, never enters a directory that has its own `SKILL.md`, and is byte-order sorted. An unreadable match is skipped and the walk continues. Names with path-traversal characters are rejected: anything but a leading letter or digit followed by letters, digits, `.`, `_` or `-`, or longer than 128 chars. The project compatibility roots (`.pi/skills`, each `.agents/skills`) are walked only for a trusted project.
 
-**Project links:** automatically discovered project roots reject symlinks at `<cwd>/.pi`, `.pi/skills`, each ancestor `.agents`, `.agents/skills`, and their skill entries. This filter runs before this extension accepts project candidates; a separate untrusted Pi resolution restores only a user or package candidate that Pi's realpath deduplication hid behind a rejected project alias, retaining Pi's package-identity precedence. A candidate whose path cannot be canonicalized (raced away or unreadable) is never restored, and the rest of the preload continues. User compatibility roots and installed package resources retain Pi's normal link handling, so a project or global package's `skills/<name>` symlink that points outside the package is followed and injected. The former loader refused links under project roots only; packages were never covered by that refusal, and this matches Pi. An explicit injected home excludes the runtime process's ambient `~/.agents/skills` result while preserving `<home>/.agents/skills`, so ambient content cannot enter a child prompt. The host still scans the ambient location; this extension filters returned resources rather than providing filesystem isolation.
+**Project links:** automatically discovered project roots reject symlinks at `<cwd>/.pi`, `.pi/skills`, each ancestor `.agents`, `.agents/skills`, and their skill entries. This filter runs before this extension accepts project candidates; a separate untrusted Pi resolution restores only a user or package candidate that Pi's realpath deduplication hid behind a rejected project alias, retaining Pi's package-identity precedence. A candidate whose path cannot be canonicalized (raced away or unreadable) is never restored, and the rest of the preload continues. User compatibility roots and installed package resources retain Pi's normal link handling, so a project or global package's `skills/<name>` symlink that points outside the package is followed and injected. The former loader refused links under project roots only; packages were never covered by that refusal, and this matches Pi. Preloading uses the process home; a distinct injected home is refused as described in [In-process factory, clock and home](#in-process-factory-clock-and-home).
 
 ## Tool Denylist
 
@@ -2557,8 +2555,7 @@ tests, which assert operation counts. The benchmark entry points and sampling be
 
 `tests/{restart-lifecycle-diagnosis,stale-ctx-captured,stale-ctx-recovery}.test.ts` import
 `createHarness` and the faux builders from `@nredd/pi-test-lib/harness`, not the fork's `/testing`
-root. They still run only against the fork: the shared harness changes their imports, not their
-fork contracts.
+root. They run against the shared stock Pi harness.
 
 `tests/fixture-boundary.test.ts` bundles those three entries with esbuild and rejects any
 `@earendil-works/pi-coding-agent` or `@earendil-works/pi-tui` `/testing` import it can see: static
@@ -2568,9 +2565,7 @@ imports and `import()`/`require()` with a literal specifier. It does not see com
 condition. `ScenarioSession`'s on-demand `./scenario-terminal.ts` edge is external in that graph;
 only the test's control case and `scenario-session-headless.test.ts` check it.
 
-Still open under #916: `packages/todo/tests/fixtures/settled-row.ts` still imports fork testing
-exports in this branch. Terminal and workflow rendering remain unverified on stock. Fleet and
-viewer terminal scenarios share their owned settings sandbox with Pi and opt into `Agent` and
+Fleet and viewer terminal scenarios share their owned settings sandbox with Pi and opt into `Agent` and
 `get_subagent_result`. They retain real child lifecycle, raw editor reload, mouse and disk resume
 checks.
 
