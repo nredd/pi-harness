@@ -1481,7 +1481,11 @@ def test_root_override_gate_rejects_unexpected_override_shapes(
         verify_root_overrides(root)
 
 
-STOCK_VERSION = "1.9.0"
+FIXTURE_STOCK_VERSION = "1.9.0"
+CORE_KEY = "node_modules/@earendil-works/"
+LOCK, MANIFEST = "package-lock.json", "package.json"
+PIN = f"release/upstream/pi-{FIXTURE_STOCK_VERSION}.json"
+FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
 STOCK_PACKAGES = ("pi-agent-core", "pi-ai", "pi-codemode", "pi-coding-agent", "pi-mcp", "pi-tui")
 
 
@@ -1496,7 +1500,7 @@ def write_stock_root(root: Path) -> None:
     """
     digests = {package: hashlib.sha512(package.encode()).hexdigest() for package in STOCK_PACKAGES}
     pin = {
-        "tag": f"v{STOCK_VERSION}",
+        "tag": f"v{FIXTURE_STOCK_VERSION}",
         "npm": {"sha512": digests["pi-coding-agent"]},
         "siblings": {
             f"node_modules/@earendil-works/{package}": {"sha512": digest}
@@ -1505,13 +1509,13 @@ def write_stock_root(root: Path) -> None:
         },
     }
     (root / "release" / "upstream").mkdir(parents=True)
-    (root / "release" / "upstream" / f"pi-{STOCK_VERSION}.json").write_text(json.dumps(pin))
-    overrides = {f"@earendil-works/{package}": STOCK_VERSION for package in release.RELEASE_PACKAGES}
+    (root / "release" / "upstream" / f"pi-{FIXTURE_STOCK_VERSION}.json").write_text(json.dumps(pin))
+    overrides = {f"@earendil-works/{package}": FIXTURE_STOCK_VERSION for package in release.RELEASE_PACKAGES}
     (root / "package.json").write_text(json.dumps({"overrides": overrides}))
     packages = {
         f"node_modules/@earendil-works/{package}": {
-            "version": STOCK_VERSION,
-            "resolved": f"https://registry.npmjs.org/@earendil-works/{package}/-/{package}-{STOCK_VERSION}.tgz",
+            "version": FIXTURE_STOCK_VERSION,
+            "resolved": f"https://registry.npmjs.org/@earendil-works/{package}/-/{package}-{FIXTURE_STOCK_VERSION}.tgz",
             "integrity": "sha512-" + base64.b64encode(bytes.fromhex(digest)).decode(),
         }
         for package, digest in digests.items()
@@ -1560,35 +1564,30 @@ def test_real_repository_root_passes_the_stock_gate(monkeypatch: pytest.MonkeyPa
     verify_root_overrides(root)
 
 
-KEY = "node_modules/@earendil-works/"
-LOCK, PIN, MANIFEST = "package-lock.json", "release/upstream/pi-1.9.0.json", "package.json"
-FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
-
-
 @pytest.mark.parametrize(
     ("target", "edit", "match"),
     [
         pytest.param(
             LOCK,
-            merge_at("packages", KEY + "pi-ai", values={"integrity": sri(b"x")}),
+            merge_at("packages", CORE_KEY + "pi-ai", values={"integrity": sri(b"x")}),
             r"`integrity` for '@earendil-works/pi-ai'.*reviewed",
             id="integrity",
         ),
         pytest.param(
             LOCK,
-            merge_at("packages", KEY + "pi-mcp", values={"integrity": sri(b"x")}),
+            merge_at("packages", CORE_KEY + "pi-mcp", values={"integrity": sri(b"x")}),
             r"`integrity` for '@earendil-works/pi-mcp'",
             id="sibling_integrity",
         ),
         pytest.param(
             LOCK,
-            merge_at("packages", KEY + "pi-tui", values={"resolved": "https://e/x.tgz"}),
+            merge_at("packages", CORE_KEY + "pi-tui", values={"resolved": "https://e/x.tgz"}),
             r"`resolved` for '@earendil-works/pi-tui'",
             id="resolved",
         ),
         pytest.param(
             LOCK,
-            merge_at("packages", KEY + "pi-tui", values={"version": "1.3.0"}),
+            merge_at("packages", CORE_KEY + "pi-tui", values={"version": "1.3.0"}),
             r"`version` for '@earendil-works/pi-tui'",
             id="version",
         ),
@@ -1614,7 +1613,7 @@ FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
         ),
         pytest.param(
             LOCK,
-            merge_at("packages", values={"node_modules/a/" + KEY + "pi-ai": {}}),
+            merge_at("packages", values={"node_modules/a/" + CORE_KEY + "pi-ai": {}}),
             r"Nested lock entries",
             id="nested",
         ),
@@ -1633,9 +1632,22 @@ FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
             r"alias or duplicate a reviewed Pi package",
             id="alias_spec",
         ),
+        *[
+            pytest.param(
+                LOCK,
+                merge_at(
+                    "packages",
+                    values={"packages/w": {table: {"x": "npm:@earendil-works/pi-ai@1.3.0"}}},
+                ),
+                r"alias or duplicate a reviewed Pi package",
+                id=f"alias_in_{table}",
+            )
+            for table in release.SPEC_TABLES
+            if table != "dependencies"
+        ],
         pytest.param(
             LOCK,
-            lambda doc: doc["packages"].pop(KEY + "pi-codemode"),
+            lambda doc: doc["packages"].pop(CORE_KEY + "pi-codemode"),
             r"no `packages` entry for 'node_modules/@earendil-works/pi-codemode'",
             id="missing_entry",
         ),
@@ -1644,7 +1656,7 @@ FORK_SPEC = release.RELEASE_URL_PREFIX + "v1/x.tgz"
         pytest.param(PIN, merge_at(values={"tag": "v1.3.0"}), r"not a `v1.9.0` pin", id="wrong_tag"),
         pytest.param(
             PIN,
-            lambda doc: doc["siblings"].pop(KEY + "pi-ai"),
+            lambda doc: doc["siblings"].pop(CORE_KEY + "pi-ai"),
             r"does not review overrides",
             id="unreviewed",
         ),

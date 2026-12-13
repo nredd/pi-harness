@@ -43,7 +43,7 @@ from pathlib import Path
 from socket import gaierror
 from ssl import SSLError
 from types import MappingProxyType
-from typing import IO, override
+from typing import IO, cast, override
 from urllib import request as urllib_request
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, unquote, urlsplit
@@ -62,8 +62,11 @@ CHILD_PATH: ContextVar[str | None] = ContextVar("installer_child_path", default=
 TAG = re.compile(r"^v(?P<version>\d+\.\d+\.\d+)-nredd\.\d+$")
 SHA256_HEX = re.compile(r"[0-9a-f]{64}")
 SRI_SHA512 = re.compile(r"sha512-[A-Za-z0-9+/]{86}==")
-_SPEC_FIELDS = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies")
 SHA512_HEX = re.compile(r"[0-9a-f]{128}")
+STOCK_VERSION = re.compile(r"\d+\.\d+\.\d+")
+NPM_REGISTRY = "https://registry.npmjs.org/"
+# Lock entry tables whose values are dependency specs; any may carry an `npm:<name>@` alias.
+SPEC_TABLES = ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies", "overrides")
 CODING_AGENT_TARBALL = "earendil-works-pi-coding-agent-1.3.0.tgz"
 TUI_TARBALL = "earendil-works-pi-tui-1.3.0.tgz"
 AGENT_CORE_TARBALL = "earendil-works-pi-agent-core-1.3.0.tgz"
@@ -125,8 +128,6 @@ CORE_REPO = "nredd/pi"
 ATTESTATION_WORKFLOW = f"{CORE_REPO}/.github/workflows/fork-release.yml"
 RELEASE_URL_PREFIX = f"https://github.com/{CORE_REPO}/releases/download/"
 ROOT_OVERRIDE_SCOPE = "@earendil-works/"
-STOCK_VERSION = re.compile(r"\d+\.\d+\.\d+")
-NPM_REGISTRY = "https://registry.npmjs.org/"
 ATTESTATIONS_API = "https://api.github.com"
 RATE_LIMIT_STATUSES = frozenset({403, 429})
 # Transient transport failures `fetch_bytes` retries from scratch; nothing else is retried.
@@ -1380,6 +1381,18 @@ def _mentions_fork_release(value: object) -> bool:
     return False
 
 
+def _spec_strings(value: object) -> list[str]:
+    """Return the string values of a dependency table, or nothing for any other shape.
+
+    Parameters:
+        value (object): a lock dependency table.
+
+    Returns:
+        list[str]: dependency spec strings.
+    """
+    return [item for item in value.values() if isinstance(item, str)] if isinstance(value, dict) else []
+
+
 def _is_aliased_copy(path: str, entry: object, reviewed: Iterable[str]) -> bool:
     """Report whether a lock entry is a non-canonical copy of a reviewed package, by identity not path.
 
@@ -1394,25 +1407,13 @@ def _is_aliased_copy(path: str, entry: object, reviewed: Iterable[str]) -> bool:
     """
     if not isinstance(entry, dict):
         return False
+    specs = [spec for table in SPEC_TABLES for spec in _spec_strings(entry.get(table))]
     for name in reviewed:
         if path == f"node_modules/{name}":
             continue
-        specs = [spec for field in _SPEC_FIELDS for spec in _dict_values(entry.get(field))]
         if entry.get("name") == name or any(f"npm:{name}@" in spec for spec in specs):
             return True
     return False
-
-
-def _dict_values(value: object) -> list[str]:
-    """Return the string values of a dependency table, or nothing for any other shape.
-
-    Parameters:
-        value (object): a lock dependency table.
-
-    Returns:
-        list[str]: dependency spec strings.
-    """
-    return [item for item in value.values() if isinstance(item, str)] if isinstance(value, dict) else []
 
 
 def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], version: str) -> None:
@@ -1431,13 +1432,9 @@ def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], versio
             lock entry, a fork release URL in any string of a `packages` entry (`resolved`, dependency
             specs, overrides), an aliased copy of a reviewed package, or an override the pin does not review.
     """
-    overrides = manifest.get("overrides")
+    overrides = manifest["overrides"]  # `_stock_override_version` selected this path only for a dict
     required_overrides = {f"{ROOT_OVERRIDE_SCOPE}{package}" for package in RELEASE_PACKAGES}
-    scoped = (
-        {name for name in overrides if name.startswith(ROOT_OVERRIDE_SCOPE)}
-        if isinstance(overrides, dict)
-        else set()
-    )
+    scoped = {name for name in cast("dict[str, object]", overrides) if name.startswith(ROOT_OVERRIDE_SCOPE)}
     if scoped != required_overrides:
         raise ValueError(
             f"Root `{ROOT_OVERRIDE_SCOPE}*` overrides must be exactly {sorted(required_overrides)}, "
@@ -1476,8 +1473,8 @@ def _verify_stock_root_overrides(root: Path, manifest: dict[str, object], versio
             raise ValueError(
                 f"Lockfile `integrity` for '{name}' is '{integrity}', reviewed '{reviewed_integrity}'"
             )
-        entry = packages[f"node_modules/{name}"]  # `_locked_integrity` proved it is an object
-        if not isinstance(entry, dict) or entry.get("version") != version:
+        entry = cast("dict[str, object]", packages[f"node_modules/{name}"])  # `_locked_integrity` checked it
+        if entry.get("version") != version:
             raise ValueError(f"Lockfile `version` for '{name}' is not '{version}'")
         LOGGER.info(f"Root stock package '{name}' matches reviewed pin '{version}'")
 
