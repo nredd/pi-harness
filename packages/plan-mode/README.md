@@ -50,7 +50,7 @@ Use a Codex-like `/plan` mode to explore a codebase, resolve important questions
 ## 📦 Install
 
 This release requires Pi 0.80.6 or newer.
-That is the loading floor. The stock Pi changelog lists `context_with_system` under 0.87.0; I did not verify earlier 0.8x sources. On a core that does not emit it, the package still loads but the hook-dependent features below may not run.
+That is the loading floor. The stock Pi changelog lists `context_with_system` under 0.87.0; earlier 0.8x sources are unchecked. On a core that does not emit it, the package still loads but the hook-dependent features below may not run.
 Native PowerShell tool support requires Pi 0.84.3 or newer on Windows; earlier Pi versions omit that optional tool and retain the existing Plan policy.
 
 ```bash
