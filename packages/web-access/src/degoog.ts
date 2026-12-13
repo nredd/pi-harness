@@ -169,14 +169,9 @@ function hostMatchesDomain(hostname: string, domain: string): boolean {
 	return hostname === domain || hostname.endsWith(`.${domain}`);
 }
 
-function matchesDomainFilters(url: string, filters: NormalizedDomainFilters): boolean {
+function matchesDomainFilters(url: URL, filters: NormalizedDomainFilters): boolean {
 	if (filters.allowed.length === 0 && filters.blocked.length === 0) return true;
-	let hostname: string;
-	try {
-		hostname = new URL(url).hostname.toLowerCase();
-	} catch {
-		return false;
-	}
+	const hostname = url.hostname.toLowerCase();
 	if (filters.allowed.length > 0 && !filters.allowed.some((domain) => hostMatchesDomain(hostname, domain)))
 		return false;
 	return !filters.blocked.some((domain) => hostMatchesDomain(hostname, domain));
@@ -313,7 +308,7 @@ export async function searchWithDegoog(query: string, options: SearchOptions = {
 		}
 		// Only absolute HTTP(S) links are usable as citations or fetch targets.
 		if (resultUrl.protocol !== "http:" && resultUrl.protocol !== "https:") continue;
-		if (!matchesDomainFilters(resultUrl.href, filters)) continue;
+		if (!matchesDomainFilters(resultUrl, filters)) continue;
 		if (seen.has(resultUrl.href)) continue;
 		seen.add(resultUrl.href);
 		results.push({
