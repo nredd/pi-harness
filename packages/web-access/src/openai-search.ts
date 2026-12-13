@@ -296,9 +296,9 @@ async function resolvePiAuth(
 	ctx: ExtensionContext,
 	responsesUrl: string,
 	providers: readonly string[],
-	modelOverride?: string,
-	hasExplicitResponsesUrl = false,
-	useProviderBaseUrl = false,
+	modelOverride: string | undefined,
+	hasExplicitResponsesUrl: boolean,
+	useProviderBaseUrl: boolean,
 ): Promise<OpenAIAuth | undefined> {
 	let models: ReturnType<typeof ctx.modelRegistry.getAll>;
 	let invalidProviderUrlError: CustomOpenAIBaseUrlError | undefined;
@@ -340,8 +340,8 @@ async function resolvePiAuth(
 			try {
 				providerResponsesUrl = resolveProviderResponsesUrl(baseUrl, useCodexEndpoint);
 			} catch (err) {
-				if (!(err instanceof CustomOpenAIBaseUrlError)) throw err;
-				invalidProviderUrlError ??= err;
+				// resolveProviderResponsesUrl throws only CustomOpenAIBaseUrlError.
+				invalidProviderUrlError ??= err as CustomOpenAIBaseUrlError;
 				continue;
 			}
 		}
@@ -502,17 +502,14 @@ async function parseOpenAIResponse(response: Response): Promise<ParsedOpenAIResp
 	const trimmed = text.trim();
 	if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
 		try {
+			// Text starting with "{" or "[" parses to an object or an array.
 			const parsed = JSON.parse(trimmed);
-			const payload = Array.isArray(parsed)
-				? { output: parsed }
-				: parsed && typeof parsed === "object"
-					? (parsed as Record<string, unknown>)
-					: { output: [] };
+			const payload = Array.isArray(parsed) ? { output: parsed } : (parsed as Record<string, unknown>);
 			const output = Array.isArray(payload.output) ? payload.output : [];
 			return { payload, webSearchCallSeen: output.some(isWebSearchCall) };
 		} catch (err) {
-			const message = err instanceof Error ? err.message : String(err);
-			throw new Error(`OpenAI API returned invalid JSON: ${message}`);
+			// JSON.parse only ever throws Error instances.
+			throw new Error(`OpenAI API returned invalid JSON: ${(err as Error).message}`);
 		}
 	}
 
