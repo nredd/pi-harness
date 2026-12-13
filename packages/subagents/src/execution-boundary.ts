@@ -37,6 +37,8 @@ type ExtensionLike = { path: string; sourceInfo: SourceInfoLike; tools: Map<stri
 
 /** Definitions produced by `guardDefinition`; the audit's notion of "owned". */
 const guardedDefinitions = new WeakSet<object>();
+/** Runner-created built-ins and the exact guarded derivatives of those definitions. */
+const ownedBuiltinDefinitions = new WeakSet<object>();
 
 /** Whether `definition` was produced by this module. */
 export function isGuarded(definition: unknown): boolean {
@@ -111,6 +113,7 @@ class GuardedToolMap extends Map<string, RegisteredToolLike> {
 	override set(name: string, tool: RegisteredToolLike): this {
 		const entry: RegisteredToolLike = { ...tool };
 		entry.definition = guardDefinition(tool.definition, () => entry.sourceInfo, this.#decide);
+		if (ownedBuiltinDefinitions.has(tool.definition)) ownedBuiltinDefinitions.add(entry.definition);
 		return super.set(name, entry);
 	}
 }
@@ -147,6 +150,7 @@ export function isOwnedBuiltin(extension: object): boolean {
  */
 export function builtinToolExtensions(definitions: readonly ToolDefinition[]): Extension[] {
 	return definitions.map((definition) => {
+		ownedBuiltinDefinitions.add(definition);
 		const path = `builtin:${definition.name}`;
 		const sourceInfo = { path, source: "builtin", scope: "temporary", origin: "top-level" } as const;
 		const extension: Extension = {
@@ -164,6 +168,24 @@ export function builtinToolExtensions(definitions: readonly ToolDefinition[]): E
 		ownedBuiltinExtensions.add(extension);
 		return extension;
 	});
+}
+
+/** Verify the live first winner is the exact guarded definition owned by the runner. */
+export function isOwnedBuiltinWinner(
+	extensions: ReadonlyArray<{ tools: Map<string, { definition: unknown }> }>,
+	name: string,
+	definition: unknown,
+	source: string | undefined,
+): boolean {
+	const winner = extensions.find((extension) => extension.tools.has(name));
+	return (
+		source === "builtin" &&
+		isGuarded(definition) &&
+		ownedBuiltinDefinitions.has(definition as object) &&
+		winner !== undefined &&
+		isOwnedBuiltin(winner) &&
+		winner.tools.get(name)?.definition === definition
+	);
 }
 
 /**

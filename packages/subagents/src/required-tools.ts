@@ -39,6 +39,7 @@ export function registerSessionToolScope(session: AgentSession, inScope: () => S
 export interface SessionPlanScope {
 	cwd: string;
 	exempt: ReadonlySet<string>;
+	ownedBuiltin?: (toolName: string) => boolean;
 }
 
 /** Plan hook inputs registered by the runner, read when a required tool is checked against a Plan policy. */
@@ -284,7 +285,7 @@ function planBlocks(
 	const gate = { policy: input.planPolicy };
 	const exempt = scope?.exempt ?? new Set<string>();
 	const reasons = (PLAN_SHELL_PROBE_INPUTS.get(toolName) ?? [{}]).map((probe) =>
-		planGateReason(gate, { toolName, input: probe, cwd: scope?.cwd ?? "" }, () => tools, exempt),
+		planGateReason(gate, { toolName, input: probe, cwd: scope?.cwd ?? "" }, () => tools, exempt, scope?.ownedBuiltin),
 	);
 	return reasons[0] !== undefined && reasons.every((reason) => reason === reasons[0]);
 }

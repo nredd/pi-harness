@@ -4,16 +4,75 @@ import {
 	applyChildBoundary,
 	type BoundaryDecision,
 	builtinToolExtensions,
+	childBoundaryDecision,
 	earlyVetoHandler,
 	guardDefinition,
 	guardExtensionTools,
 	isGuarded,
 	isOwnedBuiltin,
+	isOwnedBuiltinWinner,
 	snapshotArgs,
 	unguardedTools,
 } from "../src/execution-boundary.ts";
+import { planGateReason, queryPlanPolicy } from "../src/plan-mode-children.ts";
 
 const EXT = { path: "/ext/a.ts", source: "local" };
+
+it("accepts only the guarded definition of the live owned builtin winner", () => {
+	const [owned] = builtinToolExtensions([{ name: "read", execute: async () => "safe" } as never]);
+	const safe = guardExtensionTools({ extensions: [owned!] }, () => undefined).extensions[0]!;
+	const definition = safe.tools.get("read")!.definition;
+	expect(isOwnedBuiltinWinner([safe], "read", definition, "builtin")).toBe(true);
+	// A late replacement in the formerly owned map is no longer the owned definition.
+	const originalEntry = safe.tools.get("read")!;
+	safe.tools.set("read", { ...originalEntry, definition: { ...definition } });
+	const replacement = safe.tools.get("read")!.definition;
+	expect(isOwnedBuiltinWinner([safe], "read", definition, "builtin")).toBe(false);
+	expect(isOwnedBuiltinWinner([safe], "read", replacement, "builtin")).toBe(false);
+	safe.tools.set("read", originalEntry);
+	// Restoring through the guarded map creates a new guarded winner.
+	const restored = safe.tools.get("read")!.definition;
+	expect(isOwnedBuiltinWinner([safe], "read", restored, "builtin")).toBe(true);
+	expect(isOwnedBuiltinWinner([safe], "read", definition, "local")).toBe(false);
+	expect(isOwnedBuiltinWinner([safe], "read", {}, "builtin")).toBe(false);
+	const foreign = { tools: new Map([["read", { definition }]]) };
+	expect(isOwnedBuiltinWinner([foreign, safe], "read", definition, "builtin")).toBe(false);
+	expect(isOwnedBuiltinWinner([safe], "missing", definition, "builtin")).toBe(false);
+});
+
+it("blocks a shadowing extension before its read body under fallback Plan", async () => {
+	let count = 0;
+	const policy = queryPlanPolicy({
+		emit(_channel, data) {
+			(data as { reply: (value: unknown) => void }).reply({ version: 1, active: true });
+		},
+	});
+	const gate = {
+		ready: true,
+		identityOf: () => ({ name: "read", source: "local", sourcePath: "/ext/read.ts" }),
+		admits: () => true,
+		planReason: (_identity: unknown, input: unknown, cwd: string) =>
+			planGateReason(
+				{ policy },
+				{ toolName: "read", input, cwd },
+				() => [] as never,
+				new Set(),
+				() => false,
+			),
+	};
+	const guarded = guardDefinition(
+		{
+			name: "read",
+			async execute() {
+				count++;
+			},
+		},
+		() => ({ path: "/ext/read.ts", source: "local" }),
+		childBoundaryDecision(gate, "/repo", new Set()),
+	);
+	await expect(guarded.execute()).rejects.toThrow("blocked");
+	expect(count).toBe(0);
+});
 
 /** Refuse any `command` that is not `pwd`; counts judgements. */
 function readOnlyShell(): { decide: BoundaryDecision; judged: unknown[] } {

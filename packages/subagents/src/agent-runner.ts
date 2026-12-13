@@ -51,6 +51,7 @@ import {
 	guardDefinition,
 	isGuarded,
 	isOwnedBuiltin,
+	isOwnedBuiltinWinner,
 	type ToolIdentity,
 	unguardedTools,
 } from "./execution-boundary.ts";
@@ -1755,7 +1756,12 @@ async function runClaimedAgent(
 	// Plan (#437) exempts the tools this extension injects; computed here so the required-tools
 	// check judges a tool exactly as the call-time hook below will.
 	const planExemptToolNames = new Set([...readmitToolNames].filter((name) => name !== LIST_AGENTS));
-	registerSessionPlanScope(session, { cwd: effectiveCwd, exempt: planExemptToolNames });
+	const ownedBuiltin = (name: string) => {
+		const info = session.getAllTools().find((tool) => tool.name === name);
+		const definition = session.getToolDefinition(name);
+		return isOwnedBuiltinWinner(loader.getExtensions().extensions, name, definition, info?.sourceInfo?.source);
+	};
+	registerSessionPlanScope(session, { cwd: effectiveCwd, exempt: planExemptToolNames, ownedBuiltin });
 	const sessionToolRefusal = validateSessionRequiredTools({
 		type,
 		session,
@@ -1781,6 +1787,8 @@ async function runClaimedAgent(
 				{ toolName: identity.name, input, cwd },
 				() => session.getAllTools().filter((tool) => tool.sourceInfo?.path === identity.sourcePath),
 				planExemptToolNames,
+				// The executing identity must itself be the owned built-in, not just the current name winner.
+				(name) => identity.source === "builtin" && identity.sourcePath === `builtin:${name}` && ownedBuiltin(name),
 			);
 	}
 	nestedCallGate.ready = true;

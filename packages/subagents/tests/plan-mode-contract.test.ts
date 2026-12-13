@@ -57,7 +57,7 @@ describe("queryPlanPolicy", () => {
 	it("fails closed on a malformed answer, which never counts as Plan being off", () => {
 		for (const answer of [null, {}, { version: 2, active: false }, { version: 1 }, { version: 1, active: "no" }]) {
 			const policy = queryPlanPolicy(planBus(() => answer));
-			expect(policy?.(call("ls"))).toBeUndefined();
+			expect(policy?.(call("ls"))).toContain("blocked");
 			expect(policy?.(call("bash"))).toBe(FAIL_CLOSED_BASH);
 		}
 		// Next to a well-formed "not planning", a malformed answer still restricts.
@@ -95,7 +95,7 @@ describe("queryPlanPolicy", () => {
 			{ version: 2, active: true, evaluate: () => undefined },
 		]) {
 			const policy = queryPlanPolicy(planBus(() => answer));
-			expect(policy?.(call("read"))).toBeUndefined();
+			expect(policy?.(call("read"))).toContain("blocked");
 			expect(policy?.(call("bash"))).toBe(FAIL_CLOSED_BASH);
 		}
 	});
@@ -128,7 +128,7 @@ describe("queryPlanPolicy", () => {
 		answering = false;
 		expect(() => queryPlanPolicy(events)).toThrow(PLAN_MODE_SILENT_ERROR);
 		const policy = queryPlanPolicy(events, "restrict");
-		expect(policy?.(call("ls"))).toBeUndefined();
+		expect(policy?.(call("ls"))).toContain("blocked");
 		expect(policy?.(call("bash"))).toBe(FAIL_CLOSED_BASH);
 	});
 
@@ -144,6 +144,90 @@ describe("queryPlanPolicy", () => {
 		answerPlanGateQueries(events);
 		events.emit(PLAN_MODE_GATE_QUERY, undefined);
 		expect(() => queryPlanPolicy(events)).toThrow(PLAN_MODE_SILENT_ERROR);
+	});
+});
+
+describe("fallback ownership", () => {
+	it.each([null, { version: 1, active: true }])(
+		"admits only proven builtins for malformed or policyless answers",
+		(answer) => {
+			const gate = { policy: queryPlanPolicy(planBus(() => answer)) };
+			for (const name of ["read", "grep", "find", "ls"]) {
+				const call = { toolName: name, input: {}, cwd: "/repo" };
+				expect(
+					planGateReason(
+						gate,
+						call,
+						() => [] as never,
+						new Set(),
+						() => true,
+					),
+				).toBeUndefined();
+				expect(
+					planGateReason(
+						gate,
+						call,
+						() => [] as never,
+						new Set(),
+						() => false,
+					),
+				).toContain("blocked");
+				expect(planGateReason(gate, call, () => [] as never, new Set())).toContain("blocked");
+			}
+			expect(
+				planGateReason(
+					gate,
+					{ toolName: "bash", input: {}, cwd: "/repo" },
+					() => [] as never,
+					new Set(),
+					() => true,
+				),
+			).toContain("blocked");
+		},
+	);
+	it("keeps silent resume fallback provenance-gated", () => {
+		const events = planBus(() => undefined);
+		answerPlanGateQueries(events);
+		askGate(events);
+		const gate = { policy: queryPlanPolicy(events, "restrict") };
+		const call = { toolName: "read", input: {}, cwd: "/repo" };
+		expect(
+			planGateReason(
+				gate,
+				call,
+				() => [] as never,
+				new Set(),
+				() => true,
+			),
+		).toBeUndefined();
+		expect(
+			planGateReason(
+				gate,
+				call,
+				() => [] as never,
+				new Set(),
+				() => false,
+			),
+		).toContain("blocked");
+	});
+
+	it("does not let ownership bypass a second valid policy", () => {
+		const events = {
+			emit: (_channel: string, data: unknown) => {
+				const { reply } = data as { reply: (state: unknown) => void };
+				reply({ version: 1, active: true });
+				reply({ version: 1, active: true, evaluate: () => "second policy" });
+			},
+		};
+		expect(
+			planGateReason(
+				{ policy: queryPlanPolicy(events) },
+				{ toolName: "read", input: {}, cwd: "/" },
+				() => [] as never,
+				new Set(),
+				() => true,
+			),
+		).toBe("second policy");
 	});
 });
 

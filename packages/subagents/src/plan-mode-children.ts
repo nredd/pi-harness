@@ -82,6 +82,8 @@ export const PLAN_SHELL_PROBE_INPUTS: ReadonlyMap<string, readonly unknown[]> = 
 
 /** Tools a child keeps without asking: safe built-ins only. */
 const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", "ls"]);
+// Keep the original components so the owned-builtin exception never skips another policy.
+const fallbackPolicies = new WeakMap<PlanToolPolicy, readonly PlanToolPolicy[]>();
 
 /**
  * For a planner that says it is active but sent no policy this host understands:
@@ -89,9 +91,7 @@ const FAIL_CLOSED_TOOLS: ReadonlySet<string> = new Set(["read", "grep", "find", 
  * unrestricted.
  */
 const failClosedPolicy: PlanToolPolicy = ({ toolName }) =>
-	FAIL_CLOSED_TOOLS.has(toolName)
-		? undefined
-		: `Plan mode is active and sent no tool policy this subagent understands, so '${toolName}' is blocked.`;
+	`Plan mode is active and sent no tool policy this subagent understands, so '${toolName}' is blocked.`;
 
 /**
  * Ask the parent's pi-plan-mode whether a child started now must plan. Returns
@@ -128,13 +128,15 @@ export function queryPlanPolicy(
 		return failClosedPolicy;
 	}
 	if (policies.length === 0) return undefined;
-	return (call) => {
+	const combined: PlanToolPolicy = (call) => {
 		for (const policy of policies) {
 			const reason = policy(call);
 			if (reason !== undefined) return reason;
 		}
 		return undefined;
 	};
+	fallbackPolicies.set(combined, policies);
+	return combined;
 }
 
 /**
@@ -184,6 +186,7 @@ export function planGateReason(
 	call: { toolName: string; input: unknown; cwd: string },
 	tools: () => ToolInfo[],
 	exempt: ReadonlySet<string>,
+	ownedBuiltin?: (toolName: string) => boolean,
 ): string | undefined {
 	const policy = gate?.policy;
 	if (!policy) return undefined;
@@ -194,7 +197,14 @@ export function planGateReason(
 		tool.sourceInfo.path === `<sdk:${call.toolName}>`
 	)
 		return undefined;
-	return policy({ ...call, tool });
+	const policies = fallbackPolicies.get(policy) ?? [policy];
+	for (const item of policies) {
+		if (item === failClosedPolicy && FAIL_CLOSED_TOOLS.has(call.toolName) && ownedBuiltin?.(call.toolName) === true)
+			continue;
+		const reason = item({ ...call, tool });
+		if (reason !== undefined) return reason;
+	}
+	return undefined;
 }
 
 /** Told to a child started while planning, so a refused write is not a surprise. */
