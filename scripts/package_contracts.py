@@ -47,12 +47,14 @@ import sys
 import tarfile
 import tempfile
 import textwrap
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
 from platform import machine as platform_machine
 from types import MappingProxyType
@@ -1120,6 +1122,138 @@ TODO_CONTRACT = PackageContract(
 )
 
 
+WEB_ACCESS_CONTRACT = PackageContract(
+    name="@nredd/pi-web-access",
+    directory="web-access",
+    packed_files=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "dist/mcp-cli.js",
+        "package.json",
+        "src/abortable.ts",
+        "src/activity.ts",
+        "src/anysearch.ts",
+        "src/auth-fetch.ts",
+        "src/baizhi.ts",
+        "src/bocha.ts",
+        "src/brave-rate-limit.ts",
+        "src/brave.ts",
+        "src/brightdata-unlocker.ts",
+        "src/brightdata.ts",
+        "src/ceramic.ts",
+        "src/chrome-cookies.ts",
+        "src/content-find.ts",
+        "src/crawl4ai.ts",
+        "src/credential-source.ts",
+        "src/curator-page.ts",
+        "src/curator-run.ts",
+        "src/curator-server.ts",
+        "src/data-uri-sanitize.ts",
+        "src/datalab-pdf-extract.ts",
+        "src/declared-web-links.ts",
+        "src/deepseek.ts",
+        "src/degoog.ts",
+        "src/domain-filter-normalization.ts",
+        "src/duckduckgo.ts",
+        "src/endpoint-pdf-extract.ts",
+        "src/exa.ts",
+        "src/extract.ts",
+        "src/feature-config.ts",
+        "src/fetch-params.ts",
+        "src/firecrawl.ts",
+        "src/gemini-adc.ts",
+        "src/gemini-api.ts",
+        "src/gemini-pdf-extract.ts",
+        "src/gemini-search.ts",
+        "src/gemini-url-context.ts",
+        "src/gemini-web-config.ts",
+        "src/gemini-web.ts",
+        "src/github-api.ts",
+        "src/github-extract.ts",
+        "src/github-issue-pr.ts",
+        "src/index.ts",
+        "src/jina-search.ts",
+        "src/kagi.ts",
+        "src/keenable.ts",
+        "src/kimi-search.ts",
+        "src/linkup.ts",
+        "src/mcp-cli.ts",
+        "src/mcp-server.ts",
+        "src/mcp-tool-definitions.ts",
+        "src/mistral-search.ts",
+        "src/ollama.ts",
+        "src/openai-search.ts",
+        "src/page-query.ts",
+        "src/parallel-mcp.ts",
+        "src/parallel.ts",
+        "src/pdf-extract.ts",
+        "src/perplexity.ts",
+        "src/promise-try.d.ts",
+        "src/querit.ts",
+        "src/query-rewrite.ts",
+        "src/render-search-error.ts",
+        "src/rsc-extract.ts",
+        "src/search-answer-formatting.ts",
+        "src/search-result-count-normalization.ts",
+        "src/search1api.ts",
+        "src/searchinfinity.ts",
+        "src/searxng.ts",
+        "src/serpapi.ts",
+        "src/serpbase.ts",
+        "src/serpdive.ts",
+        "src/serper.ts",
+        "src/serply.ts",
+        "src/source-check.ts",
+        "src/ssrf-protection.ts",
+        "src/storage.ts",
+        "src/summary-model-scope.ts",
+        "src/summary-review.ts",
+        "src/tavily.ts",
+        "src/tinyfish.ts",
+        "src/tool-activation.ts",
+        "src/tool-arguments.ts",
+        "src/utils.ts",
+        "src/valyu.ts",
+        "src/video-extract.ts",
+        "src/web-tool-contract.ts",
+        "src/web-tool-core.ts",
+        "src/xai-search.ts",
+        "src/xcrawl.ts",
+        "src/you.ts",
+        "src/youtube-extract.ts",
+        "src/zai.ts",
+    ),
+    required=(
+        "CHANGELOG.md",
+        "LICENSE",
+        "README.md",
+        "package.json",
+        "src/index.ts",
+        "src/web-tool-core.ts",
+        "dist/mcp-cli.js",
+    ),
+    allowed=(
+        re.compile(r"^(CHANGELOG\.md|LICENSE|README\.md|package\.json)$"),
+        re.compile(r"^src/.+\.ts$"),
+        re.compile(r"^dist/mcp-cli\.js$"),
+    ),
+    exposes_tools=frozenset({"web_search", "source_check", "fetch_content", "get_search_content"}),
+    runtime_dependencies=(
+        ("@modelcontextprotocol/sdk", "1.32.1"),
+        ("@mozilla/readability", "^0.6.0"),
+        ("defuddle", "0.19.3"),
+        ("linkedom", "^0.16.0"),
+        ("p-limit", "^6.1.0"),
+        ("promise.try", "^2.0.1"),
+        ("turndown", "^7.2.0"),
+        ("undici", "^8.11.2"),
+        ("unpdf", "^1.6.2"),
+    ),
+    own_license=True,
+)
+
+
 ALL_CONTRACTS = (
     *CONTRACTS,
     RESOURCE_SAMPLER_CONTRACT,
@@ -1128,6 +1262,7 @@ ALL_CONTRACTS = (
     SUBAGENTS_CONTRACT,
     PLAN_MODE_CONTRACT,
     TODO_CONTRACT,
+    WEB_ACCESS_CONTRACT,
 )
 
 
@@ -1636,6 +1771,20 @@ class TodoEvidence(TypedDict):
     subject: str
 
 
+class WebAccessEvidence(TypedDict):
+    """Return shape of `scenario_web_access`.
+
+    Attributes:
+        tools (list[str]): Web tools offered to the model.
+        fetched_title (str): Title of the loopback page `fetch_content` returned.
+        blocked (str): Error text of the fetch the default SSRF policy refused.
+    """
+
+    tools: list[str]
+    fetched_title: str
+    blocked: str
+
+
 ScenarioEvidence = (
     DevToolsEvidence
     | SessionKitEvidence
@@ -1643,6 +1792,7 @@ ScenarioEvidence = (
     | SubagentsEvidence
     | PlanModeEvidence
     | TodoEvidence
+    | WebAccessEvidence
     | ComputerUseEvidence
 )
 
@@ -1741,6 +1891,13 @@ class TodoEvidenceModel(BaseModel):
     subject: NonEmptyText = Field(description="Subject persisted by the exercised todo call")
 
 
+class WebAccessEvidenceModel(BaseModel):
+    model_config = STRICT_MODEL
+    tools: list[NonEmptyText] = Field(min_length=1, description="Web tools offered by the packed extension")
+    fetched_title: NonEmptyText = Field(description="Title of the loopback page the exercised fetch returned")
+    blocked: NonEmptyText = Field(description="Error text of the fetch the default SSRF policy refused")
+
+
 EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-computer-use": ComputerUseEvidenceModel,
     "@nredd/pi-subagents": SubagentsEvidenceModel,
@@ -1749,6 +1906,7 @@ EVIDENCE_MODELS: dict[str, type[BaseModel]] = {
     "@nredd/pi-subscription-router": RouterEvidenceModel,
     "@nredd/pi-plan-mode": PlanModeEvidenceModel,
     "@nredd/pi-todo": TodoEvidenceModel,
+    "@nredd/pi-web-access": WebAccessEvidenceModel,
 }
 
 
@@ -1789,6 +1947,7 @@ class PackageReport(BaseModel):
         | SubagentsEvidenceModel
         | PlanModeEvidenceModel
         | TodoEvidenceModel
+        | WebAccessEvidenceModel
         | ComputerUseEvidenceModel
     ) = Field(description="Scenario evidence for this package")
 
@@ -5565,6 +5724,112 @@ def scenario_todo(ctx: Context) -> TodoEvidence:
         f"todo result details.tasks[0] did not persist '{subject}': {record.get('result')}",
     )
     return {"tools": ["todo"], "subject": subject}
+
+
+WEB_ACCESS_PAGE = (
+    "<!doctype html><html><head><title>Stock Contract Article</title></head><body><article>"
+    "<h1>Stock Contract Article</h1><p>"
+    + "The packed web access extension fetched this readable paragraph through stock Pi. " * 12
+    + "</p></article></body></html>"
+)
+
+
+@contextmanager
+def web_access_page_server() -> Iterator[str]:
+    """Serve the fixture article on a loopback port.
+
+    Yields:
+        str: Base URL of the server, e.g. `http://127.0.0.1:54321`.
+    """
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            body = WEB_ACCESS_PAGE.encode()
+            self.send_response(200)
+            self.send_header("content-type", "text/html; charset=utf-8")
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            """Keep the server quiet; the contract reads Pi's output, not the fixture's."""
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def web_access_fetched_title(record: dict[str, Any]) -> str | None:
+    """Read the page title from a `fetch_content` result's `details`.
+
+    Parameters:
+        record (dict[str, Any]): A `fetch_content` `tool_execution_end` event.
+
+    Returns:
+        str | None: `result.details.title`, or `None` when it is absent or mistyped.
+    """
+    result = record.get("result")
+    details = result.get("details") if isinstance(result, dict) else None
+    title = details.get("title") if isinstance(details, dict) else None
+    return title if isinstance(title, str) else None
+
+
+def scenario_web_access(ctx: Context) -> WebAccessEvidence:
+    """Fetch a loopback page through the packed extension, then prove the default SSRF policy refuses it.
+
+    Two stock Pi runs share one fixture server. The first allows `127.0.0.0/8` in `web-search.json` and must
+    return the article. The second uses the default policy, so the same URL must come back as a tool error.
+
+    Parameters:
+        ctx (Context): Scenario context.
+
+    Returns:
+        WebAccessEvidence: Offered tools, the fetched page title and the refusal text.
+
+    Raises:
+        ContractError: If a web tool is absent, the allowed fetch fails, or the blocked fetch succeeds.
+    """
+    project = ctx.work / "project"
+    project.mkdir(exist_ok=True)
+    config = ctx.sandbox.agent_dir / "web-search.json"
+    with web_access_page_server() as base:
+        url = f"{base}/article"
+        outcomes: list[dict[str, Any]] = []
+        for allow in (True, False):
+            config.write_text(json.dumps({"ssrf": {"allowRanges": ["127.0.0.0/8"]}} if allow else {}))
+            with ctx.provider_session(
+                [ToolStep("fetch_content", {"url": url}), TextStep("done")]
+            ) as provider:
+                result = run_pi(
+                    ctx.pi_bin,
+                    ctx.sandbox,
+                    ctx.installed,
+                    project,
+                    ["--model", f"{PROVIDER}/{PHYSICAL_MODEL}", "--mode", "json", "go"],
+                )
+            require_clean_run(result, f"fetch_content ({'allowed' if allow else 'blocked'})")
+            require_tools(result, ctx.artifact.contract, ctx.siblings, provider.requests, all_tools=True)
+            outcomes.append(result.single_tool_result("fetch_content"))
+            offered = sorted(provider.requests[0].tools)
+    fetched, refused = outcomes
+    require(not tool_is_error(fetched), f"allowed fetch failed: {tool_text(fetched)}")
+    title = web_access_fetched_title(fetched)
+    require(
+        title == "Stock Contract Article" and "readable paragraph through stock Pi" in tool_text(fetched),
+        f"fetch did not return the fixture page: {fetched.get('result')}",
+    )
+    require(tool_is_error(refused), f"the default SSRF policy fetched a loopback URL: {tool_text(refused)}")
+    return {
+        "tools": sorted(ctx.artifact.contract.exposes_tools & set(offered)),
+        "fetched_title": title,
+        "blocked": tool_text(refused)[:300],
+    }
 
 
 def scenario_plan_mode(ctx: Context) -> PlanModeEvidence:

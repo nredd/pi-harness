@@ -1,8 +1,22 @@
 # Pi Web Access
 
+Maintained in `nredd/pi-harness/packages/web-access` as `@nredd/pi-web-access`, ported to stock Pi 1.9.0. The upstream MIT license is retained in `LICENSE`.
+
+## Lineage
+
+- Upstream: [`nicobailon/pi-web-access`](https://github.com/nicobailon/pi-web-access), tag `v0.43.0`, commit [`7fcb1531fbc4b86cef12e8851f66b42e6385e0ce`](https://github.com/nicobailon/pi-web-access/commit/7fcb1531fbc4b86cef12e8851f66b42e6385e0ce)
+- npm tarball `pi-web-access@0.43.0`: `sha512-O3cyBI3JnZuNM7tjUbpmq/X5uxZsbFyoqv+KKc4LDx1SDNV4BuVD/OaB/NTLZgfOQMgptNF0CnOP2nigQJ9bSQ==`. Its source and license match the tag; its manifest selects the published `dist` instead of the source entry point
+- Upstream updates are manual ports
+
+## Differences from upstream
+
+- Package layout follows nredd/pi-harness#860: `src/`, `tests/` (non-test files in `tests/fixtures/`), `changes/`. Upstream build and publish scripts, the package lockfile, `SECURITY.md`, the contract evidence probe, the banner and demo video are dropped. The only build left is `npm run build`, an esbuild bundle of `src/mcp-cli.ts` into `dist/mcp-cli.js` for the `pi-web-access-mcp` bin
+- The extension loads `src/index.ts` directly; there is no `dist` bundle of the extension
+- Tests run under vitest on node and bun. Scenarios that upstream ran in a spawned Node child run in-process through `tests/fixtures/run-node.ts`, so they count toward coverage; ESM loader hooks became module mocks
+- `userHome()` in `src/utils.ts` reads `HOME` (`USERPROFILE` on Windows) on every call, because Bun caches `os.homedir()`
+
 **Web search, content extraction, and video understanding for Pi agent. OpenAI/Codex search, zero-config Exa search, Brave, Parallel, TinyFish, Search1API, Searchinfinity, Querit, Tavily, Firecrawl, Jina, SERPdive, Kagi, Bocha, Ollama, AnySearch, XCrawl, Valyu, xAI/Grok, Mistral, Bright Data SERP, SerpBase, SerpApi, Linkup, Serper, explicit-only Serply, self-hosted SearXNG, degoog metasearch, self-hosted Crawl4AI extraction, keyless DuckDuckGo, keyless Keenable, optional browser-cookie Gemini Web, Kimi Code Plan search, or bring your own API keys.**
 
-[![npm version](https://img.shields.io/npm/v/pi-web-access?style=for-the-badge)](https://www.npmjs.com/package/pi-web-access)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](https://opensource.org/licenses/MIT)
 [![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows*-blue?style=for-the-badge)]()
 
@@ -23,7 +37,7 @@
 ## Install
 
 ```bash
-pi install npm:pi-web-access
+pi install npm:@nredd/pi-web-access
 ```
 
 Works immediately with no API keys — Exa MCP provides zero-config search. If Pi has Codex auth from `/login`, OpenAI search can also work without a separate key. For more providers or direct API access, add keys to `~/.pi/agent/web-search.json`:
@@ -263,7 +277,7 @@ Scripts run by Pi's `codemode` tool (Pi 1.0 or later) get data instead of the te
 Other agents, such as Claude Code, Codex, Cursor, or Executor, can use `web_search`, `fetch_content`, `get_search_content`, and `source_check` through a local stdio MCP server. It needs Node.js 22.19 or later and no Pi install:
 
 ```bash
-npx -y pi-web-access
+npx -y -p @nredd/pi-web-access pi-web-access-mcp
 ```
 
 Add it to an `mcpServers` config (Claude Code, Cursor, and similar clients; Codex takes the same command, args, and env in its `config.toml`):
@@ -273,7 +287,7 @@ Add it to an `mcpServers` config (Claude Code, Cursor, and similar clients; Code
   "mcpServers": {
     "pi-web-access": {
       "command": "npx",
-      "args": ["-y", "pi-web-access"],
+      "args": ["-y", "-p", "@nredd/pi-web-access", "pi-web-access-mcp"],
       "env": { "BRAVE_API_KEY": "BSA_..." }
     }
   }

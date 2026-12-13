@@ -49,6 +49,7 @@ SEMANTICS_PATHS = (
     "packages/plan-mode/tests/fixtures/vitest.runner.ts",
     "packages/plan-mode/tests/fixtures/test-timeout-policy.ts",
     "packages/todo/tests/fixtures/setup.ts",
+    "packages/web-access/tests/fixtures/setup.ts",
     "packages/subagents/tests/fixtures/tmp-root-setup.ts",
     # The workflow-examples signal instruments scripts in a VM and merges transported counters.
     "packages/subagents/tests/workflow/workflow-examples.test.ts",

@@ -43,6 +43,7 @@ TESTED_DOCUMENTATION = frozenset(
         "packages/preset/README.md",
         "packages/session-kit/README.md",
         "packages/todo/README.md",
+        "packages/web-access/README.md",
         # Enrolled changelogs are inputs to `check-changelog-fragments`, even without fragment edits.
         *(f"{package}/CHANGELOG.md" for package in FRAGMENT_PACKAGES),
     }

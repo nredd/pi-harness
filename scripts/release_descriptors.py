@@ -160,6 +160,17 @@ DESCRIPTORS = (
         stock_gate=pc.scenario_todo,
     ),
     ReleaseDescriptor(
+        name="@nredd/pi-web-access",
+        workspace=PurePosixPath("packages/web-access"),
+        verify_commands=(
+            ("npm", "ci", "--ignore-scripts"),
+            ("npm", "run", "check", "--workspace", "@nredd/pi-web-access"),
+        ),
+        contract=pc.WEB_ACCESS_CONTRACT,
+        contract_gates=("stock",),
+        stock_gate=pc.scenario_web_access,
+    ),
+    ReleaseDescriptor(
         name="@nredd/pi-preset",
         workspace=PurePosixPath("packages/preset"),
         verify_commands=(
