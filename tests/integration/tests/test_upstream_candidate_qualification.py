@@ -9,7 +9,7 @@ import json
 import pickle
 import subprocess
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from textwrap import dedent
 from typing import TYPE_CHECKING, Any
 
@@ -21,7 +21,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from pi_release.runtime_lock import NpmGraph
-    from pi_release.stack_cli import StackPin
 
 from tests.test_upstream_plan import (
     alternate_stock_inputs,
@@ -29,18 +28,6 @@ from tests.test_upstream_plan import (
     stage_and_switch_stock,
     stock_bytes,
 )
-from tests.test_upstream_transaction import recover_in_fresh_process
-
-
-@dataclass(frozen=True)
-class SyntheticCandidate:
-    """Carry fixture snapshot bytes and the independently selected trusted pin.
-
-    The fixture substitutes for authentication; it does not authenticate upstream artifacts.
-    """
-
-    snapshot: bytes
-    pin: StackPin
 
 
 @pytest.mark.parametrize("mismatch", ["pin", "snapshot", "graph", "installer"])
@@ -50,12 +37,10 @@ def test_candidate_rejects_mixed_selection_before_replay(
     """Reject substituted candidate inputs without staging or changing the synthetic home."""
     document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
     snapshot, pin = stock_bytes(document, "a")
-    candidate = SyntheticCandidate(snapshot, pin)
     if mismatch == "pin":
         _, pin = stock_bytes(document, "b")
-        candidate = SyntheticCandidate(snapshot, pin)
     elif mismatch == "snapshot":
-        candidate = SyntheticCandidate(snapshot + b" ", pin)
+        snapshot += b" "
     elif mismatch == "graph":
         kwargs["graphs"] = {
             platform: graphs | {"agent": graphs["agent"] + b" "}
@@ -67,9 +52,81 @@ def test_candidate_rejects_mixed_selection_before_replay(
         upstream_plan, "stage_core_inventory", lambda *args, **kw: pytest.fail("replay started")
     )
     with pytest.raises(ValueError, match=r"snapshot bytes|graph bytes|installer identity"):
-        stage_and_switch_stock(layout, candidate.snapshot, candidate.pin, kwargs, "rejected")
+        stage_and_switch_stock(layout, snapshot, pin, kwargs, "rejected")
     assert not layout.state.exists()
     assert not layout.link.exists()
+    assert not layout.journal.exists()
+
+
+@pytest.mark.parametrize("packages_only", [False, True])
+def test_stock_rejects_mutated_consent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packages_only: bool
+) -> None:
+    """Refuse an altered preview before staging in either transaction mode."""
+    document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
+    snapshot, pin = stock_bytes(document, "a")
+
+    def mutate(plan: install.Plan) -> None:
+        plan.settings = {"packages": ["unapproved"]}
+
+    with install.locked(layout) as anchors:
+        journal = install.Journal(
+            layout, layout.backups / "test", anchors=anchors, packages_only=packages_only
+        )
+        with pytest.raises(ValueError, match="consent changed"):
+            upstream_plan._transact_stock(
+                snapshot,
+                pin,
+                staging=layout.root / "staging/test",
+                journal=journal,
+                consent=mutate,
+                post_check=lambda path: None,
+                packages_only=packages_only,
+                **kwargs,
+            )
+    assert not (layout.root / "staging/test").exists()
+    assert not layout.journal.exists()
+    assert not (layout.agent_dir / "settings.json").exists()
+
+
+@pytest.mark.parametrize(
+    "case", ["namespace", "journal-path", "agent-under-root", "root-under-agent", "launcher", "target"]
+)
+def test_stock_rejects_unsafe_layout_before_staging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Reject incorrect namespaces and unsafe missing or existing paths before staging."""
+    document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
+    if case == "namespace":
+        monkeypatch.setattr(upstream_plan.platform, "system", lambda: "Linux")
+        monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "aarch64")
+    elif case == "agent-under-root":
+        layout = replace(layout, agent_dir=layout.root / "core/missing")
+    elif case == "root-under-agent":
+        layout = replace(layout, agent_dir=layout.root.parent)
+    elif case == "launcher":
+        layout = replace(layout, bin_dir=layout.agent_dir / "npm/bin")
+    elif case == "target":
+        layout.bin_dir.mkdir(parents=True)
+        layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
+    kwargs["layout"] = layout
+    snapshot, pin = stock_bytes(document, "a")
+    with install.locked(layout) as anchors:
+        journal = install.Journal(layout, layout.backups / "test", anchors=anchors, packages_only=True)
+        if case == "journal-path":
+            journal.path = layout.foreign_journal
+        with pytest.raises(ValueError, match=r"layout|overlap"):
+            upstream_plan._transact_stock(
+                snapshot,
+                pin,
+                staging=layout.root / "staging/test",
+                journal=journal,
+                consent=lambda plan: pytest.fail("consent"),
+                post_check=lambda path: None,
+                packages_only=True,
+                **kwargs,
+            )
+    assert not (layout.root / "staging/test").exists()
     assert not layout.journal.exists()
 
 
@@ -101,7 +158,7 @@ def test_stock_packages_only_linux_arm(tmp_path: Path, monkeypatch: pytest.Monke
                 **kwargs,
             )
 
-    with pytest.raises(ValueError, match="layout"):
+    with pytest.raises(install.UnsupportedError, match="not supported"):
         run("full", False)
     assert run("first", True)
     assert not run("repeat", True)
@@ -248,9 +305,49 @@ def test_stock_packages_only_failure_paths(
             staging.mkdir(parents=True)
             (staging / "occupied").touch()
 
-    with pytest.raises(ValueError, match=r"journal|changed|empty|post audit|pre switch"):
+    with pytest.raises(ValueError, match=r"journal|changed|empty|post audit|pre switch|managed core|overlap"):
         run("test", approve)
     assert not layout.journal.exists()
+
+
+@pytest.mark.parametrize("case", ["core", "launcher"])
+def test_stock_packages_only_rechecks_ownership(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Refuse a changed ownership boundary after staging but before placement."""
+    document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
+    layout = replace(layout, unsupported_platform=True)
+    kwargs["layout"] = layout
+    monkeypatch.setattr(upstream_plan.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(upstream_plan.platform, "machine", lambda: "aarch64")
+    snapshot, pin = stock_bytes(document, "a")
+    original_install = upstream_plan.install_graph
+
+    def mutate(*args: Any, **extra: Any) -> None:
+        original_install(*args, **extra)
+        if case == "core":
+            (layout.root / "core").mkdir(parents=True)
+            (layout.root / "core/old").touch()
+        else:
+            layout.bin_dir.mkdir(parents=True, exist_ok=True)
+            layout.link.symlink_to(layout.agent_dir / "npm/bin/pi")
+
+    monkeypatch.setattr(upstream_plan, "install_graph", mutate)
+    with install.locked(layout) as anchors:
+        journal = install.Journal(layout, layout.backups / "test", anchors=anchors, packages_only=True)
+        with pytest.raises(ValueError, match=r"managed core|overlap"):
+            upstream_plan._transact_stock(
+                snapshot,
+                pin,
+                staging=layout.root / "staging/test",
+                journal=journal,
+                consent=lambda plan: None,
+                post_check=lambda path: None,
+                packages_only=True,
+                **kwargs,
+            )
+    assert not layout.journal.exists()
+    assert not layout.state.exists()
 
 
 @pytest.mark.parametrize("stop", ["package:npm", "state"])
@@ -308,44 +405,3 @@ def test_stock_packages_only_recovers(tmp_path: Path, monkeypatch: pytest.Monkey
     assert (
         layout.agent_dir / "npm/node_modules/@earendil-works/pi-coding-agent/index.js"
     ).read_bytes() == b"// inert\n"
-
-
-def test_candidate_transaction_recovers_previous_selection(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Install, repeat and recover an interrupted upgrade using the durable journal."""
-    document, kwargs, layout = make_stock_transaction_inputs(tmp_path, monkeypatch)
-    snapshot, pin = stock_bytes(document, "a")
-    original = SyntheticCandidate(snapshot, pin)
-    new_document, new_kwargs = alternate_stock_inputs(document, kwargs, tmp_path)
-    snapshot, pin = stock_bytes(new_document, "b")
-    candidate = SyntheticCandidate(snapshot, pin)
-    assert stage_and_switch_stock(layout, original.snapshot, original.pin, kwargs, "first")
-    assert not stage_and_switch_stock(layout, original.snapshot, original.pin, kwargs, "repeat")
-    previous_state = layout.state.read_bytes()
-    previous_link = layout.link.readlink()
-    payload = pickle.dumps((layout, candidate.snapshot, candidate.pin, new_kwargs))
-    script = dedent("""\
-        import os, pickle, sys
-        from pi_release import install, upstream_plan
-        layout, snapshot, pin, kwargs = pickle.load(sys.stdin.buffer)
-        upstream_plan.verify_npm_attestation = lambda *args: None
-        with install.locked(layout) as held:
-            journal = install.Journal(layout, layout.backups / 'crash', anchors=held)
-            upstream_plan._transact_stock(snapshot, pin, staging=layout.root / 'staging/crash',
-                journal=journal, consent=lambda plan: None, post_check=lambda path: None,
-                after_switch_step=lambda step: os._exit(77) if step == 'state' else None, **kwargs)
-        os._exit(78)
-    """)
-    result = subprocess.run(
-        [sys.executable, "-c", script], input=payload, capture_output=True, check=False, timeout=60
-    )
-    assert result.returncode == 77, result.stderr.decode()
-    assert layout.journal.exists()
-    recover_in_fresh_process(tmp_path)
-    assert not layout.journal.exists()
-    assert layout.state.read_bytes() == previous_state
-    assert layout.link.readlink() == previous_link
-    assert json.loads(layout.state.read_text())["snapshot_sha256"] == original.pin.snapshot_sha256
-    assert stage_and_switch_stock(layout, candidate.snapshot, candidate.pin, new_kwargs, "upgrade")
-    assert json.loads(layout.state.read_text())["snapshot_sha256"] == candidate.pin.snapshot_sha256

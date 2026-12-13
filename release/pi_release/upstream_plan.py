@@ -7,6 +7,7 @@ References:
 from __future__ import annotations
 
 import base64
+import copy
 import json
 import os
 import platform
@@ -574,8 +575,30 @@ def _plan_stock(
     return plan, originals
 
 
+def _stock_consent(plan: install.Plan, consent: Callable[[install.Plan], None]) -> None:
+    """Ask consent on a detached copy and refuse any change to the approved plan."""
+    preview = copy.deepcopy(plan)
+    consent(preview)
+    if preview != plan:
+        raise ValueError("Stock consent changed the approval plan")
+
+
+def _stock_layout_guard(layout: Layout) -> None:
+    """Refuse overlapping installer roots or a launcher inside a replaced tree."""
+    root, agent = layout.root.resolve(), layout.agent_dir.resolve()
+    if root.is_relative_to(agent) or agent.is_relative_to(root):
+        raise ValueError("Stock installer and agent roots overlap")
+    launcher = layout.link
+    if any(
+        launcher.is_relative_to(tree) or launcher.resolve().is_relative_to(tree.resolve())
+        for tree in (layout.agent_dir / name for name in install.PACKAGE_TREES)
+    ):
+        raise ValueError("Stock launcher overlaps a package tree")
+
+
 def _stock_packages_guard(layout: Layout) -> object:
     """Refuse unknown ownership or a managed core before packages-only placement."""
+    _stock_layout_guard(layout)
     state = install.read_marker(layout.state)
     if (state is None and layout.state.exists(follow_symlinks=False)) or (
         state is not None
@@ -614,8 +637,6 @@ def _transact_stock_packages(
     Existing managed core ownership is deliberately refused: this transaction cannot
     retire it safely in the unsupported-platform journal namespace.
     """
-    if journal.unmanaged != {layout.root / "core", layout.bin_dir}:
-        raise ValueError("Stock packages-only requires a packages-only journal")
     state = _stock_packages_guard(layout)
     expected = {
         "mode": "stock-packages-only",
@@ -648,7 +669,7 @@ def _transact_stock_packages(
     plan = install.Plan(install_packages=True, packages_only=True)
     for target in targets:
         (plan.overwrites if target.exists(follow_symlinks=False) else plan.creates).append(str(target))
-    consent(plan)
+    _stock_consent(plan, consent)
     anchors.check()
     if _stock_originals(targets) != originals:
         raise ValueError("Stock packages-only targets changed after consent")
@@ -757,14 +778,18 @@ def _transact_stock(
     Raises:
         OSError | ValueError: invalid inputs, failed replay, placement or verification.
     """
+    unsupported = install.require_unix_runtime(packages_only=packages_only)
     if (
-        (layout.unsupported_platform and not packages_only)
+        layout.unsupported_platform != unsupported
+        or journal.path != layout.journal
+        or journal.unmanaged != ({layout.root / "core", layout.bin_dir} if packages_only else set())
         or journal.layout != layout
         or journal.backups.parent != layout.backups
         or journal.steps
         or journal.path.exists(follow_symlinks=False)
     ):
         raise ValueError("Stock switch requires the full layout and an unused journal")
+    _stock_layout_guard(layout)
     if staging.parent != layout.root / "staging" or not staging.is_absolute() or not Path(npm).is_absolute():
         raise ValueError("Stock staging and npm must use absolute private paths")
     inputs = (
@@ -851,7 +876,7 @@ def _transact_stock(
         return False
     plan, originals = _plan_stock(selection, layout, settings, subagents)
     targets = tuple(originals)
-    consent(plan)
+    _stock_consent(plan, consent)
     anchors.check()
     if _stock_originals(targets) != originals:
         raise ValueError("Stock replacement targets changed after consent")
@@ -891,6 +916,7 @@ def _transact_stock(
         raise ValueError("Stock replacement targets changed during staging")
     install.require_backup_store(layout)
     anchors.check()
+    _stock_layout_guard(layout)
     return _place_stock(
         selection,
         layout,
