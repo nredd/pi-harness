@@ -1521,12 +1521,12 @@ child-identity,isolation,rules,command-callbacks}.test.ts`. These cover goal con
 evidence/restore, loop scheduling/isolation, monitor lifecycle/failure/cleanup, child rename/reload,
 command completions and rules. Pass those ten files to `node ../../scripts/run-vitest.ts node
 --coverage.enabled=false` (replace the engine argument `node` with `bun` for Bun).
-The graph controls follow shared helpers and reject fork testing exports in both fixtures.
+The graph controls follow shared helpers and reject non-stock testing exports in both fixtures.
 The terminal fixture targets stock Pi 1.9 `InteractiveMode` with an injected xterm terminal.
 The headless scope does not exercise terminal rendering or virtual title routing.
 The stock port keeps the title fallback, virtual provider routing and manual /name assertions in
 `titles.test.ts`, monitor rendering in `extension-terminal.test.ts` and styled-cell checks in
-`stats-view.test.ts`. The stock editor replaces fork input dispatch, not those assertions.
+`stats-view.test.ts`. The stock editor input dispatch does not replace those assertions.
 Static graph checks do not replace the full suite or establish runtime parity.
 
 Native process tests require macOS or Linux. From `packages/session-kit`:

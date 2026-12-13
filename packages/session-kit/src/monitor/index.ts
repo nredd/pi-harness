@@ -9,7 +9,7 @@
  * - every child dies on `session_shutdown`, which pi fires for quit AND for /new, /resume, /fork
  *   and /reload (a reload replaces the extension runtime, so a monitor could not be reattached
  *   anyway). A SIGKILLed pi leaves pidfiles; the next session sweeps only dead owners' files
- * - plan mode: only `monitor_read` carries `readOnlyHint`, so the `pi-plan-mode` fork admits just
+ * - plan mode: only `monitor_read` carries `readOnlyHint`, so `@nredd/pi-plan-mode` admits just
  *   that. `monitor_start` runs arbitrary argv and goes through the normal `tool_call` guards
  */
 
