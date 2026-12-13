@@ -6,7 +6,7 @@ import { toolCalls } from "@nredd/pi-test-lib/faux";
 import { fauxAssistantMessage, fauxToolCall } from "@nredd/pi-test-lib/harness";
 import { afterEach, expect, it } from "vitest";
 import { answer, ScenarioSession, spawn } from "../../packages/subagents/tests/fixtures/scenario-session.ts";
-import { ExhaustionTracker } from "../../packages/subscription-router/src/exhaustion.ts";
+import { ProviderDenialLatch } from "../../packages/subscription-router/src/exhaustion.ts";
 import {
 	createSubscriptionRouter,
 	type SubscriptionRouterOptions,
@@ -30,7 +30,7 @@ it("a routed @deep child retains its mutation and identity when the failed membe
 	const usage = new CachedUsage(clock);
 	usage.set("child-a", 0);
 	usage.set("child-b", 0);
-	const tracker = new ExhaustionTracker();
+	const tracker = new ProviderDenialLatch();
 	const options: SubscriptionRouterOptions = {
 		config: {
 			ok: true,
