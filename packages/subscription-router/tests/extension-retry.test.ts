@@ -65,10 +65,12 @@ describe("requesterless retry through the extension", () => {
 		expect(s.tracker.active()).toEqual([]);
 	});
 
-	it("still routes a retry that carries no failed model as an ordinary route", async () => {
+	it("refuses a retry that carries no failed model instead of picking another", async () => {
 		const s = await setup();
 		const { failed: _failed, ...request } = s.retry("a", "429");
-		const route = await s.route(request);
-		expect(route.model).toMatchObject({ provider: "a", id: "sonnet" });
+		await expect(s.route(request)).rejects.toThrow("no identified failed model");
+		expect(s.usage.reads).toEqual([]);
+		expect(s.tracker.active()).toEqual([]);
+		expect(s.pi.appendEntry).not.toHaveBeenCalled();
 	});
 });

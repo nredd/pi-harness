@@ -113,6 +113,10 @@ export function isoSeconds(ms: number): string {
 /** Why a quota failure that already emitted output is not retried. */
 export const PARTIAL_REPLAY_REFUSED = "subscription-router: refusing to replay a partial response; retry explicitly.";
 
+/** Why a requesterless retry that names no failed model is refused rather than routed. */
+export const RETRY_TARGET_UNKNOWN =
+	"subscription-router: refusing a retry with no identified failed model; no other model is substituted. Retry explicitly.";
+
 /** Eligible candidates, including the diagnostics used by selection. */
 export interface Candidate {
 	entry: ChainEntry;
