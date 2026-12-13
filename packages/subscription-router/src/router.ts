@@ -10,7 +10,7 @@
 import type { Api, AssistantMessage, Model, ModelThinkingLevel } from "@earendil-works/pi-ai";
 import type { ModelRoute, ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { type ChainEntry, type Exhaustion, type Profile, ROUTER_PROVIDER } from "./config.ts";
-import { type ExhaustionTracker, PROVIDER_DENIED } from "./exhaustion.ts";
+import { PROVIDER_DENIED, type ProviderDenialLatch } from "./exhaustion.ts";
 import { isProviderDenied, PROVIDER_BLOCKED } from "./failure.ts";
 import { type ModelRef, parseRef, refKey, sameModel } from "./model-ref.ts";
 import {
@@ -175,7 +175,7 @@ export function canWait(exhaustion: Exhaustion | undefined, resetAt: number | un
 export class Router {
 	constructor(
 		private readonly usage: UsageDecider,
-		private readonly tracker: ExhaustionTracker,
+		private readonly tracker: ProviderDenialLatch,
 		private readonly now: () => number = Date.now,
 		/** Called once per scored pick (not sticky continuations or same-model retries). */
 		private readonly onDecision?: (decision: RouteDecision) => void,
@@ -376,7 +376,7 @@ export class Router {
 	 * - ordered `user`, `direct`: first eligible entry
 	 * - balanced `user`: score eligible entries with incumbent hysteresis
 	 * - `continuation`, balanced `direct`: keep eligible `previous`, otherwise select
-	 * - `retry`: handled by `retain` in the extension, never here; a retry that reaches this method picks like `user`
+	 * - `retry`: retain the failed model or refuse the request
 	 */
 	async route(
 		profile: Profile,
@@ -385,6 +385,19 @@ export class Router {
 		onDecision = this.onDecision,
 	): Promise<ModelRoute> {
 		request.signal?.throwIfAborted();
+		if (request.reason === "retry") {
+			if (!request.failed) throw new Error(RETRY_TARGET_UNKNOWN);
+			return this.retain(profile, request.failed, request);
+		}
+		return this.routeSelection(profile, { ...request, reason: request.reason }, env, onDecision);
+	}
+
+	private routeSelection(
+		profile: Profile,
+		request: Omit<ModelRouteRequest, "reason"> & { reason: Exclude<ModelRouteRequest["reason"], "retry"> },
+		env: RouteEnv,
+		onDecision: typeof this.onDecision,
+	): ModelRoute {
 		const { reason, previous } = request;
 		if (
 			!profile.policy &&

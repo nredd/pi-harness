@@ -1,0 +1,53 @@
+{
+  "name": "@nredd/pi-memory",
+  "version": "0.4.2",
+  "description": "Pi memory extension with QMD-powered search.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/nredd/pi-harness.git",
+    "directory": "packages/memory"
+  },
+  "homepage": "https://github.com/nredd/pi-harness/tree/main/packages/memory#readme",
+  "bugs": {
+    "url": "https://github.com/nredd/pi-harness/issues"
+  },
+  "upstream": {
+    "repository": "https://github.com/jayzeng/pi-memory",
+    "commit": "842727466171c9e50209ed6fe53463a952e5a5f6",
+    "source": "unreleased main"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "node ../../scripts/run-vitest.ts node --coverage",
+    "lint": "biome check --error-on-warnings .",
+    "typecheck": "tsc --noEmit",
+    "check": "uv run --locked --project ../../tests/integration python ../../scripts/package_contracts.py --packed-files-only --package memory && npm run lint && npm run typecheck && npm test && npm run test:bun",
+    "test:bun": "node ../../scripts/run-vitest.ts bun"
+  },
+  "files": [
+    "src",
+    "LICENSE",
+    "README.md",
+    "CHANGELOG.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@nredd/pi-test-lib": "0.0.0",
+    "typebox": "1.3.36"
+  }
+}

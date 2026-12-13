@@ -71,6 +71,14 @@
       }
     },
     {
+      "includes": ["packages/deferred-context-engine/tests/**/*.ts"],
+      "linter": {
+        "rules": {
+          "suspicious": { "noExplicitAny": "off", "noImplicitAnyLet": "off" }
+        }
+      }
+    },
+    {
       "includes": ["packages/dynamic-workflows/skills/**/examples/*.js", "packages/dynamic-workflows/src/generated/*.json"],
       "formatter": { "enabled": false },
       "linter": { "enabled": false },

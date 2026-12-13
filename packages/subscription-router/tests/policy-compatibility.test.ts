@@ -6,7 +6,7 @@ import { type Api, fauxAssistantMessage, type Model } from "@earendil-works/pi-a
 import type { ModelRouteRequest } from "@earendil-works/pi-coding-agent";
 import { expect, it } from "vitest";
 import { parseConfig } from "../src/config.ts";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import { formatDecision, type RouteDecision, Router } from "../src/router.ts";
 import { CachedUsage, Clock } from "./fixtures/router.ts";
 
@@ -44,7 +44,7 @@ it("preserves legacy routes, diagnostics, errors and admissions byte for byte", 
 						api: "test",
 					}) as unknown as Model<Api>;
 				const decisions: RouteDecision[] = [];
-				const router = new Router(usage, new ExhaustionTracker(), clock.now, (decision) => decisions.push(decision));
+				const router = new Router(usage, new ProviderDenialLatch(), clock.now, (decision) => decisions.push(decision));
 				const reads: string[] = [];
 				const env = {
 					resolve: (entry: { provider: string }) => model(entry.provider),

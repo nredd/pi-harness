@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ExhaustionTracker } from "../src/exhaustion.ts";
+import { ProviderDenialLatch } from "../src/exhaustion.ts";
 import type { ModelRef } from "../src/model-ref.ts";
 import { type RouteEnv, Router } from "../src/router.ts";
 import { scoreQuota as observedScore, STALE_GRACE_MS, selectCandidate } from "../src/selection.ts";
@@ -1021,7 +1021,7 @@ describe("Anthropic snapshots without a 5h window", () => {
 			now: () => wall,
 			getAccessToken: async () => "synthetic",
 		});
-		const router = new Router(usage, new ExhaustionTracker(), () => wall);
+		const router = new Router(usage, new ProviderDenialLatch(), () => wall);
 		const env: RouteEnv = { resolve: () => undefined };
 		const ref = `${SONNET.provider}/${SONNET.id}`;
 		const admit = () => router.admit(ref, new Map(), env);
@@ -1046,7 +1046,7 @@ describe("Anthropic snapshots without a 5h window", () => {
 			{ body: { seven_day: SEVEN_DAY } },
 		]);
 		// End to end through the router: the same admission subagent dispatches go through.
-		const router = new Router(service, new ExhaustionTracker(), () => clock.now);
+		const router = new Router(service, new ProviderDenialLatch(), () => clock.now);
 		// A physical ref never resolves chain entries or refreshes, so the env is inert.
 		const env: RouteEnv = { resolve: () => undefined };
 		const admit = () => router.admit(`${SONNET.provider}/${SONNET.id}`, new Map(), env);

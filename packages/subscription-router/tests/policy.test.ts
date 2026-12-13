@@ -399,4 +399,10 @@ it("empty sets and unknown rules are typed and deterministic", () => {
 		recheckAt: NOW + 10,
 	});
 	expect(evaluate(remaining, []).chosen).toBeNull();
+	const legacy = { id: "l", name: "l", chain: [a.ref, b.ref], strategy: "balanced" as const };
+	b.filters = [];
+	a.filters = [];
+	expect(evaluatePolicy(compilePolicy(legacy), [a, b], NOW, { reason: "direct", previous: "p1/sonnet" }).override).toBe(
+		"sticky",
+	);
 });

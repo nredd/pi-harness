@@ -132,6 +132,43 @@ afterEach(async () => {
 	}
 });
 
+it("characterizes stock tool activation without extensions", async () => {
+	home = await isolateStackHome();
+	const h = await startStack({ cwd: home.root, factories: [] });
+	started = h;
+	h.session.setActiveToolsByName(["read"]);
+	h.setResponses([
+		() => {
+			h.session.setActiveToolsByName(["read", "write"]);
+			return toolCall("read", { path: "missing-fixture" });
+		},
+		fauxAssistantMessage("first"),
+	]);
+	await h.session.prompt("first");
+	h.session.setActiveToolsByName(["read"]);
+	let request: TranscriptContext | undefined;
+	h.setResponses([
+		(ctx) => {
+			request = ctx;
+			return fauxAssistantMessage("third");
+		},
+	]);
+	await h.session.prompt("third");
+	if (!request) throw new Error("expected stock request");
+	const changes = request.messages
+		.filter((message) => message.role === "system")
+		.map((message) => ({
+			added: message.toolsAdded?.map((item) => item.name),
+			removed: message.toolsRemoved?.map((item) => item.name),
+		}));
+	expect(changes).toEqual([
+		{ added: ["read"], removed: undefined },
+		{ added: ["write"], removed: undefined },
+		{ added: undefined, removed: ["write"] },
+	]);
+	expect(unresolved(await nativePayload(request))).toEqual([]);
+});
+
 it("resume after a promoted deferred tool went inactive declares no orphan tool removal", async () => {
 	// Explicit `promotionLifetime: "run"` (the engine default): the engine's agent_settled handler resets promotions after the first run.
 	const h = await start("run");

@@ -29,6 +29,8 @@ PACKAGES = (
     "packages/subscription-router",
     "packages/computer-use",
     "packages/dynamic-workflows",
+    "packages/deferred-context-engine",
+    "packages/memory",
 )
 CATEGORIES = ("added", "changed", "fixed", "refactored", "removed", "deprecated", "security")
 FRAGMENT_NAME = re.compile(r"([1-9][0-9]*)\.(added|changed|fixed|refactored|removed|deprecated|security)\.md")
