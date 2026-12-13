@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove `profile-switch-tools.test.ts` after the approved profile-switch notice cut (#1715).
+- Remove the two terminal-only output cases from `provider-settlement.test.ts` after the approved fork guard cut (#1715).
+
 - Remove `router-ownership.test.ts` and `fixtures/router-ownership.ts`: their two concurrent retry-confirmation tests depend on removed shared exhaustion marks (test-only cut, #1715).
 - Replace cross-member retry assertions in `router-failover.test.ts` and `model-tiers.test.ts` with same-member retry and identity checks (test-only cut, #1715).
 

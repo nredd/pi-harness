@@ -166,19 +166,6 @@ describe("provider to settlement diagnostics", () => {
 		expect(h.eventsOfType("agent_settled")).toHaveLength(1);
 	});
 
-	it.each([textItem, toolItem])(
-		"characterizes terminal-only $type output without claiming an observed live loss",
-		async (item) => {
-			responses = [[completed([item])]];
-			await h.session.prompt("terminal-only fixture");
-			// Core #47 (documented by #115) rejects terminal output without finalized stream items.
-			// This malformed fixture is not evidence that a live provider sent such a stream.
-			expect(trace).toContainEqual({ stage: "message", stop: "error", blocks: [] });
-			expect(executions).toBe(0);
-			expect(requests).toBe(1);
-		},
-	);
-
 	it.each([
 		{ name: "early EOF", events: [done(textItem)], blocks: ["text"] },
 		{
