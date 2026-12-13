@@ -95,12 +95,26 @@ a requester, keeps its failed model or is refused (R6). Removed from `src/index.
 (bumped on `session_start`, `model_select` and `session_shutdown`; the `model_select` handler is gone), the `assertCurrent` guard, the
 `routeEnv` usage `read` and `refresh` evidence confirmation, the `Confirmation` wiring, and the process-wide `FailureHistory` (its
 `succeeded()` call in `message_end` and `clear()` in `/router reset`). `RouteEnv.refresh` in `src/router.ts` is now optional and confirms
-nothing when absent; `Router.confirm`, `FailureHistory` and `confirmEvidence` remain, covered by their unit tests, with no production caller
-left in the extension. Production cut, separate from the test-only cuts below.
+nothing when absent; `Router.confirm`, `FailureHistory` and `confirmEvidence` were left for D3. Production cut, separate from the test-only cuts below.
 
 **Approved test-only cut T3 (coverage, owner-approved, #1715): `tests/usage-rpc.test.ts` "refuses a retry when its captured manager view becomes
 stale".** It pinned the requester selection guard removed by D2. Added `tests/router.test.ts` "confirms nothing when the host supplies no
 evidence refresh" for the optional `RouteEnv.refresh`. No threshold changed.
+
+**Dropped production code D3 (owner-approved, #1715): `Router.confirm` and the evidence-confirmation chain.** With no production caller left after
+D2, removed from `src/router.ts`: `Router.confirm`, the retry-confirmation block of `Router.route` (a retry reaching `route()` now picks like a
+fresh request; the extension never sends one), `RouteEnv.refresh`, `RouteEnv.assertCurrent` and `isCurrent`. Removed from `src/evidence.ts`:
+`FailureHistory`, `confirmEvidence`, `evidenceChain`, `failureEvidence`, `readEvidence`, `composeEvidence`, `neverMarks`, `UsageRead`,
+`FailureContext`, `ConfirmationEvidence`, `Evidence` and the `MAX_*_BLOCK_MS` caps; only the `EvidenceDecision` type stays. Removed from
+`src/policy.ts`: `PolicyContext.retryUnconfirmed` and its `unconfirmed-retry` override. Proof of deadness: `grep` finds no caller of any of these
+outside tests, and no route in the extension reaches them. **Not removed, and now inert:** the provider declarations `evidence`,
+`fallbackOnReadError` and `failure` still parse and validate but nothing reads them, so the "Confirming evidence" section below describes
+removed behavior. Also removed with it: `ExhaustionTracker.record`, `markEvidence`, the `evidence`/`expiry`/`cause`/`markedAt` fields and
+the failure-dedupe and collector-lifetime logic of `ExhaustionTracker`, `COLLECTOR_EVIDENCE` and `COLLECTOR_FRESHNESS`, and the `evidence`
+field of the `src/view-store.ts` mark rows (it was always absent in practice; the shared writer fixture keeps it for readers). Still present
+with no production caller: `ExhaustionTracker.mark`/`blocking`/`active`/`reconcile` and the non-denial failure classes in `src/failure.ts`,
+so the tracker never gains a mark in production (only denials persist). Removing that mark machinery changes `/router status`, the usage RPC and admission output, so it is left for a separate
+owner decision. Production cut, separate from the test-only cuts below.
 
 **Approved test-only cuts T2 (coverage, owner-approved, #1715): requesterless retry tests superseded by R2-R4.** Stock gives `route()` no
 requester, so these retry-route tests (confirm, mark, switch, or selection-guard during evidence confirmation) can no longer hold. No production
@@ -116,6 +130,18 @@ Deleted tests:
 - `tests/scenarios/policies.test.ts`: "new policy trace records unconfirmed retry affinity", and the `retry` row of "empty-output $failure error"
 - `tests/scenarios/recovery.test.ts`: the `retry` case of "does not replay emitted text or tool calls", the `unconfirmed quota` case of "preserves core same-model recovery after partial %s", and "retry quota error recovers to B"
 - `tests/policy-compatibility-edges.test.ts`: the `confirmed-retry` state, with its snapshot entries removed
+
+**Approved test-only cuts T4 (coverage, owner-approved, #1715): tests that only exercised the code removed by D3.**
+- `tests/evidence.test.ts` (whole file: evidence chain, `FailureHistory`, `confirmEvidence`)
+- `tests/router.test.ts` (added instead: "provider denial latch" tests for the live denial branches): "refuses confirmation before and after a denial during refresh", "confirms nothing when the host supplies no evidence refresh", "stops a retry if denial arrives during quota confirmation", "stops a repeated terminal retry without reannouncing the denial", "refuses terminal retries without reading usage and skips sibling models on a later route", "retries the same model on a 429 that a fresh usage read does not confirm", "does not mark from a confirming read that returned no live data", "honors an aborted signal before routing and after a confirming read", "advances the chain on a confirmed 429 and pins the entry's thinking level", "keeps another family of the same provider eligible after a family-scoped block", "keeps confirmed and unconfirmed retry semantics under balancing"
+- `tests/antigravity.test.ts`: the `Router.confirm` admission cases "does not extend or revive a %s reset after rollback", "shortens admission on a forward step without restoring the wait on rollback", "expires overlapping %s resets hidden behind an earlier block" and "bounds implausible resets"
+- `tests/collectors.test.ts`: "admits a model once the collector that confirmed its block retires"
+- `tests/usage.test.ts`: "Router.confirm writes nothing when no-reset evidence expires before commit"
+- `tests/policy.test.ts`: the `retry` exception part of "empty sets, unknown rules and retry exception ..." (the test is kept as "empty sets and unknown rules are typed and deterministic")
+- `tests/router.test.ts`: "does not read usage for a non-quota retry" and "falls through to the first eligible entry for a retry of a model outside the chain"
+- `tests/usage.test.ts`: "no-reset evidence expires before commit" (`ExhaustionTracker.record`)
+- `tests/policy-compatibility-edges.test.ts`: "preserves overlapping exact-snapshot confirmations in both completion orders" (snapshot entries removed)
+- `tests/policy-compatibility.test.ts` and `tests/policy-differential.test.ts`: the `retry` reason is no longer generated or compared against the legacy oracle (snapshot regenerated); `tests/policy-routing.test.ts`: the `unconfirmed-retry` override assertion
 
 **Approved test-only cut T1 (coverage, owner-approved, #1715): delete `tests/scenarios/core-settle-cancellation.test.ts`.** It was a core-only
 contract check of the fork-era `agent_before_settle` hook (an active-run `ctx.signal` aborting while a handler awaits). Cut R1 removed the
@@ -356,7 +382,7 @@ issue is named:
 - Balanced `user`: highest-ranked eligible entry, with incumbent hysteresis below
 - Balanced `direct`: stays on the eligible previous model when supplied, otherwise uses the balanced pick
 - `continuation`: stays on the model that last answered, unless unavailable or quota-blocked; balancing applies only when it must leave
-- `retry` (upstream auto-retry, e.g. a 429): runs the provider's [evidence chain](#confirming-evidence). Confirmed -> mark and advance. Otherwise retry the same model
+- `retry` (upstream auto-retry, e.g. a 429): keeps the failed model, or is refused when it names none or a denial or partial quota replay applies; never confirms, marks or advances (cuts R2-R6, D3)
 - All blocked: the request fails with the earliest known reset
 
 Balanced scoring (conditional fairness guarantees and exclusions [here](#quota-fairness-contract)):

@@ -66,6 +66,8 @@ describe("Router.retain", () => {
 		expect(() => retain(router, failedOn("anthropic", "sonnet", DENIAL))).toThrow(PROVIDER_DENIED);
 		expect(tracker.isDenied("anthropic")).toBe(true);
 		expect(() => retain(router, failedOn("anthropic", "sonnet"))).toThrow(PROVIDER_BLOCKED);
+		// A repeated denial on the latched provider is refused as blocked, not announced again.
+		expect(() => retain(router, failedOn("anthropic", "sonnet", DENIAL))).toThrow(PROVIDER_BLOCKED);
 	});
 
 	it("refuses output after a quota failure; a non-quota failure replays on the same model", () => {

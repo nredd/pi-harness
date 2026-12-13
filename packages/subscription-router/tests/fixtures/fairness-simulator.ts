@@ -41,9 +41,6 @@ export class FairnessSimulation {
 		};
 		this.env = {
 			resolve: (entry) => ({ ...entry, api: "test" }) as unknown as Model<Api>,
-			refresh: async () => {
-				throw new Error("Simulation must not refresh or authenticate");
-			},
 		};
 		this.publish();
 	}

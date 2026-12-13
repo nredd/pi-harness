@@ -2,8 +2,7 @@
  * pi-subscription-router: `router/<profile>` virtual models that route across
  * included subscription quota.
  *
- * Wiring only; the logic lives in `router.ts` (chain routing), `evidence.ts` (what confirms a block),
- * `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
+ * Wiring only; the logic lives in `router.ts` (chain routing), `exhaustion.ts` (confirmed blocks) and `usage.ts` (collectors). Usage and exhaustion state are process-global so
  * every session in the process, including in-process subagent children that
  * load their own copy of this module, sees the same confirmed blocks.
  */
