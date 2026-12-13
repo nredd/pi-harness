@@ -98,7 +98,9 @@ test("same-origin redirects keep the request headers", async () => {
 test("failures: status codes, bad envelopes, timeouts, aborts and redaction", async () => {
 	const mod = await load({ degoogApiKey: SECRET });
 	stubFetch(new Response(`denied ${SECRET}`, { status: 401 }));
-	await expect(mod.searchWithDegoog("q")).rejects.toThrow(/search error 401: this instance protects search routes.*denied \[redacted\]/);
+	await expect(mod.searchWithDegoog("q")).rejects.toThrow(
+		/search error 401: this instance protects search routes.*denied \[redacted\]/,
+	);
 	stubFetch(new Response("down", { status: 503 }));
 	await expect(mod.searchWithDegoog("q")).rejects.toThrow(/search error 503: down/);
 	for (const body of [null, []]) {
@@ -125,7 +127,9 @@ test("failures: status codes, bad envelopes, timeouts, aborts and redaction", as
 	stubFetch(() => {
 		throw `string ${SECRET}`;
 	});
-	await expect(mod.searchWithDegoog("q", { signal: new AbortController().signal })).rejects.toThrow("string [redacted]");
+	await expect(mod.searchWithDegoog("q", { signal: new AbortController().signal })).rejects.toThrow(
+		"string [redacted]",
+	);
 	stubFetch(() => {
 		throw new TypeError(`typed ${SECRET}`);
 	});

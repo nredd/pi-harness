@@ -141,9 +141,9 @@ function normalizeHighlights(value: unknown): string[] {
 	return value.filter((item): item is string => typeof item === "string" && item.trim().length > 0);
 }
 
-function fallbackSourceLabel(url: string | undefined, index: number): string {
+function fallbackSourceLabel(url: string, index: number): string {
 	try {
-		const hostname = url ? new URL(url).hostname : "";
+		const hostname = new URL(url).hostname;
 		if (hostname) return hostname;
 	} catch {
 		// Invalid URLs use the generic label.
@@ -316,7 +316,6 @@ function parseMcpResults(text: string): McpParsedResult[] | null {
 }
 
 function buildAnswerFromMcpResults(results: McpParsedResult[]): string {
-	if (results.length === 0) return "";
 	const parts: string[] = [];
 	for (let i = 0; i < results.length; i++) {
 		const result = results[i];
@@ -438,7 +437,7 @@ async function searchWithFilteredExaMcp(
 	}
 }
 
-async function searchWithExaMcp(query: string, options: ExaSearchOptions = {}): Promise<SearchResponse | null> {
+async function searchWithExaMcp(query: string, options: ExaSearchOptions): Promise<SearchResponse | null> {
 	const activityId = activityMonitor.logStart({ type: "api", query });
 	const basicArgs = { query: buildMcpQuery(query, options), numResults: options.numResults ?? 5 };
 	const filtered =

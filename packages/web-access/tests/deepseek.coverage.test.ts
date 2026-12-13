@@ -61,9 +61,7 @@ test("search results are filtered, deduplicated, bounded and carry optional cont
 			["Two", "snip"],
 		],
 	);
-	assert.deepEqual(result.inlineContent, [
-		{ url: "https://two.example/", title: "Two", content: "body", error: null },
-	]);
+	assert.deepEqual(result.inlineContent, [{ url: "https://two.example/", title: "Two", content: "body", error: null }]);
 });
 
 test("search failures: odd envelopes, error bodies, bad JSON, timeouts, aborts and redaction", async () => {
