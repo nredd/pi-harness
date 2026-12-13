@@ -84,6 +84,32 @@ test("watch bursts cancel older reloads and watcher errors cancel pending work",
 	}
 });
 
+test("reload debounce is unreferenced and canceled on shutdown", async () => {
+	const directory = makeTestTempDir("plan-watch-unref-", onTestFinished);
+	const settingsPath = join(directory, "settings.json");
+	watchFixture.watcher = Object.assign(new EventEmitter(), { close: () => undefined });
+	const timeout = vi.spyOn(globalThis, "setTimeout");
+	const clear = vi.spyOn(globalThis, "clearTimeout");
+	const mock = createPlanPi({ activeTools: ["read"] });
+	const context = createPlanContext();
+	try {
+		planMode(mock.pi, { settingsPath });
+		await mock.handlers.get("session_start")?.[0]?.({ reason: "startup" }, context.ctx);
+		assert.ok(watchFixture.callback);
+		watchFixture.callback("change", "settings.json");
+		const timer = timeout.mock.results.at(-1)?.value as NodeJS.Timeout;
+		assert.equal(timer.hasRef(), false);
+		await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "quit" }, context.ctx);
+		assert.ok(clear.mock.calls.some(([handle]) => handle === timer));
+	} finally {
+		await mock.handlers.get("session_shutdown")?.[0]?.({ reason: "quit" }, context.ctx);
+		timeout.mockRestore();
+		clear.mockRestore();
+		watchFixture.callback = undefined;
+		watchFixture.watcher = undefined;
+	}
+});
+
 /** Directory watchers also report sibling files and, on some platforms, no file name at all. */
 test("watch events for other files or without a file name never reload settings", async () => {
 	const directory = makeTestTempDir("plan-watch-siblings-", onTestFinished);

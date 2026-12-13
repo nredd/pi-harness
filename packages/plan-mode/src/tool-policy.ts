@@ -513,7 +513,7 @@ function explainReviewedRejection(
 	return undefined;
 }
 
-/** Same as {@link explainReviewedRejection} for `git`, where the subcommand follows `--no-pager` / `-C <dir>`. */
+/** Same as {@link explainReviewedRejection} for `git`, where the subcommand follows reviewed global options. */
 function explainGitRejection(
 	first: string,
 	args: string[],
@@ -521,7 +521,10 @@ function explainGitRejection(
 	paths: PathPolicy,
 ): SyntaxRejection | undefined {
 	let index = 0;
-	while (index < args.length && (args[index] === "--no-pager" || args[index] === "-C")) {
+	while (
+		index < args.length &&
+		(args[index] === "--no-pager" || args[index] === "--no-optional-locks" || args[index] === "-C")
+	) {
 		if (args[index] === "-C") {
 			const directory = args[index + 1];
 			if (resolveDirectory(directory, paths.base, paths.roots, paths.homeDir) === undefined) {
@@ -1349,7 +1352,7 @@ function parseGitGlobalOptions(args: string[], paths: PathPolicy) {
 	let index = 0;
 	while (index < args.length) {
 		const argument = args[index];
-		if (argument === "--no-pager") {
+		if (argument === "--no-pager" || argument === "--no-optional-locks") {
 			index += 1;
 			continue;
 		}
