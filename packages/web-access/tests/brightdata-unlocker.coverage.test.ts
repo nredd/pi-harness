@@ -64,7 +64,7 @@ test("redirects without a Location are returned and same-origin hops keep creden
 	const result = await extractWithBrightDataUnlocker("https://example.com/", undefined, { lookup });
 	assert.equal(result?.title, "Title");
 	assert.equal(calls.length, 2);
-	assert.equal((calls[1].init?.headers as { Authorization: string }).Authorization, `Bearer ${KEY}`);
+	assert.equal((calls[1].init as { headers: { Authorization: string } }).headers.Authorization, `Bearer ${KEY}`);
 });
 
 test("non-Error failures are rethrown as-is or with the credential redacted", async () => {
