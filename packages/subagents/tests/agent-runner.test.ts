@@ -577,6 +577,19 @@ describe("agent-runner failed-final-turn detection (#144)", () => {
 		expect(result.failure).toBe("retries exhausted: 529 overloaded");
 	});
 
+	it("reports a failed tool call as the latest activity", async () => {
+		const session = sessionEnding(
+			{ role: "assistant", content: [{ type: "text", text: "partial progress" }] },
+			{ role: "toolResult", content: [], toolName: "bash", isError: true },
+			errorFinal,
+		);
+		createAgentSession.mockResolvedValue({ session });
+
+		const result = await runAgent(ctx, "Explore", "go", { pi });
+
+		expect(result.responseText).toBe("Earlier progress:\npartial progress\n\nLatest activity: bash (failed).");
+	});
+
 	it("flags the failure even when an EARLIER turn produced text (no masking)", async () => {
 		const session = sessionEnding(
 			{ role: "assistant", content: [{ type: "text", text: "partial progress" }] },

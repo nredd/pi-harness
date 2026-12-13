@@ -22,7 +22,10 @@ it("resumed workflow child shows the level it ran at while running, not only at 
 		[answer("FIRST DONE"), toolCalls({ name: "hold", args: {} }), answer("SECOND DONE")],
 		false,
 	);
-	const h = await fixture.start({ terminal: true });
+	const h = await fixture.start({
+		terminal: true,
+		harness: { initialActiveToolNames: ["Agent", "get_subagent_result", "SubagentWorkflow"] },
+	});
 	const model = physical.getModel();
 	h.session.modelRuntime.registerVirtualModel({
 		provider: "vroute",

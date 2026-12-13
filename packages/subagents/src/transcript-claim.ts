@@ -25,6 +25,7 @@ import {
 	fstatSync,
 	linkSync,
 	lstatSync,
+	mkdirSync,
 	openSync,
 	readFileSync,
 	readlinkSync,
@@ -701,6 +702,9 @@ export function claimCreated<T extends { getSessionFile?(): string | undefined }
 ): T {
 	const file = manager.getSessionFile?.();
 	if (!file) return manager;
+	// Stock Pi creates an explicit session directory only at the first flush, but the
+	// claim canonicalizes the directory (and writes its marker there) before then.
+	mkdirSync(dirname(file), { recursive: true });
 	const claim = claimTranscript(file);
 	claims.push(claim);
 	if (claim.file === file) return manager;

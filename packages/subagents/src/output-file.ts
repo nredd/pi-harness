@@ -541,7 +541,7 @@ export function streamToOutputFile(
 		if (mode !== "unknown") return;
 		mode = "legacy";
 		if (process.env.PI_SUBAGENTS_DEBUG === "1") {
-			console.warn("[pi-subagents] No message_recorded before legacy transcript streaming was selected.");
+			console.warn("[pi-subagents] No message_end before legacy transcript streaming was selected.");
 		}
 	};
 
@@ -575,10 +575,11 @@ export function streamToOutputFile(
 	};
 
 	const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
-		if (event.type === "message_recorded" && mode !== "legacy") {
+		// Stock Pi emits `message_end` for every message it persists (the failed attempt of a
+		// retry included, which `session.messages` later drops), so it selects the recorded writer.
+		if (event.type === "message_end" && mode !== "legacy") {
 			mode = "recorded";
-			if (event.entry.type !== "message") return;
-			const msg = event.entry.message;
+			const msg = event.message;
 			if (msg.role !== "user" && msg.role !== "assistant" && msg.role !== "toolResult") return;
 			if (msg.role === "user" && skipSpawnPrompt) {
 				skipSpawnPrompt = false;
@@ -602,7 +603,7 @@ export function streamToOutputFile(
 		// session.messages untouched, so only successful ones re-anchor.
 		// Pi can also compact at run start, before it records the run's messages: with nothing
 		// unflushed there is no evidence of a stock Pi yet, so stay undecided and let a later
-		// message_recorded select the recorded writer. The cursor still re-anchors below.
+		// message_end select the recorded writer. The cursor still re-anchors below.
 		if (event.type === "compaction_start" && flush()) selectLegacy();
 		if (event.type === "compaction_end" && !event.aborted && event.result) {
 			queueMicrotask(() => {

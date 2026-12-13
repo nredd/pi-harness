@@ -597,6 +597,8 @@ it.each<ThinkingCase>([
 async function twoTurnTags(
 	turns: readonly [boolean, boolean],
 ): Promise<{ first: string; second: string; usage: UsagePayload[] }> {
+	// The interactive host is a singleton: release the previous run's before starting another.
+	await fixture?.dispose();
 	fixture = new ScenarioSession();
 	const usage: UsagePayload[] = [];
 	const hold = fixture.heldTool();
