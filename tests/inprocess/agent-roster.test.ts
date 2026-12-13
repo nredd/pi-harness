@@ -200,6 +200,7 @@ it("isolates standalone agents from workflow runs and refreshes workflow sibling
 	agent("worker");
 	fixture.physical("solo", "model", [toolCall("list_agents", {}), answer("viewer done")]);
 	fixture.physical("peer", "model", [answer("other run done"), answer("same run sibling done")]);
+	const workflow = fixture.physical("workflow", "model");
 	let context: ExtensionContext | undefined;
 	const h = await fixture.start({
 		factories: [
@@ -250,7 +251,7 @@ it("isolates standalone agents from workflow runs and refreshes workflow sibling
 		return required(id);
 	};
 	let sibling: string | undefined;
-	fixture.physical("workflow", "model", [
+	workflow.setResponses([
 		toolCall("list_agents", {}),
 		async () => {
 			sibling = await worker(first, 1, "late sibling", "peer/model");

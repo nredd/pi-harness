@@ -186,9 +186,15 @@ describe("model-tier/router stack", () => {
 			} else {
 				expect(result?.isError).toBe(false);
 				expect(result?.text).toContain(`Model: @cheap -> ${ref(0)}`);
-				expect(result?.text).toContain(kind === "routed" ? "via router/cheap" : "(static");
-				expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
-				expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
+				if (kind === "routed") {
+					// Explore deliberately disables extensions, so its child cannot register this virtual route.
+					expect(result?.text).toContain("child does not inherit parent routes");
+					expect(physical.map((p) => p.state.callCount)).toEqual([0, 0]);
+				} else {
+					expect(result?.text).toContain("(static");
+					expect(result?.text).toContain("EXPLORE CHEAP ANSWER");
+					expect(physical.map((p) => p.state.callCount)).toEqual([1, 0]);
+				}
 			}
 		},
 	);

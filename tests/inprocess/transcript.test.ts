@@ -6,7 +6,7 @@ import { visibleWidth } from "@earendil-works/pi-tui";
 import { fauxAssistantMessage, fauxToolCall, type Harness } from "@nredd/pi-test-lib/harness";
 import { createInteractiveHarness, type InteractiveHarness } from "@nredd/pi-test-lib/interactive";
 import { afterEach, expect, it } from "vitest";
-import { deferred, GoalStack, outcomes, routePhysical, tool } from "./goal-support.ts";
+import { deferred, GoalStack, outcomes, tool } from "./goal-support.ts";
 import { loadFork } from "./support.ts";
 import { FINAL, reload, rowOf } from "./todo-support.ts";
 
@@ -31,7 +31,7 @@ async function start(columns: number, rows: number, factories: ExtensionFactory[
 		cwd,
 		columns,
 		rows,
-		withConfiguredAuth: true,
+		...stack.prepareModels(),
 		useModelRuntimeStream: true,
 		initialActiveToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls"],
 		allowedToolNames: ["bash", "read", "edit", "write", "grep", "find", "ls", "todo", "Agent", "get_subagent_result"],
@@ -169,7 +169,6 @@ it("stock transcript composes real built-ins, errors, todo and held children", a
 		await loadFork("rpiv-todo"),
 		observe,
 	]);
-	await routePhysical(h.session.modelRuntime, child);
 	child.setResponses([
 		fauxAssistantMessage("FOREGROUND CHILD DONE"),
 		async () => {
@@ -328,7 +327,6 @@ it.each([
 		await loadFork("rpiv-todo"),
 		observe,
 	]);
-	await routePhysical(h.session.modelRuntime, child);
 	child.setResponses([fauxAssistantMessage("CHILD HISTORY PROOF")]);
 
 	h.setResponses([

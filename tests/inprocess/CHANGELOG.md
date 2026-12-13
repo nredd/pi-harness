@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Replace the routed `Explore` success assertion with refusal when its extension-disabled child cannot register the virtual route (test-only cut, #1719).
+
 - Remove `profile-switch-tools.test.ts` after the approved profile-switch notice cut (#1715).
 - Remove the two terminal-only output cases from `provider-settlement.test.ts` after the approved fork guard cut (#1715).
 

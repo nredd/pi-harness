@@ -1,12 +1,15 @@
 /** Isolated kit stacks and shared clocks; only provider replies and quota snapshots are doubles. */
-import { mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { getApiProvider } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext, ExtensionFactory, ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { FakeClock } from "@nredd/pi-test-lib/clock";
 import type { Harness, HarnessOptions } from "@nredd/pi-test-lib/harness";
 import { createTestUiContext, type FauxProviderRegistration, registerFauxProvider } from "@nredd/pi-test-lib/harness";
 import { createSessionKit } from "../../packages/session-kit/src/index.ts";
 import { configFor } from "../../packages/session-kit/tests/fixtures/session.ts";
+import { fauxModelsJson } from "../../packages/subagents/tests/fixtures/faux-models-json.ts";
 import type { Profile } from "../../packages/subscription-router/src/config.ts";
 import { ExhaustionTracker } from "../../packages/subscription-router/src/exhaustion.ts";
 import { createSubscriptionRouter } from "../../packages/subscription-router/src/index.ts";
@@ -117,6 +120,7 @@ export class GoalStack {
 	readonly notifications: string[] = [];
 	private readonly live: Harness[] = [];
 	private readonly physical: FauxProviderRegistration[] = [];
+	private readonly main = registerFauxProvider();
 	private serial = 0;
 
 	private constructor(readonly home: Awaited<ReturnType<typeof isolateStackHome>>) {}
@@ -134,6 +138,34 @@ export class GoalStack {
 			this.physical.push(registration);
 			return registration;
 		});
+	}
+
+	/** Configure physical models and bridge their offline transports into selected child extensions. */
+	prepareModels() {
+		const providers = [this.main, ...this.physical];
+		const transports = new Map(
+			providers.map((provider) => {
+				const transport = getApiProvider(provider.api);
+				if (!transport) throw new Error(`Missing faux transport '${provider.api}'`);
+				return [provider.api, transport] as const;
+			}),
+		);
+		Reflect.set(globalThis, Symbol.for("pi-subagents:test-faux-bridge"), transports);
+		const agentDir = join(this.home.root, "agent");
+		mkdirSync(agentDir, { recursive: true });
+		const modelsJson = fauxModelsJson(providers);
+		writeFileSync(join(agentDir, "models.json"), JSON.stringify(modelsJson));
+		const settingsPath = join(agentDir, "settings.json");
+		const settings = existsSync(settingsPath)
+			? (JSON.parse(readFileSync(settingsPath, "utf8")) as Record<string, unknown>)
+			: {};
+		const extensions = Array.isArray(settings.extensions) ? settings.extensions : [];
+		settings.extensions = [
+			...extensions,
+			fileURLToPath(new URL("../../packages/subagents/tests/fixtures/faux-transport-bridge.mjs", import.meta.url)),
+		];
+		writeFileSync(settingsPath, JSON.stringify(settings));
+		return { modelsJson, fauxProvider: this.main, withConfiguredAuth: false };
 	}
 
 	/**
@@ -188,13 +220,12 @@ export class GoalStack {
 		const h = await startStack({
 			cwd,
 			factories,
-			withConfiguredAuth: true,
+			...this.prepareModels(),
 			ui: createTestUiContext({ notify: (text) => this.notifications.push(text) }),
 			settings: { retry: { enabled: false }, compaction: { enabled: false } },
 			...options,
 		});
 		this.live.push(h);
-		for (const p of this.physical) await routePhysical(h.session.modelRuntime, p);
 		return h;
 	}
 
@@ -210,6 +241,8 @@ export class GoalStack {
 			}
 		} finally {
 			try {
+				Reflect.deleteProperty(globalThis, Symbol.for("pi-subagents:test-faux-bridge"));
+				this.main.unregister();
 				for (const p of this.physical.splice(0)) p.unregister();
 				await this.home.cleanup();
 			} finally {
