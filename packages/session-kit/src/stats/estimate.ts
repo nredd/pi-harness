@@ -25,6 +25,7 @@ export interface TokenCounts {
 	shortCacheWrites?: boolean;
 }
 
+/** Estimated total, or an explanation when the price is unknown. */
 export type TokenEstimate = { cost: { total: number } | null; reason?: string };
 
 interface Rates {
@@ -105,8 +106,11 @@ export function estimateTokenCost(
 	if (!model || !cost) return unknown("Model or exact alias mapping is unavailable.");
 	if (model.type === "image") return unknown("Non-token image accounting is unsupported.");
 	const assessment = cost.assessment;
-	if (!assessment || assessment.status === "unknown")
-		return unknown(assessment?.reason ?? "Rates have not been verified.");
+	if (!assessment || assessment.status === "unknown") {
+		const reason: unknown = assessment?.reason;
+		if (reason !== undefined && typeof reason !== "string") return unknown("Invalid pricing assessment.");
+		return unknown(reason ?? "Rates have not been verified.");
+	}
 	if (
 		(assessment.status !== "verified" && assessment.status !== "free") ||
 		assessment.unit !== "usd-per-million-tokens" ||

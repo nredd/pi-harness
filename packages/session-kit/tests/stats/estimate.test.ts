@@ -20,6 +20,7 @@ describe("estimateTokenCost refusals", () => {
 		["image model", { ...PRICING_MODEL, type: "image" }, {}, "Non-token image accounting is unsupported."],
 		["no assessment", { provider: "p", id: "m", cost: { ...PRICING_RATES } }, {}, "Rates have not been verified."],
 		["unknown status", assessed({ status: "unknown", reason: "why" }), {}, "why"],
+		["invalid unknown reason", assessed({ status: "unknown", reason: 42 }), {}, "Invalid pricing assessment."],
 		["unknown without reason", assessed({ status: "unknown" }), {}, "Rates have not been verified."],
 		["bad status", assessed({ status: "guess" }), {}, "Invalid pricing assessment."],
 		["bad unit", assessed({ unit: "usd" }), {}, "Invalid pricing assessment."],
@@ -71,7 +72,7 @@ describe("estimateTokenCost refusals", () => {
 		["bad evaluation date", PRICING_MODEL, {}, "Invalid evaluation date.", "soon"],
 		["before price check", PRICING_MODEL, {}, "Evaluation date precedes the verified price check.", "2026-01-01"],
 	])("%s", (_name, model, counts, reason, asOf) => {
-		expect(estimateTokenCost(model, { ...tokens, ...counts }, asOf)).toEqual({ cost: null, reason });
+		expect(estimateTokenCost(model, { ...tokens, ...counts }, asOf ?? PRICING_DATE)).toEqual({ cost: null, reason });
 	});
 	it("prices on the last day of the validity window and refuses the next", () => {
 		expect(estimateTokenCost(PRICING_MODEL, tokens, "2027-02-10").cost).not.toBeNull();

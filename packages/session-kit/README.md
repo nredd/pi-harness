@@ -306,7 +306,7 @@ harness lacks the model), `j/k` or arrows scroll, `q` or Escape closes.
   A quota read error the router reports is a row, `quota read error`. The view file itself fails
   open: a missing, non-regular, symlinked, unreadable or malformed file, or one over 1 MiB, adds no
   router rows and no warning, and the rest of `/stats` renders as usual. The router view is read
-  locally and never included in portable stats snapshots.
+  locally and never included in portable stats snapshots. Test-only cut: owner-approved router D4 removed marks, so the router view test no longer asserts an observed `blocked until` mark.
 
 - The chart is an asciichart-style line plot (`╭╮╰╯`), one line per provider under All (one per
   harness when several have data and none is picked), else the top three models. Where lines overlap they merge into junctions (`┴┬├┤┼`) so every line stays
