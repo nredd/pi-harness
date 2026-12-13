@@ -9,7 +9,7 @@ import { deferred, GoalStack, nextEvent, outcomes, routePhysical, tool } from ".
 import { loadFork } from "./support.ts";
 
 const MAIN = /^\s+[●○] main\s*$/m;
-const CHILD = /^\s+[●○] general-purpose\s+probe child/m;
+const CHILD = /^\s+[●○] Agent\s+probe child/m;
 
 /** Persisted production state proves the command ran, not just an old transcript mention. */
 function planEnabled(host: InteractiveHarness): boolean | undefined {
@@ -66,6 +66,7 @@ it("Plan round trip preserves running fleet", async () => {
 			columns: 160,
 			rows: 40,
 			withConfiguredAuth: true,
+			allowedToolNames: ["Agent", "read", "bash", "edit", "write", "plan_mode_question", "plan_mode_complete"],
 			useModelRuntimeStream: true,
 			extensionFactories: [await stack.subagents(), await loadFork("pi-plan-mode"), observe],
 		});

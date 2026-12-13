@@ -91,11 +91,11 @@ it("counts three providers in one session with thinking included in output", asy
 		await fixture.key("\t");
 		const models = layout(fixture);
 		// Match the full headings and row cells: no thinking column, no double-count, no lost cache reads.
-		expect(models).toMatch(/^ +Tokens +Share +In +Out +Cache read +Cache write +Recorded cost$/m);
-		expect(models).toMatch(/gpt-6\.1-sol +63 +[\d.]+% +11 +21 +31 +0 +\$0\.23$/m);
-		expect(models).toMatch(/gemini-4-carbon +76 +[\d.]+% +12 +22 +42 +0 +\$0\.34$/m);
+		expect(models).toMatch(/^ +Tokens +Share +In +Out +Cache read +Cache write +Recorded cost *$/m);
+		expect(models).toMatch(/gpt-6\.1-sol +63 +[\d.]+% +11 +21 +31 +0 +\$0\.23 *$/m);
+		expect(models).toMatch(/gemini-4-carbon +76 +[\d.]+% +12 +22 +42 +0 +\$0\.34 *$/m);
 		await fixture.key("j".repeat(20));
-		expect(layout(fixture)).toMatch(/claude-opus-5-5 +60 +[\d.]+% +10 +20 +30 +0 +\$0\.12$/m);
+		expect(layout(fixture)).toMatch(/claude-opus-5-5 +60 +[\d.]+% +10 +20 +30 +0 +\$0\.12 *$/m);
 		await fixture.close();
 	} finally {
 		try {
@@ -121,7 +121,7 @@ it("documents that absent Pi recorded cost currently renders as zero (#799)", as
 		await fixture.key("\t");
 		// Replace this oracle when the persisted history/cost contract can distinguish missing from recorded zero.
 		const models = layout(fixture);
-		expect(models).toMatch(/gemini-4-unpriced-test +52 +100\.0% +4 +2 +40 +6 +\$0\.00$/m);
+		expect(models).toMatch(/gemini-4-unpriced-test +52 +100\.0% +4 +2 +40 +6 +\$0\.00 *$/m);
 		expect(models).toContain("Pricing coverage: 0 priced / 1 unpriced events");
 		await fixture.close();
 	} finally {

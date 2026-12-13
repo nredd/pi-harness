@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove `router-ownership.test.ts` and `fixtures/router-ownership.ts`: their two concurrent retry-confirmation tests depend on removed shared exhaustion marks (test-only cut, #1715).
+- Replace cross-member retry assertions in `router-failover.test.ts` and `model-tiers.test.ts` with same-member retry and identity checks (test-only cut, #1715).
+
 - Remove two `#581` rebinding tests that route through an unstarted, disposed extension context, a test-only cut approved for stock Pi (#1715).
 - Replace retry quota-mark expectations with same-model retry and provider-denial assertions after router cuts R2-R6 and D3-D4 (#1715).
 

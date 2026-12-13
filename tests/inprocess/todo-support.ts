@@ -37,6 +37,7 @@ export class TodoFixture {
 		mkdirSync(cwd, { recursive: true });
 		this.host = await createInteractiveHarness({
 			cwd,
+			allowedToolNames: ["todo"],
 			settings: { fullscreenWheelScrollLines: 1 },
 			columns,
 			rows,
@@ -66,7 +67,7 @@ export async function turn(host: InteractiveHarness, steps: TodoStep[]): Promise
 	host.harness.setResponses([...steps, fauxAssistantMessage(FINAL)]);
 	await host.submit("go");
 	expect(host.harness.getPendingResponseCount()).toBe(0);
-	expect(host.harness.eventsOfType("tool_execution_end").map((event) => event.isError)).not.toContain(true);
+	expect(host.harness.eventsOfType("tool_execution_end").filter((event) => event.isError)).toEqual([]);
 	expect(host.viewport().join("\n")).toContain(FINAL);
 }
 

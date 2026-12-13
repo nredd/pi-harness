@@ -602,10 +602,10 @@ describe("model-tier/router stack", () => {
 		expect(physical.map((provider) => provider.state.callCount)).toEqual([0, 1]);
 	});
 
-	it("discloses a mid-run switch inside the same tier", async () => {
+	it("discloses the retained tier member after a retry", async () => {
 		stack = await GoalStack.create();
 		configure();
-		// A retryable error: the retry route switches (a terminal error is no longer recovered at settle, cut R1, #1720).
+		// A retryable error remains on its failed member (cuts R2-R6, #1715).
 		// The child reads its retry settings from the agent directory; a zero delay keeps native timers out of the run.
 		writeFileSync(
 			join(stack.home.root, "agent", "settings.json"),
@@ -622,11 +622,9 @@ describe("model-tier/router stack", () => {
 				errorMessage: "429 Too Many Requests: rate_limit_error",
 				timestamp: stack.clock.now(),
 			}),
+			fauxAssistantMessage("RECOVERED INSIDE TIER"),
 		]);
-		physical[1]?.setResponses([fauxAssistantMessage("RECOVERED INSIDE TIER")]);
-		stack.usage.onRefresh = (provider) => {
-			if (provider === CHAIN[0]?.provider) stack.usage.set(provider, 100);
-		};
+		physical[1]?.setResponses([fauxAssistantMessage("UNEXPECTED SWITCH")]);
 		h.setResponses([
 			tool("Agent", {
 				subagent_type: "general-purpose",
@@ -639,9 +637,9 @@ describe("model-tier/router stack", () => {
 		]);
 		await h.session.prompt("run the tier");
 		const result = outcomes(h, "Agent")[0];
-		expect(result?.text).toContain(`Model: @cheap -> ${ref(1)} via router/cheap (switched from ${ref(0)} within tier)`);
+		expect(result?.text).toContain(`Model: @cheap -> ${ref(0)} via router/cheap`);
 		expect(result?.text).toContain("RECOVERED INSIDE TIER");
-		expect(physical.map((provider) => provider.state.callCount)).toEqual([1, 1]);
+		expect(physical.map((provider) => provider.state.callCount)).toEqual([2, 0]);
 	});
 
 	it.each(["wait", "fail"] as const)("never borrows router/default when exhausted (%s)", async (policy) => {
