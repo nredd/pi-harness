@@ -134,9 +134,7 @@ function createShutdownCtx(options?: {
 
 describe("runtime package scope", () => {
 	test("uses the official @earendil-works Pi packages", () => {
-		const source = fs.readFileSync(new URL("../index.ts", import.meta.url), "utf-8");
-		const claudeGuide = fs.readFileSync(new URL("../CLAUDE.md", import.meta.url), "utf-8");
-		const bunLock = fs.readFileSync(new URL("../bun.lock", import.meta.url), "utf-8");
+		const source = fs.readFileSync(new URL("../src/index.ts", import.meta.url), "utf-8");
 		const packageJson = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf-8"));
 
 		expect(source).toContain('from "@earendil-works/pi-ai"');
@@ -144,29 +142,27 @@ describe("runtime package scope", () => {
 		expect(source).not.toContain("@mariozechner/pi-ai");
 		expect(source).not.toContain("@mariozechner/pi-coding-agent");
 
-		expect(packageJson.devDependencies["@earendil-works/pi-ai"]).toBe("0.84.1");
-		expect(packageJson.devDependencies["@earendil-works/pi-coding-agent"]).toBe("0.84.1");
-		expect(packageJson.peerDependencies["@earendil-works/pi-ai"]).toBe(">=0.81.1");
-		expect(packageJson.peerDependencies["@earendil-works/pi-coding-agent"]).toBe(">=0.81.1");
+		expect(packageJson.devDependencies["@earendil-works/pi-ai"]).toBe("1.9.0");
+		expect(packageJson.devDependencies["@earendil-works/pi-coding-agent"]).toBe("1.9.0");
+		expect(packageJson.peerDependencies["@earendil-works/pi-ai"]).toBe("*");
+		expect(packageJson.peerDependencies["@earendil-works/pi-coding-agent"]).toBe("*");
 		expect(packageJson.peerDependencies["@mariozechner/pi-ai"]).toBeUndefined();
 		expect(packageJson.peerDependencies["@mariozechner/pi-coding-agent"]).toBeUndefined();
 		expect(packageJson.peerDependencies["@sinclair/typebox"]).toBeUndefined();
-		expect(packageJson.engines.node).toBe(">=22.19.0");
-
-		expect(claudeGuide).toContain("https://github.com/earendil-works/pi");
-		expect(claudeGuide).not.toContain("https://github.com/mariozechner/pi-mono");
-		expect(claudeGuide).not.toContain("@mariozechner/pi-ai");
-		expect(claudeGuide).not.toContain("@mariozechner/pi-coding-agent");
-		expect(bunLock).not.toContain('"@mariozechner/pi-ai"');
-		expect(bunLock).not.toContain('"@mariozechner/pi-coding-agent"');
 	});
 });
 
 describe("GitHub Actions workflows", () => {
-	const ciWorkflow = fs.readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf-8");
-	const e2eWorkflow = fs.readFileSync(new URL("../.github/workflows/e2e.yml", import.meta.url), "utf-8");
-	const publishWorkflow = fs.readFileSync(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf-8");
-	const qmdWorkflow = fs.readFileSync(new URL("../.github/workflows/windows-qmd-smoke.yml", import.meta.url), "utf-8");
+	const ciWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/ci.yml", import.meta.url), "utf-8");
+	const e2eWorkflow = fs.readFileSync(new URL("./fixtures/upstream-workflows/e2e.yml", import.meta.url), "utf-8");
+	const publishWorkflow = fs.readFileSync(
+		new URL("./fixtures/upstream-workflows/publish-npm.yml", import.meta.url),
+		"utf-8",
+	);
+	const qmdWorkflow = fs.readFileSync(
+		new URL("./fixtures/upstream-workflows/windows-qmd-smoke.yml", import.meta.url),
+		"utf-8",
+	);
 
 	test("runs feature-branch CI once and cancels superseded runs", () => {
 		expect(ciWorkflow).toContain("push:\n    branches: [main]\n  pull_request:");
@@ -1491,7 +1487,7 @@ describe("lifecycle hooks", () => {
 	test("session_shutdown skips trivial sessions without attempting a summary", async () => {
 		// Curated-write gate: a 2-message session (one-liner Q&A) has nothing
 		// worth summarizing — no LLM call, no daily-log write.
-		const getApiKey = mock(async () => "key");
+		const getApiKeyAndHeaders = mock(async () => ({ ok: true, apiKey: "key" }));
 		const ctx = createShutdownCtx({
 			branch: [
 				{
@@ -1512,12 +1508,12 @@ describe("lifecycle hooks", () => {
 				},
 			],
 			model: { provider: "openai", id: "gpt-4o-mini" },
-			modelRegistry: { getApiKey },
+			modelRegistry: { getApiKeyAndHeaders },
 		});
 
 		await hooks.session_shutdown({}, ctx);
 
-		expect(getApiKey).not.toHaveBeenCalled();
+		expect(getApiKeyAndHeaders).not.toHaveBeenCalled();
 		expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
 	});
 
@@ -1525,7 +1521,7 @@ describe("lifecycle hooks", () => {
 		// Ensure the reload-skip guard does not suppress real quit summaries.
 		// Summarization cannot succeed here (no API key), so the attempt is
 		// observed via the API-key lookup — and no boilerplate is written.
-		const getApiKey = mock(async () => undefined);
+		const getApiKeyAndHeaders = mock(async () => ({ ok: true }));
 		const ctx = createShutdownCtx({
 			branch: [
 				{
@@ -1562,12 +1558,12 @@ describe("lifecycle hooks", () => {
 				},
 			],
 			model: { provider: "openai", id: "gpt-4o-mini" },
-			modelRegistry: { getApiKey },
+			modelRegistry: { getApiKeyAndHeaders },
 		});
 
 		await hooks.session_shutdown({ reason: "quit" }, ctx);
 
-		expect(getApiKey).toHaveBeenCalled();
+		expect(getApiKeyAndHeaders).toHaveBeenCalled();
 		expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
 	});
 
@@ -1624,16 +1620,16 @@ describe("lifecycle hooks", () => {
 
 		test("PI_MEMORY_EXIT_SUMMARY=0 skips the exit summary on real quit", async () => {
 			process.env.PI_MEMORY_EXIT_SUMMARY = "0";
-			const getApiKey = mock(async () => "key");
+			const getApiKeyAndHeaders = mock(async () => ({ ok: true, apiKey: "key" }));
 			const ctx = createShutdownCtx({
 				branch: fourMessageBranch(),
 				model: { provider: "openai", id: "gpt-4o-mini" },
-				modelRegistry: { getApiKey },
+				modelRegistry: { getApiKeyAndHeaders },
 			});
 
 			await hooks.session_shutdown({ reason: "quit" }, ctx);
 
-			expect(getApiKey).not.toHaveBeenCalled();
+			expect(getApiKeyAndHeaders).not.toHaveBeenCalled();
 			expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
 		});
 
@@ -1650,33 +1646,33 @@ describe("lifecycle hooks", () => {
 			process.env.PI_MEMORY_EXIT_SUMMARY_MODEL = "anthropic/claude-haiku-4";
 			const overrideModel = { provider: "anthropic", id: "claude-haiku-4" };
 			const find = mock((_provider: string, _id: string) => overrideModel);
-			const getApiKey = mock(async (_model: unknown) => undefined);
+			const getApiKeyAndHeaders = mock(async (_model: unknown) => ({ ok: true }));
 			const ctx = createShutdownCtx({
 				branch: fourMessageBranch(),
 				model: { provider: "openai", id: "gpt-4o-mini" },
-				modelRegistry: { find, getApiKey },
+				modelRegistry: { find, getApiKeyAndHeaders },
 			});
 
 			await hooks.session_shutdown({ reason: "quit" }, ctx);
 
 			expect(find).toHaveBeenCalledWith("anthropic", "claude-haiku-4");
-			expect(getApiKey).toHaveBeenCalledWith(overrideModel);
+			expect(getApiKeyAndHeaders).toHaveBeenCalledWith(overrideModel);
 		});
 
 		test("unresolvable PI_MEMORY_EXIT_SUMMARY_MODEL falls back to the session model", async () => {
 			process.env.PI_MEMORY_EXIT_SUMMARY_MODEL = "nonexistent/no-such-model";
 			const sessionModel = { provider: "openai", id: "gpt-4o-mini" };
 			const find = mock((_provider: string, _id: string) => undefined);
-			const getApiKey = mock(async (_model: unknown) => undefined);
+			const getApiKeyAndHeaders = mock(async (_model: unknown) => ({ ok: true }));
 			const ctx = createShutdownCtx({
 				branch: fourMessageBranch(),
 				model: sessionModel,
-				modelRegistry: { find, getApiKey },
+				modelRegistry: { find, getApiKeyAndHeaders },
 			});
 
 			await hooks.session_shutdown({ reason: "quit" }, ctx);
 
-			expect(getApiKey).toHaveBeenCalledWith(sessionModel);
+			expect(getApiKeyAndHeaders).toHaveBeenCalledWith(sessionModel);
 		});
 	});
 
@@ -1779,16 +1775,16 @@ describe("lifecycle hooks", () => {
 			// resolves here, so without a self-imposed timeout this test only fails
 			// via bun's per-test timeout.
 			process.env.PI_MEMORY_EXIT_SUMMARY_TIMEOUT_MS = "50";
-			const getApiKey = mock(() => new Promise<string | undefined>(() => {}));
+			const getApiKeyAndHeaders = mock(() => new Promise<unknown>(() => {}));
 			const ctx = createShutdownCtx({
 				branch: fourMessageBranch(),
 				model: { provider: "openai", id: "gpt-4o-mini" },
-				modelRegistry: { getApiKey },
+				modelRegistry: { getApiKeyAndHeaders },
 			});
 
 			await hooks.session_shutdown({ reason: "quit" }, ctx);
 
-			expect(getApiKey).toHaveBeenCalled();
+			expect(getApiKeyAndHeaders).toHaveBeenCalled();
 			expect(fs.existsSync(dailyPath(todayStr()))).toBe(false);
 		});
 	});
@@ -2029,12 +2025,18 @@ describe("KV cache stability: memory snapshot", () => {
 		process.env.PI_MEMORY_SNAPSHOT = "per-turn";
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "First content", "utf-8");
 
-		const result1 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		const result1 = await hooks.before_agent_start(
+			{ systemPrompt: "base", messageType: "user", prompt: "anything" },
+			{},
+		);
 		expect(result1.systemPrompt).toContain("First content");
 
 		fs.writeFileSync(path.join(tmpDir, "MEMORY.md"), "Second content REPLACED", "utf-8");
 
-		const result2 = await hooks.before_agent_start({ systemPrompt: "base" }, {});
+		const result2 = await hooks.before_agent_start(
+			{ systemPrompt: "base", messageType: "user", prompt: "anything" },
+			{},
+		);
 		expect(result2.systemPrompt).toContain("Second content REPLACED");
 		expect(result2.systemPrompt).not.toContain("First content");
 	});

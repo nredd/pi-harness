@@ -27,7 +27,7 @@ import { type ExecFileOptions, execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { type Message, StringEnum } from "@earendil-works/pi-ai";
+import { type Message, type ProviderHeaders, StringEnum } from "@earendil-works/pi-ai";
 import { complete } from "@earendil-works/pi-ai/compat";
 import {
 	convertToLlm,
@@ -368,24 +368,20 @@ function getSessionBranch(ctx: ExtensionContext): SessionEntry[] | null {
 	return sessionManager.getBranch();
 }
 
-async function resolveExitSummaryApiKey(
+/** Request-time auth for the summary model, as stock Pi's registry resolves it (key plus provider headers). */
+async function resolveExitSummaryAuth(
 	ctx: ExtensionContext,
 	model: NonNullable<ExtensionContext["model"]>,
-): Promise<string | undefined> {
-	const modelRegistry = ctx.modelRegistry as ExtensionContext["modelRegistry"] & {
-		getApiKey?: (model: NonNullable<ExtensionContext["model"]>) => Promise<string | undefined>;
-		getApiKeyForProvider?: (provider: string) => Promise<string | undefined>;
-	};
-
-	if (typeof modelRegistry?.getApiKey === "function") {
-		return modelRegistry.getApiKey(model);
+): Promise<{ apiKey: string; headers?: ProviderHeaders } | { error: string }> {
+	let auth: Awaited<ReturnType<ExtensionContext["modelRegistry"]["getApiKeyAndHeaders"]>>;
+	try {
+		auth = await ctx.modelRegistry.getApiKeyAndHeaders(model);
+	} catch (err) {
+		return { error: err instanceof Error ? err.message : String(err) };
 	}
-
-	if (typeof modelRegistry?.getApiKeyForProvider === "function") {
-		return modelRegistry.getApiKeyForProvider(model.provider);
-	}
-
-	return undefined;
+	if (!auth.ok) return { error: auth.error };
+	if (!auth.apiKey) return { error: `API key resolution unavailable for ${model.provider}/${model.id}` };
+	return { apiKey: auth.apiKey, headers: auth.headers };
 }
 
 /**
@@ -437,13 +433,9 @@ async function generateExitSummary(ctx: ExtensionContext): Promise<ExitSummaryRe
 		return { summary: null, error: "No active model", hasMessages: true };
 	}
 
-	const apiKey = await resolveExitSummaryApiKey(ctx, model);
-	if (!apiKey) {
-		return {
-			summary: null,
-			error: `API key resolution unavailable for ${model.provider}/${model.id}`,
-			hasMessages: true,
-		};
+	const auth = await resolveExitSummaryAuth(ctx, model);
+	if ("error" in auth) {
+		return { summary: null, error: auth.error, hasMessages: true };
 	}
 
 	const llmMessages = convertToLlm(messages);
@@ -465,7 +457,7 @@ async function generateExitSummary(ctx: ExtensionContext): Promise<ExitSummaryRe
 		const response = await complete(
 			model,
 			{ systemPrompt: EXIT_SUMMARY_SYSTEM_PROMPT, messages: summaryMessages },
-			{ apiKey, reasoningEffort: getExitSummaryReasoningEffort() },
+			{ apiKey: auth.apiKey, headers: auth.headers, reasoningEffort: getExitSummaryReasoningEffort() },
 		);
 
 		const summaryText = response.content
@@ -1502,7 +1494,7 @@ export default function (pi: ExtensionAPI) {
 
 	// --- session_shutdown: write exit summary + clean up timer ---
 	pi.on("session_shutdown", async (event, ctx) => {
-		const shutdownReason = (event as { reason?: string }).reason;
+		const shutdownReason = event.reason;
 
 		if (terminalInputUnsubscribe) {
 			terminalInputUnsubscribe();
