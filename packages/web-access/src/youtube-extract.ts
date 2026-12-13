@@ -121,11 +121,12 @@ export async function extractYouTube(
 
 	if (result) {
 		result.url = url;
-		if (!result.error && videoId && canAttachImages()) {
+		// Every `try*` provider returns `error: null`, so a result here is always a success.
+		if (videoId && canAttachImages()) {
 			const thumb = await fetchYouTubeThumbnail(videoId);
 			if (thumb) result.thumbnail = thumb;
 		}
-		activityMonitor.logComplete(activityId, result.error ? 0 : 200);
+		activityMonitor.logComplete(activityId, 200);
 		return result;
 	}
 
@@ -166,10 +167,10 @@ export async function getYouTubeStreamInfo(videoId: string): Promise<StreamResul
 			stdio: ["pipe", "pipe", "pipe"],
 		}).trim();
 		const lines = output.split(/\r?\n/);
-		const rawDuration = lines[0]?.trim();
 		const streamUrl = lines[1]?.trim();
 		if (!streamUrl) return { error: "yt-dlp failed: missing stream URL" };
-		const parsedDuration = rawDuration && rawDuration !== "NA" ? Number.parseFloat(rawDuration) : NaN;
+		// `parseFloat` yields NaN for yt-dlp's "NA" placeholder, so no special case is needed.
+		const parsedDuration = Number.parseFloat(lines[0]);
 		const duration = Number.isFinite(parsedDuration) ? parsedDuration : null;
 		return { streamUrl, duration };
 	} catch (err) {
