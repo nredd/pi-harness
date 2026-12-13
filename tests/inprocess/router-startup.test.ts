@@ -177,6 +177,9 @@ describe("router/default startup, quota dispatch and resume", () => {
 			modelsPath: join(agentDir, "models.json"),
 		});
 		for (const p of physical) await routePhysical(runtime, p);
+		// Stock registerProvider fires unawaited availability refreshes that can finish after the router registers and
+		// briefly drop it from the auth snapshot. A fresh refresh supersedes them so startup selection is deterministic.
+		await runtime.refresh({ allowNetwork: false });
 		const services = await createAgentSessionServices({
 			cwd,
 			agentDir,
