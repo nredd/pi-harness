@@ -222,7 +222,7 @@ function extensionPackageName(extPath: string): string | undefined {
  */
 export function extensionCanonicalNames(extPath: string): string[] {
 	const canonical = extensionCanonicalName(extPath);
-	if (canonical.startsWith("builtin:")) return [canonical, canonical.slice("builtin:".length)];
+	if (canonical.startsWith("builtin:")) return [canonical];
 	const pkg = extensionPackageName(extPath);
 	return pkg && pkg !== canonical ? [canonical, pkg] : [canonical];
 }
@@ -1829,7 +1829,7 @@ async function runClaimedAgent(
 		if (
 			structuredCapture !== undefined &&
 			structuredCapture.json === undefined &&
-			!run.steered &&
+			!run.aborted &&
 			mayFollowUp(session, startLen, options.signal)
 		) {
 			structuredRetried = true;

@@ -64,6 +64,7 @@ describe("agent-runner end-to-end (real pi-mono session + real extension)", () =
 
 	beforeEach(({ onTestFinished }) => {
 		cwd = makeTestTempDir("subagents-e2e-", onTestFinished);
+		vi.stubEnv("PI_CODING_AGENT_DIR", join(cwd, "agent"));
 		// Only used as a valid Model object for createAgentSession; we never rely
 		// on it actually streaming (we assert on the pre-prompt gated tool set).
 		faux = registerFauxProvider({ provider: "faux", models: [{ id: "faux-1", contextWindow: 200_000 }] });

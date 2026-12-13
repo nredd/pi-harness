@@ -2015,6 +2015,24 @@ describe("agent-runner master tool allowlist", () => {
 			expect(result.failure).toBeUndefined();
 		});
 
+		it("retries structured output after steering while grace turns remain", async () => {
+			vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
+			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
+			vi.mocked(getToolNamesForType).mockReturnValueOnce(BUILTINS_7);
+			withExtensions({ "/ext/ok.ts": ["ok_ext"] });
+			const { session, listeners } = createSession("prose");
+			createAgentSession.mockResolvedValue({ session });
+			let calls = 0;
+			session.prompt.mockImplementation(async () => {
+				calls++;
+				if (calls === 1) for (const listener of listeners) listener({ type: "turn_end" });
+				else await customTool("StructuredOutput").execute("tc-2", { answer: "late" });
+			});
+			const result = await runAgent(ctx, "Explore", "go", { pi, maxTurns: 1, structuredOutput: STRUCTURED });
+			expect(result.structuredJson).toBe(JSON.stringify({ answer: "late" }));
+			expect(result.structuredRetried).toBe(true);
+		});
+
 		it("drains a child wake launched by the structured retry", async () => {
 			vi.mocked(getConfig).mockReturnValueOnce(makeConfig({ extensions: true }));
 			vi.mocked(getAgentConfig).mockReturnValueOnce(makeAgentConfig({ extensions: true }));
@@ -2698,6 +2716,7 @@ describe("agent-runner extension allowlist", () => {
 		setupArrayAgent(["mcp"]);
 		withExtensions({
 			"/ext/mcp.ts": ["mcp", "mcp_call"],
+			"builtin:mcp": ["mcp_builtin_tool"],
 			"/ext/other.ts": ["other_tool"],
 		});
 		const { session } = createSession("OK");
@@ -2708,6 +2727,7 @@ describe("agent-runner extension allowlist", () => {
 		const tools = lastToolsPassed();
 		expect(tools).toContain("mcp");
 		expect(tools).toContain("mcp_call");
+		expect(tools).not.toContain("mcp_builtin_tool");
 		expect(tools).not.toContain("other_tool");
 	});
 

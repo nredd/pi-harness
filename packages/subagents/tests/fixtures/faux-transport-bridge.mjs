@@ -5,8 +5,9 @@
  */
 import { registerApiProvider } from "@earendil-works/pi-ai/compat";
 
-export const FAUX_BRIDGE_KEY = Symbol.for("pi-subagents:test-faux-bridge");
+const FAUX_BRIDGE_KEY = Symbol.for("pi-subagents:test-faux-bridge");
 
+/** Register the test transport in the child's Pi module graph. */
 export default function fauxTransportBridge() {
 	const transports = globalThis[FAUX_BRIDGE_KEY];
 	if (!transports) return;
