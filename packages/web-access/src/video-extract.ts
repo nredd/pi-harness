@@ -379,8 +379,8 @@ async function uploadToFilesApi(
 async function pollFileState(
 	fileName: string,
 	apiKey: string,
-	signal?: AbortSignal,
-	timeoutMs: number = 120000,
+	signal: AbortSignal | undefined,
+	timeoutMs: number,
 ): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
 
