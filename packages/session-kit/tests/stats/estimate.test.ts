@@ -1,5 +1,5 @@
 /** Refusal branches of the package-local estimator: every doubtful input is unknown, never zero. */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { estimateTokenCost, pricingToday, type TokenCounts } from "../../src/stats/estimate.ts";
 import type { PricingModel } from "../../src/stats/pricing.ts";
 import { PRICING_ASSESSMENT, PRICING_DATE, PRICING_MODEL, PRICING_RATES } from "../fixtures/stats/pricing.ts";
@@ -26,6 +26,14 @@ describe("estimateTokenCost refusals", () => {
 		["empty source", assessed({ source: "" }), {}, "Invalid pricing assessment."],
 		["empty conditions", assessed({ conditions: "" }), {}, "Invalid pricing assessment."],
 		["bad checkedAt", assessed({ checkedAt: "yesterday" }), {}, "Invalid pricing assessment."],
+		["nonexistent checkedAt", assessed({ checkedAt: "2026-02-30" }), {}, "Invalid pricing assessment."],
+		[
+			"stale price check",
+			PRICING_MODEL,
+			{},
+			"Price check is older than 90 days; list prices may have changed.",
+			"2027-02-11",
+		],
 		["bad unavailable", assessed({ unavailable: ["bogus"] }), {}, "Invalid pricing metadata."],
 		["non-array unavailable", assessed({ unavailable: "input" }), {}, "Invalid pricing metadata."],
 		["bad tier", withCost({ tiers: [{ ...PRICING_RATES, inputTokensAbove: -1 }] }), {}, "Invalid pricing metadata."],
@@ -65,7 +73,17 @@ describe("estimateTokenCost refusals", () => {
 	])("%s", (_name, model, counts, reason, asOf) => {
 		expect(estimateTokenCost(model, { ...tokens, ...counts }, asOf)).toEqual({ cost: null, reason });
 	});
+	it("prices on the last day of the validity window and refuses the next", () => {
+		expect(estimateTokenCost(PRICING_MODEL, tokens, "2027-02-10").cost).not.toBeNull();
+		expect(estimateTokenCost(PRICING_MODEL, tokens, "2027-02-11").cost).toBeNull();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
 	it("defaults the evaluation date to today (UTC)", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.setSystemTime(`${PRICING_DATE}T23:59:59Z`);
+		expect(pricingToday()).toBe(PRICING_DATE);
 		expect(pricingToday()).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 		expect(estimateTokenCost(PRICING_MODEL, tokens).cost).not.toBeNull();
 	});

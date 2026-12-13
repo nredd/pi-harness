@@ -16,9 +16,13 @@ const rates = PRICING_RATES;
 const model = PRICING_MODEL;
 const event = call(date, model.provider, model.id, 0, 0, { cost: 99 });
 beforeEach(() => {
+	// Assessments expire after 90 days, so default-date pricing needs a pinned clock.
+	vi.useFakeTimers({ toFake: ["Date"] });
+	vi.setSystemTime(`${PRICING_DATE}T12:00:00Z`);
 	vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Network forbidden in offline pricing gate"));
 });
 afterEach(() => {
+	vi.useRealTimers();
 	vi.restoreAllMocks();
 });
 
@@ -28,7 +32,8 @@ it("resolves the package-local estimator, independent of the pi-ai peer", () => 
 });
 it("leaves a stock-shaped model without a pricing assessment unknown, never zero", () => {
 	const stock = { provider: "example-provider", id: "stock", cost: { ...rates } };
-	expect(createValuer([stock])({ ...event, input: 1000000 })).toEqual({
+	const stockEvent = call(date, stock.provider, stock.id, 1000000, 0, { cost: 99 });
+	expect(createValuer([stock])(stockEvent)).toEqual({
 		cost: null,
 		reason: "Rates have not been verified.",
 	});

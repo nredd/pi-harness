@@ -4,6 +4,7 @@ import { tokensOf } from "./aggregate.ts";
 import { estimateTokenCost } from "./estimate.ts";
 import { money } from "./format.ts";
 import type { Call } from "./load.ts";
+import { withCuratedPricing } from "./price-table.ts";
 
 /** Structural boundary: a model without verified pricing metadata is unknown, not zero. */
 export interface PricingModel {
@@ -21,13 +22,15 @@ export type ValueCall = (call: Call) => { cost: number | null; reason?: string; 
 /**
  * Capture only already-loaded models. This function never refreshes catalogs or resolves authentication.
  * The default estimator is package-local (`./estimate.ts`): stock pi-ai exports none, and its models carry
- * no pricing `assessment`, so only models whose `cost.assessment` is verified are priced.
+ * no pricing `assessment`, so each loaded model first gets the curated first-party rates for its exact
+ * identity (`./price-table.ts`) unless it already carries its own assessment. Only verified, fresh
+ * assessments are priced.
  */
 export function createValuer(
 	models: readonly PricingModel[],
 	estimate: Estimate | null | undefined = estimateTokenCost,
 ): ValueCall {
-	const byId = new Map(models.map((model) => [JSON.stringify([model.provider, model.id]), model]));
+	const byId = new Map(models.map((model) => [JSON.stringify([model.provider, model.id]), withCuratedPricing(model)]));
 	return (call) => {
 		if (!estimate) return { cost: null, reason: "Host has no verified pricing estimator." };
 		const model = byId.get(JSON.stringify([call.provider, call.model]));

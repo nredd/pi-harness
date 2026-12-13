@@ -3,8 +3,11 @@
  *
  * Ported unchanged in behaviour from the pinned fork's `estimateTokenCost` (MIT, same author and
  * repository), because stock `@earendil-works/pi-ai` 1.9 does not export it. It reads only the
- * pricing `assessment` that a model's `cost` carries. Stock catalog rows have no `assessment`, so
- * they stay explicitly unknown, never zero and never an unverified guess.
+ * pricing `assessment` that a model's `cost` carries. Stock catalog rows have no `assessment`; the
+ * curated table (`./price-table.ts`) supplies one for exactly the identities verified against
+ * first-party pages, everything else stays explicitly unknown, never zero and never an unverified
+ * guess. An assessment is also refused when its `checkedAt` is not a real date or is older than
+ * {@link MAX_ASSESSMENT_AGE_DAYS} at the evaluation date, so stale prices are never labeled current.
  */
 import type { PricingModel } from "./pricing.ts";
 
@@ -55,6 +58,14 @@ interface Assessment {
 const CATEGORIES = ["input", "output", "cacheRead", "cacheWrite"] as const;
 const PER_MILLION = 1_000_000;
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const MS_PER_DAY = 86_400_000;
+/** A verified assessment is only trusted this long after its `checkedAt`; list prices drift. */
+export const MAX_ASSESSMENT_AGE_DAYS = 90;
+
+/** Whole days from `from` to `to`, both valid `YYYY-MM-DD` dates. */
+function ageDays(from: string, to: string): number {
+	return (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / MS_PER_DAY;
+}
 
 function validDate(date: string): boolean {
 	return (
@@ -104,7 +115,7 @@ export function estimateTokenCost(
 		typeof assessment.conditions !== "string" ||
 		!assessment.conditions ||
 		typeof assessment.checkedAt !== "string" ||
-		!DATE.test(assessment.checkedAt)
+		!validDate(assessment.checkedAt)
 	)
 		return unknown("Invalid pricing assessment.");
 	if (
@@ -128,6 +139,8 @@ export function estimateTokenCost(
 		return unknown("Invalid token counters.");
 	if (!validDate(asOf)) return unknown("Invalid evaluation date.");
 	if (asOf < assessment.checkedAt) return unknown("Evaluation date precedes the verified price check.");
+	if (ageDays(assessment.checkedAt, asOf) > MAX_ASSESSMENT_AGE_DAYS)
+		return unknown(`Price check is older than ${MAX_ASSESSMENT_AGE_DAYS} days; list prices may have changed.`);
 	for (const limit of [assessment.maxContextTokens, assessment.maxOutputTokens])
 		if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) return unknown("Invalid pricing metadata.");
 	if (

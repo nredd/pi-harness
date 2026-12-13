@@ -1465,8 +1465,18 @@ Current-rate API-equivalent value:
   $0. Verified free events price at zero.
 - Lookups are exact provider/model identities with assessed rates; aliases are never guessed. Unavailable
   models, non-token charges and unassessed rates stay unpriced. Stock pi-ai catalog rows carry no
-  `cost.assessment`, so they are unknown; only models whose `cost` has a verified (or free) `assessment`,
-  e.g. a custom `models.json` entry, are priced.
+  `cost.assessment`, so `src/stats/price-table.ts` supplies one for exactly the identities verified on
+  2026-12-13 against first-party pages (OpenAI API pricing; Anthropic pricing, models overview and
+  deprecations; Gemini Developer API pricing; Cerebras inference docs). A model that already carries its
+  own assessment, e.g. a custom `models.json` entry, is never overridden. Custom `baseUrl` proxies are not
+  distinguished, so a proxied listed id is priced at the first-party list rate.
+- Assessments expire: a `checkedAt` that is not a real date, or older than 90 days at the evaluation date,
+  is unpriced. Refresh the table and `PRICE_TABLE_CHECKED_AT` from the official pages to extend it.
+- Deliberately unpriced (unknown, not guessed): `openai-codex` (API equivalence unverified),
+  `amazon-bedrock`, xAI (long-context threshold unpublished), OpenAI ids absent from the current page,
+  Google models whose audio rate differs from text, and OpenRouter / Vercel AI Gateway rows. The fork's
+  archived gateway feed data is third-party and the fork's MIT license covers its code, not that data, so
+  it is not ported.
 - It is list-price value, not request-date billing or an invoice. Bedrock uses published Standard,
   global cross-region, US East (N. Virginia) USD per million tokens as a baseline, not actual routing.
 - Snapshots do not keep cache-write lifetime, service mode, region or provenance, so a write with
