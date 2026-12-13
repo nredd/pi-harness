@@ -1015,12 +1015,11 @@ missing-task refusal through the session. Select that exact file with
 `bun` for the second engine). Stock verification uses an isolated dependency tree with all Pi siblings
 pinned to `1.5.2`; it does not replace the complete fork gate or claim the remaining tests stock-compatible.
 
-The real core interactive harness and VirtualTerminal check legacy snapshot-less update/delete rows
-refresh after the live subject changes. Both cases in `tests/todo-settled-row.test.ts` remain fork-only:
-`tests/fixtures/settled-row.ts` imports core `/testing/interactive` and TUI `/testing`, which stock Pi
-does not export. The headless test does not import this fixture, so no neutral helper split is needed.
-Valid historical snapshots intentionally remain unchanged. These are rendering regressions, not a
-reason to weaken result-history assertions.
+Stock Pi 1.9.0 exposes the settle hooks and shared tool renderer state, but not the fork's
+interactive testing entry points. `tests/todo-settled-row.test.ts` drives the registered call and
+result renderers with synthetic rows. A subject change must invalidate snapshot-less update/delete
+rows and refresh their text. Valid historical snapshots stay fixed. This does not prove terminal
+redraw or packed extension discovery. Both need the credential-free hosted stock candidate.
 
 ## Package layout
 
