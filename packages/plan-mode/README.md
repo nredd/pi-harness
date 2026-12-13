@@ -342,7 +342,6 @@ The Plan contract explains native-tool opt-in and per-call nested enforcement; t
 **Start fresh and implement** is the isolation path and transfers only the approved plan plus the Normal contract to a linked session.
 
 Plan uses Pi’s `context_with_system` hook so filtering history keeps prompt and tool updates in place.
-The hook first ships in Pi 1.9.0, so the package declares `@earendil-works/pi-coding-agent` `>=1.9.0`; an older core never emits it and would skip Plan's contract and tool-policy reconciliation. Tool calls stay fail-closed regardless: `tool_call` still blocks anything outside the provisional policy.
 After compaction, the leading system message and summaries precede both the mode fallback and any restored implementation plan.
 The hook filters repeated legacy `plan-mode-context` artifacts but preserves current transition messages.
 If compaction removes the effective transition, the hook inserts one canonical fallback at a deterministic retained-history boundary.

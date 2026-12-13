@@ -996,9 +996,6 @@ PLAN_MODE_CONTRACT = PackageContract(
     exposes_tools=frozenset({"plan_mode_question", "plan_mode_complete"}),
     runtime_dependencies=(("@narumitw/pi-tui-kit", "^0.65.2"),),
     own_license=True,
-    # `context_with_system` (Plan contract, tool-policy and plan-retention reconciliation) first ships in
-    # 1.9.0; an older core never emits it, so Plan would silently skip that reconciliation.
-    peer_ranges=(("@earendil-works/pi-coding-agent", ">=1.9.0"),),
     packed_files=(
         "LICENSE",
         "README.md",

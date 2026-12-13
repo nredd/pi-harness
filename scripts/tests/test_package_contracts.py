@@ -2742,19 +2742,6 @@ def test_subagents_contract_declares_its_runtime_dependencies_and_peer_floor() -
     assert any("must use the range '>=1.1.0'" in problem for problem in loose), loose
 
 
-def test_plan_mode_contract_requires_a_core_that_emits_context_with_system() -> None:
-    """Plan's reconciliation hook needs Pi 1.9.0; a `*` peer would admit cores that never fire it."""
-    manifest = json.loads((pc.REPO_ROOT / "packages" / "plan-mode" / "package.json").read_text())
-    peers = manifest["peerDependencies"]
-    assert peers["@earendil-works/pi-coding-agent"] == ">=1.9.0"
-    loose = pc.audit_manifest(
-        pc.PLAN_MODE_CONTRACT,
-        manifest | {"peerDependencies": {**peers, "@earendil-works/pi-coding-agent": "*"}},
-        ["src/index.ts", "dist/index.ts"],
-    )
-    assert any("must use the range '>=1.9.0'" in problem for problem in loose), loose
-
-
 def test_declared_dependencies_may_be_imported_and_nothing_else() -> None:
     """The import audit admits a contract's declared dependencies, and only those."""
     found = pc.FileImports(specifiers=["croner", "nanoid", "left-pad", "croner/sub"], diagnostics=[])
