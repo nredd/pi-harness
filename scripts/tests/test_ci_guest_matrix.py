@@ -1822,7 +1822,20 @@ def test_setup_node_caches_only_the_lockfile_its_job_installs(workflow: Path) ->
     Parameters:
         workflow (Path): One workflow file.
     """
-    for name, job in yaml.safe_load(workflow.read_text())["jobs"].items():
+    check_setup_node_caches(workflow.name, yaml.safe_load(workflow.read_text())["jobs"])
+
+
+def check_setup_node_caches(label: str, jobs: dict[str, Any]) -> None:
+    """Assert every cached `setup-node` step is keyed on a lockfile its job installs.
+
+    Parameters:
+        label (str): Workflow name for failure messages.
+        jobs (dict[str, Any]): The workflow's `jobs` mapping.
+
+    Raises:
+        AssertionError: A cache is keyed on a lockfile the same job never installs.
+    """
+    for name, job in jobs.items():
         for step in job.get("steps", []):
             if "actions/setup-node@" not in step.get("uses", ""):
                 continue
@@ -1830,7 +1843,23 @@ def test_setup_node_caches_only_the_lockfile_its_job_installs(workflow: Path) ->
             if "cache" not in options and options.get("package-manager-cache") is False:
                 continue
             lockfile = lexical_path(Path(options.get("cache-dependency-path", "package-lock.json")))
-            assert lockfile in installed_lockfiles(job), f"{workflow.name}:{name}"
+            assert lockfile in installed_lockfiles(job), f"{label}:{name}"
+
+
+def test_setup_node_cache_check_follows_the_job_working_directory() -> None:
+    """Pin the check itself on synthetic jobs, since no shipped workflow caches `setup-node` now."""
+    cached = {
+        "uses": "actions/setup-node@v1",
+        "with": {"cache": "npm", "cache-dependency-path": "sub/package-lock.json"},
+    }
+    install = {"run": "npm ci"}
+    check_setup_node_caches(
+        "ok", {"j": {"defaults": {"run": {"working-directory": "sub"}}, "steps": [cached, install]}}
+    )
+    off = {"uses": "actions/setup-node@v1", "with": {"package-manager-cache": False}}
+    check_setup_node_caches("off", {"j": {"steps": [off]}})
+    with pytest.raises(AssertionError, match="bad:j"):
+        check_setup_node_caches("bad", {"j": {"steps": [cached, install]}})
 
 
 def test_release_verify_restores_the_ci_npm_cache_without_saving() -> None:
