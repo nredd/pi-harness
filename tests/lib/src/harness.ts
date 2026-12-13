@@ -391,9 +391,13 @@ async function buildHarness(
 	const modelRuntime = options.modelRuntime ?? createdRuntime;
 	const agent = new Agent({
 		getApiKey: () => (withConfiguredAuth ? "faux-key" : undefined),
-		streamFn: options.useModelRuntimeStream
-			? (requestModel, context, requestOptions) => modelRuntime.streamSimple(requestModel, context, requestOptions)
-			: streamSimple,
+		streamFn: (requestModel, context, requestOptions) => {
+			// Stock reload clears the process-wide registry, even for sessions with a caller's loader.
+			restoreFauxProvider();
+			return options.useModelRuntimeStream
+				? modelRuntime.streamSimple(requestModel, context, requestOptions)
+				: streamSimple(requestModel, context, requestOptions);
+		},
 		initialState: { model, systemPrompt: "", tools: [] },
 		convertToLlm,
 		prepareRequest: options.prepareRequest,
@@ -418,11 +422,7 @@ async function buildHarness(
 		options.resourceLoader ??
 		createTestResourceLoader({
 			extensionsResult,
-			reloadExtensions: async () => {
-				// AgentSession.reload resets API providers before reloading extension resources.
-				restoreFauxProvider();
-				return createTestExtensionsResult(options.extensionFactories ?? [], cwd);
-			},
+			reloadExtensions: () => createTestExtensionsResult(options.extensionFactories ?? [], cwd),
 		});
 
 	const session = new AgentSession({
